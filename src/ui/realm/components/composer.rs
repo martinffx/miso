@@ -1,10 +1,10 @@
 use crate::command::registry::{SlashCommandId, commands};
 use crate::input_limits::{INPUT_LIMIT_ERROR, input_fits};
 use crate::keymap::{Chord, EditCommand, KeyAction, Keymap, PickerKind as OpenerKind, Resolution};
-use crate::ui::realm::components::inspector::{ViewedAgent, agent_list_key};
 use crate::ui::realm::components::picker::picker_key;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
+use crate::ui::realm::components::viewed_agent::{ViewedAgent, agent_list_key};
 use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::slash::ModeCatalogEntry;

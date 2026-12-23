@@ -2,8 +2,8 @@
 //!
 //! It asks each mounted component for its rows ([`Measure`], reached by typed access), runs
 //! [`layout::measure`] and draws every `Id` into its band. It holds no state and changes none:
-//! a draw writes nothing but its component's own clamp. Full-screen bases (the Agent Inspector,
-//! the permissions panel) and a prompt that fills the frame route here as well.
+//! a draw writes nothing but its component's own clamp. Full-screen bases (a Viewed Subagent's
+//! view, the permissions panel) and a prompt that fills the frame route here as well.
 
 use std::io;
 
@@ -170,10 +170,10 @@ pub(super) fn view<T: MisoTerminal>(
     screen: &Screen,
     size: (u16, u16),
 ) -> io::Result<()> {
-    let inspecting = matches!(screen.base, Base::Inspector(_));
+    let inspecting = matches!(screen.base, Base::Subagent(_));
     terminal.set_inspection(inspecting)?;
     if inspecting {
-        return view_inspector(app, terminal, screen, size);
+        return view_subagent(app, terminal, screen, size);
     }
     let (_, height) = size;
     let measured = measure(app, screen, size);
@@ -216,8 +216,8 @@ pub(super) fn view<T: MisoTerminal>(
         }
         let areas = metrics.areas(frame.area());
 
-        // The inspector is given no area, so it sees that no child is viewed and forgets its scroll.
-        app.view(&Id::AgentInspector, frame, Rect::default());
+        // The Transcript is given no area, so it forgets what it last drew.
+        app.view(&Id::Transcript, frame, Rect::default());
         app.view(&Id::Stream, frame, areas.stream);
         app.view(&Id::ActivityRow, frame, areas.activity);
         app.view(&Id::Checklist, frame, areas.todos);
@@ -234,10 +234,10 @@ pub(super) fn view<T: MisoTerminal>(
     })
 }
 
-/// The Agent Inspector over the frame, with the working line, the prompt that is shown or else the
+/// A Viewed Subagent's view: its Transcript over the frame, with the working line, the prompt that is shown or else the
 /// Composer, the Status Bar, Mode Line and Agent Rows under it: the root's frame with the
-/// transcript of the Viewed Agent for its stream.
-fn view_inspector<T: MisoTerminal>(
+/// Viewed Agent's Transcript for its stream.
+fn view_subagent<T: MisoTerminal>(
     app: &mut RealmApp,
     terminal: &mut T,
     screen: &Screen,
@@ -249,7 +249,7 @@ fn view_inspector<T: MisoTerminal>(
     // A prompt or a Modal takes the Composer's place.
     let composer_lines = (screen.prompt.is_none() && !screen.modal_picker)
         .then(|| rows_of::<Composer>(app, Id::Composer, width));
-    let footer = layout::inspector_footer(
+    let footer = layout::subagent_footer(
         height,
         activity_visible,
         composer_lines,
@@ -261,8 +261,8 @@ fn view_inspector<T: MisoTerminal>(
         },
     );
     terminal.draw_with_height(height, |frame| {
-        let areas = layout::inspector_areas(frame.area(), footer);
-        app.view(&Id::AgentInspector, frame, areas.transcript);
+        let areas = layout::subagent_areas(frame.area(), footer);
+        app.view(&Id::Transcript, frame, areas.transcript);
         app.view(&Id::ActivityRow, frame, areas.activity);
         if let Some(kind) = screen.prompt {
             app.view(&prompt_id(kind), frame, areas.prompt);

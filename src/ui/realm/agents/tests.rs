@@ -1,14 +1,12 @@
 use super::*;
 use crate::agent::protocol::AgentError;
 use crate::agent::types::{RunOutcome, Session};
-use crate::identity::Same;
 use crate::ui::realm::components::agent_rows::AgentRows;
 use crate::ui::store::test_support::{
     LiveFixture, child_with_outcome, deliver, publish_child, with_outcome,
 };
-use crate::ui::store::ui::{UiAction, inspected, verbosity};
+use crate::ui::store::ui::{UiAction, inspected};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::InspectorView;
 use ratatui::text::Line;
 use std::sync::Arc;
 
@@ -56,18 +54,6 @@ impl World {
 
     fn inspect(&self, id: uuid::Uuid) {
         self.ui.borrow_mut().dispatch(UiAction::Inspect(Some(id)));
-    }
-
-    fn inspector_props(&self, tick: usize) -> Option<InspectorProps> {
-        let viewed = self.ui.borrow().select(inspected);
-        inspector_props(
-            self.agent.borrow().state(),
-            viewed,
-            80,
-            tick,
-            &UiTheme::default(),
-            self.ui.borrow().select(verbosity),
-        )
     }
 }
 
@@ -331,75 +317,6 @@ fn render_cache_is_invalidated_by_a_new_session_version_and_by_tool_progress() {
         !Arc::ptr_eq(&second, &draw(&world, 0)),
         "a new Session version must invalidate the cached render"
     );
-}
-
-// -- inspector ----------------------------------------------------------
-
-/// The rows of the inspector drawn at 80x24, or `None` if it is not open.
-fn inspector_rows(world: &World) -> Option<Vec<String>> {
-    use ratatui::{Terminal, backend::TestBackend};
-    let props = world.inspector_props(0)?;
-    let mut inspector = InspectorView::default();
-    inspector.apply_props(props);
-    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-    terminal
-        .draw(|frame| inspector.draw(0, frame.area(), frame))
-        .unwrap();
-    let buffer = terminal.backend().buffer();
-    Some(
-        (0..24)
-            .map(|y| {
-                (0..80)
-                    .map(|x| buffer[(x, y)].symbol())
-                    .collect::<String>()
-                    .trim_end()
-                    .to_string()
-            })
-            .collect(),
-    )
-}
-
-#[test]
-fn inspector_rows_is_none_when_nothing_is_open() {
-    assert!(inspector_rows(&World::new()).is_none());
-}
-
-#[test]
-fn inspector_rows_surfaces_a_stored_error_for_a_known_child() {
-    let mut world = World::new();
-    let mut child = world.child("general");
-    let id = child.id();
-    world.publish(child.clone());
-    child.live_mut().set_error(AgentError::Other("boom".into()));
-    world.publish(child);
-
-    world.inspect(id);
-    let rows = inspector_rows(&world).expect("inspector is open");
-
-    let error_line = rows.into_iter().rfind(|row| !row.is_empty());
-    assert!(
-        error_line.is_some_and(|line| line.contains("boom")),
-        "a known child's error should surface in its inspector frame"
-    );
-}
-
-#[test]
-fn inspector_props_ignore_the_tick_for_a_settled_child_and_keep_it_for_a_running_one() {
-    let mut world = World::new();
-    let running = world.child("general");
-    let settled = child_with_outcome(&world.root(), "done-agent", completed());
-    world.publish(running.clone());
-    world.publish(settled.clone());
-
-    world.inspect(settled.id());
-    let at_0 = world.inspector_props(0).unwrap();
-    let at_2 = world.inspector_props(2).unwrap();
-    assert!(at_0.same(&at_2), "idle ticks must not change settled props");
-
-    world.inspect(running.id());
-    let at_0 = world.inspector_props(0).unwrap();
-    let at_2 = world.inspector_props(2).unwrap();
-    assert!(!at_0.same(&at_2), "a running child's title pulses");
 }
 
 // -- picker items ---------------------------------------------------------

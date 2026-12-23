@@ -7,17 +7,17 @@ export type PromptKind = 'Approval' | 'Question';
 export type PromptBand = { kind: PromptKind; rows: number };
 
 /** What fills the frame under the prompt band. */
-export type Base = 'Root' | { Inspector: string } | 'Permissions';
+export type Base = 'Root' | { Subagent: string } | 'Permissions';
 
 /** Who receives keys. */
-export type Keys = 'Composer' | 'Inspector' | 'Permissions' | { Prompt: PromptKind };
+export type Keys = 'Composer' | 'Permissions' | { Prompt: PromptKind };
 
 export type Screen = { base: Base; prompt: PromptBand | null; keys: Keys };
 
 /**
  * Selector: the Screen for the published Session (`null` before the first publish), the child
- * the inspector views, whether the permissions panel is open and the prompt band. An inspector
- * whose child the Session no longer lists is the root.
+ * being viewed, whether the permissions panel is open and the prompt band. A view of a child
+ * the Session no longer lists is the root.
  */
 export function screen(
   session: Session | null,
@@ -27,7 +27,7 @@ export function screen(
 ): Screen {
   const base: Base =
     inspecting !== null && lists_child(session, inspecting)
-      ? { Inspector: inspecting }
+      ? { Subagent: inspecting }
       : permissions_open
         ? 'Permissions'
         : 'Root';
@@ -35,13 +35,11 @@ export function screen(
     ? { Prompt: prompt.kind }
     : base === 'Permissions'
       ? 'Permissions'
-      : base === 'Root'
-        ? 'Composer'
-        : 'Inspector';
+      : 'Composer';
   return { base, prompt, keys };
 }
 
-// The flattened fixture Session lists no children, so no inspector is ever valid.
+// The flattened fixture Session lists no children, so no child's view is ever valid.
 function lists_child(_session: Session | null, _child: string): boolean {
   return false;
 }

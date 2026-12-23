@@ -1,0 +1,221 @@
+//! Where the Transcript is read from, and the rows that show there.
+//!
+//! Derived from OpenAI Codex, `codex-rs/tui/src/transcript_view.rs` at commit af74524125
+//! (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: entries are the blocks of a Session's
+//! turns, named by id and never by index, and an anchor names a line of its block rather than an
+//! offset into all of it. History pages, snapshots, find and disclosure are left out.
+
+use super::text::TextLayout;
+use crate::agent::types::{ItemId, TurnId};
+use crate::ui::views::projection::separator_rows;
+use ratatui::text::Line;
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Position {
+    /// The newest rows show, and new output moves the view.
+    #[default]
+    Latest,
+    /// The text at the anchor stays at the top, whatever arrives.
+    Reading(Anchor),
+}
+
+/// The text at the top of a view, named so that it is found again after the Session or the width
+/// changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Anchor {
+    entry: EntryKey,
+    turn_index: usize,
+    /// Whether delivery could still move the entry behind later turns.
+    movable: bool,
+    place: Place,
+    /// The entry after it, held instead if this one moves away or is gone.
+    next: Option<EntryKey>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum EntryKey {
+    /// A Subagent's Delegated Assignment.
+    Assignment,
+    Turn {
+        turn: TurnId,
+        /// The block's first Item; `None` for a block that stands for its whole turn.
+        item: Option<ItemId>,
+    },
+    /// A Subagent's error.
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// The blank row above the entry.
+    Above,
+    /// A byte of one of the entry's lines: lines cut to the width change length with it, so an
+    /// offset into the whole entry would slide.
+    Text { line: usize, byte: usize },
+}
+
+/// One block of the transcript, laid out.
+pub(super) struct Entry {
+    pub(super) key: EntryKey,
+    /// The index of the entry's turn; the number of turns for what follows them all.
+    pub(super) turn_index: usize,
+    pub(super) movable: bool,
+    /// Drawn right under the entry before it.
+    pub(super) joined: bool,
+    pub(super) layout: Arc<TextLayout>,
+}
+
+struct Placed {
+    entry: Entry,
+    /// The row of the whole transcript where the entry, blank row included, starts.
+    top: usize,
+    gap: usize,
+}
+
+impl Placed {
+    fn height(&self) -> usize {
+        self.gap + self.entry.layout.rows().len()
+    }
+}
+
+/// A Session's text at one width: every entry, in drawn order.
+#[derive(Default)]
+pub(crate) struct TranscriptLayout {
+    entries: Vec<Placed>,
+    height: usize,
+}
+
+impl TranscriptLayout {
+    pub(super) fn new(entries: impl Iterator<Item = Entry>) -> Self {
+        let mut laid = Self::default();
+        for entry in entries {
+            let rows = entry.layout.rows().len();
+            let gap = separator_rows(entry.joined, laid.height > 0, rows);
+            let top = laid.height;
+            laid.height += gap + rows;
+            laid.entries.push(Placed { entry, top, gap });
+        }
+        laid
+    }
+
+    /// The entries' layouts. One that did not change is the same allocation as before.
+    #[cfg(test)]
+    pub(crate) fn layouts(&self) -> impl Iterator<Item = &Arc<TextLayout>> {
+        self.entries.iter().map(|placed| &placed.entry.layout)
+    }
+
+    /// The rows a view `height` tall shows at `position`.
+    pub(crate) fn rows(&self, position: Position, height: u16) -> Vec<Line<'static>> {
+        let top = self.top(position, height);
+        let first = self.index_at(top);
+        let blank = Line::default();
+        let skipped = self.entries.get(first).map_or(0, |placed| top - placed.top);
+        self.entries[first..]
+            .iter()
+            .flat_map(|placed| {
+                std::iter::repeat_n(&blank, placed.gap).chain(placed.entry.layout.rows())
+            })
+            .skip(skipped)
+            .take(usize::from(height))
+            .cloned()
+            .collect()
+    }
+
+    /// The Position `rows` rows down from `position`, up when negative. Reaching the end follows
+    /// the output again.
+    pub(crate) fn scroll(&self, position: Position, height: u16, rows: isize) -> Position {
+        let end = self.end(height);
+        let top = self.top(position, height).saturating_add_signed(rows);
+        if top >= end {
+            Position::Latest
+        } else {
+            Position::Reading(self.anchor_at(top))
+        }
+    }
+
+    /// Whether there are rows under the view.
+    pub(crate) fn more_below(&self, position: Position, height: u16) -> bool {
+        self.top(position, height) < self.end(height)
+    }
+
+    /// The top row of a view that shows the last row.
+    fn end(&self, height: u16) -> usize {
+        self.height.saturating_sub(usize::from(height))
+    }
+
+    fn top(&self, position: Position, height: u16) -> usize {
+        let end = self.end(height);
+        match position {
+            Position::Latest => end,
+            Position::Reading(anchor) => self.row_of(anchor).map_or(end, |row| row.min(end)),
+        }
+    }
+
+    /// The entry holding `row`: the last to start at or above it, as entries that draw nothing
+    /// share their start with the next.
+    fn index_at(&self, row: usize) -> usize {
+        self.entries
+            .partition_point(|placed| placed.top <= row)
+            .saturating_sub(1)
+    }
+
+    /// The anchor of a row above the end, so an entry holds it.
+    fn anchor_at(&self, row: usize) -> Anchor {
+        let index = self.index_at(row);
+        let Placed { entry, top, gap } = &self.entries[index];
+        let place = match (row - top).checked_sub(*gap) {
+            None => Place::Above,
+            Some(text_row) => {
+                let (line, byte) = entry.layout.line_of(entry.layout.offset_at(text_row, 0));
+                Place::Text { line, byte }
+            }
+        };
+        let next = self.entries[index + 1..]
+            .iter()
+            .find(|placed| !placed.entry.movable && placed.height() > 0)
+            .map(|placed| placed.entry.key);
+        Anchor {
+            entry: entry.key,
+            turn_index: entry.turn_index,
+            movable: entry.movable,
+            place,
+            next,
+        }
+    }
+
+    /// The row an anchor names, or `None` when nothing is left where it was.
+    fn row_of(&self, anchor: Anchor) -> Option<usize> {
+        let find = |key| {
+            self.entries
+                .iter()
+                .position(|placed| placed.entry.key == key)
+        };
+        // Delivery moves a result only to a later place.
+        let stayed = find(anchor.entry).filter(|&index| {
+            !(anchor.movable && self.entries[index].entry.turn_index > anchor.turn_index)
+        });
+        let from = stayed.or_else(|| anchor.next.and_then(find)).or_else(|| {
+            self.entries
+                .iter()
+                .position(|placed| placed.entry.turn_index >= anchor.turn_index)
+        })?;
+        // A folded repeat draws nothing, so what follows it is held.
+        let index = from
+            + self.entries[from..]
+                .iter()
+                .position(|placed| placed.height() > 0)?;
+        let Placed { entry, top, gap } = &self.entries[index];
+        let within = match anchor.place {
+            Place::Above => 0,
+            Place::Text { line, byte } if stayed == Some(index) => {
+                gap + entry
+                    .layout
+                    .position_of(entry.layout.offset_of(line, byte))
+                    .0
+            }
+            Place::Text { .. } => *gap,
+        };
+        Some(top + within)
+    }
+}

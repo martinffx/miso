@@ -271,7 +271,8 @@
               "docs/ui-architecture.md",
               ".agent/skills/miso-development/references/ui-components.md",
               "design/storybook/src/store/screen.ts",
-              "design/storybook/README.md"
+              "design/storybook/README.md",
+              "docs/adr/0014-react-style-components-stores-and-a-frame-tick.md"
             ],
             "delete": [
               "src/ui/realm/components/inspector.rs",
@@ -717,7 +718,7 @@
           "inputs": [
             "Codex source at commit af74524125 in ~/code/codex, read with git show: codex-rs/tui/src/transcript_view/selection.rs and snapshot.rs"
           ],
-          "description": "a selection over a pinned snapshot (a Session clone plus the visible layouts): drag, word and line units, extending past an edge, rewrap on resize, selected text. One commit with T11, T12 and T13.",
+          "description": "a selection over a pinned snapshot (a Session clone plus the visible layouts): drag, word and line units, extending past an edge, rewrap on resize, selected text. One commit with T11, T12 and T13. TextLayout gains text(), and next_grapheme if a drag's end includes the cell under it; a test asserts the exact source text of the T3 range test, hard breaks as newlines.",
           "files": {
             "reuse": [
               "src/ui/views/transcript/text.rs",
@@ -729,7 +730,8 @@
               "src/ui/views/transcript/snapshot.rs"
             ],
             "modify": [
-              "src/ui/views/transcript.rs"
+              "src/ui/views/transcript.rs",
+              "src/ui/views/transcript/text.rs"
             ],
             "delete": []
           },
@@ -834,7 +836,7 @@
             "design.md on keyboard selection and Keys::Transcript",
             "Codex source at commit af74524125 in ~/code/codex, read with git show: codex-rs/tui/src/transcript_view/select_mode.rs and its motion and yank files"
           ],
-          "description": "transcript.select (Ctrl+Space) and Keys::Transcript. Find and select mode are one enum in the store slice. Motions per the design; Enter copies and leaves, Esc leaves, Ctrl+C goes to the Interrupter. The action does nothing in Scrollback Mode.",
+          "description": "transcript.select (Ctrl+Space) and Keys::Transcript. Find and select mode are one enum in the store slice. Motions per the design; Enter copies and leaves, Esc leaves, Ctrl+C goes to the Interrupter. The action does nothing in Scrollback Mode. TextLayout gains previous_grapheme, and next_grapheme if T12 did not add it, each with its tests.",
           "files": {
             "reuse": [
               "src/ui/realm/interrupt.rs",
@@ -861,7 +863,8 @@
               "design/storybook/src/components/transcript.tsx",
               "design/storybook/src/components/transcript.stories.tsx",
               "design/storybook/src/components/mode_line.stories.tsx",
-              "design/storybook/README.md"
+              "design/storybook/README.md",
+              "src/ui/views/transcript/text.rs"
             ],
             "delete": []
           },

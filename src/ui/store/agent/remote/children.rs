@@ -1,6 +1,6 @@
 //! The remote store's children: each child the root runs is its own Session feed, folded
 //! into a copy of its own, and the copies are listed in the root copy's live state. The children
-//! slice, the Agent Rows and the inspector then read them there.
+//! slice, the Agent Rows and the Transcript then read them there.
 //!
 //! The root announces a child (`ChildStarted`) before the child's lines arrive, and ends it
 //! (`ChildEnded`) after the child's last update: the copy stays listed, settled with the outcome.

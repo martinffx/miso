@@ -1,5 +1,7 @@
 use super::*;
-use crate::ui::realm::components::inspector::AgentInspector;
+use crate::ui::realm::components::transcript::Transcript;
+use crate::ui::store::ui::{inspected, transcript_position};
+use crate::ui::views::transcript::position::Position;
 use tuirealm::component::AppComponent;
 use tuirealm::event::{Event, Key, KeyEvent};
 
@@ -14,7 +16,7 @@ pub(super) fn above_composer(frame: &str) -> String {
 }
 
 /// A key in a Subagent's view as the Application routes it: to the Composer, which has the keys,
-/// and, for PgUp, PgDn and Enter, to the inspector, which is subscribed to them. The Composer
+/// and, for PgUp, PgDn and Enter, to the Transcript, which is subscribed to them. The Composer
 /// sees it first, as it does in the Application.
 pub(super) fn key_in_view(harness: &mut UiHarness, code: Key) {
     // The window height is known from the frame before it.
@@ -24,7 +26,7 @@ pub(super) fn key_in_view(harness: &mut UiHarness, code: Key) {
         let event = Event::Keyboard(KeyEvent::from(code));
         harness
             .model
-            .component_mut::<AgentInspector>(Id::AgentInspector)
+            .component_mut::<Transcript>(Id::Transcript)
             .unwrap()
             .on(&event);
     }
@@ -310,6 +312,49 @@ fn a_wake_with_an_inspector_scroll_and_a_resize_draws_exactly_once() {
         body.iter().any(|row| row.contains("transcript line 30")),
         "the one draw is already anchored at the end: {body:?}"
     );
+}
+
+#[test]
+fn the_frames_tick_follows_a_held_view_that_was_drawn_to_its_end() {
+    use tuirealm::event::Key;
+    let mut harness = inspector_on_a_long_transcript(12);
+    harness.frame();
+    key_in_view(&mut harness, Key::PageUp);
+    harness.frame();
+    // A taller terminal has the held view reach the end.
+    harness.model.terminal.as_mut().unwrap().screen_height = Some(60);
+    harness.frame();
+    harness.tick();
+
+    let child = harness.model.ui.borrow().select(inspected).unwrap();
+    let later = (1..=60)
+        .map(|line| format!("later line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    harness.update_child(child, |child| {
+        child
+            .turns_mut_for_test()
+            .push(assistant_turn(&later, TurnStatus::Finalized));
+    });
+
+    // The Agent Row quotes the latest line too, so only the transcript counts.
+    let frame = harness.frame();
+    assert!(above_composer(&frame).contains("later line 60"), "{frame}");
+}
+
+#[test]
+fn a_new_session_reads_from_its_latest_output() {
+    use tuirealm::event::Key;
+    let mut harness = inspector_on_a_long_transcript(12);
+    harness.frame();
+    key_in_view(&mut harness, Key::PageUp);
+    let position = |harness: &UiHarness| harness.model.ui.borrow().select(transcript_position);
+    assert_ne!(position(&harness), Position::Latest);
+
+    harness.root(Session::new());
+    harness.frame();
+
+    assert_eq!(position(&harness), Position::Latest);
 }
 
 #[test]

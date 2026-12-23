@@ -8,20 +8,20 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | --- | --- |
 | `Memo`, `ScrollList` (miso-free kit) | `src/ui/component/memo.rs`, `src/ui/component/scroll_list.rs` |
 | `AgentStore` (pinned root, named actions that send each `Command`, Agent-gone error; slices: `prompts.rs`, `children.rs`, `submission.rs`) | `src/ui/store/agent.rs`, `src/ui/store/agent/` |
-| `UiStore` (reducer: `UiState`, `UiAction`, selectors) | `src/ui/store/ui.rs` (picker slice: `ui/picker.rs`) |
+| `UiStore` (reducer: `UiState`, `UiAction`, selectors) | `src/ui/store/ui.rs` (picker slice: `ui/picker.rs`; transcript slice: `ui/transcript.rs`) |
 | `Shared<S>` handle | `src/ui/store.rs` |
 | `Screen { base, prompt, keys, agent_list, modal_picker }` | `src/ui/store/screen.rs` |
 | Derived turn summary (`shown_turn`, `TurnState`) | `src/ui/store/turn.rs` |
 | Frame steps (free functions gated on their slice; `steps::apply`) | `src/ui/realm/steps.rs`, `steps/` |
 | Props and row-building over the Session, and the pure helpers they use (`projection/`, `text.rs`, `footer.rs`, `agent_header.rs`, `thinking_indicator.rs`, `mcp_status.rs`); `views` imports nothing from `realm` | `src/ui/views/` (`checklist.rs` has the `Memo` example) |
-| Components and their selectors (`checklist_props`, `activity_props`, `status_bar_props`, `mode_line_props`, `agent_rows`) | `src/ui/realm/components/` (`todos.rs`, `activity.rs`, `status_bar.rs`, `mode_line.rs`, `stream_section.rs`, `agent_rows.rs`, `mcp_status.rs`, `inspector.rs`, `config_prompt.rs`, `permissions.rs`, `permission_prompt.rs`, `question_prompt.rs`, `global_events.rs`, `composer.rs`, `picker.rs`) |
+| Components and their selectors (`checklist_props`, `activity_props`, `status_bar_props`, `mode_line_props`, `agent_rows`) | `src/ui/realm/components/` (`todos.rs`, `activity.rs`, `status_bar.rs`, `mode_line.rs`, `stream_section.rs`, `agent_rows.rs`, `mcp_status.rs`, `transcript.rs`, `config_prompt.rs`, `permissions.rs`, `permission_prompt.rs`, `question_prompt.rs`, `global_events.rs`, `composer.rs`, `picker.rs`); `viewed_agent.rs` holds what the Composer does with the Viewed Agent |
 | Runtime: terminal, Application, store handles, clock, the 16 ms frame loop (`begin_frame`, `observe_agent`, `observe_session`, `prepare_frame`, `sync_focus`, `view`); startup metadata; mounting | `src/ui/realm/run.rs`, `run/build.rs`, `run/startup.rs` |
 | App view (`Measure`, `measure`, `view`) and the root layout (`Layout`) | `src/ui/realm/app.rs`, `src/ui/realm/layout.rs` |
 | Interrupt order (`interrupt_action`, `Interrupter`) | `src/ui/realm/interrupt.rs` |
 | Picker: Composer Pickers (`/`, `@`) and Modals (help, agents, models, modes, themes, providers; take the keys from the Screen) | `src/ui/realm/components/picker.rs`, `picker/composer_picker.rs`, `picker/modal.rs` |
 | `UiMsg` (only `Tick`), `Id`, `RealmApp` (`NoUserEvent`: no custom user event) | `src/ui/realm/types.rs` |
 | Prompt queue and ownership types (`PromptQueue`, `PromptHead`, `Owner`, `WaitingKind`; held by the Agent Store's prompts slice) | `src/ui/store/agent/prompt_queue.rs`; the interrupt a prompt takes is `prompt_interrupt` in `src/ui/realm/interrupt.rs` |
-| Child sessions and the inspector's state | the children are the Agent Store's (`src/ui/store/agent/children.rs`); the inspected child is a UI Store fact; `src/ui/realm/agents.rs` holds the pure picker rows, Agent Row order and inspector props |
+| Child sessions and the Transcript | the children are the Agent Store's (`src/ui/store/agent/children.rs`); the inspected child and the Transcript's Position are UI Store facts; `src/ui/realm/agents.rs` holds the pure picker rows and Agent Row order; the layout and Position types are in `src/ui/views/transcript/` |
 | Theme | `src/ui/theme.rs`; the active theme is a UI Store fact (`ActiveTheme`) that components read in their draw and the Composer selects it too |
 | Composer Store: each agent's draft (text, cursor, kind and argument hint) and Composer History, which is main's alone; every writer of a draft goes through it | `src/ui/store/composer.rs` (`history.rs`) |
 | TextEditor: the plain editing core the Composer and the prompt notes share | `src/ui/realm/components/text_editor.rs` |

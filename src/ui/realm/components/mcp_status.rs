@@ -18,7 +18,7 @@ use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
 
 /// Selects the root's MCP state in its draw and when measured; the rows are a `Memo` keyed on it.
-/// The Agent Inspector does not draw it: the state belongs to the root.
+/// A Viewed Subagent's view does not draw it: the state belongs to the root.
 pub(crate) struct McpStatusRows {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,

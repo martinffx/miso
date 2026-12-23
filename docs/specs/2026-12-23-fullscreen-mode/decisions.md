@@ -42,5 +42,35 @@ Corrections approved by the human before the run started, then Unattended Decisi
 ## `design.md`: Position ownership and two delivery rows disagreed with `plan.json`
 
 - **Answer:** `design.md` now says that the UI Store's transcript slice owns the Position, and lists T3-T5 and T11-T13 as one commit each.
-- **Why:** `plan.json` T5 and T13 and ADR-0014 already put the Position there, and "Before the run" already sets the commits. PR 2 is built from this text.
+- **Why:** `plan.json` T5 puts the Position there, as ADR-0014's store-or-local rule asks now that the Composer and the reset step use it, and "Before the run" already sets the commits. PR 2 is built from this text.
 - **Source:** Finish follow-up pass, PR 1
+
+## T3-T5: some of the text layout has no caller until selection
+
+- **Answer:** `TextLayout::text`, `next_grapheme` and `previous_grapheme` wait for the tasks that first call them: `text` in T12, the grapheme steps in T12 or T14. Their assertions move with them, so T12 must assert the exact text of T3's range test. T3 keeps the four tests its plan entry lists, asserting on offsets.
+- **Why:** T3 says its commit needs no `dead_code` allowance. A `#[cfg(test)]` or an `expect` would keep code that only tests use.
+- **Source:** Loop batch 2
+
+## T4: helpers that only tests call
+
+- **Answer:** `render_blocks_to_lines`, `RenderedBlocks` and `final_lines` move into the test files; `wrapped` in `commit.rs` now wraps the blocks, where `design.md` names `render_blocks_to_lines`. `TranscriptLayout::layouts()` stays, as `#[cfg(test)]`.
+- **Why:** production takes logical lines now. A correct cache shows only in which allocations it returns, as `RenderedSession` and `InspectorView` already prove theirs.
+- **Source:** Loop batch 2
+
+## T5: ADR-0014 names the Inspector's scroll as component-local
+
+- **Answer:** T5 also notes in ADR-0014 that the scroll position moved to the UI Store, under the same rule (miso-keds).
+- **Why:** the ADR would otherwise describe state that no longer exists.
+- **Source:** Finish review round 3, PR 1
+
+## T5: names still say Inspector, a word the glossary now avoids
+
+- **Answer:** `Base::Inspector` becomes `Base::Subagent`; the layout's `InspectorFooter`, `InspectorAreas`, `inspector_footer` and `inspector_areas`, and `view_inspector`, take `subagent` the same way. Comments, `docs/usage.md` and the Storybook mock follow, including files T5's list leaves out. Tests change only where they name one of these. Test names, helpers, files and test comments that say "inspector" stay; new tests use the glossary's terms.
+- **Why:** `AGENTS.md` forbids `_Avoid_` words in type and function names, and Subagent is already the glossary's term. Stable test names show that no test was dropped. `Base::Transcript` would mislead, because the root draws the Transcript too from T8.
+- **Source:** Loop batch 2
+
+## T5: a decision comment in `follow.rs` names the deleted `InspectorView`
+
+- **Answer:** the comment now names the Transcript in both places. Its decision, rationale and reconsider condition are unchanged. The run's rules let only reviews write `review-decision:` comments, so this edit is an exception to check in the PR.
+- **Why:** the Transcript reads the same `live().error()` of the same listed child.
+- **Source:** Loop batch 2

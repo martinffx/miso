@@ -1,4 +1,5 @@
 use super::*;
+use tuirealm::listener::EventListenerCfg;
 
 /// Drives a `Runtime<FakeTerminal>` the way the real terminal and agent loop
 /// would — through `UiMsg` and the published Session, key events routed by whichever
@@ -103,6 +104,20 @@ impl UiHarness {
             bases: Default::default(),
             fake_clock: None,
         }
+    }
+
+    /// The frame's Tick as the Application delivers it, to the focused component and the
+    /// subscribed ones. The harness listens to nothing until this asks for a Tick.
+    pub(super) fn tick(&mut self) {
+        let listener = EventListenerCfg::default().tick_interval(Duration::from_millis(1));
+        self.model.app.restart_listener(listener).unwrap();
+        let messages = self
+            .model
+            .app
+            .tick(tuirealm::application::PollStrategy::BlockCollectUpTo(1))
+            .unwrap();
+        assert!(messages.contains(&UiMsg::Tick), "{messages:?}");
+        self.model.handle_event(messages);
     }
 
     /// Handles `msg`, which the Picker then sees as the event that follows it.

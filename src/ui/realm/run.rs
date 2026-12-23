@@ -42,7 +42,7 @@ use tuirealm::application::PollStrategy;
 
 /// The frame clock: the Tick that draws.
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
-/// How long one animation phase lasts: one spinner frame, one half of the inspector title pulse.
+/// How long one animation phase lasts: one spinner frame, one half of the thinking title pulse.
 const PHASE_PERIOD: Duration = Duration::from_millis(250);
 
 pub struct Runtime<T: MisoTerminal = RealmTerminal> {
@@ -328,10 +328,10 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// The post-observe phase: prepares everything `view()` reads. Each frame runs it after
-    /// `begin_frame` and before the draw. While an Agent Inspector is open the
-    /// root Stream Section is left alone.
+    /// `begin_frame` and before the draw. While a Subagent is viewed the root
+    /// Stream Section is left alone.
     fn prepare_frame(&mut self) {
-        if matches!(self.screen().base, Base::Inspector(_)) {
+        if matches!(self.screen().base, Base::Subagent(_)) {
             return;
         }
         self.commit_stream_section();
@@ -369,7 +369,7 @@ impl<T: MisoTerminal> Runtime<T> {
     /// Plans the Stream Section and commits newly stable lines to scrollback. Each frame runs it
     /// once, after `begin_frame` and before `view()`. It is memoised on what shapes the plan, so
     /// repeating it replans nothing, and it runs outside `observe_session` because the width, the
-    /// inspector and the animation phase change without a publish.
+    /// Viewed Agent and the animation phase change without a publish.
     fn commit_stream_section(&mut self) {
         let Some(root) = self.root() else {
             return;
@@ -380,7 +380,7 @@ impl<T: MisoTerminal> Runtime<T> {
         if let Some(terminal) = self.terminal.as_mut()
             && let Err(error) = terminal.set_inspection(false)
         {
-            tracing::warn!(%error, "failed to leave agent inspector");
+            tracing::warn!(%error, "failed to leave the subagent view");
             return;
         }
         let terminal = self.terminal.as_mut();

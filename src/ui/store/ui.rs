@@ -10,6 +10,7 @@ use crate::ui::store::turn::{TurnAction, TurnState};
 use crate::ui::theme::{self, UiTheme};
 use crate::ui::views::agent_header::TickReprojectionMemo;
 use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
+use crate::ui::views::transcript::position::Position;
 use crate::ui::views::{StreamSection, Verbosity};
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
@@ -18,12 +19,14 @@ use uuid::Uuid;
 
 mod picker;
 mod stream_section;
+mod transcript;
 
 pub use picker::PickerKind;
 pub(crate) use picker::{
     PickerKey, PickerRequest, PickerRequests, modal_picker_open, picker_keys, picker_open,
     picker_opens, picker_providers,
 };
+pub(crate) use transcript::{TranscriptState, transcript_position};
 
 /// The size used until the terminal has been read, and when it cannot be.
 pub(crate) const FALLBACK_TERMINAL_SIZE: (u16, u16) = (0, 24);
@@ -147,8 +150,10 @@ pub(crate) struct UiState {
     pub turn: TurnState,
     /// The active theme, written by `/theme`, the Themes picker and `/config`.
     pub theme: ActiveTheme,
-    /// The child the inspector is showing, if it is open.
+    /// The child being viewed, `None` for main.
     pub inspected: Option<Uuid>,
+    /// Where the Transcript is read from.
+    pub transcript: TranscriptState,
     /// The Agent List has asked for the keys. The Screen gives it them only while the list shows
     /// and nothing with priority has them.
     pub list_focus: bool,
@@ -201,6 +206,7 @@ impl Default for UiState {
             turn: TurnState::default(),
             theme: ActiveTheme::default(),
             inspected: None,
+            transcript: TranscriptState::default(),
             list_focus: false,
             provider_table: Arc::new(ProviderTable::built_in()),
             model_names: Arc::new(ModelNames::default()),
@@ -259,13 +265,15 @@ pub(crate) enum UiAction {
     KeyPending(Chord),
     /// No Key Sequence is pending.
     ClearPending,
-    /// The inspector shows this child, or is closed.
+    /// Views this child, or main for `None`. Another view opens at its latest output.
     Inspect(Option<Uuid>),
+    /// The Transcript is read from here.
+    ReadFrom(Position),
     /// Down from an empty Composer: the Agent List asks for the keys.
     FocusList,
     /// The Agent List gives the keys back to the Composer.
     BlurList,
-    /// A new Session has no child to inspect.
+    /// A new Session has no child to inspect, and is read from its latest output.
     ForgetChildren,
     /// `/config`: the Config Prompt opens listing these providers, or refreshes them if open. With
     /// a tab (`/mcp`), it starts afresh on that tab, an open prompt included; without one, a prompt
@@ -459,7 +467,19 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             pending: None,
             ..state
         },
-        UiAction::Inspect(inspected) => UiState { inspected, ..state },
+        UiAction::Inspect(inspected) => UiState {
+            transcript: if inspected == state.inspected {
+                state.transcript
+            } else {
+                TranscriptState::default()
+            },
+            inspected,
+            ..state
+        },
+        UiAction::ReadFrom(position) => UiState {
+            transcript: TranscriptState { position },
+            ..state
+        },
         UiAction::FocusList => UiState {
             list_focus: true,
             ..state
@@ -470,6 +490,7 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
         },
         UiAction::ForgetChildren => UiState {
             inspected: None,
+            transcript: TranscriptState::default(),
             list_focus: false,
             ..state
         },
@@ -542,7 +563,7 @@ pub(crate) fn exit_armed(state: &UiState, now: Instant, draft: &Arc<str>) -> boo
     state.exit.is_armed_on(now, draft)
 }
 
-/// Selector: the child the inspector is showing, if it is open.
+/// Selector: the child being viewed, `None` for main.
 pub(crate) fn inspected(state: &UiState) -> Option<Uuid> {
     state.inspected
 }

@@ -28,7 +28,7 @@ export function Root({ initialNote }: { initialNote?: { option: number; text: st
   const awaiting = useUiStore((ui) => ui.awaiting);
   const exit = useUiStore((ui) => ui.exit);
 
-  // Derived each render, never stored. The mock has no inspector or permissions panel.
+  // Derived each render, never stored. The mock has no Subagent's view or permissions panel.
   const { waiting } = session;
   const current = screen(session, null, false, waiting.length > 0 ? { kind: 'Approval', rows: 0 } : null);
 

@@ -76,7 +76,7 @@ jobs:
           asset="miso-$TARGET.tar.gz"
           # `tar` fails if a licence file is missing.
           tar -czf "$asset" -C "$PWD/target/$TARGET/release" miso \
-            -C "$PWD" LICENSE -C "$PWD/crates/claude-agent" LICENSE-THIRD-PARTY
+            -C "$PWD" LICENSE LICENSE-CODEX NOTICE -C "$PWD/crates/claude-agent" LICENSE-THIRD-PARTY
           shasum -a 256 "$asset" > "$asset.sha256"
 
       - uses: actions/upload-artifact@v7

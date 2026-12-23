@@ -436,7 +436,7 @@ rest of the Session, never the whole server.
 
 While the panel is shown it has the keyboard and the Composer is hidden; any open
 picker closes. Your draft is kept and comes back when the panel goes. The panel also
-appears over the `/permissions` page and an agent inspector. A key the panel does not
+appears over the `/permissions` page and a child's view. A key the panel does not
 use is ignored, so typing can never answer a prompt by accident. Enter acts only once the command as
 shown (the first 12 lines of a longer one, plus the rules that Run and always allow
 would store) has been drawn and 300 ms have passed since the last early Enter, digit
