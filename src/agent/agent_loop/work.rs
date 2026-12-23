@@ -10,9 +10,8 @@
 
 use super::assistant_turns;
 use super::provider_call::{AfterEvent, CallOutcome, CallStage, ProviderCall};
-use super::send_error;
 use super::user_shell::UserShells;
-use crate::agent::definitions::AgentCatalog;
+use super::{LoopEnv, send_error};
 use crate::agent::live_session::LiveSession;
 use crate::agent::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use crate::agent::protocol::{AgentError, SubmissionId};
@@ -20,10 +19,8 @@ use crate::agent::types::event::{LiveDelta, SessionDraft};
 use crate::agent::types::{
     InterruptCause, ItemId, LiveChange, Session, ToolItemStatus, ToolKind, TurnId, UserTurnStatus,
 };
-use crate::config::ToolLimits;
 use crate::tool::context::ToolProgress;
 use crate::tool::{Scheduler, SchedulerEvent, ToolInvocation, ToolRegistry};
-use std::sync::Arc;
 
 /// Whether a turn is in progress, as the calling stage knows it. Background
 /// children do not count: they never hold the loop's provider.
@@ -143,23 +140,13 @@ pub(super) struct Work {
     /// The turn is interrupted once its admitted tools settle: a response that overflowed its
     /// limits ended with calls still open.
     deferred_interrupt: bool,
-    /// What a User Turn's file references and Skills are read with. `/reload` swaps both.
-    limits: ToolLimits,
-    catalog: Option<Arc<AgentCatalog>>,
 }
 
 impl Work {
     /// Work with nothing in flight; the start latch is open when `session` already has a User Turn (or
     /// a fresh assignment) to start.
-    pub(super) fn new(
-        scheduler: Scheduler,
-        session: &Session,
-        limits: ToolLimits,
-        catalog: Option<Arc<AgentCatalog>>,
-    ) -> Self {
+    pub(super) fn new(scheduler: Scheduler, session: &Session) -> Self {
         Self {
-            limits,
-            catalog,
             scheduler,
             materialization: None,
             submission: None,
@@ -216,11 +203,9 @@ impl Work {
         self.submission = Some(submission_id);
     }
 
-    /// Swaps in the reloaded limits and catalog for future tool invocations and User Turns.
-    pub(super) fn reload(&mut self, limits: &ToolLimits, catalog: Arc<AgentCatalog>) {
+    /// Swaps in reloaded limits for future tool invocations.
+    pub(super) fn reload_limits(&mut self, limits: &crate::config::ToolLimits) {
         self.scheduler.update_limits(limits);
-        self.limits = limits.clone();
-        self.catalog = Some(catalog);
     }
 
     // --- reading ---
@@ -525,6 +510,7 @@ impl Work {
     /// re-reads the latch.
     pub(super) fn prepare_user_turn(
         &mut self,
+        env: &LoopEnv,
         registry: &ToolRegistry,
         live: &mut LiveSession,
         turn_id: TurnId,
@@ -557,7 +543,7 @@ impl Work {
             .materialization
             .as_mut()
             .expect("materialization coordinator was initialized")
-            .prepare_with_catalog(turn, registry, &self.limits, self.catalog.as_deref());
+            .prepare_with_catalog(turn, registry, &env.tool_limits, env.catalog.as_deref());
         for invocation in update.invocations {
             self.scheduler.admit_user_materialization(invocation);
         }

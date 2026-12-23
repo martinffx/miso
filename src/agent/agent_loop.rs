@@ -404,12 +404,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         rules: Arc::new(rules.clone()),
     };
     let mut state = LoopState {
-        work: Work::new(
-            scheduler,
-            live.session(),
-            env.tool_limits.clone(),
-            env.catalog.clone(),
-        ),
+        work: Work::new(scheduler, live.session()),
         saves: SaveQueue::new(config_follow),
         call: ProviderCall::new(models),
         choice,

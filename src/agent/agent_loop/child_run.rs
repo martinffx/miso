@@ -269,7 +269,7 @@ impl ChildRun {
             return Ok(());
         }
         match accept_message(live, message, env.catalog.as_deref())? {
-            Some(turn_id) => work.prepare_user_turn(registry, live, turn_id, true),
+            Some(turn_id) => work.prepare_user_turn(env, registry, live, turn_id, true),
             None => {
                 work.resync(live.session());
                 Ok(())

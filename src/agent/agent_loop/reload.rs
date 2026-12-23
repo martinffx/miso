@@ -96,7 +96,7 @@ pub(super) async fn apply<P: Provider + Send + Sync + 'static>(
     {
         tracing::warn!(%error, "subagent coordinator did not take the reloaded values");
     }
-    work.reload(&reload.tool_limits, reload.context.agents.clone());
+    work.reload_limits(&reload.tool_limits);
     let pending_model = choice.apply_reloaded(
         reload.prompt_modes,
         &config,
