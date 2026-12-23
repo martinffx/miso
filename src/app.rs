@@ -13,6 +13,7 @@ use crate::ui::realm::{LoadWarning, PermissionsOverview, Runtime, StartupSelecti
 use crate::ui::store::AgentStore;
 use crate::ui::store::ui::DisplayMode;
 use crate::ui::theme::UiTheme;
+use crate::ui::views::exit_summary::ResumableSession;
 
 /// The UI for a run: the theme, the Agent Catalog the Picker lists and what the banner and panels
 /// show.
@@ -73,11 +74,11 @@ fn selection_metadata(
 
 impl MisoUi {
     /// Runs the UI until the user quits, then says which root Session can be resumed.
-    pub async fn run(
+    pub(crate) async fn run(
         self,
         agent: AgentStore,
         quit: Arc<std::sync::atomic::AtomicBool>,
-    ) -> io::Result<Option<uuid::Uuid>> {
+    ) -> io::Result<Option<ResumableSession>> {
         let theme = self.theme;
         let selection_metadata = self.selection_metadata;
         let catalog = self.catalog;

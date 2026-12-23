@@ -7,6 +7,16 @@ use crate::ui::realm::LoadWarning;
 use crate::ui::views::text::SafeText;
 use ratatui::text::Line;
 
+/// The Miso logo, drawn by the startup banner and the exit summary.
+pub(super) const LOGO: [&str; 6] = [
+    "███╗   ███╗██╗███████╗ ██████╗",
+    "████╗ ████║██║██╔════╝██╔═══██╗",
+    "██╔████╔██║██║███████╗██║   ██║",
+    "██║╚██╔╝██║██║╚════██║██║   ██║",
+    "██║ ╚═╝ ██║██║███████║╚██████╔╝",
+    "╚═╝     ╚═╝╚═╝╚══════╝ ╚═════╝",
+];
+
 /// Shown once in the startup banner: approved shell commands are not sandboxed (ADR-0001).
 const UNSANDBOXED_WARNING: &str = "Approved commands run unsandboxed with full OS authority.";
 
@@ -55,14 +65,6 @@ pub(crate) fn lines(
     load_warnings: &[LoadWarning],
     sandbox: &SandboxBanner<'_>,
 ) -> Vec<Line<'static>> {
-    const BANNER_ART: [&str; 6] = [
-        "███╗   ███╗██╗███████╗ ██████╗",
-        "████╗ ████║██║██╔════╝██╔═══██╗",
-        "██╔████╔██║██║███████╗██║   ██║",
-        "██║╚██╔╝██║██║╚════██║██║   ██║",
-        "██║ ╚═╝ ██║██║███████║╚██████╔╝",
-        "╚═╝     ╚═╝╚═╝╚══════╝ ╚═════╝",
-    ];
     let details = [
         format!("version: {}", env!("CARGO_PKG_VERSION")),
         format!("provider: {provider}"),
@@ -72,7 +74,7 @@ pub(crate) fn lines(
         String::new(),
     ];
 
-    let mut lines = BANNER_ART
+    let mut lines = LOGO
         .into_iter()
         .zip(details)
         .map(|(art, detail)| {
@@ -119,6 +121,27 @@ pub(crate) fn lines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_logo_is_drawn_beside_the_selection_details() {
+        let text = banner_text(&SandboxStatus::Off);
+
+        let version = format!(
+            "███╗   ███╗██╗███████╗ ██████╗   │  version: {}",
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(
+            text[1..7],
+            [
+                version.as_str(),
+                "████╗ ████║██║██╔════╝██╔═══██╗  │  provider: openai",
+                "██╔████╔██║██║███████╗██║   ██║  │  model: gpt",
+                "██║╚██╔╝██║██║╚════██║██║   ██║  │  cwd: .",
+                "██║ ╚═╝ ██║██║███████║╚██████╔╝  │  theme: default",
+                "╚═╝     ╚═╝╚═╝╚══════╝ ╚═════╝   │",
+            ]
+        );
+    }
 
     #[test]
     fn a_skill_that_failed_to_load_is_named_in_the_banner() {

@@ -173,7 +173,8 @@ fn a_root_with_turns_is_resumable_on_exit() {
     session.turns_mut_for_test().push(user_turn("hello"));
     let id = harness.root(session);
 
-    assert_eq!(harness.model.resumable_session(), Some(id));
+    let resumable = harness.model.resumable_session();
+    assert_eq!(resumable.map(|session| session.id), Some(id));
 }
 
 #[test]

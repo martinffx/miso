@@ -61,7 +61,7 @@ pub fn status_bar_line(
 /// Spaces kept between the left and right sides, and after the right side.
 const GAP: usize = 2;
 const MARGIN: usize = 1;
-const SEPARATOR: &str = " · ";
+pub(super) const SEPARATOR: &str = " · ";
 
 /// The Status Bar's parts; each optional one can be dropped to fit a narrow row.
 struct StatusParts {
@@ -95,28 +95,13 @@ impl StatusParts {
             _ => (None, None),
         };
         let has_usage = !usage.is_empty();
-        let tokens = usage.tokens;
         Self {
             model: safe(model.rsplit('/').next().unwrap_or(model)),
             branch,
             diff,
             context: has_usage.then(|| context_span(usage, theme)).flatten(),
-            totals: has_usage.then(|| {
-                Span::styled(
-                    format!(
-                        "↑{} ↓{}",
-                        format_tokens(tokens.input),
-                        format_tokens(tokens.output)
-                    ),
-                    theme.primary,
-                )
-            }),
-            cached: has_usage.then(|| {
-                Span::styled(
-                    format!("⟳{}", format_tokens(tokens.cached)),
-                    theme.secondary,
-                )
-            }),
+            totals: has_usage.then(|| Span::styled(format_totals(usage), theme.primary)),
+            cached: has_usage.then(|| Span::styled(format_cached(usage), theme.secondary)),
             cost: has_usage
                 .then(|| format_cost(usage))
                 .flatten()
@@ -232,6 +217,20 @@ fn shorten(text: &str, room: usize) -> String {
         out.push('…');
     }
     out
+}
+
+/// The input and output totals, as `↑12.3k ↓4.1k`.
+pub(super) fn format_totals(usage: &SessionUsage) -> String {
+    format!(
+        "↑{} ↓{}",
+        format_tokens(usage.tokens.input),
+        format_tokens(usage.tokens.output)
+    )
+}
+
+/// The cached input tokens, as `⟳8.0k`.
+pub(super) fn format_cached(usage: &SessionUsage) -> String {
+    format!("⟳{}", format_tokens(usage.tokens.cached))
 }
 
 /// A token count as `999`, `1.2k` or `3.4M`, truncated to one decimal.
