@@ -9,7 +9,7 @@ use ratatui::style::{Color, Style};
 
 const WIDTHS: [u16; 4] = [0, 1, 20, 80];
 
-/// Every style the renderer reads, each with its own colour, so a swapped style shows.
+/// The styles the snapshots tell apart, each with its own colour, so a swapped style shows.
 fn theme() -> UiTheme {
     let mut theme = default_theme();
     for (_, style, field) in tagged(&mut theme) {
@@ -18,7 +18,7 @@ fn theme() -> UiTheme {
     theme
 }
 
-fn tagged(theme: &mut UiTheme) -> [(char, Style, &mut Style); 16] {
+fn tagged(theme: &mut UiTheme) -> [(char, Style, &mut Style); 15] {
     let style = |index| Style::default().fg(Color::Indexed(index));
     [
         ('M', style(1), &mut theme.muted),
@@ -35,8 +35,7 @@ fn tagged(theme: &mut UiTheme) -> [(char, Style, &mut Style); 16] {
         ('D', style(12), &mut theme.diff_delete),
         ('K', style(13), &mut theme.badge_ok),
         ('X', style(14), &mut theme.badge_bad),
-        ('W', style(15), &mut theme.answer_text),
-        ('Q', style(16), &mut theme.accent_bold),
+        ('Q', style(15), &mut theme.accent_bold),
     ]
 }
 

@@ -6,7 +6,9 @@ use super::item::{
     project_assistant_blocks_with_live_shell_output, project_delegated_message_blocks,
     project_user_blocks,
 };
-use super::render::{content_width, display_width, prepend_blank_lines, render_blocks_to_lines};
+use super::render::{
+    ANSWER_GUTTER, content_width, display_width, prepend_blank_lines, render_blocks_to_lines,
+};
 use crate::agent::types::{Item, ReasoningItemStatus, Session, Turn, TurnStatus};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::text::sanitize_terminal_text;
@@ -647,7 +649,7 @@ fn wrapped_answer_prefix_line_count(text: &str, logical_lines: usize, width: u16
     }
 
     // Answers are paragraphs, so count rows with the same word wrap the renderer uses.
-    let width = content_width(usize::from(width), display_width("⏺ "));
+    let width = content_width(usize::from(width), display_width(ANSWER_GUTTER));
     sanitize_terminal_text(text)
         .split('\n')
         .take(logical_lines)

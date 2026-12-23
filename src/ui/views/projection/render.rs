@@ -11,6 +11,8 @@ use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
 
 const SESSION_WRAP_RIGHT_MARGIN: usize = 1;
+/// The gutter of an answer's first row.
+pub(super) const ANSWER_GUTTER: &str = "⏺ ";
 
 pub(crate) fn truncate_to_display_width(text: &str, max_width: usize) -> String {
     if max_width == 0 {
@@ -262,7 +264,7 @@ fn answer_block_lines(answer: &AnswerBlock, theme: &UiTheme) -> Vec<LogicalLine>
     answer
         .blocks
         .iter()
-        .flat_map(|block| content_block_lines(block, theme, ("⏺ ", "  "), usize::MAX).0)
+        .flat_map(|block| content_block_lines(block, theme, (ANSWER_GUTTER, "  "), usize::MAX).0)
         .collect()
 }
 
@@ -337,6 +339,7 @@ fn content_block_lines(
             let logical_lines: Vec<&str> = sanitized.split('\n').collect();
             let total_logical_lines = logical_lines.len();
             let used_logical_lines = total_logical_lines.min(remaining_logical_lines);
+            // Splitting the rejoined text gives one blank row even when no lines are left to show.
             let limited_text = logical_lines[..used_logical_lines].join("\n");
             let mut lines = text_lines(
                 limited_text
