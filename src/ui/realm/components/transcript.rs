@@ -8,7 +8,7 @@ use crate::tool::context::ToolProgress;
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{SubmissionSource, awaiting, child};
-use crate::ui::store::screen::{Keys, current};
+use crate::ui::store::screen::{Keys, Screen, current};
 use crate::ui::store::turn::SessionTurns;
 use crate::ui::store::ui::{
     DisplayMode, UiAction, display_mode, inspected, phase, terminal_size, theme,
@@ -23,7 +23,7 @@ use ratatui::text::Line;
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, Key, NoUserEvent};
+use tuirealm::event::{Event, Key, MouseButton, MouseEvent, MouseEventKind, NoUserEvent};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -35,11 +35,14 @@ use uuid::Uuid;
 const SCROLLBACK_PAGE: u16 = 10;
 /// Rows of the view a page keeps in sight in Fullscreen Mode.
 const PAGE_OVERLAP: u16 = 2;
+/// Rows one wheel event moves.
+const WHEEL_ROWS: isize = 3;
 
 /// It selects its props in its draw and reads its Position from the UI Store's transcript slice.
 /// It never has the keys: the Composer does, and the Application hands it the keys that scroll the
 /// transcript, PgUp and PgDn, and Enter, which follows the output once a message to the viewed
-/// child is sent. Home and End are the Composer's, so they never reach it.
+/// child is sent. Home and End are the Composer's, so they never reach it. It is handed the mouse
+/// too, which answers to where the last draw put the view, whoever has the keys.
 pub(crate) struct Transcript {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
@@ -93,6 +96,11 @@ struct Drawn {
     output: Output,
     /// The held Position the draw showed to the end, which the next Tick turns into `Latest`.
     reached_end: Option<Position>,
+    /// Where the pointer reaches the view, follow control included; empty in Scrollback Mode and
+    /// while a Modal has the input.
+    pointer: Rect,
+    /// The follow control's row while it has words.
+    control: Option<Rect>,
 }
 
 impl Transcript {
@@ -132,14 +140,22 @@ impl Transcript {
     /// Moves a page, `down` or up, through what the last draw showed. Before the first draw of a
     /// view, and after the viewed agent changed, there is nothing to move through.
     fn page(&mut self, down: bool) {
-        let Some(drawn) = self.drawn_view().cloned() else {
+        let Some(height) = self.drawn_view().map(|drawn| drawn.height) else {
             return;
         };
         let rows = match self.display_mode() {
             DisplayMode::Scrollback => SCROLLBACK_PAGE,
-            DisplayMode::Fullscreen => drawn.height.saturating_sub(PAGE_OVERLAP).max(1),
+            DisplayMode::Fullscreen => height.saturating_sub(PAGE_OVERLAP).max(1),
         };
         let rows = isize::try_from(rows).unwrap_or(isize::MAX);
+        self.scroll(if down { rows } else { -rows });
+    }
+
+    /// Moves `rows` down, or up when negative, through what the last draw of this view showed.
+    fn scroll(&mut self, rows: isize) {
+        let Some(drawn) = self.drawn_view().cloned() else {
+            return;
+        };
         let from = self.position();
         let pane = match drawn.viewed {
             None => &mut self.root,
@@ -148,18 +164,40 @@ impl Transcript {
         let Some(layout) = pane.cache.laid_out() else {
             return;
         };
-        let to = layout.scroll(from, drawn.height, if down { rows } else { -rows });
+        let to = layout.scroll(from, drawn.height, rows);
         if from == Position::Latest {
             pane.held_since = Some(drawn.output);
         }
         self.read_from(to);
     }
 
+    /// The wheel over the view scrolls it, and a left press on the follow control follows.
+    fn point(&mut self, mouse: MouseEvent) {
+        let Some(drawn) = self.drawn_view() else {
+            return;
+        };
+        let at = (mouse.column, mouse.row).into();
+        let over = drawn.pointer.contains(at);
+        let on_control = drawn.control.is_some_and(|row| row.contains(at));
+        match mouse.kind {
+            MouseEventKind::ScrollUp if over => self.scroll(-WHEEL_ROWS),
+            MouseEventKind::ScrollDown if over => self.scroll(WHEEL_ROWS),
+            MouseEventKind::Down(MouseButton::Left) if on_control => {
+                self.read_from(Position::Latest);
+            }
+            _ => {}
+        }
+    }
+
     /// Whether the Composer has the keys, so a key that reaches the Transcript too is its own: a
     /// prompt or a Modal that has them owns PgUp and PgDn itself.
     fn composer_has_keys(&self) -> bool {
+        self.screen().keys == Keys::Composer
+    }
+
+    fn screen(&self) -> Screen {
         let agent = self.agent.borrow();
-        self.ui.borrow().select(|ui| current(&agent, ui).keys) == Keys::Composer
+        self.ui.borrow().select(|ui| current(&agent, ui))
     }
 
     /// Whether a message to the viewed child was just sent and awaits its answer.
@@ -243,6 +281,7 @@ impl Component for Transcript {
         }
         let position = self.position();
         let theme = self.ui.borrow().select(theme);
+        let takes_pointer = fullscreen && !self.screen().modal_picker;
         let pane = match viewed {
             None => &mut self.root,
             Some(_) => &mut self.child,
@@ -264,6 +303,8 @@ impl Component for Transcript {
         if !held {
             pane.held_since = None;
         }
+        let pointer = if takes_pointer { area } else { Rect::default() };
+        let mut clickable = None;
         if fullscreen {
             let control = match &pane.held_since {
                 _ if !held || reached_end => FollowControl::Following,
@@ -276,12 +317,15 @@ impl Component for Transcript {
                 ..area
             };
             frame.render_widget(Paragraph::new(control.line(&theme)), row);
+            clickable = (takes_pointer && control != FollowControl::Following).then_some(row);
         }
         self.drawn = Some(Drawn {
             viewed,
             height,
             output,
             reached_end: reached_end.then_some(position),
+            pointer,
+            control: clickable,
         });
     }
 
@@ -316,6 +360,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Transcript {
                 Key::PageDown => self.page(true),
                 _ => {}
             },
+            Event::Mouse(mouse) => self.point(*mouse),
             _ => {}
         }
         None
