@@ -2,7 +2,6 @@
 //! `MISO_REQUIRE_SANDBOX=1` (CI and `make test` on macOS set it), and skip otherwise.
 
 use super::*;
-use crate::agent::tools::sandbox::plan::ActiveMode;
 use crate::agent::tools::sandbox::probe;
 use crate::config::{DirectoryTrust, SandboxMode};
 use crate::project::{ClientEnv, test_git};
@@ -44,16 +43,6 @@ impl Rig {
 
     /// Like `new`, with the Workspace Root's Directory Trust.
     fn with_trust(root: Option<PathBuf>, extra: &[(&str, &str)], trust: DirectoryTrust) -> Self {
-        Self::with_mode(root, extra, trust, SandboxMode::On)
-    }
-
-    /// Like `with_trust`, in the Sandbox Mode `mode`.
-    fn with_mode(
-        root: Option<PathBuf>,
-        extra: &[(&str, &str)],
-        trust: DirectoryTrust,
-        mode: SandboxMode,
-    ) -> Self {
         let home_dir = target_dir();
         let home = home_dir.path().canonicalize().unwrap();
         std::fs::write(home.join(".netrc"), "machine x password y").unwrap();
@@ -86,7 +75,7 @@ impl Rig {
             .tempdir_in("/tmp")
             .unwrap();
         let sandbox = probe::shell_sandbox(
-            mode,
+            SandboxMode::On,
             &root,
             &env,
             &home.join("miso/auth.json"),
@@ -94,7 +83,7 @@ impl Rig {
             trust,
         )
         .expect("the sandbox backend works (MISO_REQUIRE_SANDBOX=1)");
-        assert!(sandbox.active_mode().is_some());
+        assert!(sandbox.active_trust().is_some());
         Self {
             _home_dir: home_dir,
             daemon_dir,
@@ -127,10 +116,8 @@ impl Rig {
         }
         let task = tokio::spawn(async move { tool.execute(arguments, context).await });
         let gate = runtime.requests.recv().await.unwrap();
-        // An Unsandboxed Request always asks the user; `on` mode gates nothing else.
-        let gated =
-            run == Run::Unsandboxed || self.sandbox.active_mode() == Some(ActiveMode::Prompt);
-        assert_eq!(gate.request.approval.is_some(), gated);
+        // No rule permits anything here, so every call asks first, sandboxed or not.
+        assert!(gate.request.approval.is_some());
         gate.decision.send(Ok(())).unwrap();
         let output = task
             .await
@@ -175,11 +162,11 @@ async fn credentials_are_hidden_while_the_auth_file_is_replaced() {
 }
 
 #[tokio::test]
-async fn an_approved_call_in_prompt_mode_still_runs_sandboxed() {
+async fn an_approved_call_still_runs_sandboxed() {
     if !enabled() {
         return;
     }
-    let rig = Rig::with_mode(None, &[], DirectoryTrust::Trusted, SandboxMode::Prompt);
+    let rig = Rig::new(None, &[]);
     // `run` asserts that the call asked for approval, and approves it.
     let (code, _, _) = rig.run("echo x > \"$HOME/outside\"").await;
     assert_ne!(code, 0);

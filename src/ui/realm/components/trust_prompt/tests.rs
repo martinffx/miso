@@ -331,12 +331,12 @@ fn drawing_twice_gives_the_same_frame_and_a_closed_prompt_reopens_afresh() {
 fn it_asks_at_startup_only_for_an_undecided_folder_with_an_active_sandbox() {
     let key = TrustKey::new(Path::new(ROOT)).unwrap();
     let on = SandboxStatus::On(SandboxBackend::Seatbelt);
-    let prompt = SandboxStatus::Prompt(SandboxBackend::Bubblewrap);
+    let bwrap = SandboxStatus::On(SandboxBackend::Bubblewrap);
     let undecided = TrustStanding::Undecided(key.clone());
     let decided = TrustStanding::Decided(key, DirectoryTrust::Trusted);
     for (standing, sandbox, asks) in [
         (&undecided, &on, true),
-        (&undecided, &prompt, true),
+        (&undecided, &bwrap, true),
         (&undecided, &SandboxStatus::Off, false),
         (&undecided, &SandboxStatus::Unavailable("x".into()), false),
         (&decided, &on, false),

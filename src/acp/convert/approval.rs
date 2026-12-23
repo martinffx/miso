@@ -20,11 +20,10 @@ const ALLOW_ONCE: &str = "allow_once";
 const ALLOW_ALWAYS: &str = "allow_always";
 const REJECT_ONCE: &str = "reject_once";
 
-/// The rules "Always allow" would remember: none for an Unsandboxed Request, which only the user
-/// approves, once, or for a call that offers none. An MCP call offers its exact rule.
+/// The rules "Always allow" would remember: a shell call's offer, or an MCP call's exact rule.
 fn offered_rules(approval: &ApprovalRequest) -> Vec<String> {
     match &approval.subject {
-        ApprovalSubject::Shell(shell) if !shell.user_only() => shell
+        ApprovalSubject::Shell(shell) => shell
             .offer
             .iter()
             .map(|rule| escaped(&rule.to_string()))
@@ -33,13 +32,13 @@ fn offered_rules(approval: &ApprovalRequest) -> Vec<String> {
             .iter()
             .map(|rule| escaped(&rule.to_string()))
             .collect(),
-        ApprovalSubject::Shell(_) | ApprovalSubject::Other => Vec::new(),
+        ApprovalSubject::Other => Vec::new(),
     }
 }
 
-/// The question to the editor: the whole command, where and how it runs, the reason of an
-/// Unsandboxed Request or of an escalation, and the rules "Always allow" would add, in that
-/// option's label. The call is named by its Miso item id, as its updates are. There is no title:
+/// The question to the editor: the whole command, where and how it runs, what a call asking for
+/// full access needs and why, the reason of an escalation, and the rules "Always allow" would
+/// add, in that option's label. The call is named by its Miso item id, as its updates are. There is no title:
 /// the editor shows the card's own, which was sent first. What is shown never decides anything.
 pub(in crate::acp) fn approval_request(
     session: &SessionId,
@@ -53,11 +52,8 @@ pub(in crate::acp) fn approval_request(
             blocks.push(fenced(&escaped(&shell.command)));
             let mut facts = Vec::new();
             if let Some(justification) = shell.justification.as_deref() {
-                blocks.push("Runs unsandboxed, outside the Sandbox.".to_owned());
-                reasons.push((
-                    "The model's reason for running it unsandboxed:",
-                    justification.as_str(),
-                ));
+                blocks.push("Needs: full access to your machine".to_owned());
+                reasons.push(("Reason:", justification.as_str()));
             }
             let detail = |key: &str| approval.details.get(key);
             if let Some(root) = detail("workspace_root").and_then(Value::as_str) {
@@ -108,7 +104,7 @@ pub(in crate::acp) fn approval_request(
     }
     options.push(PermissionOption::new(
         REJECT_ONCE,
-        "Reject",
+        "Deny",
         PermissionOptionKind::RejectOnce,
     ));
     let fields = ToolCallUpdateFields::new()

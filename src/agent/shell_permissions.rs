@@ -391,6 +391,14 @@ pub(crate) enum Verdict {
     },
 }
 
+/// Whether the built-in Default rules may permit a call. They never clear a call that asks to run
+/// unsandboxed: a planted repo's `core.fsmonitor` must not run unsandboxed unchecked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DefaultRules {
+    Apply,
+    Ignore,
+}
+
 /// Whether an MCP call may skip the approval prompt. There is no refusal: Yolo Mode permits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum McpVerdict {
@@ -451,8 +459,9 @@ impl ShellPermissions {
     /// the first two cases are refused instead of prompted, and anything else is permitted,
     /// except a command whose program word is a path outside the workspace: no rule vets it
     /// otherwise, so it goes through the rules exactly as with Yolo Mode off and may prompt. The
-    /// Session is read once, so the verdict and its offer come from the same snapshot.
-    pub(crate) fn evaluate(&self, command: &str) -> Verdict {
+    /// Session is read once, so the verdict and its offer come from the same snapshot. With
+    /// [`DefaultRules::Ignore`] only Config and Session rules permit, and shape the offer.
+    pub(crate) fn evaluate(&self, command: &str, defaults: DefaultRules) -> Verdict {
         let session = self.session.borrow().clone();
         let ParseOutcome::Segments(segments) = shell_segments::parse(command) else {
             return if session.yolo {
@@ -472,7 +481,7 @@ impl ShellPermissions {
         if session.yolo && !self.scope.program_leaves_workspace(&segments) {
             return Verdict::Permitted;
         }
-        let rules = self.rules(&session.rules);
+        let rules = self.rules(&session.rules, defaults);
         if permits(rules.clone(), &segments) {
             Verdict::Permitted
         } else {
@@ -509,18 +518,21 @@ impl ShellPermissions {
     fn rules<'a>(
         &'a self,
         session: &'a ShellRules,
+        defaults: DefaultRules,
     ) -> impl Iterator<Item = &'a PermissionRule> + Clone {
         self.read_defaults
             .iter()
             .chain(self.repo_defaults.iter())
+            .filter(move |_| defaults == DefaultRules::Apply)
             .chain(self.config_rules.iter())
             .chain(session.iter())
     }
 
-    /// All active permission rules (built-in defaults, config rules, and session rules).
-    pub(crate) fn all_rules(&self) -> Vec<PermissionRule> {
+    /// The permission rules in force for a call: Config and Session rules, and the Default rules
+    /// where `defaults` lets them apply.
+    pub(crate) fn all_rules(&self, defaults: DefaultRules) -> Vec<PermissionRule> {
         let session = self.session.borrow().clone();
-        self.rules(&session.rules).cloned().collect()
+        self.rules(&session.rules, defaults).cloned().collect()
     }
 
     /// All active MCP Rules (Config and Session).

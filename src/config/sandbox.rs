@@ -2,31 +2,33 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Whether Shell Calls run in the Sandbox, and whether they are gated first.
+/// Whether allowed Shell Calls run in the Sandbox. The permissions decide whether a call is
+/// allowed, in either mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum SandboxMode {
-    /// Sandboxed without a prompt.
+    /// Sandboxed. The former `prompt` mode, which gated calls as `on` now does, reads as this.
     #[default]
+    #[serde(alias = "Prompt")]
     On,
-    /// Gated as without a sandbox, then sandboxed.
-    Prompt,
     /// Not sandboxed.
     Off,
 }
 
 impl SandboxMode {
-    pub const ALL: [SandboxMode; 3] = [Self::On, Self::Prompt, Self::Off];
+    pub const ALL: [SandboxMode; 2] = [Self::On, Self::Off];
 
     /// The `[sandbox] mode` value.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::On => "on",
-            Self::Prompt => "prompt",
             Self::Off => "off",
         }
     }
 
     fn parse(raw: &str) -> Option<Self> {
+        if raw == "prompt" {
+            return Some(Self::On);
+        }
         Self::ALL.into_iter().find(|mode| mode.as_str() == raw)
     }
 

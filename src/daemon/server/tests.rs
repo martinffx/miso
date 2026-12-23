@@ -678,15 +678,13 @@ async fn git_calls_in_planted_repo(
 #[tokio::test(flavor = "multi_thread")]
 async fn an_undecided_root_gets_no_git_while_a_sandbox_is_active() {
     use crate::config::{DirectoryTrust::Untrusted, SandboxMode};
-    for mode in [SandboxMode::On, SandboxMode::Prompt] {
-        for trust in [None, Some(Untrusted)] {
-            if let Some(seen) = git_calls_in_planted_repo(mode, trust).await {
-                assert_eq!(
-                    seen,
-                    (Some(GitSnapshot::NoBranch), false, false),
-                    "{mode:?} {trust:?}"
-                );
-            }
+    for trust in [None, Some(Untrusted)] {
+        if let Some(seen) = git_calls_in_planted_repo(SandboxMode::On, trust).await {
+            assert_eq!(
+                seen,
+                (Some(GitSnapshot::NoBranch), false, false),
+                "{trust:?}"
+            );
         }
     }
 }

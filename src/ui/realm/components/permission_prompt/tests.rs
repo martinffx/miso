@@ -189,13 +189,13 @@ fn tap(prompt: &mut PermissionPrompt, code: Key) {
 fn the_remember_option_appears_only_when_the_call_offers_rules() {
     let plain = shell_call("rm -rf build", &[]);
     let screen = draw(&mut waiting(&[plain]).prompt, 80, 30);
-    assert!(shows(&screen, "1. Run once"), "{screen:#?}");
+    assert!(shows(&screen, "1. Allow once"), "{screen:#?}");
     assert!(shows(&screen, "2. Deny"));
-    assert!(!shows(&screen, "always allow"));
+    assert!(!shows(&screen, "Always allow"));
 
     let offered = shell_call("git status", &["git status"]);
     let screen = draw(&mut waiting(&[offered]).prompt, 80, 30);
-    assert!(shows(&screen, "2. Run and always allow"), "{screen:#?}");
+    assert!(shows(&screen, "2. Always allow"), "{screen:#?}");
     assert!(shows(&screen, "3. Deny"));
     assert!(shows(&screen, "Also allows git status"), "{screen:#?}");
 }
@@ -253,10 +253,7 @@ fn the_rules_are_in_the_option_description_not_the_body() {
         80,
         30,
     );
-    assert!(
-        !shows(&screen, "Run and always allow also allows"),
-        "{screen:#?}"
-    );
+    assert!(!shows(&screen, "Always allow also allows"), "{screen:#?}");
     assert!(!shows(&screen, "tabs display"), "{screen:#?}");
     assert!(shows(&screen, "here and in Subagent Runs"), "{screen:#?}");
 }
@@ -689,50 +686,17 @@ fn the_body_shows_the_calls_timeout_workspace_and_shell_but_no_startup_warning()
     assert!(shows(&screen, "Workspace Root: /work"), "{screen:#?}");
     assert!(shows(&screen, "Shell: /bin/sh -c"), "{screen:#?}");
     // The authority warning lives in the startup banner, never in a prompt.
-    assert!(!shows(&screen, "unsandboxed"), "{screen:#?}");
+    assert!(!mentions_the_sandbox(&screen), "{screen:#?}");
+    assert!(!shows(&screen, "Needs:"), "{screen:#?}");
 }
 
-fn unsandboxed_call(command: &str, reason: &str) -> ApprovalCall {
-    let mut call = shell_call(command, &[]);
-    let ApprovalSubject::Shell(shell) = &mut call.request.subject else {
-        panic!("a shell call");
-    };
-    shell.justification = Some(Box::new(reason.to_owned().try_into().unwrap()));
-    call.request.title = "Run unsandboxed".into();
-    call
+fn mentions_the_sandbox(screen: &[String]) -> bool {
+    screen
+        .iter()
+        .any(|row| row.to_lowercase().contains("sandbox"))
 }
 
-#[test]
-fn an_unsandboxed_request_shows_the_reason_above_the_command_and_never_offers_always_allow() {
-    let call = unsandboxed_call("cat Cargo.toml", "needs the network");
-    let mut waiting = waiting(&[call]);
-    let screen = draw(&mut waiting.prompt, 80, 30);
-    assert!(shows(&screen, "Run unsandboxed"), "{screen:#?}");
-    assert!(shows(&screen, "needs the network"), "{screen:#?}");
-    assert!(!shows(&screen, "always allow"), "{screen:#?}");
-    let position = |text: &str| screen.iter().position(|row| row.contains(text)).unwrap();
-    assert!(position("needs the network") < position("$ cat Cargo.toml"));
-    assert_eq!(draw(&mut waiting.prompt, 80, 30), screen);
-}
-
-#[test]
-fn an_unsandboxed_request_offers_only_run_and_deny_even_when_rules_are_offered() {
-    let mut call = unsandboxed_call("cat Cargo.toml", "needs the network");
-    let ApprovalSubject::Shell(shell) = &mut call.request.subject else {
-        panic!("a shell call");
-    };
-    shell.offer = vec![rule("cat *")];
-    let mut waiting = waiting(&[call]);
-    let screen = draw(&mut waiting.prompt, 80, 30);
-    assert!(shows(&screen, "2. Deny"), "{screen:#?}");
-    assert!(!shows(&screen, "3."), "{screen:#?}");
-    // The second option denies: there is no rule to remember.
-    waiting.tap(Key::Char('2'));
-    assert_eq!(
-        waiting.sent(),
-        vec![(waiting.ids[0], Decision::Deny { note: None })]
-    );
-}
+mod full_access;
 
 fn mcp_call(server: &str, tool: &str, arguments: serde_json::Value) -> ApprovalCall {
     let mcp = crate::tool::McpApproval {
@@ -759,8 +723,8 @@ fn an_mcp_call_shows_its_server_tool_and_arguments_and_names_the_rule() {
     assert!(shows(&screen, "Server: docs"), "{screen:#?}");
     assert!(shows(&screen, "Tool: search"), "{screen:#?}");
     assert!(shows(&screen, "\"query\": \"rust\""), "{screen:#?}");
-    assert!(shows(&screen, "1. Run once"), "{screen:#?}");
-    assert!(shows(&screen, "2. Run and always allow"), "{screen:#?}");
+    assert!(shows(&screen, "1. Allow once"), "{screen:#?}");
+    assert!(shows(&screen, "2. Always allow"), "{screen:#?}");
     assert!(shows(&screen, "Also allows docs/search"), "{screen:#?}");
     assert!(shows(&screen, "3. Deny"), "{screen:#?}");
     assert!(!shows(&screen, "Timeout:"), "{screen:#?}");
@@ -789,7 +753,7 @@ fn a_tool_named_star_cannot_be_remembered_so_it_offers_only_run_and_deny() {
     let mut waiting = waiting(&[call]);
     let screen = draw(&mut waiting.prompt, 80, 30);
     assert!(shows(&screen, "2. Deny"), "{screen:#?}");
-    assert!(!shows(&screen, "always allow"), "{screen:#?}");
+    assert!(!shows(&screen, "Always allow"), "{screen:#?}");
     waiting.tap(Key::Char('2'));
     assert_eq!(
         waiting.sent(),
@@ -801,7 +765,7 @@ fn a_tool_named_star_cannot_be_remembered_so_it_offers_only_run_and_deny() {
 fn an_overlong_tool_name_offers_no_always_allow() {
     let call = mcp_call("docs", &"t".repeat(5000), serde_json::json!({}));
     let screen = draw(&mut waiting(&[call]).prompt, 80, 30);
-    assert!(!shows(&screen, "always allow"), "{screen:#?}");
+    assert!(!shows(&screen, "Always allow"), "{screen:#?}");
 }
 
 #[test]

@@ -6,6 +6,7 @@ Accepted. Amends [ADR-0001](0001-approved-unsandboxed-shell-execution.md) (Shell
 Amended by [ADR-0022](0022-mcp-servers.md): MCP servers and their calls are outside the Sandbox, whatever the Sandbox Mode, and an MCP call is gated by MCP Rules, Yolo Mode and approval in every mode. Like the `read`, `write` and `edit` tools, they are not covered by it.
 Amended 2026-12-26: User Shell Calls are outside the Sandbox, because the user typed them (see the last Decision item).
 Amended 2026-12-26: in a trusted root that is a git checkout, every checkout of the repo is writable, and the git hooks folder is protected (see Writes and Protected Paths).
+Amended by [ADR-0023](0023-permissions-decide-the-sandbox-contains.md): the Sandbox no longer decides whether a call runs. Sandboxed calls are gated, an Unsandboxed Request is no longer user-only, and `prompt` mode is gone. Where the text below says otherwise, ADR-0023 applies.
 
 ## Context
 

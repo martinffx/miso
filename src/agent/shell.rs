@@ -84,15 +84,6 @@ impl Justification {
     }
 }
 
-/// The modes that sandbox calls: `Off` and a missing backend have no active Sandbox at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ActiveMode {
-    /// Sandboxed without a prompt.
-    On,
-    /// Gated by the rules, then sandboxed.
-    Prompt,
-}
-
 /// Whether a Shell Call runs inside the Sandbox or the model asked to leave it (an
 /// Unsandboxed Request).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -357,41 +348,33 @@ pub fn shell_tool_definition(resolved_shell: &str) -> Value {
 }
 
 /// What the model is told about the Sandbox, appended to the description only while one is active.
-const SANDBOX_LIMITS: &str = " Commands run in a sandbox: they can write only in the workspace, temp dirs and user caches, plus the other checkouts of its git repository (the main checkout and linked worktrees), but not `.git`, the git common dir or `.miso/` (read-only) in any of them, nor the git hooks folder; they have no network except localhost; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. Git writes (commit, add, checkout, stash, fetch) need `unsandboxed`. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
+const SANDBOX_LIMITS: &str = " Commands run in a sandbox: they can write only in the workspace, temp dirs and user caches, plus the other checkouts of its git repository (the main checkout and linked worktrees), but not `.git`, the git common dir or `.miso/` (read-only) in any of them, nor the git hooks folder; they have no network except localhost; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. Git writes (commit, add, checkout, stash, fetch) need `unsandboxed`. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; it may need approval.";
 
 /// What the model is told in an untrusted folder, where the Sandbox is read-only.
-const UNTRUSTED_LIMITS: &str = " Commands run in a read-only sandbox: this folder is untrusted: nothing is writable except a private temp dir (`$TMPDIR`, emptied after each call); set `unsandboxed` with a reason for any other write. They have no network; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
+const UNTRUSTED_LIMITS: &str = " Commands run in a read-only sandbox: this folder is untrusted: nothing is writable except a private temp dir (`$TMPDIR`, emptied after each call); set `unsandboxed` with a reason for any other write. They have no network; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; it may need approval.";
 
-/// `sandbox` is the mode and Directory Trust of the active Sandbox: `Some` advertises
-/// `unsandboxed`, says when a call needs approval and states the Sandbox limits; `None` is what
-/// the definition was before the Sandbox.
+/// `sandbox_trust` is the Directory Trust of the active Sandbox: `Some` advertises `unsandboxed`
+/// and the Sandbox limits for it; `None` is what the definition was before the Sandbox.
 pub fn shell_tool_definition_with_limits(
     resolved_shell: &str,
     limits: &ToolLimits,
-    sandbox: Option<(ActiveMode, DirectoryTrust)>,
+    sandbox_trust: Option<DirectoryTrust>,
 ) -> Value {
-    let approval = match sandbox {
-        Some((ActiveMode::On, _)) => "Sandboxed commands run without user approval.",
-        Some((ActiveMode::Prompt, _)) => {
-            "Commands not covered by a permission rule require user approval, then run sandboxed."
-        }
-        None => "Commands not covered by a permission rule require user approval.",
-    };
     let mut description = format!(
-        "Execute a non-interactive command with {resolved_shell} -c from the Workspace Root. {approval}"
+        "Execute a non-interactive command with {resolved_shell} -c from the Workspace Root. Commands not covered by a permission rule require user approval."
     );
     let mut properties = json!({
         "command": { "type": "string", "description": format!("At most {} UTF-8 bytes after control-character normalization.", limits.shell_command_bytes) },
         "timeout_ms": { "type": "integer", "minimum": 1, "maximum": limits.shell_max_timeout_ms, "default": limits.shell_default_timeout_ms }
     });
-    if let Some((_, trust)) = sandbox {
+    if let Some(trust) = sandbox_trust {
         description.push_str(match trust {
             DirectoryTrust::Trusted => SANDBOX_LIMITS,
             DirectoryTrust::Untrusted => UNTRUSTED_LIMITS,
         });
         properties["unsandboxed"] = json!({
             "type": "string",
-            "description": format!("Why this command must run outside the sandbox: 1 to {JUSTIFICATION_MAX_CHARS} characters. The user is always asked to approve it.")
+            "description": format!("Why this command must run outside the sandbox: 1 to {JUSTIFICATION_MAX_CHARS} characters. The command may need approval.")
         });
     }
     json!({
@@ -581,7 +564,7 @@ mod tests {
         let untrusted = shell_tool_definition_with_limits(
             "/bin/zsh",
             &ToolLimits::default(),
-            Some((ActiveMode::On, DirectoryTrust::Untrusted)),
+            Some(DirectoryTrust::Untrusted),
         );
         assert_eq!(
             untrusted["parameters"]["properties"]["unsandboxed"]["type"],
@@ -610,7 +593,7 @@ mod tests {
         let active = shell_tool_definition_with_limits(
             "/bin/zsh",
             &ToolLimits::default(),
-            Some((ActiveMode::On, DirectoryTrust::Trusted)),
+            Some(DirectoryTrust::Trusted),
         );
         assert_eq!(
             active["parameters"]["properties"]["unsandboxed"]["type"],
@@ -626,7 +609,7 @@ mod tests {
             "pathname Unix sockets are blocked, while local socketpair IPC works",
             "credential files and credential env vars are hidden",
             "retry it with `unsandboxed` set to a short reason",
-            "the user is always asked",
+            "it may need approval",
         ] {
             assert!(
                 description.contains(needle),

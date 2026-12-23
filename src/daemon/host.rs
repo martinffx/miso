@@ -22,7 +22,7 @@ use crate::agent::mcp_permissions::McpRules;
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::tools::sandbox::launch::ShellSandbox;
-use crate::agent::tools::sandbox::plan::{ActiveMode, Backend};
+use crate::agent::tools::sandbox::plan::Backend;
 use crate::agent::tools::sandbox::probe;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
@@ -58,16 +58,10 @@ pub(super) fn sandbox_status(sandbox: &ShellSandbox) -> SandboxStatus {
     match sandbox {
         ShellSandbox::Off => SandboxStatus::Off,
         ShellSandbox::Unavailable(reason) => SandboxStatus::Unavailable(reason.clone()),
-        ShellSandbox::Active { mode, backend, .. } => {
-            let backend = match backend {
-                Backend::Seatbelt => SandboxBackend::Seatbelt,
-                Backend::Bubblewrap(_) => SandboxBackend::Bubblewrap,
-            };
-            match mode {
-                ActiveMode::On => SandboxStatus::On(backend),
-                ActiveMode::Prompt => SandboxStatus::Prompt(backend),
-            }
-        }
+        ShellSandbox::Active { backend, .. } => SandboxStatus::On(match backend {
+            Backend::Seatbelt => SandboxBackend::Seatbelt,
+            Backend::Bubblewrap(_) => SandboxBackend::Bubblewrap,
+        }),
     }
 }
 
