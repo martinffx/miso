@@ -809,6 +809,11 @@ impl LoopHarness {
         self.commands = None;
     }
 
+    /// Drops the scripted child-event sender, so the root sees that channel close.
+    pub(super) fn close_child_events(&mut self) {
+        self.child_events = None;
+    }
+
     /// Awaits the loop's end.
     pub(super) async fn run_ended(&mut self) -> Result<Session, AgentError> {
         tokio::time::timeout(TIMEOUT, &mut self.run)

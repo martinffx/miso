@@ -1,3 +1,4 @@
+use super::super::harness::ChannelProvider;
 use super::*;
 use crate::agent::types::Turn;
 use crate::provider::types::ProviderEvent;
@@ -314,59 +315,64 @@ async fn many_stream_deltas_still_finalize_correctly_with_subagents_wired() {
         .unwrap();
 }
 
-/// A closed child-event channel (the coordinator task exited) must park the loop's
-/// child-event arm rather than resolve forever and spin the biased `select!`; a fresh
-/// receiver swapped in afterwards delivers again.
+/// A closed child-event channel (the coordinator task exited) must not win the loop's biased
+/// `select!` forever: the arms below it, such as the tool scheduler's, are still served.
 #[tokio::test]
-async fn closed_child_event_channel_parks_instead_of_resolving() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let factory = move |id: uuid::Uuid| {
-        SubagentCoordinator::start_with(
-            CoordinatorConfig {
-                env: crate::project::ClientEnv::default(),
-                models: crate::model_catalog::ModelCatalog::empty(),
-                delegating_session_id: id,
-                store: store.clone(),
-                catalog: Arc::new(AgentCatalog::default()),
-                limits: ToolLimits::default(),
-                admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
-                max_concurrent: 1,
-                shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
-                auto_approval: None,
-            },
-            |_: crate::config::ProviderId| async move { Ok::<_, AgentError>(Arc::new(UnusedProvider)) },
-            crate::agent::live_session::attach::ChildFeeds::default(),
-        )
-    };
-    let root = Session::new();
-    let mut children = RootSubagents::new(factory(root.id()));
-
-    let (closed_tx, closed_rx) = mpsc::unbounded_channel::<ChildEvent>();
-    drop(closed_tx);
-    children.replace_events(closed_rx);
-    let parked =
-        tokio::time::timeout(std::time::Duration::from_millis(50), children.recv_event()).await;
-    assert!(parked.is_err(), "a closed channel must not yield an event");
-
-    let (live_tx, live_rx) = mpsc::unbounded_channel();
-    children.replace_events(live_rx);
-    let child = terminal_child(
-        root.id(),
-        RunOutcome::Completed {
-            response: String::new(),
+async fn a_closed_child_event_channel_leaves_the_loop_serving_tools() {
+    let hold = Arc::new(HoldTool::new("hold"));
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root_with_options(
+        ChannelProvider(calls_tx),
+        Arc::new(UnusedProvider),
+        vec![hold.clone() as Arc<dyn crate::tool::Tool>],
+        RootOptions {
+            script_child_events: true,
+            ..RootOptions::default()
         },
     );
-    live_tx
-        .send(ChildEvent::Session {
-            delegating_session_id: root.id(),
-            session: child.clone(),
-        })
+    harness.close_child_events();
+    harness.send(Action::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: "use the tool".into(),
+    });
+    let call = tokio::time::timeout(std::time::Duration::from_secs(3), calls.recv())
+        .await
+        .unwrap()
         .unwrap();
-    match children.recv_event().await {
-        ChildEvent::Session { session, .. } => assert_eq!(session.id(), child.id()),
-        _ => panic!("expected the swapped-in receiver's event"),
+    for event in [
+        ProviderEvent::ToolCallStarted {
+            item_id: "hold-item".into(),
+            call_id: "hold-call".into(),
+            name: "hold".into(),
+        },
+        ProviderEvent::ToolCallArgumentsDone {
+            item_id: "hold-item".into(),
+            arguments: "{}".into(),
+        },
+        ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        },
+    ] {
+        call.send(event).unwrap();
     }
 
-    children.shutdown().await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), hold.entered.notified())
+        .await
+        .expect("the tool starts");
+    hold.release.notify_one();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        harness.session_until(|session| {
+            session.turns().iter().any(|turn| {
+                matches!(&**turn, Turn::Assistant(turn) if turn.items().iter().any(|item| {
+                    matches!(&**item, crate::agent::types::Item::Tool(tool) if tool.output() == Some("held"))
+                }))
+            })
+        }),
+    )
+    .await
+    .expect("the tool result settles");
+
+    harness.send_command(Command::Shutdown);
+    harness.run_ended().await.unwrap();
 }
