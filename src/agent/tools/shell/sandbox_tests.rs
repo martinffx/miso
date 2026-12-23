@@ -36,7 +36,7 @@ fn sandbox_trusting(
     )
 }
 
-/// Prompts for everything except `touch *`.
+/// Prompts for everything except `touch *` (a Config rule) and the Default rules.
 fn permissions() -> ShellPermissions {
     let rules = ShellRules::try_from(vec![
         PermissionRule::try_from("touch *".to_owned()).unwrap(),
@@ -76,11 +76,9 @@ async fn gate_of(
     Ok(gate.request.approval)
 }
 
-fn active(root: &Path, mode: SandboxMode) -> ShellTool {
-    tool(
-        root,
-        sandbox(mode, Availability::Available(Backend::Seatbelt), root),
-    )
+fn active(root: &Path) -> ShellTool {
+    let available = Availability::Available(Backend::Seatbelt);
+    tool(root, sandbox(SandboxMode::On, available, root))
 }
 
 /// The whole description the model reads, for every Sandbox Mode and Directory Trust.
@@ -89,28 +87,22 @@ fn the_description_is_the_approval_sentence_and_the_limits_of_the_sandbox() {
     const INTRO: &str =
         "Execute a non-interactive command with /bin/sh -c from the Workspace Root. ";
     const RULES: &str = "Commands not covered by a permission rule require user approval.";
-    const ON: &str = "Sandboxed commands run without user approval.";
-    const PROMPT: &str =
-        "Commands not covered by a permission rule require user approval, then run sandboxed.";
-    const TRUSTED: &str = " Commands run in a sandbox: they can write only in the workspace, temp dirs and user caches, plus the other checkouts of its git repository (the main checkout and linked worktrees), but not `.git`, the git common dir or `.miso/` (read-only) in any of them, nor the git hooks folder; they have no network except localhost; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. Git writes (commit, add, checkout, stash, fetch) need `unsandboxed`. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
-    const UNTRUSTED: &str = " Commands run in a read-only sandbox: this folder is untrusted: nothing is writable except a private temp dir (`$TMPDIR`, emptied after each call); set `unsandboxed` with a reason for any other write. They have no network; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
+    const TRUSTED: &str = " Commands run in a sandbox: they can write only in the workspace, temp dirs and user caches, plus the other checkouts of its git repository (the main checkout and linked worktrees), but not `.git`, the git common dir or `.miso/` (read-only) in any of them, nor the git hooks folder; they have no network except localhost; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. Git writes (commit, add, checkout, stash, fetch) need `unsandboxed`. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; it may need approval.";
+    const UNTRUSTED: &str = " Commands run in a read-only sandbox: this folder is untrusted: nothing is writable except a private temp dir (`$TMPDIR`, emptied after each call); set `unsandboxed` with a reason for any other write. They have no network; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; it may need approval.";
 
     let root = tempfile::tempdir().unwrap();
     let available = || Availability::Available(Backend::Seatbelt);
     let cases = [
-        (SandboxMode::Off, available(), RULES, ""),
+        (SandboxMode::Off, available(), ""),
         (
             SandboxMode::On,
             Availability::Unavailable("none".into()),
-            RULES,
             "",
         ),
-        (SandboxMode::On, available(), ON, TRUSTED),
-        (SandboxMode::On, available(), ON, UNTRUSTED),
-        (SandboxMode::Prompt, available(), PROMPT, TRUSTED),
-        (SandboxMode::Prompt, available(), PROMPT, UNTRUSTED),
+        (SandboxMode::On, available(), TRUSTED),
+        (SandboxMode::On, available(), UNTRUSTED),
     ];
-    for (mode, availability, approval, limits) in cases {
+    for (mode, availability, limits) in cases {
         let trust = if limits == UNTRUSTED {
             DirectoryTrust::Untrusted
         } else {
@@ -119,58 +111,59 @@ fn the_description_is_the_approval_sentence_and_the_limits_of_the_sandbox() {
         let sandbox = sandbox_trusting(mode, availability, root.path(), trust);
         assert_eq!(
             tool(root.path(), sandbox).definition().description,
-            format!("{INTRO}{approval}{limits}"),
+            format!("{INTRO}{RULES}{limits}"),
             "{mode:?} {trust:?}"
         );
     }
 }
 
 #[tokio::test]
-async fn on_mode_runs_a_prompting_command_without_a_gate() {
+async fn a_sandboxed_command_is_gated_by_the_rules() {
     let root = tempfile::tempdir().unwrap();
-    let tool = Arc::new(active(root.path(), SandboxMode::On));
-    let approval = gate_of(tool, json!({"command": "rm -rf build"}))
-        .await
-        .unwrap();
-    assert_eq!(approval, None);
-}
-
-#[tokio::test]
-async fn prompt_mode_applies_the_rules() {
-    let root = tempfile::tempdir().unwrap();
-    let tool = Arc::new(active(root.path(), SandboxMode::Prompt));
+    let tool = Arc::new(active(root.path()));
     let prompted = gate_of(tool.clone(), json!({"command": "rm -rf build"}))
         .await
         .unwrap()
         .expect("prompts");
     assert_eq!(prompted.title, "Run shell command");
-    assert!(prompted.subject.shell().unwrap().justification.is_none());
+    let shell = prompted.subject.shell().unwrap();
+    assert!(shell.justification.is_none());
+    assert_eq!(shell.offer.len(), 1);
     let permitted = gate_of(tool, json!({"command": "touch a"})).await.unwrap();
     assert_eq!(permitted, None);
 }
 
 #[tokio::test]
-async fn an_unsandboxed_request_always_reaches_the_user_with_no_offer() {
+async fn an_unsandboxed_request_is_gated_by_the_rules_and_carries_its_reason() {
     let root = tempfile::tempdir().unwrap();
-    for mode in [SandboxMode::On, SandboxMode::Prompt] {
-        let tool = Arc::new(active(root.path(), mode));
-        // `touch *` is a rule that would permit it; the request ignores rules.
+    let tool = Arc::new(active(root.path()));
+    // `touch *` is a Config rule, which covers the request too.
+    let permitted = gate_of(
+        tool.clone(),
+        json!({"command": "touch a", "unsandboxed": "needs network"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(permitted, None);
+    // `cat *` is a Default rule, which does not.
+    for command in ["rm -rf build", "cat Cargo.toml"] {
         let approval = gate_of(
-            tool,
-            json!({"command": "touch a", "unsandboxed": " needs network "}),
+            tool.clone(),
+            json!({"command": command, "unsandboxed": " needs network "}),
         )
         .await
         .unwrap()
-        .expect("always prompts");
-        assert_eq!(approval.title, "Run unsandboxed");
+        .expect("prompts");
+        assert_eq!(approval.title, "Run shell command");
         assert_eq!(approval.details["justification"], "needs network");
         let shell = approval.subject.shell().unwrap();
-        assert!(shell.offer.is_empty());
+        let offer: Vec<String> = shell.offer.iter().map(ToString::to_string).collect();
+        assert_eq!(offer, [command]);
         assert_eq!(
             shell.justification.as_ref().unwrap().as_str(),
             "needs network"
         );
-        assert!(shell.command == "touch a");
+        assert_eq!(shell.command, command);
     }
 }
 
@@ -230,10 +223,8 @@ fn unsandboxed_is_a_parameter_only_while_a_sandbox_is_active() {
             .definition()
             .clone()
     };
-    for mode in [SandboxMode::On, SandboxMode::Prompt] {
-        let active = definition(mode, Availability::Available(Backend::Seatbelt));
-        assert!(active.parameters["properties"]["unsandboxed"].is_object());
-    }
+    let active = definition(SandboxMode::On, Availability::Available(Backend::Seatbelt));
+    assert!(active.parameters["properties"]["unsandboxed"].is_object());
 
     for inactive in [
         definition(SandboxMode::Off, Availability::Available(Backend::Seatbelt)),
@@ -264,9 +255,10 @@ async fn a_child_registry_shares_the_sandbox() {
     )
     .unwrap();
     let child = registry.for_child("build", None);
-    let arguments = json!({"command": "rm -rf build"});
+    // Without the Sandbox this would be an `invalid_arguments` error, not a question.
+    let arguments = json!({"command": "rm -rf build", "unsandboxed": "why"});
     let shell = child.lookup("shell", &arguments, "build").unwrap();
-    assert_eq!(gate_of(shell, arguments).await.unwrap(), None);
+    assert!(gate_of(shell, arguments).await.unwrap().is_some());
 }
 
 /// Yolo Mode on, with the workspace at `root`.
@@ -285,7 +277,7 @@ fn yolo_permissions(root: &Path) -> ShellPermissions {
 #[tokio::test]
 async fn a_yolo_refusal_errors_in_every_sandbox_mode() {
     let root = tempfile::tempdir().unwrap();
-    for mode in [SandboxMode::On, SandboxMode::Prompt, SandboxMode::Off] {
+    for mode in [SandboxMode::On, SandboxMode::Off] {
         let tool = ShellTool::with_sandbox(
             root.path().to_path_buf(),
             "/bin/sh".into(),

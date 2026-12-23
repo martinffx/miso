@@ -1,17 +1,16 @@
 #[cfg(test)]
 use crate::agent::shell::DEFAULT_TIMEOUT_MS;
-use crate::agent::shell::Justification;
 use crate::agent::shell::{
-    ShellErrorCode, ShellInput, ShellOutputChunk, ShellParseError, ShellResult,
+    Containment, ShellErrorCode, ShellInput, ShellOutputChunk, ShellParseError, ShellResult,
 };
 use crate::agent::shell::{
     authority_path_display, parse_shell_input_with_limits, shell_tool_definition_with_limits,
 };
 #[cfg(test)]
 use crate::agent::shell::{parse_shell_input, shell_tool_definition};
-use crate::agent::shell_permissions::{ShellPermissions, Verdict};
+use crate::agent::shell_permissions::{DefaultRules, ShellPermissions, Verdict};
 use crate::agent::tools::sandbox::launch::ShellSandbox;
-use crate::agent::tools::sandbox::plan::{CallPlan, Gate, Run};
+use crate::agent::tools::sandbox::plan::Run;
 use crate::config::ToolLimits;
 use crate::tool::context::ToolOrigin;
 use crate::tool::{
@@ -70,7 +69,7 @@ impl ShellTool {
         let definition = shell_tool_definition_with_limits(
             &authority_path_display(&shell),
             limits,
-            sandbox.active_mode().zip(sandbox.active_trust()),
+            sandbox.active_trust(),
         );
         Self {
             definition: ToolDefinition {
@@ -89,43 +88,42 @@ impl ShellTool {
         }
     }
 
-    /// What the model's `input` needs before it runs and where it runs. A command that cannot be
-    /// read fully, or that leaves the workspace, always prompts and offers no rules; an
-    /// Unsandboxed Request prompts the user alone, with no offer. Under Yolo Mode such a command
-    /// is refused in every Sandbox Mode: it never prompts and never runs.
+    /// What the model's `input` needs before it runs and where it runs. The permissions decide the
+    /// first, whatever the Sandbox: a command that cannot be read fully, or that leaves the
+    /// workspace, always prompts and offers no rules, and Default rules never clear an Unsandboxed
+    /// Request. Under Yolo Mode such an unreadable or outside command is refused: it never prompts
+    /// and never runs.
     fn plan_for_model(
         &self,
         input: &ShellInput,
     ) -> Result<(Option<ApprovalRequest>, Run), ToolError> {
-        let verdict = self.permissions.evaluate(&input.command);
+        let defaults = match input.containment {
+            Containment::Sandboxed => DefaultRules::Apply,
+            Containment::Unsandboxed(_) => DefaultRules::Ignore,
+        };
+        let verdict = self.permissions.evaluate(&input.command, defaults);
         if let Verdict::Refused(reason) = &verdict {
             return Err(ToolError::failure("yolo_refused", reason.message()));
         }
-        let CallPlan { gate, run } = self.sandbox.plan(&input.containment, verdict).map_err(
+        let run = self.sandbox.plan(&input.containment).map_err(
             |ShellParseError { code, message }| ToolError::failure(code.to_string(), message),
         )?;
-        let approval = match gate {
-            Gate::Open | Gate::Rules(Verdict::Permitted | Verdict::Refused(_)) => None,
-            Gate::Rules(Verdict::Prompt { offer }) => {
-                Some(self.approval("Run shell command", input, offer, None))
-            }
-            Gate::UserOnly(justification) => Some(self.approval(
-                "Run unsandboxed",
-                input,
-                Vec::new(),
-                Some(Box::new(justification)),
-            )),
+        let approval = match verdict {
+            Verdict::Prompt { offer } => Some(self.approval(input, offer)),
+            Verdict::Permitted | Verdict::Refused(_) => None,
         };
         Ok((approval, run))
     }
 
     fn approval(
         &self,
-        title: &str,
         input: &ShellInput,
         offer: Vec<crate::agent::shell_permissions::PermissionRule>,
-        justification: Option<Box<Justification>>,
     ) -> ApprovalRequest {
+        let justification = match &input.containment {
+            Containment::Sandboxed => None,
+            Containment::Unsandboxed(reason) => Some(Box::new(reason.clone())),
+        };
         let mut details = json!({
             "command": input.command,
             "timeout_ms": input.timeout_ms,
@@ -136,7 +134,7 @@ impl ShellTool {
             details["justification"] = json!(justification.as_str());
         }
         ApprovalRequest {
-            title: title.into(),
+            title: "Run shell command".into(),
             details,
             subject: ApprovalSubject::Shell(ShellApproval {
                 command: input.command.clone(),

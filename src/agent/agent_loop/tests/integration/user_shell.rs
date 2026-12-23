@@ -593,19 +593,14 @@ fn model_calls_posing_as_the_user() -> (StreamScript, [&'static str; 2]) {
 
 #[tokio::test]
 async fn only_the_users_shell_call_runs_outside_the_sandbox() {
-    for (mode, trust) in [
-        (SandboxMode::On, DirectoryTrust::Trusted),
-        (SandboxMode::On, DirectoryTrust::Untrusted),
-        (SandboxMode::Prompt, DirectoryTrust::Trusted),
-        (SandboxMode::Prompt, DirectoryTrust::Untrusted),
-    ] {
-        let case = format!("{mode:?} {trust:?}");
+    for trust in [DirectoryTrust::Trusted, DirectoryTrust::Untrusted] {
+        let case = format!("{trust:?}");
         let state = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let root = workspace.path().canonicalize().unwrap();
         let store = session_store(state.path());
         let env = ClientEnv::from_vars([("PATH", "/usr/bin:/bin"), ("MISO_TEST_TOKEN", "secret")]);
-        let registry = echo_sandbox_tools(mode, trust, &root, env);
+        let registry = echo_sandbox_tools(SandboxMode::On, trust, &root, env);
         let (script, posed) = model_calls_posing_as_the_user();
         let observations = ProviderObservations::default();
         let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
@@ -649,21 +644,19 @@ async fn only_the_users_shell_call_runs_outside_the_sandbox() {
                 .is_empty()
         );
 
-        // The model's are gated and contained as before: in Prompt mode the plain one waits.
-        if mode == SandboxMode::Prompt {
-            let waiting = wait_for_awaiting_approvals().await;
-            assert_eq!(
-                waiting.calls.len(),
-                1,
-                "{case}: the false origin never asks"
-            );
-            commands
-                .send(Action::ToolApproval {
-                    tool_item_id: waiting.calls[0].tool_item_id,
-                    decision: Decision::Approve { note: None },
-                })
-                .unwrap();
-        }
+        // The model's are gated and contained: the plain one waits.
+        let waiting = wait_for_awaiting_approvals().await;
+        assert_eq!(
+            waiting.calls.len(),
+            1,
+            "{case}: the false origin never asks"
+        );
+        commands
+            .send(Action::ToolApproval {
+                tool_item_id: waiting.calls[0].tool_item_id,
+                decision: Decision::Approve { note: None },
+            })
+            .unwrap();
         wait_for_prompt_count(&observations, 2).await;
         let second = observations.prompts.lock().unwrap()[1].clone();
         let outline = outline(&second);

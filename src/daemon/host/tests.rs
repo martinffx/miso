@@ -820,9 +820,7 @@ fn catalogs_report_the_sandbox_the_saved_mode_asks_for() {
 
     assert_eq!(status_for(SandboxMode::Off), SandboxStatus::Off);
     // Whether a backend works depends on the machine; either way the Client is told.
-    for mode in [SandboxMode::On, SandboxMode::Prompt] {
-        assert_ne!(status_for(mode), SandboxStatus::Off);
-    }
+    assert_ne!(status_for(SandboxMode::On), SandboxStatus::Off);
 }
 
 #[test]
@@ -876,21 +874,21 @@ fn a_roots_shell_tool_advertises_unsandboxed_only_while_a_sandbox_is_active() {
     assert_eq!(advertises(SandboxMode::On), works);
 }
 
-fn active(mode: SandboxMode, backend: Backend) -> ShellSandbox {
+fn active(backend: Backend) -> ShellSandbox {
     let policy = || Ok(SandboxPolicy::for_test("/work", &["/work"], &[], &[], None));
-    ShellSandbox::new(mode, Availability::Available(backend), policy).unwrap()
+    ShellSandbox::new(SandboxMode::On, Availability::Available(backend), policy).unwrap()
 }
 
 #[test]
-fn the_status_names_the_backend_and_mode_while_a_sandbox_is_active() {
+fn the_status_names_the_backend_while_a_sandbox_is_active() {
     assert_eq!(
-        sandbox_status(&active(SandboxMode::On, Backend::Seatbelt)),
+        sandbox_status(&active(Backend::Seatbelt)),
         SandboxStatus::On(SandboxBackend::Seatbelt)
     );
     let bwrap = Backend::Bubblewrap("/usr/bin/bwrap".into());
     assert_eq!(
-        sandbox_status(&active(SandboxMode::Prompt, bwrap)),
-        SandboxStatus::Prompt(SandboxBackend::Bubblewrap)
+        sandbox_status(&active(bwrap)),
+        SandboxStatus::On(SandboxBackend::Bubblewrap)
     );
 }
 

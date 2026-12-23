@@ -282,11 +282,11 @@ fn texts(rules: &[PermissionRule]) -> Vec<String> {
 }
 
 fn permitted(permissions: &ShellPermissions, command: &str) -> bool {
-    permissions.evaluate(command) == Verdict::Permitted
+    permissions.evaluate(command, DefaultRules::Apply) == Verdict::Permitted
 }
 
 fn offer(permissions: &ShellPermissions, command: &str) -> Vec<String> {
-    match permissions.evaluate(command) {
+    match permissions.evaluate(command, DefaultRules::Apply) {
         Verdict::Prompt { offer } => texts(&offer),
         other => panic!("{command:?} was {other:?}"),
     }
@@ -381,7 +381,11 @@ fn absolute_and_parent_paths_always_prompt() {
         "tool /etc/passwd",
         "ls && cat /etc/passwd",
     ] {
-        assert_eq!(permissions.evaluate(command), prompt(&[]), "{command:?}");
+        assert_eq!(
+            permissions.evaluate(command, DefaultRules::Apply),
+            prompt(&[]),
+            "{command:?}"
+        );
     }
 }
 
@@ -402,7 +406,7 @@ fn relative_paths_inside_the_workspace_still_skip() {
         "echo https://example.com/a/../b",
     ] {
         assert_eq!(
-            permissions.evaluate(command),
+            permissions.evaluate(command, DefaultRules::Apply),
             Verdict::Permitted,
             "{command:?}"
         );
@@ -414,9 +418,18 @@ fn guard_beats_a_matching_session_rule() {
     let workspace = tempfile::tempdir().unwrap();
     // A user rule that names the very command still cannot skip the prompt.
     let permissions = permissions_in(workspace.path(), &[], &["cat /etc/passwd", "rm *"]);
-    assert_eq!(permissions.evaluate("cat /etc/passwd"), prompt(&[]));
-    assert_eq!(permissions.evaluate("rm /tmp/x"), prompt(&[]));
-    assert_eq!(permissions.evaluate("rm build/x"), Verdict::Permitted);
+    assert_eq!(
+        permissions.evaluate("cat /etc/passwd", DefaultRules::Apply),
+        prompt(&[])
+    );
+    assert_eq!(
+        permissions.evaluate("rm /tmp/x", DefaultRules::Apply),
+        prompt(&[])
+    );
+    assert_eq!(
+        permissions.evaluate("rm build/x", DefaultRules::Apply),
+        Verdict::Permitted
+    );
 }
 
 #[test]
@@ -425,10 +438,16 @@ fn guard_prompt_offers_no_rule() {
     let permissions = permissions_in(workspace.path(), &[], &[]);
     // Inside the workspace an unmatched command offers a rule; outside it never does,
     // because a rule could not take effect.
-    assert_eq!(permissions.evaluate("rm build/x"), prompt(&["rm build/x"]));
-    assert_eq!(permissions.evaluate("rm /tmp/x"), prompt(&[]));
     assert_eq!(
-        permissions.evaluate("rm build/x && cat /etc/passwd"),
+        permissions.evaluate("rm build/x", DefaultRules::Apply),
+        prompt(&["rm build/x"])
+    );
+    assert_eq!(
+        permissions.evaluate("rm /tmp/x", DefaultRules::Apply),
+        prompt(&[])
+    );
+    assert_eq!(
+        permissions.evaluate("rm build/x && cat /etc/passwd", DefaultRules::Apply),
         prompt(&[])
     );
 }
@@ -437,11 +456,14 @@ fn guard_prompt_offers_no_rule() {
 fn unreadable_commands_and_program_paths_keep_their_old_behaviour() {
     let workspace = tempfile::tempdir().unwrap();
     let permissions = permissions_in(workspace.path(), &[], &[]);
-    assert_eq!(permissions.evaluate("echo $(date)"), prompt(&[]));
-    assert_eq!(permissions.evaluate(""), prompt(&[]));
+    assert_eq!(
+        permissions.evaluate("echo $(date)", DefaultRules::Apply),
+        prompt(&[])
+    );
+    assert_eq!(permissions.evaluate("", DefaultRules::Apply), prompt(&[]));
     // An absolute program path is not a path argument; rules just do not match it.
     assert_eq!(
-        permissions.evaluate("/usr/bin/git status"),
+        permissions.evaluate("/usr/bin/git status", DefaultRules::Apply),
         prompt(&["/usr/bin/git status"])
     );
 }
@@ -449,8 +471,14 @@ fn unreadable_commands_and_program_paths_keep_their_old_behaviour() {
 #[test]
 fn prompt_always_offers_rules_but_permits_nothing() {
     let permissions = ShellPermissions::prompt_always();
-    assert_eq!(permissions.evaluate("ls"), prompt(&["ls"]));
-    assert_eq!(permissions.evaluate("git status"), prompt(&["git status"]));
+    assert_eq!(
+        permissions.evaluate("ls", DefaultRules::Apply),
+        prompt(&["ls"])
+    );
+    assert_eq!(
+        permissions.evaluate("git status", DefaultRules::Apply),
+        prompt(&["git status"])
+    );
 }
 
 #[test]
@@ -500,14 +528,20 @@ fn yolo_permissions() -> ShellPermissions {
 #[test]
 fn yolo_permits_readable_in_workspace_commands() {
     let permissions = yolo_permissions();
-    assert_eq!(permissions.evaluate("ls"), Verdict::Permitted);
-    assert_eq!(permissions.evaluate("make build"), Verdict::Permitted);
+    assert_eq!(
+        permissions.evaluate("ls", DefaultRules::Apply),
+        Verdict::Permitted
+    );
+    assert_eq!(
+        permissions.evaluate("make build", DefaultRules::Apply),
+        Verdict::Permitted
+    );
 }
 
 #[test]
 fn yolo_refuses_what_it_cannot_read() {
     assert_eq!(
-        yolo_permissions().evaluate("echo $(date)"),
+        yolo_permissions().evaluate("echo $(date)", DefaultRules::Apply),
         Verdict::Refused(RefusalReason::Unreadable)
     );
 }
@@ -515,7 +549,7 @@ fn yolo_refuses_what_it_cannot_read() {
 #[test]
 fn yolo_refuses_what_leaves_the_workspace() {
     assert_eq!(
-        yolo_permissions().evaluate("cat /etc/hosts"),
+        yolo_permissions().evaluate("cat /etc/hosts", DefaultRules::Apply),
         Verdict::Refused(RefusalReason::OutsideWorkspace)
     );
 }
@@ -523,10 +557,22 @@ fn yolo_refuses_what_leaves_the_workspace() {
 #[test]
 fn without_yolo_the_same_commands_prompt_as_before() {
     let (permissions, _writer) = for_tests(ShellRules::default(), ShellRules::default());
-    assert_eq!(permissions.evaluate("ls"), Verdict::Permitted);
-    assert_eq!(permissions.evaluate("echo $(date)"), prompt(&[]));
-    assert_eq!(permissions.evaluate("cat /etc/hosts"), prompt(&[]));
-    assert_eq!(permissions.evaluate("make build"), prompt(&["make build"]));
+    assert_eq!(
+        permissions.evaluate("ls", DefaultRules::Apply),
+        Verdict::Permitted
+    );
+    assert_eq!(
+        permissions.evaluate("echo $(date)", DefaultRules::Apply),
+        prompt(&[])
+    );
+    assert_eq!(
+        permissions.evaluate("cat /etc/hosts", DefaultRules::Apply),
+        prompt(&[])
+    );
+    assert_eq!(
+        permissions.evaluate("make build", DefaultRules::Apply),
+        prompt(&["make build"])
+    );
 }
 
 #[test]
@@ -653,7 +699,7 @@ fn only_file_reading_defaults_may_touch_a_read_only_workspace() {
         format!("grep -rn todo {other_path:?}"),
     ] {
         assert_eq!(
-            permissions.evaluate(&command),
+            permissions.evaluate(&command, DefaultRules::Apply),
             Verdict::Permitted,
             "{command}"
         );
@@ -667,7 +713,11 @@ fn only_file_reading_defaults_may_touch_a_read_only_workspace() {
         format!("cat {file} | rm x"),
         format!("cat {}-x/f", other_path.display()),
     ] {
-        assert_eq!(permissions.evaluate(&command), prompt(&[]), "{command}");
+        assert_eq!(
+            permissions.evaluate(&command, DefaultRules::Apply),
+            prompt(&[]),
+            "{command}"
+        );
     }
 }
 
@@ -676,13 +726,16 @@ fn yolo_sends_a_program_path_outside_the_workspace_through_the_rules() {
     let permissions = yolo_permissions();
     for command in ["/usr/bin/git status", "../other/deploy.sh"] {
         assert!(
-            matches!(permissions.evaluate(command), Verdict::Prompt { .. }),
+            matches!(
+                permissions.evaluate(command, DefaultRules::Apply),
+                Verdict::Prompt { .. }
+            ),
             "{command}"
         );
     }
     for command in ["./scripts/x.sh", "cargo test", "bin/tool"] {
         assert_eq!(
-            permissions.evaluate(command),
+            permissions.evaluate(command, DefaultRules::Apply),
             Verdict::Permitted,
             "{command}"
         );
@@ -691,11 +744,11 @@ fn yolo_sends_a_program_path_outside_the_workspace_through_the_rules() {
     let (permissions, writer) = for_tests(ShellRules::default(), ShellRules::default());
     writer.sync(&session_with(&["/usr/bin/git *"], true));
     assert_eq!(
-        permissions.evaluate("/usr/bin/git status"),
+        permissions.evaluate("/usr/bin/git status", DefaultRules::Apply),
         Verdict::Permitted
     );
     assert!(matches!(
-        permissions.evaluate("/usr/bin/git status | ../x/run"),
+        permissions.evaluate("/usr/bin/git status | ../x/run", DefaultRules::Apply),
         Verdict::Prompt { .. }
     ));
 }
@@ -718,19 +771,75 @@ fn yolo_with_a_read_only_root_allows_only_file_reading_and_prompts_for_its_progr
     writer.sync(&session_with(&[], true));
     let root = other_path.display();
     assert_eq!(
-        permissions.evaluate(&format!("cat {root}/f")),
+        permissions.evaluate(&format!("cat {root}/f"), DefaultRules::Apply),
         Verdict::Permitted
     );
     for command in [format!("rm {root}/f"), format!("touch {root}/f")] {
         assert_eq!(
-            permissions.evaluate(&command),
+            permissions.evaluate(&command, DefaultRules::Apply),
             Verdict::Refused(RefusalReason::OutsideWorkspace),
             "{command}"
         );
     }
     // A read root never excuses a program word: it goes through the rules and prompts.
     assert!(matches!(
-        permissions.evaluate(&format!("{root}/bin/tool")),
+        permissions.evaluate(&format!("{root}/bin/tool"), DefaultRules::Apply),
         Verdict::Prompt { .. }
     ));
+}
+
+// --- a call that asks to run unsandboxed: Default rules never clear it ----------------------
+
+#[test]
+fn a_default_rule_does_not_clear_a_call_the_defaults_are_ignored_for() {
+    let permissions = permissions_in(std::path::Path::new("/repo"), &[], &[]);
+    for command in ["git status", "cat Cargo.toml", "ls"] {
+        assert_eq!(
+            permissions.evaluate(command, DefaultRules::Apply),
+            Verdict::Permitted,
+            "{command}"
+        );
+        assert_eq!(
+            permissions.evaluate(command, DefaultRules::Ignore),
+            prompt(&[command]),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn config_and_session_rules_still_clear_a_call_the_defaults_are_ignored_for() {
+    let permissions = permissions_in(
+        std::path::Path::new("/repo"),
+        &["git status"],
+        &["cargo fetch"],
+    );
+    for command in ["git status", "cargo fetch", "git status && cargo fetch"] {
+        assert_eq!(
+            permissions.evaluate(command, DefaultRules::Ignore),
+            Verdict::Permitted,
+            "{command}"
+        );
+    }
+    // Only the segment no Config or Session rule matches is offered.
+    assert_eq!(
+        permissions.evaluate("git status && ls", DefaultRules::Ignore),
+        prompt(&["ls"])
+    );
+}
+
+#[test]
+fn ignoring_the_defaults_leaves_the_workspace_guard_and_yolo_mode_as_they_were() {
+    let permissions = permissions_in(std::path::Path::new("/repo"), &["cat *", "echo *"], &[]);
+    for command in ["cat /etc/passwd", "echo $(date)"] {
+        assert_eq!(
+            permissions.evaluate(command, DefaultRules::Ignore),
+            prompt(&[]),
+            "{command}"
+        );
+    }
+    assert_eq!(
+        yolo_permissions().evaluate("cat Cargo.toml", DefaultRules::Ignore),
+        Verdict::Permitted
+    );
 }

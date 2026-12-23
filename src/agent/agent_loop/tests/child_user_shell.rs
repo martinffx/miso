@@ -176,7 +176,7 @@ async fn a_command_to_a_sandboxed_subagent_runs_outside_the_sandbox_with_no_appr
         ..Setup::default()
     });
     let tools = echo_sandbox_tools(
-        SandboxMode::Prompt,
+        SandboxMode::On,
         DirectoryTrust::Untrusted,
         rig.dir.path(),
         ClientEnv::capture(),

@@ -47,8 +47,8 @@ fn all_settings() -> Vec<(Setting, &'static str)> {
         (Setting::FlushOnExit(true), "flush_on_exit = true"),
         (Setting::FlushOnExit(false), "flush_on_exit = false"),
         (
-            Setting::SandboxMode(SandboxMode::Prompt),
-            "[sandbox]\nmode = \"prompt\"",
+            Setting::SandboxMode(SandboxMode::Off),
+            "[sandbox]\nmode = \"off\"",
         ),
         (
             Setting::ProjectTrust(

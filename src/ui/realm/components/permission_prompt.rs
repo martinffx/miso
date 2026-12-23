@@ -52,10 +52,9 @@ enum Choice {
 }
 
 fn choices(call: &ApprovalCall) -> Vec<Choice> {
-    // An Unsandboxed Request is the user's alone to approve, once: it never offers a rule. An MCP
-    // call offers one only when the exact rule can be made.
+    // An MCP call offers a rule only when the exact one can be made.
     let offers_rules = match &call.request.subject {
-        ApprovalSubject::Shell(shell) => !shell.user_only() && !shell.offer.is_empty(),
+        ApprovalSubject::Shell(shell) => !shell.offer.is_empty(),
         ApprovalSubject::Mcp(mcp) => McpRule::exact(&mcp.server, &mcp.tool).is_some(),
         ApprovalSubject::Other => false,
     };
@@ -244,16 +243,11 @@ impl PermissionPrompt {
             .into_iter()
             .map(|choice| match choice {
                 Choice::RunOnce => PromptOption {
-                    label: if Self::unsandboxed_reason(call).is_some() {
-                        "Run unsandboxed"
-                    } else {
-                        "Run once"
-                    }
-                    .into(),
+                    label: "Allow once".into(),
                     description: None,
                 },
                 Choice::AlwaysAllow => PromptOption {
-                    label: "Run and always allow".into(),
+                    label: "Always allow".into(),
                     description: Some(format!(
                         "Also allows {}, here and in Subagent Runs",
                         Self::offered_rules(call).join(", ")
@@ -280,8 +274,8 @@ impl PermissionPrompt {
         }
     }
 
-    /// The model's reason for an Unsandboxed Request, if this call is one.
-    fn unsandboxed_reason(call: &ApprovalCall) -> Option<&str> {
+    /// The model's reason for asking for full access, if this call does.
+    fn full_access_reason(call: &ApprovalCall) -> Option<&str> {
         call.request
             .subject
             .shell()
@@ -289,7 +283,7 @@ impl PermissionPrompt {
             .map(|justification| justification.as_str())
     }
 
-    /// The rules "Run and always allow" stores, shown beside that option.
+    /// The rules "Always allow" stores, shown beside that option.
     fn offered_rules(call: &ApprovalCall) -> Vec<String> {
         match &call.request.subject {
             ApprovalSubject::Shell(shell) => shell
@@ -327,11 +321,11 @@ impl PermissionPrompt {
             lines.push(BodyLine::strong(details));
             return (lines, required_lines);
         };
-        if let Some(reason) = Self::unsandboxed_reason(call) {
+        if let Some(reason) = Self::full_access_reason(call) {
             let reason = format!("Reason: {}", sanitize_terminal_text(reason));
-            required_lines += 1 + reason.split('\n').count();
-            lines.push(BodyLine::strong("Run unsandboxed"));
+            required_lines += reason.split('\n').count() + 1;
             lines.push(BodyLine::strong(reason));
+            lines.push(BodyLine::strong("Needs: full access to your machine"));
         }
         let command_lines: Vec<String> = sanitize_terminal_text(command)
             .split('\n')

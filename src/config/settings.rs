@@ -641,7 +641,7 @@ mod wire_tests {
             Setting::AutoApproval(true),
             Setting::AutoApproval(false),
             Setting::Fullscreen(true),
-            Setting::SandboxMode(SandboxMode::Prompt),
+            Setting::SandboxMode(SandboxMode::Off),
             Setting::ProjectTrust(
                 TrustKey::new(Path::new("/work/app")).unwrap(),
                 DirectoryTrust::Trusted,

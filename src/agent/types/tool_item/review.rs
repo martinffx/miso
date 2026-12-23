@@ -80,13 +80,9 @@ impl GateReview {
 }
 
 impl ToolItem {
-    /// Whether the loop reviews this call once Auto Approval is on: it waits `Manual`, and is not
-    /// an Unsandboxed Request, which the Decision Model never rules on.
+    /// Whether the loop reviews this call once Auto Approval is on: it waits `Manual`.
     pub fn awaits_review(&self) -> bool {
         self.review().is_some_and(GateReview::is_manual)
-            && !self
-                .approval()
-                .is_some_and(|approval| approval.subject.user_only())
     }
 }
 

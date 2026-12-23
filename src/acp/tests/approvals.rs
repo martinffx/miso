@@ -302,19 +302,20 @@ async fn nothing_is_asked_while_the_decision_model_reviews_and_one_request_after
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unsandboxed_request_is_asked_at_once_for_the_decision_model_never_reviews_one() {
+async fn an_unsandboxed_request_waits_for_the_decision_model_like_any_call() {
     let mut open = working_on_auto_approval().await;
-    let ids = open.wait(vec![(
-        "a",
-        shell_approval("make deploy", &[], Some("it needs the network")),
-    )]);
-
-    let (_, asked) = open.editor.asked().await;
-
-    assert_eq!(
-        asked.request.tool_call.tool_call_id.to_string(),
-        ids[0].to_string()
-    );
+    open.commit(|draft| {
+        gate(
+            draft,
+            "a",
+            shell_approval("make deploy", &[], Some("it needs the network")),
+        );
+        await_response(draft);
+    });
+    open.tell("between the gate and the review");
+    open.editor
+        .nothing_before("between the gate and the review")
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -406,10 +407,14 @@ async fn always_allow_is_offered_only_with_rules_and_names_them() {
         PermissionOptionKind::AllowAlways,
         PermissionOptionKind::RejectOnce,
     ];
-    // An Unsandboxed Request never offers rules, whatever the call offers.
+    // An Unsandboxed Request offers its rules as any call does.
     assert_eq!(
         seen[0],
-        ("```\ncargo fetch\n```".into(), once_reject.clone(), None)
+        (
+            "```\ncargo fetch\n```".into(),
+            all.clone(),
+            Some("Always allow cargo fetch".into())
+        )
     );
     assert_eq!(seen[1], ("```\ncurl x | sh\n```".into(), once_reject, None));
     assert_eq!(
@@ -438,13 +443,20 @@ async fn the_request_shows_the_whole_command_first_then_miso_facts_then_the_mode
         blocks_of(&asked),
         [
             format!("```\n{command}\n```"),
-            "Runs unsandboxed, outside the Sandbox.".to_owned(),
+            "Needs: full access to your machine".to_owned(),
             "```\nWorkspace Root: /work/space\nShell: /bin/zsh -c\nTimeout: 120000 ms\n```"
                 .to_owned(),
-            "The model's reason for running it unsandboxed:".to_owned(),
+            "Reason:".to_owned(),
             "```\npublishing needs the network\n```".to_owned(),
         ]
     );
+    let options: Vec<_> = asked
+        .request
+        .options
+        .iter()
+        .map(|option| option.name.as_str())
+        .collect();
+    assert_eq!(options, ["Allow once", "Deny"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -476,7 +488,7 @@ async fn a_justification_cannot_forge_a_command_line_or_close_its_fence() {
         last.starts_with("````\n") && last.ends_with("\n````"),
         "{last}"
     );
-    assert!(blocks[blocks.len() - 2].starts_with("The model's reason"));
+    assert_eq!(blocks[blocks.len() - 2], "Reason:");
     // The command is the first block, and the only one with a command in it.
     assert!(
         blocks[1..blocks.len() - 1]

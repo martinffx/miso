@@ -3,6 +3,7 @@ use super::tool_call_assembly::TOOL_CALL_LIMIT_ERROR;
 use super::*;
 use crate::agent::agent_loop::harness::follower::Follower;
 use crate::agent::protocol::Decision;
+use crate::agent::shell_permissions::DefaultRules;
 use crate::agent::types::ToolItemStatus;
 use crate::agent::types::Turn;
 use crate::agent::types::{
@@ -776,7 +777,7 @@ fn child_task_receives_reader_but_no_writer() {
     let child = LoopRules::Child(reader.clone(), None);
     let seen = child.reader().expect("a child reads the rules");
     assert_eq!(
-        seen.evaluate("make all"),
+        seen.evaluate("make all", DefaultRules::Apply),
         crate::agent::shell_permissions::Verdict::Permitted
     );
     assert!(child.writer().is_none());
