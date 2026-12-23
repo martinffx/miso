@@ -18,3 +18,15 @@ Corrections approved by the human before the run started, then Unattended Decisi
 - **Answer:** fix it in its own commit before T1, in `src/ui/views/projection/commit.rs`, which T1's file list leaves out. T1 stays a pure refactor, and its agreement test covers every width from 0 to 80.
 - **Why:** `wrapped_answer_prefix_line_count` counts with a one-cell gutter, but answers are drawn with a two-cell one (`⏺ `). At a fixed width this only delays a commit. A resize while an answer streams can lose or repeat text in scrollback. `design.md`, Scope, allows bug fixes in Scrollback Mode, and the drawn rows do not change.
 - **Source:** Loop batch 1
+
+## `wrapping_and_margins.rs`: a test this run added duplicates a broader one
+
+- **Answer:** delete `streaming_response_stable_count_counts_the_two_cell_answer_gutter`, after checking that `a_streaming_answer_commits_the_rows_its_complete_lines_wrap_to` fails with the old one-cell gutter.
+- **Why:** the kept test checks the same count at every width from 0 to 80, and two resize tests cover the visible bug. The deleted test was never on `main` and no acceptance criterion names it.
+- **Source:** Finish review round 1, PR 1
+
+## `logical.rs`: two gutter fields must have the same width, and only a comment says so
+
+- **Answer:** `Content::Text` carries one `gutter` and `shows_gutter`. Rows that do not show the gutter are indented by as many blank cells.
+- **Why:** ADR-0003, decision 2. The wrap measured one field and the streaming row count the other, so a mismatch would bring back the row-count bug. `design.md` still describes what is drawn: the continuation prefix is now derived from the first.
+- **Source:** Finish review round 1, PR 1
