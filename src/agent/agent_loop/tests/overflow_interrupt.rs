@@ -10,7 +10,7 @@ use tokio::sync::Notify;
 /// Like `ChannelProvider`, but every call after the first announces itself and then stays
 /// starting until the test opens it.
 struct SlowContinuationProvider {
-    calls: mpsc::UnboundedSender<mpsc::UnboundedSender<ProviderEvent>>,
+    calls: ChannelProvider,
     started: AtomicBool,
     open: Arc<Notify>,
 }
@@ -18,18 +18,15 @@ struct SlowContinuationProvider {
 impl Provider for SlowContinuationProvider {
     async fn stream(
         &self,
-        _: &crate::provider::types::CallScope,
-        _: &crate::agent::projection::PromptProjection,
-        _: &CallSettings,
+        scope: &crate::provider::types::CallScope,
+        prompt: &crate::agent::projection::PromptProjection,
+        settings: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let _ = self.calls.send(tx);
+        let stream = self.calls.stream(scope, prompt, settings).await;
         if self.started.swap(true, Ordering::SeqCst) {
             self.open.notified().await;
         }
-        Box::pin(futures::stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|event| (event, rx))
-        }))
+        stream
     }
 }
 
@@ -46,7 +43,8 @@ fn few_calls() -> RootOptions {
     }
 }
 
-/// Drives a response whose tool calls overflow the per-turn limit, after `first` started.
+/// Starts `CALLS_PER_TURN` more tool calls and ends the response, which overflows the per-turn
+/// limit because the caller has already started one.
 fn overflow(call: &mpsc::UnboundedSender<ProviderEvent>) {
     for n in 0..CALLS_PER_TURN {
         call.send(ProviderEvent::ToolCallStarted {
@@ -146,7 +144,7 @@ async fn a_command_ending_while_the_next_call_starts_does_not_interrupt_the_turn
     let open = Arc::new(Notify::new());
     let mut harness = LoopHarness::root_with_options(
         SlowContinuationProvider {
-            calls: calls_tx,
+            calls: ChannelProvider(calls_tx),
             started: AtomicBool::new(false),
             open: open.clone(),
         },
