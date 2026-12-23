@@ -61,5 +61,14 @@ export const LongCommand = story(sessions.longCommand);
 export const ExitConfirmation = story(sessions.idle, { exit: { Armed: { until: Date.now() + 1e12 } } });
 /** Footer: detached HEAD, no branch name. */
 export const DetachedHead = story(sessions.idle, { git: 'NoBranch' });
+const fullscreen: Partial<UiState> = { display_mode: 'Fullscreen' };
+
+/** Fullscreen: a new session, the banner alone over the Composer. */
+export const FullscreenStart = story(sessions.empty, fullscreen);
+/** Fullscreen: the banner is the first entry, above the first turn. */
+export const FullscreenConversation: StoryObj<Args> = { ...story(sessions.idle, fullscreen), args: { height: 30 } };
+/** Fullscreen: held up the transcript; Esc follows again. */
+export const FullscreenHeld = story(sessions.longConversation, { ...fullscreen, transcript: { Reading: 9 } });
+
 /** Footer: a 60-column terminal. */
 export const NarrowTerminal: StoryObj<Args> = { ...story(sessions.idle), args: { width: 60 } };

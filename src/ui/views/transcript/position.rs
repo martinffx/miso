@@ -35,6 +35,8 @@ pub(crate) struct Anchor {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum EntryKey {
+    /// The startup banner, the root's first entry.
+    Banner,
     /// A Subagent's Delegated Assignment.
     Assignment,
     Turn {
@@ -90,10 +92,15 @@ pub(crate) struct TranscriptLayout {
 impl TranscriptLayout {
     pub(super) fn new(entries: impl Iterator<Item = Entry>) -> Self {
         let mut laid = Self::default();
+        // The banner ends in a blank row of its own, so it counts as nothing drawn above.
+        let mut banner = 0;
         for entry in entries {
             let rows = entry.layout.rows().len();
-            let gap = separator_rows(entry.joined, laid.height > 0, rows);
+            let gap = separator_rows(entry.joined, laid.height > banner, rows);
             let top = laid.height;
+            if entry.key == EntryKey::Banner {
+                banner = rows;
+            }
             laid.height += gap + rows;
             laid.entries.push(Placed { entry, top, gap });
         }
@@ -197,9 +204,9 @@ impl TranscriptLayout {
             !(anchor.movable && self.entries[index].entry.turn_index > anchor.turn_index)
         });
         let from = stayed.or_else(|| anchor.next.and_then(find)).or_else(|| {
-            self.entries
-                .iter()
-                .position(|placed| placed.entry.turn_index >= anchor.turn_index)
+            self.entries.iter().position(|placed| {
+                placed.entry.key != EntryKey::Banner && placed.entry.turn_index >= anchor.turn_index
+            })
         })?;
         // A folded repeat draws nothing, so what follows it is held.
         let index = from

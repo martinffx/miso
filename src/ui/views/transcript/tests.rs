@@ -832,3 +832,64 @@ fn drawing_twice_with_equal_props_gives_the_same_rows_and_lays_nothing_out_again
     assert!(all_same(&first, &layouts(&mut view, &running)));
     assert_eq!(view.rows(&running, Position::Latest), rows);
 }
+
+/// The block of a turn's responses is named by its first, so another response leaves a row of it
+/// found.
+#[test]
+fn holds_a_row_of_an_answer_as_another_response_joins_it() {
+    let mut session = session_of(vec![
+        answer(&numbered("old", 6)),
+        assistant(
+            TurnStatus::Streaming,
+            vec![says(&numbered("first", 4)), says(&numbered("\nsecond", 4))],
+        ),
+    ]);
+    let mut view = View::new(3);
+    let held = view.hold(&session, "first 2");
+
+    edit_items(&mut session, 1, |items| {
+        items.push_back(Arc::new(says(&numbered("\nthird", 4))));
+    });
+
+    view.assert_top(&session, held, "first 2");
+}
+
+#[test]
+fn the_banner_is_the_first_entry_and_is_laid_out_again_at_another_width() {
+    let mut view = View::new(3);
+    view.cache.set_banner(vec![
+        Line::default(),
+        Line::from("a banner line that a narrow view cuts"),
+        Line::default(),
+    ]);
+    let session = session_of(vec![answer(&numbered("old", 6))]);
+
+    // Its own blank row stands the first turn off it.
+    let all = view.all(&session);
+    assert_eq!(
+        all[1..4],
+        ["a banner line that a narrow view cuts", "", "⏺ old 1"]
+    );
+    let held = view.hold(&session, "banner");
+
+    view.width = 10;
+    view.theme = crate::ui::store::ui::ActiveTheme::named("dracula").theme;
+    view.assert_top(&session, held, "a banner");
+    // Still one row, which the draw clips as scrollback clips it.
+    assert_eq!(view.all(&session)[2], "");
+}
+
+/// A row of a turn that is gone, with nothing after it, is not sent up to the banner.
+#[test]
+fn a_held_row_whose_turn_is_gone_is_not_held_by_the_banner() {
+    let mut view = View::new(2);
+    view.cache
+        .set_banner(vec![Line::from("banner"), Line::default()]);
+    let mut session = session_of(vec![answer(&numbered("gone", 6))]);
+    let held = view.hold(&session, "gone 3");
+
+    session.turns_mut_for_test().clear();
+    push(&mut session, answer(&numbered("new", 6)));
+
+    view.assert_top(&session, held, "new 1");
+}

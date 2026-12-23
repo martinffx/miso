@@ -42,7 +42,7 @@ impl UiStore {
     /// The frame's clock in whole seconds while a shell call of `session` runs, else `None`. Only a
     /// running shell publishes a start time, and settling removes it, so a Session with none leaves
     /// the Stream Section unplanned for the clock.
-    fn shell_clock_secs(&self, session: &Session) -> Option<i64> {
+    pub(crate) fn shell_clock_secs(&self, session: &Session) -> Option<i64> {
         session
             .live()
             .tool_progress()

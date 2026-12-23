@@ -15,9 +15,10 @@ use crate::ui::store::composer::DraftKind;
 use crate::ui::store::turn::SessionTurnMemo;
 use crate::ui::store::ui::{
     ActiveTheme, Pending, PickerKey, PickerKind, PickerRequest, UiAction, keymap,
-    modal_picker_open, pending, picker_open, picker_opens,
+    modal_picker_open, pending, picker_open, picker_opens, transcript_held,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
+use crate::ui::views::transcript::position::Position;
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult, Direction};
 use tuirealm::component::{AppComponent, Component};
@@ -203,6 +204,25 @@ impl Composer {
             self.store.borrow_mut().close_shell();
         }
         closes
+    }
+
+    /// Esc on a held view follows the output again and does nothing else, unless a picker or a
+    /// pending Key Sequence is open: those have their own Esc. Returns whether it did.
+    fn follow_held_view(&self, ev: &Event<NoUserEvent>) -> bool {
+        let esc = matches!(
+            ev,
+            Event::Keyboard(key) if key.code == Key::Esc && key.modifiers.is_empty()
+        );
+        let follows = esc
+            && self.ui.borrow().select(|ui| {
+                transcript_held(ui) && picker_open(ui).is_none() && pending(ui).is_none()
+            });
+        if follows {
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::ReadFrom(Position::Latest));
+        }
+        follows
     }
 
     /// Resets the editor to the store's text and cursor when another writer changed the draft
@@ -553,7 +573,7 @@ impl Component for Composer {
 impl AppComponent<UiMsg, NoUserEvent> for Composer {
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         self.resync();
-        if agent_list_key(&self.agent, &self.ui, ev) {
+        if self.follow_held_view(ev) || agent_list_key(&self.agent, &self.ui, ev) {
             return None;
         }
         let modal = self.ui.borrow().select(modal_picker_open);

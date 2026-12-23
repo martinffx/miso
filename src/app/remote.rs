@@ -154,7 +154,8 @@ impl ClientApp {
         let Self { ui, store, ended } = self;
         let quit = Arc::new(AtomicBool::new(false));
         // A signal ends the UI; the Session stays in the Daemon.
-        let signals = shutdown_on_signals(quit.clone(), hard_exit)?;
+        let mode = ui.selection_metadata.display_mode;
+        let signals = shutdown_on_signals(quit.clone(), move || hard_exit(mode))?;
         let result = ui.run(store, quit).await;
         signals.abort();
         // The terminal is restored by now, so this is seen.

@@ -48,4 +48,4 @@ Refines the Decision; the spec is [`docs/specs/2026-11-27-model-god-object/desig
 
 ## Amendment 2026-12-23: the scroll position moved to the UI Store
 
-The Transcript replaced the Agent Inspector, and its scroll, named above as component-local, is now the Position in the UI Store's transcript slice. The store-or-local rule is unchanged: a new Session and a change of Viewed Agent reset it.
+The Transcript replaced the Agent Inspector, and its scroll, named above as component-local, is now the Position in the UI Store's transcript slice. The store-or-local rule is unchanged: a new Session and a change of Viewed Agent reset it. The Composer reads it too: in Fullscreen Mode its Esc follows a held view before anything else.

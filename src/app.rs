@@ -11,6 +11,7 @@ use crate::protocol::SandboxStatus;
 use crate::skills::SkillCatalog;
 use crate::ui::realm::{LoadWarning, PermissionsOverview, Runtime, StartupSelectionMetadata};
 use crate::ui::store::AgentStore;
+use crate::ui::store::ui::DisplayMode;
 use crate::ui::theme::UiTheme;
 
 /// The UI for a run: the theme, the Agent Catalog the Picker lists and what the banner and panels
@@ -43,6 +44,11 @@ fn selection_metadata(
         config.theme.clone()
     };
     StartupSelectionMetadata {
+        display_mode: if config.fullscreen {
+            DisplayMode::Fullscreen
+        } else {
+            DisplayMode::Scrollback
+        },
         skills,
         provider_table: config.providers.clone(),
         model_names: model_names.clone(),
@@ -126,11 +132,11 @@ fn shutdown_on_signals(
 const HARD_EXIT_RESTORE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Leaves at once, after giving the terminal back.
-fn hard_exit() {
+fn hard_exit(mode: DisplayMode) {
     hard_exit_with(
-        || {
+        move || {
             crate::ui::realm::clear_if_herdr();
-            let _ = crate::ui::realm::restore_terminal_modes(true, true);
+            let _ = crate::ui::realm::restore_terminal_modes(mode);
         },
         HARD_EXIT_RESTORE_TIMEOUT,
         || std::process::exit(1),

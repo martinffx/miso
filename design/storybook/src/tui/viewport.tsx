@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react';
+import { Children, createContext, useContext, useEffect, useRef, type ReactNode } from 'react';
 
 export type Area = { width: number; height: number };
 
@@ -14,6 +14,29 @@ export function useArea(): Area {
 /** Gives children a smaller `area` (a Block's inner Rect). */
 export function NestedArea({ width, children }: { width: number; children: ReactNode }) {
   return <AreaContext.Provider value={{ width, height: 0 }}>{children}</AreaContext.Provider>;
+}
+
+/** Fullscreen Mode's `Layout::vertical`: `fill` takes every row the children below it leave. Needs a Viewport with a `height`. */
+export function FullHeight({ fill, children }: { fill: ReactNode; children?: ReactNode }) {
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      {fill}
+      {Children.map(children, (child) => (
+        <div className="shrink-0">{child}</div>
+      ))}
+    </div>
+  );
+}
+
+/** The spare rows of a `FullHeight`. Short content sits at the top; `follow` clips the top of long content, else the bottom. */
+export function Fill({ follow, children }: { follow: boolean; children: ReactNode }) {
+  if (!follow) return <div className="min-h-0 flex-1 overflow-hidden">{children}</div>;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col-reverse overflow-hidden">
+      <div className="flex-1" />
+      <div className="shrink-0">{children}</div>
+    </div>
+  );
 }
 
 /** The terminal Viewport: a monospace grid, 1 cell = 1ch. Sole source for useArea. `height` is the terminal window's rows, used only for the frame: content sits at the bottom and older lines clip at the top, like scrollback. */

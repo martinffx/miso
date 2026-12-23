@@ -7,6 +7,7 @@ import { useAgentDispatch, useAgentStore } from '../store/agent';
 import { screen } from '../store/screen';
 import { useUiDispatch, useUiStore } from '../store/ui';
 import { Column } from '../tui/column';
+import { FullHeight } from '../tui/viewport';
 import { isArmed } from '../views/footer';
 import { ActivityRow } from './activity';
 import { Composer } from './composer';
@@ -14,6 +15,7 @@ import { ModeLine } from './mode_line';
 import { PermissionPrompt } from './permission_prompt';
 import { StatusBar } from './status_bar';
 import { StreamSection } from './stream_section';
+import { Transcript } from './transcript';
 
 /** PHASE_PERIOD: how often the animation phase advances. */
 const PHASE_PERIOD_MS = 250;
@@ -27,6 +29,8 @@ export function Root({ initialNote }: { initialNote?: { option: number; text: st
   const dispatchUi = useUiDispatch();
   const awaiting = useUiStore((ui) => ui.awaiting);
   const exit = useUiStore((ui) => ui.exit);
+  const fullscreen = useUiStore((ui) => ui.display_mode === 'Fullscreen');
+  const held = useUiStore((ui) => ui.transcript !== 'Latest');
 
   // Derived each render, never stored. The mock has no Subagent's view or permissions panel.
   const { waiting } = session;
@@ -52,6 +56,11 @@ export function Root({ initialNote }: { initialNote?: { option: number; text: st
 
   /** `Model::interrupt`. */
   const interrupt = (source: InterruptSource) => {
+    // The Composer's `follow_held_view`: Esc on a held view follows and does nothing else.
+    if (source === 'Esc' && fullscreen && held && !current.prompt) {
+      dispatchUi({ ReadFrom: 'Latest' });
+      return;
+    }
     // A shown prompt decides this key: it cancels the turn (Owner::Root).
     if (current.prompt) {
       dispatchAgent(scoped('Cancel'));
@@ -81,6 +90,7 @@ export function Root({ initialNote }: { initialNote?: { option: number; text: st
       dispatchAgent({ SubmitComposer: { submission_id, text: msg.SubmitComposer } });
       dispatchUi({ Awaiting: submission_id });
       dispatchUi({ Exit: null }); // composer_changed disarms
+      if (fullscreen) dispatchUi({ ReadFrom: 'Latest' }); // MessageSent
     } else if ('Decide' in msg) {
       const [tool_item_id, decision] = msg.Decide;
       dispatchAgent(scoped({ ToolApproval: { tool_item_id, decision } }));
@@ -89,17 +99,22 @@ export function Root({ initialNote }: { initialNote?: { option: number; text: st
     }
   };
 
+  const footer = [
+    <ActivityRow key="activity" />,
+    // Always mounted: hidden keeps its draft while the prompt shows (height 0 in Rust).
+    <Composer key="composer" hidden={current.keys !== 'Composer'} onMsg={update} />,
+    current.prompt && (
+      <PermissionPrompt key="prompt" calls={waiting} initialNote={initialNote} active={typeof current.keys === 'object' && 'Prompt' in current.keys} onMsg={update} />
+    ),
+    <StatusBar key="status" />,
+    <ModeLine key="mode" />,
+  ];
+
+  if (fullscreen) return <FullHeight fill={<Transcript />}>{footer}</FullHeight>;
   return (
     <Column>
       <StreamSection />
-      <ActivityRow />
-      {/* Always mounted: hidden keeps its draft while the prompt shows (height 0 in Rust). */}
-      <Composer hidden={current.keys !== 'Composer'} onMsg={update} />
-      {current.prompt && (
-        <PermissionPrompt calls={waiting} initialNote={initialNote} active={typeof current.keys === 'object' && 'Prompt' in current.keys} onMsg={update} />
-      )}
-      <StatusBar />
-      <ModeLine />
+      {footer}
     </Column>
   );
 }

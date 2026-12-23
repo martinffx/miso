@@ -23,6 +23,7 @@ use crate::ui::realm::components::permissions::PermissionsPanel;
 use crate::ui::realm::components::picker::Picker;
 use crate::ui::realm::components::prompt::{Clock, WallClock};
 use crate::ui::realm::components::status_bar::StatusBar;
+use crate::ui::realm::components::transcript::Transcript;
 use crate::ui::realm::components::trust_prompt::{self, TrustPrompt};
 use crate::ui::realm::git_probe::ProbeSchedule;
 use crate::ui::realm::herdr_status::{self, ProgramStatus};
@@ -33,7 +34,9 @@ use crate::ui::store::screen::{AgentList, Base, Keys, Screen};
 use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_turn, write_notice};
 #[cfg(test)]
 use crate::ui::store::turn::{TurnSummary, write_turn};
-use crate::ui::store::ui::{ActiveTheme, UiAction, list_focus, quit, terminal_size};
+use crate::ui::store::ui::{
+    ActiveTheme, DisplayMode, UiAction, display_mode, list_focus, quit, terminal_size,
+};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 #[cfg(test)]
 use crate::ui::views::ActivityProps;
@@ -192,6 +195,7 @@ impl<T: MisoTerminal> Runtime<T> {
         let agent_catalog = Arc::new(catalogs.agents.clone());
         let old = &self.selection_metadata;
         let metadata = StartupSelectionMetadata {
+            display_mode: old.display_mode,
             skills: Arc::new(catalogs.skills),
             provider_table: config.providers.clone(),
             model_names,
@@ -327,11 +331,17 @@ impl<T: MisoTerminal> Runtime<T> {
         }
     }
 
+    /// Whether finished lines go to Native Scrollback. Fullscreen Mode has none: the Transcript
+    /// shows the whole Session.
+    fn writes_scrollback(&self) -> bool {
+        self.ui.borrow().select(display_mode) == DisplayMode::Scrollback
+    }
+
     /// The post-observe phase: prepares everything `view()` reads. Each frame runs it after
     /// `begin_frame` and before the draw. While a Subagent is viewed the root
     /// Stream Section is left alone.
     fn prepare_frame(&mut self) {
-        if matches!(self.screen().base, Base::Subagent(_)) {
+        if !self.writes_scrollback() || matches!(self.screen().base, Base::Subagent(_)) {
             return;
         }
         self.commit_stream_section();
@@ -517,18 +527,27 @@ impl<T: MisoTerminal> Runtime<T> {
             .is_none_or(|last| self.now().saturating_duration_since(last) >= FRAME_INTERVAL / 4)
     }
 
+    /// Puts the startup banner first: in scrollback, or over main's Transcript.
     fn insert_startup_banner_once(&mut self) {
-        if self.startup_banner_inserted {
+        if std::mem::replace(&mut self.startup_banner_inserted, true) {
             return;
         }
 
-        let Some(terminal) = self.terminal.as_mut() else {
-            self.startup_banner_inserted = true;
-            return;
-        };
+        let lines = self.startup_banner();
+        if !self.writes_scrollback() {
+            if let Some(transcript) = self.component_mut::<Transcript>(Id::Transcript) {
+                transcript.set_banner(lines);
+            }
+        } else if let Some(terminal) = self.terminal.as_mut()
+            && let Err(err) = terminal.insert_history(lines)
+        {
+            tracing::warn!(error = %err, "failed to insert startup banner into terminal history");
+        }
+    }
 
+    fn startup_banner(&self) -> Vec<ratatui::text::Line<'static>> {
         let metadata = &self.selection_metadata;
-        let lines = banner::lines(
+        banner::lines(
             &metadata.provider_profile,
             &metadata.current_model,
             &metadata.current_working_directory,
@@ -539,12 +558,7 @@ impl<T: MisoTerminal> Runtime<T> {
                 status: &metadata.sandbox,
                 untrustable: metadata.root_is_untrustable(),
             },
-        );
-        if let Err(err) = terminal.insert_history(lines) {
-            tracing::warn!(error = %err, "failed to insert startup banner into terminal history");
-        }
-
-        self.startup_banner_inserted = true;
+        )
     }
 
     /// Every step runs, whatever an earlier one did; the first error is returned.
@@ -567,6 +581,9 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     fn flush_stable_uncommitted_lines(&mut self) {
+        if !self.writes_scrollback() {
+            return;
+        }
         let Some(session) = self.root() else {
             return;
         };

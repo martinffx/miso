@@ -26,7 +26,7 @@ pub(crate) use picker::{
     PickerKey, PickerRequest, PickerRequests, modal_picker_open, picker_keys, picker_open,
     picker_opens, picker_providers,
 };
-pub(crate) use transcript::{TranscriptState, transcript_position};
+pub(crate) use transcript::{TranscriptState, transcript_held, transcript_position};
 
 /// The size used until the terminal has been read, and when it cannot be.
 pub(crate) const FALLBACK_TERMINAL_SIZE: (u16, u16) = (0, 24);
@@ -122,9 +122,22 @@ pub(crate) enum TrustRequest {
     Awaiting(TrustKey, DirectoryTrust),
 }
 
+/// How the UI uses the terminal, chosen from the Client's Config at launch; it never changes
+/// mid-run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DisplayMode {
+    /// Scrollback Mode: a Viewport at the bottom, with finished lines in Native Scrollback.
+    #[default]
+    Scrollback,
+    /// Fullscreen Mode: the whole alternate screen.
+    Fullscreen,
+}
+
 /// What the UI Store knows.
 #[derive(Debug, Clone)]
 pub(crate) struct UiState {
+    /// The launch-time display mode, set once at startup.
+    pub display_mode: DisplayMode,
     /// The terminal's `(width, height)` as of the latest `Resized`.
     pub size: (u16, u16),
     /// The Checklist shows every todo instead of the compact few. The root layout needs it to
@@ -193,6 +206,7 @@ pub(crate) struct UiState {
 impl Default for UiState {
     fn default() -> Self {
         Self {
+            display_mode: DisplayMode::default(),
             size: FALLBACK_TERMINAL_SIZE,
             checklist_expanded: false,
             verbosity: Verbosity::default(),
@@ -230,6 +244,8 @@ impl Default for UiState {
 /// Everything that changes the UI Store.
 #[derive(Debug, Clone)]
 pub(crate) enum UiAction {
+    /// This launch draws in this mode.
+    DisplayMode(DisplayMode),
     /// The terminal was read and has this `(width, height)`.
     Resized(u16, u16),
     /// Ctrl-T: expand a compact Checklist or collapse an expanded one.
@@ -269,6 +285,8 @@ pub(crate) enum UiAction {
     Inspect(Option<Uuid>),
     /// The Transcript is read from here.
     ReadFrom(Position),
+    /// A message was sent to the Viewed Agent: Fullscreen Mode follows its output again.
+    MessageSent,
     /// Down from an empty Composer: the Agent List asks for the keys.
     FocusList,
     /// The Agent List gives the keys back to the Composer.
@@ -309,6 +327,10 @@ pub(crate) enum UiAction {
 /// The pure reducer: `fn(state, action) -> state`.
 pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
     match action {
+        UiAction::DisplayMode(display_mode) => UiState {
+            display_mode,
+            ..state
+        },
         UiAction::Resized(width, height) => UiState {
             size: (width, height),
             ..state
@@ -471,14 +493,24 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             transcript: if inspected == state.inspected {
                 state.transcript
             } else {
-                TranscriptState::default()
+                state.transcript.leave_child()
             },
             inspected,
             ..state
         },
         UiAction::ReadFrom(position) => UiState {
-            transcript: TranscriptState { position },
+            transcript: state.transcript.read_from(state.inspected, position),
             ..state
+        },
+        // Scrollback Mode follows a sent message from the Transcript's own Enter alone.
+        UiAction::MessageSent => match state.display_mode {
+            DisplayMode::Scrollback => state,
+            DisplayMode::Fullscreen => UiState {
+                transcript: state
+                    .transcript
+                    .read_from(state.inspected, Position::Latest),
+                ..state
+            },
         },
         UiAction::FocusList => UiState {
             list_focus: true,
@@ -495,6 +527,11 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             ..state
         },
     }
+}
+
+/// Selector: the launch-time display mode.
+pub(crate) fn display_mode(state: &UiState) -> DisplayMode {
+    state.display_mode
 }
 
 /// Selector: the terminal's `(width, height)`.

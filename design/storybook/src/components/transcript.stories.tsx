@@ -1,0 +1,28 @@
+import type { Meta, StoryObj } from '@storybook/react-vite';
+import { sessions } from '../fixtures/sessions';
+import { AgentStoreProvider } from '../store/agent';
+import { initialUiState, UiStoreProvider, type Position } from '../store/ui';
+import { FullHeight, Viewport } from '../tui/viewport';
+import { Transcript, type TranscriptProps } from './transcript';
+
+const meta: Meta = { title: 'components/Transcript' };
+export default meta;
+
+const story = (position: Position, props: TranscriptProps = {}): StoryObj => ({
+  render: () => (
+    <AgentStoreProvider session={sessions.longConversation}>
+      <UiStoreProvider initial={{ ...initialUiState, display_mode: 'Fullscreen', transcript: position }}>
+        <Viewport width={80} height={16}>
+          <FullHeight fill={<Transcript {...props} />} />
+        </Viewport>
+      </UiStoreProvider>
+    </AgentStoreProvider>
+  ),
+});
+
+/** The latest output shows and the control's row is blank. */
+export const Following = story('Latest');
+/** Held further up, with nothing new since. */
+export const Held = story({ Reading: 9 });
+/** Held, and output arrived after that. */
+export const NewActivity = story({ Reading: 9 }, { initialHeldSince: sessions.toolCards.blocks });
