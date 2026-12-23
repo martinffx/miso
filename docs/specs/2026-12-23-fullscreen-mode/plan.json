@@ -1,0 +1,1124 @@
+{
+  "feature": "fullscreen-mode",
+  "spec": "docs/specs/2026-12-23-fullscreen-mode/design.md",
+  "goal": "Make a fullscreen transcript with its own scrolling, selection, copy and find the default, and keep native scrollback as an opt-out",
+  "preserved_behavior": [
+    "Scrollback Mode output is byte-identical: existing scrollback, inspection and resize tests pass unmodified, apart from a held Subagent view keeping its text on resize.",
+    "Prompts and Modals outrank everything for the keys. Ctrl+C always does what it does today.",
+    "The Composer's draft, Composer History, Agent List and Key Sequences work as before.",
+    "Session, Session Log and Commands do not change. An older Daemon's published state still parses.",
+    "views imports nothing from realm, the UI imports no provider, the Runtime holds no UI state, and UiMsg stays Tick only."
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Groundwork",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Emit logical lines, then wrap them",
+          "depends_on": [],
+          "inputs": [
+            "design.md, Architecture: Modules (projection)",
+            "render_blocks_to_lines and its callees",
+            "wrap_words and wrap_logical_line, including the spaces dropped at a word break"
+          ],
+          "description": "blocks render to LogicalLine (styled source text, first and continuation prefix, word or character wrap, fill style). render_blocks_to_lines wraps those. Delegated Results (agent_header::final_lines) do the same, as they bypass blocks. Text cut to fit stays cut. wrapped_answer_prefix_line_count keeps agreeing with the wrap.",
+          "files": {
+            "reuse": [
+              "src/ui/views/text.rs",
+              "src/ui/views/projection/block.rs"
+            ],
+            "create": [
+              "src/ui/views/projection/logical.rs",
+              "src/ui/views/projection/tests/logical_lines.rs"
+            ],
+            "modify": [
+              "src/ui/views/projection/render.rs",
+              "src/ui/views/projection.rs",
+              "src/ui/views/agent_header.rs",
+              "src/ui/views/projection/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "LogicalLine",
+              "requirement": "Copy and find need source text without soft wraps, gutter or padding",
+              "consumers": [
+                "render_blocks_to_lines",
+                "Transcript text layout (T3)"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Fixed expected output for cards, diffs, user blocks, Delegated Results and wide characters at widths 0, 1, 20 and 80",
+              "wrapped_answer_prefix_line_count agrees with the wrapped output"
+            ],
+            "acceptance": [
+              "Existing projection and scrollback tests pass unmodified",
+              "Text cut to fit, such as the shell tail, stays cut"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Move the inline viewport to terminal/inline.rs",
+          "depends_on": [],
+          "inputs": [
+            "design.md, Scope and Architecture: Modules (terminal.rs)",
+            "The viewport helpers and history insertion in terminal.rs"
+          ],
+          "description": "move only: viewport arithmetic, plan_history_insert, insert_history_lines and their tests.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/terminal/inspection_tests.rs"
+            ],
+            "create": [
+              "src/ui/realm/terminal/inline.rs"
+            ],
+            "modify": [
+              "src/ui/realm/terminal.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "The moved unit tests pass in their new file"
+            ],
+            "acceptance": [
+              "inspection_tests.rs is unmodified",
+              "The diff only moves code"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Transcript",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Text layout with source offsets",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "design.md, Architecture: What is ported",
+            "Codex source at commit af74524125 in ~/code/codex, read with git show: codex-rs/tui/src/transcript_view/text.rs, text_logical.rs and text_tabs.rs",
+            "Codex LICENSE and NOTICE at the same commit"
+          ],
+          "description": "TextLayout over LogicalLines: rows at a width, row and column to source offset and back, grapheme steps, the source text of a range (no gutter, padding or soft wraps). sanitize_terminal_text already expands tabs, so port text_tabs only if a test shows a tab reaching the layout. One commit with T3, T4 and T5.",
+          "files": {
+            "reuse": [
+              "src/ui/views/projection/logical.rs",
+              "src/ui/views/text.rs"
+            ],
+            "create": [
+              "src/ui/views/transcript.rs",
+              "src/ui/views/transcript/text.rs",
+              "LICENSE-CODEX",
+              "NOTICE"
+            ],
+            "modify": [
+              "src/ui/views.rs",
+              ".github/workflows/release.yml",
+              "README.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "TextLayout",
+              "requirement": "Map between drawn cells and source text",
+              "consumers": [
+                "Positions and layout cache (T4)",
+                "Selection (T12)",
+                "Search (T15)"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Wide characters and combining marks map to the right offsets",
+              "Word and character wraps",
+              "A rewrap at another width keeps source offsets",
+              "Range text joins soft wraps, keeps hard breaks and leaves out gutter and padding"
+            ],
+            "acceptance": [
+              "Each ported file carries a header naming Codex, the commit and the changes",
+              "release.yml packages LICENSE-CODEX and NOTICE",
+              "Commits together with T4 and T5, so no dead_code allowance is needed"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Positions and the per-turn layout cache",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "TurnRenderCache and CommitBoundary in commit.rs",
+            "How StreamSection passes running shell output and its timer",
+            "Session::select_child_results moves a Delegated Result behind later turns (src/agent/types/session_deciders.rs)"
+          ],
+          "description": "Position is Latest or Reading(Anchor). An Anchor names the turn, the block by its first ItemId (or the whole turn), and a byte offset. Block indexes shift when a question is answered or an empty thought disappears, so they are not used. The anchor also remembers the entry after it: if the anchored turn moves on delivery, or its block draws nothing (a folded repeat), that following entry is held instead. Also: a per-turn cache keyed like TurnRenderCache, the visible rows for a height, scrolling by rows, and whether output exists past the anchor. A child's error row is an entry. Running shell output and its timer arrive as in StreamSection. One commit with T3, T4 and T5.",
+          "files": {
+            "reuse": [
+              "src/ui/views/tool_progress.rs",
+              "src/ui/views/stream_section.rs",
+              "src/ui/views/projection/runs.rs"
+            ],
+            "create": [
+              "src/ui/views/transcript/position.rs",
+              "src/ui/views/transcript/cache.rs"
+            ],
+            "modify": [
+              "src/ui/views/transcript.rs",
+              "src/ui/views/projection/commit.rs",
+              "src/ui/views/projection/item.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Position",
+              "requirement": "Follow the latest output or keep the text being read in place",
+              "consumers": [
+                "UI Store transcript slice (T5)",
+                "Transcript component (T5)",
+                "Find (T16)"
+              ]
+            },
+            {
+              "name": "Transcript layout cache",
+              "requirement": "A frame lays out only turns that changed",
+              "consumers": [
+                "Transcript component (T5)"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/ui/views/projection/commit.rs",
+              "gains": "Exposes one turn's blocks as logical lines",
+              "why_here": "Separators and block order must match what scrollback commits"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Follows new output",
+              "Holds the text while a turn streams, an earlier card grows, a question is answered, a result is delivered and a run of repeats folds",
+              "Resize and Ctrl+O keep the text at the top",
+              "An unrelated publish lays nothing out again",
+              "A child's error row is an entry"
+            ],
+            "acceptance": [
+              "Tests put a Session in and assert on rows out",
+              "Block indexes are not part of an Anchor"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "The Transcript component replaces the Agent Inspector",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "ADR-0014 on component state and stores",
+            "InspectorState, Scroll and inspector_props in agents.rs",
+            "The Agent Inspector's behavior tests"
+          ],
+          "description": "one tuirealm component drawing a Viewed Subagent, with today's keys, 10-row page and look. The UI Store's new transcript slice owns the Position; the Inspect reducer and a new Session reset it. A draw clamps only what it shows. On each Tick, a position whose last draw reached the end becomes Latest. step_view, agent_list_key and ViewedAgent move out unchanged. One commit with T3, T4 and T5.",
+          "files": {
+            "reuse": [
+              "src/ui/component/memo.rs",
+              "src/ui/realm/interrupt.rs",
+              "src/ui/realm/components/stream_section.rs"
+            ],
+            "create": [
+              "src/ui/realm/components/transcript.rs",
+              "src/ui/realm/components/transcript/tests.rs",
+              "src/ui/realm/components/viewed_agent.rs",
+              "src/ui/store/ui/transcript.rs"
+            ],
+            "modify": [
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components.rs",
+              "src/ui/realm/run/build.rs",
+              "src/ui/realm/run.rs",
+              "src/ui/realm/steps.rs",
+              "src/ui/realm/app.rs",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/agents.rs",
+              "src/ui/realm/agents/tests.rs",
+              "src/ui/realm/run/tests/child_inspector.rs",
+              "src/ui/realm/run/tests/terminals.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/views.rs",
+              "src/ui/views/tool_progress.rs",
+              "src/ui/CONTEXT.md",
+              "docs/ui-architecture.md",
+              ".agent/skills/miso-development/references/ui-components.md",
+              "design/storybook/src/store/screen.ts",
+              "design/storybook/README.md"
+            ],
+            "delete": [
+              "src/ui/realm/components/inspector.rs",
+              "src/ui/realm/components/inspector/tests.rs",
+              "src/ui/views/inspector.rs"
+            ]
+          },
+          "new_abstractions": [
+            {
+              "name": "Transcript",
+              "requirement": "One component draws a Session's transcript with scrolling",
+              "consumers": [
+                "Subagent view (now)",
+                "Root view in Fullscreen (T8)"
+              ]
+            },
+            {
+              "name": "UI Store transcript slice",
+              "requirement": "The Composer and the reset step need the position too",
+              "consumers": [
+                "Transcript",
+                "Composer",
+                "reset_for_new_session"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/ui/store/ui.rs",
+              "gains": "One field that delegates to the transcript slice",
+              "why_here": "The Composer, the Transcript and the reset step all read or write the position"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Inspector behavior tests move over with their assertions unchanged, except a resize while held, which now keeps the same text",
+              "Viewing another Subagent or starting a new Session resets the position",
+              "Drawing twice gives the same buffer"
+            ],
+            "acceptance": [
+              "Tests that name AgentInspector change only that name",
+              "Scrollback Mode keeps the 10-row page",
+              "A draw writes nothing to a store",
+              "Storybook mock: renamed types and the README mapping follow the Rust names; the look is unchanged"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Fullscreen, opt-in",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "The fullscreen setting",
+          "depends_on": [],
+          "inputs": [
+            "design.md on the fullscreen setting",
+            "The auto_approval setting as the pattern to follow, from RawConfig to the /config General tab",
+            "src/config.rs is 999 lines and the hard limit is 1000"
+          ],
+          "description": "First move config_path, log_path and their helpers to src/config/paths.rs, because src/config.rs is at 999 lines. follow auto_approval through RawConfig, Config, SavedDefaults, Setting, SettingKey and edit.rs. A General row says it applies on restart. One function, default_fullscreen(), feeds the file, the wire and the lenient read; it returns false for now. It lives in src/config/settings.rs.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/components/config_prompt/mcp.rs"
+            ],
+            "create": [
+              "src/config/paths.rs"
+            ],
+            "modify": [
+              "src/config.rs",
+              "src/config/settings.rs",
+              "src/config/edit.rs",
+              "src/config/tests/config_state.rs",
+              "src/config/tests/editing.rs",
+              "src/config/tests/limits_and_defaults.rs",
+              "src/config/tests/loading.rs",
+              "src/agent/agent_loop/active_choice.rs",
+              "src/protocol.rs",
+              "src/ui/realm/components/config_prompt.rs",
+              "src/ui/realm/components/config_prompt/rows.rs",
+              "src/ui/realm/components/config_prompt/values.rs",
+              "src/ui/realm/components/config_prompt/tests.rs",
+              "docs/usage.md",
+              "design/storybook/src/components/config_prompt.stories.tsx",
+              "design/storybook/README.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/config.rs",
+              "gains": "The fullscreen field, after config_path, log_path and their helpers move to src/config/paths.rs",
+              "why_here": "RawConfig and Config are the parse boundary for miso.toml; the move keeps the file under its limit"
+            },
+            {
+              "module": "src/ui/realm/components/config_prompt.rs",
+              "gains": "Match arms for one row",
+              "why_here": "The match over keys is exhaustive there; the row and its values go in rows.rs and values.rs"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Load, save and wire round trip",
+              "Published state without the key parses to the default",
+              "The General row saves and says it applies on restart"
+            ],
+            "acceptance": [
+              "default_fullscreen() is the only source of the default and returns false",
+              "The path helpers move without behavior change",
+              "config.rs and config_prompt.rs stay under 1000 lines",
+              "Storybook mock: the Config Prompt General tab has the fullscreen row"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "A launch-time display mode in the terminal",
+          "depends_on": [
+            "T2",
+            "T6"
+          ],
+          "inputs": [
+            "design.md, Architecture: Modules (terminal.rs) and Leaving",
+            "restore_terminal_modes, Drop and hard_exit as today's exit paths",
+            "Codex source at commit af74524125 in ~/code/codex, read with git show: codex-rs/tui/src/tui/alternate_screen.rs and its tests, for the order of keyboard flags"
+          ],
+          "description": "DisplayMode { Scrollback, Fullscreen }, chosen from the Client's Config at launch and held by the UI Store. In Fullscreen the terminal enters the alternate screen at start, reserves no rows, ignores set_inspection, refuses insert_history and draws the whole screen. Kitty-protocol terminals keep separate keyboard flags per screen, so Fullscreen pushes them after entering and pops them before leaving. restore_terminal_modes and hard_exit take the mode to get that order right. One commit with T7 and T8.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/terminal/inline.rs",
+              "src/ui/realm/terminal/screen_backend.rs"
+            ],
+            "create": [
+              "src/ui/realm/terminal/fullscreen_tests.rs"
+            ],
+            "modify": [
+              "src/ui/realm/terminal.rs",
+              "src/ui/realm/run/startup.rs",
+              "src/ui/realm/run/build.rs",
+              "src/ui/store/ui.rs",
+              "src/app.rs",
+              "src/app/remote.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "DisplayMode",
+              "requirement": "Scrollback or Fullscreen, fixed at launch",
+              "consumers": [
+                "RealmTerminal",
+                "Layout",
+                "Runtime",
+                "Transcript"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/ui/store/ui.rs",
+              "gains": "The launch-time DisplayMode",
+              "why_here": "Layout, Screen and components read it, and the Runtime may not hold UI state"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Replaying the bytes against two keyboard stacks for start, quit, Drop and hard_exit leaves both empty",
+              "The alternate screen is left exactly once on each path",
+              "A failed start restores the shell"
+            ],
+            "acceptance": [
+              "Scrollback Mode bytes are unchanged",
+              "Commits together with T8, so opting in never shows a half-built screen"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "The root Transcript, keyboard scrolling and the follow control",
+          "depends_on": [
+            "T5",
+            "T7"
+          ],
+          "inputs": [
+            "design.md stories on scrolling and the Esc order",
+            "prepare_frame, commit_stream_section, insert_startup_banner_once and restore_terminal in run.rs",
+            "Order of handling in the Composer's on"
+          ],
+          "description": "in Fullscreen the Transcript also draws the root, with the startup banner as its first entry. The Runtime skips the banner insert, commit_stream_section and the final flush. The layout gives the Transcript every spare row and always keeps one row under it for the follow control: ↓ Back to bottom, or New activity once output arrived. In Fullscreen a page is the view's height less two rows. The root keeps its place while a Subagent is viewed. Esc: one check in the Composer's on, before agent_list_key and the lock. It acts only when no Modal, Composer Picker or pending Key Sequence is open. One commit with T7 and T8.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/run/tests/harness.rs",
+              "src/ui/store/screen.rs"
+            ],
+            "create": [
+              "src/ui/views/transcript/follow_control.rs",
+              "src/ui/realm/run/tests/fullscreen.rs",
+              "design/storybook/src/components/transcript.tsx",
+              "design/storybook/src/components/transcript.stories.tsx"
+            ],
+            "modify": [
+              "src/ui/views/transcript.rs",
+              "src/ui/realm/components/transcript.rs",
+              "src/ui/realm/components/transcript/tests.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/run.rs",
+              "src/ui/realm/run/tests.rs",
+              "src/ui/realm/app.rs",
+              "src/ui/realm/layout.rs",
+              "src/ui/realm/layout/tests.rs",
+              "src/ui/realm/submit.rs",
+              "src/ui/store/ui/transcript.rs",
+              "src/ui/views/banner.rs",
+              "src/ui/CONTEXT.md",
+              "docs/ui-architecture.md",
+              "docs/usage.md",
+              "design/storybook/src/components/root.tsx",
+              "design/storybook/src/components/screens.stories.tsx",
+              "design/storybook/src/store/ui.ts",
+              "design/storybook/src/fixtures/sessions.ts",
+              "design/storybook/src/tui/viewport.tsx",
+              "design/storybook/README.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/ui/realm/components/composer.rs",
+              "gains": "One Esc check",
+              "why_here": "The Composer is the first to see Esc"
+            },
+            {
+              "module": "src/ui/realm/layout.rs",
+              "gains": "DisplayMode as an input and the follow control row",
+              "why_here": "The vertical band arithmetic lives there"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Hold and follow in the root",
+              "Esc with a running turn, a locked Composer, an open Composer Picker, a pending Key Sequence, a Shell Draft and a focused Agent List",
+              "After Ctrl+O, a larger window or /clear brings the view to the end, Esc interrupts at once",
+              "Visiting a Subagent and returning keeps the root's place",
+              "Sending a message follows again",
+              "Prompts and /permissions",
+              "A very short terminal"
+            ],
+            "acceptance": [
+              "UiHarness covers both display modes",
+              "Nothing is inserted into Native Scrollback in Fullscreen",
+              "Existing scrollback tests pass unmodified",
+              "Storybook mock: Transcript stories for following, held and New activity; fullscreen screens with the banner first"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Mouse capture and the wheel",
+          "depends_on": [
+            "T8"
+          ],
+          "inputs": [
+            "design.md on mouse modes 1000, 1002 and 1006",
+            "tuirealm sends mouse events to the active component first, then to subscribers"
+          ],
+          "description": "Fullscreen enables modes 1000, 1002 and 1006 and releases them on every exit path. The Transcript subscribes to mouse events: the wheel scrolls, a click on the follow control follows, and events outside its last drawn area do nothing.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/terminal/fullscreen_tests.rs",
+              "src/ui/realm/components/picker.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/terminal.rs",
+              "src/ui/realm/terminal/fullscreen_tests.rs",
+              "src/ui/realm/components/transcript.rs",
+              "src/ui/realm/components/transcript/tests.rs",
+              "src/ui/realm/run/build.rs",
+              "docs/usage.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Exact enable and disable bytes for each exit path, hard_exit included",
+              "Wheel up holds and wheel to the end follows",
+              "The wheel works while a prompt is shown",
+              "A click on the follow control follows",
+              "Events outside the drawn area do nothing"
+            ],
+            "acceptance": [
+              "Mode 1003 is never sent",
+              "Scrollback Mode sends no mouse mode"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Exit summary",
+          "depends_on": [
+            "T7"
+          ],
+          "inputs": [
+            "design.md on the exit summary",
+            "resume_hint in src/app/remote.rs"
+          ],
+          "description": "a pure view builds the lines and shares the banner's logo. MisoUi::run returns the Session's id and usage. remote.rs prints once the terminal is restored. Scrollback Mode keeps the plain hint.",
+          "files": {
+            "reuse": [
+              "src/agent/types/session_deciders.rs",
+              "src/ui/views/footer.rs"
+            ],
+            "create": [
+              "src/ui/views/exit_summary.rs",
+              "design/storybook/src/components/exit_summary.stories.tsx",
+              "design/storybook/src/views/exit_summary.ts"
+            ],
+            "modify": [
+              "src/ui/views.rs",
+              "src/ui/views/banner.rs",
+              "src/ui/realm/run.rs",
+              "src/app.rs",
+              "src/app/remote.rs",
+              "src/app/remote/tests.rs",
+              "docs/usage.md",
+              "design/storybook/README.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Exit summary view",
+              "requirement": "Show the resume command and usage after leaving the alternate screen",
+              "consumers": [
+                "src/app/remote.rs"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "With and without usage",
+              "Unknown and partial cost",
+              "A Session with no turns prints nothing"
+            ],
+            "acceptance": [
+              "Scrollback Mode keeps its resume hint unchanged",
+              "The summary prints after the terminal is restored, and never on hard_exit",
+              "Storybook mock: an exit summary story with and without usage"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Selection",
+      "tasks": [
+        {
+          "id": "T11",
+          "name": "Clipboard worker",
+          "depends_on": [
+            "T7"
+          ],
+          "inputs": [
+            "design.md on the clipboard",
+            "Codex source at commit af74524125 in ~/code/codex, read with git show: codex-rs/tui/src/clipboard_copy.rs, clipboard_copy/worker.rs and terminal_capabilities/tmux_clipboard.rs",
+            "Current arboard documentation, looked up before use"
+          ],
+          "description": "a Clipboard trait with a non-blocking copy and drained results. The real one is a worker thread over arboard (no image feature) that keeps the Linux clipboard handle alive. Over SSH and in tmux it also sends to the terminal, capped at 100 kB. OSC 52 is written by the Runtime between frames through MisoTerminal, so it cannot land inside a frame's output. begin_frame drains results into a UiAction; the Mode Line shows copied, sent to terminal, or failed for a short time read from the Clock. At quit, wait at most 250 ms for the worker to hand its text to the system's clipboard manager. One commit with T11, T12 and T13.",
+          "files": {
+            "reuse": [
+              "src/ui/views/footer.rs"
+            ],
+            "create": [
+              "src/ui/realm/clipboard.rs",
+              "src/ui/realm/clipboard/tests.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/ui/realm.rs",
+              "src/ui/realm/run.rs",
+              "src/ui/realm/run/build.rs",
+              "src/ui/realm/terminal.rs",
+              "src/ui/store/ui.rs",
+              "src/ui/store/ui/transcript.rs",
+              "src/ui/realm/components/mode_line.rs",
+              "src/ui/views/mode_line.rs",
+              "src/ui/views/footer.rs",
+              "design/storybook/src/components/mode_line.tsx",
+              "design/storybook/src/components/mode_line.stories.tsx",
+              "design/storybook/src/views/footer.ts",
+              "design/storybook/src/views/mode_line.ts",
+              "design/storybook/README.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Clipboard",
+              "requirement": "A test seam over the system clipboard",
+              "consumers": [
+                "Transcript (T13, T14)",
+                "Runtime"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "src/ui/realm/run.rs",
+              "gains": "Drains clipboard results and hands OSC 52 to the terminal",
+              "why_here": "Only the terminal's owner can write between frames"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Routing: local, SSH, tmux, both, over 100 kB and native failure",
+              "A stuck copy holds no frame and delays quit by at most 250 ms",
+              "A finished copy is handed over at quit",
+              "OSC 52 bytes",
+              "The Mode Line message ends by the injected Clock"
+            ],
+            "acceptance": [
+              "Both Linux musl release targets build",
+              "Commits together with T12 and T13, so no dead_code allowance is needed",
+              "Storybook mock: Mode Line stories for copied, sent to terminal and failed"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Selection, pure",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "Codex source at commit af74524125 in ~/code/codex, read with git show: codex-rs/tui/src/transcript_view/selection.rs and snapshot.rs"
+          ],
+          "description": "a selection over a pinned snapshot (a Session clone plus the visible layouts): drag, word and line units, extending past an edge, rewrap on resize, selected text. One commit with T11, T12 and T13.",
+          "files": {
+            "reuse": [
+              "src/ui/views/transcript/text.rs",
+              "src/ui/views/transcript/position.rs",
+              "src/ui/views/transcript/cache.rs"
+            ],
+            "create": [
+              "src/ui/views/transcript/selection.rs",
+              "src/ui/views/transcript/snapshot.rs"
+            ],
+            "modify": [
+              "src/ui/views/transcript.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Selection",
+              "requirement": "Track selected text and extract it",
+              "consumers": [
+                "Mouse selection (T13)",
+                "Keyboard selection (T14)"
+              ]
+            },
+            {
+              "name": "Transcript snapshot",
+              "requirement": "Streaming must not change what is selected",
+              "consumers": [
+                "Selection"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Across blocks and turns",
+              "Wide characters",
+              "Backward drag",
+              "Word and line units",
+              "Resize",
+              "Streaming changes nothing selected"
+            ],
+            "acceptance": [
+              "Copied text is exact: no soft wraps, gutter or padding"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Mouse selection, copy on release",
+          "depends_on": [
+            "T9",
+            "T11",
+            "T12"
+          ],
+          "inputs": [
+            "design.md stories on mouse selection",
+            "The injected Clock for click timing"
+          ],
+          "description": "drag, double and triple click (timed by the Clock), and edge scrolling on the Tick while the pointer is still. The snapshot stays in the component; the store holds only whether a selection exists, and clearing that clears it. Release copies: success clears the highlight, failure keeps it. Esc clears it; any other input clears it and is handled as usual. Switching views or a new Session clears it. One commit with T11, T12 and T13.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/clipboard.rs",
+              "src/ui/views/transcript/selection.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/ui/realm/components/transcript.rs",
+              "src/ui/realm/components/transcript/tests.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/store/ui/transcript.rs",
+              "src/ui/realm/run/build.rs",
+              "src/ui/realm/run/tests/fullscreen.rs",
+              "docs/usage.md",
+              "src/ui/CONTEXT.md",
+              "design/storybook/src/components/transcript.tsx",
+              "design/storybook/src/components/transcript.stories.tsx",
+              "design/storybook/README.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/ui/realm/components/composer.rs",
+              "gains": "Clears a selection on input, and on Esc before the scroll check",
+              "why_here": "The Composer keeps the keys during a mouse selection"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Drag, double click and triple click",
+              "Edge scrolling with a still pointer",
+              "Typing over a selection reaches the draft",
+              "Esc order",
+              "A failed copy keeps the highlight",
+              "A prompt arriving mid-drag",
+              "Switching views or a new Session clears the selection",
+              "The Composer's cursor stays visible during a mouse selection"
+            ],
+            "acceptance": [
+              "The snapshot is component state; the store holds only whether a selection exists",
+              "Storybook mock: a mouse selection story"
+            ]
+          }
+        },
+        {
+          "id": "T14",
+          "name": "Keyboard selection",
+          "depends_on": [
+            "T13"
+          ],
+          "inputs": [
+            "design.md on keyboard selection and Keys::Transcript",
+            "Codex source at commit af74524125 in ~/code/codex, read with git show: codex-rs/tui/src/transcript_view/select_mode.rs and its motion and yank files"
+          ],
+          "description": "transcript.select (Ctrl+Space) and Keys::Transcript. Find and select mode are one enum in the store slice. Motions per the design; Enter copies and leaves, Esc leaves, Ctrl+C goes to the Interrupter. The action does nothing in Scrollback Mode.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/interrupt.rs",
+              "src/ui/views/transcript/selection.rs"
+            ],
+            "create": [
+              "src/ui/views/transcript/select_mode.rs"
+            ],
+            "modify": [
+              "src/ui/views/transcript.rs",
+              "src/keymap/action.rs",
+              "src/ui/store/screen.rs",
+              "src/ui/store/ui/transcript.rs",
+              "src/ui/realm/run.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components/transcript.rs",
+              "src/ui/realm/components/transcript/tests.rs",
+              "src/ui/realm/components/mode_line.rs",
+              "src/ui/views/mode_line.rs",
+              "src/ui/views/footer.rs",
+              "src/ui/realm/run/tests/fullscreen.rs",
+              "docs/usage.md",
+              "src/ui/CONTEXT.md",
+              "design/storybook/src/components/transcript.tsx",
+              "design/storybook/src/components/transcript.stories.tsx",
+              "design/storybook/src/components/mode_line.stories.tsx",
+              "design/storybook/README.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Transcript mode",
+              "requirement": "Find and select mode exclude each other and take the keys",
+              "consumers": [
+                "Screen",
+                "Composer",
+                "Transcript",
+                "Mode Line"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Screen table with prompts and Modals above Keys::Transcript",
+              "Every motion",
+              "Enter copies and leaves; Esc leaves",
+              "Ctrl+C interrupts and arms exit",
+              "Rebinding the action",
+              "Select mode returns after a prompt is answered"
+            ],
+            "acceptance": [
+              "The action does nothing in Scrollback Mode",
+              "Storybook mock: a keyboard selection story"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Find",
+      "tasks": [
+        {
+          "id": "T15",
+          "name": "Incremental search, pure",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "Codex source at commit af74524125 in ~/code/codex, read with git show: codex-rs/tui/src/transcript_view/search.rs"
+          ],
+          "description": "case-insensitive literal search over the text as drawn, across soft wraps, in bounded steps per frame. One commit with T15 and T16.",
+          "files": {
+            "reuse": [
+              "src/ui/views/transcript/text.rs",
+              "src/ui/views/transcript/cache.rs"
+            ],
+            "create": [
+              "src/ui/views/transcript/search.rs"
+            ],
+            "modify": [
+              "src/ui/views/transcript.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Transcript search",
+              "requirement": "Find text without stalling a frame",
+              "consumers": [
+                "Find in the Transcript (T16)"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "A match across a soft wrap",
+              "Wide characters and case folding that changes length",
+              "Next and previous wrap around",
+              "Streamed text and Ctrl+O update the matches"
+            ],
+            "acceptance": [
+              "A long Session stays within the step bound per frame",
+              "Commits together with T16, so no dead_code allowance is needed"
+            ]
+          }
+        },
+        {
+          "id": "T16",
+          "name": "Find in the Transcript",
+          "depends_on": [
+            "T14",
+            "T15"
+          ],
+          "inputs": [
+            "design.md stories on find"
+          ],
+          "description": "transcript.find (F3) opens the query, edited through TextEditor, paste included. Ctrl+N and Ctrl+P move, Enter stays, Esc returns to the earlier position, following included. Matches are highlighted and counted. The action does nothing in Scrollback Mode. One commit with T15 and T16.",
+          "files": {
+            "reuse": [
+              "src/ui/realm/components/text_editor.rs",
+              "src/ui/views/transcript/search.rs",
+              "src/ui/views/transcript/follow_control.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/keymap/action.rs",
+              "src/ui/realm/components/transcript.rs",
+              "src/ui/realm/components/transcript/tests.rs",
+              "src/ui/store/ui/transcript.rs",
+              "src/ui/realm/components/composer.rs",
+              "src/ui/realm/components/mode_line.rs",
+              "src/ui/views/mode_line.rs",
+              "src/ui/views/footer.rs",
+              "src/ui/realm/run/tests/fullscreen.rs",
+              "docs/usage.md",
+              "src/ui/CONTEXT.md",
+              "design/storybook/src/components/transcript.tsx",
+              "design/storybook/src/components/transcript.stories.tsx",
+              "design/storybook/README.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Open, type, paste, next, previous",
+              "Enter stays; Esc returns to the earlier position, following included",
+              "A prompt outranks find, and find returns after it",
+              "Switching views closes find",
+              "Ctrl+C keeps its meaning"
+            ],
+            "acceptance": [
+              "The query is drawn in the gap row",
+              "The action does nothing in Scrollback Mode",
+              "Storybook mock: find stories for a query, the current match and no match"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Default",
+      "tasks": [
+        {
+          "id": "T17",
+          "name": "flush_on_exit",
+          "depends_on": [
+            "T6",
+            "T10"
+          ],
+          "inputs": [
+            "design.md on flush_on_exit",
+            "The auto_approval setting as the pattern to follow, from RawConfig to the /config General tab"
+          ],
+          "description": "the setting, wired as in T6 and read at quit from the published config. The root transcript is rendered once at the current Verbosity and width, then written to stdout as styled lines after the terminal is restored and before the summary. It uses no scrollback-mode code. hard_exit never flushes.",
+          "files": {
+            "reuse": [
+              "src/ui/views/transcript/cache.rs",
+              "src/ui/views/exit_summary.rs"
+            ],
+            "create": [
+              "src/app/exit_flush.rs"
+            ],
+            "modify": [
+              "src/config.rs",
+              "src/config/settings.rs",
+              "src/config/edit.rs",
+              "src/config/tests/config_state.rs",
+              "src/config/tests/editing.rs",
+              "src/config/tests/limits_and_defaults.rs",
+              "src/config/tests/loading.rs",
+              "src/agent/agent_loop/active_choice.rs",
+              "src/protocol.rs",
+              "src/ui/realm/components/config_prompt.rs",
+              "src/ui/realm/components/config_prompt/rows.rs",
+              "src/ui/realm/components/config_prompt/values.rs",
+              "src/ui/realm/components/config_prompt/tests.rs",
+              "docs/usage.md",
+              "src/ui/realm/run.rs",
+              "src/app.rs",
+              "src/app/remote.rs",
+              "src/app/remote/tests.rs",
+              "design/storybook/src/components/config_prompt.stories.tsx",
+              "design/storybook/README.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/config.rs",
+              "gains": "The flush_on_exit field",
+              "why_here": "RawConfig is the parse boundary for miso.toml"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Every line prints once and in order",
+              "The setting is read at quit",
+              "The root prints while a Subagent is viewed"
+            ],
+            "acceptance": [
+              "Off by default and ignored in Scrollback Mode",
+              "Uses no scrollback-mode code",
+              "hard_exit never flushes",
+              "Storybook mock: the Config Prompt General tab has the flush_on_exit row"
+            ]
+          }
+        },
+        {
+          "id": "T18",
+          "name": "Fullscreen by default",
+          "depends_on": [
+            "T13",
+            "T14",
+            "T16",
+            "T17"
+          ],
+          "inputs": [
+            "design.md on delivery and removal of Scrollback Mode",
+            "ADR format in docs/adr"
+          ],
+          "description": "flip default_fullscreen(). ADR-0024 amends ADR-0009 and ADR-0007 and records that Scrollback Mode is frozen, temporary, and what triggers its removal. File the bd removal issue.",
+          "files": {
+            "reuse": [
+              "src/config/settings.rs"
+            ],
+            "create": [
+              "docs/adr/0024-fullscreen-mode.md"
+            ],
+            "modify": [
+              "src/config/settings.rs",
+              "src/config/tests/limits_and_defaults.rs",
+              "docs/adr/0007-minimal-terminal-only-scope.md",
+              "docs/adr/0009-native-scrollback-inline-viewport.md",
+              "README.md",
+              "AGENTS.md",
+              "docs/usage.md",
+              "src/ui/CONTEXT.md",
+              "design/storybook/src/components/screens.stories.tsx",
+              "design/storybook/README.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "No config opens Fullscreen",
+              "fullscreen = false gives Scrollback Mode",
+              "An older Daemon's state reads as true"
+            ],
+            "acceptance": [
+              "ADR-0024 records what triggers the removal of Scrollback Mode",
+              "A bd issue for that removal exists",
+              "Storybook mock: screens/Screens shows Fullscreen by default, with a Scrollback variant"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
