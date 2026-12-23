@@ -243,8 +243,7 @@ pub(super) fn sync_top<P: Provider + Send + Sync + 'static>(
     *last_review_session = Some(live.session().clone());
 }
 
-/// Starts a review of each waiting `Manual` call, except an Unsandboxed Request: the Decision
-/// Model never rules on one, so it stays `Manual` for the user.
+/// Starts a review of each waiting `Manual` call.
 fn begin_reviews(live: &mut LiveSession) {
     let ids: Vec<ItemId> = live
         .session()

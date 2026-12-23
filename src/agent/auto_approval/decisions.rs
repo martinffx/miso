@@ -157,6 +157,7 @@ mod tests {
                 interpreter: "/bin/zsh".to_string(),
                 workspace_root: "/repo".to_string(),
                 session_permissions: String::new(),
+                full_access_reason: None,
             }),
             user_request: "clean up".to_string(),
             recent_conversation: String::new(),

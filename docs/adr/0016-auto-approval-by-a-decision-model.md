@@ -6,6 +6,7 @@ Accepted. Amends [ADR-0004](0004-shell-permission-rules.md) (a Decision Model ru
 Amended by [ADR-0017](0017-yolo-mode.md): with Yolo Mode on, a call yolo refuses never reaches the Decision Model.
 Amended by [ADR-0020](0020-lasting-subagents.md): a message sent to a Subagent becomes the request a review judges, with the original assignment after it.
 Amended by [ADR-0022](0022-mcp-servers.md): the Decision Model also reviews a waiting MCP call, from its server, tool, full arguments and the MCP Rules in force, and never sees the tool's description or hints. Rulings, timeout and escalation are unchanged.
+Amended by [ADR-0023](0023-permissions-decide-the-sandbox-contains.md): the Decision Model reviews every waiting Shell Call, sandboxed or not. For an Unsandboxed Request it is told that the call runs with full access, and is shown the model's reason as data.
 
 ## Context
 

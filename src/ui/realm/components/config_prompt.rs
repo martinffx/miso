@@ -865,9 +865,8 @@ fn banner(tab: TabKey, config: &ConfigState) -> Option<String> {
 
 fn sandbox_note(mode: SandboxMode) -> &'static str {
     match mode {
-        SandboxMode::On => "Sandboxed, no prompt.",
-        SandboxMode::Prompt => "Prompts as before, then sandboxed.",
-        SandboxMode::Off => "Not sandboxed.",
+        SandboxMode::On => "Allowed commands run with limited access.",
+        SandboxMode::Off => "Allowed commands run with your full access.",
     }
 }
 

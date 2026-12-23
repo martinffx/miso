@@ -33,11 +33,12 @@ Read the ADR itself before changing the area. One line each:
 | 0015-agent-daemon-and-client-protocol | One Agent daemon serves many Clients over an ACP-shaped protocol. |
 | 0016-auto-approval-by-a-decision-model | Opt-in Decision Model reviews waiting calls (approve, deny, escalate); not a security boundary. |
 | 0017-yolo-mode | Opt-in Yolo Mode: shell calls skip prompts; readable in-workspace calls run and the rest are refused, except a program at an outside path, which follows the Permission Rules. |
-| 0018-os-native-shell-sandbox | Shell calls run in an OS sandbox (Seatbelt, bwrap) by default; an Unsandboxed Request is user-only. |
+| 0018-os-native-shell-sandbox | Shell calls run in an OS sandbox (Seatbelt, bwrap) by default (gating amended by 0023). |
 | 0019-claude-process-as-a-cache | The Claude provider keeps one `claude` process per Session as a cache only; the Session stays the source of truth (amends 0010). |
 | 0020-lasting-subagents | A Subagent is lasting: one loop per Assignment, and a message to an idle Subagent opens the next Assignment from its saved Session. |
 | 0021-providers-are-configuration | Providers are config entries with an open name; built-in profiles keep code for what config cannot express. |
 | 0022-mcp-servers | MCP servers from `miso.toml` (stdio, HTTP); every call gated by MCP Rules, Yolo Mode or approval; servers run outside the Sandbox. |
+| 0023-permissions-decide-the-sandbox-contains | Every model Shell Call is gated by rules, Auto Approval, then the user; the Sandbox only contains it and is never mentioned in a prompt. |
 
 ## CONTEXT.md rules
 

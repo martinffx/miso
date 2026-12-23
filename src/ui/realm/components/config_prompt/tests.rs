@@ -581,14 +581,20 @@ fn sandbox_mode_picker_lists_the_modes_and_saves_the_choice() {
     down(&mut rig, 4);
     rig.tap(Key::Enter);
     let screen = rig.draw();
-    for text in ["sandbox", "on", "prompt", "off"] {
+    for text in [
+        "sandbox",
+        "on",
+        "off",
+        "Allowed commands run with limited access.",
+        "Allowed commands run with your full access.",
+    ] {
         assert!(shows(&screen, text), "{text}:\n{}", screen.join("\n"));
     }
     assert!(!shows(&screen, "decision model"));
 
     rig.tap(Key::Down);
     rig.tap(Key::Enter);
-    assert_eq!(rig.sent(), vec![Setting::SandboxMode(SandboxMode::Prompt)]);
+    assert_eq!(rig.sent(), vec![Setting::SandboxMode(SandboxMode::Off)]);
     assert!(shows(&rig.draw(), "+ Add a shell rule"));
 }
 

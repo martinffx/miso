@@ -555,7 +555,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         if !self.is_armed() {
             // review-decision: an Enter inside the dwell restarts the wait but does not restore a
             // highlight an earlier digit or arrow set — restoring would turn a chosen Deny into
-            // Run once. Reconsider if composer replies like "2" + Enter are seen answering prompts.
+            // Allow once. Reconsider if composer replies like "2" + Enter are seen answering prompts.
             self.restart_dwell_if_early();
             return None;
         }

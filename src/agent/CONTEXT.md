@@ -186,7 +186,7 @@ The one kind of call an approval is for: a Shell Call (its command and the rules
 _Avoid_: Approval kind, approval type.
 
 **Approver**:
-Who approved a gated call: a Permission Rule or MCP Rule (`Auto`, which cleared a call that was already waiting), the decision model (`Model`, with no note), or the user (`Manual`, with an optional Approval Note). An Unsandboxed Request is approved only by the user. It travels with the call from `Approved` through `Running` into its Clearance.
+Who approved a gated call: a Permission Rule or MCP Rule (`Auto`, which cleared a call that was already waiting), the decision model (`Model`, with no note), or the user (`Manual`, with an optional Approval Note). It travels with the call from `Approved` through `Running` into its Clearance.
 _Avoid_: Decision maker, actor.
 
 **Clearance**:
@@ -194,7 +194,7 @@ How a settled Tool Item related to approval: `Ungated` (it needed none, or was s
 _Avoid_: Approval status, gate result.
 
 **Review**:
-Automated judgment of a call awaiting approval, and the call's review state while awaiting approval: `Manual` (waiting on the user, never reviewed; always so for an Unsandboxed Request), `Reviewing` (under review, hidden from the Prompt and counted as executing), or `Escalated` (returned to the Prompt with a trimmed, bounded, non-empty reason). Approving or settling a waiting call drops its review state.
+Automated judgment of a call awaiting approval, and the call's review state while awaiting approval: `Manual` (waiting on the user, never reviewed), `Reviewing` (under review, hidden from the Prompt and counted as executing), or `Escalated` (returned to the Prompt with a trimmed, bounded, non-empty reason). Approving or settling a waiting call drops its review state.
 _Avoid_: Permission Rule, Approval Note.
 
 **Ruling**:
@@ -210,7 +210,7 @@ The OS-level boundary a Shell Call runs inside, which limits where it can write,
 _Avoid_: Jail, container, Workspace Guard.
 
 **Sandbox Mode**:
-The `[sandbox] mode` setting: `on` (Shell Calls run in the Sandbox with no prompt), `prompt` (they are gated as without a Sandbox, then run in it) or `off` (no Sandbox).
+The `[sandbox] mode` setting: `on` (an allowed Shell Call runs in the Sandbox) or `off` (no Sandbox). It never decides whether a call is allowed.
 _Avoid_: Mode (which selects a Mode Prompt), Auto Approval.
 
 **Protected Path**:
@@ -230,11 +230,11 @@ The user's saved answer, per Workspace Root, on whether its Project Servers may 
 _Avoid_: Directory Trust, repo trust.
 
 **Unsandboxed Request**:
-A Shell Call that asks, with a Justification, to run outside the Sandbox. Only the user can approve it: no Permission Rule clears it and the Decision Model never reviews it.
+A Shell Call that asks, with a Justification, to run outside the Sandbox. It is gated like any other Shell Call, except that no Default Permission clears it.
 _Avoid_: Escalation (Auto Approval's term), sandbox escape, override.
 
 **Justification**:
-The model's reason for an Unsandboxed Request: one trimmed, non-empty line of at most 500 characters, shown to the user at the Permission Prompt.
+The model's reason for an Unsandboxed Request: one trimmed, non-empty line of at most 500 characters, shown at the Permission Prompt and to the Decision Model.
 _Avoid_: Approval Note (the user's), Review reason.
 
 **Prompt**:

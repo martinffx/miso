@@ -63,7 +63,6 @@ fn a_program_resolves_to_an_absolute_path_from_the_given_path() {
 fn requiring_a_sandbox_turns_unavailable_into_a_startup_error() {
     let none = Availability::Unavailable("no bwrap".into());
     assert!(require_available(SandboxMode::On, &none, true).is_err());
-    assert!(require_available(SandboxMode::Prompt, &none, true).is_err());
     assert!(require_available(SandboxMode::Off, &none, true).is_ok());
     assert!(require_available(SandboxMode::On, &none, false).is_ok());
     assert!(require_available(SandboxMode::On, &Availability::Seatbelt, true).is_ok());

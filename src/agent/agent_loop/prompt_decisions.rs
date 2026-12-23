@@ -136,7 +136,7 @@ fn remembered_offer(subject: &ApprovalSubject) -> Option<RememberedRules> {
 }
 
 /// Approves this loop's own waiting shell and MCP calls that the current rules now permit, which
-/// also starts them. An Unsandboxed Request is never approved this way: it waits for the user.
+/// also starts them. As when it was gated, Default rules never clear an Unsandboxed Request.
 /// Does nothing while the response still streams (no call is waiting then).
 #[must_use]
 pub(super) fn recheck(live: &mut LiveSession, rules: &LoopRules) -> Option<Applied> {
@@ -149,7 +149,7 @@ pub(super) fn recheck(live: &mut LiveSession, rules: &LoopRules) -> Option<Appli
             tool.approval()
                 .is_some_and(|approval| match &approval.subject {
                     ApprovalSubject::Shell(shell) => {
-                        !shell.user_only() && reader.evaluate(&shell.command) == Verdict::Permitted
+                        reader.evaluate(&shell.command, shell.default_rules()) == Verdict::Permitted
                     }
                     ApprovalSubject::Mcp(mcp) => {
                         reader.evaluate_mcp(&mcp.server, &mcp.tool) == McpVerdict::Permitted

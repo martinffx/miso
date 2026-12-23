@@ -39,7 +39,7 @@ const SAVED: &str = "Saved.";
 
 /// Whether a Sandbox contains Shell Calls, so Directory Trust has an effect.
 pub(crate) fn sandbox_active(sandbox: &SandboxStatus) -> bool {
-    matches!(sandbox, SandboxStatus::On(_) | SandboxStatus::Prompt(_))
+    matches!(sandbox, SandboxStatus::On(_))
 }
 
 /// The standing of `root` under the Saved Defaults the Agent Store's Session publishes.

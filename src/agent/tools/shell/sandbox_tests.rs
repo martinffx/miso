@@ -27,7 +27,7 @@ fn sandbox(mode: SandboxMode, availability: Availability, root: &Path) -> Arc<Sh
     )
 }
 
-/// Prompts for everything except `touch *`.
+/// Prompts for everything except `touch *` (a Config rule) and the Default rules.
 fn permissions() -> ShellPermissions {
     let rules = ShellRules::try_from(vec![
         PermissionRule::try_from("touch *".to_owned()).unwrap(),
@@ -67,56 +67,57 @@ async fn gate_of(
     Ok(gate.request.approval)
 }
 
-fn active(root: &Path, mode: SandboxMode) -> ShellTool {
-    tool(root, sandbox(mode, Availability::Seatbelt, root))
+fn active(root: &Path) -> ShellTool {
+    tool(root, sandbox(SandboxMode::On, Availability::Seatbelt, root))
 }
 
 #[tokio::test]
-async fn on_mode_runs_a_prompting_command_without_a_gate() {
+async fn a_sandboxed_command_is_gated_by_the_rules() {
     let root = tempfile::tempdir().unwrap();
-    let tool = Arc::new(active(root.path(), SandboxMode::On));
-    let approval = gate_of(tool, json!({"command": "rm -rf build"}))
-        .await
-        .unwrap();
-    assert_eq!(approval, None);
-}
-
-#[tokio::test]
-async fn prompt_mode_applies_the_rules() {
-    let root = tempfile::tempdir().unwrap();
-    let tool = Arc::new(active(root.path(), SandboxMode::Prompt));
+    let tool = Arc::new(active(root.path()));
     let prompted = gate_of(tool.clone(), json!({"command": "rm -rf build"}))
         .await
         .unwrap()
         .expect("prompts");
     assert_eq!(prompted.title, "Run shell command");
-    assert!(prompted.subject.shell().unwrap().justification.is_none());
+    let shell = prompted.subject.shell().unwrap();
+    assert!(shell.justification.is_none());
+    assert_eq!(shell.offer.len(), 1);
     let permitted = gate_of(tool, json!({"command": "touch a"})).await.unwrap();
     assert_eq!(permitted, None);
 }
 
 #[tokio::test]
-async fn an_unsandboxed_request_always_reaches_the_user_with_no_offer() {
+async fn an_unsandboxed_request_is_gated_by_the_rules_and_carries_its_reason() {
     let root = tempfile::tempdir().unwrap();
-    for mode in [SandboxMode::On, SandboxMode::Prompt] {
-        let tool = Arc::new(active(root.path(), mode));
-        // `touch *` is a rule that would permit it; the request ignores rules.
+    let tool = Arc::new(active(root.path()));
+    // `touch *` is a Config rule, which covers the request too.
+    let permitted = gate_of(
+        tool.clone(),
+        json!({"command": "touch a", "unsandboxed": "needs network"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(permitted, None);
+    // `cat *` is a Default rule, which does not.
+    for command in ["rm -rf build", "cat Cargo.toml"] {
         let approval = gate_of(
-            tool,
-            json!({"command": "touch a", "unsandboxed": " needs network "}),
+            tool.clone(),
+            json!({"command": command, "unsandboxed": " needs network "}),
         )
         .await
         .unwrap()
-        .expect("always prompts");
-        assert_eq!(approval.title, "Run unsandboxed");
+        .expect("prompts");
+        assert_eq!(approval.title, "Run shell command");
         assert_eq!(approval.details["justification"], "needs network");
         let shell = approval.subject.shell().unwrap();
-        assert!(shell.offer.is_empty());
+        let offer: Vec<String> = shell.offer.iter().map(ToString::to_string).collect();
+        assert_eq!(offer, [command]);
         assert_eq!(
             shell.justification.as_ref().unwrap().as_str(),
             "needs network"
         );
-        assert!(shell.command == "touch a");
+        assert_eq!(shell.command, command);
     }
 }
 
@@ -161,8 +162,8 @@ async fn an_off_sandbox_gates_exactly_as_before() {
 }
 
 #[test]
-fn the_definition_tells_the_truth_for_each_mode() {
-    const STALE: &str = "Commands not covered by a permission rule require user approval.";
+fn the_definition_advertises_unsandboxed_only_with_an_active_sandbox() {
+    const APPROVAL: &str = "Commands not covered by a permission rule require user approval.";
     let root = tempfile::tempdir().unwrap();
     let definition = |mode, availability| {
         tool(root.path(), sandbox(mode, availability, root.path()))
@@ -171,20 +172,14 @@ fn the_definition_tells_the_truth_for_each_mode() {
     };
     let on = definition(SandboxMode::On, Availability::Seatbelt);
     assert!(on.parameters["properties"]["unsandboxed"].is_object());
-    assert!(!on.description.contains(STALE));
-    assert!(on.description.contains("without user approval"));
-
-    let prompt = definition(SandboxMode::Prompt, Availability::Seatbelt);
-    assert!(prompt.parameters["properties"]["unsandboxed"].is_object());
-    assert!(!prompt.description.contains(STALE));
-    assert!(prompt.description.contains("permission rule"));
+    assert!(on.description.contains(APPROVAL));
 
     for inactive in [
         definition(SandboxMode::Off, Availability::Seatbelt),
         definition(SandboxMode::On, Availability::Unavailable("x".into())),
     ] {
         assert!(inactive.parameters["properties"]["unsandboxed"].is_null());
-        assert!(inactive.description.contains(STALE));
+        assert!(inactive.description.contains(APPROVAL));
     }
 }
 
@@ -205,9 +200,10 @@ async fn a_child_registry_shares_the_sandbox() {
     )
     .unwrap();
     let child = registry.for_child("build", None);
-    let arguments = json!({"command": "rm -rf build"});
+    // Without the Sandbox this would be an `invalid_arguments` error, not a question.
+    let arguments = json!({"command": "rm -rf build", "unsandboxed": "why"});
     let shell = child.lookup("shell", &arguments, "build").unwrap();
-    assert_eq!(gate_of(shell, arguments).await.unwrap(), None);
+    assert!(gate_of(shell, arguments).await.unwrap().is_some());
 }
 
 /// Yolo Mode on, with the workspace at `root`.
@@ -226,7 +222,7 @@ fn yolo_permissions(root: &Path) -> ShellPermissions {
 #[tokio::test]
 async fn a_yolo_refusal_errors_in_every_sandbox_mode() {
     let root = tempfile::tempdir().unwrap();
-    for mode in [SandboxMode::On, SandboxMode::Prompt, SandboxMode::Off] {
+    for mode in [SandboxMode::On, SandboxMode::Off] {
         let tool = ShellTool::with_sandbox(
             root.path().to_path_buf(),
             "/bin/sh".into(),

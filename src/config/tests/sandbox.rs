@@ -27,11 +27,7 @@ fn without_a_sandbox_section_the_mode_is_on() {
 
 #[test]
 fn each_mode_parses() {
-    for (text, expected) in [
-        ("on", SandboxMode::On),
-        ("prompt", SandboxMode::Prompt),
-        ("off", SandboxMode::Off),
-    ] {
+    for (text, expected) in [("on", SandboxMode::On), ("off", SandboxMode::Off)] {
         let loaded = sandbox_of(&format!("[sandbox]\nmode = \"{text}\"\n"));
         assert_eq!(loaded.effective, expected, "{text}");
         assert_eq!(loaded.saved, expected, "{text}");
@@ -39,7 +35,18 @@ fn each_mode_parses() {
 }
 
 #[test]
-fn an_unknown_mode_warns_and_gives_on() {
+fn the_old_prompt_mode_is_on_without_a_warning() {
+    let (loaded, output) = warnings_of("[sandbox]\nmode = \"prompt\"\n");
+    assert_eq!(loaded.effective, SandboxMode::On);
+    assert_eq!(loaded.saved, SandboxMode::On);
+    assert!(!output.contains("WARN"), "{output}");
+    // As a peer that still serializes it sends it.
+    let decoded: SandboxMode = serde_json::from_value(serde_json::json!("Prompt")).unwrap();
+    assert_eq!(decoded, SandboxMode::On);
+}
+
+/// Loads `contents`, and returns what was logged at WARN and above while doing it.
+fn warnings_of(contents: &str) -> (LoadedSandbox, String) {
     use std::sync::{Arc, Mutex};
 
     #[derive(Clone)]
@@ -64,11 +71,17 @@ fn an_unknown_mode_warns_and_gives_on() {
         .finish();
     let _guard = tracing::subscriber::set_default(subscriber);
 
-    let loaded = sandbox_of("[sandbox]\nmode = \"strict\"\n");
+    let loaded = sandbox_of(contents);
+    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    (loaded, output)
+}
+
+#[test]
+fn an_unknown_mode_warns_and_gives_on() {
+    let (loaded, output) = warnings_of("[sandbox]\nmode = \"strict\"\n");
     assert_eq!(loaded.effective, SandboxMode::On);
     assert_eq!(loaded.saved, SandboxMode::On);
 
-    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
     let warn_lines: Vec<_> = output
         .lines()
         .filter(|line| line.contains("WARN"))
@@ -80,7 +93,7 @@ fn an_unknown_mode_warns_and_gives_on() {
 
 #[test]
 fn saving_the_mode_writes_the_sandbox_section_and_reloads() {
-    for mode in [SandboxMode::Off, SandboxMode::Prompt, SandboxMode::On] {
+    for mode in [SandboxMode::Off, SandboxMode::On] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("miso.toml");
         let saved = edit::save(
@@ -118,7 +131,7 @@ fn the_mode_applies_on_restart_and_is_named_by_its_toml_key() {
     assert!(SettingKey::SandboxMode.applies_on_restart());
     assert_eq!(SettingKey::SandboxMode.to_string(), "sandbox.mode");
     assert_eq!(
-        Setting::SandboxMode(SandboxMode::Prompt).key(),
+        Setting::SandboxMode(SandboxMode::Off).key(),
         SettingKey::SandboxMode
     );
 }

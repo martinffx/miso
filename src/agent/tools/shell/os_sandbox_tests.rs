@@ -78,7 +78,7 @@ impl Rig {
             trust,
         )
         .expect("the sandbox backend works (MISO_REQUIRE_SANDBOX=1)");
-        assert!(sandbox.active_mode().is_some());
+        assert!(sandbox.active_trust().is_some());
         Self {
             _home_dir: home_dir,
             daemon_dir,
@@ -111,8 +111,8 @@ impl Rig {
         }
         let task = tokio::spawn(async move { tool.execute(arguments, context).await });
         let gate = runtime.requests.recv().await.unwrap();
-        // On mode gates only an Unsandboxed Request, and always asks the user for it.
-        assert_eq!(gate.request.approval.is_some(), run == Run::Unsandboxed);
+        // No rule permits anything here, so every call asks first, sandboxed or not.
+        assert!(gate.request.approval.is_some());
         gate.decision.send(Ok(())).unwrap();
         let output = task.await.unwrap().expect("the call completes");
         let data = *output.data.unwrap();

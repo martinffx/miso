@@ -24,9 +24,8 @@ pub(crate) struct SandboxBanner<'a> {
 
 /// What the banner says about Shell Calls: the Sandbox, or that they are not sandboxed.
 fn sandbox_line(sandbox: &SandboxStatus) -> Line<'static> {
-    let (backend, mode) = match sandbox {
-        SandboxStatus::On(backend) => (backend, "on"),
-        SandboxStatus::Prompt(backend) => (backend, "prompt"),
+    let backend = match sandbox {
+        SandboxStatus::On(backend) => backend,
         SandboxStatus::Unavailable(reason) => {
             // The reason comes from the daemon's probe, which prints a command's stderr.
             return Line::from(
@@ -43,7 +42,7 @@ fn sandbox_line(sandbox: &SandboxStatus) -> Line<'static> {
         SandboxBackend::Seatbelt => "seatbelt",
         SandboxBackend::Bubblewrap => "bubblewrap",
     };
-    Line::from(format!("sandbox: {backend} ({mode})"))
+    Line::from(format!("sandbox: {backend} (on)"))
 }
 
 pub(crate) fn lines(
@@ -238,12 +237,10 @@ mod tests {
             on.iter().any(|line| line == "sandbox: seatbelt (on)"),
             "{on:?}"
         );
-        let prompt = banner_text(&SandboxStatus::Prompt(SandboxBackend::Bubblewrap));
+        let bwrap = banner_text(&SandboxStatus::On(SandboxBackend::Bubblewrap));
         assert!(
-            prompt
-                .iter()
-                .any(|line| line == "sandbox: bubblewrap (prompt)"),
-            "{prompt:?}"
+            bwrap.iter().any(|line| line == "sandbox: bubblewrap (on)"),
+            "{bwrap:?}"
         );
         // Shell Calls are contained, so the unsandboxed warning would be false.
         assert!(
