@@ -222,7 +222,7 @@ impl LiveFixture {
     /// `Outcome::NewSession` and then attaches.
     pub fn seat_on(&mut self, session: &Session) {
         self.live
-            .edit_for_test(|current| current.live_mut().reset_for_new_session());
+            .edit_for_test(|current| *current.live_mut() = Default::default());
         self.live.publish_for_test(session);
         self.seq += 1;
         self.wire.reconnects_with(Ok(self.snapshot()));

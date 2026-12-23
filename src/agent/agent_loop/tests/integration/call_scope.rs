@@ -237,29 +237,6 @@ async fn the_session_ends_for_the_provider_when_the_loop_exits() {
 }
 
 #[tokio::test]
-async fn clear_ends_the_old_session_for_the_provider() {
-    let notes = Notes::default();
-    let (_dir, _id, _store, commands, run) = root(&notes);
-    submit(&commands, "hello");
-    let old = wait_for_snapshot(500, answered).await;
-
-    submit(&commands, "/clear");
-    let fresh = wait_for_snapshot(500, |session| {
-        session.id() != old.id() && session.turns().is_empty()
-    })
-    .await;
-
-    let after_clear = notes_of(&notes);
-    assert!(
-        matches!(&after_clear[..], [Note::Call(..), Note::Ended("root", ended)] if *ended == old.id())
-    );
-
-    drop(commands);
-    run.await.unwrap().unwrap();
-    assert_eq!(notes_of(&notes), vec![Note::Ended("root", fresh.id())]);
-}
-
-#[tokio::test]
 async fn a_finished_subagent_ends_its_session_for_the_provider() {
     let notes = Notes::default();
     let dir = tempfile::tempdir().unwrap();
@@ -418,38 +395,6 @@ async fn a_root_closing_while_tools_wait_for_approval_drops_the_stream_before_th
     run.await.unwrap().unwrap();
 
     assert_dropped_before_ended(&notes_of(&notes), id);
-}
-
-#[tokio::test]
-async fn clear_drops_an_open_stream_before_the_old_session_ends() {
-    let notes = Notes::default();
-    let dir = tempfile::tempdir().unwrap();
-    let store = session_store(dir.path());
-    let (runtime, _) = start_runtime(store, StartupSessionMode::New);
-    let old = runtime.session().id();
-    let (commands, rx) = root_channel(old);
-    let provider = Parked {
-        events: open_text(),
-        notes: notes.clone(),
-    };
-    let run = tokio::spawn(run_agent_loop(LoopConfig::new(
-        rx,
-        provider,
-        runtime,
-        Arc::new(ToolRegistry::default()),
-    )));
-    submit(&commands, "hello");
-    wait_for_snapshot(500, streaming).await;
-
-    submit(&commands, "/clear");
-    wait_for_snapshot(500, |session| {
-        session.id() != old && session.turns().is_empty()
-    })
-    .await;
-
-    assert_dropped_before_ended(&notes_of(&notes), old);
-    drop(commands);
-    run.await.unwrap().unwrap();
 }
 
 #[tokio::test]

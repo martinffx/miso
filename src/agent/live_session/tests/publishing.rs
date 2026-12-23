@@ -142,27 +142,3 @@ fn start_child_creates_and_persists_the_child_record() {
     assert_eq!(store.read_child(parent, child.id()).unwrap().session, child);
     assert_eq!(live.session(), &child);
 }
-
-#[tokio::test]
-async fn begin_new_session_publishes_the_fresh_session() {
-    let (_dir, mut live) = new_live();
-    let mut old = Follower::attach(&live).await;
-    let old_id = live.session().id();
-    let fresh = live
-        .begin_new_session(
-            CallSettings::with_model("openai/custom/model".parse().unwrap()),
-            false,
-        )
-        .await;
-    // The followers of the Session left see their Feed end, and a Client that attaches again is
-    // served the fresh Session.
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(2), old.attached.recv())
-        .await
-        .expect("the old Feed ends within 2s of begin_new_session");
-    assert!(ended.unwrap().is_none());
-    let mut next = Follower::attach(&live).await;
-    let observed = next.session().clone();
-    assert_ne!(observed.id(), old_id);
-    assert_eq!(observed.id(), fresh.id());
-    assert_eq!(observed, fresh);
-}

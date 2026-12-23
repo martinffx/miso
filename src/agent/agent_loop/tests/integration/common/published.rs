@@ -7,9 +7,8 @@ static FLUSHERS: Mutex<Vec<(PathBuf, FlushHandle)>> = Mutex::new(Vec::new());
 
 thread_local! {
     /// A Client's follower of the Live Session most recently started on this test's thread. It
-    /// attaches at the start, so a wait sees what a Client following all along would, such as the
-    /// Session `/clear` replaces the root with. Tests that wait on published state (errors, the
-    /// mode) use it without threading a handle through.
+    /// attaches at the start, so a wait sees what a Client following all along would. Tests that
+    /// wait on published state (errors, the mode) use it without threading a handle through.
     static LAST_FOLLOWER: std::cell::RefCell<Option<Follower>> = const { std::cell::RefCell::new(None) };
 }
 

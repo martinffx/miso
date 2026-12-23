@@ -80,56 +80,6 @@ async fn same_agent_session_id_is_reused_across_turns() {
 }
 
 #[tokio::test]
-async fn new_session_resets_turns_and_pending_turns_while_preserving_settings() {
-    let provider = ScriptedProvider::new(
-        vec![StreamScript::Finite(vec![ProviderEvent::Done {
-            stop_reason: StopReason::EndTurn,
-        }])],
-        ProviderObservations::default(),
-    );
-    let settings = CallSettings::with_model("openai/gpt-before-clear".parse().unwrap());
-    let dir = tempfile::tempdir().unwrap();
-    let store = session_store(dir.path());
-    let (runtime, _session) =
-        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
-    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
-
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings.clone(), runtime));
-
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "hello".into(),
-        })
-        .unwrap();
-
-    let populated = wait_for_snapshot(500, |session| session.turns().len() == 2).await;
-    let old_id = populated.id();
-
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: uuid::Uuid::new_v4(),
-            text: "/clear".into(),
-        })
-        .unwrap();
-
-    let cleared = wait_for_snapshot(500, |session| {
-        session.turns().is_empty() && session.pending_user_turn_id().is_none()
-    })
-    .await;
-
-    drop(cmd_tx);
-    // Settings are not on the Feed: the Session the loop ends with is the one `/clear` started.
-    let ended = handle.await.unwrap().unwrap();
-
-    assert_ne!(cleared.id(), old_id);
-    assert_eq!(ended.id(), cleared.id());
-    assert_eq!(ended.settings(), &settings);
-    assert!(cleared.turns().is_empty());
-    assert!(cleared.pending_user_turn_id().is_none());
-}
-
-#[tokio::test]
 async fn set_model_updates_session_settings_model() {
     let settings = CallSettings::with_model("openai/gpt-before".parse().unwrap());
     let dir = tempfile::tempdir().unwrap();

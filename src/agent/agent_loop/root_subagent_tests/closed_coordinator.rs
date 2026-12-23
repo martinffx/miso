@@ -36,16 +36,13 @@ fn closed_coordinator(
 }
 
 #[tokio::test]
-async fn clear_with_a_closed_coordinator_fails_before_stopping_the_turn() {
+async fn cancel_with_a_closed_coordinator_reports_it_interrupts_the_turn_and_ends_the_loop() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
     let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let mut follower = Follower::attach(runtime.feed_handle());
     let root = follower.session().id();
-    let children = RootSubagents::new(
-        root,
-        Box::new(move |id| closed_coordinator(store.clone(), id)),
-    );
+    let children = RootSubagents::new(closed_coordinator(store.clone(), root));
     let (calls_tx, mut calls) = mpsc::unbounded_channel();
     let (commands, input) = mpsc::unbounded_channel();
     let run = tokio::spawn(run_agent_loop(LoopConfig {
@@ -80,16 +77,22 @@ async fn clear_with_a_closed_coordinator_fails_before_stopping_the_turn() {
     };
     next_delivery_event(&mut follower, streaming).await;
 
+    let turn_id = follower.session().turns().back().unwrap().id();
     commands
-        .send(Command::request(
-            root,
-            Action::SubmitComposer {
-                submission_id: uuid::Uuid::new_v4(),
-                text: "/clear".into(),
-            },
-        ))
+        .send(Command::request(root, Action::Cancel { turn_id }))
         .unwrap();
 
+    // The Cancel stops the turn and reports the closed coordinator; draining it then fails.
+    next_delivery_event(&mut follower, |session| {
+        let reported = session
+            .live()
+            .error()
+            .is_some_and(|error| error.to_string().contains("closed"));
+        reported
+            && matches!(session.turns().back().map(|turn| &**turn), Some(Turn::Assistant(turn))
+                if turn.status() == TurnStatus::Interrupted)
+    })
+    .await;
     let result = tokio::time::timeout(std::time::Duration::from_secs(3), run)
         .await
         .expect("the loop ends")
@@ -98,7 +101,4 @@ async fn clear_with_a_closed_coordinator_fails_before_stopping_the_turn() {
         result,
         Err(AgentError::Other(message)) if message.contains("closed")
     ));
-    let published = follower.session();
-    assert_eq!(published.id(), root, "the old Session was replaced");
-    assert!(streaming(&published), "the old Session's turn was stopped");
 }

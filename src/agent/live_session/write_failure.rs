@@ -20,28 +20,8 @@ impl LiveSession {
     }
 
     /// Reports a failure the writer hit in the background, after a batch was already acknowledged
-    /// on enqueue, once. Nothing is written: the log is already poisoned. A failure tagged with
-    /// another Session is from a log this Session left behind (a `/new` racing its old writer's
-    /// close), so it is ignored rather than blamed on the fresh Session. It is cleared only if the
-    /// slot still holds that stale entry, so a newer failure that replaced it is never suppressed.
-    pub(crate) fn report_background_write_failure(
-        &mut self,
-        generation: u64,
-        session_id: Uuid,
-        message: &str,
-    ) {
-        if session_id != self.session.id() {
-            self.write_failure.send_if_modified(|slot| match slot {
-                Some((stored_generation, stored_session, _))
-                    if *stored_session == session_id && *stored_generation <= generation =>
-                {
-                    *slot = None;
-                    true
-                }
-                _ => false,
-            });
-            return;
-        }
+    /// on enqueue, once. Nothing is written: the log is already poisoned.
+    pub(crate) fn report_background_write_failure(&mut self, message: &str) {
         tracing::warn!(message, session = %self.session.id(), "the session log failed in the background");
         self.publish_write_failure();
     }

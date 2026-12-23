@@ -68,9 +68,9 @@ async fn rig() -> Rig {
     });
     live.flush().await.unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
-    let factory: CoordinatorFactory = {
+    let factory = {
         let (store, calls) = (store.clone(), calls.clone());
-        Box::new(move |root| {
+        move |root: uuid::Uuid| {
             let config = CoordinatorConfig {
                 env: crate::project::ClientEnv::default(),
                 models: crate::model_catalog::ModelCatalog::empty(),
@@ -92,9 +92,9 @@ async fn rig() -> Rig {
                 },
                 ChildFeeds::default(),
             )
-        })
+        }
     };
-    let children = RootSubagents::new(live.session().id(), factory);
+    let children = RootSubagents::new(factory(live.session().id()));
     Rig {
         _dir: dir,
         store,
@@ -136,12 +136,8 @@ impl Rig {
     }
 
     /// What main does at the top of its loop: hands the coordinator the launch context.
-    async fn refresh(&mut self) {
-        let session = self.live.session().clone();
-        self.children()
-            .refresh(&session, context(), HashMap::new())
-            .await
-            .unwrap();
+    fn refresh(&mut self) {
+        self.children().refresh(context(), HashMap::new());
     }
 
     /// Ends the Subagents' loops while the directory of their logs still exists.
@@ -185,7 +181,7 @@ async fn a_subagent_opens_no_assignment_before_its_result_is_flushed_to_mains_lo
     let root = rig.live.session().id();
     let pause = rig.live.log_for_test().pause_writer_for_test();
     forward_and_wake(&mut rig.role, finished, &mut rig.live, &LoopRules::None);
-    rig.refresh().await;
+    rig.refresh();
     let held = Rig::message("MSG-LATER");
     // Let the task that would confirm run as far as it can before the message is sent.
     for _ in 0..10 {
@@ -223,7 +219,7 @@ async fn a_drain_while_main_still_flushes_a_result_does_not_release_its_subagent
     let (id, finished) = rig.run_one().await;
     let pause = rig.live.log_for_test().pause_writer_for_test();
     forward_and_wake(&mut rig.role, finished, &mut rig.live, &LoopRules::None);
-    rig.refresh().await;
+    rig.refresh();
     // Let the task that confirms run as far as it can: it waits for the paused writer.
     for _ in 0..10 {
         tokio::task::yield_now().await;
@@ -260,7 +256,7 @@ async fn a_drain_while_main_still_flushes_a_result_does_not_release_its_subagent
 async fn after_a_drain_a_message_to_an_idle_subagent_still_starts_it() {
     let mut rig = rig().await;
     let (id, finished) = rig.run_one().await;
-    rig.refresh().await;
+    rig.refresh();
     let rules = LoopRules::None;
 
     // What Ctrl-C does: the drain takes in what ended, flushes main's log and confirms it.

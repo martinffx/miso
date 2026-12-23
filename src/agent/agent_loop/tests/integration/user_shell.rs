@@ -507,22 +507,6 @@ async fn cancel_before_the_first_event_restores_prompts_but_keeps_the_shell_turn
 }
 
 #[tokio::test]
-async fn new_session_settles_a_running_shell_call_in_the_old_sessions_log() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = session_store(dir.path());
-    let agent = ShellTestAgent::start(&store, dir.path(), StartupSessionMode::New, Vec::new());
-    start_long_shell_call(&agent).await;
-    let old_id = last_published().id();
-
-    agent.commands.send(submit_prompt("/clear")).unwrap();
-    wait_for_published(5_000, |session| session.id() != old_id).await;
-    flush_store(&store).await;
-
-    assert_interrupted_and_recorded(&store.read(old_id).unwrap().session);
-    agent.shutdown().await;
-}
-
-#[tokio::test]
 async fn shutdown_settles_a_running_shell_call_in_the_session_log() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());

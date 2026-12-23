@@ -20,10 +20,6 @@ use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 use tokio::sync::mpsc;
 
-pub(super) type CoordinatorFactory = Box<
-    dyn Fn(uuid::Uuid) -> (SubagentCoordinator, mpsc::UnboundedReceiver<ChildEvent>) + Send + Sync,
->;
-
 /// A pending signal for the root loop to act on once it next has a chance.
 ///
 /// `Cancel` always wins over `Wake`: once a cancellation has been requested,
@@ -70,7 +66,7 @@ impl ChildSignal {
 /// `LaunchContext` or the child binding's `tool_call_ids` during the loop. Rebuilding and
 /// refreshing on every stream or child event cloned the tool registry, prompt mode and
 /// instruction set on every token for no reason.
-pub(super) type LaunchGeneration = (uuid::Uuid, ModelId, String, usize);
+pub(super) type LaunchGeneration = (ModelId, String, usize);
 
 /// Whether the child launch context needs rebuilding and refreshing: true the first time
 /// (`previous` is `None`) and whenever any generation input changed since the last refresh.
@@ -85,55 +81,28 @@ pub(super) struct RootSubagents {
     last_launch_generation: Option<LaunchGeneration>,
     owner: SubagentCoordinator,
     events: mpsc::UnboundedReceiver<ChildEvent>,
-    factory: CoordinatorFactory,
     binding: SharedSpawnBinding,
     signal: ChildSignal,
-    /// The current Coordinator values, shared with the factory so a fresh Coordinator after
-    /// `/clear` starts from the reloaded ones too; `None` for test roots.
-    shared: Option<Arc<RwLock<CoordinatorUpdate>>>,
     /// The user's messages to Subagents that main has not yet answered. Boxed to keep `LoopRole`'s
     /// variants close in size.
     sending: Box<Sending>,
 }
 impl RootSubagents {
-    #[cfg(test)]
-    pub(super) fn new(id: uuid::Uuid, factory: CoordinatorFactory) -> Self {
-        let (owner, events) = factory(id);
-        Self {
-            last_launch_generation: None,
-            owner,
-            events,
-            factory,
-            binding: Arc::new(RwLock::new(None)),
-            signal: ChildSignal::Idle,
-            shared: None,
-            sending: Box::default(),
-        }
-    }
-
-    pub(super) fn new_reloadable(
-        id: uuid::Uuid,
-        factory: CoordinatorFactory,
-        shared: Arc<RwLock<CoordinatorUpdate>>,
+    pub(super) fn new(
+        (owner, events): (SubagentCoordinator, mpsc::UnboundedReceiver<ChildEvent>),
     ) -> Self {
-        let (owner, events) = factory(id);
         Self {
             last_launch_generation: None,
             owner,
             events,
-            factory,
             binding: Arc::new(RwLock::new(None)),
             signal: ChildSignal::Idle,
-            shared: Some(shared),
             sending: Box::default(),
         }
     }
 
-    /// Applies reloaded values to the current Coordinator and the template future ones copy.
+    /// Applies reloaded values to the Coordinator.
     pub(super) async fn reload(&mut self, update: CoordinatorUpdate) -> Result<(), AgentError> {
-        if let Some(shared) = &self.shared {
-            *shared.write().unwrap_or_else(|poison| poison.into_inner()) = update.clone();
-        }
         self.invalidate_launch();
         self.owner.update(update).await
     }
@@ -154,8 +123,7 @@ impl RootSubagents {
     pub(super) fn clear_wake(&mut self) {
         self.signal.clear_wake();
     }
-    /// Next child event; re-reads the receiver on every call so it stays correct
-    /// across `refresh` swapping in a new one. A closed channel (the coordinator task
+    /// Next child event. A closed channel (the coordinator task
     /// exited) never resolves, so it cannot win a `select!` arm forever.
     pub(super) async fn recv_event(&mut self) -> ChildEvent {
         match self.events.recv().await {
@@ -167,72 +135,39 @@ impl RootSubagents {
     pub(super) fn replace_events(&mut self, events: mpsc::UnboundedReceiver<ChildEvent>) {
         self.events = events;
     }
-    #[cfg(test)]
-    pub(super) fn delegating_session_id(&self) -> uuid::Uuid {
-        self.owner.delegating_session_id
-    }
-    /// Rebuilds the child launch context and rebinds the coordinator, but only when the session,
-    /// Model, mode or the number of assembled tool calls changed since the last refresh. The
-    /// returned future owns what it needs: `call` is not held across its await.
-    pub(super) fn refresh_if_stale<'a>(
-        &'a mut self,
-        session: &'a Session,
+    /// Rebuilds the child launch context and rebinds the coordinator, but only when the Model,
+    /// mode or the number of assembled tool calls changed since the last refresh.
+    pub(super) fn refresh_if_stale(
+        &mut self,
         (settings, prompt_mode): (&CallSettings, &PromptMode),
         call: &ProviderCall,
         env: &LoopEnv,
         registry: &ToolRegistry,
-    ) -> impl std::future::Future<Output = Result<(), AgentError>> + Send + use<'a> {
+    ) {
         let generation = (
-            session.id(),
             // The provider-qualified ID, so a provider change invalidates the context too.
             settings.model.clone(),
             prompt_mode.id().to_string(),
             call.call_count(),
         );
-        let stale = launch_context_stale(self.last_launch_generation.as_ref(), &generation);
-        let pending = stale.then(|| {
-            let prompt_mode = prompt_mode.clone();
-            let context = LaunchContext {
-                settings: settings.clone(),
-                tools: Arc::new(registry.for_child(prompt_mode.id(), None)),
-                mode: prompt_mode,
-                instructions: (*env.instruction_set).clone(),
-            };
-            (context, call.tool_call_ids())
-        });
-        async move {
-            if let Some((context, tool_call_ids)) = pending {
-                self.refresh(session, context, tool_call_ids).await?;
-                self.last_launch_generation = Some(generation);
-            }
-            Ok(())
+        if !launch_context_stale(self.last_launch_generation.as_ref(), &generation) {
+            return;
         }
+        let context = LaunchContext {
+            settings: settings.clone(),
+            tools: Arc::new(registry.for_child(prompt_mode.id(), None)),
+            mode: prompt_mode.clone(),
+            instructions: (*env.instruction_set).clone(),
+        };
+        self.refresh(context, call.tool_call_ids());
+        self.last_launch_generation = Some(generation);
     }
 
-    pub(super) async fn refresh(
+    pub(super) fn refresh(
         &mut self,
-        session: &Session,
         context: LaunchContext,
         tool_call_ids: HashMap<ItemId, String>,
-    ) -> Result<(), AgentError> {
-        if self.owner.delegating_session_id != session.id() {
-            // Only `/clear` gets here, after a drain that answered every message in flight: the
-            // old receiver is dropped with nothing unread in it that a Client waits for.
-            debug_assert!(
-                self.sending.is_empty(),
-                "a message in flight was left unanswered"
-            );
-            *self
-                .binding
-                .write()
-                .unwrap_or_else(|poison| poison.into_inner()) = None;
-            let (owner, events) = (self.factory)(session.id());
-            // Swap in the replacement before awaiting the old owner's shutdown, so a
-            // shutdown error never leaves `owner` in an unusable half-torn-down state.
-            let previous = std::mem::replace(&mut self.owner, owner);
-            self.events = events;
-            previous.shutdown().await?;
-        }
+    ) {
         // The coordinator keeps the latest context itself, so a message to an idle Subagent can
         // start it after a drain has cleared the binding.
         self.owner.handle().set_context(context.clone());
@@ -244,7 +179,6 @@ impl RootSubagents {
             context,
             tool_call_ids,
         });
-        Ok(())
     }
     /// Tells the coordinator that Subagent `child`'s result is imported, once main's own log has
     /// it on disk, or that it could not be. The loop never waits: the flush and the send happen
@@ -399,9 +333,7 @@ pub(super) async fn route_command(
             action,
         } => (request_id, session_id, reply, action),
         Command::Shutdown => {
-            if let Err(error) = cancel_children(subagents) {
-                send_error(live, error);
-            }
+            cancel_children(subagents, live);
             return Some(Routed::Shutdown);
         }
         Command::Reload(_) => return None,
@@ -416,11 +348,7 @@ pub(super) async fn route_command(
                 live.record_rejection(Rejection::TurnMoved);
                 return None;
             }
-            // A dead coordinator is reported rather than fatal here (`/clear` fails fast,
-            // see `begin_fresh_session`).
-            if let Err(error) = cancel_children(subagents) {
-                send_error(live, error);
-            }
+            cancel_children(subagents.as_deref_mut(), live);
         }
         return Some(Routed::Action(action));
     }
@@ -547,15 +475,16 @@ pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Opti
     reply.send(refusal);
 }
 
-/// Asks every running child to stop; fails when the subagent coordinator is closed.
-pub(super) fn cancel_children(subagents: Option<&mut RootSubagents>) -> Result<(), AgentError> {
+/// Asks every running child to stop; a failure is recorded as the Session's error.
+fn cancel_children(subagents: Option<&mut RootSubagents>, live: &mut LiveSession) {
     if let Some(children) = subagents {
         children.signal.raise_cancel();
         // Before the coordinator is asked to drain, so no message reaches it after.
         children.sending.shut();
-        children.owner.request_cancel_all()?;
+        if let Err(error) = children.owner.request_cancel_all() {
+            send_error(live, error);
+        }
     }
-    Ok(())
 }
 
 // review-decision: announce_child and the failure path look the child up before put_child or

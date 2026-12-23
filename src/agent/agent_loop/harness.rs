@@ -548,34 +548,31 @@ impl LoopHarness {
         let requested_log = requested_providers.clone();
         let child_models = models.clone();
         let child_feeds = feed.children();
-        let mut children = RootSubagents::new(
-            root,
-            Box::new(move |id| {
-                let child_provider = child_provider.clone();
-                let requested_log = requested_log.clone();
-                let models = child_models.clone();
-                SubagentCoordinator::start_with(
-                    CoordinatorConfig {
-                        env: crate::project::ClientEnv::default(),
-                        delegating_session_id: id,
-                        store: factory_store.clone(),
-                        catalog: factory_catalog.clone(),
-                        limits: ToolLimits::default(),
-                        admission: child_admission.clone(),
-                        max_concurrent: 4,
-                        shell_rules: child_shell_rules.clone(),
-                        models,
-                        auto_approval: None,
-                    },
-                    move |requested| {
-                        let provider = child_provider.clone();
-                        requested_log.lock().unwrap().push(requested.to_string());
-                        async move { Ok(provider) }
-                    },
-                    child_feeds.clone(),
-                )
-            }),
-        );
+        let mut children = RootSubagents::new({
+            let child_provider = child_provider.clone();
+            let requested_log = requested_log.clone();
+            let models = child_models.clone();
+            SubagentCoordinator::start_with(
+                CoordinatorConfig {
+                    env: crate::project::ClientEnv::default(),
+                    delegating_session_id: root,
+                    store: factory_store.clone(),
+                    catalog: factory_catalog.clone(),
+                    limits: ToolLimits::default(),
+                    admission: child_admission.clone(),
+                    max_concurrent: 4,
+                    shell_rules: child_shell_rules.clone(),
+                    models,
+                    auto_approval: None,
+                },
+                move |requested| {
+                    let provider = child_provider.clone();
+                    requested_log.lock().unwrap().push(requested.to_string());
+                    async move { Ok(provider) }
+                },
+                child_feeds.clone(),
+            )
+        });
         // A harness with a provider switch, or one asked to, scripts child events.
         let child_events = (providers.is_some() || options.script_child_events).then(|| {
             let (events_tx, events_rx) = mpsc::unbounded_channel();

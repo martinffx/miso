@@ -29,7 +29,7 @@ fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer(
     let publisher = model.publisher.as_mut().unwrap();
     publisher
         .live
-        .edit_for_test(|current| current.live_mut().reset_for_new_session());
+        .edit_for_test(|current| *current.live_mut() = Default::default());
     publisher.publish(&fresh);
     model.agent.borrow_mut().drain_inbound();
     model.observe_session();

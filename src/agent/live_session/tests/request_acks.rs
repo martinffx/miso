@@ -1,4 +1,4 @@
-//! One reply per request id: a retry, a `/new` or a later failing batch never changes what the
+//! One reply per request id: a retry or a later failing batch never changes what the
 //! writer's ack says about a request.
 
 use super::*;
@@ -83,12 +83,12 @@ async fn a_background_write_failure_is_reported_without_a_further_append() {
     // The background write fails.
     assert!(live.flush().await.is_err(), "the writer failed");
     watcher.changed().await.unwrap();
-    let (generation, failed_session, message) = watcher
+    let (_, failed_session, message) = watcher
         .borrow_and_update()
         .clone()
         .expect("the writer reported its failure");
     assert_eq!(failed_session, id);
-    live.report_background_write_failure(generation, failed_session, &message);
+    live.report_background_write_failure(&message);
 
     let error = live.session().live().error().cloned().expect("reported");
     assert!(
@@ -146,25 +146,6 @@ async fn a_refusal_on_a_log_that_can_no_longer_be_written_is_still_rejected() {
             reason: Rejection::NotIdle
         }
     );
-}
-
-#[tokio::test]
-async fn a_request_settled_right_before_new_is_accepted() {
-    let (_dir, mut live) = new_live();
-    live.change(|draft| add_finished_user_turn(draft, "one"));
-    live.flush().await.unwrap();
-    let pause = live.log_for_test().pause_writer_for_test();
-    let replied = add_turn_request(&mut live, "two");
-    // The writer is released only while the old log is being closed.
-    tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        drop(pause);
-    });
-
-    live.begin_new_session(CallSettings::default(), false).await;
-
-    let reply = replied.await.unwrap();
-    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
 }
 
 #[tokio::test]
@@ -237,28 +218,4 @@ fn a_new_log_refuses_a_file_that_already_holds_lines() {
     assert!(live.commit(draft).is_err());
     assert_eq!(log_lines(&store, id).len(), before);
     assert_eq!(std::fs::read(store.log_path(id)).unwrap(), bytes);
-}
-
-#[tokio::test]
-async fn a_write_failure_in_the_new_session_after_new_is_reported_again() {
-    let (_dir, mut live) = new_live();
-    live.change(|draft| add_finished_user_turn(draft, "one"));
-    live.flush().await.unwrap();
-    live.log_for_test().fail_write_after_for_test(0);
-    live.change(|draft| add_finished_user_turn(draft, "two"));
-    assert!(live.flush().await.is_err(), "the writer failed");
-    live.change(|draft| add_finished_user_turn(draft, "three"));
-    assert!(live.session().live().error().is_some());
-
-    live.begin_new_session(CallSettings::default(), false).await;
-    assert!(live.session().live().error().is_none());
-    crate::session_store::log::fail_next_write_on_open_for_test();
-    live.change(|draft| add_finished_user_turn(draft, "fresh"));
-    assert!(live.flush().await.is_err(), "the writer failed");
-    live.change(|draft| add_finished_user_turn(draft, "again"));
-
-    assert!(
-        live.session().live().error().is_some(),
-        "the new Session's failure is shown"
-    );
 }

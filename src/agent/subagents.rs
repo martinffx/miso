@@ -223,6 +223,8 @@ impl SubagentHandle {
 
 /// Only the root owner can drain children or route approval decisions.
 pub(crate) struct SubagentCoordinator {
+    /// Test support: the root whose Subagents these are.
+    #[cfg(test)]
     pub delegating_session_id: Uuid,
     handle: SubagentHandle,
     task: Option<JoinHandle<()>>,
@@ -290,6 +292,7 @@ impl SubagentCoordinator {
         ));
         (
             Self {
+                #[cfg(test)]
                 delegating_session_id,
                 handle: SubagentHandle {
                     tx,

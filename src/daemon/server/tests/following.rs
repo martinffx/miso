@@ -615,3 +615,92 @@ async fn turnless_clear_with_saved_auto_approval_and_clearing_decision_model_upd
     client.leave().await;
     f.settle().await;
 }
+
+/// `/clear` on `old`, and the fresh root's Session once its loop has started.
+async fn cleared(f: &Fixture, client: &mut Client, old: Uuid) -> (Uuid, Session) {
+    let reply = client.submit(old, "/clear").await;
+    let Some(Outcome::NewSession {
+        session_id: Some(fresh),
+    }) = outcome(&reply)
+    else {
+        panic!("expected a new Session, got {reply:?}");
+    };
+    let fresh = *fresh;
+    let probe = f.probe(fresh).await;
+    let session = until_session(&probe, |session| !session.live().mode().is_empty()).await;
+    (fresh, session)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clear_keeps_the_saved_model_and_mode() {
+    use crate::config::Setting;
+    let f = Fixture::new(instant("hi")).await;
+    let (mut client, old) = f.open(OpenStart::New).await;
+    let picked: crate::config::ModelId = "openai/gpt-picked".parse().unwrap();
+    for setting in [Setting::Model(picked.clone()), Setting::Mode("plan".into())] {
+        let reply = client.request(old, Action::SetSetting(setting)).await;
+        assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    }
+    let probe = f.probe(old).await;
+    until_session(&probe, |session| {
+        session
+            .live()
+            .config()
+            .is_some_and(|config| config.saved.model == picked && config.saved.mode == "plan")
+    })
+    .await;
+    drop(probe);
+
+    let (_, fresh) = cleared(&f, &mut client, old).await;
+
+    assert_eq!(fresh.settings().model, picked);
+    assert_eq!(fresh.live().mode(), "plan");
+    client.leave().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clear_starts_with_yolo_off_and_no_session_rules() {
+    use crate::agent::shell_permissions::PermissionRule;
+    let f = Fixture::new(instant("hi")).await;
+    let (mut client, old) = f.open(OpenStart::New).await;
+    let rule = PermissionRule::try_from("touch *".to_owned()).unwrap();
+    for action in [
+        Action::SetYolo(true),
+        Action::AddSessionShellRules(vec![rule]),
+    ] {
+        let reply = client.request(old, action).await;
+        assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    }
+    let probe = f.probe(old).await;
+    until_session(&probe, |session| {
+        session.yolo() && !session.shell_rules().is_empty()
+    })
+    .await;
+
+    let (_, fresh) = cleared(&f, &mut client, old).await;
+
+    assert!(!fresh.yolo());
+    assert!(fresh.shell_rules().is_empty());
+    drop(probe);
+    client.leave().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clear_with_saved_auto_approval_and_no_credentials_starts_it_off_and_says_why() {
+    let model = "openrouter/moonshotai/kimi-k2.5";
+    let f = Fixture::with_auto_approval(instant("hi"), Some(model), true, false).await;
+    let (mut client, old) = f.open(OpenStart::New).await;
+
+    let (_, fresh) = cleared(&f, &mut client, old).await;
+
+    assert!(!fresh.auto_approval());
+    let error = fresh.live().error().expect("the reason is published");
+    assert!(
+        error.to_string().contains("auto_approval disabled"),
+        "{error}"
+    );
+    client.leave().await;
+    f.settle().await;
+}

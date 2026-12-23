@@ -7,7 +7,6 @@ mod child_run;
 mod command;
 mod config_saves;
 mod delegated_messages;
-mod fresh_session;
 mod mcp_servers;
 mod prompt_decisions;
 mod provider_call;
@@ -25,9 +24,7 @@ use crate::agent::auto_approval::Reviews;
 use crate::agent::config_owner::ConfigFollow;
 use crate::agent::live_session::LiveSession;
 use crate::agent::shell_permissions::{LoopRules, SessionRuleWriter, ShellPermissions};
-use crate::agent::subagents::{
-    ChildEvent, ChildHandoff, CoordinatorConfig, CoordinatorUpdate, SubagentCoordinator,
-};
+use crate::agent::subagents::{ChildEvent, ChildHandoff, CoordinatorConfig, SubagentCoordinator};
 use crate::agent::tools::subagent::delegation_tools;
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{CallSettings, LiveChange, Session, SessionKind};
@@ -47,7 +44,6 @@ use child_run::{ChildRun, child_action_allowed};
 pub(crate) use child_run::{accept_message, child_task_with_handoff, queue_message};
 use command::dispatch_command;
 use config_saves::SaveQueue;
-use fresh_session::begin_fresh_session;
 pub(crate) use mcp_servers::{McpServers, RootServers};
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
 use provider_call::{CallEvent, CallStage, ProviderCall};
@@ -63,7 +59,7 @@ use rule_changes::{SessionRuleChange, activate_session_rules, apply_session_rule
 use rule_watch::RuleWatch;
 use std::path::PathBuf;
 use std::sync::Arc;
-use submission::{SubmissionStep, handle_submission, prepare_activated_session};
+use submission::{handle_submission, prepare_activated_session};
 use tokio::sync::{mpsc, watch};
 use work::{StopPoint, TurnActivity, Work};
 
@@ -175,19 +171,10 @@ pub(crate) async fn agent_task_with_subagents(
     let child_shell_rules = shell_permissions.clone();
     let store = config.live.store().clone();
     let child_feeds = config.live.feed_handle().children();
-    let child_catalog = catalog.clone();
-    let child_limits = config.limits.clone();
     let child_admission = admission.clone();
     let child_providers = providers.clone();
     let child_models = config.wiring.models.clone();
     let child_env = config.wiring.env.clone();
-    let shared_update = Arc::new(std::sync::RwLock::new(CoordinatorUpdate {
-        catalog: child_catalog.clone(),
-        limits: child_limits.clone(),
-        max_concurrent: max_children,
-        shell_rules: child_shell_rules.clone(),
-    }));
-    let factory_update = shared_update.clone();
     // Without a config there is no Decision Model, so the root has no Auto Approval to toggle.
     let (auto_approval, auto_approval_toggle) = match config.wiring.config.as_ref() {
         Some(follow) => {
@@ -197,31 +184,24 @@ pub(crate) async fn agent_task_with_subagents(
         None => (None, None),
     };
     let child_auto_approval = auto_approval.as_ref().map(AutoApproval::for_children);
-    let factory = Box::new(move |delegating_session_id| {
-        let update = factory_update
-            .read()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone();
-        SubagentCoordinator::new(
-            CoordinatorConfig {
-                delegating_session_id,
-                env: child_env.clone(),
-                store: store.clone(),
-                catalog: update.catalog,
-                limits: update.limits,
-                admission: child_admission.clone(),
-                max_concurrent: update.max_concurrent,
-                shell_rules: update.shell_rules,
-                models: child_models.clone(),
-                auto_approval: child_auto_approval.clone(),
-            },
-            child_providers.clone(),
-            child_feeds.clone(),
-        )
-    });
+    let coordinator = SubagentCoordinator::new(
+        CoordinatorConfig {
+            delegating_session_id: config.live.session().id(),
+            env: child_env,
+            store,
+            catalog: catalog.clone(),
+            limits: config.limits.clone(),
+            admission: child_admission,
+            max_concurrent: max_children,
+            shell_rules: child_shell_rules,
+            models: child_models,
+            auto_approval: child_auto_approval,
+        },
+        child_providers,
+        child_feeds,
+    );
     let switch = ProviderSwitch::from_pool(providers, auth_path);
-    let subagents =
-        RootSubagents::new_reloadable(config.live.session().id(), factory, shared_update);
+    let subagents = RootSubagents::new(coordinator);
     let mut registry = (*config.registry).clone();
     registry
         .register_all(delegation_tools(&catalog, subagents.binding()))
@@ -281,10 +261,9 @@ impl LoopRole {
     /// The next child event, usable directly as a `tokio::select!` arm.
     ///
     /// Re-reads `self` on every call rather than capturing a receiver up front, so it stays
-    /// correct across `RootSubagents::refresh` swapping in a new receiver (and across tests that
-    /// call `replace_events`). With no children, or once the child-event channel closes, the
-    /// future never resolves, so the arm is naturally excluded from a `select!` without an `if`
-    /// guard.
+    /// correct across tests that call `replace_events`. With no children, or once the
+    /// child-event channel closes, the future never resolves, so the arm is naturally excluded
+    /// from a `select!` without an `if` guard.
     async fn next_child_event(&mut self) -> ChildEvent {
         match self {
             LoopRole::Root(Some(children)) => children.recv_event().await,
@@ -576,15 +555,12 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 }
             }
             if let Some(children) = role.root_subagents_mut() {
-                children
-                    .refresh_if_stale(
-                        live.session(),
-                        (state.choice.settings(), state.choice.mode()),
-                        &state.call,
-                        &env,
-                        state.mcp.registry(),
-                    )
-                    .await?;
+                children.refresh_if_stale(
+                    (state.choice.settings(), state.choice.mode()),
+                    &state.call,
+                    &env,
+                    state.mcp.registry(),
+                );
             }
             if let LoopRole::Child(run) = &*role
                 && state.call.stage() != CallStage::Streaming
@@ -616,8 +592,8 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             changed = write_failures.changed() => {
                 if changed.is_ok() {
                     let failure = write_failures.borrow_and_update().clone();
-                    if let Some((generation, session_id, message)) = failure {
-                        live.report_background_write_failure(generation, session_id, &message);
+                    if let Some((_, _, message)) = failure {
+                        live.report_background_write_failure(&message);
                     }
                 }
                 Next::Continue

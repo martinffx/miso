@@ -87,46 +87,41 @@ impl Rig {
                 (store.clone(), catalog.clone(), child_calls.clone());
             let feeds = runtime.feed_handle().children();
             let (ended, release) = (ended.clone(), release.clone());
-            RootSubagents::new(
-                root,
-                Box::new(move |id| {
-                    let child_calls = child_calls.clone();
-                    let (owner, mut events) = SubagentCoordinator::start_with(
-                        CoordinatorConfig {
-                            env: crate::project::ClientEnv::default(),
-                            models: crate::model_catalog::ModelCatalog::empty(),
-                            delegating_session_id: id,
-                            store: store.clone(),
-                            catalog: catalog.clone(),
-                            limits: ToolLimits::default(),
-                            admission: crate::tool::SharedAdmission::new(
-                                NonZeroUsize::new(4).unwrap(),
-                            ),
-                            max_concurrent: 4,
-                            shell_rules:
-                                crate::agent::shell_permissions::ShellPermissions::prompt_always(),
-                            auto_approval: None,
-                        },
-                        move |_| {
-                            let child_calls = child_calls.clone();
-                            async move { Ok(Arc::new(CountingProvider(child_calls))) }
-                        },
-                        feeds.clone(),
-                    );
-                    let (relay, relayed) = mpsc::unbounded_channel();
-                    let (ended, release) = (ended.clone(), release.clone());
-                    tokio::spawn(async move {
-                        while let Some(event) = events.recv().await {
-                            if matches!(event, ChildEvent::Finished { .. }) {
-                                ended.notify_one();
-                                release.notified().await;
-                            }
-                            let _ = relay.send(event);
+            RootSubagents::new({
+                let child_calls = child_calls.clone();
+                let (owner, mut events) = SubagentCoordinator::start_with(
+                    CoordinatorConfig {
+                        env: crate::project::ClientEnv::default(),
+                        models: crate::model_catalog::ModelCatalog::empty(),
+                        delegating_session_id: root,
+                        store: store.clone(),
+                        catalog: catalog.clone(),
+                        limits: ToolLimits::default(),
+                        admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(4).unwrap()),
+                        max_concurrent: 4,
+                        shell_rules:
+                            crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                        auto_approval: None,
+                    },
+                    move |_| {
+                        let child_calls = child_calls.clone();
+                        async move { Ok(Arc::new(CountingProvider(child_calls))) }
+                    },
+                    feeds.clone(),
+                );
+                let (relay, relayed) = mpsc::unbounded_channel();
+                let (ended, release) = (ended.clone(), release.clone());
+                tokio::spawn(async move {
+                    while let Some(event) = events.recv().await {
+                        if matches!(event, ChildEvent::Finished { .. }) {
+                            ended.notify_one();
+                            release.notified().await;
                         }
-                    });
-                    (owner, relayed)
-                }),
-            )
+                        let _ = relay.send(event);
+                    }
+                });
+                (owner, relayed)
+            })
         };
         let mut registry = ToolRegistry::default();
         registry

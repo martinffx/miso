@@ -565,43 +565,6 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
     assert!(provider_tools_are_terminal(&persisted.session, 1, 8));
 }
 
-/// Runs a root loop on a script that answers once, submits "hello" and waits until the answer
-/// is finalized. Returns the commands, events, task and the Session id.
-async fn answered_session(
-    store: &crate::session_store::SessionStore,
-    script: StreamScript,
-) -> (
-    RootCommands,
-    tokio::task::JoinHandle<
-        Result<crate::agent::types::Session, crate::agent::protocol::AgentError>,
-    >,
-    Uuid,
-) {
-    let provider = ScriptedProvider::new(vec![script], ProviderObservations::default());
-    let settings = CallSettings::default();
-    let (runtime, session) =
-        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
-    let id = session.id();
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "hello".into(),
-        })
-        .unwrap();
-    wait_for_snapshot(500, |session| {
-        session
-            .turns()
-            .get(1)
-            .map(|turn| &**turn)
-            .and_then(assistant_turn_status)
-            == Some(TurnStatus::Finalized)
-    })
-    .await;
-    (cmd_tx, handle, id)
-}
-
 fn answer_script() -> StreamScript {
     StreamScript::Finite(vec![
         ProviderEvent::TextDelta("answer".to_string()),
@@ -609,54 +572,6 @@ fn answer_script() -> StreamScript {
             stop_reason: StopReason::EndTurn,
         },
     ])
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn new_session_during_a_save_keeps_the_old_sessions_last_turn_on_disk() {
-    // The answer was just published, so the log writer may be mid-write when /clear arrives. The
-    // switch syncs and releases the outgoing log itself, so no flush is needed before reading it.
-    for _ in 0..10 {
-        let dir = tempfile::tempdir().unwrap();
-        let store = session_store(dir.path());
-        let (cmd_tx, handle, old_id) = answered_session(&store, answer_script()).await;
-        cmd_tx
-            .send(Action::SubmitComposer {
-                submission_id: Uuid::new_v4(),
-                text: "/clear".into(),
-            })
-            .unwrap();
-        wait_for_snapshot(500, |session| session.id() != old_id).await;
-        let old = store.read(old_id).unwrap().session;
-        assert_eq!(old.turns().len(), 2);
-        assert_eq!(
-            assistant_turn_status(&old.turns()[1]),
-            Some(TurnStatus::Finalized)
-        );
-        cmd_tx.send_command(Command::Shutdown).unwrap();
-        handle.await.unwrap().unwrap();
-    }
-}
-
-#[tokio::test]
-async fn new_session_then_quit_leaves_latest_on_the_old_session() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = session_store(dir.path());
-    let (cmd_tx, handle, old_id) = answered_session(&store, answer_script()).await;
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "/clear".into(),
-        })
-        .unwrap();
-    let fresh = wait_for_snapshot(500, |session| session.id() != old_id).await;
-    cmd_tx.send_command(Command::Shutdown).unwrap();
-    handle.await.unwrap().unwrap();
-
-    // The empty Session that /clear started is never written, so --continue finds the old one.
-    assert!(store.read(fresh.id()).is_err());
-    let latest = store.latest().unwrap().expect("a session is stored");
-    assert_eq!(latest.id(), old_id);
-    assert_eq!(latest.session.turns().len(), 2);
 }
 
 #[tokio::test]
@@ -872,49 +787,5 @@ async fn resume_after_only_a_model_pick_restores_that_model() {
         "openrouter/picked/model"
             .parse::<crate::config::ModelId>()
             .unwrap()
-    );
-}
-
-#[tokio::test]
-async fn clear_keeps_the_resumed_provider_and_model() {
-    let config = crate::config::Config {
-        model: "openai/gpt-5".parse().unwrap(),
-        ..crate::config::Config::default()
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let store = session_store(dir.path());
-    let mut saved = finalized_session("saved", "history");
-    apply_settings(
-        &mut saved,
-        CallSettings::with_model("openrouter/moonshotai/kimi-k2.6".parse().unwrap()),
-    );
-    let record = stored_record(saved, Utc::now());
-    seed_record(&store, &record);
-
-    let (runtime, _session, settings) =
-        startup_settings(store, StartupSessionMode::Resume(record.id()), &config);
-    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
-    let handle = tokio::spawn(agent_task(
-        cmd_rx,
-        ScriptedProvider::new(vec![], ProviderObservations::default()),
-        settings,
-        runtime,
-    ));
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "/clear".into(),
-        })
-        .unwrap();
-    let cleared = wait_for_snapshot(500, |session| {
-        session.id() != record.id() && session.turns().is_empty()
-    })
-    .await;
-    drop(cmd_tx);
-    let _ = handle.await;
-
-    assert_eq!(
-        crate::agent::agent_loop::harness::shown_model(&cleared),
-        Some("openrouter/moonshotai/kimi-k2.6".parse().unwrap())
     );
 }

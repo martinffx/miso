@@ -95,13 +95,11 @@ impl Provider for ChildScript {
     }
 }
 
-/// `/clear` (a `Action::SubmitComposer` built-in) must, at each of the 3 sites it's handled
-/// (startup, idle and mid-stream), signal children, drain the root's own
-/// scheduler, persist the root, and only then drain the children — in that
-/// order. `SwitchSession` no longer exists (deleted in miso-0ff.26), so
-/// `/clear` is the only command that takes this path.
+/// A Cancel must, at each of the 3 sites it arrives (idle, startup and mid-stream), signal
+/// children, drain the root's own scheduler, persist the root, and only then drain the
+/// children, in that order.
 #[tokio::test]
-async fn new_session_signals_drains_persists_then_drains_children() {
+async fn cancel_signals_drains_persists_then_drains_children() {
     for case in ["idle", "startup", "stream"] {
         let root_hold = Arc::new(HoldTool::new("root_hold"));
         let child_hold = Arc::new(HoldTool::new("child_hold"));
@@ -143,7 +141,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         .await
         .unwrap();
 
-        // Establish the code site this case targets before sending /clear,
+        // Establish the code site this case targets before cancelling,
         // so the command can't race an earlier or later site into handling it.
         match case {
             "idle" => {
@@ -180,10 +178,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
             _ => unreachable!(),
         }
 
-        harness.send(Action::SubmitComposer {
-            submission_id: uuid::Uuid::new_v4(),
-            text: "/clear".into(),
-        });
+        harness.send(harness.cancel_action());
 
         // Signal reaches the child regardless of whether the root's own
         // scheduler drain has completed: for `idle`, `root_hold` is only
@@ -200,7 +195,7 @@ async fn new_session_signals_drains_persists_then_drains_children() {
         }
 
         // Persist (root turn Interrupted) must land before `drain_children`
-        // completes (child still unsettled, no post-/clear snapshot yet).
+        // completes (child still unsettled).
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
         loop {
             let interrupted = matches!(
@@ -256,21 +251,17 @@ async fn new_session_signals_drains_persists_then_drains_children() {
 
         child_hold.release.notify_one();
 
-        let new_session = harness.session_until(|session| session.id() != root).await;
-        assert!(new_session.turns().is_empty(), "{case}");
-        assert!(
-            matches!(
-                harness
-                    .record(child)
-                    .await
-                    .delegation()
-                    .unwrap()
-                    .outcome()
-                    .cloned(),
-                Some(RunOutcome::Cancelled { .. })
-            ),
-            "{case}"
-        );
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !matches!(
+            harness.record(child).await.delegation().unwrap().outcome(),
+            Some(RunOutcome::Cancelled { .. })
+        ) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the child never settled as cancelled ({case})"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
 
         harness.send_command(Command::Shutdown);
         harness.run_ended().await.unwrap();
@@ -289,27 +280,24 @@ async fn delegated_session_refuses_a_subagent_coordinator() {
     );
     let runtime = LiveSession::start_child(store.clone(), child.clone()).unwrap();
     let catalog = Arc::new(AgentCatalog::default());
-    let children = RootSubagents::new(
-        child.id(),
-        Box::new(move |id| {
-            SubagentCoordinator::start_with(
-                CoordinatorConfig {
-                    env: crate::project::ClientEnv::default(),
-                    models: crate::model_catalog::ModelCatalog::empty(),
-                    delegating_session_id: id,
-                    store: store.clone(),
-                    catalog: Arc::new(AgentCatalog::default()),
-                    limits: ToolLimits::default(),
-                    admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
-                    max_concurrent: 1,
-                    shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
-                    auto_approval: None,
-                },
-                |_| async { Ok(Arc::new(RootProvider(AtomicUsize::new(0), false))) },
-                crate::agent::live_session::attach::ChildFeeds::default(),
-            )
-        }),
-    );
+    let children = RootSubagents::new({
+        SubagentCoordinator::start_with(
+            CoordinatorConfig {
+                env: crate::project::ClientEnv::default(),
+                models: crate::model_catalog::ModelCatalog::empty(),
+                delegating_session_id: child.id(),
+                store: store.clone(),
+                catalog: Arc::new(AgentCatalog::default()),
+                limits: ToolLimits::default(),
+                admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
+                max_concurrent: 1,
+                shell_rules: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+                auto_approval: None,
+            },
+            |_| async { Ok(Arc::new(RootProvider(AtomicUsize::new(0), false))) },
+            crate::agent::live_session::attach::ChildFeeds::default(),
+        )
+    });
     let (_commands, input) = mpsc::unbounded_channel();
     let result = run_agent_loop(LoopConfig {
         wiring: LoopWiring {
@@ -353,78 +341,4 @@ async fn child_launch_records_the_provider_it_was_asked_for() {
         harness.requested_providers(),
         vec!["openrouter".to_string()]
     );
-}
-
-/// `/clear` with a coordinator whose channel is closed: signalling the children fails and the
-/// loop returns that error instead of starting a new Session.
-#[tokio::test]
-async fn new_session_with_a_dead_coordinator_fails_the_loop() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
-    let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-    let mut follower = Follower::attach(runtime.feed_handle());
-    let session = follower.session();
-    let root = session.id();
-    let catalog = Arc::new(AgentCatalog::default());
-    let children = RootSubagents::new(
-        root,
-        Box::new(move |id| {
-            // The coordinator runs on a runtime that never polls it and is then shut down, which
-            // drops its request receiver and closes the channel.
-            let dead = tokio::runtime::Builder::new_current_thread()
-                .build()
-                .unwrap();
-            let coordinator = {
-                let _entered = dead.enter();
-                SubagentCoordinator::start_with(
-                    CoordinatorConfig {
-                        env: crate::project::ClientEnv::default(),
-                        models: crate::model_catalog::ModelCatalog::empty(),
-                        delegating_session_id: id,
-                        store: store.clone(),
-                        catalog: Arc::new(AgentCatalog::default()),
-                        limits: ToolLimits::default(),
-                        admission: crate::tool::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
-                        max_concurrent: 1,
-                        shell_rules:
-                            crate::agent::shell_permissions::ShellPermissions::prompt_always(),
-                        auto_approval: None,
-                    },
-                    |_| async { Ok(Arc::new(RootProvider(AtomicUsize::new(0), false))) },
-                    crate::agent::live_session::attach::ChildFeeds::default(),
-                )
-            };
-            dead.shutdown_background();
-            coordinator
-        }),
-    );
-    let (commands, input) = root_channel(runtime.session().id());
-    commands
-        .send(Action::SubmitComposer {
-            submission_id: uuid::Uuid::new_v4(),
-            text: "/clear".into(),
-        })
-        .unwrap();
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
-        run_agent_loop(LoopConfig {
-            wiring: LoopWiring {
-                catalog: Some(catalog),
-                subagents: Some(children),
-                ..LoopWiring::default()
-            },
-            ..LoopConfig::new(
-                input,
-                RootProvider(AtomicUsize::new(0), false),
-                runtime,
-                Arc::new(ToolRegistry::default()),
-            )
-        }),
-    )
-    .await
-    .expect("the loop ends");
-
-    assert!(matches!(&result, Err(AgentError::Other(message)) if message.contains("closed")));
-    let published = follower.session();
-    assert_eq!(published.id(), root, "no new Session began");
 }

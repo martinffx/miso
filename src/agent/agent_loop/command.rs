@@ -37,7 +37,6 @@ pub(super) async fn dispatch_command<P: Provider>(
         saves,
         auto_approval,
         auto_approval_toggle,
-        reviews,
         mcp,
         ..
     } = state;
@@ -96,7 +95,7 @@ pub(super) async fn dispatch_command<P: Provider>(
             } else {
                 TurnActivity::Running
             };
-            match handle_submission(
+            handle_submission(
                 env,
                 mcp.registry(),
                 choice,
@@ -105,24 +104,7 @@ pub(super) async fn dispatch_command<P: Provider>(
                 (submission_id, &text),
                 activity,
             )
-            .await?
-            {
-                SubmissionStep::Handled => {}
-                SubmissionStep::NewSession => {
-                    // The open stream goes before the old Session is announced as ended.
-                    call.stop();
-                    begin_fresh_session(
-                        role,
-                        live,
-                        work,
-                        (choice, reviews),
-                        env.rules.as_ref(),
-                        (auto_approval.as_ref(), auto_approval_toggle.as_ref()),
-                        stage,
-                    )
-                    .await?;
-                }
-            }
+            .await?;
         }
         Action::SubmitShell { command, .. } => work.submit_shell(mcp.registry(), live, &command),
         Action::ToolResponse {

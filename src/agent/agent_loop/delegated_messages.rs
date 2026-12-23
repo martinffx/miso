@@ -5,7 +5,7 @@
 //! became of it as a Child Event, which the loop settles: the Delegated Message becomes delivered
 //! or not delivered, and only then does the Client get its reply. Nothing waits in main's loop.
 //!
-//! Every message the loop took is answered before a drain ends. Ctrl-C, `/clear` and exit shut the
+//! Every message the loop took is answered before a drain ends. Ctrl-C and exit shut the
 //! gate first, so a message still flushing is refused instead of reaching a coordinator that would
 //! start a Subagent after the drain; one the coordinator already has is answered by the drain.
 
@@ -78,10 +78,6 @@ pub(super) struct Sending {
 }
 
 impl Sending {
-    pub(super) fn is_empty(&self) -> bool {
-        self.parked.is_empty()
-    }
-
     /// Stops handing messages to the coordinator: what is still flushing is refused.
     pub(super) fn shut(&self) {
         self.gate.set(GateState::Shut);

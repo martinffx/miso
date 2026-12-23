@@ -259,7 +259,7 @@ async fn todo_last_successful_settlement_wins_and_replacement_can_reopen_reorder
 }
 
 #[tokio::test]
-async fn todo_completed_result_survives_cancellation_and_new_session_draining() {
+async fn todo_completed_result_survives_draining() {
     use crate::tool::{Tool, ToolContext, ToolDefinition, ToolError, ToolOutput};
     struct NotifyingTodo {
         tool: crate::agent::tools::todo::TodoTool,
@@ -286,53 +286,44 @@ async fn todo_completed_result_survives_cancellation_and_new_session_draining() 
             result
         }
     }
-    for new_session in [false, true] {
-        let state = tempfile::tempdir().unwrap();
-        let store = SessionStore::for_test(
-            state.path().into(),
-            Project::from_cwd(state.path()).unwrap(),
-        );
-        let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-        let mut session = runtime.session().clone();
-        let original_id = session.id();
-        // The scheduler must perform the pending -> running transition itself.
-        let id = pending_todo(&mut session, "drained");
-        let (completed_tx, completed_rx) = tokio::sync::oneshot::channel();
-        let expected = todo_snapshot("completed before interruption", "done");
-        let mut work = Work::new(Scheduler::new(), &session, ToolLimits::default(), None);
-        work.admit(ToolInvocation::registered(
-            0,
-            id,
-            Arc::new(NotifyingTodo {
-                tool: Default::default(),
-                completed: std::sync::Mutex::new(Some(completed_tx)),
-            }),
-            expected.clone(),
+    let state = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(
+        state.path().into(),
+        Project::from_cwd(state.path()).unwrap(),
+    );
+    let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let mut session = runtime.session().clone();
+    let original_id = session.id();
+    // The scheduler must perform the pending -> running transition itself.
+    let id = pending_todo(&mut session, "drained");
+    let (completed_tx, completed_rx) = tokio::sync::oneshot::channel();
+    let expected = todo_snapshot("completed before interruption", "done");
+    let mut work = Work::new(Scheduler::new(), &session, ToolLimits::default(), None);
+    work.admit(ToolInvocation::registered(
+        0,
+        id,
+        Arc::new(NotifyingTodo {
+            tool: Default::default(),
+            completed: std::sync::Mutex::new(Some(completed_tx)),
+        }),
+        expected.clone(),
+    ));
+    runtime.replace_session_for_test(&session);
+    for _ in 0..2 {
+        let event = work.next_event().await;
+        assert!(matches!(
+            event,
+            Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Started { .. })
         ));
-        runtime.replace_session_for_test(&session);
-        for _ in 0..2 {
-            let event = work.next_event().await;
-            assert!(matches!(
-                event,
-                Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Started { .. })
-            ));
-            work.reduce(&mut runtime, event).unwrap();
-        }
-        // Completion is ready, but the Agent has not consumed its terminal event.
-        completed_rx.await.unwrap();
-        work.drain(&mut runtime).await.unwrap();
-        session = runtime.session().clone();
-        if new_session {
-            session = runtime
-                .begin_new_session(CallSettings::default(), false)
-                .await;
-            assert!(session.todos().is_empty());
-        } else {
-            assert_eq!(serde_json::json!(session.todos()), expected["todos"]);
-        }
-        runtime.flush().await.unwrap();
-        let stored = store.read(original_id).unwrap().session;
-        assert_eq!(serde_json::json!(stored.todos()), expected["todos"]);
-        assert_eq!(stored.tool_item_status(id), Some(ToolItemStatus::Completed));
+        work.reduce(&mut runtime, event).unwrap();
     }
+    // Completion is ready, but the Agent has not consumed its terminal event.
+    completed_rx.await.unwrap();
+    work.drain(&mut runtime).await.unwrap();
+    session = runtime.session().clone();
+    assert_eq!(serde_json::json!(session.todos()), expected["todos"]);
+    runtime.flush().await.unwrap();
+    let stored = store.read(original_id).unwrap().session;
+    assert_eq!(serde_json::json!(stored.todos()), expected["todos"]);
+    assert_eq!(stored.tool_item_status(id), Some(ToolItemStatus::Completed));
 }

@@ -1,6 +1,6 @@
 use super::shared_rules::{child_with_real_shell, real_shell};
 use super::*;
-use crate::agent::protocol::{Outcome, Reply};
+use crate::agent::protocol::Reply;
 use crate::agent::types::ToolItemStatus;
 use crate::agent::types::event::Rejection;
 use crate::identity::Same;
@@ -296,34 +296,6 @@ async fn turning_yolo_off_prompts_for_the_next_unmatched_call() {
         .await;
     let waiting = offered(&session).unwrap();
     assert_eq!(waiting[0].request.details["command"], UNREADABLE);
-    assert_eq!(
-        shell_status(&session, UNREADABLE),
-        Some(ToolItemStatus::AwaitingApproval)
-    );
-}
-
-#[tokio::test]
-async fn a_new_session_starts_with_yolo_off() {
-    let mut yolo = yolo_loop();
-    yolo.set_yolo(true).await;
-    let old = yolo.harness.session().id();
-
-    let reply = yolo.harness.request(Action::SubmitComposer {
-        submission_id: uuid::Uuid::new_v4(),
-        text: "/clear".into(),
-    });
-    let Reply::Accepted { outcome, .. } = accepted(reply).await else {
-        unreachable!()
-    };
-    assert_eq!(outcome, Some(Outcome::NewSession { session_id: None }));
-    let fresh = yolo.harness.session_until(|s| s.id() != old).await;
-    assert!(!fresh.yolo());
-
-    let _stream = yolo.issue(&[UNREADABLE]).await;
-    let session = yolo
-        .harness
-        .session_until(|session| offered(session).is_some())
-        .await;
     assert_eq!(
         shell_status(&session, UNREADABLE),
         Some(ToolItemStatus::AwaitingApproval)

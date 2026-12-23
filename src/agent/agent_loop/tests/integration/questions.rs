@@ -9,7 +9,6 @@ use crate::agent::types::{Session, ToolItemStatus, TurnStatus};
 use crate::config::ToolLimits;
 use crate::prompt::{PromptMode, PromptModeRegistry};
 use crate::provider::types::{ProviderError, ProviderEvent, StopReason};
-use chrono::Utc;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use tokio::sync::Notify;
@@ -319,30 +318,6 @@ async fn questions_progress_with_one_slot_and_exhausted_capacity() {
         assert_eq!(agent.observations.prompts.lock().unwrap().len(), 2);
         agent.shutdown().await;
     }
-}
-
-#[tokio::test]
-async fn a_new_session_withdraws_the_question_and_rejects_late_replies() {
-    let root = tempfile::tempdir().unwrap();
-    let store = session_store(root.path());
-    let replacement = finalized_session("other", "done");
-    seed_record(&store, &stored_record(replacement.clone(), Utc::now()));
-    let agent = ShellTestAgent::start(
-        &store,
-        root.path(),
-        StartupSessionMode::New,
-        vec![question_calls(2, false)],
-    );
-    submit(&agent, "ask");
-    let (id, _) = wait_for_question().await;
-    submit(&agent, "/clear");
-    let fresh = wait_for_snapshot(5000, |s| s.id() != id.session_id).await;
-    let late = agent.commands.request_to(fresh.id(), decline(id));
-    wait_for_question_failure(late).await;
-    assert_eq!(saved_status(&store, id).await, ToolItemStatus::Interrupted);
-    flush_store(&store).await;
-    assert_eq!(store.read(replacement.id()).unwrap().session, replacement);
-    agent.shutdown().await;
 }
 
 #[tokio::test]

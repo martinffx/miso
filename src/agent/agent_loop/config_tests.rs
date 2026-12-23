@@ -391,20 +391,6 @@ async fn a_failed_provider_resolution_saves_nothing() {
 }
 
 #[tokio::test]
-async fn a_new_session_keeps_the_config() {
-    let mut harness = root(BTreeMap::new());
-    let first = harness.id;
-
-    harness.send(Action::SubmitComposer {
-        submission_id: uuid::Uuid::new_v4(),
-        text: "/clear".into(),
-    });
-    let fresh = harness.session_until(|s| s.id() != first).await;
-
-    assert!(fresh.live().config().is_some());
-}
-
-#[tokio::test]
 async fn a_child_does_not_act_on_set_setting() {
     // Keep the provider's receiver alive so the child waits on its stream instead of exiting.
     let (tx, _requests) = mpsc::unbounded_channel();

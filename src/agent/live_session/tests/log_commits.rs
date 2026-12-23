@@ -221,41 +221,19 @@ async fn a_childs_outcome_is_on_disk_after_flush_and_before_the_parent_imports_i
 }
 
 #[tokio::test]
-async fn new_session_releases_the_old_logs_lock_and_starts_a_new_log() {
+async fn close_syncs_the_last_commit_and_releases_the_logs_lock() {
     let (_dir, mut live) = new_live();
     let old = live.session().id();
     let store = live.store().clone();
     live.change(|draft| add_finished_user_turn(draft, "last words"));
 
-    let fresh = live
-        .begin_new_session(
-            CallSettings::with_model("openai/c/d".parse().unwrap()),
-            false,
-        )
-        .await;
+    live.close().await;
 
-    // The old log is synced and its lock released, so another writer can take it.
+    // The log is synced and its lock released, so another writer can take it.
     let (reopened, session) =
         SessionLog::open_writer(&store.log_path(old), old, store.origin()).unwrap();
     assert_eq!(session.unwrap().turns().len(), 1);
     drop(reopened);
-    assert_eq!(
-        Follower::attach(&live).await.session().id(),
-        fresh.id(),
-        "a follower attaching now gets the fresh Session"
-    );
-    assert!(
-        jsonl_files(&store).len() == 1,
-        "the new Session has no log until its first commit"
-    );
-    live.change(|draft| add_finished_user_turn(draft, "fresh"));
-    live.flush().await.unwrap();
-    assert_eq!(jsonl_files(&store).len(), 2);
-    let lines = log_lines(&store, fresh.id());
-    assert!(matches!(
-        &lines[0].event,
-        SessionEvent::Created { id, .. } if *id == fresh.id()
-    ));
 }
 
 #[tokio::test]
@@ -524,22 +502,20 @@ async fn a_request_whose_write_failed_replies_failed_and_is_not_applied_twice() 
 }
 
 #[tokio::test]
-async fn a_request_that_starts_a_new_session_is_answered_accepted_once_the_fresh_session_is_published()
- {
+async fn dropping_a_live_session_answers_the_request_it_holds() {
     let (_dir, mut live) = new_live();
     let request_id = Uuid::new_v4();
     let (reply, receiver) = crate::agent::protocol::ReplySender::channel();
     assert!(live.begin_request(request_id, reply));
     live.change(|draft| add_finished_user_turn(draft, "held"));
 
-    live.begin_new_session(CallSettings::default(), false).await;
+    drop(live);
 
     let answered = receiver.await.unwrap();
     assert!(
         matches!(answered, crate::agent::protocol::Reply::Accepted { ref seqs, .. } if !seqs.is_empty()),
         "{answered:?}"
     );
-    assert_eq!(live.settled_reply(request_id), Some(answered));
 }
 
 #[tokio::test]

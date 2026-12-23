@@ -50,9 +50,8 @@ pub enum PreparationFailureReason {
     AggregateLimitExceeded,
 }
 
-/// A Client-generated id on a Session-changing request, known for as long as the Live Session lives in this process (across `/new`); after a restart only
-/// the reopened Session's ids are known, and an older id's `Accepted` seqs point into the previous
-/// Session's log.
+/// A Client-generated id on a Session-changing request, known for as long as the Live Session lives
+/// in this process; after a restart only the ids its Session Log holds are known.
 pub type RequestId = Uuid;
 
 /// The Agent's answer to one request. A retry with the same `RequestId` gets this reply again.
@@ -301,8 +300,7 @@ pub enum SubmissionError {
 pub enum Outcome {
     /// Ordinary input or a Skill request, enqueued as a User Turn.
     UserTurn,
-    /// `/clear`: the Agent replaced the Session. The Daemon names the root it opened for the
-    /// caller in `session_id`; the loop records `None`.
+    /// `/clear`: the Daemon opened a fresh root for the Client, named in `session_id`.
     NewSession { session_id: Option<Uuid> },
     /// `/quit`: the UI exits.
     Exit,

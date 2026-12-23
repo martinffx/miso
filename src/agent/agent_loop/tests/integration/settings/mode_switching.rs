@@ -115,66 +115,6 @@ async fn set_mode_while_streaming_applies_only_to_next_provider_call() {
     );
 }
 
-#[tokio::test]
-async fn new_session_keeps_current_runtime_mode_for_future_calls() {
-    let observations = ProviderObservations::default();
-    let provider = ScriptedProvider::new(
-        vec![StreamScript::Finite(vec![ProviderEvent::Done {
-            stop_reason: StopReason::EndTurn,
-        }])],
-        observations.clone(),
-    );
-    let settings = CallSettings::default();
-    let dir = tempfile::tempdir().unwrap();
-    let store = session_store(dir.path());
-    let (runtime, _session) =
-        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
-    let old_id = runtime.session().id();
-    let (cmd_tx, cmd_rx) = root_channel(old_id);
-
-    let handle = tokio::spawn(run_agent_loop(LoopConfig {
-        settings,
-        prompt_modes: mode_registry(),
-        ..workspace_config(
-            cmd_rx,
-            provider,
-            runtime,
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")),
-            ToolLimits::default(),
-        )
-    }));
-
-    cmd_tx.send(Action::SetMode("plan".to_string())).unwrap();
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: uuid::Uuid::new_v4(),
-            text: "/clear".into(),
-        })
-        .unwrap();
-    let fresh = wait_for_snapshot(500, |session| {
-        session.id() != old_id && session.turns().is_empty()
-    })
-    .await;
-    cmd_tx
-        .send_to(
-            fresh.id(),
-            Action::SubmitComposer {
-                submission_id: Uuid::new_v4(),
-                text: "first".into(),
-            },
-        )
-        .unwrap();
-    let _ = wait_for_snapshot(500, |session| session.turns().len() == 2).await;
-
-    drop(cmd_tx);
-    let _ = handle.await;
-
-    assert_eq!(
-        observations.system_contexts.lock().unwrap().as_slice(),
-        &["plan system\n".to_string()]
-    );
-}
-
 /// Starts a root loop in mode "code" (modes "code" and "plan" exist) and returns its handles.
 fn start_mode_loop(
     store: crate::session_store::SessionStore,
@@ -202,7 +142,7 @@ fn start_mode_loop(
 }
 
 #[tokio::test]
-async fn published_mode_is_never_blank_and_survives_clear_and_resume() {
+async fn published_mode_is_never_blank_and_a_resumed_loop_publishes_its_own() {
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let scripts = || {
@@ -228,18 +168,6 @@ async fn published_mode_is_never_blank_and_survives_clear_and_resume() {
         })
         .unwrap();
     let before = wait_for_snapshot(500, |session| session.turns().len() == 2).await;
-
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "/clear".into(),
-        })
-        .unwrap();
-    let cleared = wait_for_published(500, |session| {
-        session.id() != before.id() && session.turns().is_empty()
-    })
-    .await;
-    assert_eq!(cleared.live().mode(), "plan");
 
     drop(cmd_tx);
     let _ = handle.await;

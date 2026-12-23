@@ -41,7 +41,7 @@ impl InterruptCause {
 /// Why an Assistant Turn ended Interrupted. Only a provider failure leaves no note of cut-off work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) enum InterruptCause {
-    /// The user cancelled, or left the Session with `/clear`.
+    /// The user cancelled.
     #[default]
     UserStop,
     /// Queued steering ended the turn at a tool boundary; no work was stopped.

@@ -72,7 +72,7 @@ fn an_inspector_whose_child_is_gone_derives_to_the_root() {
     // The root no longer lists the child.
     harness
         .model
-        .update_published(|session| session.live_mut().reset_for_new_session());
+        .update_published(|session| *session.live_mut() = Default::default());
 
     assert_eq!(
         harness.model.screen().base,

@@ -10,7 +10,6 @@ use crate::agent::types::{GateReview, ReviewReason};
 use crate::provider::types::ProviderEvent;
 use crate::tool::Tool;
 use std::time::Duration;
-use uuid::Uuid;
 
 #[tokio::test]
 async fn accepted_set_auto_approval_saves_auto_approval_and_a_refused_one_writes_nothing() {
@@ -354,14 +353,6 @@ async fn auto_approval_turns_on_for_claude_agent_when_claude_is_not_found() {
     fx.session_until(|s| s.auto_approval()).await;
     assert!(fx.auto_handle.is_enabled());
 
-    // A new Session turns it on too, from the Saved Default, with no error.
-    let reply = fx.request(Action::SubmitComposer {
-        submission_id: Uuid::new_v4(),
-        text: "/clear".into(),
-    });
-    within("clear reply", reply).await.unwrap();
-    let cleared = fx.session_until(|s| s.auto_approval()).await;
-    assert!(cleared.live().error().is_none());
     fx.shutdown().await;
 }
 
@@ -379,54 +370,4 @@ async fn set_auto_approval_sent_to_delegated_session_is_refused_as_child_not_wai
 
     child.send_command(Command::Shutdown);
     child.run_ended().await.unwrap();
-}
-
-#[tokio::test]
-async fn clear_with_saved_auto_approval_and_missing_credentials_starts_disabled_and_reports_error()
-{
-    let decision_provider = Arc::new(ScriptedCallProvider::scripted(vec![]));
-    let mut fx = AutoFixture::start(
-        FixtureOptions {
-            initial_auto: false,
-            saved_auto: true,
-            decision_model: Some(model_id("openrouter/moonshotai/kimi-k2.5")),
-            has_credentials: false,
-            ..FixtureOptions::default()
-        },
-        decision_provider,
-        vec![],
-    );
-    let old_id = fx.session_until(|s| !s.live().mode().is_empty()).await.id();
-
-    let reply = fx.request(Action::SubmitComposer {
-        submission_id: Uuid::new_v4(),
-        text: "/clear".into(),
-    });
-    assert!(matches!(
-        within("clear reply", reply).await.unwrap(),
-        Reply::Accepted {
-            outcome: Some(crate::agent::protocol::Outcome::NewSession { .. }),
-            ..
-        }
-    ));
-
-    let cleared = fx
-        .session_until(|s| s.id() != old_id && s.live().error().is_some())
-        .await;
-    assert!(!cleared.auto_approval());
-    assert!(!fx.auto_handle.is_enabled());
-    let err = cleared
-        .live()
-        .error()
-        .expect("missing decision_model credentials on /clear should emit LiveChange::Error");
-    assert!(
-        matches!(
-            &**err,
-            crate::agent::protocol::AgentError::Config(msg)
-                if msg.contains("auto_approval disabled") && msg.contains("OPENROUTER_API_KEY")
-        ),
-        "expected Config error mentioning auto_approval disabled and OPENROUTER_API_KEY, got {err:?}"
-    );
-
-    fx.shutdown().await;
 }

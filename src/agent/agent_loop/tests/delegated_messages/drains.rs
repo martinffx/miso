@@ -91,42 +91,6 @@ async fn after_ctrl_c_a_later_message_to_an_idle_subagent_still_starts_it() {
 }
 
 #[tokio::test]
-async fn clear_while_a_message_is_still_being_written_opens_no_assignment() {
-    let (mut rig, child) = with_an_idle_child(held_back()).await;
-    let old = rig.root;
-
-    let (id, message) = rig.text(child, "later");
-    tokio::time::sleep(SETTLE).await;
-    let (_, cleared) = rig.request(
-        rig.root,
-        Action::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "/clear".into(),
-        },
-    );
-    tokio::time::sleep(SETTLE).await;
-    rig.resume_writer();
-
-    assert_eq!(rejected(&reply(message).await), Some(main_stopped()));
-    assert!(matches!(reply(cleared).await, Reply::Accepted { .. }));
-    assert_ne!(rig.follower.session().id(), old, "a new Session");
-    // The old Session's log holds the message as it ended: not delivered.
-    let stored = rig.store.read(old).unwrap().session;
-    let held = stored
-        .delegated_message(id)
-        .expect("the old Session records it");
-    assert_eq!(
-        held.delivery(),
-        &DelegatedMessageStatus::NotDelivered {
-            reason: main_stopped().to_string()
-        }
-    );
-    tokio::time::sleep(SETTLE).await;
-    assert_eq!(rig.child_calls.load(Ordering::SeqCst), 0, "no Assignment");
-    rig.finish().await;
-}
-
-#[tokio::test]
 async fn exit_while_a_message_is_still_being_written_answers_the_client() {
     let (rig, child) = with_an_idle_child(held_back()).await;
 

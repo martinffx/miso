@@ -13,7 +13,7 @@ fn root() -> Session {
     Session::default()
 }
 
-/// A root whose stored Model ID already follows its settings, as `begin_new_session` builds one.
+/// A root whose stored Model ID already follows its settings, as a new root does.
 /// The first model write to a `root()` stamps that ID, which is a change; later ones are not.
 fn stamped_root() -> Session {
     Session::with_settings(CallSettings::default())
