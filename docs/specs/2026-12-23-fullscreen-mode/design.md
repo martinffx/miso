@@ -93,7 +93,7 @@ The reference implementation is Codex, `codex-rs/tui/src/transcript_view*` (read
 | Codex | Miso |
 |---|---|
 | `TranscriptView`, one stateful object | A tuirealm `Transcript` component, mounted like the others, that selects typed props in `view` |
-| Position and selection fields | The component's local state; a draw only clamps it |
+| Position and selection fields | Position lives in the UI Store's transcript slice, because the Composer and the reset step need it too. The selection snapshot is the component's local state; the slice holds only whether a selection exists. A draw clamps what it shows and writes nothing to a store |
 | Find and select mode flags | UI Store facts changed by `UiAction`, because the Screen and layout read them |
 | Layout cache with its own invalidation | `Memo` keyed by `Same` props, with a per-turn cache as `TurnRenderCache` has |
 | Snapshot of history cells | A `Session` clone |
@@ -106,7 +106,7 @@ No new framework, event loop or terminal wrapper, and nothing below the UI chang
 **Modules**
 - `src/ui/views/projection/`: blocks render to `LogicalLine` (styled source text, first and continuation prefix, word or character wrap, fill style). `render_blocks_to_lines` wraps those, so scrollback output stays byte-identical.
 - `src/ui/views/transcript/` (new, pure): `text`, `position`, `snapshot`, `cache`, `selection`, `select_mode`, `search`. Input: Session, theme, width, Verbosity. Output: rows, hit tests, copied text. Each file under 1000 lines.
-- `src/ui/realm/components/transcript.rs` (new): one component for the root and a Viewed Subagent. It owns position, selection and find matches, and replaces `inspector.rs`. The startup banner is the root's first entry.
+- `src/ui/realm/components/transcript.rs` (new): one component for the root and a Viewed Subagent. It reads the Position from the UI Store's transcript slice, owns the selection snapshot and find matches, and replaces `inspector.rs`. The startup banner is the root's first entry.
 - `src/ui/realm/clipboard.rs` (new): copies on a worker thread so a slow clipboard can't stall a frame. Native first; also OSC 52 over SSH and in tmux, capped at 100 kB as in Codex. A `Clipboard` trait is the test seam. The Mode Line reports copied, sent to terminal, or failed.
 - `src/ui/realm/terminal.rs`: `set_inspection` becomes a launch-time mode, `Scrollback` (today's behaviour) or `Fullscreen` (alternate screen for the whole run). It is already 824 lines, so the inline viewport code moves to `terminal/inline.rs`.
 - `src/ui/realm/run.rs`: in fullscreen it skips `commit_stream_section`.
@@ -142,9 +142,9 @@ Each PR is based on the one before it and merged by rebase, bottom first. Every 
 | PR | Commits |
 |---|---|
 | 1. Groundwork | `refactor(ui)`: projection emits logical lines, then wraps them, output unchanged. `refactor(ui)`: inline viewport moves to `terminal/inline.rs`. |
-| 2. Transcript | `feat(ui)`: text layout and positions (pure views), with the Codex licence and NOTICE. `refactor(ui)`: the `Transcript` component replaces the Agent Inspector. |
+| 2. Transcript | `feat(ui)`: text layout and positions (pure views), with the Codex licence and NOTICE, and the `Transcript` component that replaces the Agent Inspector. |
 | 3. Fullscreen, opt-in | `feat(config)`: the `fullscreen` setting, `false` for now. `feat(ui)`: fullscreen root view, keyboard scrolling, follow control. `feat(ui)`: mouse capture and wheel. `feat(ui)`: exit summary. |
-| 4. Selection | `feat(ui)`: clipboard worker. `feat(ui)`: mouse selection, copy on release. `feat(ui)`: keyboard selection. |
+| 4. Selection | `feat(ui)`: clipboard worker and mouse selection, copy on release. `feat(ui)`: keyboard selection. |
 | 5. Find | `feat(ui)`: find. |
 | 6. Default | `feat(ui)`: `flush_on_exit`. `feat(ui)`: fullscreen becomes the default, with ADR-0024 and a `bd` issue to remove scrollback mode. |
 

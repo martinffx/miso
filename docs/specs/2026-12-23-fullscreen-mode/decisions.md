@@ -30,3 +30,17 @@ Corrections approved by the human before the run started, then Unattended Decisi
 - **Answer:** `Content::Text` carries one `gutter` and `shows_gutter`. Rows that do not show the gutter are indented by as many blank cells.
 - **Why:** ADR-0003, decision 2. The wrap measured one field and the streaming row count the other, so a mismatch would bring back the row-count bug. `design.md` still describes what is drawn: the continuation prefix is now derived from the first.
 - **Source:** Finish review round 1, PR 1
+
+## PR 1 follow-up pass: minor findings left as they are
+
+- **`terminal.rs`, an import only `inspection_tests.rs` uses:** left. T2 requires that file unmodified, and it gets `Paragraph` through `use super::*`.
+- **`render.rs`, paragraph lines joined and split again:** left. `main` does the same, the cost is unmeasured, and it stays inside one function.
+- **`tests/logical_lines.rs`, the snapshot's fallback tag omits modifiers:** left. Only the name badge reaches it, and the badge sets none.
+- **`theme.answer_text`, which nothing reads:** left to miso-gmjf, which covers both removing it and using it.
+- **Source:** Finish follow-up pass, PR 1
+
+## `design.md`: Position ownership and two delivery rows disagreed with `plan.json`
+
+- **Answer:** `design.md` now says that the UI Store's transcript slice owns the Position, and lists T3-T5 and T11-T13 as one commit each.
+- **Why:** `plan.json` T5 and T13 and ADR-0014 already put the Position there, and "Before the run" already sets the commits. PR 2 is built from this text.
+- **Source:** Finish follow-up pass, PR 1
