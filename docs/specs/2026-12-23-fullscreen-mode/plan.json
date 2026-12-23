@@ -171,7 +171,7 @@
             "How StreamSection passes running shell output and its timer",
             "Session::select_child_results moves a Delegated Result behind later turns (src/agent/types/session_deciders.rs)"
           ],
-          "description": "Position is Latest or Reading(Anchor). An Anchor names the turn, the block by its first ItemId (or the whole turn), and a byte offset. Block indexes shift when a question is answered or an empty thought disappears, so they are not used. The anchor also remembers the entry after it: if the anchored turn moves on delivery, or its block draws nothing (a folded repeat), that following entry is held instead. Also: a per-turn cache keyed like TurnRenderCache, the visible rows for a height, scrolling by rows, and whether output exists past the anchor. A child's error row is an entry. Running shell output and its timer arrive as in StreamSection. One commit with T3, T4 and T5.",
+          "description": "Position is Latest or Reading(Anchor). An Anchor names the turn, the block by its first ItemId (or the whole turn), and a character of one of its lines. Block indexes shift when a question is answered or an empty thought disappears, so they are not used. The anchor also remembers the entry after it: if the anchored turn moves on delivery, or its block draws nothing (a folded repeat), that following entry is held instead. Also: a per-turn cache keyed like TurnRenderCache, the visible rows for a height, scrolling by rows, and whether output exists past the anchor. A child's error row is an entry. Running shell output and its timer arrive as in StreamSection. One commit with T3, T4 and T5.",
           "files": {
             "reuse": [
               "src/ui/views/tool_progress.rs",
@@ -718,7 +718,7 @@
           "inputs": [
             "Codex source at commit af74524125 in ~/code/codex, read with git show: codex-rs/tui/src/transcript_view/selection.rs and snapshot.rs"
           ],
-          "description": "a selection over a pinned snapshot (a Session clone plus the visible layouts): drag, word and line units, extending past an edge, rewrap on resize, selected text. One commit with T11, T12 and T13. TextLayout gains text(), and next_grapheme if a drag's end includes the cell under it; a test asserts the exact source text of the T3 range test, hard breaks as newlines.",
+          "description": "a selection over a pinned snapshot (a Session clone plus the visible layouts): drag, word and line units, extending past an edge, rewrap on resize, selected text. One commit with T11, T12 and T13. TextLayout gains text(), and next_grapheme if a drag's end includes the cell under it; a test asserts the exact source text of the T3 range test, hard breaks as newlines. A selection laid out again on a resize keeps its ends as a line and a character, or pins the animation tick with the snapshot, because a running thought's pulse changes a line's bytes.",
           "files": {
             "reuse": [
               "src/ui/views/transcript/text.rs",

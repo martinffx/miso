@@ -7,6 +7,7 @@ use crate::ui::views::text::wrap_words;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::borrow::Cow;
+use std::ops::Range;
 
 pub(crate) struct LogicalLine {
     pub(crate) content: Content,
@@ -51,9 +52,11 @@ pub(crate) enum Fill {
 /// A drawn row, with what it shows of its line's source.
 pub(crate) struct Row {
     pub(crate) line: RenderedLine,
-    /// The cells in front of `shown`: the gutter, its indent or the prefix.
+    /// The cells in front of the source: the gutter, its indent or the prefix.
     pub(crate) gutter_width: usize,
-    pub(crate) shown: String,
+    /// The bytes of [`LogicalLine::source`] this row shows. It ends at the first space dropped
+    /// inside the row; what follows has no width.
+    pub(crate) source: Range<usize>,
 }
 
 impl LogicalLine {
@@ -101,11 +104,11 @@ impl LogicalLine {
                         } else {
                             &indent
                         };
-                        let span = Span::styled(format!("{prefix}{chunk}"), style);
+                        let span = Span::styled(format!("{prefix}{}", chunk.text), style);
                         Row {
                             line: filled(Line::from(span), width, fill),
                             gutter_width,
-                            shown: chunk,
+                            source: chunk.source,
                         }
                     })
                     .collect()
@@ -115,7 +118,7 @@ impl LogicalLine {
                 vec![Row {
                     line: filled(Line::from(spans), width, fill),
                     gutter_width: prefix.iter().map(|span| display_width(&span.content)).sum(),
-                    shown: joined(text),
+                    source: 0..text.iter().map(|span| span.content.len()).sum(),
                 }]
             }
         }

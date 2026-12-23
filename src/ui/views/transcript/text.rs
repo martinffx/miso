@@ -44,17 +44,11 @@ impl TextLayout {
             }
             let start = text.len();
             line_starts.push(start);
-            let source = line.source();
-            text.push_str(&source);
-            let mut end = 0;
+            text.push_str(&line.source());
             for row in line.mapped_rows(width) {
-                // A wrap drops only spaces, and only in front of a word, so a row shows the next
-                // match of its text.
-                let from = source[end..].find(&row.shown).map_or(end, |at| end + at);
-                end = from + row.shown.len();
                 sources.push(RowSource {
                     column: row.gutter_width,
-                    range: start + from..start + end,
+                    range: start + row.source.start..start + row.source.end,
                 });
                 rows.push(row.line);
             }
@@ -88,8 +82,8 @@ impl TextLayout {
         source.range.end
     }
 
-    /// The row and column of an offset. A space a soft wrap dropped sits at the end of the row it
-    /// was dropped from.
+    /// The row and column of an offset. A space a soft wrap dropped, and what a row shows after
+    /// it, which has no width, sit at the end of the row it was dropped from.
     pub(crate) fn position_of(&self, offset: usize) -> (usize, u16) {
         let row = self
             .sources
@@ -107,7 +101,7 @@ impl TextLayout {
         (row, column)
     }
 
-    /// An offset as its line and the bytes into it, which keep naming the same text when an
+    /// An offset as its line and the characters into it, which keep naming the same text when an
     /// earlier line changes length.
     pub(crate) fn line_of(&self, offset: usize) -> (usize, usize) {
         let line = self
@@ -115,12 +109,16 @@ impl TextLayout {
             .partition_point(|start| *start <= offset)
             .saturating_sub(1);
         let start = self.line_starts.get(line).copied().unwrap_or(0);
-        (line, offset.saturating_sub(start))
+        let character = self.text[start..]
+            .char_indices()
+            .take_while(|(at, _)| start + at < offset)
+            .count();
+        (line, character)
     }
 
-    /// The offset of a byte of a line. A byte past its line gives the line's end, and a line past
-    /// the last the end of the text.
-    pub(crate) fn offset_of(&self, line: usize, byte: usize) -> usize {
+    /// The offset of a character of a line. One past its line gives the line's end, and a line
+    /// past the last the end of the text.
+    pub(crate) fn offset_of(&self, line: usize, character: usize) -> usize {
         let Some(&start) = self.line_starts.get(line) else {
             return self.text.len();
         };
@@ -128,7 +126,10 @@ impl TextLayout {
             .line_starts
             .get(line + 1)
             .map_or(self.text.len(), |next| next - 1);
-        self.text.floor_char_boundary(start + byte.min(end - start))
+        self.text[start..end]
+            .char_indices()
+            .nth(character)
+            .map_or(end, |(at, _)| start + at)
     }
 }
 
@@ -208,6 +209,30 @@ mod tests {
         assert_eq!(layout.offset_at(2, 7), 18);
         assert_eq!(layout.offset_at(3, 2), 18);
         assert_eq!(layout.position_of(18), (3, 2));
+    }
+
+    #[test]
+    fn a_word_with_no_width_after_a_full_row_lays_out() {
+        // Two cells of room: "ab" fills the row, the space is dropped, U+200B joins the row.
+        let text = "ab \u{200b} cd";
+        let layout = TextLayout::new(vec![line("> ", true, text, Wrap::Word)], 5);
+
+        assert_eq!(drawn(&layout), ["> ab\u{200b}", "  cd"]);
+        assert_eq!(layout.offset_at(1, 0), text.find("cd").unwrap());
+        // The row's source ends at the dropped space; what follows has no width.
+        assert_eq!(layout.offset_at(0, u16::MAX), 2);
+        assert_eq!(layout.position_of(3), (0, 4));
+
+        for width in 0..=40 {
+            let logical = || line("> ", true, text, Wrap::Word);
+            let layout = TextLayout::new(vec![logical()], width);
+            assert_eq!(layout.rows(), logical().rows(width), "width {width}");
+            // What an anchor relies on.
+            for row in 0..layout.rows().len() {
+                let start = layout.offset_at(row, 0);
+                assert_eq!(layout.position_of(start).0, row, "width {width}");
+            }
+        }
     }
 
     #[test]
@@ -301,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn a_byte_of_a_line_is_an_offset_and_back() {
+    fn a_character_of_a_line_is_an_offset_and_back() {
         let layout = TextLayout::new(
             vec![
                 line("> ", true, "ab", Wrap::Word),
@@ -314,13 +339,19 @@ mod tests {
         assert_eq!(layout.offset_at(layout.rows().len(), 0), text.len());
 
         for offset in [0, 2, 3, 4, 5, text.len()] {
-            let (line, byte) = layout.line_of(offset);
-            assert_eq!(layout.offset_of(line, byte), offset, "offset {offset}");
+            let (line, character) = layout.line_of(offset);
+            assert_eq!(layout.offset_of(line, character), offset, "offset {offset}");
         }
-        // Past its line, inside a character, and past the last line.
+        // Past its line and past the last line.
         assert_eq!(layout.offset_of(0, 9), 2);
-        assert_eq!(layout.offset_of(2, 2), 5);
         assert_eq!(layout.offset_of(3, 0), text.len());
+
+        // A running thought's pulse changes a line's bytes but not its characters.
+        let word = |text: &str| {
+            let layout = TextLayout::new(vec![line("", true, text, Wrap::Word)], 40);
+            layout.line_of(text.find("word").unwrap())
+        };
+        assert_eq!(word("⏺ word"), word("  word"));
     }
 
     #[test]

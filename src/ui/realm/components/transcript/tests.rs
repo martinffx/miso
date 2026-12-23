@@ -644,3 +644,60 @@ fn viewing_another_child_resets_the_position_and_opening_the_same_one_keeps_it()
     viewer.open(second);
     assert_eq!(position(&viewer), Position::Latest);
 }
+
+#[test]
+fn a_word_with_no_width_after_a_full_row_opens() {
+    let mut viewer = viewer();
+    // 37 cells of room at a width of 40.
+    let child = viewer.list(&format!("{} \u{200b} cd", "a".repeat(37)), 1);
+    viewer.open(child.id());
+
+    let body = viewer.body(12);
+
+    assert!(shows(&body, "cd line 1"), "{body:?}");
+}
+
+#[test]
+fn a_held_row_of_a_running_thought_stays_as_it_pulses() {
+    use crate::agent::types::{
+        AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, Turn, TurnStatus,
+    };
+    use crate::ui::store::test_support::{child_with_outcome, publish_child};
+    let words = (1..=400)
+        .map(|index| format!("w{index:03}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut viewer = viewer();
+    let mut child = child_with_outcome(viewer.fixture.live.session(), "general", None);
+    child
+        .turns_mut_for_test()
+        .push(Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::Streaming,
+            chrono::Utc::now(),
+            vec![Item::Reasoning(ReasoningItem::new(
+                &words,
+                ReasoningItemStatus::Running,
+            ))],
+        )));
+    publish_child(
+        &mut viewer.fixture,
+        &mut viewer.agent.borrow_mut(),
+        child.clone(),
+    );
+    viewer.open(child.id());
+    let at = |viewer: &mut Viewer, phase| {
+        viewer.ui.borrow_mut().dispatch(UiAction::Phase {
+            phase,
+            now: chrono::DateTime::UNIX_EPOCH,
+        });
+        viewer.body(12)
+    };
+    // The blank frame of the pulse.
+    at(&mut viewer, 2);
+    viewer.key(Key::PageUp);
+    let top = at(&mut viewer, 2)[0].clone();
+
+    for phase in 3..=10 {
+        assert_eq!(at(&mut viewer, phase)[0], top, "phase {phase}");
+    }
+}

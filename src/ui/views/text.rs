@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 /// Terminal rows `lines` take when drawn word-wrapped in `width` columns, exactly as a
 /// `Paragraph` with `Wrap { trim: false }` lays them out (so wide characters and word breaks are
 /// counted, unlike a character count).
@@ -132,20 +134,43 @@ fn strip_until_osc_terminator(chars: &mut std::iter::Peekable<std::str::Chars<'_
     }
 }
 
+/// A row of wrapped text, with the part of its line it shows.
+#[derive(Default)]
+pub(crate) struct WrappedRow {
+    pub(crate) text: String,
+    /// The bytes of the line this row shows. It ends at the first space dropped inside the row;
+    /// what follows has no width.
+    pub(crate) source: Range<usize>,
+}
+
+impl WrappedRow {
+    /// Adds `part`, which starts at byte `at` of the line.
+    pub(crate) fn push(&mut self, part: &str, at: usize) {
+        if self.text.is_empty() {
+            self.source = at..at;
+        }
+        if at == self.source.end {
+            self.source.end += part.len();
+        }
+        self.text.push_str(part);
+    }
+}
+
 /// Rows of at most `width` cells, broken after a run of spaces so words stay whole.
 ///
 /// No row is wider than `width`: spaces at a break that do not fit are dropped (a row wider than the
 /// terminal would wrap on screen and break the row counts), and a word wider than a row is split by
 /// display width. Every other character is kept, in order.
-pub(crate) fn wrap_words(line: &str, width: usize) -> Vec<String> {
+pub(crate) fn wrap_words(line: &str, width: usize) -> Vec<WrappedRow> {
     use unicode_width::UnicodeWidthChar;
     let max = width.max(1);
     let cells = |ch: char| ch.width().unwrap_or(0);
     let mut rows = Vec::new();
-    let mut row = String::new();
+    let mut row = WrappedRow::default();
     let mut row_width = 0;
     let mut rest = line;
     while !rest.is_empty() {
+        let at = line.len() - rest.len();
         let word_end = rest.find(' ').unwrap_or(rest.len());
         let token_end = rest[word_end..]
             .find(|ch: char| ch != ' ')
@@ -157,16 +182,16 @@ pub(crate) fn wrap_words(line: &str, width: usize) -> Vec<String> {
             rows.push(std::mem::take(&mut row));
             row_width = 0;
         }
-        for ch in word.chars() {
+        for (offset, ch) in word.char_indices() {
             if row_width > 0 && row_width + cells(ch) > max {
                 rows.push(std::mem::take(&mut row));
                 row_width = 0;
             }
-            row.push(ch);
+            row.push(&word[offset..offset + ch.len_utf8()], at + offset);
             row_width += cells(ch);
         }
         let room = max.saturating_sub(row_width).min(spaces.len());
-        row.push_str(&spaces[..room]);
+        row.push(&spaces[..room], at + word_end);
         row_width += room;
     }
     rows.push(row);
@@ -176,6 +201,13 @@ pub(crate) fn wrap_words(line: &str, width: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn wrapped(line: &str, width: usize) -> Vec<String> {
+        wrap_words(line, width)
+            .into_iter()
+            .map(|row| row.text)
+            .collect()
+    }
 
     #[test]
     fn untrusted_text_is_one_safe_line() {
@@ -245,7 +277,7 @@ mod tests {
     #[test]
     fn wrap_words_breaks_between_words_and_drops_only_spaces_at_a_break() {
         let text = "When should a Shell Call run without asking for consent this time?";
-        let rows = wrap_words(text, 30);
+        let rows = wrapped(text, 30);
         assert_eq!(
             rows,
             [
@@ -261,18 +293,18 @@ mod tests {
     #[test]
     fn wrap_words_splits_a_word_wider_than_the_row() {
         assert_eq!(
-            wrap_words(&"x".repeat(25), 10),
+            wrapped(&"x".repeat(25), 10),
             ["xxxxxxxxxx", "xxxxxxxxxx", "xxxxx"]
         );
     }
 
     #[test]
     fn wrap_words_measures_wide_characters_in_cells() {
-        assert_eq!(wrap_words("日本語 ab", 4), ["日本", "語 ", "ab"]);
+        assert_eq!(wrapped("日本語 ab", 4), ["日本", "語 ", "ab"]);
     }
 
     #[test]
     fn wrap_words_of_nothing_is_one_empty_row() {
-        assert_eq!(wrap_words("", 5), [""]);
+        assert_eq!(wrapped("", 5), [""]);
     }
 }

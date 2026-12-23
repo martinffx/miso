@@ -7,7 +7,8 @@ use crate::agent::types::{
     DelegatedMessageTurn, DelegatedResultTurn, DelegationMetadata, Item, MessageContent,
     ReasoningItem, ReasoningItemStatus, ResponseItem, ResultAttribution, ResultDeliveryState,
     RunOutcome, Session, SummaryTurn, ToolItem, ToolItemOrigin, ToolItemStatus, Turn, TurnStatus,
-    UserTurn, UserTurnStatus, apply_certain_decider, fixture_tool_result,
+    UserTurn, UserTurnStatus, apply_certain_decider, apply_complete_reasoning,
+    apply_reasoning_summary, fixture_tool_result,
 };
 use crate::tool::context::ToolProgress;
 use crate::ui::theme::{UiTheme, default_theme};
@@ -144,6 +145,7 @@ struct View {
     height: u16,
     verbosity: Verbosity,
     clock_secs: Option<i64>,
+    thinking_tick: usize,
 }
 
 impl View {
@@ -155,6 +157,7 @@ impl View {
             height,
             verbosity: Verbosity::Quiet,
             clock_secs: None,
+            thinking_tick: 0,
         }
     }
 
@@ -163,7 +166,7 @@ impl View {
             session: session.clone(),
             theme: self.theme.clone(),
             width: self.width,
-            thinking_tick: 0,
+            thinking_tick: self.thinking_tick,
             verbosity: self.verbosity,
             clock_secs: self.clock_secs,
         }
@@ -365,6 +368,36 @@ fn holds_the_text_while_a_turn_streams() {
 
     assert_eq!(view.rows(&session, held), shown);
     assert!(view.more_below(&session, held));
+}
+
+#[test]
+fn holds_a_wrapped_row_of_a_thought_while_it_pulses_grows_and_completes() {
+    let words = |range: std::ops::RangeInclusive<usize>| {
+        range
+            .map(|index| format!("w{index:03}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let thought = ReasoningItem::new(words(1..=40), ReasoningItemStatus::Running);
+    let mut session = session_of(vec![assistant(
+        TurnStatus::Streaming,
+        vec![Item::Reasoning(thought)],
+    )]);
+    let mut view = View::new(2);
+    view.width = 20;
+    // The blank frame of the pulse.
+    view.thinking_tick = 2;
+    let held = view.hold_row(&session, 3);
+    let top = view.rows(&session, held)[0].clone();
+
+    view.thinking_tick = 0;
+    assert_eq!(view.rows(&session, held)[0], top, "pulsed");
+
+    apply_reasoning_summary(&mut session, None, &format!(" {}", words(41..=60))).unwrap();
+    assert_eq!(view.rows(&session, held)[0], top, "grown");
+
+    apply_complete_reasoning(&mut session, None, Vec::new(), Vec::new(), None).unwrap();
+    assert_eq!(view.rows(&session, held)[0], top, "completed");
 }
 
 #[test]
