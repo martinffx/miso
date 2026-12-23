@@ -1,7 +1,7 @@
 //! The Screen: what the UI shows and who receives keys, derived from the published Session and
-//! the stores (the permissions panel, the inspector, the shown prompt, a Modal picker), never
+//! the stores (the permissions panel, the Viewed Agent, the shown prompt, a Modal picker), never
 //! stored. A prompt on screen has the keys and replaces the Composer; a Modal picker has the keys
-//! and hides it. The Composer has the keys in a Viewed Agent's inspector as it does in the root,
+//! and hides it. The Composer has the keys in a Subagent's view as it does in the root,
 //! until the Agent List asks for them, which it can only while it shows.
 
 use crate::agent::types::Session;
@@ -36,8 +36,8 @@ impl From<WaitingKind> for PromptKind {
 pub(crate) enum Base {
     /// The root layout: stream, composer and footer.
     Root,
-    /// A Viewed Agent's inspector.
-    Inspector(uuid::Uuid),
+    /// A Viewed Subagent's view.
+    Subagent(uuid::Uuid),
     /// The permissions panel.
     Permissions,
 }
@@ -76,17 +76,17 @@ pub(crate) struct Screen {
 }
 
 impl Screen {
-    /// The Subagent whose inspector is the base, `None` for main: the agent the Composer writes to.
+    /// The Subagent whose view is the base, `None` for main: the agent the Composer writes to.
     pub(crate) fn viewed(&self) -> Option<uuid::Uuid> {
         match self.base {
-            Base::Inspector(child) => Some(child),
+            Base::Subagent(child) => Some(child),
             Base::Root | Base::Permissions => None,
         }
     }
 
     /// Whether a prompt over the root layout takes the whole frame: the layout leaves it `room`
     /// rows, fewer than it needs (`min_rows`, or the `wanted` rows if that is less), so what it
-    /// asks about could not be read. Over the permissions panel or the inspector the prompt keeps
+    /// asks about could not be read. Over the permissions panel or a Subagent's view the prompt keeps
     /// its bottom band.
     pub(crate) fn prompt_fills_frame(&self, room: u16, min_rows: u16, wanted: u16) -> bool {
         self.base == Base::Root && self.prompt.is_some() && room < min_rows.min(wanted)
@@ -121,9 +121,9 @@ fn shows_list(agent: &AgentState, viewed: Option<uuid::Uuid>) -> bool {
 }
 
 /// Selector: the Screen for the published Session (`None` before the first publish), the child
-/// the inspector views, whether the permissions panel is open, the shown prompt, whether a
-/// Modal picker is open, whether the Agent List shows and whether it asked for the keys. An
-/// inspector whose child the Session no longer lists is the root. The permissions panel is drawn
+/// being viewed, whether the permissions panel is open, the shown prompt, whether a
+/// Modal picker is open, whether the Agent List shows and whether it asked for the keys. A
+/// view of a child the Session no longer lists is the root. The permissions panel is drawn
 /// without the list.
 pub(crate) fn screen(
     session: Option<&Session>,
@@ -135,7 +135,7 @@ pub(crate) fn screen(
 ) -> Screen {
     let base = match inspecting {
         _ if permissions_open => Base::Permissions,
-        Some(child) if lists_child(session, child) => Base::Inspector(child),
+        Some(child) if lists_child(session, child) => Base::Subagent(child),
         _ => Base::Root,
     };
     let agent_list = match (list_shown && base != Base::Permissions, list_asked) {
@@ -147,10 +147,10 @@ pub(crate) fn screen(
         (Some(kind), _) => Keys::Prompt(kind),
         (None, _) if modal_picker => Keys::Picker,
         (None, Base::Permissions) => Keys::Permissions,
-        (None, Base::Root | Base::Inspector(_)) if agent_list == AgentList::Focused => {
+        (None, Base::Root | Base::Subagent(_)) if agent_list == AgentList::Focused => {
             Keys::AgentList
         }
-        (None, Base::Root | Base::Inspector(_)) => Keys::Composer,
+        (None, Base::Root | Base::Subagent(_)) => Keys::Composer,
     };
     Screen {
         base,
@@ -300,7 +300,7 @@ mod tests {
             |prompt, modal| screen(Some(&session), Some(child), false, prompt, modal, NO_LIST);
 
         let viewing = screen(None, false);
-        assert_eq!(viewing.base, Base::Inspector(child));
+        assert_eq!(viewing.base, Base::Subagent(child));
         assert_eq!(viewing.viewed(), Some(child));
         assert_eq!(viewing.keys, Keys::Composer);
         assert_eq!(
@@ -382,7 +382,7 @@ mod tests {
             (true, true),
         );
 
-        assert_eq!(screen.base, Base::Inspector(child));
+        assert_eq!(screen.base, Base::Subagent(child));
         assert_eq!(screen.keys, Keys::AgentList);
     }
 }

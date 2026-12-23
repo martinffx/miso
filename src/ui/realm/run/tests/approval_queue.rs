@@ -66,7 +66,7 @@ fn an_inspector_whose_child_is_gone_derives_to_the_root() {
     assert_eq!(harness.focus(), Some(Id::Composer));
     assert_eq!(
         harness.model.screen().base,
-        crate::ui::store::screen::Base::Inspector(child)
+        crate::ui::store::screen::Base::Subagent(child)
     );
 
     // The root no longer lists the child.

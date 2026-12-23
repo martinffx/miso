@@ -1,7 +1,6 @@
 use super::block::{
-    AnswerBlock, BadgeTone, CardMarker, ItemCard, ItemKind, RenderBlock, RenderedBlocks,
-    RenderedContentBlock, RenderedLine, RenderedPreLineKind, Repeat, ShellTail, UserBlock,
-    Verbosity,
+    AnswerBlock, BadgeTone, CardMarker, ItemCard, ItemKind, RenderBlock, RenderedContentBlock,
+    RenderedLine, RenderedPreLineKind, Repeat, ShellTail, UserBlock, Verbosity,
 };
 use super::logical::{Content, Fill, LogicalLine, Wrap};
 use crate::ui::theme::UiTheme;
@@ -42,24 +41,18 @@ pub(super) fn summarize_tool_input(text: &str) -> Option<String> {
     Some(truncate_to_display_width(first_line, 80))
 }
 
-pub(crate) fn render_blocks_to_lines(
-    blocks: &RenderedBlocks,
+/// A block's logical lines. Some were cut to `width`, so they are built again for another width.
+pub(super) fn block_lines(
+    block: &RenderBlock,
     theme: &UiTheme,
     width: u16,
     verbosity: Verbosity,
-) -> Vec<RenderedLine> {
-    let mut lines = Vec::new();
-
-    for block in &blocks.blocks {
-        let logical_lines = match block {
-            RenderBlock::UserBlock(user) => user_block_lines(user, theme),
-            RenderBlock::ItemCard(card) => item_card_lines(card, theme, width, verbosity),
-            RenderBlock::AnswerBlock(answer) => answer_block_lines(answer, theme),
-        };
-        lines.extend(logical_lines.into_iter().flat_map(|line| line.rows(width)));
+) -> Vec<LogicalLine> {
+    match block {
+        RenderBlock::UserBlock(user) => user_block_lines(user, theme),
+        RenderBlock::ItemCard(card) => item_card_lines(card, theme, width, verbosity),
+        RenderBlock::AnswerBlock(answer) => answer_block_lines(answer, theme),
     }
-
-    lines
 }
 
 fn user_block_lines(user: &UserBlock, theme: &UiTheme) -> Vec<LogicalLine> {

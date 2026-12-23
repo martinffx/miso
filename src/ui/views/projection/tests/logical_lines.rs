@@ -4,7 +4,7 @@
 use super::*;
 use crate::agent::types::{ResultAttribution, ResultDeliveryState, RunOutcome};
 use crate::ui::theme::UiTheme;
-use crate::ui::views::agent_header::final_lines;
+use crate::ui::views::agent_header::final_line;
 use ratatui::style::{Color, Style};
 
 const WIDTHS: [u16; 4] = [0, 1, 20, 80];
@@ -91,6 +91,10 @@ fn snapshot(render: impl Fn(u16) -> Vec<Line<'static>>) -> String {
         out.push('\n');
     }
     out
+}
+
+fn final_lines(attribution: &ResultAttribution, theme: &UiTheme, width: u16) -> Vec<Line<'static>> {
+    final_line(attribution, theme, width).rows(width)
 }
 
 #[track_caller]

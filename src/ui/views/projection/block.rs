@@ -113,11 +113,6 @@ pub(crate) struct LineCommitPlan {
     pub(crate) next_committed_line_count: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct RenderedBlocks {
-    pub(crate) blocks: Vec<RenderBlock>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum RenderBlock {
     UserBlock(UserBlock),

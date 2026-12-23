@@ -1,15 +1,18 @@
 use super::block::{
     AssistantBlockStreaming, CommitBoundary, LineCommitPlan, LiveOutput, ProjectedAssistantBlock,
-    RenderBlock, RenderedBlocks, RenderedLine, RenderedSession, Repeat, UserBlock, Verbosity,
+    RenderBlock, RenderedLine, RenderedSession, Repeat, UserBlock, Verbosity,
 };
 use super::item::{
     project_assistant_blocks_with_live_shell_output, project_delegated_message_blocks,
     project_user_blocks,
 };
+use super::logical::LogicalLine;
 use super::render::{
-    ANSWER_GUTTER, content_width, display_width, prepend_blank_lines, render_blocks_to_lines,
+    ANSWER_GUTTER, block_lines, content_width, display_width, prepend_blank_lines,
 };
-use crate::agent::types::{Item, ReasoningItemStatus, Session, Turn, TurnStatus};
+use crate::agent::types::{
+    AssistantTurn, Item, ItemId, ReasoningItemStatus, Session, Turn, TurnStatus,
+};
 use crate::ui::theme::UiTheme;
 use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::style::Style;
@@ -237,8 +240,132 @@ impl TurnRenderCache {
     }
 }
 
+/// One block of a turn before the wrap. Scrollback and the transcript both draw these, in this
+/// order.
+pub(crate) struct TurnBlock {
+    /// The Item the block starts with; `None` for a block that stands for its whole turn.
+    pub(crate) item: Option<ItemId>,
+    pub(crate) lines: Vec<LogicalLine>,
+    /// Drawn right under the block before it, with no blank row between.
+    pub(crate) joined: bool,
+}
+
+/// The blank rows above a block that draws `rows` rows, `drawn_above` saying whether anything is
+/// drawn above it.
+pub(crate) fn separator_rows(joined: bool, drawn_above: bool, rows: usize) -> usize {
+    usize::from(!joined && drawn_above && rows > 0)
+}
+
+/// The blocks of `turn` in drawn order.
+pub(crate) fn turn_blocks(
+    turn: &Turn,
+    ctx: RenderContext<'_>,
+    live_shell_output: &HashMap<ItemId, LiveOutput>,
+) -> Vec<TurnBlock> {
+    match turn {
+        Turn::Assistant(assistant) => assistant_blocks(assistant, ctx, live_shell_output)
+            .map(|assistant| assistant.block)
+            .collect(),
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
+            unstreamed_blocks(turn, ctx, live_shell_output)
+        }
+    }
+}
+
+/// The prompt row at the top of a Subagent's Session: its Assignment.
+pub(crate) fn assignment_block(session: &Session, ctx: RenderContext<'_>) -> Option<TurnBlock> {
+    let delegation = session.delegation()?;
+    let mut text = format!(
+        "Assignment from agent {} ({})\n{}",
+        delegation.delegating_session_id, delegation.label, delegation.assignment.text
+    );
+    if let Some(crate::agent::types::RunOutcome::Failed { error, .. }) = delegation.outcome() {
+        text.push_str(&format!("\nRun failed: {error}"));
+    }
+    let block = RenderBlock::UserBlock(UserBlock {
+        text,
+        queued: false,
+    });
+    Some(turn_block(None, &block, ctx, false))
+}
+
+fn turn_block(
+    item: Option<ItemId>,
+    block: &RenderBlock,
+    ctx: RenderContext<'_>,
+    joined: bool,
+) -> TurnBlock {
+    TurnBlock {
+        item,
+        lines: block_lines(block, ctx.theme, ctx.width, ctx.verbosity),
+        joined,
+    }
+}
+
+/// The blocks of a turn that does not stream: all but an Assistant Turn's. A User Turn's cards sit
+/// right under its text.
+fn unstreamed_blocks(
+    turn: &Turn,
+    ctx: RenderContext<'_>,
+    live_shell_output: &HashMap<ItemId, LiveOutput>,
+) -> Vec<TurnBlock> {
+    match turn {
+        Turn::User(user) => project_user_blocks(user, live_shell_output)
+            .iter()
+            .enumerate()
+            .map(|(index, (item, block))| turn_block(*item, block, ctx, index > 0))
+            .collect(),
+        Turn::DelegatedResult(result) => vec![TurnBlock {
+            item: None,
+            lines: vec![crate::ui::views::agent_header::final_line(
+                result.attribution(),
+                ctx.theme,
+                ctx.width,
+            )],
+            joined: false,
+        }],
+        Turn::DelegatedMessage(message) => project_delegated_message_blocks(message)
+            .iter()
+            .map(|block| turn_block(None, block, ctx, false))
+            .collect(),
+        Turn::Assistant(_) | Turn::Summary(_) => Vec::new(),
+    }
+}
+
+/// An Assistant Turn's block, with what decides how much of it is stable.
+struct AssistantBlock {
+    block: TurnBlock,
+    streaming: AssistantBlockStreaming,
+    /// A Quiet Mode card a later identical call draws for.
+    folded: bool,
+}
+
+fn assistant_blocks<'a>(
+    assistant: &AssistantTurn,
+    ctx: RenderContext<'a>,
+    live_shell_output: &HashMap<ItemId, LiveOutput>,
+) -> impl Iterator<Item = AssistantBlock> + use<'a> {
+    project_assistant_blocks_with_live_shell_output(
+        assistant.items(),
+        ctx.thinking_tick,
+        live_shell_output,
+    )
+    .into_iter()
+    .map(
+        move |(item, ProjectedAssistantBlock { block, streaming })| AssistantBlock {
+            folded: matches!(&block, RenderBlock::ItemCard(card) if card.repeat == Repeat::Folded),
+            block: turn_block(Some(item), &block, ctx, false),
+            streaming,
+        },
+    )
+}
+
+fn wrapped(lines: &[LogicalLine], width: u16) -> Vec<RenderedLine> {
+    lines.iter().flat_map(|line| line.rows(width)).collect()
+}
+
 /// The thinking tick that can change this turn's lines: only a Running reasoning item reads it.
-fn turn_tick(turn: &Turn, thinking_tick: usize) -> usize {
+pub(crate) fn turn_tick(turn: &Turn, thinking_tick: usize) -> usize {
     match turn {
         Turn::Assistant(assistant)
             if assistant.items().iter().any(|item| {
@@ -252,7 +379,7 @@ fn turn_tick(turn: &Turn, thinking_tick: usize) -> usize {
 }
 
 /// Whether live shell output feeds this turn, which makes its lines depend on more than the turn.
-fn turn_reads_shell_output(
+pub(crate) fn turn_reads_shell_output(
     turn: &Turn,
     live_shell_output: &HashMap<crate::agent::types::ItemId, LiveOutput>,
 ) -> bool {
@@ -280,25 +407,8 @@ fn render_session_until(
 ) -> RenderedSession {
     let mut rendered = RenderedSession::default();
     let mut stable_prefix_open = true;
-    if let Some(delegation) = session.delegation().filter(|_| assignment_banner) {
-        let mut text = format!(
-            "Assignment from agent {} ({})\n{}",
-            delegation.delegating_session_id, delegation.label, delegation.assignment.text
-        );
-        if let Some(crate::agent::types::RunOutcome::Failed { error, .. }) = delegation.outcome() {
-            text.push_str(&format!("\nRun failed: {error}"));
-        }
-        let lines = render_blocks_to_lines(
-            &RenderedBlocks {
-                blocks: vec![RenderBlock::UserBlock(UserBlock {
-                    text,
-                    queued: false,
-                })],
-            },
-            ctx.theme,
-            ctx.width,
-            ctx.verbosity,
-        );
+    if let Some(block) = assignment_block(session, ctx).filter(|_| assignment_banner) {
+        let lines = wrapped(&block.lines, ctx.width);
         let stable_until = Some(lines.len());
         push_rendered_lines(&mut rendered, lines, stable_until, CommitBoundary::Banner);
         if stop == Some(&CommitBoundary::Banner) {
@@ -409,12 +519,7 @@ fn draft_turn(
     live_shell_output: &HashMap<crate::agent::types::ItemId, LiveOutput>,
     stop: Option<&CommitBoundary>,
 ) -> TurnDraft {
-    let RenderContext {
-        theme,
-        width,
-        thinking_tick,
-        verbosity,
-    } = ctx;
+    let width = ctx.width;
     let mut out = TurnDraft {
         lines: Vec::new(),
         stable: None,
@@ -427,99 +532,69 @@ fn draft_turn(
         answer_lines: None,
     };
     match turn {
-        Turn::User(user) => {
-            // A Done turn, or one holding a settled User Shell Call, is settled: its lines never
-            // change and it is not restored.
-            if user.status() != crate::agent::types::UserTurnStatus::Done
-                && !user.holds_settled_user_shell_call()
-            {
-                stable_prefix_open = false;
+        Turn::User(_) | Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
+            let settled = match turn {
+                // A Done turn, or one holding a settled User Shell Call, is settled: its lines
+                // never change and it is not restored.
+                Turn::User(user) => {
+                    user.status() == crate::agent::types::UserTurnStatus::Done
+                        || user.holds_settled_user_shell_call()
+                }
+                // Only an Accepted result is committed. Pending results are moved behind every
+                // later turn on delivery (`Session::select_child_results`) and Submitting ones
+                // can revert to Pending, so committing either would duplicate or drop
+                // scrollback. They render live and close the stable prefix, as unaccepted user
+                // turns do.
+                Turn::DelegatedResult(result) => {
+                    result.attribution().delivery
+                        == crate::agent::types::ResultDeliveryState::Accepted
+                }
+                // Only a settled message is committed: its lines change when it settles, so a
+                // sending one renders live and closes the stable prefix, as an unaccepted user
+                // turn does. What follows waits for it and is committed after it, in order.
+                Turn::DelegatedMessage(message) => message.is_settled(),
+                Turn::Assistant(_) | Turn::Summary(_) => true,
+            };
+            stable_prefix_open &= settled;
+            let mut lines = Vec::new();
+            for block in unstreamed_blocks(turn, ctx, live_shell_output) {
+                let rows = wrapped(&block.lines, width);
+                let above = !prior_empty || !lines.is_empty();
+                let gap = separator_rows(block.joined, above, rows.len());
+                lines.extend(prepend_blank_lines(rows, gap, Style::default(), width));
             }
-            let blocks = project_user_blocks(user, live_shell_output);
-            if !blocks.is_empty() {
-                let lines =
-                    render_blocks_to_lines(&RenderedBlocks { blocks }, theme, width, verbosity);
-                let separator_count = usize::from(!prior_empty);
-                let lines = prepend_blank_lines(lines, separator_count, Style::default(), width);
+            if !lines.is_empty() {
                 let stable_until = stable_prefix_open.then_some(lines.len());
                 out.push(lines, stable_until, whole_turn.clone());
                 out.stopped = stop == Some(&whole_turn) && stable_until.is_some();
             }
         }
-        Turn::DelegatedResult(result) => {
-            let lines =
-                crate::ui::views::agent_header::final_lines(result.attribution(), theme, width);
-            let lines =
-                prepend_blank_lines(lines, usize::from(!prior_empty), Style::default(), width);
-            // Only an Accepted result is committed. Pending results are
-            // moved behind every later turn on delivery
-            // (`Session::select_child_results`) and Submitting ones can
-            // revert to Pending, so committing either would duplicate or
-            // drop scrollback. They render live and close the stable
-            // prefix, as unaccepted user turns do.
-            if result.attribution().delivery != crate::agent::types::ResultDeliveryState::Accepted {
-                stable_prefix_open = false;
-            }
-            let stable_until = stable_prefix_open.then_some(lines.len());
-            out.push(lines, stable_until, whole_turn.clone());
-            out.stopped = stop == Some(&whole_turn) && stable_until.is_some();
-        }
-        Turn::DelegatedMessage(message) => {
-            // Only a settled message is committed: its lines change when it settles, so a
-            // sending one renders live and closes the stable prefix, as an unaccepted user turn
-            // does. What follows waits for it and is committed after it, in order.
-            if !message.is_settled() {
-                stable_prefix_open = false;
-            }
-            let lines = render_blocks_to_lines(
-                &RenderedBlocks {
-                    blocks: project_delegated_message_blocks(message),
-                },
-                theme,
-                width,
-                verbosity,
-            );
-            let lines =
-                prepend_blank_lines(lines, usize::from(!prior_empty), Style::default(), width);
-            let stable_until = stable_prefix_open.then_some(lines.len());
-            out.push(lines, stable_until, whole_turn.clone());
-            out.stopped = stop == Some(&whole_turn) && stable_until.is_some();
-        }
         Turn::Assistant(assistant) => {
-            let mut turn_started = false;
-            for (block_index, projected) in project_assistant_blocks_with_live_shell_output(
-                assistant.items(),
-                thinking_tick,
-                live_shell_output,
-            )
-            .into_iter()
-            .enumerate()
+            for (block_index, projected) in
+                assistant_blocks(assistant, ctx, live_shell_output).enumerate()
             {
-                let ProjectedAssistantBlock { block, streaming } = projected;
-                let folded =
-                    matches!(&block, RenderBlock::ItemCard(card) if card.repeat == Repeat::Folded);
+                let AssistantBlock {
+                    block,
+                    streaming,
+                    folded,
+                } = projected;
                 let block_end = CommitBoundary::Block {
                     turn: turn_index,
                     block: block_index,
                     answer_lines: None,
                 };
 
-                let lines = render_blocks_to_lines(
-                    &RenderedBlocks {
-                        blocks: vec![block],
-                    },
-                    theme,
-                    width,
-                    verbosity,
-                );
+                let lines = wrapped(&block.lines, width);
                 // A Quiet Folded card draws nothing but keeps its boundary, so both modes
                 // name the same blocks.
                 if lines.is_empty() && !folded {
                     continue;
                 }
 
-                let block_separator_count = usize::from(
-                    !lines.is_empty() && (turn_started || !prior_empty || !out.lines.is_empty()),
+                let block_separator_count = separator_rows(
+                    block.joined,
+                    !prior_empty || !out.lines.is_empty(),
+                    lines.len(),
                 );
                 let lines =
                     prepend_blank_lines(lines, block_separator_count, Style::default(), width);
@@ -598,8 +673,6 @@ fn draft_turn(
                             if stable_line_count < line_count {
                                 stable_prefix_open = false;
                             }
-                            turn_started = true;
-                            continue;
                         }
                         AssistantBlockStreaming::ItemCard {
                             stable_while_streaming,
@@ -619,8 +692,6 @@ fn draft_turn(
                         }
                     },
                 }
-
-                turn_started |= !out.lines.is_empty();
             }
 
             // An open turn can still grow above anything after it, so nothing after it is stable.
@@ -631,7 +702,6 @@ fn draft_turn(
                 stable_prefix_open = false;
             }
         }
-        Turn::Summary(_) => {}
     }
     out.stable_open_out = stable_prefix_open;
     out

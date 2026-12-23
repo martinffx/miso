@@ -204,12 +204,13 @@ fn header_parts(
     )
 }
 
-/// A Delegated Result in scrollback is its header line alone: outcome, never the response.
-pub(crate) fn final_lines(
+/// A Delegated Result is drawn as its header line alone: outcome, never the response. It is cut to
+/// `width`.
+pub(crate) fn final_line(
     attribution: &crate::agent::types::ResultAttribution,
     theme: &UiTheme,
     width: u16,
-) -> Vec<Line<'static>> {
+) -> LogicalLine {
     let (prefix, text) = header_parts(
         &attribution.definition,
         attribution.color,
@@ -222,7 +223,6 @@ pub(crate) fn final_lines(
         content: Content::Spans { prefix, text },
         fill: Fill::None,
     }
-    .rows(width)
 }
 
 #[cfg(test)]

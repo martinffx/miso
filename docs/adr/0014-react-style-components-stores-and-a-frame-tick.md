@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Refines [ADR-0008](0008-event-driven-layered-architecture.md) and amends [ADR-0013](0013-lazy-typed-views-over-the-published-session.md) (the blocking wake and `WatchPort` go; typed access and `Same`-gated change detection stand). Amended 2026-11-28 (leaf stores, no root Model). Builds on [ADR-0003](0003-type-driven-simplification-and-file-size.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). An earlier draft of this ADR, "Elm Architecture for UI Components", was never merged and is replaced by this text.
+Accepted. Refines [ADR-0008](0008-event-driven-layered-architecture.md) and amends [ADR-0013](0013-lazy-typed-views-over-the-published-session.md) (the blocking wake and `WatchPort` go; typed access and `Same`-gated change detection stand). Amended 2026-11-28 (leaf stores, no root Model) and 2026-12-23 (the scroll position is a UI Store fact). Builds on [ADR-0003](0003-type-driven-simplification-and-file-size.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). An earlier draft of this ADR, "Elm Architecture for UI Components", was never merged and is replaced by this text.
 
 ## Context
 
@@ -45,3 +45,7 @@ Refines the Decision; the spec is [`docs/specs/2026-11-27-model-god-object/desig
 - **`AgentViews` is reversed** (miso-n7i6.45): it is deleted. Child agents and delivered results move to the Agent Store; hidden and inspected children to the UI Store; scroll to the Inspector.
 - **`UiMsg` narrows** to `Tick` and background results. Components no longer return intent messages and `Model::handle` is gone.
 - **Pickers.** A Picker is a component driven by a UI Store open request. Modal pickers take focus; inline pickers (`/`, `@`) leave it with the Composer, which forwards navigation keys through the UI Store.
+
+## Amendment 2026-12-23: the scroll position moved to the UI Store
+
+The Transcript replaced the Agent Inspector, and its scroll, named above as component-local, is now the Position in the UI Store's transcript slice. The store-or-local rule is unchanged: the Composer and the new-session reset step need it too.

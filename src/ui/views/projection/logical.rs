@@ -6,6 +6,7 @@ use super::render::{content_width, display_width, wrap_logical_line};
 use crate::ui::views::text::wrap_words;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
+use std::borrow::Cow;
 
 pub(crate) struct LogicalLine {
     pub(crate) content: Content,
@@ -47,11 +48,35 @@ pub(crate) enum Fill {
     Row(Style),
 }
 
+/// A drawn row, with what it shows of its line's source.
+pub(crate) struct Row {
+    pub(crate) line: RenderedLine,
+    /// The cells in front of `shown`: the gutter, its indent or the prefix.
+    pub(crate) gutter_width: usize,
+    pub(crate) shown: String,
+}
+
 impl LogicalLine {
+    /// The text this line draws, without its gutter or padding.
+    pub(crate) fn source(&self) -> Cow<'_, str> {
+        match &self.content {
+            Content::Text { text, .. } => Cow::Borrowed(text),
+            Content::Spans { text, .. } => Cow::Owned(joined(text)),
+        }
+    }
+
     /// The rows that draw this line in `width` columns; a width of 0 neither wraps nor pads.
-    pub(crate) fn rows(self, width: u16) -> Vec<RenderedLine> {
+    pub(crate) fn rows(&self, width: u16) -> Vec<RenderedLine> {
+        self.mapped_rows(width)
+            .into_iter()
+            .map(|row| row.line)
+            .collect()
+    }
+
+    /// [`Self::rows`], each with the part of [`Self::source`] it shows.
+    pub(crate) fn mapped_rows(&self, width: u16) -> Vec<Row> {
         let fill = self.fill;
-        match self.content {
+        match &self.content {
             Content::Text {
                 gutter,
                 shows_gutter,
@@ -59,33 +84,46 @@ impl LogicalLine {
                 style,
                 wrap,
             } => {
+                let (shows_gutter, style) = (*shows_gutter, *style);
                 let gutter_width = display_width(gutter);
                 let room = content_width(usize::from(width), gutter_width);
                 let indent = " ".repeat(gutter_width);
                 let chunks = match wrap {
-                    Wrap::Word => wrap_words(&text, room),
-                    Wrap::Character => wrap_logical_line(&text, room),
+                    Wrap::Word => wrap_words(text, room),
+                    Wrap::Character => wrap_logical_line(text, room),
                 };
                 chunks
                     .into_iter()
                     .enumerate()
                     .map(|(index, chunk)| {
                         let prefix = if index == 0 && shows_gutter {
-                            gutter
+                            *gutter
                         } else {
                             &indent
                         };
                         let span = Span::styled(format!("{prefix}{chunk}"), style);
-                        filled(Line::from(span), width, fill)
+                        Row {
+                            line: filled(Line::from(span), width, fill),
+                            gutter_width,
+                            shown: chunk,
+                        }
                     })
                     .collect()
             }
-            Content::Spans { mut prefix, text } => {
-                prefix.extend(text);
-                vec![filled(Line::from(prefix), width, fill)]
+            Content::Spans { prefix, text } => {
+                let spans: Vec<_> = prefix.iter().chain(text).cloned().collect();
+                vec![Row {
+                    line: filled(Line::from(spans), width, fill),
+                    gutter_width: prefix.iter().map(|span| display_width(&span.content)).sum(),
+                    shown: joined(text),
+                }]
             }
         }
     }
+}
+
+fn joined(spans: &[Span<'_>]) -> String {
+    spans.iter().map(|span| span.content.as_ref()).collect()
 }
 
 fn filled(mut line: RenderedLine, width: u16, fill: Fill) -> RenderedLine {

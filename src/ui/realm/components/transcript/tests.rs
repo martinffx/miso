@@ -1,15 +1,22 @@
 use super::*;
+use crate::agent::protocol::AgentError;
+use crate::identity::Same;
+use crate::ui::realm::components::viewed_agent::step_view;
+use crate::ui::realm::components::viewed_agent::tests::{viewed, with_siblings};
+use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::composer::DraftKind;
-use crate::ui::store::ui::PickerRequest;
-use tuirealm::event::{KeyEvent, KeyModifiers};
+use crate::ui::store::ui::{PickerRequest, UiAction, transcript_position};
+use crate::ui::views::transcript::position::Position;
+use tuirealm::component::{AppComponent, Component};
+use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers, NoUserEvent};
 
 fn key(code: Key) -> Event<NoUserEvent> {
     Event::Keyboard(KeyEvent::new(code, KeyModifiers::NONE))
 }
 
 /// What the Agents picker does on Enter: asks the UI Store to show `child`.
-fn open(inspector: &mut AgentInspector, child: uuid::Uuid) {
-    inspector
+fn open(transcript: &mut Transcript, child: uuid::Uuid) {
+    transcript
         .ui
         .borrow_mut()
         .dispatch(UiAction::Inspect(Some(child)));
@@ -19,7 +26,7 @@ fn open(inspector: &mut AgentInspector, child: uuid::Uuid) {
 fn scroll_keys_scroll_without_a_message() {
     let mut viewer = on_a_long_transcript();
     let following = viewer.body(12);
-    assert_eq!(viewer.inspector.on(&key(Key::PageUp)), None);
+    assert_eq!(viewer.transcript.on(&key(Key::PageUp)), None);
     assert_ne!(viewer.body(12), following, "a page up scrolls");
 }
 
@@ -59,7 +66,7 @@ fn closing_and_opening_the_same_child_again_follows_afresh() {
     let held = viewer.body(12);
     assert_ne!(held, following, "a page up moves the transcript");
 
-    // A frame while main is shown has the inspector forget its scroll.
+    // A frame while main is shown has the transcript forget its scroll.
     viewer.ui.borrow_mut().dispatch(UiAction::Inspect(None));
     viewer.body(0);
     viewer.open(id);
@@ -69,50 +76,11 @@ fn closing_and_opening_the_same_child_again_follows_afresh() {
     assert_eq!(viewer.body(12), held);
 }
 
-/// Real stores whose root lists two children, `first` launched before `second`; the commands
-/// the Agent receives come back on the receiver.
-fn with_siblings() -> (
-    Shared<AgentStore>,
-    Shared<UiStore>,
-    crate::ui::store::test_support::ActionReceiver,
-    [uuid::Uuid; 2],
-    crate::ui::store::test_support::LiveFixture,
-) {
-    use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
-    let mut fixture = LiveFixture::new();
-    let rx = fixture.receiver();
-    let mut agent = fixture.store();
-    let first = child_with_outcome(fixture.live.session(), "first-agent", None);
-    let second = child_with_outcome(fixture.live.session(), "second-agent", None);
-    publish_child(&mut fixture, &mut agent, first.clone());
-    publish_child(&mut fixture, &mut agent, second.clone());
-    let ids = [first.id(), second.id()];
-    (Shared::new(agent), Shared::default(), rx, ids, fixture)
-}
-
-fn viewed(ui: &Shared<UiStore>) -> Option<uuid::Uuid> {
-    ui.borrow().select(inspected)
-}
-
 #[test]
-fn stepping_with_no_rows_or_from_main_up_does_nothing() {
-    let fixture = crate::ui::store::test_support::LiveFixture::new();
-    let (agent, ui) = (Shared::new(fixture.store()), Shared::<UiStore>::default());
-    for down in [true, false] {
-        step_view(&agent, &ui, down);
-        assert_eq!(viewed(&ui), None);
-    }
-    let (agent, ui, mut rx, _, _fixture) = with_siblings();
-    step_view(&agent, &ui, false);
-    assert_eq!(viewed(&ui), None, "Up in main stays in main");
-    assert!(rx.try_recv().is_err(), "viewing sends nothing");
-}
-
-#[test]
-fn scroll_keys_leave_the_inspector_open_and_send_nothing() {
+fn scroll_keys_leave_the_transcript_open_and_send_nothing() {
     let (agent, ui, mut rx, [first, _], _fixture) = with_siblings();
-    let mut inspector = AgentInspector::new(agent, ui.clone());
-    open(&mut inspector, first);
+    let mut transcript = Transcript::new(agent, ui.clone());
+    open(&mut transcript, first);
 
     for code in [
         Key::Left,
@@ -125,87 +93,16 @@ fn scroll_keys_leave_the_inspector_open_and_send_nothing() {
         Key::Down,
         Key::Up,
     ] {
-        assert_eq!(inspector.on(&key(code)), None);
+        assert_eq!(transcript.on(&key(code)), None);
         assert_eq!(viewed(&ui), Some(first));
     }
     assert!(rx.try_recv().is_err());
 }
 
-#[test]
-fn down_and_up_step_the_rows_and_up_from_the_first_returns_to_main() {
-    let (agent, ui, _rx, [first, second], _fixture) = with_siblings();
-
-    step_view(&agent, &ui, true);
-    assert_eq!(
-        viewed(&ui),
-        Some(first),
-        "Down from main views the first row"
-    );
-    step_view(&agent, &ui, true);
-    assert_eq!(viewed(&ui), Some(second));
-    step_view(&agent, &ui, true);
-    assert_eq!(viewed(&ui), Some(second), "Down on the last row stays");
-    step_view(&agent, &ui, false);
-    assert_eq!(viewed(&ui), Some(first));
-    step_view(&agent, &ui, false);
-    assert_eq!(viewed(&ui), None);
-}
-
-#[test]
-fn up_or_down_from_a_child_without_a_row_returns_to_main() {
-    for down in [true, false] {
-        let (agent, ui, _rx, _, _fixture) = with_siblings();
-        ui.borrow_mut()
-            .dispatch(UiAction::Inspect(Some(uuid::Uuid::new_v4())));
-
-        step_view(&agent, &ui, down);
-
-        assert_eq!(viewed(&ui), None);
-    }
-}
-
-#[test]
-fn the_viewed_subagent_names_its_placeholder_and_labels_the_border_in_its_colour() {
-    let (agent, _ui, _rx, [first, _], _fixture) = with_siblings();
-    let theme = UiTheme::default();
-    let agent = agent.borrow();
-
-    let viewed = ViewedAgent::of(agent.state(), Some(first), &theme).unwrap();
-
-    assert_eq!(viewed.placeholder(), "Message @first-agent…");
-    assert!(
-        ViewedAgent::of(agent.state(), None, &theme).is_none(),
-        "main has none"
-    );
-    let border = viewed.border(30, Style::default());
-    let text: String = border
-        .spans
-        .iter()
-        .map(|span| span.content.as_ref())
-        .collect();
-    assert_eq!(text, format!("─ first-agent label {}", "─".repeat(10)));
-    assert_eq!(
-        border.spans[1].style.fg,
-        Some(identity_color("first-agent", None, &theme))
-    );
-    assert!(ViewedAgent::of(agent.state(), Some(uuid::Uuid::new_v4()), &theme).is_none());
-}
-
-#[test]
-fn a_narrow_border_cuts_the_label_before_the_rule() {
-    let (agent, _ui, _rx, [first, _], _fixture) = with_siblings();
-    let viewed = ViewedAgent::of(agent.borrow().state(), Some(first), &UiTheme::default()).unwrap();
-    for width in 0..=12u16 {
-        let line = viewed.border(width, Style::default());
-        let drawn: usize = line.spans.iter().map(Span::width).sum();
-        assert!(drawn <= usize::from(width).max(3), "{width}: {drawn}");
-    }
-}
-
-/// An inspector over real stores: children whose transcripts are numbered lines, drawn at a
+/// A Transcript over real stores: children whose transcripts are numbered lines, drawn at a
 /// width of 40 and the height the test gives each draw.
 struct Viewer {
-    inspector: AgentInspector,
+    transcript: Transcript,
     ui: Shared<UiStore>,
     agent: Shared<AgentStore>,
     fixture: crate::ui::store::test_support::LiveFixture,
@@ -251,11 +148,11 @@ impl Viewer {
 
     /// Opens the child as the Agents picker does.
     fn open(&mut self, child: uuid::Uuid) {
-        open(&mut self.inspector, child);
+        open(&mut self.transcript, child);
     }
 
     fn key(&mut self, code: Key) {
-        self.inspector.on(&key(code));
+        self.transcript.on(&key(code));
     }
 
     /// Enter after a message to the viewed child: it follows the latest output.
@@ -277,11 +174,14 @@ impl Viewer {
         step_view(&self.agent, &self.ui, down);
     }
 
-    /// Draws the inspector over `height` rows: the transcript alone.
+    /// A frame over `height` rows, the Tick and then the draw: the transcript alone.
     fn body(&mut self, height: u16) -> Vec<String> {
         use crate::ui::realm::components::prompt::test_support::rows;
         self.ui.borrow_mut().dispatch(UiAction::Resized(40, height));
-        rows(40, height, |frame| self.inspector.view(frame, frame.area()))
+        self.transcript.on(&Event::Tick);
+        rows(40, height, |frame| {
+            self.transcript.view(frame, frame.area())
+        })
     }
 }
 
@@ -290,7 +190,7 @@ fn viewer() -> Viewer {
     let agent = Shared::new(fixture.store());
     let ui = Shared::<UiStore>::default();
     Viewer {
-        inspector: AgentInspector::new(agent.clone(), ui.clone()),
+        transcript: Transcript::new(agent.clone(), ui.clone()),
         ui,
         agent,
         fixture,
@@ -576,4 +476,171 @@ fn a_modal_that_has_the_keys_keeps_page_up_and_page_down() {
         following,
         "the Help Menu's, not the transcript's"
     );
+}
+
+/// Where the store says the transcript is read from.
+fn position(viewer: &Viewer) -> Position {
+    viewer.ui.borrow().select(transcript_position)
+}
+
+#[test]
+fn draws_nothing_while_no_child_is_viewed_or_the_viewed_one_is_not_listed() {
+    let mut viewer = viewer();
+    viewer.list("transcript", 3);
+    assert!(viewer.body(6).iter().all(String::is_empty));
+
+    viewer.open(uuid::Uuid::new_v4());
+
+    assert!(viewer.body(6).iter().all(String::is_empty));
+}
+
+#[test]
+fn a_listed_childs_stored_error_shows_last() {
+    let mut viewer = viewer();
+    let mut child = viewer.list("transcript", 3);
+    child.live_mut().set_error(AgentError::Other("boom".into()));
+    crate::ui::store::test_support::publish_child(
+        &mut viewer.fixture,
+        &mut viewer.agent.borrow_mut(),
+        child.clone(),
+    );
+    viewer.open(child.id());
+
+    let body = viewer.body(24);
+
+    let last = body.iter().rfind(|row| !row.is_empty());
+    assert!(last.is_some_and(|row| row.contains("boom")), "{body:?}");
+}
+
+#[test]
+fn the_tick_reaches_the_layout_only_while_a_running_child_has_a_running_thought() {
+    use crate::agent::types::{
+        AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, RunOutcome, Turn, TurnStatus,
+    };
+    use crate::ui::store::test_support::{child_with_outcome, publish_child};
+    let thought = || {
+        Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::Streaming,
+            chrono::Utc::now(),
+            vec![Item::Reasoning(ReasoningItem::new(
+                "checking",
+                ReasoningItemStatus::Running,
+            ))],
+        ))
+    };
+    let done = RunOutcome::Completed {
+        response: "done".into(),
+    };
+    for (outcome, turn, animates) in [
+        (None, thought(), true),
+        (None, transcript("idle", 1), false),
+        (Some(done), thought(), false),
+    ] {
+        let mut viewer = viewer();
+        let mut child = child_with_outcome(viewer.fixture.live.session(), "general", outcome);
+        child.turns_mut_for_test().push(turn);
+        publish_child(
+            &mut viewer.fixture,
+            &mut viewer.agent.borrow_mut(),
+            child.clone(),
+        );
+        let mut at = |phase| {
+            viewer.ui.borrow_mut().dispatch(UiAction::Phase {
+                phase,
+                now: chrono::DateTime::UNIX_EPOCH,
+            });
+            transcript_props(
+                &viewer.agent,
+                &viewer.ui,
+                child.id(),
+                &mut viewer.transcript.needs_tick,
+            )
+            .expect("listed")
+        };
+
+        let (first, later) = (at(1), at(2));
+
+        assert_eq!(first.same(&later), !animates);
+    }
+}
+
+#[test]
+fn drawing_twice_gives_the_same_buffer_and_writes_nothing() {
+    let mut viewer = on_a_long_transcript();
+    for _ in 0..2 {
+        let first = viewer.body(12);
+        let read_from = position(&viewer);
+        assert_eq!(viewer.body(12), first);
+        assert_eq!(position(&viewer), read_from);
+        viewer.key(Key::PageUp);
+    }
+}
+
+#[test]
+fn a_tick_follows_again_once_a_held_views_last_draw_reached_the_end() {
+    let mut viewer = on_a_long_transcript();
+    viewer.body(12);
+    viewer.key(Key::PageUp);
+    viewer.body(12);
+    let held = position(&viewer);
+
+    // A draw that reaches the end only clamps what it shows; the next Tick follows.
+    viewer.body(40);
+    assert_eq!(position(&viewer), held, "a draw writes nothing");
+    viewer.transcript.on(&Event::Tick);
+    assert_eq!(position(&viewer), Position::Latest);
+
+    // A page up after a draw that reached the end is not undone by the Tick.
+    viewer.body(12);
+    viewer.key(Key::PageUp);
+    viewer.transcript.on(&Event::Tick);
+    assert_ne!(position(&viewer), Position::Latest);
+}
+
+#[test]
+fn a_change_of_width_keeps_the_same_text_at_the_top_of_a_held_view() {
+    let mut viewer = viewer();
+    let long = "a first line long enough to wrap twice when the terminal is narrow ".repeat(2);
+    let mut child = crate::ui::store::test_support::child_with_outcome(
+        viewer.fixture.live.session(),
+        "general",
+        None,
+    );
+    for turn in [transcript(&long, 1), transcript("transcript", 30)] {
+        child.turns_mut_for_test().push(turn);
+    }
+    crate::ui::store::test_support::publish_child(
+        &mut viewer.fixture,
+        &mut viewer.agent.borrow_mut(),
+        child.clone(),
+    );
+    viewer.open(child.id());
+    viewer.body(12);
+    viewer.key(Key::PageUp);
+    let held = viewer.body(12);
+
+    viewer.ui.borrow_mut().dispatch(UiAction::Resized(20, 12));
+    let narrow = crate::ui::realm::components::prompt::test_support::rows(20, 12, |frame| {
+        viewer.transcript.view(frame, frame.area())
+    });
+
+    assert_eq!(narrow[0], held[0]);
+}
+
+#[test]
+fn viewing_another_child_resets_the_position_and_opening_the_same_one_keeps_it() {
+    let mut viewer = viewer();
+    let first = viewer.list("transcript", 30).id();
+    let second = viewer.list("other", 30).id();
+    viewer.open(first);
+    viewer.body(12);
+    viewer.key(Key::PageUp);
+    let held = position(&viewer);
+    assert_ne!(held, Position::Latest);
+
+    viewer.open(first);
+    assert_eq!(position(&viewer), held);
+
+    viewer.open(second);
+    assert_eq!(position(&viewer), Position::Latest);
 }

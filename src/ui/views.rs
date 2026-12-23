@@ -6,7 +6,6 @@ mod agent_rows;
 pub(crate) mod banner;
 mod checklist;
 pub(crate) mod footer;
-mod inspector;
 pub(crate) mod mcp_servers;
 mod mcp_status;
 mod mode_line;
@@ -17,6 +16,7 @@ mod stream_section;
 pub(crate) mod text;
 pub(crate) mod thinking_indicator;
 mod tool_progress;
+pub(crate) mod transcript;
 
 pub(crate) use activity::{Activity, ActivityProps};
 pub(crate) use agent_rows::{AgentRow, AgentRowsProps, AgentRowsView};
@@ -24,7 +24,6 @@ pub(crate) use agent_rows::{AgentRow, AgentRowsProps, AgentRowsView};
 pub(crate) use checklist::content_lines;
 pub(crate) use checklist::{ChecklistProps, ChecklistView, lines_over};
 pub(crate) use footer::ModeLineKeys;
-pub(crate) use inspector::{InspectorProps, InspectorView};
 pub(crate) use mcp_status::McpStatusView;
 pub(crate) use mode_line::ModeLineProps;
 #[cfg(test)]

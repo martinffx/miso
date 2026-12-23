@@ -10,7 +10,6 @@ use super::{FRAME_INTERVAL, Runtime};
 use crate::ui::realm::components::activity::ActivityRow;
 use crate::ui::realm::components::agent_rows::AgentRows;
 use crate::ui::realm::components::config_prompt::ConfigPrompt;
-use crate::ui::realm::components::inspector::AgentInspector;
 use crate::ui::realm::components::mcp_status::McpStatusRows;
 use crate::ui::realm::components::mode_line::ModeLine;
 use crate::ui::realm::components::permission_prompt::PermissionPrompt;
@@ -22,6 +21,7 @@ use crate::ui::realm::components::question_prompt::QuestionPrompt;
 use crate::ui::realm::components::status_bar::StatusBar;
 use crate::ui::realm::components::stream_section::Stream;
 use crate::ui::realm::components::todos::Checklist;
+use crate::ui::realm::components::transcript::Transcript;
 use crate::ui::realm::components::trust_prompt::{self, TrustPrompt};
 use crate::ui::realm::components::which_key::WhichKey;
 use crate::ui::realm::components::{Composer, GlobalEvents};
@@ -212,7 +212,7 @@ impl<T: MisoTerminal> Runtime<T> {
             startup_banner_inserted: false,
         };
         runtime.mount_checklist()?;
-        runtime.mount_inspector()?;
+        runtime.mount_transcript()?;
         runtime.mount_footer()?;
         runtime.mount_permissions()?;
         runtime.read_terminal_size();
@@ -228,20 +228,21 @@ impl<T: MisoTerminal> Runtime<T> {
         )
     }
 
-    /// Mounts the Agent Inspector, which selects its props from the stores in its draw. The
-    /// Composer has the keys in a Subagent's view, so the inspector is handed the keys that
-    /// scroll its transcript or follow it: PgUp and PgDn, and Enter.
-    fn mount_inspector(&mut self) -> ApplicationResult<()> {
-        let keys = [Key::PageUp, Key::PageDown, Key::Enter].map(|key| {
-            Sub::new(
-                EventClause::Keyboard(KeyEvent::from(key)),
-                SubClause::Always,
-            )
-        });
+    /// Mounts the Transcript, which selects its props from the stores in its draw. The Composer
+    /// has the keys in a Subagent's view, so the Transcript is handed the keys that scroll it or
+    /// follow it (PgUp, PgDn and Enter), and the Tick.
+    fn mount_transcript(&mut self) -> ApplicationResult<()> {
+        let keys = [Key::PageUp, Key::PageDown, Key::Enter]
+            .map(|key| EventClause::Keyboard(KeyEvent::from(key)));
+        let subscriptions = keys
+            .into_iter()
+            .chain([EventClause::Tick])
+            .map(|event| Sub::new(event, SubClause::Always))
+            .collect();
         self.app.mount(
-            Id::AgentInspector,
-            Box::new(AgentInspector::new(self.agent.clone(), self.ui.clone())),
-            keys.into(),
+            Id::Transcript,
+            Box::new(Transcript::new(self.agent.clone(), self.ui.clone())),
+            subscriptions,
         )
     }
 

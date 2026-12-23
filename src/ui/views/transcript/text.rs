@@ -1,0 +1,334 @@
+//! Wrapped text with the source positions behind each drawn cell.
+//!
+//! Derived from OpenAI Codex, `codex-rs/tui/src/transcript_view/text.rs` and `text_logical.rs` at
+//! commit af74524125 (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: it lays out Miso's
+//! logical lines and takes its rows from their wrap, so none are rebuilt from wrapped output, and
+//! positions are exposed as offsets and cells. Painting, links, bidi, tab stops, images, tables and
+//! disclosure are left out.
+//!
+//! An offset is a byte position in the lines' source, a hard break between each two. Gutters,
+//! padding and soft wraps are only ever drawn, so no range of that source holds them.
+
+use crate::ui::views::projection::LogicalLine;
+use ratatui::text::Line;
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+/// Logical lines wrapped to one width.
+pub(crate) struct TextLayout {
+    /// The lines' source, a hard break between each two.
+    text: String,
+    /// Where each line starts in `text`.
+    line_starts: Vec<usize>,
+    rows: Vec<Line<'static>>,
+    /// What each row of `rows` shows.
+    sources: Vec<RowSource>,
+}
+
+struct RowSource {
+    /// The cell where the source starts, after the gutter.
+    column: usize,
+    range: Range<usize>,
+}
+
+impl TextLayout {
+    pub(crate) fn new(lines: Vec<LogicalLine>, width: u16) -> Self {
+        let mut text = String::new();
+        let mut line_starts = Vec::with_capacity(lines.len());
+        let mut rows = Vec::new();
+        let mut sources = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            if index > 0 {
+                text.push('\n');
+            }
+            let start = text.len();
+            line_starts.push(start);
+            let source = line.source();
+            text.push_str(&source);
+            let mut end = 0;
+            for row in line.mapped_rows(width) {
+                // A wrap drops only spaces, and only in front of a word, so a row shows the next
+                // match of its text.
+                let from = source[end..].find(&row.shown).map_or(end, |at| end + at);
+                end = from + row.shown.len();
+                sources.push(RowSource {
+                    column: row.gutter_width,
+                    range: start + from..start + end,
+                });
+                rows.push(row.line);
+            }
+        }
+        Self {
+            text,
+            line_starts,
+            rows,
+            sources,
+        }
+    }
+
+    /// The drawn rows.
+    pub(crate) fn rows(&self) -> &[Line<'static>] {
+        &self.rows
+    }
+
+    /// The start of the grapheme drawn at a cell. A cell in the gutter gives the row's start, one
+    /// past the row's text its end, and a row past the last the end of the text.
+    pub(crate) fn offset_at(&self, row: usize, column: u16) -> usize {
+        let Some(source) = self.sources.get(row) else {
+            return self.text.len();
+        };
+        let mut right = source.column;
+        for (at, grapheme) in self.text[source.range.clone()].grapheme_indices(true) {
+            right += grapheme.width();
+            if usize::from(column) < right {
+                return source.range.start + at;
+            }
+        }
+        source.range.end
+    }
+
+    /// The row and column of an offset. A space a soft wrap dropped sits at the end of the row it
+    /// was dropped from.
+    pub(crate) fn position_of(&self, offset: usize) -> (usize, u16) {
+        let row = self
+            .sources
+            .partition_point(|source| source.range.start <= offset)
+            .saturating_sub(1);
+        let Some(source) = self.sources.get(row) else {
+            return (0, 0);
+        };
+        let before: usize = self.text[source.range.clone()]
+            .grapheme_indices(true)
+            .take_while(|(at, grapheme)| source.range.start + at + grapheme.len() <= offset)
+            .map(|(_, grapheme)| grapheme.width())
+            .sum();
+        let column = u16::try_from(source.column + before).unwrap_or(u16::MAX);
+        (row, column)
+    }
+
+    /// An offset as its line and the bytes into it, which keep naming the same text when an
+    /// earlier line changes length.
+    pub(crate) fn line_of(&self, offset: usize) -> (usize, usize) {
+        let line = self
+            .line_starts
+            .partition_point(|start| *start <= offset)
+            .saturating_sub(1);
+        let start = self.line_starts.get(line).copied().unwrap_or(0);
+        (line, offset.saturating_sub(start))
+    }
+
+    /// The offset of a byte of a line. A byte past its line gives the line's end, and a line past
+    /// the last the end of the text.
+    pub(crate) fn offset_of(&self, line: usize, byte: usize) -> usize {
+        let Some(&start) = self.line_starts.get(line) else {
+            return self.text.len();
+        };
+        let end = self
+            .line_starts
+            .get(line + 1)
+            .map_or(self.text.len(), |next| next - 1);
+        self.text.floor_char_boundary(start + byte.min(end - start))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::views::projection::{Content, Fill, Wrap};
+    use ratatui::style::{Color, Style};
+    use ratatui::text::Span;
+
+    fn line(gutter: &'static str, shows_gutter: bool, text: &str, wrap: Wrap) -> LogicalLine {
+        LogicalLine {
+            content: Content::Text {
+                gutter,
+                shows_gutter,
+                text: text.to_string(),
+                style: Style::default(),
+                wrap,
+            },
+            fill: Fill::After(Style::default()),
+        }
+    }
+
+    fn spans(prefix: &'static str, text: &[&'static str]) -> LogicalLine {
+        LogicalLine {
+            content: Content::Spans {
+                prefix: vec![Span::raw(prefix)],
+                text: text.iter().copied().map(Span::raw).collect(),
+            },
+            fill: Fill::After(Style::default()),
+        }
+    }
+
+    fn drawn(layout: &TextLayout) -> Vec<String> {
+        layout
+            .rows()
+            .iter()
+            .map(|row| row.to_string().trim_end().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn wide_characters_and_combining_marks_map_to_offsets() {
+        // e + U+0301 is one cell and three bytes; 日 and 本 are two cells and three bytes each.
+        let text = "e\u{301}日本x";
+        let layout = TextLayout::new(vec![line("> ", true, text, Wrap::Character)], 40);
+
+        // Columns 0 and 1 are the gutter; each cell of a wide character names its start.
+        let offsets: Vec<usize> = (0..10).map(|column| layout.offset_at(0, column)).collect();
+        assert_eq!(offsets, [0, 0, 0, 3, 3, 6, 6, 9, 10, 10]);
+        for (offset, column) in [(0, 2), (3, 3), (6, 5), (9, 7), (10, 8)] {
+            assert_eq!(layout.position_of(offset), (0, column), "offset {offset}");
+        }
+        // An offset inside a character names that character's cell.
+        assert_eq!(layout.position_of(4), (0, 3));
+        assert_eq!(layout.offset_at(9, 0), text.len());
+    }
+
+    #[test]
+    fn word_and_character_wraps() {
+        // Six cells less the gutter and the right margin leave three, then five at width 8.
+        let layout = TextLayout::new(
+            vec![
+                line("> ", true, "ab     cdefg", Wrap::Word),
+                line("> ", false, "ab cd ef", Wrap::Character),
+            ],
+            8,
+        );
+
+        assert_eq!(drawn(&layout), ["> ab", "  cdefg", "  ab cd", "   ef"],);
+        // The second word row starts after the spaces the wrap dropped.
+        assert_eq!(layout.offset_at(1, 2), 7);
+        assert_eq!(layout.position_of(7), (1, 2));
+        // A dropped space belongs to the end of the row before.
+        assert_eq!(layout.position_of(6), (0, 7));
+        // A character wrap drops nothing, so its rows meet.
+        assert_eq!(layout.offset_at(2, 7), 18);
+        assert_eq!(layout.offset_at(3, 2), 18);
+        assert_eq!(layout.position_of(18), (3, 2));
+    }
+
+    #[test]
+    fn a_layout_at_another_width_keeps_source_offsets() {
+        let text = "alpha beta gamma delta";
+        let at = |width| TextLayout::new(vec![line("> ", true, text, Wrap::Word)], width);
+        let narrow = at(9);
+        let offset = text.find("gamma").unwrap();
+        assert_eq!(narrow.position_of(offset), (2, 2));
+
+        let wide = at(80);
+
+        for layout in [&wide, &narrow] {
+            assert_eq!(layout.offset_at(layout.rows().len(), 0), text.len());
+        }
+        assert_eq!(wide.position_of(offset), (0, 2 + offset as u16));
+        assert_eq!(wide.offset_at(0, 2 + offset as u16), offset);
+    }
+
+    #[test]
+    fn range_text_joins_soft_wraps_keeps_hard_breaks_and_leaves_out_gutter_and_padding() {
+        let layout = TextLayout::new(
+            vec![
+                spans("⏺ ", &["Read", "(a.rs)"]),
+                line("  - ", true, "one two   three", Wrap::Word),
+                spans("", &[]),
+                line("  - ", false, "    indented_code();", Wrap::Character),
+            ],
+            12,
+        );
+
+        let all = "Read(a.rs)\none two   three\n\n    indented_code();";
+        // Each row's text, after what lies between it and the row before.
+        let mut end = 0;
+        let rows: Vec<(&str, &str)> = (0..layout.rows().len())
+            .map(|row| {
+                let from = layout.offset_at(row, 0);
+                let gap = &all[end..from];
+                end = layout.offset_at(row, u16::MAX);
+                (gap, &all[from..end])
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("", "Read(a.rs)"),
+                ("\n", "one two"),
+                ("   ", "three"),
+                ("\n", ""),
+                ("\n", "    ind"),
+                ("", "ented_c"),
+                ("", "ode();"),
+            ]
+        );
+        assert_eq!(layout.offset_at(layout.rows().len(), 0), all.len());
+    }
+
+    #[test]
+    fn its_rows_are_the_rows_logical_lines_draw() {
+        let lines = || {
+            let mut filled = line("> ", true, "user text 日本語 e\u{301}", Wrap::Character);
+            filled.fill = Fill::Row(Style::default().bg(Color::Blue));
+            vec![
+                filled,
+                line("⏺ ", true, "  leading and    inner   spaces   ", Wrap::Word),
+                line("⏺ ", false, "", Wrap::Word),
+                line("", false, "a-word-much-wider-than-any-row", Wrap::Word),
+                line("    ", false, "👨‍👩‍👧 family 👨‍👩‍👧👨‍👩‍👧", Wrap::Character),
+                spans("⏺ ", &["Shell", "(ls)"]),
+                spans("", &[]),
+            ]
+        };
+
+        let all = lines()
+            .iter()
+            .map(|line| line.source().into_owned())
+            .collect::<Vec<_>>()
+            .join("\n");
+        for width in 0..=40 {
+            let layout = TextLayout::new(lines(), width);
+            let expected: Vec<_> = lines().iter().flat_map(|line| line.rows(width)).collect();
+            assert_eq!(layout.rows(), expected, "width {width}");
+
+            // Every position the layout reports maps back to itself or earlier in the text.
+            for (offset, _) in all.grapheme_indices(true) {
+                let (row, column) = layout.position_of(offset);
+                assert!(row < layout.rows().len(), "width {width}, offset {offset}");
+                assert!(layout.offset_at(row, column) <= offset);
+            }
+        }
+    }
+
+    #[test]
+    fn a_byte_of_a_line_is_an_offset_and_back() {
+        let layout = TextLayout::new(
+            vec![
+                line("> ", true, "ab", Wrap::Word),
+                line("> ", false, "", Wrap::Word),
+                line("> ", false, "c日", Wrap::Word),
+            ],
+            40,
+        );
+        let text = "ab\n\nc日";
+        assert_eq!(layout.offset_at(layout.rows().len(), 0), text.len());
+
+        for offset in [0, 2, 3, 4, 5, text.len()] {
+            let (line, byte) = layout.line_of(offset);
+            assert_eq!(layout.offset_of(line, byte), offset, "offset {offset}");
+        }
+        // Past its line, inside a character, and past the last line.
+        assert_eq!(layout.offset_of(0, 9), 2);
+        assert_eq!(layout.offset_of(2, 2), 5);
+        assert_eq!(layout.offset_of(3, 0), text.len());
+    }
+
+    #[test]
+    fn nothing_laid_out_has_one_position() {
+        let layout = TextLayout::new(Vec::new(), 10);
+
+        assert!(layout.rows().is_empty());
+        assert_eq!(layout.offset_at(0, 3), 0);
+        assert_eq!(layout.position_of(0), (0, 0));
+    }
+}

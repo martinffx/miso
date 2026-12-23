@@ -1,0 +1,10 @@
+Miso
+
+Parts of Miso are derived from OpenAI Codex (https://github.com/openai/codex) at
+commit af74524125, licensed under the Apache License, Version 2.0 (see
+LICENSE-CODEX). Each such file says so in its header.
+
+The following attribution comes from the Codex NOTICE file:
+
+OpenAI Codex
+Copyright 2025 OpenAI

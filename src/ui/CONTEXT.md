@@ -32,7 +32,7 @@ The Store of the drafts the user is writing: for each agent (main and each Subag
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child the inspector shows, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It also holds the Stream Section, which the Runtime commits each frame. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -56,7 +56,7 @@ The pure function that lays out the Components for the Screen and draws them: it
 _Avoid_: Layout manager, root component.
 
 **Screen**:
-What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's inspector, or the permissions panel) with at most one prompt band. The Composer has the keys over the root layout and over a Viewed Agent's inspector alike, unless the Agent List has asked for them (List Focus). A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), then the Config Prompt when it is open, then the Trust Prompt, then the Project Servers Prompt.
+What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's Transcript, or the permissions panel) with at most one prompt band. The Composer has the keys over the root layout and over a Viewed Agent's Transcript alike, unless the Agent List has asked for them (List Focus). A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), then the Config Prompt when it is open, then the Trust Prompt, then the Project Servers Prompt.
 _Avoid_: Page, mode.
 
 **Viewed Agent**:
@@ -83,9 +83,17 @@ _Avoid_: Subagent Run.
 An exact known `@name` in user-authored text naming an Agent Definition. It does not request a file read or launch a child; `@./name` forces a colliding File Reference.
 _Avoid_: Assignment, UI launch command.
 
+**Transcript**:
+The scrollable view of a child's whole Session Projection, starting with its prompt. It is read from its Position.
+_Avoid_: Inspector, Agent Inspector, transcript view.
+
+**Position**:
+Where the Transcript is read from: the latest output, which the view follows as more arrives, or a place in the text being read, which stays at the top whatever arrives.
+_Avoid_: Scroll offset, scroll state, row number.
+
 **Viewport**:
 The live terminal region Miso redraws while it is running.
-_Avoid_: Scrollback, transcript.
+_Avoid_: Scrollback.
 
 **Panel**:
 The bordered interface drawn inside the Viewport.
@@ -194,7 +202,7 @@ The viewport-only line above the Composer that shows generic in-flight assistant
 _Avoid_: Thought content, status metadata.
 
 **MCP Status Rows**:
-The viewport-only rows above the Composer that show the root's MCP Status (see the Agent glossary): `Connecting to MCP servers…` while any MCP Server connects, then one row for each server that failed and each MCP Problem, with its name and reason. They stay while the root lives, take at most five rows with the last saying how many more were left out, and give way before the Composer, a prompt and the Agent Rows. A root with no MCP Problems has none when each of its MCP Servers, if it has any, is connected or disabled, and a Viewed Agent's inspector shows none.
+The viewport-only rows above the Composer that show the root's MCP Status (see the Agent glossary): `Connecting to MCP servers…` while any MCP Server connects, then one row for each server that failed and each MCP Problem, with its name and reason. They stay while the root lives, take at most five rows with the last saying how many more were left out, and give way before the Composer, a prompt and the Agent Rows. A root with no MCP Problems has none when each of its MCP Servers, if it has any, is connected or disabled, and a child's view shows none.
 _Avoid_: Notice, toast, banner.
 
 **Status Bar**:
@@ -215,7 +223,7 @@ _Avoid_: Double-press timer.
 
 **Stream Section**:
 The region of the Viewport that shows the visible tail of the Session Projection.
-_Avoid_: Transcript, history pane.
+_Avoid_: History pane.
 
 **Native Scrollback**:
 The terminal emulator's own retained history outside the live Viewport.
@@ -301,7 +309,7 @@ _Avoid_: Persistent settings screen, Agent control.
 - Plain Down from an empty unlocked Composer, with nothing newer to recall, gives the Agent List the keys, with the cursor on the Viewed Agent. While it has them, Up and Down switch the Viewed Agent along the list (Up from the first Subagent views main; Up in main and Down on the last row stay), and Enter, typing or Esc give the keys back as under List Focus. In main, Up from the Composer still recalls Composer History, which is root-only. `/agents` reaches finished children.
 - The Composer is shown while viewing a child, drawn as the root's is, with the placeholder `Message @name…` and the child's label in its top border in the child's identity color. A message goes to the Viewed Agent, the draft is the child's own and is kept per agent, and a refused message keeps its text and shows the reason. A prompt or a Modal replaces it as it does over the root.
 - Esc in a child's view, with no Shell Draft open and no prompt shown, returns to the root with its own draft. Ctrl-C stops the Viewed Agent only, and never arms the Exit Confirmation there; a first Esc or Ctrl-C only closes an open Shell Draft.
-- A Viewed Agent that is a child opens at its latest output and follows it. PgUp holds the view; PgDn to the bottom, or sending it a message, follows again. Switching to another child follows too.
+- A Viewed Agent that is a child opens at its latest output and follows it. PgUp holds the view, which keeps the same text at the top through new output and a resize; PgDn to the bottom, or sending it a message, follows again. Switching to another child follows too.
 - A Subagent that finishes while not viewed leaves the rows; Native Scrollback gets one line with the outcome of each finished Assignment.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
 - Prompts keep immutable Session ownership. A prompt replaces the Composer and has the keyboard while shown; the Composer keeps its draft and gets the keyboard back when the prompt goes. Queue simultaneous prompts by Waiting Session in the order each first had something waiting; each decision takes effect on its own. A key the prompt does not bind is dropped, never typed into the Composer.

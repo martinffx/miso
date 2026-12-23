@@ -192,4 +192,5 @@ tags `vX.Y.Z`.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). Parts are derived from [OpenAI Codex](https://github.com/openai/codex) under
+Apache-2.0; see [NOTICE](NOTICE) and [LICENSE-CODEX](LICENSE-CODEX).

@@ -84,9 +84,10 @@ mod tests {
     use crate::tool::context::ToolProgress;
     use crate::ui::theme::UiTheme;
     use crate::ui::views::projection::{RenderedSession, Verbosity};
+    use crate::ui::views::transcript::cache::{TranscriptCache, TranscriptProps};
+    use crate::ui::views::transcript::position::Position;
     use crate::ui::views::{
-        AgentRow, AgentRowsProps, AgentRowsView, InspectorProps, InspectorView, StreamSection,
-        stream_section::SyncInputs,
+        AgentRow, AgentRowsProps, AgentRowsView, StreamSection, stream_section::SyncInputs,
     };
     use uuid::Uuid;
 
@@ -189,16 +190,21 @@ mod tests {
         rendered_text(&view.rendered_for_test(child.id()).unwrap())
     }
 
-    fn inspector_text(child: &Session) -> Vec<String> {
-        let mut view = InspectorView::default();
-        view.apply_props(InspectorProps {
-            child: Some(child.clone()),
-            width: 60,
-            tick: 0,
+    fn transcript_text(child: &Session) -> Vec<String> {
+        let props = TranscriptProps {
+            session: child.clone(),
             theme: UiTheme::default(),
+            width: 60,
+            thinking_tick: 0,
             verbosity: Verbosity::Verbose,
-        });
-        rendered_text(&view.rendered_for_test().unwrap())
+            clock_secs: None,
+        };
+        TranscriptCache::default()
+            .lay_out(props)
+            .rows(Position::Latest, u16::MAX)
+            .iter()
+            .map(|line| line.to_string())
+            .collect()
     }
 
     fn contains(rows: &[String], needle: &str) -> bool {
@@ -206,7 +212,7 @@ mod tests {
     }
 
     #[test]
-    fn a_non_shell_tool_shows_its_progress_text_in_the_root_and_the_inspector() {
+    fn a_non_shell_tool_shows_its_progress_text_in_the_root_and_a_subagents_transcript() {
         let root = with_tool(
             Session::new(),
             "grep",
@@ -222,7 +228,7 @@ mod tests {
 
         // A running child's row is Quiet: it shows the call's header, not its progress.
         assert!(!contains(&row_text(&child), "progress text"));
-        for rows in [root_text(&root), inspector_text(&child)] {
+        for rows in [root_text(&root), transcript_text(&child)] {
             assert!(contains(&rows, "progress text"), "{rows:?}");
             assert!(!contains(&rows, "out line"), "{rows:?}");
             assert!(!contains(&rows, "stdout:"), "{rows:?}");
@@ -231,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_tool_shows_stdout_and_stderr_in_the_root_and_the_inspector() {
+    fn a_shell_tool_shows_stdout_and_stderr_in_the_root_and_a_subagents_transcript() {
         let root = with_tool(
             Session::new(),
             "shell",
@@ -247,7 +253,7 @@ mod tests {
 
         // A running child's row is Quiet: it shows the call's header, not its output.
         assert!(!contains(&row_text(&child), "out line"));
-        for rows in [root_text(&root), inspector_text(&child)] {
+        for rows in [root_text(&root), transcript_text(&child)] {
             assert!(contains(&rows, "out line"), "{rows:?}");
             assert!(contains(&rows, "err line"), "{rows:?}");
             assert!(!contains(&rows, "ignored"), "{rows:?}");

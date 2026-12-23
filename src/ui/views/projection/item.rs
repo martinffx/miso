@@ -1,5 +1,3 @@
-#[cfg(test)]
-use super::block::RenderedBlocks;
 use super::block::{
     AnswerBlock, AssistantBlockStreaming, BadgeRender, CardMarker, ItemCard, ItemKind, LiveOutput,
     ParagraphBlock, PreBlock, ProjectedAssistantBlock, RenderBlock, RenderedContentBlock,
@@ -10,11 +8,9 @@ use super::runs::{SKILL_TITLE_PREFIX, mark_runs};
 use super::tool_input::{QuestionPayload, SkillFields, ToolHeader};
 use crate::agent::shell::{ShellOutputChunk, ShellResult};
 use crate::agent::types::{
-    DelegatedMessageStatus, DelegatedMessageTurn, Item, MessageContent, ReasoningItemStatus,
-    ToolItemStatus, ToolKind, UserTurn, UserTurnStatus,
+    DelegatedMessageStatus, DelegatedMessageTurn, Item, ItemId, MessageContent,
+    ReasoningItemStatus, ToolItemStatus, ToolKind, UserTurn, UserTurnStatus,
 };
-#[cfg(test)]
-use crate::agent::types::{Session, Turn};
 use crate::ui::views::text::sanitize_terminal_text;
 use std::collections::HashMap;
 
@@ -23,36 +19,14 @@ struct AssistantProjectionState {
     empty_response_before: bool,
 }
 
-#[cfg(test)]
-pub(crate) fn project_session_blocks(session: &Session) -> RenderedBlocks {
-    let mut blocks = Vec::new();
-
-    for turn in session.turns() {
-        blocks.extend(project_turn_blocks(turn, 0));
-    }
-
-    RenderedBlocks { blocks }
-}
-
-#[cfg(test)]
-fn project_turn_blocks(turn: &Turn, thinking_tick: usize) -> Vec<RenderBlock> {
-    match turn {
-        Turn::User(user) => project_user_blocks(user, &HashMap::new()),
-        Turn::Assistant(assistant) => project_assistant_blocks(assistant.items(), thinking_tick)
-            .into_iter()
-            .map(|projected| projected.block)
-            .collect(),
-        Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => Vec::new(),
-    }
-}
-
 /// A User Turn's text, then its Skill receipts and User Shell Calls. Its other user-requested
 /// context, such as File Reference reads, stays hidden. A User Shell Call is the standard shell
-/// card, so its turn shows no separate text.
+/// card, so its turn shows no separate text. A card comes with its Item's id; the text is the
+/// turn's own.
 pub(super) fn project_user_blocks(
     user: &UserTurn,
-    live_shell_output: &HashMap<crate::agent::types::ItemId, LiveOutput>,
-) -> Vec<RenderBlock> {
+    live_shell_output: &HashMap<ItemId, LiveOutput>,
+) -> Vec<(Option<ItemId>, RenderBlock)> {
     let mut blocks = Vec::new();
     let text = user_turn_text(user);
     let holds_shell_call = user
@@ -64,22 +38,21 @@ pub(super) fn project_user_blocks(
             user.status(),
             UserTurnStatus::Pending | UserTurnStatus::Ready | UserTurnStatus::Submitting
         );
-        blocks.push(RenderBlock::UserBlock(UserBlock { text, queued }));
+        blocks.push((None, RenderBlock::UserBlock(UserBlock { text, queued })));
     }
     for tool in user.tool_items() {
-        match tool.kind() {
-            ToolKind::Skill => blocks.push(RenderBlock::ItemCard(skill_receipt(tool))),
-            ToolKind::Shell => blocks.extend(
-                tool_card_block(
-                    tool,
-                    CardMarker::User,
-                    AssistantProjectionState::default(),
-                    live_shell_output,
-                )
-                .map(|projected| projected.block),
-            ),
-            _ => {}
-        }
+        let card = match tool.kind() {
+            ToolKind::Skill => Some(RenderBlock::ItemCard(skill_receipt(tool))),
+            ToolKind::Shell => tool_card_block(
+                tool,
+                CardMarker::User,
+                AssistantProjectionState::default(),
+                live_shell_output,
+            )
+            .map(|projected| projected.block),
+            _ => None,
+        };
+        blocks.extend(card.map(|block| (Some(tool.id()), block)));
     }
     blocks
 }
@@ -107,7 +80,7 @@ pub(super) fn project_delegated_message_blocks(message: &DelegatedMessageTurn) -
             " · not delivered"
         }
     };
-    vec![RenderBlock::ItemCard(ItemCard {
+    let card = ItemCard {
         marker: CardMarker::User,
         kind: ItemKind::Unknown,
         title: "subagent".into(),
@@ -117,7 +90,8 @@ pub(super) fn project_delegated_message_blocks(message: &DelegatedMessageTurn) -
         tail: None,
         body_in_quiet: true,
         repeat: Repeat::Single,
-    })]
+    };
+    vec![RenderBlock::ItemCard(card)]
 }
 
 fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
@@ -152,53 +126,68 @@ fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
     }
 }
 
-#[cfg(test)]
-fn project_assistant_blocks(
-    items: &imbl::Vector<std::sync::Arc<Item>>,
-    thinking_tick: usize,
-) -> Vec<ProjectedAssistantBlock> {
-    project_assistant_blocks_with_live_shell_output(items, thinking_tick, &HashMap::new())
-}
-
+/// Each block with the id of the first Item it draws.
 pub(super) fn project_assistant_blocks_with_live_shell_output(
     items: &imbl::Vector<std::sync::Arc<Item>>,
     thinking_tick: usize,
-    live_shell_output: &HashMap<crate::agent::types::ItemId, LiveOutput>,
-) -> Vec<ProjectedAssistantBlock> {
+    live_shell_output: &HashMap<ItemId, LiveOutput>,
+) -> Vec<(ItemId, ProjectedAssistantBlock)> {
+    let mut ids = Vec::new();
     let mut blocks = Vec::new();
+    let mut response_start = None;
     let mut response_buffer = String::new();
     let mut state = AssistantProjectionState::default();
 
     for item in items {
-        match &**item {
+        let id = match &**item {
             Item::Response(response) => {
                 if response.is_empty() {
                     state.empty_response_before = true;
                 } else {
+                    response_start.get_or_insert(response.id());
                     response.append_text_to(&mut response_buffer);
                     state.empty_response_before = false;
                 }
+                continue;
             }
-            Item::Reasoning(_) | Item::Tool(_) => {
-                flush_response_buffer(&mut blocks, &mut response_buffer);
-                if let Some(block) =
-                    project_assistant_item_block(item, state, thinking_tick, live_shell_output)
-                {
-                    blocks.push(block);
-                }
-            }
+            Item::Reasoning(reasoning) => reasoning.id(),
+            Item::Tool(tool) => tool.id(),
+        };
+        flush_response(
+            &mut ids,
+            &mut blocks,
+            &mut response_start,
+            &mut response_buffer,
+        );
+        if let Some(block) =
+            project_assistant_item_block(item, state, thinking_tick, live_shell_output)
+        {
+            ids.push(id);
+            blocks.push(block);
         }
     }
 
-    flush_response_buffer(&mut blocks, &mut response_buffer);
+    flush_response(
+        &mut ids,
+        &mut blocks,
+        &mut response_start,
+        &mut response_buffer,
+    );
     mark_runs(&mut blocks);
-    blocks
+    ids.into_iter().zip(blocks).collect()
 }
 
-fn flush_response_buffer(blocks: &mut Vec<ProjectedAssistantBlock>, response_buffer: &mut String) {
-    if response_buffer.is_empty() {
+/// Ends the Answer block being gathered, if any: `start` is its first Item.
+fn flush_response(
+    ids: &mut Vec<ItemId>,
+    blocks: &mut Vec<ProjectedAssistantBlock>,
+    start: &mut Option<ItemId>,
+    response_buffer: &mut String,
+) {
+    let Some(id) = start.take() else {
         return;
-    }
+    };
+    ids.push(id);
 
     let response_text = std::mem::take(response_buffer);
 

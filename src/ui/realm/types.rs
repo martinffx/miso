@@ -19,7 +19,7 @@ pub enum Id {
     Trust,
     ProjectServers,
     GlobalEvents,
-    AgentInspector,
+    Transcript,
 }
 
 #[derive(Debug, Clone, PartialEq)]
