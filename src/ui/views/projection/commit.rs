@@ -647,7 +647,7 @@ fn wrapped_answer_prefix_line_count(text: &str, logical_lines: usize, width: u16
     }
 
     // Answers are paragraphs, so count rows with the same word wrap the renderer uses.
-    let width = content_width(usize::from(width), display_width(" "));
+    let width = content_width(usize::from(width), display_width("⏺ "));
     sanitize_terminal_text(text)
         .split('\n')
         .take(logical_lines)

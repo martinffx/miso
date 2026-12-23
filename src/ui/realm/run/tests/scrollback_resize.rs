@@ -428,3 +428,31 @@ fn resize_after_new_session_never_replays_the_previous_sessions_scrollback() {
     );
     assert_scrollback_matches_unresized_reference(&model, &[&old, &fresh]);
 }
+
+/// The first line fits in one row at 20 columns but takes two at 10, where a count that
+/// forgets part of the answer gutter still says one.
+fn resize_streaming_answer_and_compare(from: u16, to: u16) {
+    let mut model = scrollback_model(from);
+    let mut session = Session::new();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn("12345678\nx", TurnStatus::Streaming));
+    model.publish(session.clone());
+    model.terminal.as_mut().unwrap().width = to;
+    model.publish(session.clone());
+    *session.turns_mut_for_test().last_mut().unwrap() =
+        assistant_turn("12345678\nxyz", TurnStatus::Finalized);
+    model.publish(session.clone());
+
+    assert_scrollback_matches_unresized_reference(&model, &[&session]);
+}
+
+#[test]
+fn widening_a_streaming_answer_loses_no_scrollback() {
+    resize_streaming_answer_and_compare(10, 20);
+}
+
+#[test]
+fn narrowing_a_streaming_answer_repeats_no_scrollback() {
+    resize_streaming_answer_and_compare(20, 10);
+}
