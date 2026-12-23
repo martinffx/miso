@@ -166,16 +166,13 @@ fn item_card_lines(
     lines.extend(body_lines);
 
     if hidden_line_count > 0 {
-        lines.push(LogicalLine {
-            content: Content::Text {
-                gutter: "    ",
-                shows_gutter: true,
-                text: format!("... {hidden_line_count} lines hidden"),
-                style: theme.muted,
-                wrap: Wrap::Never,
-            },
-            fill: Fill::After(Style::default()),
-        });
+        lines.push(fitted_line(
+            vec![Span::styled("    ", theme.muted)],
+            vec![Span::styled(
+                format!("... {hidden_line_count} lines hidden"),
+                theme.muted,
+            )],
+        ));
     }
 
     lines

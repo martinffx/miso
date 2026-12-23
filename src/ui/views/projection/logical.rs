@@ -23,8 +23,8 @@ pub(crate) enum Content {
         style: Style,
         wrap: Wrap,
     },
-    /// One row of several styles, never wrapped: what does not fit was already cut, or is left
-    /// for the terminal to clip.
+    /// One row, never wrapped: what does not fit was already cut, or is left for the terminal to
+    /// clip.
     Spans {
         prefix: Vec<Span<'static>>,
         text: Vec<Span<'static>>,
@@ -35,7 +35,6 @@ pub(crate) enum Content {
 pub(crate) enum Wrap {
     Word,
     Character,
-    Never,
 }
 
 /// What pads a row out to the width.
@@ -66,7 +65,6 @@ impl LogicalLine {
                 let chunks = match wrap {
                     Wrap::Word => wrap_words(&text, room),
                     Wrap::Character => wrap_logical_line(&text, room),
-                    Wrap::Never => vec![text],
                 };
                 chunks
                     .into_iter()
