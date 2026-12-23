@@ -7,7 +7,9 @@ use crate::agent::types::{AgentColor, Item, ReasoningItemStatus, RunOutcome, Ses
 use crate::ui::component::Memo;
 use crate::ui::store::turn::SessionTurns;
 use crate::ui::theme::UiTheme;
-use crate::ui::views::projection::{RenderedSession, truncate_to_display_width};
+use crate::ui::views::projection::{
+    Content, Fill, LogicalLine, RenderedSession, truncate_to_display_width,
+};
 use crate::ui::views::text::one_line;
 use ratatui::{
     style::{Color, Modifier, Style},
@@ -237,7 +239,7 @@ pub(crate) fn final_lines(
     theme: &UiTheme,
     width: u16,
 ) -> Vec<Line<'static>> {
-    vec![header(
+    let mut prefix = header(
         &attribution.definition,
         attribution.color,
         &attribution.label,
@@ -245,7 +247,18 @@ pub(crate) fn final_lines(
         theme,
         0,
         width,
-    )]
+    )
+    .spans;
+    // The dot is the header's gutter; a terminal too narrow for it gets the outcome alone.
+    let gutter = prefix
+        .first()
+        .is_some_and(|span| span.content.starts_with('⏺'));
+    let text = prefix.split_off(usize::from(gutter));
+    LogicalLine {
+        content: Content::Spans { prefix, text },
+        fill: Fill::None,
+    }
+    .rows(width)
 }
 
 #[cfg(test)]

@@ -1,10 +1,11 @@
 use super::block::{
-    AnswerBlock, BadgeTone, CardMarker, ItemCard, ItemKind, PreBlock, RenderBlock, RenderedBlocks,
+    AnswerBlock, BadgeTone, CardMarker, ItemCard, ItemKind, RenderBlock, RenderedBlocks,
     RenderedContentBlock, RenderedLine, RenderedPreLineKind, Repeat, ShellTail, UserBlock,
     Verbosity,
 };
+use super::logical::{Content, Fill, LogicalLine, Wrap};
 use crate::ui::theme::UiTheme;
-use crate::ui::views::text::{sanitize_terminal_text, wrap_words};
+use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
@@ -48,64 +49,76 @@ pub(crate) fn render_blocks_to_lines(
     let mut lines = Vec::new();
 
     for block in &blocks.blocks {
-        match block {
-            RenderBlock::UserBlock(user) => lines.extend(render_user_block(user, theme, width)),
-            RenderBlock::ItemCard(card) => {
-                lines.extend(render_item_card(card, theme, width, verbosity))
-            }
-            RenderBlock::AnswerBlock(answer) => {
-                lines.extend(render_answer_block(answer, theme, width))
-            }
-        }
+        let logical_lines = match block {
+            RenderBlock::UserBlock(user) => user_block_lines(user, theme),
+            RenderBlock::ItemCard(card) => item_card_lines(card, theme, width, verbosity),
+            RenderBlock::AnswerBlock(answer) => answer_block_lines(answer, theme),
+        };
+        lines.extend(logical_lines.into_iter().flat_map(|line| line.rows(width)));
     }
 
     lines
 }
 
-fn render_user_block(user: &UserBlock, theme: &UiTheme, width: u16) -> Vec<RenderedLine> {
-    let width = usize::from(width);
-    // Only the first line carries the `>`; the rest line up under it.
-    let (marker, continuation) = ("> ", "  ");
-    let indent_width = display_width(marker);
-    let content_width = content_width(width, indent_width);
-    let text_style = if user.queued {
+fn user_block_lines(user: &UserBlock, theme: &UiTheme) -> Vec<LogicalLine> {
+    let style = if user.queued {
         theme.muted
     } else {
         theme.user_block_text
     };
-    let mut lines = Vec::new();
-
-    for (index, logical_line) in split_and_wrap_lines(&user.text, content_width)
-        .into_iter()
-        .enumerate()
-    {
-        let indent = if index == 0 { marker } else { continuation };
-        let padding = if width == 0 {
-            String::new()
-        } else {
-            let visible_width = indent_width + display_width(&logical_line);
-            " ".repeat(width.saturating_sub(visible_width))
-        };
-        lines.push(
-            Line::from(Span::styled(
-                format!("{indent}{logical_line}{padding}"),
-                text_style,
-            ))
-            .style(theme.user_block),
-        );
-    }
-
-    lines
+    // Only the first line carries the `>`; the rest line up under it.
+    text_lines(
+        sanitize_terminal_text(&user.text)
+            .split('\n')
+            .map(|line| (line.to_string(), style)),
+        ("> ", "  "),
+        Wrap::Character,
+        Fill::Row(theme.user_block),
+    )
 }
 
-fn render_item_card(
+/// One block of source lines, whose first row alone carries the first of the `prefixes`.
+fn text_lines(
+    lines: impl Iterator<Item = (String, Style)>,
+    (first_prefix, continuation_prefix): (&'static str, &'static str),
+    wrap: Wrap,
+    fill: Fill,
+) -> Vec<LogicalLine> {
+    lines
+        .enumerate()
+        .map(|(index, (text, style))| LogicalLine {
+            content: Content::Text {
+                first_prefix: if index == 0 {
+                    first_prefix
+                } else {
+                    continuation_prefix
+                },
+                continuation_prefix,
+                text,
+                style,
+                wrap,
+            },
+            fill,
+        })
+        .collect()
+}
+
+/// A row already laid out, padded in the default style.
+fn fitted_line(prefix: Vec<Span<'static>>, text: Vec<Span<'static>>) -> LogicalLine {
+    LogicalLine {
+        content: Content::Spans { prefix, text },
+        fill: Fill::After(Style::default()),
+    }
+}
+
+fn item_card_lines(
     card: &ItemCard,
     theme: &UiTheme,
     width: u16,
     verbosity: Verbosity,
-) -> Vec<RenderedLine> {
+) -> Vec<LogicalLine> {
     if card.kind == ItemKind::Thinking {
-        return render_thinking_card(card, theme, width);
+        return thinking_card_lines(card, theme);
     }
 
     // Quiet Mode draws a run of identical calls as its last card alone.
@@ -127,11 +140,11 @@ fn render_item_card(
         CardMarker::Item => "⏺",
         CardMarker::User => ">",
     };
-    let mut header = vec![Span::styled(glyph, marker_style), Span::raw(" ")];
-    header.push(Span::styled(
+    let gutter = vec![Span::styled(glyph, marker_style), Span::raw(" ")];
+    let mut header = vec![Span::styled(
         sanitize_terminal_text(&card.title),
         item_kind_style(card.kind, theme),
-    ));
+    )];
     if !summary.is_empty() {
         header.push(Span::styled("(", theme.item_card_body));
         header.push(Span::styled(summary, theme.item_card_body));
@@ -141,32 +154,31 @@ fn render_item_card(
         header.push(Span::styled(format!(" ×{count}"), theme.item_card_body));
     }
 
-    let mut header_line = Line::from(header);
-    pad_line_to_width(&mut header_line, width, Style::default());
-    lines.push(header_line);
+    lines.push(fitted_line(gutter, header));
 
     if let Some(tail) = &card.tail {
-        lines.extend(render_shell_tail(tail, theme, width));
+        lines.extend(shell_tail_lines(tail, theme, width));
     }
 
     if verbosity == Verbosity::Quiet && !card.body_in_quiet {
         return lines;
     }
 
-    let (mut body_lines, hidden_line_count) = render_item_card_body(card, theme, width);
+    let (body_lines, hidden_line_count) = item_card_body_lines(card, theme);
+    lines.extend(body_lines);
 
     if hidden_line_count > 0 {
-        body_lines.push(Line::from(Span::styled(
-            format!("    ... {hidden_line_count} lines hidden"),
-            theme.muted,
-        )));
+        lines.push(LogicalLine {
+            content: Content::Text {
+                first_prefix: "    ",
+                continuation_prefix: "    ",
+                text: format!("... {hidden_line_count} lines hidden"),
+                style: theme.muted,
+                wrap: Wrap::Never,
+            },
+            fill: Fill::After(Style::default()),
+        });
     }
-
-    for line in &mut body_lines {
-        pad_line_to_width(line, width, Style::default());
-    }
-
-    lines.extend(body_lines);
 
     lines
 }
@@ -180,7 +192,7 @@ fn render_item_card(
 /// ```
 ///
 /// The timer follows the last row, which stands alone as `⎿  (14s)` while there is no output.
-fn render_shell_tail(tail: &ShellTail, theme: &UiTheme, width: u16) -> Vec<RenderedLine> {
+fn shell_tail_lines(tail: &ShellTail, theme: &UiTheme, width: u16) -> Vec<LogicalLine> {
     const FIRST: &str = "  ⎿  ";
     const REST: &str = "     ";
     let timer = tail.elapsed_secs.map(|secs| {
@@ -213,7 +225,7 @@ fn render_shell_tail(tail: &ShellTail, theme: &UiTheme, width: u16) -> Vec<Rende
     let last = rows.len() - 1;
     for (index, (text, style)) in rows.into_iter().enumerate() {
         let prefix = if index == 0 { FIRST } else { REST };
-        let mut spans = vec![Span::styled(prefix, theme.item_card_body)];
+        let mut spans = Vec::new();
         match (&timer, index == last) {
             (Some(timer), true) if text.is_empty() => {
                 spans.push(Span::styled(timer.clone(), theme.muted));
@@ -229,45 +241,29 @@ fn render_shell_tail(tail: &ShellTail, theme: &UiTheme, width: u16) -> Vec<Rende
             }
             _ => spans.push(Span::styled(truncate_to_display_width(&text, room), style)),
         }
-        let mut line = Line::from(spans);
-        pad_line_to_width(&mut line, width, Style::default());
-        lines.push(line);
+        let gutter = vec![Span::styled(prefix, theme.item_card_body)];
+        lines.push(fitted_line(gutter, spans));
     }
     lines
 }
 
-fn render_thinking_card(card: &ItemCard, theme: &UiTheme, width: u16) -> Vec<RenderedLine> {
-    let content_width = content_width(usize::from(width), 0);
-    let mut lines = Vec::new();
-
-    for wrapped in split_and_wrap_lines(&card.title, content_width) {
-        let mut line = Line::from(Span::styled(wrapped, theme.thinking_accent));
-        pad_line_to_width(&mut line, width, theme.thinking_accent);
-        lines.push(line);
-    }
-
-    lines
+fn thinking_card_lines(card: &ItemCard, theme: &UiTheme) -> Vec<LogicalLine> {
+    text_lines(
+        sanitize_terminal_text(&card.title)
+            .split('\n')
+            .map(|line| (line.to_string(), theme.thinking_accent)),
+        ("", ""),
+        Wrap::Character,
+        Fill::After(theme.thinking_accent),
+    )
 }
 
-fn render_answer_block(answer: &AnswerBlock, theme: &UiTheme, width: u16) -> Vec<RenderedLine> {
-    let mut lines = Vec::new();
-
-    for block in &answer.blocks {
-        lines.extend(render_content_block(block, theme, width, "⏺ ", "  "));
-    }
-
-    for line in &mut lines {
-        if line.spans.len() > 1 {
-            for span in line.spans.iter_mut().skip(1) {
-                if span.style == Style::default() {
-                    span.style = theme.answer_text;
-                }
-            }
-        }
-        pad_line_to_width(line, width, Style::default());
-    }
-
-    lines
+fn answer_block_lines(answer: &AnswerBlock, theme: &UiTheme) -> Vec<LogicalLine> {
+    answer
+        .blocks
+        .iter()
+        .flat_map(|block| content_block_lines(block, theme, ("⏺ ", "  "), usize::MAX).0)
+        .collect()
 }
 
 fn blank_lines(count: usize, style: Style, width: u16) -> Vec<RenderedLine> {
@@ -288,11 +284,7 @@ fn blank_line(style: Style, width: u16) -> RenderedLine {
     }
 }
 
-fn render_item_card_body(
-    card: &ItemCard,
-    theme: &UiTheme,
-    width: u16,
-) -> (Vec<RenderedLine>, usize) {
+fn item_card_body_lines(card: &ItemCard, theme: &UiTheme) -> (Vec<LogicalLine>, usize) {
     let mut lines = Vec::new();
     let mut remaining_logical_lines = 5;
     if card.kind == ItemKind::Question {
@@ -301,15 +293,13 @@ fn render_item_card_body(
     let mut hidden_logical_lines = 0;
 
     for block in &card.body {
-        let (mut block_lines, used_logical_lines, total_logical_lines) =
-            render_content_block_limited(
-                block,
-                theme,
-                width,
-                if lines.is_empty() { "  - " } else { "    " },
-                "    ",
-                remaining_logical_lines,
-            );
+        let first_prefix = if lines.is_empty() { "  - " } else { "    " };
+        let (mut block_lines, used_logical_lines, total_logical_lines) = content_block_lines(
+            block,
+            theme,
+            (first_prefix, "    "),
+            remaining_logical_lines,
+        );
         lines.append(&mut block_lines);
         remaining_logical_lines = remaining_logical_lines.saturating_sub(used_logical_lines);
         hidden_logical_lines += total_logical_lines.saturating_sub(used_logical_lines);
@@ -333,162 +323,58 @@ pub(super) fn prepend_blank_lines(
     prefixed
 }
 
-fn pad_line_to_width(line: &mut RenderedLine, width: u16, fill_style: Style) {
-    if width == 0 {
-        return;
-    }
-
-    let visible_width = line_display_width(line);
-    let width = usize::from(width);
-    if visible_width >= width {
-        return;
-    }
-
-    line.spans
-        .push(Span::styled(" ".repeat(width - visible_width), fill_style));
-}
-
-fn render_content_block(
+/// The first `remaining_logical_lines` of `block`, with how many it used and how many it has.
+fn content_block_lines(
     block: &RenderedContentBlock,
     theme: &UiTheme,
-    width: u16,
-    first_prefix: &str,
-    continuation_prefix: &str,
-) -> Vec<RenderedLine> {
-    match block {
-        RenderedContentBlock::Paragraph(paragraph) => render_hanging_text_block(
-            &sanitize_terminal_text(&paragraph.text),
-            theme.item_card_body,
-            width,
-            first_prefix,
-            continuation_prefix,
-        ),
-        RenderedContentBlock::Pre(pre) => {
-            render_hanging_pre_block(
-                pre,
-                theme,
-                width,
-                first_prefix,
-                continuation_prefix,
-                pre.lines.len(),
-            )
-            .0
-        }
-    }
-}
-
-fn render_content_block_limited(
-    block: &RenderedContentBlock,
-    theme: &UiTheme,
-    width: u16,
-    first_prefix: &str,
-    continuation_prefix: &str,
+    prefixes: (&'static str, &'static str),
     remaining_logical_lines: usize,
-) -> (Vec<RenderedLine>, usize, usize) {
+) -> (Vec<LogicalLine>, usize, usize) {
+    let fill = Fill::After(Style::default());
     match block {
         RenderedContentBlock::Paragraph(paragraph) => {
             let sanitized = sanitize_terminal_text(&paragraph.text);
             let logical_lines: Vec<&str> = sanitized.split('\n').collect();
             let total_logical_lines = logical_lines.len();
             let used_logical_lines = total_logical_lines.min(remaining_logical_lines);
-            let limited_text = logical_lines
-                .iter()
-                .take(used_logical_lines)
-                .copied()
-                .collect::<Vec<_>>()
-                .join("\n");
-            let lines = render_hanging_text_block(
-                &limited_text,
-                theme.item_card_body,
-                width,
-                first_prefix,
-                continuation_prefix,
+            let limited_text = logical_lines[..used_logical_lines].join("\n");
+            let mut lines = text_lines(
+                limited_text
+                    .split('\n')
+                    .map(|line| (line.to_string(), theme.item_card_body)),
+                prefixes,
+                Wrap::Word,
+                fill,
+            );
+            // An empty line of a paragraph draws no gutter.
+            for line in &mut lines {
+                if matches!(&line.content, Content::Text { text, .. } if text.is_empty()) {
+                    *line = fitted_line(Vec::new(), Vec::new());
+                }
+            }
+
+            (lines, used_logical_lines, total_logical_lines)
+        }
+        RenderedContentBlock::Pre(pre) => {
+            let total_logical_lines = pre.lines.len();
+            let used_logical_lines = total_logical_lines.min(remaining_logical_lines);
+            let lines = text_lines(
+                pre.lines.iter().take(used_logical_lines).map(|line| {
+                    let style = match line.kind {
+                        RenderedPreLineKind::Add => theme.diff_add,
+                        RenderedPreLineKind::Delete => theme.diff_delete,
+                        RenderedPreLineKind::Context => theme.pre_text,
+                    };
+                    (line.text.clone(), style)
+                }),
+                prefixes,
+                Wrap::Character,
+                fill,
             );
 
             (lines, used_logical_lines, total_logical_lines)
         }
-        RenderedContentBlock::Pre(pre) => render_hanging_pre_block(
-            pre,
-            theme,
-            width,
-            first_prefix,
-            continuation_prefix,
-            remaining_logical_lines,
-        ),
     }
-}
-
-fn render_hanging_text_block(
-    text: &str,
-    style: Style,
-    width: u16,
-    first_prefix: &str,
-    continuation_prefix: &str,
-) -> Vec<RenderedLine> {
-    let available_width = content_width(usize::from(width), display_width(first_prefix));
-    let mut lines = Vec::new();
-    let mut first_visual_line = true;
-
-    for logical_line in text.split('\n') {
-        if logical_line.is_empty() {
-            lines.push(Line::default());
-            first_visual_line = false;
-            continue;
-        }
-
-        for wrapped in wrap_words(logical_line, available_width) {
-            let prefix = if first_visual_line {
-                first_prefix
-            } else {
-                continuation_prefix
-            };
-            lines.push(Line::from(Span::styled(
-                format!("{prefix}{wrapped}"),
-                style,
-            )));
-            first_visual_line = false;
-        }
-    }
-
-    lines
-}
-
-fn render_hanging_pre_block(
-    pre: &PreBlock,
-    theme: &UiTheme,
-    width: u16,
-    first_prefix: &str,
-    continuation_prefix: &str,
-    remaining_logical_lines: usize,
-) -> (Vec<RenderedLine>, usize, usize) {
-    let total_logical_lines = pre.lines.len();
-    let used_logical_lines = total_logical_lines.min(remaining_logical_lines);
-    let available_width = content_width(usize::from(width), display_width(first_prefix));
-    let mut lines = Vec::new();
-    let mut first_visual_line = true;
-
-    for line in pre.lines.iter().take(used_logical_lines) {
-        let style = match line.kind {
-            RenderedPreLineKind::Add => theme.diff_add,
-            RenderedPreLineKind::Delete => theme.diff_delete,
-            RenderedPreLineKind::Context => theme.pre_text,
-        };
-
-        for wrapped in wrap_logical_line(&line.text, available_width) {
-            let prefix = if first_visual_line {
-                first_prefix
-            } else {
-                continuation_prefix
-            };
-            lines.push(Line::from(Span::styled(
-                format!("{prefix}{wrapped}"),
-                style,
-            )));
-            first_visual_line = false;
-        }
-    }
-
-    (lines, used_logical_lines, total_logical_lines)
 }
 
 pub(crate) fn split_and_wrap_lines(text: &str, width: usize) -> Vec<String> {
@@ -537,13 +423,6 @@ fn char_display_width(ch: char) -> usize {
 
 pub(super) fn display_width(text: &str) -> usize {
     text.chars().map(char_display_width).sum()
-}
-
-fn line_display_width(line: &RenderedLine) -> usize {
-    line.spans
-        .iter()
-        .map(|span| display_width(span.content.as_ref()))
-        .sum()
 }
 
 pub(super) fn content_width(width: usize, indent_width: usize) -> usize {
