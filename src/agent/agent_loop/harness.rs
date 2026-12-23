@@ -125,6 +125,8 @@ pub(super) struct RootOptions {
     pub(super) script_child_events: bool,
     /// The root's own tool limits.
     pub(super) limits: ToolLimits,
+    /// The Skill Catalog the submission resolver sees.
+    pub(super) skills: Arc<crate::skills::SkillCatalog>,
 }
 
 impl LoopHarness {
@@ -149,7 +151,6 @@ impl LoopHarness {
             provider,
             child_provider,
             tools,
-            Arc::default(),
             LoopRules::None,
             CallSettings::on_openai(),
             None,
@@ -178,22 +179,14 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
-        let dir = Arc::new(tempfile::tempdir().unwrap());
-        let store = SessionStore::for_test_in(&dir);
-        let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
-        Self::spawn_root(
-            dir,
-            store,
-            runtime,
+        Self::root_with_options(
             provider,
             child_provider,
             tools,
-            skills,
-            LoopRules::None,
-            CallSettings::on_openai(),
-            None,
-            ModelCatalog::empty(),
-            RootOptions::default(),
+            RootOptions {
+                skills,
+                ..RootOptions::default()
+            },
         )
     }
 
@@ -219,7 +212,6 @@ impl LoopHarness {
             provider,
             child_provider,
             Vec::new(),
-            Arc::default(),
             LoopRules::None,
             CallSettings::on_openai(),
             None,
@@ -271,7 +263,6 @@ impl LoopHarness {
             provider,
             child_provider,
             Vec::new(),
-            Arc::default(),
             LoopRules::None,
             settings,
             None,
@@ -319,7 +310,6 @@ impl LoopHarness {
             provider,
             child_provider,
             tools,
-            Arc::default(),
             LoopRules::None,
             CallSettings::on_openai(),
             Some(switch),
@@ -391,7 +381,6 @@ impl LoopHarness {
             provider,
             child_provider,
             tools,
-            Arc::default(),
             rules,
             CallSettings::on_openai(),
             None,
@@ -425,7 +414,6 @@ impl LoopHarness {
             provider,
             child_provider,
             tools,
-            Arc::default(),
             LoopRules::None,
             CallSettings::on_openai(),
             None,
@@ -488,7 +476,6 @@ impl LoopHarness {
             provider,
             child_provider,
             tools,
-            Arc::default(),
             rules,
             CallSettings::on_openai(),
             None,
@@ -508,7 +495,6 @@ impl LoopHarness {
         provider: P,
         child_provider: Arc<C>,
         tools: Vec<Arc<dyn Tool>>,
-        skills: Arc<crate::skills::SkillCatalog>,
         rules: LoopRules,
         settings: CallSettings,
         providers: Option<ProviderSwitch<P>>,
@@ -597,7 +583,7 @@ impl LoopHarness {
         let run = tokio::spawn(run_agent_loop(LoopConfig {
             settings,
             limits: options.limits,
-            skills,
+            skills: options.skills,
             wiring: LoopWiring {
                 config,
                 admission,
