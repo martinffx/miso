@@ -126,72 +126,54 @@ fn skill_receipt(tool: &crate::agent::types::ToolItem) -> ItemCard {
     }
 }
 
-/// Each block with the id of the first Item it draws.
 pub(super) fn project_assistant_blocks_with_live_shell_output(
     items: &imbl::Vector<std::sync::Arc<Item>>,
     thinking_tick: usize,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
-) -> Vec<(ItemId, ProjectedAssistantBlock)> {
-    let mut ids = Vec::new();
+) -> Vec<ProjectedAssistantBlock> {
     let mut blocks = Vec::new();
     let mut response_start = None;
     let mut response_buffer = String::new();
     let mut state = AssistantProjectionState::default();
 
     for item in items {
-        let id = match &**item {
-            Item::Response(response) => {
-                if response.is_empty() {
-                    state.empty_response_before = true;
-                } else {
-                    response_start.get_or_insert(response.id());
-                    response.append_text_to(&mut response_buffer);
-                    state.empty_response_before = false;
-                }
-                continue;
+        if let Item::Response(response) = &**item {
+            if response.is_empty() {
+                state.empty_response_before = true;
+            } else {
+                response_start.get_or_insert(response.id());
+                response.append_text_to(&mut response_buffer);
+                state.empty_response_before = false;
             }
-            Item::Reasoning(reasoning) => reasoning.id(),
-            Item::Tool(tool) => tool.id(),
-        };
-        flush_response(
-            &mut ids,
-            &mut blocks,
-            &mut response_start,
-            &mut response_buffer,
-        );
-        if let Some(block) =
-            project_assistant_item_block(item, state, thinking_tick, live_shell_output)
-        {
-            ids.push(id);
-            blocks.push(block);
+            continue;
         }
+        flush_response(&mut blocks, &mut response_start, &mut response_buffer);
+        blocks.extend(project_assistant_item_block(
+            item,
+            state,
+            thinking_tick,
+            live_shell_output,
+        ));
     }
 
-    flush_response(
-        &mut ids,
-        &mut blocks,
-        &mut response_start,
-        &mut response_buffer,
-    );
+    flush_response(&mut blocks, &mut response_start, &mut response_buffer);
     mark_runs(&mut blocks);
-    ids.into_iter().zip(blocks).collect()
+    blocks
 }
 
 /// Ends the Answer block being gathered, if any: `start` is its first Item.
 fn flush_response(
-    ids: &mut Vec<ItemId>,
     blocks: &mut Vec<ProjectedAssistantBlock>,
     start: &mut Option<ItemId>,
     response_buffer: &mut String,
 ) {
-    let Some(id) = start.take() else {
+    let Some(item) = start.take() else {
         return;
     };
-    ids.push(id);
-
     let response_text = std::mem::take(response_buffer);
 
     blocks.push(ProjectedAssistantBlock {
+        item,
         block: RenderBlock::AnswerBlock(AnswerBlock {
             blocks: vec![RenderedContentBlock::Paragraph(ParagraphBlock {
                 text: response_text.clone(),
@@ -234,6 +216,7 @@ fn project_assistant_item_block(
                 }
             };
             Some(ProjectedAssistantBlock {
+                item: thinking.id(),
                 block: RenderBlock::ItemCard(ItemCard {
                     marker: CardMarker::Item,
                     kind: ItemKind::Thinking,
@@ -264,6 +247,7 @@ fn tool_card_block(
     let tool_kind = tool.kind();
     if tool_kind == ToolKind::Skill {
         return Some(ProjectedAssistantBlock {
+            item: tool.id(),
             block: RenderBlock::ItemCard(skill_receipt(tool)),
             streaming: AssistantBlockStreaming::ItemCard {
                 stable_while_streaming: !state.empty_response_before
@@ -346,6 +330,7 @@ fn tool_card_block(
     };
 
     Some(ProjectedAssistantBlock {
+        item: tool.id(),
         block: RenderBlock::ItemCard(ItemCard {
             marker,
             kind,

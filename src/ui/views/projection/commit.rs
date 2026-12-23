@@ -352,7 +352,11 @@ fn assistant_blocks<'a>(
     )
     .into_iter()
     .map(
-        move |(item, ProjectedAssistantBlock { block, streaming })| AssistantBlock {
+        move |ProjectedAssistantBlock {
+                  item,
+                  block,
+                  streaming,
+              }| AssistantBlock {
             folded: matches!(&block, RenderBlock::ItemCard(card) if card.repeat == Repeat::Folded),
             block: turn_block(Some(item), &block, ctx, false),
             streaming,
@@ -407,7 +411,7 @@ fn render_session_until(
 ) -> RenderedSession {
     let mut rendered = RenderedSession::default();
     let mut stable_prefix_open = true;
-    if let Some(block) = assignment_block(session, ctx).filter(|_| assignment_banner) {
+    if assignment_banner && let Some(block) = assignment_block(session, ctx) {
         let lines = wrapped(&block.lines, ctx.width);
         let stable_until = Some(lines.len());
         push_rendered_lines(&mut rendered, lines, stable_until, CommitBoundary::Banner);

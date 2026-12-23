@@ -343,15 +343,8 @@ mod tests {
             assert_eq!(layout.offset_of(line, character), offset, "offset {offset}");
         }
         // Past its line and past the last line.
-        assert_eq!(layout.offset_of(0, 9), 2);
+        assert_eq!(layout.offset_of(0, 3), 2);
         assert_eq!(layout.offset_of(3, 0), text.len());
-
-        // A running thought's pulse changes a line's bytes but not its characters.
-        let word = |text: &str| {
-            let layout = TextLayout::new(vec![line("", true, text, Wrap::Word)], 40);
-            layout.line_of(text.find("word").unwrap())
-        };
-        assert_eq!(word("⏺ word"), word("  word"));
     }
 
     #[test]

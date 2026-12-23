@@ -284,12 +284,12 @@ fn draws_the_rows_scrollback_draws() {
         },
     );
 
-    for width in WIDTHS {
-        for verbosity in [Verbosity::Quiet, Verbosity::Verbose] {
-            let mut view = View::new(u16::MAX);
+    let mut view = View::new(u16::MAX);
+    view.clock_secs = Some(1_014);
+    for verbosity in [Verbosity::Quiet, Verbosity::Verbose] {
+        for width in WIDTHS {
             view.width = width;
             view.verbosity = verbosity;
-            view.clock_secs = Some(1_014);
             let scrollback = render_session_cached(
                 &session,
                 RenderContext {
@@ -640,6 +640,23 @@ fn resize_and_verbosity_keep_the_text_at_the_top() {
 }
 
 #[test]
+fn a_resize_keeps_a_continuation_row_at_the_top() {
+    let words = (1..=60)
+        .map(|index| format!("word{index:02}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let session = session_of(vec![answer(&words), answer("below")]);
+    let mut view = View::new(2);
+    view.width = 20;
+    let held = view.hold(&session, "word21");
+
+    for width in [33, 100, 20] {
+        view.width = width;
+        view.assert_top(&session, held, "word21");
+    }
+}
+
+#[test]
 fn a_row_under_a_cut_line_is_held_across_widths() {
     let id = Uuid::new_v4();
     let shell = ToolItem::fixture(
@@ -714,10 +731,6 @@ fn an_unrelated_publish_lays_nothing_out_again() {
         .live_mut()
         .set_error(AgentError::Other("boom".into()));
     let mut view = View::new(10);
-    let layouts = |view: &mut View, session: &Session| -> Vec<_> {
-        let props = view.props(session);
-        view.cache.lay_out(props).layouts().cloned().collect()
-    };
     let same = |a: &[_], b: &[_]| a.iter().zip(b).map(|(a, b)| Arc::ptr_eq(a, b)).collect();
     let first = layouts(&mut view, &session);
 
@@ -788,8 +801,9 @@ fn a_child_fills_the_view_with_its_transcript_and_error() {
     );
 }
 
-/// The layouts `view` holds for `props`, which are the same allocations until one is laid out again.
-fn layouts(view: &mut View, props: TranscriptProps) -> Vec<Arc<TextLayout>> {
+/// The layouts `view` holds, which are the same allocations until one is laid out again.
+fn layouts(view: &mut View, session: &Session) -> Vec<Arc<TextLayout>> {
+    let props = view.props(session);
     view.cache.lay_out(props).layouts().cloned().collect()
 }
 
@@ -801,25 +815,20 @@ fn all_same(a: &[Arc<TextLayout>], b: &[Arc<TextLayout>]) -> bool {
 fn an_idle_tick_lays_nothing_out_again() {
     let running = child(vec![answer("done")]);
     let mut view = View::new(6);
-    let props = view.props(&running);
-    let first = layouts(&mut view, props);
+    let first = layouts(&mut view, &running);
 
-    let mut later = view.props(&running);
-    later.thinking_tick = 2;
+    view.thinking_tick = 2;
 
-    assert!(all_same(&first, &layouts(&mut view, later)));
+    assert!(all_same(&first, &layouts(&mut view, &running)));
 }
 
 #[test]
 fn drawing_twice_with_equal_props_gives_the_same_rows_and_lays_nothing_out_again() {
     let running = child(vec![answer("done")]);
     let mut view = View::new(6);
-    let props = view.props(&running);
-    let first = layouts(&mut view, props);
+    let first = layouts(&mut view, &running);
     let rows = view.rows(&running, Position::Latest);
 
-    let props = view.props(&running);
-
-    assert!(all_same(&first, &layouts(&mut view, props)));
+    assert!(all_same(&first, &layouts(&mut view, &running)));
     assert_eq!(view.rows(&running, Position::Latest), rows);
 }

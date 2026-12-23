@@ -47,9 +47,6 @@ fn project_assistant_blocks(
     thinking_tick: usize,
 ) -> Vec<ProjectedAssistantBlock> {
     project_assistant_blocks_with_live_shell_output(items, thinking_tick, &HashMap::new())
-        .into_iter()
-        .map(|(_, projected)| projected)
-        .collect()
 }
 
 fn render_blocks_to_lines(

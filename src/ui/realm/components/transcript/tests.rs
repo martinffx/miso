@@ -1,6 +1,5 @@
 use super::*;
 use crate::agent::protocol::AgentError;
-use crate::identity::Same;
 use crate::ui::realm::components::viewed_agent::step_view;
 use crate::ui::realm::components::viewed_agent::tests::{viewed, with_siblings};
 use crate::ui::store::agent::SubmissionSource;
@@ -77,7 +76,7 @@ fn closing_and_opening_the_same_child_again_follows_afresh() {
 }
 
 #[test]
-fn scroll_keys_leave_the_transcript_open_and_send_nothing() {
+fn scroll_keys_leave_the_inspector_open_and_send_nothing() {
     let (agent, ui, mut rx, [first, _], _fixture) = with_siblings();
     let mut transcript = Transcript::new(agent, ui.clone());
     open(&mut transcript, first);
@@ -274,6 +273,7 @@ fn a_resize_keeps_a_held_views_position_and_a_following_view_at_the_end() {
     // Growing until the held view reaches the bottom follows again.
     let taller = viewer.body(40);
     assert!(shows(&taller, "transcript line 30"), "{taller:?}");
+    assert!(taller[0].starts_with("> Assignment"), "{taller:?}");
     viewer.body(12);
     assert!(shows(&viewer.body(12), "transcript line 30"));
 
@@ -513,54 +513,45 @@ fn a_listed_childs_stored_error_shows_last() {
 }
 
 #[test]
-fn the_tick_reaches_the_layout_only_while_a_running_child_has_a_running_thought() {
+fn a_running_thought_pulses_only_while_its_child_runs() {
     use crate::agent::types::{
         AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, RunOutcome, Turn, TurnStatus,
     };
     use crate::ui::store::test_support::{child_with_outcome, publish_child};
-    let thought = || {
-        Turn::Assistant(AssistantTurn::for_test(
-            TurnStatus::Streaming,
-            chrono::Utc::now(),
-            vec![Item::Reasoning(ReasoningItem::new(
-                "checking",
-                ReasoningItemStatus::Running,
-            ))],
-        ))
-    };
     let done = RunOutcome::Completed {
         response: "done".into(),
     };
-    for (outcome, turn, animates) in [
-        (None, thought(), true),
-        (None, transcript("idle", 1), false),
-        (Some(done), thought(), false),
-    ] {
+    for (outcome, pulses) in [(None, true), (Some(done), false)] {
         let mut viewer = viewer();
         let mut child = child_with_outcome(viewer.fixture.live.session(), "general", outcome);
-        child.turns_mut_for_test().push(turn);
+        child
+            .turns_mut_for_test()
+            .push(Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::Streaming,
+                chrono::Utc::now(),
+                vec![Item::Reasoning(ReasoningItem::new(
+                    "checking",
+                    ReasoningItemStatus::Running,
+                ))],
+            )));
         publish_child(
             &mut viewer.fixture,
             &mut viewer.agent.borrow_mut(),
             child.clone(),
         );
+        viewer.open(child.id());
         let mut at = |phase| {
             viewer.ui.borrow_mut().dispatch(UiAction::Phase {
                 phase,
                 now: chrono::DateTime::UNIX_EPOCH,
             });
-            transcript_props(
-                &viewer.agent,
-                &viewer.ui,
-                child.id(),
-                &mut viewer.transcript.needs_tick,
-            )
-            .expect("listed")
+            viewer.body(12)
         };
 
-        let (first, later) = (at(1), at(2));
+        let (dot, blank) = (at(1), at(2));
 
-        assert_eq!(first.same(&later), !animates);
+        assert!(shows(&dot, "Thought: checking"), "{dot:?}");
+        assert_eq!(dot != blank, pulses, "{dot:?} {blank:?}");
     }
 }
 

@@ -1,5 +1,5 @@
 use crate::agent::shell::ShellOutputChunk;
-use crate::agent::types::ToolItemStatus;
+use crate::agent::types::{ItemId, ToolItemStatus};
 use ratatui::text::Line;
 use std::ops::Range;
 use std::sync::Arc;
@@ -265,6 +265,8 @@ pub(crate) struct RenderedPreLine {
 /// turn is still streaming. See [`AssistantBlockStreaming`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ProjectedAssistantBlock {
+    /// The first Item it draws.
+    pub(super) item: ItemId,
     pub(super) block: RenderBlock,
     pub(super) streaming: AssistantBlockStreaming,
 }
