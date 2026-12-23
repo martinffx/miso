@@ -15,8 +15,8 @@ pub(in crate::ui::realm::components) fn wrap_to_width(line: &str, width: usize) 
     wrap_words(line, width)
         .into_iter()
         .flat_map(|row| {
-            let text = row.trim_end_matches(' ');
-            let spaces = &row[text.len()..];
+            let text = row.text.trim_end_matches(' ');
+            let spaces = &row.text[text.len()..];
             let mut parts = split_graphemes(text, width);
             if let Some(last) = parts.last_mut() {
                 last.push_str(spaces);

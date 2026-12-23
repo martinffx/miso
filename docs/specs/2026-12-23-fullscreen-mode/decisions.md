@@ -74,3 +74,15 @@ Corrections approved by the human before the run started, then Unattended Decisi
 - **Answer:** the comment now names the Transcript in both places. Its decision, rationale and reconsider condition are unchanged. The run's rules let only reviews write `review-decision:` comments, so this edit is an exception to check in the PR.
 - **Why:** the Transcript reads the same `live().error()` of the same listed child.
 - **Source:** Loop batch 2
+
+## T3: a row's source was found by searching for its text, which can panic
+
+- **Answer:** `wrap_words` and `wrap_logical_line` report each row's source range, and `Row` carries it in place of the text. A range ends at the first space dropped inside its row; what follows has no width and lies between that row and the next, so a range over both still holds it. This changes `views/text.rs`, `logical.rs`, `render.rs` and the prompts' `wrap.rs`, which T3's list leaves out or marks as reuse. Drawn rows do not change. A grapheme with no width has no cell, so no cell names it: T14 must keep its cursor as an offset, not a cell.
+- **Why:** a zero-width word after a full row joins that row without the space before it, so the row's text is not in the source. Changing the wrap instead would change scrollback, or hide the character from approval prompts, which show it as an escape.
+- **Source:** Finish review round 1, PR 2
+
+## T4: an anchor counts characters, where the plan says a byte offset
+
+- **Answer:** an Anchor names a line of its block and a character of that line. Offsets inside `TextLayout` stay in bytes. `plan.json` T4 now says so, and T12 says how a selection keeps its ends.
+- **Why:** a running thought's line starts with a pulse of three bytes or one, always one character, so a row held while the pulse was blank moved up whenever the dot showed. `design.md` names no unit, and the type is private to the views.
+- **Source:** Finish review round 1, PR 2

@@ -4,7 +4,7 @@ use super::block::{
 };
 use super::logical::{Content, Fill, LogicalLine, Wrap};
 use crate::ui::theme::UiTheme;
-use crate::ui::views::text::sanitize_terminal_text;
+use crate::ui::views::text::{WrappedRow, sanitize_terminal_text};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
@@ -368,34 +368,38 @@ pub(crate) fn split_and_wrap_lines(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
 
     for logical_line in sanitized.split('\n') {
-        lines.extend(wrap_logical_line(logical_line, width));
+        lines.extend(
+            wrap_logical_line(logical_line, width)
+                .into_iter()
+                .map(|row| row.text),
+        );
     }
 
     lines
 }
 
-pub(in crate::ui::views) fn wrap_logical_line(logical_line: &str, width: usize) -> Vec<String> {
+pub(in crate::ui::views) fn wrap_logical_line(logical_line: &str, width: usize) -> Vec<WrappedRow> {
     let width = width.max(1);
     if logical_line.is_empty() {
-        return vec![String::new()];
+        return vec![WrappedRow::default()];
     }
 
     let mut lines = Vec::new();
-    let mut current = String::new();
+    let mut current = WrappedRow::default();
     let mut current_width = 0;
 
-    for ch in logical_line.chars() {
+    for (at, ch) in logical_line.char_indices() {
         let ch_width = char_display_width(ch);
         if current_width > 0 && current_width + ch_width > width {
             lines.push(std::mem::take(&mut current));
             current_width = 0;
         }
 
-        current.push(ch);
+        current.push(&logical_line[at..at + ch.len_utf8()], at);
         current_width += ch_width;
     }
 
-    if !current.is_empty() {
+    if !current.text.is_empty() {
         lines.push(current);
     }
 

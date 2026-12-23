@@ -50,9 +50,10 @@ pub(super) enum EntryKey {
 enum Place {
     /// The blank row above the entry.
     Above,
-    /// A byte of one of the entry's lines: lines cut to the width change length with it, so an
-    /// offset into the whole entry would slide.
-    Text { line: usize, byte: usize },
+    /// A character of one of the entry's lines: lines cut to the width change length with it, so
+    /// an offset into the whole entry would slide. Not a byte, because a running thought's pulse
+    /// changes the line's bytes but not its characters.
+    Text { line: usize, character: usize },
 }
 
 /// One block of the transcript, laid out.
@@ -167,8 +168,8 @@ impl TranscriptLayout {
         let place = match (row - top).checked_sub(*gap) {
             None => Place::Above,
             Some(text_row) => {
-                let (line, byte) = entry.layout.line_of(entry.layout.offset_at(text_row, 0));
-                Place::Text { line, byte }
+                let (line, character) = entry.layout.line_of(entry.layout.offset_at(text_row, 0));
+                Place::Text { line, character }
             }
         };
         let next = self.entries[index + 1..]
@@ -208,10 +209,10 @@ impl TranscriptLayout {
         let Placed { entry, top, gap } = &self.entries[index];
         let within = match anchor.place {
             Place::Above => 0,
-            Place::Text { line, byte } if stayed == Some(index) => {
+            Place::Text { line, character } if stayed == Some(index) => {
                 gap + entry
                     .layout
-                    .position_of(entry.layout.offset_of(line, byte))
+                    .position_of(entry.layout.offset_of(line, character))
                     .0
             }
             Place::Text { .. } => *gap,
