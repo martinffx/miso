@@ -65,15 +65,11 @@ fn sandbox_status(
     if mode == SandboxMode::Off {
         return SandboxStatus::Off;
     }
-    let backend = match availability() {
-        None => return SandboxStatus::Off,
-        Some(Availability::Seatbelt) => SandboxBackend::Seatbelt,
-        Some(Availability::Bubblewrap(_)) => SandboxBackend::Bubblewrap,
-        Some(Availability::Unavailable(reason)) => return SandboxStatus::Unavailable(reason),
-    };
-    match mode {
-        SandboxMode::Prompt => SandboxStatus::Prompt(backend),
-        SandboxMode::On | SandboxMode::Off => SandboxStatus::On(backend),
+    match availability() {
+        None => SandboxStatus::Off,
+        Some(Availability::Seatbelt) => SandboxStatus::On(SandboxBackend::Seatbelt),
+        Some(Availability::Bubblewrap(_)) => SandboxStatus::On(SandboxBackend::Bubblewrap),
+        Some(Availability::Unavailable(reason)) => SandboxStatus::Unavailable(reason),
     }
 }
 

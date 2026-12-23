@@ -266,7 +266,7 @@ What works in the editor:
   `write` show as diffs.
 - Following the agent: the editor can open each file `read`, `edit` and `write` work on. A
   read opens at the line it starts from; an edit or write names only the file.
-- Shell approvals: Allow once, Always allow (when the call offers rules) and Reject. If
+- Shell approvals: Allow once, Always allow (when the call offers rules) and Deny. If
   another Client decides first, the editor's request is withdrawn.
 - Stop (`session/cancel`) cancels the turn.
 - Listing, loading and resuming Sessions, including those made in the terminal. A turn
@@ -339,8 +339,8 @@ can show that tool as cancelled even though the file changed.
 
 Every shell call shows the full command, timeout, Workspace Root, and resolved
 interpreter for approval unless a [permission rule](#shell-permission-rules)
-matches or [Yolo Mode](#yolo-mode) is on. By default (`[sandbox] mode = "on"`) commands run in an OS
-[sandbox](#the-shell-sandbox) from the Workspace Root and are not shown for approval.
+matches, `/auto` approves it or [Yolo Mode](#yolo-mode) is on. Allowed commands run from the
+Workspace Root, by default (`[sandbox] mode = "on"`) in an OS [sandbox](#the-shell-sandbox).
 With `mode = "off"`, or when no sandbox is available, they run **unsandboxed** with
 Miso's full environment and your OS permissions. The interpreter is `$SHELL`, or `/bin/sh` if
 it is unset or empty; Miso does not fall back to another if it cannot start. Miso
@@ -353,13 +353,11 @@ reversible `unix-bytes:` hex values in approval text.
 
 ### The shell sandbox
 
-`[sandbox] mode` picks one of three behaviours:
+Permissions decide whether a command runs: [rules](#shell-permission-rules), then `/auto`,
+then you. The sandbox limits what an allowed command can do. `[sandbox] mode` is one of:
 
-- `on` (default): a shell call runs sandboxed with no prompt. Permission rules, the
-  workspace guard and `/auto` do not apply to it.
-- `prompt`: calls are gated as without a sandbox (rules, guard, `/auto`), then the
-  approved call runs sandboxed.
-- `off`: shell calls run unsandboxed, as before.
+- `on` (default): allowed commands run in the sandbox. The older value `prompt` means the same.
+- `off`: allowed commands run unsandboxed.
 
 Inside the sandbox a command can write only in the Workspace Root, `/tmp`, `TMPDIR`,
 `~/.cache`,
@@ -382,8 +380,9 @@ except `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.config/gh`, `~/.kube`,
 
 A sandboxed command that needs more (`cargo fetch`, `npm install`, any git write
 such as `git add` or `git commit`) fails with its own error. The model then retries with an
-`unsandboxed` reason, which always stops on a prompt reading **Run unsandboxed** with
-that reason and never offers always allow. No rule or `/auto` approves it.
+`unsandboxed` reason. That call is checked like any other: a rule from `miso.toml` or the
+Session, or `/auto`, can approve it, and otherwise you are asked. The built-in default rules
+never approve it. If allowed, it runs with your full access.
 
 #### Folder trust
 
@@ -410,7 +409,7 @@ Linux needs `bwrap` on PATH and unprivileged user namespaces; Ubuntu 24.04
 restricts them through AppArmor, so you may need to allow `bwrap` there. If the
 backend is missing or fails its check, shell calls run unsandboxed and the startup
 banner warns about it. The banner otherwise shows `sandbox: seatbelt (on)` or
-`sandbox: bubblewrap (prompt)`, and the unsandboxed warning when the mode is `off`.
+`sandbox: bubblewrap (on)`, and the unsandboxed warning when the mode is `off`.
 The banner shows `Off` until a sandboxed root has probed, so a mode saved in `/config`
 while the daemon runs shows in a new client's banner before running sessions restart. Limits and design: [ADR-0018](adr/0018-os-native-shell-sandbox.md).
 
@@ -418,24 +417,24 @@ while the daemon runs shows in a new client's banner before running sessions res
 
 When a tool call needs your approval, a panel replaces the Composer with one tab
 per waiting call. A Subagent's calls name the Subagent that owns them. Each call
-offers numbered options: **1 Run once**, **2 Run and always allow** (only when Miso
+offers numbered options: **1 Allow once**, **2 Always allow** (only when Miso
 can offer a [rule](#shell-permission-rules) for the command) and **3 Deny**. A call
-that asks to run outside the [sandbox](#the-shell-sandbox) shows its reason and offers
-**Run unsandboxed** instead of Run once, and never Run and always allow. Deny
+that needs more than the [sandbox](#the-shell-sandbox) gives shows its reason and
+`Needs: full access to your machine`. Deny
 is always the last option, so it is option 2 when the call offers no rule. Each
 choice takes effect at once, and approving starts the call. A call shows
 `Sent; waiting for the agent` until the agent confirms. A command over 12 lines is
 clipped; `V` unfolds it.
 
 An [MCP](#mcp-servers) call shows its server, its tool and its arguments as formatted JSON, clipped
-the same way, and its tab reads `server/tool`. **Run and always allow** for it allows that one tool for the
+the same way, and its tab reads `server/tool`. **Always allow** for it allows that one tool for the
 rest of the Session, never the whole server.
 
 While the panel is shown it has the keyboard and the Composer is hidden; any open
 picker closes. Your draft is kept and comes back when the panel goes. The panel also
 appears over the `/permissions` page and an agent inspector. A key the panel does not
 use is ignored, so typing can never answer a prompt by accident. Enter acts only once the command as
-shown (the first 12 lines of a longer one, plus the rules that Run and always allow
+shown (the first 12 lines of a longer one, plus the rules that Always allow
 would store) has been drawn and 300 ms have passed since the last early Enter, digit
 or arrow, so a repeated or held key cannot decide a call you have not seen. Enter
 does not wait for lines past the 12th: press `V` to read them. Digits, arrows and
@@ -453,7 +452,7 @@ Composer's own interrupt.
 | Esc | Leaves an open note first. Otherwise, on the root's approval, cancels the turn; on a Subagent's, denies its waiting calls (a repeat before they settle does nothing); on a question, dismisses it |
 | Ctrl+C | The same actions at once, even with a note open |
 
-A note on **Run once** or **Run and always allow** reaches the assistant as
+A note on **Allow once** or **Always allow** reaches the assistant as
 `User note: …` after the output; on **Deny** it is the reason. Notes are plain
 text. Calls that a rule already allows are not shown.
 
@@ -1095,10 +1094,10 @@ A shell command skips approval when every command in it (split on `|`, `&&`, `||
 - **Defaults:** `ls`, `pwd`, `cat`, `head`, `tail`, `wc`, `grep`, `which`, `echo`,
   `git status`, `git branch`.
 - **`miso.toml`:** `[permissions] shell = [...]`.
-- **Session rules** added with **Run and always allow** or `/permissions`.
+- **Session rules** added with **Always allow** or `/permissions`.
 
 A rule is whitespace-separated words with an optional trailing `*` for any further
-arguments (`cargo test *`). **Run and always allow** adds the exact command
+arguments (`cargo test *`). **Always allow** adds the exact command
 you were shown, never a wildcard; add patterns in `miso.toml` or `/permissions`.
 `read_roots` lists extra directories the agent may read but never write (absolute
 or `~/...`). Rules or roots that no longer parse or exist are skipped with a
@@ -1108,7 +1107,7 @@ A command that cannot be fully read, or that names a path outside the workspace,
 always prompts (with [Yolo Mode](#yolo-mode) on it is refused instead; otherwise, with Auto Approval on, the call goes to the Decision Model). Git can run hooks from a repository's own config, which the write
 and edit tools can change; `git status` is still a Default (see ADR-0005). This is
 a convenience filter, not a sandbox (the [sandbox](#the-shell-sandbox) is separate, and
-rules apply only to calls that are gated). Details:
+limits what an allowed command can do). Details:
 [ADR-0004](adr/0004-shell-permission-rules.md) and
 [ADR-0005](adr/0005-workspace-boundary-guard.md).
 
@@ -1121,7 +1120,7 @@ off. While it is on the mode line shows `yolo`.
 With Yolo Mode on, a shell call runs or is refused, and prompts only in one case (below):
 
 - **Runs:** commands Miso can fully read that stay inside the workspace, whether or not a
-  rule matches (`cargo test`, `rm build/old.txt`). They run unsandboxed, like any approved call.
+  rule matches (`cargo test`, `rm build/old.txt`). They run like any approved call.
 - **Refused:** commands Miso cannot fully read (`echo $(date)`, subshells, heredocs) and
   commands with a path argument outside the workspace (`cat /etc/hosts`). Read-only roots
   count as inside only for file-reading commands. The model gets a `yolo_refused` failure: for
@@ -1313,7 +1312,7 @@ Every MCP call needs your approval, unless one of these applies:
   A rule splits at the first `/`, so a tool name may contain one. A rule that does not parse is skipped
   with a warning in the log. `*` is only allowed alone, as `server/*`. Rules only reduce prompts.
   There are no deny rules.
-- **Run and always allow** at the [prompt](#approval-prompts) adds `server/tool` for the rest of the
+- **Always allow** at the [prompt](#approval-prompts) adds `server/tool` for the rest of the
   Session, subagents included, and releases calls already waiting for that tool. It never adds a
   wildcard; write `server/*` in `miso.toml`. A tool whose name holds a `*` cannot be remembered, so
   it is not offered there.

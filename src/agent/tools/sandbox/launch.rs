@@ -1,11 +1,10 @@
 //! The Sandbox a Session's Shell Tool runs under, and how a call's `Run` becomes a command.
 
-use super::plan::{ActiveMode, Availability, CallPlan, Run, plan_call};
+use super::plan::{Availability, Run, plan_call};
 use super::policy::{SandboxPolicy, scrub_env};
 use super::seatbelt::NonUtf8Path;
 use super::{bwrap, seatbelt};
 use crate::agent::shell::{Containment, ShellParseError};
-use crate::agent::shell_permissions::Verdict;
 use crate::config::{DirectoryTrust, SandboxMode};
 use crate::project::ClientEnv;
 use std::io;
@@ -20,7 +19,6 @@ pub(crate) enum ShellSandbox {
     /// The mode asks for a Sandbox but no backend works; calls run as in `off`.
     Unavailable(String),
     Active {
-        mode: ActiveMode,
         availability: Availability,
         policy: Box<SandboxPolicy>,
     },
@@ -33,26 +31,15 @@ impl ShellSandbox {
         availability: Availability,
         policy: impl FnOnce() -> io::Result<SandboxPolicy>,
     ) -> io::Result<Self> {
-        let mode = match mode {
-            SandboxMode::Off => return Ok(Self::Off),
-            SandboxMode::On => ActiveMode::On,
-            SandboxMode::Prompt => ActiveMode::Prompt,
-        };
+        if mode == SandboxMode::Off {
+            return Ok(Self::Off);
+        }
         match availability {
             Availability::Unavailable(reason) => Ok(Self::Unavailable(reason)),
             availability => Ok(Self::Active {
-                mode,
                 availability,
                 policy: Box::new(policy()?),
             }),
-        }
-    }
-
-    /// The mode while a Sandbox is active.
-    pub(crate) fn active_mode(&self) -> Option<ActiveMode> {
-        match self {
-            Self::Active { mode, .. } => Some(*mode),
-            Self::Off | Self::Unavailable(_) => None,
         }
     }
 
@@ -64,13 +51,9 @@ impl ShellSandbox {
         }
     }
 
-    /// What the call needs and where it runs.
-    pub(crate) fn plan(
-        &self,
-        containment: &Containment,
-        verdict: Verdict,
-    ) -> Result<CallPlan, ShellParseError> {
-        plan_call(self.active_mode(), containment, verdict)
+    /// Where the call runs once it is allowed.
+    pub(crate) fn plan(&self, containment: &Containment) -> Result<Run, ShellParseError> {
+        plan_call(self.active_trust().is_some(), containment)
     }
 }
 

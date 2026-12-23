@@ -84,11 +84,11 @@ fn harness(sandbox: SandboxStatus) -> UiHarness {
 
 #[test]
 fn it_opens_at_startup_only_for_an_undecided_folder_with_an_active_sandbox() {
-    let prompt = SandboxStatus::Prompt(SandboxBackend::Bubblewrap);
+    let bwrap = SandboxStatus::On(SandboxBackend::Bubblewrap);
     let unavailable = SandboxStatus::Unavailable("no bwrap".into());
     let table = [
         (ROOT, seatbelt(), vec![], true),
-        (ROOT, prompt, vec![], true),
+        (ROOT, bwrap, vec![], true),
         (ROOT, SandboxStatus::Off, vec![], false),
         (ROOT, unavailable, vec![], false),
         (

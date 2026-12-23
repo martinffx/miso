@@ -1,4 +1,4 @@
-//! An Unsandboxed Request is the user's alone: no Permission Rule, however it arrives, clears it.
+//! An Unsandboxed Request on recheck: Config and Session rules clear it, Default rules never do.
 use super::*;
 use crate::agent::protocol::Decision;
 
@@ -69,29 +69,13 @@ async fn waiting(calls: &[(&str, bool)]) -> (LoopHarness, ShellPermissions, Vec<
 }
 
 #[tokio::test]
-async fn a_default_rule_does_not_clear_an_unsandboxed_request() {
+async fn a_default_rule_does_not_clear_an_unsandboxed_request_on_recheck() {
     // `cat *` is a Default rule, which would permit `cat Cargo.toml` as an ordinary call.
-    let (harness, permissions, ids) =
+    let (mut harness, permissions, ids) =
         waiting(&[("cat Cargo.toml", true), ("cargo publish a", false)]).await;
     assert!(permits(&permissions, &["cat", "Cargo.toml"]));
-    let session = harness.session();
-    assert_eq!(
-        session.tool_item_status(ids[0]),
-        Some(ToolItemStatus::AwaitingApproval)
-    );
-    assert!(
-        session.awaiting_approvals()[0]
-            .approval()
-            .and_then(|approval| approval.subject.shell())
-            .is_some_and(ShellApproval::user_only)
-    );
-}
 
-#[tokio::test]
-async fn a_rule_added_later_clears_the_ordinary_call_but_never_the_unsandboxed_request() {
-    let (mut harness, _permissions, ids) =
-        waiting(&[("cargo publish a", true), ("cargo publish b", false)]).await;
-
+    // A rule change rechecks every waiting call.
     harness.send(Action::AddSessionShellRules(vec![rule("cargo publish *")]));
     let event = harness
         .session_until(|event| {
@@ -104,31 +88,45 @@ async fn a_rule_added_later_clears_the_ordinary_call_but_never_the_unsandboxed_r
         event.tool_item_status(ids[0]),
         Some(ToolItemStatus::AwaitingApproval)
     );
+}
+
+#[tokio::test]
+async fn a_session_rule_added_later_clears_the_unsandboxed_request_too() {
+    let (mut harness, _permissions, ids) =
+        waiting(&[("cargo publish a", true), ("cargo publish b", false)]).await;
+
+    harness.send(Action::AddSessionShellRules(vec![rule("cargo publish *")]));
+    let event = harness
+        .session_until(|event| {
+            ids.iter().all(|id| {
+                event
+                    .tool_item_status(*id)
+                    .is_some_and(|status| status != ToolItemStatus::AwaitingApproval)
+            })
+        })
+        .await;
+    assert!(call_was_approved(&event, "cargo publish a"));
     assert!(call_was_approved(&event, "cargo publish b"));
 }
 
 #[tokio::test]
-async fn dont_ask_again_on_another_call_leaves_the_unsandboxed_request_waiting() {
+async fn remember_on_an_unsandboxed_request_stores_its_rule_and_stops_the_next_prompt() {
     let (mut harness, permissions, ids) =
         waiting(&[("cargo publish a", true), ("cargo publish b", false)]).await;
 
     harness.send(Action::ToolApproval {
-        tool_item_id: ids[1],
+        tool_item_id: ids[0],
         decision: Decision::Remember { note: None },
     });
     let event = harness
         .session_until(|event| event.shell_rules().iter().count() == 1)
         .await;
-    assert!(permits(&permissions, &["cargo", "publish", "a"]));
-    assert_eq!(
+    assert_ne!(
         event.tool_item_status(ids[0]),
         Some(ToolItemStatus::AwaitingApproval)
     );
-
-    // The user can still decide it.
-    let reply = harness.request(Action::ToolApproval {
-        tool_item_id: ids[0],
-        decision: Decision::Approve { note: None },
-    });
-    assert_eq!(rejection_of(reply).await, None);
+    assert_eq!(
+        permissions.evaluate("cargo publish c", DefaultRules::Ignore),
+        Verdict::Permitted
+    );
 }

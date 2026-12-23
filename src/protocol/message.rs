@@ -270,10 +270,10 @@ pub enum SandboxBackend {
 /// variant, so a Sandbox that is active is never "off".
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SandboxStatus {
-    /// Mode `on`: sandboxed without a prompt.
+    /// Mode `on`: allowed calls run sandboxed. A peer that predates the removal of mode
+    /// `prompt` may send `Prompt`, which means the same.
+    #[serde(alias = "Prompt")]
     On(SandboxBackend),
-    /// Mode `prompt`: gated as without a sandbox, then sandboxed.
-    Prompt(SandboxBackend),
     /// The mode asks for a Sandbox but no backend works; calls run unsandboxed. Carries why.
     Unavailable(String),
     /// Mode `off`.

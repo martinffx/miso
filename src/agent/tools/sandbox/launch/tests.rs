@@ -18,7 +18,6 @@ fn policy() -> SandboxPolicy {
 
 fn active(availability: Availability) -> ShellSandbox {
     ShellSandbox::Active {
-        mode: ActiveMode::On,
         availability,
         policy: Box::new(policy()),
     }
@@ -95,7 +94,6 @@ fn a_non_utf8_path_fails_the_seatbelt_call_instead_of_running_it_unsandboxed() {
     use std::os::unix::ffi::OsStrExt;
     let bad = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b"/work/\xff"));
     let sandbox = ShellSandbox::Active {
-        mode: ActiveMode::On,
         availability: Availability::Seatbelt,
         policy: Box::new(
             SandboxPolicy::for_test("/work", &["/work"], &[], &[], None)
@@ -125,8 +123,8 @@ fn only_an_active_backend_builds_a_policy() {
         ShellSandbox::Unavailable("x".into())
     );
     let sandbox =
-        ShellSandbox::new(SandboxMode::Prompt, Availability::Seatbelt, || Ok(policy())).unwrap();
-    assert_eq!(sandbox.active_mode(), Some(ActiveMode::Prompt));
+        ShellSandbox::new(SandboxMode::On, Availability::Seatbelt, || Ok(policy())).unwrap();
+    assert_eq!(sandbox, active(Availability::Seatbelt));
 }
 
 #[test]
@@ -141,7 +139,6 @@ fn an_active_sandbox_reports_its_trust_and_an_inactive_one_has_none() {
 
 fn untrusted(availability: Availability) -> ShellSandbox {
     ShellSandbox::Active {
-        mode: ActiveMode::On,
         availability,
         policy: Box::new(policy().untrusted_for_test()),
     }

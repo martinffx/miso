@@ -112,10 +112,7 @@ pub(in crate::acp) async fn settle(
 /// The folder's key when the question is to be asked: a Sandbox is active, and the Live Config
 /// holds no decision for a Workspace Root that is not HOME or one of its parents.
 fn undecided(seated: &Seated, home: Option<&Path>) -> Option<TrustKey> {
-    let active = matches!(
-        seated.opened.catalogs.sandbox,
-        SandboxStatus::On(_) | SandboxStatus::Prompt(_)
-    );
+    let active = matches!(seated.opened.catalogs.sandbox, SandboxStatus::On(_));
     // Without a Live Config there is nothing to show that a save was written.
     let config = seated
         .snapshot

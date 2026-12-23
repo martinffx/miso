@@ -819,9 +819,7 @@ fn catalogs_report_the_sandbox_the_saved_mode_asks_for() {
 
     assert_eq!(status_for(SandboxMode::Off), SandboxStatus::Off);
     // Whether a backend works depends on the machine; either way the Client is told.
-    for mode in [SandboxMode::On, SandboxMode::Prompt] {
-        assert_ne!(status_for(mode), SandboxStatus::Off);
-    }
+    assert_ne!(status_for(SandboxMode::On), SandboxStatus::Off);
 }
 
 #[test]
@@ -874,27 +872,27 @@ fn a_roots_shell_tool_advertises_unsandboxed_only_while_a_sandbox_is_active() {
 }
 
 #[test]
-fn the_status_names_the_backend_and_mode_while_a_sandbox_is_active() {
+fn the_status_names_the_backend_while_a_sandbox_is_active() {
     assert_eq!(
         sandbox_status(SandboxMode::On, || Some(Availability::Seatbelt)),
         SandboxStatus::On(SandboxBackend::Seatbelt)
     );
     assert_eq!(
-        sandbox_status(SandboxMode::Prompt, || Some(Availability::Bubblewrap(
+        sandbox_status(SandboxMode::On, || Some(Availability::Bubblewrap(
             "/usr/bin/bwrap".into()
         ))),
-        SandboxStatus::Prompt(SandboxBackend::Bubblewrap)
+        SandboxStatus::On(SandboxBackend::Bubblewrap)
     );
 }
 
 #[test]
 fn the_status_carries_why_no_backend_works() {
-    for mode in [SandboxMode::On, SandboxMode::Prompt] {
-        assert_eq!(
-            sandbox_status(mode, || Some(Availability::Unavailable("no bwrap".into()))),
-            SandboxStatus::Unavailable("no bwrap".into())
-        );
-    }
+    assert_eq!(
+        sandbox_status(SandboxMode::On, || Some(Availability::Unavailable(
+            "no bwrap".into()
+        ))),
+        SandboxStatus::Unavailable("no bwrap".into())
+    );
 }
 
 #[test]
@@ -905,9 +903,7 @@ fn the_status_is_off_without_probing_when_the_mode_is_off() {
 
 #[test]
 fn the_status_is_off_while_no_root_has_probed() {
-    for mode in [SandboxMode::On, SandboxMode::Prompt] {
-        assert_eq!(sandbox_status(mode, || None), SandboxStatus::Off);
-    }
+    assert_eq!(sandbox_status(SandboxMode::On, || None), SandboxStatus::Off);
 }
 
 /// What the root's Shell Tool tells the model, when a Sandbox is active for `launch`.

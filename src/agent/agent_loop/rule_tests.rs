@@ -5,6 +5,7 @@ use super::root_subagent_tests::{ChildProvider, RootProvider};
 use super::tests::rejection_of;
 use super::*;
 use crate::agent::live_session::StartupSessionMode;
+use crate::agent::shell_permissions::DefaultRules;
 use crate::agent::shell_permissions::Verdict;
 use crate::agent::shell_permissions::{
     LoopRules, MAX_SESSION_PERMISSION_RULES, PermissionRule, ShellPermissions, ShellRules,
@@ -68,7 +69,7 @@ fn rules(texts: &[&str]) -> ShellRules {
 }
 
 fn permits(permissions: &ShellPermissions, command: &[&str]) -> bool {
-    permissions.evaluate(&command.join(" ")) == Verdict::Permitted
+    permissions.evaluate(&command.join(" "), DefaultRules::Apply) == Verdict::Permitted
 }
 
 fn inert() -> (
@@ -187,8 +188,8 @@ impl Tool for GatedTool {
         mut context: ToolContext,
     ) -> Result<ToolOutput, ToolError> {
         let command = arguments["command"].as_str().unwrap_or_default().to_owned();
-        // As the real shell tool does, a call carrying `unsandboxed` is an Unsandboxed Request:
-        // user only, with no offer.
+        // As the real shell tool does, a call carrying `unsandboxed` is an Unsandboxed Request
+        // that keeps its reason.
         let justification = arguments["unsandboxed"]
             .as_str()
             .map(|reason| Box::new(reason.to_owned().try_into().unwrap()));
@@ -198,11 +199,7 @@ impl Tool for GatedTool {
                     subject: if self.definition.name == "shell" {
                         crate::tool::ApprovalSubject::Shell(ShellApproval {
                             command: command.clone(),
-                            offer: if justification.is_some() {
-                                Vec::new()
-                            } else {
-                                self.offer.clone()
-                            },
+                            offer: self.offer.clone(),
                             justification,
                         })
                     } else {

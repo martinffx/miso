@@ -43,8 +43,8 @@ fn all_settings() -> Vec<(Setting, &'static str)> {
         ),
         (Setting::AutoApproval(true), "auto_approval = true"),
         (
-            Setting::SandboxMode(SandboxMode::Prompt),
-            "[sandbox]\nmode = \"prompt\"",
+            Setting::SandboxMode(SandboxMode::Off),
+            "[sandbox]\nmode = \"off\"",
         ),
         (
             Setting::ProjectTrust(

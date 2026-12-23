@@ -166,10 +166,13 @@ pub struct ShellApproval {
 }
 
 impl ShellApproval {
-    /// An Unsandboxed Request: only the user may approve it. No Permission Rule clears it and the
-    /// Decision Model never rules on it.
-    pub fn user_only(&self) -> bool {
-        self.justification.is_some()
+    /// Default rules never clear an Unsandboxed Request.
+    pub(crate) fn default_rules(&self) -> crate::agent::shell_permissions::DefaultRules {
+        use crate::agent::shell_permissions::DefaultRules;
+        match self.justification {
+            None => DefaultRules::Apply,
+            Some(_) => DefaultRules::Ignore,
+        }
     }
 }
 
@@ -528,7 +531,6 @@ mod tests {
             offer: Vec::new(),
             justification: Some(Box::new("needs network".to_owned().try_into().unwrap())),
         };
-        assert!(unsandboxed.user_only());
         let json = serde_json::to_value(&unsandboxed).unwrap();
         assert_eq!(json["justification"], serde_json::json!("needs network"));
         assert_eq!(
@@ -540,7 +542,6 @@ mod tests {
             justification: None,
             ..unsandboxed
         };
-        assert!(!ordinary.user_only());
         let json = serde_json::to_value(&ordinary).unwrap();
         assert!(json.get("justification").is_none());
         let old = serde_json::json!({"command": "cargo fetch", "offer": []});

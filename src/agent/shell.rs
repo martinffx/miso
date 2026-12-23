@@ -344,10 +344,10 @@ pub fn shell_tool_definition(resolved_shell: &str) -> Value {
 }
 
 /// What the model is told about the Sandbox, appended to the description only while one is active.
-const SANDBOX_LIMITS: &str = " Commands run in a sandbox: they can write only in the workspace, temp dirs and user caches, but not `.git`, the git common dir or `.miso/` (read-only); they have no network except localhost; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. Git writes (commit, add, checkout, stash, fetch) need `unsandboxed`. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
+const SANDBOX_LIMITS: &str = " Commands run in a sandbox: they can write only in the workspace, temp dirs and user caches, but not `.git`, the git common dir or `.miso/` (read-only); they have no network except localhost; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. Git writes (commit, add, checkout, stash, fetch) need `unsandboxed`. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; it may need approval.";
 
 /// What the model is told in an untrusted folder, where the Sandbox is read-only.
-const UNTRUSTED_LIMITS: &str = " Commands run in a read-only sandbox: this folder is untrusted: nothing is writable except a private temp dir (`$TMPDIR`, emptied after each call); set `unsandboxed` with a reason for any other write. They have no network; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
+const UNTRUSTED_LIMITS: &str = " Commands run in a read-only sandbox: this folder is untrusted: nothing is writable except a private temp dir (`$TMPDIR`, emptied after each call); set `unsandboxed` with a reason for any other write. They have no network; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; it may need approval.";
 
 /// `sandbox_trust` is the Directory Trust of the active Sandbox: `Some` advertises `unsandboxed`
 /// and the Sandbox limits for it; `None` is what the definition was before the Sandbox.
@@ -370,7 +370,7 @@ pub fn shell_tool_definition_with_limits(
         });
         properties["unsandboxed"] = json!({
             "type": "string",
-            "description": format!("Why this command must run outside the sandbox: 1 to {JUSTIFICATION_MAX_CHARS} characters. The user is always asked to approve it.")
+            "description": format!("Why this command must run outside the sandbox: 1 to {JUSTIFICATION_MAX_CHARS} characters. The command may need approval.")
         });
     }
     json!({
@@ -596,7 +596,7 @@ mod tests {
             "pathname Unix sockets are blocked, while local socketpair IPC works",
             "credential files and credential env vars are hidden",
             "retry it with `unsandboxed` set to a short reason",
-            "the user is always asked",
+            "it may need approval",
         ] {
             assert!(
                 description.contains(needle),

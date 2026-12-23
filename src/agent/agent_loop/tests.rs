@@ -86,7 +86,7 @@ mod auto_approval;
 mod auto_approval_actions;
 mod auto_approval_child;
 mod auto_approval_mcp;
-mod auto_approval_user_only;
+mod auto_approval_unsandboxed;
 mod child_messages;
 mod child_requests;
 mod child_user_shell;

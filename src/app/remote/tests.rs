@@ -357,7 +357,7 @@ fn the_banner_and_pickers_show_the_daemons_catalogs_for_the_session() {
             vec!["/daemon/data".into()],
         ),
         model: "openai/daemon-model".parse().unwrap(),
-        sandbox: crate::protocol::SandboxStatus::Prompt(crate::protocol::SandboxBackend::Seatbelt),
+        sandbox: crate::protocol::SandboxStatus::On(crate::protocol::SandboxBackend::Seatbelt),
     };
     let daemon = FakeDaemon::serving(catalogs, |_, conn| {
         conn.seat();
@@ -383,7 +383,7 @@ fn the_banner_and_pickers_show_the_daemons_catalogs_for_the_session() {
     assert!(app.ui.catalog.get("auditor").is_some());
     assert_eq!(
         shown.sandbox,
-        crate::protocol::SandboxStatus::Prompt(crate::protocol::SandboxBackend::Seatbelt)
+        crate::protocol::SandboxStatus::On(crate::protocol::SandboxBackend::Seatbelt)
     );
     assert_eq!(shown.load_warnings.len(), 1);
     assert_eq!(shown.load_warnings[0].kind, "Mode prompt");

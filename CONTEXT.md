@@ -113,7 +113,7 @@ The permission a Tool awaits after local validation and resolution. It opens onl
 _Avoid_: Preparation method, execution slot while waiting for approval.
 
 **Shell Tool**:
-The model-facing tool that requests a one-shot Shell Call from the Workspace Root using the canonical command and resolved interpreter shown to the user. By default it runs in the Sandbox without approval; when gated (`prompt` Sandbox Mode, or no Sandbox) a call needs user approval unless every segment of its command matches a Permission Rule, or Yolo Mode is on, in which case the call runs or is refused, in every Sandbox Mode, and prompts only when its program is a path outside the workspace that no Permission Rule matches. With Auto Approval on, a call needing approval goes to the Decision Model first. An Unsandboxed Request always needs the user's approval (see `src/agent/CONTEXT.md`). A User Shell Call runs the same way without the approval gate.
+The model-facing tool that requests a one-shot Shell Call from the Workspace Root using the canonical command and resolved interpreter shown to the user. A call needs approval, in every Sandbox Mode, unless every segment of its command matches a Permission Rule, or Yolo Mode is on, in which case the call runs or is refused, and prompts only when its program is a path outside the workspace that no Permission Rule matches. With Auto Approval on, a call needing approval goes to the Decision Model first. An allowed call runs in the Sandbox unless it is an Unsandboxed Request, which Default Permissions never clear (see `src/agent/CONTEXT.md`). A User Shell Call runs the same way without the approval gate.
 _Avoid_: Bash mode, interactive shell.
 
 **Auto Approval**:

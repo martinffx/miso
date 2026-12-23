@@ -690,7 +690,7 @@ fn an_overview_without_mcp_rules_still_decodes() {
 fn catalogs_carry_the_sandbox_status_over_the_wire() {
     for sandbox in [
         SandboxStatus::On(SandboxBackend::Seatbelt),
-        SandboxStatus::Prompt(SandboxBackend::Bubblewrap),
+        SandboxStatus::On(SandboxBackend::Bubblewrap),
         SandboxStatus::Unavailable("bwrap was not found on PATH".into()),
         SandboxStatus::Off,
     ] {
@@ -703,6 +703,14 @@ fn catalogs_carry_the_sandbox_status_over_the_wire() {
 
         assert_eq!(serde_json::from_str::<Catalogs>(&wire).unwrap(), catalogs);
     }
+}
+
+#[test]
+fn an_older_daemons_prompt_status_reads_as_on() {
+    let status: SandboxStatus =
+        serde_json::from_value(serde_json::json!({"Prompt": "Seatbelt"})).unwrap();
+
+    assert_eq!(status, SandboxStatus::On(SandboxBackend::Seatbelt));
 }
 
 #[test]

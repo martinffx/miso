@@ -1,6 +1,7 @@
 use super::shared_rules::{child_with_real_shell, real_shell};
 use super::*;
 use crate::agent::protocol::{Outcome, Reply};
+use crate::agent::shell_permissions::DefaultRules;
 use crate::agent::types::ToolItemStatus;
 use crate::agent::types::event::Rejection;
 use crate::identity::Same;
@@ -218,7 +219,7 @@ async fn a_loop_started_from_a_yolo_session_refuses_before_any_command() {
         .await;
     assert!(harness.session().yolo());
     assert_eq!(
-        permissions.evaluate(UNREADABLE),
+        permissions.evaluate(UNREADABLE, DefaultRules::Apply),
         Verdict::Refused(crate::agent::shell_permissions::RefusalReason::Unreadable)
     );
 }

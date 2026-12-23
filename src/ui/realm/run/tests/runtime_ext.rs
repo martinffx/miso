@@ -105,7 +105,7 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// Decides the call the approval prompt has selected with the key of its option, as the user
-    /// does: the prompt acts only once drawn. "Run once" is option 1, "Deny" option 2 on a call
+    /// does: the prompt acts only once drawn. "Allow once" is option 1, "Deny" option 2 on a call
     /// that offers no rules to remember (none of these tests' calls do).
     pub(super) fn decide_by_key(&mut self, decision: Decision) {
         self.draw();
