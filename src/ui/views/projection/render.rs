@@ -73,16 +73,16 @@ fn user_block_lines(user: &UserBlock, theme: &UiTheme) -> Vec<LogicalLine> {
         sanitize_terminal_text(&user.text)
             .split('\n')
             .map(|line| (line.to_string(), style)),
-        ("> ", "  "),
+        "> ",
         Wrap::Character,
         Fill::Row(theme.user_block),
     )
 }
 
-/// One block of source lines, whose first row alone carries the first of the `prefixes`.
+/// One block of source lines, whose first row alone carries the `gutter`.
 fn text_lines(
     lines: impl Iterator<Item = (String, Style)>,
-    (first_prefix, continuation_prefix): (&'static str, &'static str),
+    gutter: &'static str,
     wrap: Wrap,
     fill: Fill,
 ) -> Vec<LogicalLine> {
@@ -90,12 +90,8 @@ fn text_lines(
         .enumerate()
         .map(|(index, (text, style))| LogicalLine {
             content: Content::Text {
-                first_prefix: if index == 0 {
-                    first_prefix
-                } else {
-                    continuation_prefix
-                },
-                continuation_prefix,
+                gutter,
+                shows_gutter: index == 0,
                 text,
                 style,
                 wrap,
@@ -172,8 +168,8 @@ fn item_card_lines(
     if hidden_line_count > 0 {
         lines.push(LogicalLine {
             content: Content::Text {
-                first_prefix: "    ",
-                continuation_prefix: "    ",
+                gutter: "    ",
+                shows_gutter: true,
                 text: format!("... {hidden_line_count} lines hidden"),
                 style: theme.muted,
                 wrap: Wrap::Never,
@@ -254,7 +250,7 @@ fn thinking_card_lines(card: &ItemCard, theme: &UiTheme) -> Vec<LogicalLine> {
         sanitize_terminal_text(&card.title)
             .split('\n')
             .map(|line| (line.to_string(), theme.thinking_accent)),
-        ("", ""),
+        "",
         Wrap::Character,
         Fill::After(theme.thinking_accent),
     )
@@ -264,7 +260,7 @@ fn answer_block_lines(answer: &AnswerBlock, theme: &UiTheme) -> Vec<LogicalLine>
     answer
         .blocks
         .iter()
-        .flat_map(|block| content_block_lines(block, theme, (ANSWER_GUTTER, "  "), usize::MAX).0)
+        .flat_map(|block| content_block_lines(block, theme, ANSWER_GUTTER, usize::MAX).0)
         .collect()
 }
 
@@ -295,13 +291,9 @@ fn item_card_body_lines(card: &ItemCard, theme: &UiTheme) -> (Vec<LogicalLine>, 
     let mut hidden_logical_lines = 0;
 
     for block in &card.body {
-        let first_prefix = if lines.is_empty() { "  - " } else { "    " };
-        let (mut block_lines, used_logical_lines, total_logical_lines) = content_block_lines(
-            block,
-            theme,
-            (first_prefix, "    "),
-            remaining_logical_lines,
-        );
+        let gutter = if lines.is_empty() { "  - " } else { "    " };
+        let (mut block_lines, used_logical_lines, total_logical_lines) =
+            content_block_lines(block, theme, gutter, remaining_logical_lines);
         lines.append(&mut block_lines);
         remaining_logical_lines = remaining_logical_lines.saturating_sub(used_logical_lines);
         hidden_logical_lines += total_logical_lines.saturating_sub(used_logical_lines);
@@ -329,7 +321,7 @@ pub(super) fn prepend_blank_lines(
 fn content_block_lines(
     block: &RenderedContentBlock,
     theme: &UiTheme,
-    prefixes: (&'static str, &'static str),
+    gutter: &'static str,
     remaining_logical_lines: usize,
 ) -> (Vec<LogicalLine>, usize, usize) {
     let fill = Fill::After(Style::default());
@@ -345,7 +337,7 @@ fn content_block_lines(
                 limited_text
                     .split('\n')
                     .map(|line| (line.to_string(), theme.item_card_body)),
-                prefixes,
+                gutter,
                 Wrap::Word,
                 fill,
             );
@@ -370,7 +362,7 @@ fn content_block_lines(
                     };
                     (line.text.clone(), style)
                 }),
-                prefixes,
+                gutter,
                 Wrap::Character,
                 fill,
             );

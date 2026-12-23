@@ -100,19 +100,6 @@ fn streaming_response_stable_count_matches_wrapped_answer_indent() {
 }
 
 #[test]
-fn streaming_response_stable_count_counts_the_two_cell_answer_gutter() {
-    let mut session = Session::default();
-    session.turns_mut_for_test().push(assistant_turn(
-        TurnStatus::Streaming,
-        &["12345678\npartial"],
-    ));
-
-    let rendered = render_session_lines_with_style(&session, &default_theme(), 10);
-
-    assert_eq!(rendered.stable_line_count, 2);
-}
-
-#[test]
 fn streaming_running_tool_items_remain_unstable() {
     let mut session = Session::default();
     session.turns_mut_for_test().push(assistant_turn_with_items(

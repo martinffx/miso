@@ -15,10 +15,10 @@ pub(crate) struct LogicalLine {
 pub(crate) enum Content {
     /// Source text in one style, which its gutter shares.
     Text {
-        /// The gutter of the first row.
-        first_prefix: &'static str,
-        /// The gutter of every row after it, as many cells wide as `first_prefix`.
-        continuation_prefix: &'static str,
+        /// What the first row carries; every other row is indented by as many blank cells.
+        gutter: &'static str,
+        /// False for a line that continues its block.
+        shows_gutter: bool,
         text: String,
         style: Style,
         wrap: Wrap,
@@ -54,13 +54,15 @@ impl LogicalLine {
         let fill = self.fill;
         match self.content {
             Content::Text {
-                first_prefix,
-                continuation_prefix,
+                gutter,
+                shows_gutter,
                 text,
                 style,
                 wrap,
             } => {
-                let room = content_width(usize::from(width), display_width(continuation_prefix));
+                let gutter_width = display_width(gutter);
+                let room = content_width(usize::from(width), gutter_width);
+                let indent = " ".repeat(gutter_width);
                 let chunks = match wrap {
                     Wrap::Word => wrap_words(&text, room),
                     Wrap::Character => wrap_logical_line(&text, room),
@@ -70,10 +72,10 @@ impl LogicalLine {
                     .into_iter()
                     .enumerate()
                     .map(|(index, chunk)| {
-                        let prefix = if index == 0 {
-                            first_prefix
+                        let prefix = if index == 0 && shows_gutter {
+                            gutter
                         } else {
-                            continuation_prefix
+                            &indent
                         };
                         let span = Span::styled(format!("{prefix}{chunk}"), style);
                         filled(Line::from(span), width, fill)
