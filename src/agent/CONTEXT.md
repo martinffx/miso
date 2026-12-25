@@ -221,6 +221,14 @@ _Avoid_: Blocked path, deny list.
 The user's saved decision, per Workspace Root, on whether its Sandbox may write. A Trusted root gets the workspace-write Sandbox; an Untrusted or undecided one gets a read-only Sandbox with no network and only a private temp dir per call.
 _Avoid_: Permission, workspace trust, allow-list.
 
+**Trust Standing**:
+What Miso knows about a Workspace Root's Directory Trust: decided, undecided or Untrustable. Only a root decided as trusted acts as trusted.
+_Avoid_: Trust level, trust state.
+
+**Untrustable**:
+The Trust Standing of a Workspace Root that can never be trusted: HOME, a parent of it, `/`, or a path Miso cannot save a decision for. Miso never asks about it and ignores a saved decision.
+_Avoid_: Untrusted (the user's decision), forbidden.
+
 **Project Server**:
 An MCP Server defined by a repo's `.mcp.json` and not by `miso.toml`. It starts only when a Project Server Decision approves the file.
 _Avoid_: Repo plugin, workspace server.
