@@ -25,9 +25,9 @@ fn children_skips_unreadable_siblings_and_keeps_valid_records() {
     std::fs::write(&corrupt_root_path, "{not-json").unwrap();
     assert_eq!(store.children(parent).unwrap(), vec![child]);
 
-    // roots()/latest() must stay strict: a corrupt root-level file still fails
-    // them, but a corrupt file nested under some other root's children/
-    // directory must never reach this flat scan at all.
+    // latest() reports a corrupt root-level file when no other root reads, but a
+    // corrupt file nested under some other root's children/ directory must never
+    // reach this flat scan at all.
     assert!(store.latest().is_err());
 }
 

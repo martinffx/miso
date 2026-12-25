@@ -115,8 +115,8 @@ fn unimported_records(
     refused: Refused,
 ) -> Result<Vec<(Uuid, PathBuf)>, SessionStoreError> {
     let mut files = session_files(dir, "json", refused)?;
-    files.retain(|(_, json)| match read_log(&json.with_extension("jsonl")) {
-        Ok(lines) => lines.is_empty(),
+    files.retain(|(_, json)| match probe_log(&json.with_extension("jsonl")) {
+        Ok(probe) => probe.is_none(),
         Err(LogError::Io(error)) => error.kind() == io::ErrorKind::NotFound,
         Err(_) => false,
     });
@@ -390,14 +390,22 @@ impl SessionStore {
     /// stop the listing; a log that cannot be probed is skipped with a warning. Probed logs and v4/v5
     /// records not imported yet then compete by when they were last written (a record by its
     /// `updated_at`), and the best is read in full. If that log does not replay, it is skipped with
-    /// a warning and the next best is tried; the first such error is returned when none of them reads.
+    /// a warning and the next best is tried. A record that is corrupt is skipped the same way. The
+    /// first such error is returned when no Session reads. A file that vanishes during the scan is
+    /// skipped; a symlink or another I/O error still fails it.
     /// Only `.json` files from an older miso is an error, so the user learns why `--continue`
     /// found nothing.
     pub fn latest(&self) -> Result<Option<StoredSession>, SessionStoreError> {
         let dir = self.project_dir();
         let mut candidates: Vec<(chrono::DateTime<chrono::Utc>, Candidate)> = Vec::new();
         for (id, path) in session_files(&dir, "jsonl", &refuse)? {
-            self.repair_for_read(&path, id)?;
+            match self.repair_for_read(&path, id) {
+                Err(SessionStoreError::NotFound { .. }) => {
+                    tracing::warn!(path = %path.display(), "skipping a session log that vanished");
+                    continue;
+                }
+                repaired => repaired?,
+            }
             let Some(probe) = probe_root(&path, id) else {
                 continue;
             };
@@ -405,6 +413,7 @@ impl SessionStore {
                 candidates.push((probe.last_at, Candidate::Log(id, path)));
             }
         }
+        let mut failure = None;
         let mut unsupported = 0;
         for (id, path) in unimported_records(&dir, &refuse)? {
             let record = match self.read_unimported(&path, id) {
@@ -413,7 +422,14 @@ impl SessionStore {
                     unsupported += 1;
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error @ SessionStoreError::Io(_)) => return Err(error),
+                Err(error) => {
+                    tracing::warn!(path = %path.display(), %error, "skipping a session record that cannot be read");
+                    if !matches!(error, SessionStoreError::NotFound { .. }) {
+                        failure.get_or_insert(error);
+                    }
+                    continue;
+                }
             };
             if matches!(record.session.kind(), SessionKind::Root { .. })
                 && record.origin.workspace_root() == self.origin.workspace_root()
@@ -423,7 +439,6 @@ impl SessionStore {
         }
         // Stable: of equal times, a log (scanned first) wins over a record.
         candidates.sort_by(|(a, _), (b, _)| b.cmp(a));
-        let mut failure = None;
         for (_, candidate) in candidates {
             match candidate {
                 Candidate::Record(record) => return Ok(Some(*record)),
@@ -431,7 +446,9 @@ impl SessionStore {
                     Ok((_, record)) => return Ok(Some(record)),
                     Err(error) => {
                         tracing::warn!(path = %path.display(), %error, "skipping a session log that does not replay");
-                        failure.get_or_insert(error);
+                        if !matches!(error, SessionStoreError::NotFound { .. }) {
+                            failure.get_or_insert(error);
+                        }
                     }
                 },
             }
