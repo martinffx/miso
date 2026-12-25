@@ -5,14 +5,21 @@ use crate::agent::shell::{Containment, Justification, ShellErrorCode, ShellParse
 use crate::agent::shell_permissions::Verdict;
 use std::path::PathBuf;
 
-/// Which backend can sandbox a call here, found once by probing it.
+/// A backend that works here.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Availability {
+pub(crate) enum Backend {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Seatbelt,
     /// The absolute path of the `bwrap` the probe ran; the spawn runs the same one.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Bubblewrap(PathBuf),
+}
+
+/// Whether any backend can sandbox a call here, found once by probing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Availability {
+    Available(Backend),
+    /// Why none works.
     Unavailable(String),
 }
 

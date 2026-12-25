@@ -3,7 +3,7 @@
 use super::*;
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::agent::tools::sandbox::launch::ShellSandbox;
-use crate::agent::tools::sandbox::plan::Availability;
+use crate::agent::tools::sandbox::plan::{Availability, Backend};
 use crate::agent::tools::sandbox::policy::SandboxPolicy;
 use crate::config::{DirectoryTrust, SandboxMode};
 use crate::tool::ToolContext;
@@ -68,7 +68,10 @@ async fn gate_of(
 }
 
 fn active(root: &Path, mode: SandboxMode) -> ShellTool {
-    tool(root, sandbox(mode, Availability::Seatbelt, root))
+    tool(
+        root,
+        sandbox(mode, Availability::Available(Backend::Seatbelt), root),
+    )
 }
 
 #[tokio::test]
@@ -123,7 +126,11 @@ async fn an_unsandboxed_request_always_reaches_the_user_with_no_offer() {
 #[tokio::test]
 async fn an_unsandboxed_request_without_an_active_sandbox_is_a_tool_input_error() {
     let root = tempfile::tempdir().unwrap();
-    let off = sandbox(SandboxMode::Off, Availability::Seatbelt, root.path());
+    let off = sandbox(
+        SandboxMode::Off,
+        Availability::Available(Backend::Seatbelt),
+        root.path(),
+    );
     let missing = sandbox(
         SandboxMode::On,
         Availability::Unavailable("no bwrap".into()),
@@ -146,7 +153,11 @@ async fn an_off_sandbox_gates_exactly_as_before() {
     let root = tempfile::tempdir().unwrap();
     let tool = Arc::new(tool(
         root.path(),
-        sandbox(SandboxMode::Off, Availability::Seatbelt, root.path()),
+        sandbox(
+            SandboxMode::Off,
+            Availability::Available(Backend::Seatbelt),
+            root.path(),
+        ),
     ));
     let approval = gate_of(tool.clone(), json!({"command": "rm x"}))
         .await
@@ -169,18 +180,21 @@ fn the_definition_tells_the_truth_for_each_mode() {
             .definition()
             .clone()
     };
-    let on = definition(SandboxMode::On, Availability::Seatbelt);
+    let on = definition(SandboxMode::On, Availability::Available(Backend::Seatbelt));
     assert!(on.parameters["properties"]["unsandboxed"].is_object());
     assert!(!on.description.contains(STALE));
     assert!(on.description.contains("without user approval"));
 
-    let prompt = definition(SandboxMode::Prompt, Availability::Seatbelt);
+    let prompt = definition(
+        SandboxMode::Prompt,
+        Availability::Available(Backend::Seatbelt),
+    );
     assert!(prompt.parameters["properties"]["unsandboxed"].is_object());
     assert!(!prompt.description.contains(STALE));
     assert!(prompt.description.contains("permission rule"));
 
     for inactive in [
-        definition(SandboxMode::Off, Availability::Seatbelt),
+        definition(SandboxMode::Off, Availability::Available(Backend::Seatbelt)),
         definition(SandboxMode::On, Availability::Unavailable("x".into())),
     ] {
         assert!(inactive.parameters["properties"]["unsandboxed"].is_null());
@@ -200,7 +214,11 @@ async fn a_child_registry_shares_the_sandbox() {
         &[],
         crate::agent::tools::ShellGate {
             permissions: ShellPermissions::prompt_always(),
-            sandbox: sandbox(SandboxMode::On, Availability::Seatbelt, root.path()),
+            sandbox: sandbox(
+                SandboxMode::On,
+                Availability::Available(Backend::Seatbelt),
+                root.path(),
+            ),
         },
     )
     .unwrap();
@@ -233,7 +251,11 @@ async fn a_yolo_refusal_errors_in_every_sandbox_mode() {
             crate::project::ClientEnv::capture(),
             &ToolLimits::default(),
             yolo_permissions(root.path()),
-            sandbox(mode, Availability::Seatbelt, root.path()),
+            sandbox(
+                mode,
+                Availability::Available(Backend::Seatbelt),
+                root.path(),
+            ),
         );
         let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
         let result = tool

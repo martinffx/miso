@@ -3,6 +3,8 @@ use crate::agent::live_session::StartupSessionMode;
 use crate::agent::live_session::attach::{Attachment, FeedHandle, Start};
 use crate::agent::protocol::Action;
 use crate::agent::replica::Replica;
+use crate::agent::tools::sandbox::plan::Availability;
+use crate::agent::tools::sandbox::policy::SandboxPolicy;
 use crate::agent::types::Session;
 use crate::auth::SecretValue;
 use crate::config::Setting;
@@ -129,7 +131,7 @@ fn seeded(config: &Config, provider: &Arc<ActiveProvider>) -> ProviderPool {
     )
 }
 
-use crate::config::{DirectoryTrust, Projects, SavedDefaults, ToolLimits, TrustKey};
+use crate::config::{DirectoryTrust, Projects, SandboxMode, SavedDefaults, ToolLimits, TrustKey};
 
 /// A config state whose Saved Defaults hold `config`'s mode, limits, read roots and shell rules.
 fn saved_as(config: &Config, path: &Path) -> ConfigState {
@@ -814,7 +816,7 @@ fn catalogs_report_the_sandbox_the_saved_mode_asks_for() {
     let f = Fixture::new();
     let status_for = |mode: SandboxMode| {
         let (host, root) = root_with_sandbox(&f, mode);
-        host.catalogs(&root.context).sandbox
+        host.catalogs(&root.context, &root.shell_sandbox).sandbox
     };
 
     assert_eq!(status_for(SandboxMode::Off), SandboxStatus::Off);
@@ -843,7 +845,9 @@ fn catalogs_carry_the_config_mcp_rules_for_the_permissions_panel() {
         )
         .unwrap();
 
-    let overview = host.catalogs(&root.context).permissions;
+    let overview = host
+        .catalogs(&root.context, &root.shell_sandbox)
+        .permissions;
 
     let rules: Vec<_> = overview
         .config_mcp
@@ -873,41 +877,35 @@ fn a_roots_shell_tool_advertises_unsandboxed_only_while_a_sandbox_is_active() {
     assert_eq!(advertises(SandboxMode::On), works);
 }
 
+fn active(mode: SandboxMode, backend: Backend) -> ShellSandbox {
+    let policy = || Ok(SandboxPolicy::for_test("/work", &["/work"], &[], &[], None));
+    ShellSandbox::new(mode, Availability::Available(backend), policy).unwrap()
+}
+
 #[test]
 fn the_status_names_the_backend_and_mode_while_a_sandbox_is_active() {
     assert_eq!(
-        sandbox_status(SandboxMode::On, || Some(Availability::Seatbelt)),
+        sandbox_status(&active(SandboxMode::On, Backend::Seatbelt)),
         SandboxStatus::On(SandboxBackend::Seatbelt)
     );
+    let bwrap = Backend::Bubblewrap("/usr/bin/bwrap".into());
     assert_eq!(
-        sandbox_status(SandboxMode::Prompt, || Some(Availability::Bubblewrap(
-            "/usr/bin/bwrap".into()
-        ))),
+        sandbox_status(&active(SandboxMode::Prompt, bwrap)),
         SandboxStatus::Prompt(SandboxBackend::Bubblewrap)
     );
 }
 
 #[test]
 fn the_status_carries_why_no_backend_works() {
-    for mode in [SandboxMode::On, SandboxMode::Prompt] {
-        assert_eq!(
-            sandbox_status(mode, || Some(Availability::Unavailable("no bwrap".into()))),
-            SandboxStatus::Unavailable("no bwrap".into())
-        );
-    }
+    assert_eq!(
+        sandbox_status(&ShellSandbox::Unavailable("no bwrap".into())),
+        SandboxStatus::Unavailable("no bwrap".into())
+    );
 }
 
 #[test]
-fn the_status_is_off_without_probing_when_the_mode_is_off() {
-    let never = || -> Option<Availability> { panic!("off reads no probe") };
-    assert_eq!(sandbox_status(SandboxMode::Off, never), SandboxStatus::Off);
-}
-
-#[test]
-fn the_status_is_off_while_no_root_has_probed() {
-    for mode in [SandboxMode::On, SandboxMode::Prompt] {
-        assert_eq!(sandbox_status(mode, || None), SandboxStatus::Off);
-    }
+fn the_status_of_an_off_sandbox_is_off() {
+    assert_eq!(sandbox_status(&ShellSandbox::Off), SandboxStatus::Off);
 }
 
 /// What the root's Shell Tool tells the model, when a Sandbox is active for `launch`.
