@@ -207,6 +207,29 @@ fn the_root_and_its_ancestors_under_a_write_root_are_self_bound_before_the_read_
 }
 
 #[test]
+fn the_ancestors_of_a_protected_path_outside_the_root_are_self_bound_under_a_write_root() {
+    // A worktree: the git common dir belongs to a checkout beside the root, both under /tmp.
+    let policy = SandboxPolicy::for_test("/tmp/ws/repo", &["/tmp"], &[], &[], None)
+        .with_protected_for_test(ProtectedPaths::for_test(&["/tmp/main/.git"], &[]));
+
+    let args = strings(&argv(
+        &policy,
+        None,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "true".as_ref(),
+    ));
+
+    let tmp = position(&args, &["--bind-try", "/tmp", "/tmp"]);
+    let main = position(&args, &["--bind-try", "/tmp/main", "/tmp/main"]);
+    let ro_git = position(
+        &args,
+        &["--ro-bind-try", "/tmp/main/.git", "/tmp/main/.git"],
+    );
+    assert!(tmp < main && main < ro_git);
+}
+
+#[test]
 fn a_missing_git_dir_gets_an_empty_read_only_directory() {
     let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], None)
         .with_protected_for_test(ProtectedPaths::for_test(&[], &["/r/.git", "/r/.miso"]));
