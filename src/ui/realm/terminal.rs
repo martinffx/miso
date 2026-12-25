@@ -281,7 +281,6 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
             if area != self.viewport_area {
                 self.viewport_area = area;
                 self.terminal.resize(area)?;
-                self.terminal.clear()?;
             }
             self.terminal.draw(render)?;
             return Ok(());
@@ -450,12 +449,9 @@ fn give_back_modes(
     pop_keyboard_flags: bool,
 ) -> io::Result<()> {
     let before = match alternate {
+        AlternateScreen::Stay => Ok(()),
         AlternateScreen::LeaveBeforePop => ratatui::crossterm::execute!(out, LeaveAlternateScreen),
-        AlternateScreen::Stay | AlternateScreen::LeaveAfterPop => Ok(()),
-    };
-    let mouse = match alternate {
         AlternateScreen::LeaveAfterPop => ratatui::crossterm::execute!(out, Print(RELEASE_MOUSE)),
-        AlternateScreen::Stay | AlternateScreen::LeaveBeforePop => Ok(()),
     };
     let keyboard = if pop_keyboard_flags {
         ratatui::crossterm::execute!(out, PopKeyboardEnhancementFlags)
@@ -470,7 +466,6 @@ fn give_back_modes(
     let cursor = ratatui::crossterm::execute!(out, ratatui::crossterm::cursor::Show);
     let raw_mode = terminal::disable_raw_mode();
     before
-        .and(mouse)
         .and(keyboard)
         .and(after)
         .and(paste)

@@ -124,3 +124,22 @@ Corrections approved by the human before the run started, then Unattended Decisi
 - **Answer:** `RealmTerminal` holds one private `Surface` (`Inline`, `Inspection { root }` or `Fullscreen`) in place of its `DisplayMode` and `root_viewport`. `DisplayMode` is still what a launch and `restore_terminal_modes` take. This rewrites `set_inspection`, which Scrollback Mode uses, with the same writes in the same order.
 - **Why:** ADR-0003, decision 2: Fullscreen Mode never has a saved root viewport, but the two fields allowed it. Scrollback Mode is frozen in what it does, and `inspection_tests.rs` passes unmodified.
 - **Source:** Finish review round 1, PR 3
+
+## `terminal.rs`: a resize asks for the cursor, and an unanswered query ends the UI
+
+- **Answer:** the whole-screen branch of `draw_with_height` no longer calls `clear` after `resize`. Scrollback Mode's Subagent view shares it, so on a resize it no longer sends a second clear and a cursor move. The drawn rows do not change.
+- **Why:** ratatui's `resize` already clears and forces a full repaint. `clear` first waits up to two seconds for the cursor's position, and an error there ends the run loop. `design.md`, Scope, allows bug fixes in Scrollback Mode, and `inspection_tests.rs` passes unmodified. T7's "Scrollback Mode bytes are unchanged" holds apart from this.
+- **Source:** Finish follow-up pass, PR 3
+
+## T6: the fullscreen row said "Applies on restart", which `/restart` does not do
+
+- **Answer:** the row, `docs/usage.md` and the Storybook mock say "Applies the next time miso starts". The other rows keep their text. T17's row says that it applies at quit.
+- **Why:** `/restart` restarts only the Daemon and `/reload` keeps the launch mode, so a user who followed the old text saw no change. The meaning in `design.md`, Settings, is the same: the mode never changes mid-run.
+- **Source:** Finish follow-up pass, PR 3
+
+## PR 3 follow-up pass: minor findings left as they are
+
+- **`run/tests/fullscreen.rs`, Transcript behaviour tested through `UiHarness`:** left. `plan.json` asks for harness coverage, and moving passing tests gains nothing.
+- **`terminal/fullscreen_tests.rs`, `quit_alone_releases_the_mouse` overlaps the quit-then-drop test:** left. One shows that quitting does the work, the other that `Drop` adds nothing.
+- **`run.rs`, no test for the Scrollback Mode guard on leaving a lost Subagent:** left. A test would pin the behaviour that miso-6s35 asks the human to decide.
+- **Source:** Finish follow-up pass, PR 3

@@ -2,9 +2,8 @@
 //! under the startup banner and a Subagent's under its prompt. Fullscreen Mode draws both, and
 //! keeps the bottom row for the follow control; Scrollback Mode draws a Subagent's alone.
 
-use crate::agent::types::{ItemId, Session, Turn};
-use crate::identity::{Same, same_map, same_vec_by};
-use crate::tool::context::ToolProgress;
+use crate::agent::types::Session;
+use crate::identity::{same_map, same_vec_by};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{SubmissionSource, awaiting, child};
 use crate::ui::store::screen::{Keys, Screen, current};
@@ -59,31 +58,14 @@ struct Pane {
     /// Whether a reasoning item is running, scanned once per turns vector.
     needs_tick: TickReprojectionMemo,
     /// What the view showed when it was held: more than that is new activity.
-    held_since: Option<Output>,
+    held_since: Option<Session>,
 }
 
-/// What a Session has put out, in persistent clones that cost nothing to keep.
-#[derive(Clone)]
-struct Output {
-    turns: imbl::Vector<Arc<Turn>>,
-    /// The live output of running tools, which no turn carries.
-    tool_progress: imbl::HashMap<ItemId, Arc<ToolProgress>>,
-}
-
-impl Output {
-    fn of(session: &Session) -> Self {
-        Self {
-            turns: session.turns().clone(),
-            tool_progress: session.live().tool_progress().clone(),
-        }
-    }
-}
-
-impl Same for Output {
-    fn same(&self, other: &Self) -> bool {
-        same_vec_by(&self.turns, &other.turns, Arc::ptr_eq)
-            && same_map(&self.tool_progress, &other.tool_progress)
-    }
+/// Whether `now` has put out more than `since`: a turn, or the live output of a running tool,
+/// which no turn carries.
+fn new_output(since: &Session, now: &Session) -> bool {
+    !same_vec_by(since.turns(), now.turns(), Arc::ptr_eq)
+        || !same_map(since.live().tool_progress(), now.live().tool_progress())
 }
 
 #[derive(Clone)]
@@ -92,7 +74,7 @@ struct Drawn {
     viewed: Option<Uuid>,
     /// Rows of the transcript, without the follow control.
     height: u16,
-    output: Output,
+    session: Session,
     /// The held Position the draw showed to the end, which the next Tick turns into `Latest`.
     reached_end: Option<Position>,
     /// Where the pointer reaches the view, follow control included; empty in Scrollback Mode and
@@ -161,7 +143,7 @@ impl Transcript {
         };
         let to = layout.scroll(from, drawn.height, rows);
         if from == Position::Latest {
-            pane.held_since = Some(drawn.output);
+            pane.held_since = Some(drawn.session);
         }
         self.read_from(to);
     }
@@ -274,7 +256,7 @@ impl Component for Transcript {
         else {
             return;
         };
-        let output = Output::of(&props.session);
+        let session = props.session.clone();
         // Fullscreen Mode keeps the bottom row for the follow control.
         let height = area.height - u16::from(fullscreen);
         let layout = pane.cache.lay_out(props);
@@ -292,7 +274,7 @@ impl Component for Transcript {
         if fullscreen {
             let control = match &pane.held_since {
                 _ if !held || reached_end => FollowControl::Following,
-                Some(since) if !since.same(&output) => FollowControl::NewActivity,
+                Some(since) if new_output(since, &session) => FollowControl::NewActivity,
                 _ => FollowControl::BackToBottom,
             };
             let row = Rect {
@@ -306,7 +288,7 @@ impl Component for Transcript {
         self.drawn = Some(Drawn {
             viewed,
             height,
-            output,
+            session,
             reached_end: reached_end.then_some(position),
             pointer,
             control: clickable,

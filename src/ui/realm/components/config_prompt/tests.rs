@@ -616,7 +616,7 @@ fn the_fullscreen_row_saves_and_says_it_applies_on_restart() {
         .position(|line| line.contains("fullscreen: off"))
         .expect("the fullscreen row is drawn");
     assert!(
-        shows(&screen[at..at + 2], "Applies on restart."),
+        shows(&screen[at..at + 2], "Applies the next time miso starts."),
         "{screen:?}"
     );
 

@@ -425,6 +425,17 @@ fn a_viewed_child_the_root_no_longer_lists_gives_way_to_main() {
 }
 
 #[test]
+fn the_permissions_panel_over_a_child_closes_onto_the_child() {
+    let mut harness = viewing_a_child(DisplayMode::Fullscreen);
+    harness.open_permissions();
+    harness.frame();
+
+    harness.key(Key::Esc);
+
+    assert!(harness.model.screen().viewed().is_some());
+}
+
+#[test]
 fn scrollback_mode_keeps_its_child_view() {
     let mut harness = viewing_a_child(DisplayMode::Scrollback);
     let latest = harness.frame();

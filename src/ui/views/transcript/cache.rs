@@ -55,18 +55,12 @@ impl TranscriptCache {
     /// The rows that come before everything the Session says: the startup banner.
     pub(crate) fn set_banner(&mut self, lines: Vec<Line<'static>>) {
         // A banner row is one unwrapped row at any width, so it is laid out here, once.
-        let banner = (!lines.is_empty()).then(|| {
-            let block = TurnBlock {
-                item: None,
-                lines: lines.into_iter().map(|line| clipped(line.spans)).collect(),
-                joined: false,
-            };
-            Block::new(block, 0)
-        });
-        self.blocks = Blocks {
-            banner,
-            ..Blocks::default()
+        let block = TurnBlock {
+            item: None,
+            lines: lines.into_iter().map(|line| clipped(line.spans)).collect(),
+            joined: false,
         };
+        self.blocks.banner = Some(Block::new(block, 0));
         self.laid = Memo::default();
     }
 

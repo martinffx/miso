@@ -409,7 +409,7 @@ impl ConfigPrompt {
                             SettingKey::Fullscreen,
                             "fullscreen",
                             on_off_name(saved.fullscreen).to_owned(),
-                            Some(RESTART),
+                            Some("Applies the next time miso starts."),
                         ),
                     ],
                     Vec::new(),

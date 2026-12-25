@@ -205,8 +205,8 @@ _Avoid_: Editor, task tracker.
 
 **Checklist Full View**:
 The read-only view showing all Todos in saved order with wrapped descriptions.
-The key bound to the Checklist toggle (Ctrl+T by default) switches between Focus and Full Views; Page Up/Page Down page through the
-Full View while the Composer keeps focus.
+The key bound to the Checklist toggle (Ctrl+T by default) switches between Focus and Full Views while the
+Composer keeps focus.
 _Avoid_: Checklist navigation focus.
 
 **Activity Row**:
@@ -324,7 +324,7 @@ _Avoid_: Persistent settings screen, Agent control.
 - A Transcript follows the latest output until PgUp, or in Fullscreen Mode the wheel, holds it, which keeps the same text at the top through new output and a resize. A held view follows again as soon as it reaches the end, whatever brought it there (PgDn, the wheel, a larger window, showing less tool detail, a new Session), and when a message is sent or the Follow Control is clicked. A Subagent's view opens at its latest output; main keeps its place while one is viewed.
 - In Fullscreen Mode the wheel and a click reach the Transcript whoever has the keys, a prompt included, but not under a Modal or the permissions panel.
 - In Fullscreen Mode, Esc on a held view follows again and does nothing else, before it leaves the Agent List or a child's view, closes a Shell Draft or cancels work. A Modal, a Composer Picker, a Pending Prefix and a prompt keep their own Esc; Ctrl-C is not affected.
-- A Subagent that finishes while not viewed leaves the rows; Native Scrollback gets one line with the outcome of each finished Assignment.
+- A Subagent that finishes while not viewed leaves the rows; main's Transcript, or Native Scrollback in Scrollback Mode, gets one line with the outcome of each finished Assignment.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
 - Prompts keep immutable Session ownership. A prompt replaces the Composer and has the keyboard while shown; the Composer keeps its draft and gets the keyboard back when the prompt goes. Queue simultaneous prompts by Waiting Session in the order each first had something waiting; each decision takes effect on its own. A key the prompt does not bind is dropped, never typed into the Composer.
 
@@ -332,10 +332,9 @@ _Avoid_: Persistent settings screen, Agent control.
 - Insert session-scoped restored User Item text in original order before any newer draft, separated by blank lines. Deduplicate by Session ID and Turn ID, and buffer restoration while submission acknowledgment is pending. Acknowledge restoration only after insertion; the resulting Composer text is then an ordinary unsaved draft.
 - Pending submission and File Reference preparation count as active work for Ctrl-C. Show `Reading files...` during materialization, including preparation continuing after a Provider error.
 - Only Done User Blocks may enter Native Scrollback. An unaccepted User Block closes the stable prefix, so later lines cannot commit ahead of it. User-owned read Tool Items remain hidden.
-- The Viewport grows to fit uncommitted Rendered Session Lines, reserving space for the Composer, Checklist, Activity Row, Status Bar, and Mode Line. At terminal height it follows the newest lines without committing the hidden lines. It shrinks as content commits or is removed, retaining a one-row minimum Stream Section.
-- Checklist view and paging are local UI state. Resume, clearing, and approval
-  start the Focus View. Replacements reset paging;
-  unrelated Session changes preserve it. Neither view edits Todos or changes Composer
+- In Scrollback Mode the Viewport grows to fit uncommitted Rendered Session Lines, reserving space for the Composer, Checklist, Activity Row, Status Bar, and Mode Line. At terminal height it follows the newest lines without committing the hidden lines. It shrinks as content commits or is removed, retaining a one-row minimum Stream Section.
+- The Checklist view is local UI state. Resume, clearing, and approval
+  start the Focus View; unrelated Session changes preserve it. Neither view edits Todos or changes Composer
   typing, paste, arrow-key, or Esc behavior.
 
 ## Diagram
@@ -370,7 +369,7 @@ Domain expert: "No. The UI renders a `Session Projection`; the `Agent` owns the 
 
 Developer: "What stays visible after Miso exits?"
 
-Domain expert: "The committed portion in `Native Scrollback`, not the live `Viewport`."
+Domain expert: "In Scrollback Mode, the committed portion in `Native Scrollback`, not the live `Viewport`. In Fullscreen Mode, only the exit summary."
 
 Developer: "What is the stream showing?"
 
