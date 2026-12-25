@@ -7,6 +7,10 @@ BLAZE := $(if $(CI),,$(shell command -v blaze >/dev/null 2>&1 && blaze --version
 help: ## Show available commands
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z_-]+:.*## / { printf "  make %-10s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 
+# CI has no macOS job, so the Seatbelt tests run here. Set MISO_REQUIRE_SANDBOX=0 to skip them.
+ifeq ($(shell uname -s),Darwin)
+test: export MISO_REQUIRE_SANDBOX ?= 1
+endif
 test: ## Run tests
 	$(if $(BLAZE),$(BLAZE) test,cargo test --locked --workspace)
 
