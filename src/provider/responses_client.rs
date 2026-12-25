@@ -34,7 +34,6 @@ pub(crate) use request::{RESPONSES_BODY_FIELDS, ResponsesRequest, build_request}
 #[cfg(test)]
 pub(crate) use crate::provider::sse::{MAX_SSE_BUFFER_BYTES, SseMessage, parse_sse_message};
 #[cfg(test)]
-#[cfg(test)]
 pub(crate) use events::parse_response_event;
 #[cfg(test)]
 pub(crate) use request::{

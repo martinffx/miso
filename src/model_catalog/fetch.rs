@@ -4,12 +4,13 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use super::{Catalog, CatalogError, ModelCatalog};
 use crate::config::ModelNames;
+use crate::fs_private::write_atomically;
 
 const CATALOG_URL: &str = "https://models.dev/api.json";
 const CACHE_FILE: &str = "models-dev.json";
@@ -145,19 +146,6 @@ where
     if let Err(error) = write_atomically(cache_path, &bytes) {
         tracing::warn!(%error, path = %cache_path.display(), "model catalog cache write failed");
     }
-    Ok(())
-}
-
-fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    temp.write_all(bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist(path).map_err(|error| error.error)?;
     Ok(())
 }
 
