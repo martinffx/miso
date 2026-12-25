@@ -41,6 +41,10 @@ pub enum RpcError {
     InvalidParams(String),
     #[error(transparent)]
     Server(ServerError),
+    /// A refusal this build does not know, from a newer peer: an unknown code, or a
+    /// `ServerError` it cannot read.
+    #[error("{message}")]
+    Other { code: i64, message: String },
 }
 
 /// `RpcError` as JSON-RPC writes it.
@@ -55,6 +59,7 @@ struct WireError {
 impl Serialize for RpcError {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let (code, data) = match self {
+            Self::Other { code, .. } => (*code, None),
             Self::Parse(_) => (PARSE_ERROR, None),
             Self::InvalidRequest(_) => (INVALID_REQUEST, None),
             Self::MethodNotFound(_) => (METHOD_NOT_FOUND, None),
@@ -75,7 +80,6 @@ impl Serialize for RpcError {
 
 impl<'de> Deserialize<'de> for RpcError {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::Error;
         let WireError {
             code,
             message,
@@ -88,11 +92,11 @@ impl<'de> Deserialize<'de> for RpcError {
             INVALID_REQUEST => Self::InvalidRequest(detail("invalid request: ")),
             METHOD_NOT_FOUND => Self::MethodNotFound(detail("method not found: ")),
             INVALID_PARAMS => Self::InvalidParams(detail("invalid params: ")),
-            SERVER_ERROR => {
-                let data = data.ok_or_else(|| Error::missing_field("data"))?;
-                Self::Server(serde_json::from_value(data).map_err(Error::custom)?)
-            }
-            other => return Err(Error::custom(format!("unknown error code {other}"))),
+            SERVER_ERROR => match data.map(serde_json::from_value) {
+                Some(Ok(error)) => Self::Server(error),
+                _ => Self::Other { code, message },
+            },
+            _ => Self::Other { code, message },
         })
     }
 }
