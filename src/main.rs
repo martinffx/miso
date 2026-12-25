@@ -410,17 +410,18 @@ fn run_daemon(
     // the runtime may drop before a task of `rmcp` runs. This signals each server's process group
     // and does not wait for it.
     miso::mcp::stop_all_servers();
-    let stop = stopped.inspect_err(|e| tracing::error!(error = %e, "daemon failed"))?;
-    if let miso::daemon::Stop::Signal(signal) = stop {
+    let stopped = stopped.inspect_err(|e| tracing::error!(error = %e, "daemon failed"));
+    if let Ok(miso::daemon::Stop::Signal(signal)) = stopped {
         // A crash-only stop: no drain, no waiting for the runtime's tasks. `lock` stays held
         // until the process is gone.
         flush_tracing();
         std::process::exit(128 + signal);
     }
-    // Idle exit: the socket is gone, so free the lock now for the next Daemon rather than after
-    // the runtime drops.
+    // Idle exit or failure: the Daemon no longer serves, so free the lock now for the next one
+    // rather than after the runtime ends.
     drop(lock);
-    Ok(())
+    miso::daemon::end_runtime(runtime);
+    stopped.map(drop)
 }
 
 #[cfg(test)]
