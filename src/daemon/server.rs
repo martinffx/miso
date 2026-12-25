@@ -25,6 +25,10 @@
 //! `shutdown` is answered, and then the Daemon is told to stop as a signal stops it
 //! (`Server::shutdown_requested`).
 //!
+//! A message over the line limit is not sent: an answer is replaced by an error for the same
+//! request, and an update by `Lagged` for the root, ending the follow. A Snapshot that is too big
+//! ends the follow as well, for the Client never got what the updates would apply to.
+//!
 //! `/clear` is the one request the Server answers itself: the root is shared, so resetting it in
 //! place would detach every Client. The caller moves to a fresh root instead (US-5a).
 
@@ -50,8 +54,9 @@ use crate::file_search::{FileReferenceSearchOptions, discover_file_references};
 use crate::git_snapshot;
 use crate::project::ClientEnv;
 use crate::protocol::{
-    AttachParams, ClientCall, ClientMessage, HelloResult, OpenParams, Opened, Reader, ReloadParams,
-    RequestParams, RpcError, ServerError, ServerMessage, ServerResult, SessionsParams, Writer,
+    AttachParams, ClientCall, ClientMessage, HelloResult, MAX_LINE_BYTES, OpenParams, Opened,
+    Reader, ReloadParams, RequestParams, RpcError, SendError, ServerError, ServerMessage,
+    ServerResult, SessionsParams, Update, Writer,
 };
 
 mod attach;
@@ -72,13 +77,20 @@ const MAX_IN_FLIGHT: usize = 256;
 pub(crate) struct Server {
     registry: SessionRegistry,
     shutdown: Arc<Notify>,
+    /// The longest line written to a Client.
+    max_line: usize,
 }
 
 impl Server {
     pub(crate) fn new(registry: SessionRegistry) -> Self {
+        Self::with_max_line(registry, MAX_LINE_BYTES)
+    }
+
+    pub(crate) fn with_max_line(registry: SessionRegistry, max_line: usize) -> Self {
         Self {
             registry,
             shutdown: Arc::default(),
+            max_line,
         }
     }
 
@@ -98,7 +110,7 @@ impl Server {
         W: AsyncWrite + Unpin,
     {
         let mut reader = Reader::<R, ClientMessage>::new(reader);
-        let mut writer = Writer::new(writer);
+        let mut writer = Writer::with_max_line(writer, self.max_line);
         let mut serving = Serving::new(&self.registry);
         loop {
             let accepting = serving.pending.len() < MAX_IN_FLIGHT;
@@ -119,7 +131,7 @@ impl Server {
                 }
             };
             if let Some(response) = response {
-                writer.send(&response).await?;
+                serving.write(&mut writer, response).await?;
             }
             if serving.shutdown_asked {
                 // The answer is written: the Daemon may go.
@@ -166,6 +178,38 @@ impl<'a> Serving<'a> {
             follow: None,
             shutdown_asked: false,
         }
+    }
+
+    /// Writes `message`, or what stands in for it when it is over the line limit.
+    async fn write<W: AsyncWrite + Unpin>(
+        &mut self,
+        writer: &mut Writer<W>,
+        message: ServerMessage,
+    ) -> io::Result<()> {
+        match writer.send(&message).await {
+            Ok(()) => return Ok(()),
+            Err(SendError::Io(error)) => return Err(error),
+            Err(SendError::TooLong) => {}
+        }
+        // Updates, and the Snapshot that starts them, are only of the open root.
+        if matches!(
+            message,
+            ServerMessage::SessionUpdate { .. }
+                | ServerMessage::Result {
+                    result: ServerResult::Snapshot(_),
+                    ..
+                }
+        ) {
+            self.follow = None;
+        }
+        let root = match &self.stage {
+            Stage::Open(attached) => Some(attached.session_id()),
+            Stage::Fresh | Stage::Greeted => None,
+        };
+        writer
+            .send(&stand_in(message, root))
+            .await
+            .map_err(io::Error::other)
     }
 
     /// The response to `message`, or `None` when it is queued in `pending` for later.
@@ -375,6 +419,33 @@ impl<'a> Serving<'a> {
             }
         }));
         None
+    }
+}
+
+/// What is sent instead of `message`, which is over the line limit. An update becomes `Lagged`
+/// for `root`, whichever Session it was about, because Clients attach again only for the root.
+fn stand_in(message: ServerMessage, root: Option<Uuid>) -> ServerMessage {
+    let too_long = || {
+        RpcError::Server(ServerError::Io {
+            message: "the answer is over the line limit".into(),
+        })
+    };
+    match message {
+        ServerMessage::Result { id, .. } => {
+            tracing::warn!(%id, "an answer is over the line limit");
+            ServerMessage::error(Some(id), too_long())
+        }
+        ServerMessage::Error { id, .. } => {
+            tracing::warn!(?id, "an error is over the line limit");
+            ServerMessage::error(id, too_long())
+        }
+        ServerMessage::SessionUpdate { session_id, .. } => {
+            tracing::warn!(%session_id, "an update is over the line limit");
+            ServerMessage::SessionUpdate {
+                session_id: root.unwrap_or(session_id),
+                update: Update::Lagged,
+            }
+        }
     }
 }
 

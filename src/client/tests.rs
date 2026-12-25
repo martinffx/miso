@@ -800,6 +800,28 @@ fn a_message_that_cannot_be_serialised_leaves_the_connection_open() {
 }
 
 #[test]
+fn a_line_over_the_limit_is_refused_and_leaves_the_connection_open() {
+    let (ours, daemon) = UnixStream::pair().unwrap();
+    let request_id = Uuid::new_v4();
+    let fits = serde_json::to_vec(&hello(request_id)).unwrap().len();
+    let mut client = Client::with_limits(ours, SHORT_WRITE_TIMEOUT, fits).unwrap();
+    let too_long = ClientMessage {
+        id: Uuid::new_v4(),
+        call: ClientCall::Sessions(SessionsParams {
+            cwd: Some("x".repeat(fits).into()),
+        }),
+    };
+
+    let error = client.send(&too_long).unwrap_err();
+    client.send(&hello(request_id)).unwrap();
+
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
+    let mut line = String::new();
+    BufReader::new(daemon).read_line(&mut line).unwrap();
+    assert_eq!(Incoming::parse(&line), Ok::<_, Fault>(hello(request_id)));
+}
+
+#[test]
 fn a_connection_the_daemon_already_closed_is_still_taken() {
     let (ours, daemon) = UnixStream::pair().unwrap();
     drop(daemon);

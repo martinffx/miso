@@ -136,18 +136,29 @@ pub enum Inbound {
 
 /// The write end of the socket. Dropping it closes the connection: that ends the reader thread
 /// and tells the Daemon this Client left.
-struct Socket(UnixStream);
+struct Socket {
+    stream: UnixStream,
+    /// The longest line the Daemon reads.
+    max_line: usize,
+}
 
 impl Socket {
     /// Writes `message` as one line. A failed write closes the connection, because a half-written
     /// line cannot be continued: the reader thread then reports `Disconnected`. A message that
-    /// cannot be serialised writes nothing and leaves the connection open.
+    /// cannot be serialised, or is over the line limit, writes nothing and leaves the connection
+    /// open.
     fn write_line(&mut self, message: &ClientMessage) -> io::Result<()> {
         let mut line = serde_json::to_vec(message).map_err(io::Error::other)?;
+        if line.len() > self.max_line {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the message is over the line limit",
+            ));
+        }
         line.push(b'\n');
-        let written = self.0.write_all(&line);
+        let written = self.stream.write_all(&line);
         if written.is_err() {
-            let _ = self.0.shutdown(std::net::Shutdown::Both);
+            let _ = self.stream.shutdown(std::net::Shutdown::Both);
         }
         written
     }
@@ -155,7 +166,7 @@ impl Socket {
 
 impl Drop for Socket {
     fn drop(&mut self) {
-        let _ = self.0.shutdown(std::net::Shutdown::Both);
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -219,6 +230,10 @@ impl Client {
     }
 
     fn with_write_timeout(stream: UnixStream, timeout: Duration) -> io::Result<Self> {
+        Self::with_limits(stream, timeout, MAX_LINE_BYTES)
+    }
+
+    fn with_limits(stream: UnixStream, timeout: Duration, max_line: usize) -> io::Result<Self> {
         // macOS refuses options on a socket the Daemon has already closed. Nothing can block on
         // such a socket, and failing here would hide the close from the connect that retries it.
         match stream.set_write_timeout(Some(timeout)) {
@@ -231,7 +246,7 @@ impl Client {
             .name("miso-client-reader".into())
             .spawn(move || read_messages(reader, &inbox_tx))?;
         Ok(Self {
-            writer: Socket(stream),
+            writer: Socket { stream, max_line },
             inbox,
         })
     }
