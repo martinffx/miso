@@ -35,7 +35,7 @@ fn lists_the_write_roots_and_files_from_the_client_env() {
     let policy = policy(
         &root,
         &env(&[("HOME", &home), ("TMPDIR", &tmp)]),
-        &base.join("auth.json"),
+        &base.join("data/auth.json"),
     );
 
     let mut expected = vec![
@@ -197,7 +197,8 @@ fn secrets_are_tagged_by_kind_and_missing_ones_dropped() {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(home.join(".ssh")).unwrap();
     std::fs::write(home.join(".netrc"), "x").unwrap();
-    let auth = base.join("auth.json");
+    let auth = base.join("data/auth.json");
+    std::fs::create_dir(base.join("data")).unwrap();
     std::fs::write(&auth, "{}").unwrap();
 
     let policy = policy(&root, &env(&[("HOME", &home)]), &auth);
@@ -214,8 +215,8 @@ fn secrets_are_tagged_by_kind_and_missing_ones_dropped() {
             kind: SecretKind::File,
         },
         Secret {
-            path: auth,
-            kind: SecretKind::File,
+            path: base.join("data"),
+            kind: SecretKind::Dir,
         },
     ];
     expected.sort_by(|a, b| a.path.cmp(&b.path));
@@ -231,7 +232,11 @@ fn a_symlinked_secret_dir_is_listed_as_its_canonical_target() {
     }
     std::os::unix::fs::symlink(&real, home.join(".ssh")).unwrap();
 
-    let policy = policy(&root, &env(&[("HOME", &home)]), &base.join("auth.json"));
+    let policy = policy(
+        &root,
+        &env(&[("HOME", &home)]),
+        &base.join("data/auth.json"),
+    );
 
     assert!(policy.secrets().contains(&Secret {
         path: real,
@@ -244,7 +249,11 @@ fn a_secret_under_a_write_root_is_still_listed() {
     let (_guard, root) = canonical_dir();
     std::fs::create_dir(root.join(".ssh")).unwrap();
 
-    let policy = policy(&root, &env(&[("HOME", &root)]), &root.join("auth.json"));
+    let policy = policy(
+        &root,
+        &env(&[("HOME", &root)]),
+        &root.join("data/auth.json"),
+    );
 
     assert!(policy.write_roots().contains(&root));
     assert!(policy.secrets().contains(&Secret {
@@ -276,7 +285,7 @@ fn a_missing_cache_dir_is_listed_canonical_by_its_existing_parent() {
 fn without_home_there_are_no_home_entries() {
     let (_guard, root) = canonical_dir();
 
-    let policy = policy(&root, &ClientEnv::default(), &root.join("absent.json"));
+    let policy = policy(&root, &ClientEnv::default(), &root.join("absent/auth.json"));
 
     let system_tmp = Path::new("/tmp").canonicalize().unwrap();
     let mut roots = policy.write_roots().to_vec();
@@ -297,7 +306,7 @@ fn the_daemon_runtime_dir_is_a_dir_secret_even_under_a_write_root() {
     let with = SandboxPolicy::new(
         &root,
         &ClientEnv::default(),
-        &base.join("auth.json"),
+        &base.join("data/auth.json"),
         &daemon,
         DirectoryTrust::Trusted,
     )
@@ -305,7 +314,7 @@ fn the_daemon_runtime_dir_is_a_dir_secret_even_under_a_write_root() {
     let missing = SandboxPolicy::new(
         &root,
         &ClientEnv::default(),
-        &base.join("auth.json"),
+        &base.join("data/auth.json"),
         &base.join("gone"),
         DirectoryTrust::Trusted,
     )
@@ -379,7 +388,7 @@ fn an_untrusted_root_gets_a_read_only_policy_that_keeps_its_masks() {
         SandboxPolicy::new(
             &root,
             &env,
-            &base.join("auth.json"),
+            &base.join("data/auth.json"),
             &base.join("daemon"),
             trust,
         )
@@ -409,29 +418,28 @@ fn an_untrusted_root_gets_a_read_only_policy_that_keeps_its_masks() {
     );
 }
 
-/// A Miso credential file at an OS default location stays hidden when `XDG_DATA_HOME` moved the
+/// Miso's credential directory at an OS default location stays hidden when `XDG_DATA_HOME` moved the
 /// one in use, so an old login left behind is not readable either.
 #[test]
-fn miso_credential_files_at_the_default_locations_are_secrets() {
+fn miso_credential_directories_at_the_default_locations_are_secrets() {
     let (_guard, base) = canonical_dir();
     let (root, home) = (base.join("repo"), base.join("home"));
     std::fs::create_dir(&root).unwrap();
     let defaults = [
-        home.join(".local/share/miso/auth.json"),
-        home.join("Library/Application Support/miso/auth.json"),
+        home.join(".local/share/miso"),
+        home.join("Library/Application Support/miso"),
     ];
-    for file in &defaults {
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, "{}").unwrap();
+    for dir in &defaults {
+        std::fs::create_dir_all(dir).unwrap();
     }
 
     let policy = policy(&root, &env(&[("HOME", &home)]), &base.join("xdg/auth.json"));
 
-    for file in defaults {
+    for dir in defaults {
         assert!(
-            policy.secrets().iter().any(|secret| secret.path == file),
+            policy.secrets().iter().any(|secret| secret.path == dir),
             "{}",
-            file.display()
+            dir.display()
         );
     }
 }

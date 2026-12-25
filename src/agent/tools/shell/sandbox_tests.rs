@@ -18,7 +18,7 @@ fn sandbox(mode: SandboxMode, availability: Availability, root: &Path) -> Arc<Sh
             SandboxPolicy::new(
                 root,
                 &env,
-                &root.join("auth.json"),
+                &root.join("data/auth.json"),
                 &root.join("run"),
                 DirectoryTrust::Trusted,
             )
