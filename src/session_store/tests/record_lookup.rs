@@ -349,6 +349,33 @@ fn a_log_that_does_not_open_with_created_is_corrupt_and_never_read_as_its_record
     assert_eq!(store.latest().unwrap(), None);
 }
 
+#[test]
+fn latest_survives_logs_that_vanish_while_it_scans() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let good = session_record(Utc::now()).session;
+    seeded_at(&store, &good);
+    let project_dir = store.log_path(good.id()).parent().unwrap().to_path_buf();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                let path = project_dir.join(format!("{}.jsonl", Uuid::new_v4()));
+                fs::write(&path, "").unwrap();
+                fs::remove_file(&path).unwrap();
+            }
+        });
+        let found: Vec<_> = (0..500)
+            .map(|_| store.latest().map(|found| found.map(|record| record.id())))
+            .collect();
+        done.store(true, Ordering::Relaxed);
+        for result in found {
+            assert_eq!(result.unwrap(), Some(good.id()));
+        }
+    });
+}
+
 /// What a listing reads of the log: whether it has turns, and its title.
 fn probe(store: &SessionStore, session: &Session) -> (bool, Option<String>) {
     let probe = crate::session_store::log::probe_log(&store.log_path(session.id()))

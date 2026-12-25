@@ -295,8 +295,8 @@ fn resume_tolerates_a_corrupt_sibling_session_file() {
             .is_some()
     );
 
-    // The root-level lookup is unaffected by the sibling: a corrupt file still fails it.
-    assert!(store.latest().is_err());
+    // `--continue` skips the corrupt sibling too.
+    assert_eq!(store.latest().unwrap().unwrap().id(), root.id());
 }
 
 #[test]
