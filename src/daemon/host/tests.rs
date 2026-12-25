@@ -145,7 +145,6 @@ fn saved_with(config: &Config, path: &Path, projects: Projects) -> ConfigState {
         tool_limits: config.tools.limits.clone(),
         read_roots: config.permissions.read_roots.clone(),
         shell_rules: config.permissions.shell.clone(),
-        sandbox_mode: config.sandbox,
         projects,
         ..(*state.saved).clone()
     });
@@ -796,11 +795,11 @@ async fn a_root_starts_in_the_configured_mode() {
 
 /// Starts a root of a host saved with `mode`, as a Client's open does before it reads catalogs.
 fn root_with_sandbox(f: &Fixture, mode: SandboxMode) -> (Host, Root) {
-    let config = Config {
-        sandbox: mode,
-        ..Config::default()
-    };
-    let (host, provider) = f.host(&config);
+    let (host, provider) = f.host(&Config::default());
+    let mut saved = (*host.config_state().saved).clone();
+    saved.sandbox_mode = mode;
+    let key = crate::config::SettingKey::SandboxMode;
+    host.config_owner.save(key, |_, _| Ok(saved));
     let root = host
         .start_root(
             f.startup(&f.launch("work"), sh()),

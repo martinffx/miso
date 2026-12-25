@@ -1,6 +1,7 @@
 //! The call plan: what a Shell Call needs before it runs and where it runs, decided from the
 //! active Sandbox (if any), the call's containment and the Permission Rules' verdict. Pure.
 
+pub(crate) use crate::agent::shell::ActiveMode;
 use crate::agent::shell::{Containment, Justification, ShellErrorCode, ShellParseError};
 use crate::agent::shell_permissions::Verdict;
 use std::path::PathBuf;
@@ -21,15 +22,6 @@ pub(crate) enum Availability {
     Available(Backend),
     /// Why none works.
     Unavailable(String),
-}
-
-/// The modes that sandbox calls: `Off` and a missing backend have no active Sandbox at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ActiveMode {
-    /// Sandboxed without a prompt.
-    On,
-    /// Gated by the rules, then sandboxed.
-    Prompt,
 }
 
 /// Where a call runs. The spawn turns it into a command line.
