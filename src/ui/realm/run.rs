@@ -35,7 +35,7 @@ use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_tu
 #[cfg(test)]
 use crate::ui::store::turn::{TurnSummary, write_turn};
 use crate::ui::store::ui::{
-    ActiveTheme, DisplayMode, UiAction, display_mode, list_focus, quit, terminal_size,
+    ActiveTheme, DisplayMode, UiAction, display_mode, inspected, list_focus, quit, terminal_size,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 #[cfg(test)]
@@ -422,6 +422,14 @@ impl<T: MisoTerminal> Runtime<T> {
         // when it shows again.
         if screen.agent_list == AgentList::Hidden && self.ui.borrow().select(list_focus) {
             self.ui.borrow_mut().dispatch(UiAction::BlurList);
+        }
+        // A Subagent the root no longer lists is not viewed: the keys act on main, so main shows.
+        // Scrollback Mode, which is frozen, shows main without this.
+        if screen.base == Base::Root
+            && !self.writes_scrollback()
+            && self.ui.borrow().select(inspected).is_some()
+        {
+            self.ui.borrow_mut().dispatch(UiAction::Inspect(None));
         }
         self.composer_store.borrow_mut().view(screen.viewed());
         let target = match screen.keys {

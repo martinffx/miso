@@ -63,12 +63,23 @@ pub trait MisoTerminal {
     fn restore(&mut self) -> io::Result<()>;
 }
 
+/// What the terminal draws on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    /// Scrollback Mode's Viewport.
+    Inline,
+    /// A Subagent's view in Scrollback Mode, on the alternate screen, over the Viewport at `root`.
+    Inspection { root: Rect },
+    /// Fullscreen Mode, on the alternate screen for the whole run.
+    Fullscreen,
+}
+
 /// The real terminal by default; any other `Write` backend lets a test replay the output on a
 /// virtual screen.
 #[derive(Debug)]
 pub struct RealmTerminal<W: Write = io::Stdout> {
     terminal: Terminal<ScreenBackend<W>>,
-    mode: DisplayMode,
+    surface: Surface,
     /// Opens a fresh writer to the same screen, for a Terminal rebuilt after inspection.
     open: fn() -> W,
     screen: Screen,
@@ -78,7 +89,6 @@ pub struct RealmTerminal<W: Write = io::Stdout> {
     restored: bool,
     last_height: u16,
     viewport_area: Rect,
-    root_viewport: Option<Rect>,
 }
 
 impl RealmTerminal {
@@ -120,7 +130,7 @@ impl RealmTerminal {
         }
         Ok(Self {
             terminal,
-            mode: DisplayMode::Scrollback,
+            surface: Surface::Inline,
             open: io::stdout,
             screen: Screen::REAL,
             kbd_enhanced,
@@ -128,7 +138,6 @@ impl RealmTerminal {
             restored: false,
             last_height: MIN_INLINE_VIEWPORT_HEIGHT,
             viewport_area,
-            root_viewport: None,
         })
     }
 
@@ -162,7 +171,7 @@ impl<W: Write> RealmTerminal<W> {
                     viewport: Viewport::Fixed(viewport_area),
                 },
             )?,
-            mode: DisplayMode::Scrollback,
+            surface: Surface::Inline,
             open,
             screen,
             kbd_enhanced: false,
@@ -171,7 +180,6 @@ impl<W: Write> RealmTerminal<W> {
             restored: true,
             last_height: viewport_area.height,
             viewport_area,
-            root_viewport: None,
         })
     }
 
@@ -187,7 +195,7 @@ impl<W: Write> RealmTerminal<W> {
                     viewport: Viewport::Fixed(viewport_area),
                 },
             )?,
-            mode: DisplayMode::Fullscreen,
+            surface: Surface::Fullscreen,
             open,
             screen,
             kbd_enhanced: false,
@@ -195,11 +203,12 @@ impl<W: Write> RealmTerminal<W> {
             restored: false,
             last_height: height,
             viewport_area,
-            root_viewport: None,
         };
         ratatui::crossterm::execute!(
             this.terminal.backend_mut(),
             EnterAlternateScreen,
+            // A terminal that ignores the alternate screen still shows the shell's text.
+            Clear(ClearType::All),
             Print(CAPTURE_MOUSE),
             EnableBracketedPaste
         )?;
@@ -267,7 +276,7 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
         let screen_size =
             (self.screen.size)().unwrap_or((self.viewport_area.width, self.viewport_area.bottom()));
         // The whole screen is drawn, whatever height was asked for.
-        if self.mode == DisplayMode::Fullscreen || self.root_viewport.is_some() {
+        if self.surface != Surface::Inline {
             let area = Rect::new(0, 0, screen_size.0, screen_size.1);
             if area != self.viewport_area {
                 self.viewport_area = area;
@@ -299,37 +308,39 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
     }
 
     fn set_inspection(&mut self, active: bool) -> io::Result<()> {
-        // Fullscreen Mode is on the alternate screen for the whole run.
-        if self.mode == DisplayMode::Fullscreen || active == self.root_viewport.is_some() {
-            return Ok(());
+        match (self.surface, active) {
+            (Surface::Inline, true) => {
+                ratatui::crossterm::execute!(self.terminal.backend_mut(), EnterAlternateScreen)?;
+                self.surface = Surface::Inspection {
+                    root: self.viewport_area,
+                };
+                let (width, height) = (self.screen.size)()?;
+                self.viewport_area = Rect::new(0, 0, width, height);
+                self.terminal.resize(self.viewport_area)?;
+                self.terminal.clear()?;
+            }
+            (Surface::Inspection { root }, false) => {
+                ratatui::crossterm::execute!(self.terminal.backend_mut(), LeaveAlternateScreen)?;
+                self.surface = Surface::Inline;
+                let screen_size = (self.screen.size)()?;
+                self.viewport_area = next_viewport_area(root, screen_size, root.height);
+                self.preserve_rows_before_viewport_growth(
+                    scroll_rows_for_viewport_growth(root, self.viewport_area),
+                    screen_size.1,
+                )?;
+                // Ratatui resize clears the entire screen on horizontal shrink.
+                // A fresh fixed viewport preserves native root history on return.
+                self.terminal = Terminal::with_options(
+                    ScreenBackend::new((self.open)(), self.screen),
+                    TerminalOptions {
+                        viewport: Viewport::Fixed(self.viewport_area),
+                    },
+                )?;
+                self.terminal.clear()?;
+            }
+            // Already there. Fullscreen Mode is on the alternate screen for the whole run.
+            _ => {}
         }
-        if active {
-            ratatui::crossterm::execute!(self.terminal.backend_mut(), EnterAlternateScreen)?;
-            self.root_viewport = Some(self.viewport_area);
-            let (width, height) = (self.screen.size)()?;
-            self.viewport_area = Rect::new(0, 0, width, height);
-        } else if let Some(root) = self.root_viewport {
-            ratatui::crossterm::execute!(self.terminal.backend_mut(), LeaveAlternateScreen)?;
-            self.root_viewport = None;
-            let screen_size = (self.screen.size)()?;
-            self.viewport_area = next_viewport_area(root, screen_size, root.height);
-            self.preserve_rows_before_viewport_growth(
-                scroll_rows_for_viewport_growth(root, self.viewport_area),
-                screen_size.1,
-            )?;
-            // Ratatui resize clears the entire screen on horizontal shrink.
-            // A fresh fixed viewport preserves native root history on return.
-            self.terminal = Terminal::with_options(
-                ScreenBackend::new((self.open)(), self.screen),
-                TerminalOptions {
-                    viewport: Viewport::Fixed(self.viewport_area),
-                },
-            )?;
-            self.terminal.clear()?;
-            return Ok(());
-        }
-        self.terminal.resize(self.viewport_area)?;
-        self.terminal.clear()?;
         Ok(())
     }
 
@@ -342,13 +353,16 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
     }
 
     fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
-        if self.mode == DisplayMode::Fullscreen {
-            return Err(io::Error::other("Fullscreen Mode has no Native Scrollback"));
-        }
-        if self.root_viewport.is_some() {
-            return Err(io::Error::other(
-                "cannot insert root history during inspection",
-            ));
+        match self.surface {
+            Surface::Inline => {}
+            Surface::Inspection { .. } => {
+                return Err(io::Error::other(
+                    "cannot insert root history during inspection",
+                ));
+            }
+            Surface::Fullscreen => {
+                return Err(io::Error::other("Fullscreen Mode has no Native Scrollback"));
+            }
         }
         if lines.is_empty() {
             return Ok(());
@@ -377,8 +391,8 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
         if self.restored {
             return Ok(());
         }
-        let (viewport_result, alternate) = match self.mode {
-            DisplayMode::Scrollback => {
+        let (viewport_result, alternate) = match self.surface {
+            Surface::Inline | Surface::Inspection { .. } => {
                 let inspection_result = self.set_inspection(false);
                 // `set_inspection(false)` already left the alternate screen.
                 (
@@ -386,7 +400,7 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
                     AlternateScreen::Stay,
                 )
             }
-            DisplayMode::Fullscreen => (Ok(()), AlternateScreen::LeaveAfterPop),
+            Surface::Fullscreen => (Ok(()), AlternateScreen::LeaveAfterPop),
         };
         let modes_result =
             give_back_modes(self.terminal.backend_mut(), alternate, self.kbd_enhanced);

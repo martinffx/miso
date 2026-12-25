@@ -400,6 +400,30 @@ fn esc_in_a_held_child_view_follows_before_the_agent_list_and_main() {
     assert!(harness.model.screen().viewed().is_none());
 }
 
+/// A re-attach answers with a Snapshot without the viewed child, as the Daemon sends for a
+/// finished child whose Session Log it cannot read.
+fn lose_the_child(harness: &mut UiHarness) {
+    let root = harness.sessions[&harness.root.unwrap()].clone();
+    harness.model.publisher.as_mut().unwrap().replace(&root);
+}
+
+#[test]
+fn a_viewed_child_the_root_no_longer_lists_gives_way_to_main() {
+    let mut harness = viewing_a_child(DisplayMode::Fullscreen);
+    lose_the_child(&mut harness);
+
+    // `/agents` still offers the child, so picking it again is a second way in.
+    for _ in 0..2 {
+        let frame = harness.frame();
+        assert!(harness.model.screen().viewed().is_none());
+        assert!(
+            frame.lines().any(|row| row.trim() == "line 40"),
+            "the keys act on main, so main shows:\n{frame}"
+        );
+        harness.inspect_first_agent();
+    }
+}
+
 #[test]
 fn scrollback_mode_keeps_its_child_view() {
     let mut harness = viewing_a_child(DisplayMode::Scrollback);

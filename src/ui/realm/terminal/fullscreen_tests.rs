@@ -49,7 +49,7 @@ const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
 
 /// Everything a start writes, with keyboard flags.
 fn started() -> String {
-    format!("\x1b[?1049h{MOUSE_ON}\x1b[?2004h\x1b[>1u")
+    format!("\x1b[?1049h\x1b[2J{MOUSE_ON}\x1b[?2004h\x1b[>1u")
 }
 
 /// Everything a whole run writes when nothing is drawn: the mouse is released while the
@@ -220,7 +220,7 @@ fn a_start_that_fails_half_way_gives_the_shell_back() {
     let bytes = output();
     assert_eq!(
         bytes,
-        format!("\x1b[?1049h{MOUSE_ON}{MOUSE_OFF}\x1b[?1049l\x1b[?2004l\x1b[?25h")
+        format!("\x1b[?1049h\x1b[2J{MOUSE_ON}{MOUSE_OFF}\x1b[?1049l\x1b[?2004l\x1b[?25h")
     );
     assert_eq!(Shell::after(&bytes), GIVEN_BACK);
 }
@@ -273,6 +273,23 @@ fn a_resize_repaints_the_whole_screen_and_inserts_nothing() {
         parser.process(bytes.as_bytes());
         assert_eq!(shown(&parser), rows("frame", height));
     }
+}
+
+/// GNU screen by default, and tmux with `alternate-screen off`, ignore the alternate screen.
+#[test]
+fn the_first_frame_replaces_the_shells_text_where_the_alternate_screen_is_ignored() {
+    let mut parser = vt100::Parser::new(
+        NonZeroU16::new(10).unwrap(),
+        NonZeroU16::new(40).unwrap(),
+        100,
+    );
+    parser.process(["$ what the shell showed"; 10].join("\r\n").as_bytes());
+
+    let mut terminal = start(false).unwrap();
+    draw(&mut terminal, "frame");
+    parser.process(output().replace("\x1b[?1049h", "").as_bytes());
+
+    assert_eq!(shown(&parser), rows("frame", 10));
 }
 
 #[test]
