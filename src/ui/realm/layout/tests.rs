@@ -354,6 +354,16 @@ fn the_activity_row_sits_between_the_stream_and_the_composer() {
 }
 
 #[test]
+fn a_five_row_terminal_keeps_the_streams_row_under_a_running_turn() {
+    let metrics = measured(5, 1, true, None);
+    let areas = metrics.areas(Rect::new(0, 0, 80, metrics.viewport_height));
+
+    assert_eq!(areas.stream, Rect::new(0, 0, 80, 1));
+    assert_eq!(areas.activity, Rect::new(0, 1, 80, 1));
+    assert_eq!(areas.composer, Rect::new(0, 2, 80, 3));
+}
+
+#[test]
 fn a_long_draft_still_leaves_the_mode_line_its_row() {
     let metrics = measured(10, 30, false, None);
 

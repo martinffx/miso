@@ -175,8 +175,9 @@ impl Layout {
         let chunks = ratatui::layout::Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                Constraint::Length(self.transcript_height),
-                Constraint::Length(self.stream_height),
+                // One constraint, as one of the two is always 0: another, even of 0 rows,
+                // changes which bands give way when they do not all fit.
+                Constraint::Length(self.transcript_height + self.stream_height),
                 Constraint::Length(self.stream_composer_gap_height),
                 Constraint::Length(self.todo_height),
                 Constraint::Length(self.activity_height),
@@ -189,17 +190,22 @@ impl Layout {
             ])
             .split(area);
 
+        let (stream, transcript) = if self.transcript_height > 0 {
+            (Rect::default(), chunks[0])
+        } else {
+            (chunks[0], Rect::default())
+        };
         Areas {
-            transcript: chunks[0],
-            stream: chunks[1],
-            todos: chunks[3],
-            activity: chunks[4],
-            mcp: chunks[5],
-            prompt: chunks[6],
-            composer: chunks[7],
-            status: chunks[8],
-            mode_line: chunks[9],
-            agents: below_gap(chunks[10]),
+            stream,
+            transcript,
+            todos: chunks[2],
+            activity: chunks[3],
+            mcp: chunks[4],
+            prompt: chunks[5],
+            composer: chunks[6],
+            status: chunks[7],
+            mode_line: chunks[8],
+            agents: below_gap(chunks[9]),
         }
     }
 }
