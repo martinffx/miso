@@ -24,8 +24,9 @@ const HOME_SECRETS: &[&str] = &[
     ".kube",
     ".docker",
     // Miso's own credentials at the OS defaults, hidden even when `XDG_DATA_HOME` moved them.
-    ".local/share/miso/auth.json",
-    "Library/Application Support/miso/auth.json",
+    // The directory, not `auth.json`: each write goes through a temporary file beside it.
+    ".local/share/miso",
+    "Library/Application Support/miso",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +57,7 @@ pub(crate) struct SandboxPolicy {
 
 impl SandboxPolicy {
     /// Builds the policy from the Workspace Root, the Client Environment's HOME, TMPDIR and
-    /// XDG_RUNTIME_DIR, Miso's auth file and the Daemon's runtime dir (its socket and lock,
+    /// XDG_RUNTIME_DIR, the directory of Miso's auth file and the Daemon's runtime dir (its socket and lock,
     /// masked like a secret; the caller resolves it). Reads the filesystem to canonicalize and
     /// tag paths, and the Workspace Root's `.git` to find its Protected Paths; never the process
     /// environment. An Untrusted root gets a read-only policy: no write roots, write files or
@@ -97,7 +98,8 @@ impl SandboxPolicy {
             .iter()
             .copied()
             .filter_map(in_home)
-            .chain([auth_path.to_path_buf(), daemon_dir.to_path_buf()])
+            .chain(auth_path.parent().map(Path::to_path_buf))
+            .chain([daemon_dir.to_path_buf()])
             .filter_map(|path| secret(&path))
             .collect();
 

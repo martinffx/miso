@@ -374,7 +374,7 @@ reachable; on Linux a private one, so they are not). Pathname Unix sockets are b
 backends; use `unsandboxed` for a tool that needs one, while loopback TCP and
 stream/seqpacket `socketpair` IPC work (Linux allows only those socketpair types). It can read the whole filesystem
 except `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.config/gh`, `~/.kube`,
-`~/.docker`, Miso's auth file and the Daemon's runtime directory, so files such as
+`~/.docker`, the directory of Miso's auth file and the Daemon's runtime directory, so files such as
 `~/.npmrc`, `~/.git-credentials` and Miso's session store stay readable. On Linux
 `$XDG_RUNTIME_DIR` is also hidden when set. Environment variables named `*_KEY`, `*_TOKEN`,
 `*_SECRET`, `*PASSWORD*` or `AWS_*`, and `SSH_AUTH_SOCK`, are removed. The `read`,

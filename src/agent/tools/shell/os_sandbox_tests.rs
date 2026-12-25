@@ -48,6 +48,8 @@ impl Rig {
         std::fs::write(home.join("plain.txt"), "plain text").unwrap();
         std::fs::create_dir_all(home.join(".config/gh")).unwrap();
         std::fs::write(home.join(".config/gh/hosts.yml"), "oauth_token: gh-secret").unwrap();
+        std::fs::create_dir(home.join("miso")).unwrap();
+        std::fs::write(home.join("miso/auth.json"), "login-secret").unwrap();
         let root = root.unwrap_or_else(|| {
             let root = home.join("work");
             std::fs::create_dir(&root).unwrap();
@@ -136,6 +138,21 @@ async fn writes_outside_the_roots_fail_and_inside_succeed() {
     let (code, _, err) = rig.run("echo x > inside").await;
     assert_eq!(code, 0, "{err}");
     assert!(rig.root.join("inside").exists());
+}
+
+/// `auth.json` is replaced through a temporary file beside it, by a login or a token refresh that
+/// can run at any time during a call.
+#[tokio::test]
+async fn credentials_are_hidden_while_the_auth_file_is_replaced() {
+    if !enabled() {
+        return;
+    }
+    let rig = Rig::new(None, &[]);
+    std::fs::write(rig.home.join("miso/.tmpAbc123"), "login-secret").unwrap();
+    let command = "cat \"$HOME\"/miso/auth.json \"$HOME\"/miso/.tmpAbc123; ls -a \"$HOME\"/miso";
+    let (_, out, _) = rig.run(command).await;
+    assert!(!out.contains("login-secret"), "{out}");
+    assert!(!out.contains(".tmpAbc123"), "{out}");
 }
 
 #[tokio::test]

@@ -70,7 +70,7 @@ fn probe_with(build: impl FnOnce(&SandboxPolicy) -> Result<Argv, String>) -> Res
     let policy = SandboxPolicy::new(
         root.path(),
         &ClientEnv::default(),
-        &root.path().join("auth.json"),
+        &root.path().join("data/auth.json"),
         &root.path().join("run"),
         DirectoryTrust::Trusted,
     )
