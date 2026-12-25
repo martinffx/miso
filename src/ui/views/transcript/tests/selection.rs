@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::ui::views::transcript::selection::{Selection, SelectionUnit};
-use crate::ui::views::transcript::snapshot::TranscriptSnapshot;
 use SelectionUnit::{Character, Line as Lines, Word};
 use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
@@ -46,10 +45,10 @@ impl Selecting {
     }
 
     fn start(&mut self, cell: (u16, u16), unit: SelectionUnit) -> Option<Selection> {
-        let snapshot = TranscriptSnapshot::take(self.view.props(&self.session));
+        let pinned = self.view.props(&self.session);
         Selection::start(
             &mut self.view.cache,
-            snapshot,
+            pinned,
             self.position,
             self.view.height,
             cell,
@@ -396,7 +395,7 @@ fn a_resize_keeps_the_same_text_selected() {
     assert_eq!(selected, some("weighing it\n\nalpha beta gamma"));
 
     for width in [14, 40, 80] {
-        selection.resize(width);
+        selection.pinned.width = width;
         view.view.width = width;
 
         assert_eq!(view.text(&selection), selected, "width {width}");

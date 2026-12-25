@@ -1,25 +1,17 @@
 //! Fullscreen Mode: select mode, from Ctrl+Space to the copy or Esc.
 
-use super::super::mouse::wheel_up;
+use super::super::mouse::{deliver, wheel_down, wheel_up};
 use super::*;
 use crate::keymap::Keymap;
 use crate::ui::store::screen::PromptKind;
 use std::sync::Arc;
-use tuirealm::event::{Event, KeyEvent, NoUserEvent};
+use tuirealm::event::{Event, KeyEvent};
 
 const HINT: &str = "arrows move · space marks · enter copies · esc exits";
 
-/// A key as the Application delivers it, to the focused component and then to the Transcript,
-/// which subscribes to every event; then the next frame.
+/// A key as the Application delivers it, then the next frame.
 fn pressed(harness: &mut UiHarness, code: Key, modifiers: KeyModifiers) -> String {
-    harness.key_with_modifiers(code, modifiers);
-    let event: Event<NoUserEvent> = Event::Keyboard(KeyEvent::new(code, modifiers));
-    harness
-        .model
-        .component_mut::<Transcript>(Id::Transcript)
-        .unwrap()
-        .on(&event);
-    harness.model.handle_event(Vec::new());
+    deliver(harness, Event::Keyboard(KeyEvent::new(code, modifiers)));
     harness.frame()
 }
 
@@ -172,10 +164,12 @@ fn output_streaming_underneath_moves_nothing_and_is_new_activity() {
     mark_the_last_line(&mut harness);
     let before = harness.last_frame();
 
+    rewrite_the_answer(&mut harness);
     says(&mut harness, "arrived meanwhile");
     let after = harness.frame();
 
     assert!(after.contains(NEW), "{after}");
+    assert!(!after.contains("changed"), "{after}");
     assert!(!after.contains("arrived meanwhile"), "{after}");
     assert_eq!(top(&harness), before.lines().next().unwrap());
     assert_eq!(highlighted(&harness), "line 40");
@@ -186,11 +180,53 @@ fn output_streaming_underneath_moves_nothing_and_is_new_activity() {
 }
 
 #[test]
+fn a_wheel_turn_before_the_next_draw_leaves_select_mode_held() {
+    let (mut harness, _) = selectable();
+
+    let ctrl_space = KeyEvent::new(Key::Char(' '), KeyModifiers::CONTROL);
+    deliver(&mut harness, Event::Keyboard(ctrl_space));
+    // No frame in between.
+    wheel_down(&mut harness, 0);
+
+    assert_ne!(position(&harness), Position::Latest);
+    says(&mut harness, "arrived meanwhile");
+    let frame = harness.frame();
+    assert!(frame.contains(NEW), "{frame}");
+}
+
+#[test]
 fn ctrl_c_interrupts_as_always() {
     let (mut harness, _) = working();
     start(&mut harness);
 
     pressed(&mut harness, Key::Char('c'), KeyModifiers::CONTROL);
+
+    assert!(cancels(&harness.commands()));
+    assert_eq!(owner(&harness), Keys::Transcript);
+}
+
+#[test]
+fn a_cancel_key_that_select_mode_uses_only_does_select_modes_part() {
+    let (mut harness, _) = working();
+    bind(&mut harness, "composer.cancel", "esc");
+    start(&mut harness);
+
+    key(&mut harness, Key::Esc);
+
+    assert!(harness.commands().is_empty());
+    assert_eq!(owner(&harness), Keys::Composer);
+    settle(&mut harness);
+    key(&mut harness, Key::Esc);
+    assert!(cancels(&harness.commands()));
+}
+
+#[test]
+fn a_cancel_key_that_select_mode_does_not_use_still_cancels_in_it() {
+    let (mut harness, _) = working();
+    bind(&mut harness, "composer.cancel", "f10");
+    start(&mut harness);
+
+    key(&mut harness, Key::Function(10));
 
     assert!(cancels(&harness.commands()));
     assert_eq!(owner(&harness), Keys::Transcript);
@@ -348,18 +384,23 @@ fn a_viewed_child_selects_too_and_leaving_its_view_ends_it() {
     assert_eq!(owner(&harness), Keys::Composer);
 }
 
-/// A fullscreen harness with `id` bound to `keys`.
-fn rebound(mode: DisplayMode, id: &str, keys: &str) -> UiHarness {
+/// Binds `id` to `keys`.
+fn bind(harness: &mut UiHarness, id: &str, keys: &str) {
     let table: toml::Table = [(id.to_string(), toml::Value::String(keys.to_string()))]
         .into_iter()
         .collect();
     let keymap = Arc::new(Keymap::parse(Some(&table)).unwrap());
-    let mut harness = harness(mode, 20);
     harness
         .model
         .ui
         .borrow_mut()
         .dispatch(crate::ui::store::ui::UiAction::Keymap(keymap));
+}
+
+/// A fullscreen harness with `id` bound to `keys`.
+fn rebound(mode: DisplayMode, id: &str, keys: &str) -> UiHarness {
+    let mut harness = harness(mode, 20);
+    bind(&mut harness, id, keys);
     let mut root = Session::new();
     root.turns_mut_for_test()
         .push(assistant_turn(&numbered("line", 40), TurnStatus::Finalized));

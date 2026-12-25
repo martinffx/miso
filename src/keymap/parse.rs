@@ -104,7 +104,8 @@ struct Candidate {
 impl Keymap {
     /// The keymap the `[keybinds]` table describes, or the defaults when there is none. An entry
     /// replaces its action's defaults entirely, and a default that equals, begins or extends a
-    /// user sequence is dropped; the first invalid entry is the error.
+    /// user sequence is dropped, as is the select key's when it is the leader; the first invalid
+    /// entry is the error.
     pub fn parse(table: Option<&Table>) -> Result<Keymap, KeymapError> {
         let Some(table) = table else {
             return Ok(Keymap::default());
@@ -140,11 +141,10 @@ impl Keymap {
             .map(|c| c.sequence.chords().to_vec())
             .collect();
         candidates.retain(|c| {
-            c.entry.is_some()
-                || !user.iter().any(|u| {
-                    let d = c.sequence.chords();
-                    u.starts_with(d) || d.starts_with(u)
-                })
+            let d = c.sequence.chords();
+            // A leader that loaded before the select key took its chord must still load.
+            let led = c.action == KeyAction::TranscriptSelect && leader.is_some_and(|l| d == [l]);
+            c.entry.is_some() || !(led || user.iter().any(|u| u.starts_with(d) || d.starts_with(u)))
         });
         let mut kept: Vec<Candidate> = Vec::with_capacity(candidates.len());
         for candidate in candidates {
@@ -344,6 +344,27 @@ mod tests {
         assert_eq!(
             resolve(&map, "ctrl+x h"),
             resolve(&Keymap::default(), "ctrl+x h")
+        );
+    }
+
+    #[test]
+    fn a_leader_on_the_select_key_drops_that_default() {
+        let map = keymap(r#"leader = "ctrl+space""#);
+        assert_eq!(resolve(&map, "ctrl+space"), Resolution::Prefix);
+        assert_eq!(
+            resolve(&map, "ctrl+space h"),
+            Resolution::Bound(KeyAction::Command(SlashCommandId::Help))
+        );
+        assert!(
+            map.bindings
+                .iter()
+                .all(|(_, a)| *a != KeyAction::TranscriptSelect)
+        );
+
+        let map = keymap("leader = \"ctrl+space\"\n\"transcript.select\" = \"f2\"");
+        assert_eq!(
+            resolve(&map, "f2"),
+            Resolution::Bound(KeyAction::TranscriptSelect)
         );
     }
 

@@ -71,7 +71,8 @@ impl Delivery {
             (Ok(()), _) => CopyOutcome::Copied,
             (Err(_), Some(Ok(()))) => CopyOutcome::SentToTerminal,
             (Err(native), Some(Err(terminal))) => {
-                CopyOutcome::Failed(format!("{native}; {terminal}"))
+                // The terminal's reason first: the row that shows it may cut the end off.
+                CopyOutcome::Failed(format!("{terminal}; {native}"))
             }
             (Err(native), None) => CopyOutcome::Failed(native),
         };
@@ -216,6 +217,14 @@ pub(crate) trait System: Send + 'static {
     fn tmux(&mut self, args: &[&str], input: &str) -> Result<String, String>;
 }
 
+/// What a clipboard error says, without arboard's preamble to an error it cannot name.
+fn why(error: arboard::Error) -> String {
+    match error {
+        arboard::Error::Unknown { description } => description,
+        other => other.to_string(),
+    }
+}
+
 /// The machine's clipboard and tmux. The clipboard is kept: on Linux it is what answers a paste.
 #[derive(Default)]
 pub(crate) struct Native(Option<arboard::Clipboard>);
@@ -224,9 +233,9 @@ impl System for Native {
     fn set_text(&mut self, text: &str) -> Result<(), String> {
         let clipboard = match &mut self.0 {
             Some(clipboard) => clipboard,
-            none => none.insert(arboard::Clipboard::new().map_err(|error| error.to_string())?),
+            none => none.insert(arboard::Clipboard::new().map_err(why)?),
         };
-        clipboard.set_text(text).map_err(|error| error.to_string())
+        clipboard.set_text(text).map_err(why)
     }
 
     fn tmux(&mut self, args: &[&str], input: &str) -> Result<String, String> {

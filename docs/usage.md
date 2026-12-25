@@ -134,7 +134,8 @@ Setting one action twice, in two of these forms, is an error.
 - The leader key alone cannot be bound while a leader is set.
 - A modified arrow, `home`, `end`, `delete`, `tab` or `esc` with no binding of its own acts as the bare key (`ctrl+left` moves left unless `ctrl+left` is bound). `enter` never falls back. A modified arrow that falls back moves the cursor but does not recall history; only a key bound to `editor.cursor.up` or `editor.cursor.down` itself does.
 - `<leader>` stands for the leader key (default `ctrl+x`). `leader = "none"`
-  turns the leader off, which drops the default leader bindings.
+  turns the leader off, which drops the default leader bindings. `leader = "ctrl+space"` takes that key from
+  `transcript.select`, which then has no key until you bind one.
 - After a partial sequence, such as the leader, a which-key popup lists what can
   come next. Sequences and the popup apply only in the Composer. Esc cancels a
   partial sequence, so `esc` cannot follow the first key of a sequence (a config
@@ -499,8 +500,12 @@ Over SSH and in tmux, Miso also sends the copy towards the terminal you sit at:
 over SSH with the OSC 52 sequence, and in tmux through a tmux buffer (tmux's
 `set-clipboard` must not be `off`), falling back to OSC 52 passed through tmux
 (`allow-passthrough on`). Some terminals need clipboard access turned on for OSC
-52. At most 100 kB is sent this way. `Sent to the terminal's clipboard` means that
-only the terminal or tmux was given the text, and neither says whether it took it.
+52. At most 100 kB is sent this way.
+`Copied to clipboard` means that the clipboard of the machine Miso runs on took
+the text. Over SSH that is usually the remote machine, so it does not say
+whether your own clipboard has the text, and a copy over 100 kB does not reach
+it. `Sent to the terminal's clipboard` means that only the terminal or tmux was
+given the text, and neither says whether it took it.
 
 Miso captures the mouse while it is fullscreen. To use the terminal's own
 selection instead, hold its bypass key while you drag: Shift in most terminals,

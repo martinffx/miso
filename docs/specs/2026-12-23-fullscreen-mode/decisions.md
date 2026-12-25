@@ -175,3 +175,27 @@ Corrections approved by the human before the run started, then Unattended Decisi
   - `transcript.select` during a mouse selection starts afresh.
 - **Why:** `design.md` names the keys but not these cases.
 - **Source:** Loop batch 4
+
+## T12: the snapshot module repeated what the selection holds
+
+- **Answer:** There is no `snapshot` module. The Selection holds the pinned `TranscriptProps`, which are the snapshot. `design.md` and `plan.json` still name the module.
+- **Why:** The props were kept twice and had to agree (ADR-0003, decision 2). Without the second copy the module only wrapped one field.
+- **Source:** Finish review round 1, PR 4
+
+## T14: `leader = "ctrl+space"` stopped Miso at startup
+
+- **Answer:** `transcript.select` loses its default key when the leader is that key, as other overlapped defaults do, and `docs/usage.md` says so. T16 must do the same for `transcript.find`.
+- **Why:** `design.md` promises that no config stops working.
+- **Source:** Finish review round 1, PR 4
+
+## T14: `composer.cancel` on a key select mode uses did two things
+
+- **Answer:** Select mode's own keys come first. Any other key bound to `composer.cancel` still interrupts.
+- **Why:** `design.md`: Esc acts on the first that applies.
+- **Source:** Finish review round 1, PR 4
+
+## T11: "Copied" over SSH may mean only the remote machine
+
+- **Answer:** Unchanged, and `docs/usage.md` says what it means. A fourth result, or no fallback when tmux refuses, changes approved behaviour: the PR asks.
+- **Why:** `design.md` names three results and Codex's rule. "Failed" would be wrong with `ssh -X` and in a local tmux.
+- **Source:** Finish review round 1, PR 4

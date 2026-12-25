@@ -1,15 +1,13 @@
 //! Fullscreen Mode: the mouse selection, from the press to the copy.
 
-use super::mouse::{mouse, top_line, wheel_down, wheel_up};
+use super::mouse::{deliver, mouse, top_line, wheel_down, wheel_up};
 use super::*;
 use crate::ui::realm::clipboard::{Clipboard, Delivery, TerminalCopy};
-use crate::ui::realm::components::transcript::Transcript;
 use crate::ui::store::ui::CopyId;
 use ratatui::style::Modifier;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
-use tuirealm::component::AppComponent;
 use tuirealm::event::{MouseButton, MouseEventKind};
 use unicode_width::UnicodeWidthStr;
 
@@ -176,6 +174,20 @@ fn cursor_shows(harness: &UiHarness) -> bool {
     (0..buffer.area.width).any(|column| buffer[(column, row)].modifier.contains(Modifier::REVERSED))
 }
 
+/// Puts `turn` where the root's first is, and returns what was there.
+fn swap_first_turn(harness: &mut UiHarness, mut turn: Turn) -> Turn {
+    harness.model.update_published(|session| {
+        std::mem::swap(&mut session.turns_mut_for_test()[0], &mut turn);
+    });
+    turn
+}
+
+/// Rewrites the text a selection over [`long_root`] is made on.
+fn rewrite_the_answer(harness: &mut UiHarness) -> Turn {
+    let changed = assistant_turn(&numbered("changed", 40), TurnStatus::Finalized);
+    swap_first_turn(harness, changed)
+}
+
 /// A root with a running turn, held by nothing.
 fn working() -> (UiHarness, Fake) {
     let mut harness = long_root(20);
@@ -271,22 +283,40 @@ fn output_during_a_selection_moves_nothing_and_changes_nothing_selected() {
     let (mut harness, clipboard) = selectable();
     let before = select(&mut harness, "line 38", "line 39");
 
+    let original = rewrite_the_answer(&mut harness);
     says(&mut harness, "something new");
     let during = harness.frame();
 
     assert_eq!(top(&harness), before.lines().next().unwrap());
     assert!(during.contains(NEW), "{during}");
     assert!(!during.contains("something new"), "{during}");
+    assert!(!during.contains("changed"), "{during}");
     assert_eq!(highlighted(&harness), "line 38\nline 39");
 
     let end = after(&harness, "line 39");
     release(&mut harness, end);
     assert_eq!(clipboard.copied(), ["line 38\nline 39"]);
+    swap_first_turn(&mut harness, original);
     // The live view shows the same text at the top, and stays held: there is more below.
     let done = settle(&mut harness);
     assert_eq!(top(&harness), before.lines().next().unwrap(), "{done}");
     assert!(done.contains(NEW), "{done}");
     assert_ne!(position(&harness), Position::Latest);
+}
+
+#[test]
+fn a_drag_in_a_scrolled_up_view_leaves_it_where_it_is() {
+    let (mut harness, _) = selectable();
+    wheel_up(&mut harness, 0);
+    wheel_up(&mut harness, 0);
+    let shown = top_line(&harness.frame());
+
+    press(&mut harness, (2, 2));
+    drag(&mut harness, (8, 3));
+    let frame = harness.frame();
+
+    assert_ne!(highlighted(&harness), "", "{frame}");
+    assert_eq!(top_line(&frame), shown, "{frame}");
 }
 
 #[test]
@@ -759,14 +789,8 @@ fn a_release_that_never_comes_is_ended_by_the_next_press() {
     says(&mut harness, "something new");
     let pressed = harness.frame();
     assert!(!pressed.contains("something new"), "pinned: {pressed}");
-    harness.key(Key::Char('h'));
-    harness
-        .model
-        .component_mut::<Transcript>(Id::Transcript)
-        .unwrap()
-        .on(&tuirealm::event::Event::Keyboard(
-            tuirealm::event::KeyEvent::from(Key::Char('h')),
-        ));
+    let h = tuirealm::event::KeyEvent::from(Key::Char('h'));
+    deliver(&mut harness, tuirealm::event::Event::Keyboard(h));
     assert!(harness.frame().contains("something new"));
 }
 

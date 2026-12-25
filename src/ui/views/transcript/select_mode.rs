@@ -6,10 +6,9 @@
 //! Miso: the arrows, Home, End and the page keys are the only motions; counts, word and block
 //! motions, tables, links and history pages are left out.
 
-use super::cache::TranscriptCache;
+use super::cache::{TranscriptCache, TranscriptProps};
 use super::position::{Placed, Position, TranscriptLayout};
 use super::selection::{End, Selection, SelectionUnit};
-use super::snapshot::TranscriptSnapshot;
 use super::text::TextLayout;
 use ratatui::layout::Rect;
 
@@ -43,14 +42,14 @@ impl SelectMode {
     /// one above it. `None` when there is none, or the view has no rows.
     pub(crate) fn start(
         cache: &mut TranscriptCache,
-        snapshot: TranscriptSnapshot,
+        pinned: TranscriptProps,
         position: Position,
         height: u16,
     ) -> Option<(Self, Selection)> {
         if height == 0 {
             return None;
         }
-        let layout = snapshot.lay_out(cache);
+        let layout = cache.lay_out(pinned.clone());
         if layout.entries().is_empty() {
             return None;
         }
@@ -67,7 +66,7 @@ impl SelectMode {
             column: None,
         };
         let selection = Selection {
-            snapshot,
+            pinned,
             unit: SelectionUnit::Character,
             origin: cursor..cursor,
             head: cursor..cursor,
@@ -147,7 +146,7 @@ impl SelectMode {
         position: Position,
         height: u16,
     ) -> Option<Rect> {
-        let width = selection.snapshot.width();
+        let width = selection.pinned.width;
         let layout = selection.lay_out(cache);
         let (index, offset) = stop(layout, self.cursor);
         let text = text_of(layout, index);
@@ -283,7 +282,9 @@ fn vertical(layout: &TranscriptLayout, from: Stop, down: bool, rows: u16, column
     match to {
         Some((index, row)) if (index, row) != start => {
             let text = text_of(layout, index);
-            let last = text.previous_grapheme(text.source(row).end);
+            // A row can start inside a grapheme that wrapped, which is then on the row above.
+            let source = text.source(row);
+            let last = text.previous_grapheme(source.end).max(source.start);
             (index, text.offset_at(row, column).min(last))
         }
         _ => from,
