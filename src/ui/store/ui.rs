@@ -296,7 +296,7 @@ pub(crate) enum UiAction {
     /// A copy ended.
     CopyFinished(CopyNotice),
     /// What the Transcript does besides being read. `None` ends a selection and leaves select
-    /// mode: the Transcript drops what it held.
+    /// mode or find: the Transcript drops what it held.
     TranscriptMode(Option<TranscriptMode>),
     /// A message was sent to the Viewed Agent: Fullscreen Mode follows its output again.
     MessageSent,

@@ -3,7 +3,7 @@
 //! stored. A prompt on screen has the keys and replaces the Composer; a Modal picker has the keys
 //! and hides it. The Composer has the keys in a Subagent's view as it does in the root,
 //! until the Agent List asks for them, which it can only while it shows, or the Transcript is in
-//! select mode.
+//! select mode or finding.
 
 use crate::agent::types::Session;
 use crate::ui::store::AgentStore;
@@ -61,7 +61,7 @@ pub(crate) enum Keys {
     /// The Agent List: Up and Down switch the Viewed Agent.
     AgentList,
     Permissions,
-    /// The Transcript in select mode: its cursor moves and marks.
+    /// The Transcript in select mode or find: its cursor moves and marks, or its query is typed.
     Transcript,
     /// A Modal picker: Help, Agents, Models, Modes, Themes or Providers.
     Picker,
@@ -87,10 +87,11 @@ impl Screen {
         }
     }
 
-    /// Gives the keys to the Transcript's select mode where the Composer or the Agent List would
-    /// have them: a prompt, a Modal and the permissions panel outrank it.
-    fn with_select_mode(mut self, select_mode: bool) -> Self {
-        if select_mode && matches!(self.keys, Keys::Composer | Keys::AgentList) {
+    /// Gives the keys to the Transcript's select mode or find, when it `takes_keys`, where the
+    /// Composer or the Agent List would have them: a prompt, a Modal and the permissions panel
+    /// outrank it.
+    fn with_select_mode(mut self, takes_keys: bool) -> Self {
+        if takes_keys && matches!(self.keys, Keys::Composer | Keys::AgentList) {
             self.keys = Keys::Transcript;
         }
         self
@@ -190,7 +191,10 @@ pub(crate) fn current(agent: &AgentStore, ui: &UiState) -> Screen {
         modal_picker_open(ui),
         (shows_list(agent.state(), viewed), list_focus(ui)),
     )
-    .with_select_mode(transcript_mode(ui) == Some(TranscriptMode::Select))
+    .with_select_mode(matches!(
+        transcript_mode(ui),
+        Some(TranscriptMode::Select | TranscriptMode::Find)
+    ))
 }
 
 fn lists_child(session: Option<&Session>, child: uuid::Uuid) -> bool {

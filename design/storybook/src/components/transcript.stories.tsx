@@ -39,3 +39,9 @@ export const KeyboardSelection = story(
   { Reading: 9 },
   { selection: { from: { row: 3, column: 2 }, to: { row: 4, column: 17 } } },
 );
+/** Find with matches: the newest is the current one, filled, and the others are not. */
+export const FindMatches = story('Latest', { find: { query: 'test', current: 3 } });
+/** Moved to an older match, the view held at it. */
+export const FindCurrentMatch = story({ Reading: 9 }, { find: { query: 'load_', current: 2 } });
+/** The query takes the follow control's row, and says that nothing matches. */
+export const FindNoMatch = story('Latest', { find: { query: 'absent', current: 0 } });

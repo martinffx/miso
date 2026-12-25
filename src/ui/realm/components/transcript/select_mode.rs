@@ -6,8 +6,8 @@
 //! commit af74524125 (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: its Vim keys and counts
 //! are left out.
 
-use super::Transcript;
 use super::mouse_selection::{ActiveSelection, Gesture};
+use super::{Doing, Transcript};
 use crate::ui::store::ui::{TranscriptMode, UiAction};
 use crate::ui::views::transcript::select_mode::{Motion, SelectMode};
 use tuirealm::event::{Key, KeyEvent};
@@ -48,18 +48,21 @@ impl Transcript {
     /// nowhere to put one, select mode is left again.
     pub(super) fn start_select_mode(&mut self) {
         let position = self.position();
-        self.selecting = self.drawn_view().cloned().and_then(|drawn| {
+        let started = self.drawn_view().cloned().and_then(|drawn| {
             let cache = &mut self.panes.of(drawn.viewed).cache;
             let (select, selection) =
                 SelectMode::start(cache, drawn.props, position, drawn.height)?;
             Some(ActiveSelection {
-                selection,
+                selection: Box::new(selection),
                 viewed: drawn.viewed,
                 gesture: Gesture::Cursor(select),
             })
         });
-        match self.selecting {
-            Some(_) => self.scroll(0),
+        match started {
+            Some(selecting) => {
+                self.doing = Doing::Selecting(selecting);
+                self.scroll(0);
+            }
             None => self.clear_selection(),
         }
     }
@@ -85,7 +88,7 @@ impl Transcript {
             viewed,
             gesture: Gesture::Cursor(select),
             ..
-        }) = &mut self.selecting
+        }) = self.doing.selection_mut()
         else {
             return;
         };
@@ -102,7 +105,7 @@ impl Transcript {
             viewed,
             gesture: Gesture::Cursor(select),
             ..
-        }) = &mut self.selecting
+        }) = self.doing.selection_mut()
         else {
             return;
         };
@@ -113,7 +116,7 @@ impl Transcript {
     /// Leaves select mode, giving the Composer the keys, and copies what was marked.
     fn copy_and_leave(&mut self) {
         let marked = matches!(
-            &self.selecting,
+            self.doing.selection(),
             Some(ActiveSelection {
                 gesture: Gesture::Cursor(select),
                 ..

@@ -2,11 +2,14 @@
 //! under the startup banner and a Subagent's under its prompt. Fullscreen Mode draws both, and
 //! keeps the bottom row for the follow control; Scrollback Mode draws a Subagent's alone.
 //! In Fullscreen Mode the mouse selects in it too (`mouse_selection`), and so do the keys in
-//! select mode (`select_mode`).
+//! select mode (`select_mode`). Its text is searched there as well (`find`).
 
+mod find;
 mod mouse_selection;
 mod select_mode;
 
+use self::find::Find;
+pub(super) use self::find::FindKey;
 use self::mouse_selection::{ActiveSelection, Click};
 pub(super) use self::select_mode::SelectKey;
 use crate::agent::types::Session;
@@ -48,7 +51,7 @@ const PAGE_OVERLAP: u16 = 2;
 /// It never has the focus: the Composer does, and the Application hands it every event. While
 /// the Composer has the keys, PgUp and PgDn scroll, and Enter follows the output once a message
 /// to the viewed child is sent; Home and End are the Composer's. In select mode the keys that
-/// move and mark are its own. The mouse answers to where the last draw put the view, whoever has the
+/// move and mark are its own, and in find those of the query and its matches. The mouse answers to where the last draw put the view, whoever has the
 /// keys.
 pub(crate) struct Transcript {
     agent: Shared<AgentStore>,
@@ -57,15 +60,41 @@ pub(crate) struct Transcript {
     panes: Panes,
     /// What the last draw showed, or `None` when it showed no transcript.
     drawn: Option<Drawn>,
-    selecting: Option<ActiveSelection>,
-    /// Whether select mode had the keys before the event at hand. The Component with the focus
-    /// gets a key first, so one that starts select mode, or closes what had the keys over it,
+    doing: Doing,
+    /// Whether select mode or find had the keys before the event at hand. The Component with the focus
+    /// gets a key first, so one that starts either, or closes what had the keys over it,
     /// reaches the Transcript with the keys already its own.
     had_keys: bool,
     /// The last press in the view, which the next one may repeat.
     last_click: Option<Click>,
     clipboard: SharedClipboard,
     clock: Clock,
+}
+
+/// What it is doing besides being read, one thing at a time.
+#[derive(Default)]
+enum Doing {
+    #[default]
+    Reading,
+    /// With the mouse, or in select mode.
+    Selecting(ActiveSelection),
+    Finding(Box<Find>),
+}
+
+impl Doing {
+    fn selection(&self) -> Option<&ActiveSelection> {
+        match self {
+            Self::Selecting(selecting) => Some(selecting),
+            Self::Reading | Self::Finding(_) => None,
+        }
+    }
+
+    fn selection_mut(&mut self) -> Option<&mut ActiveSelection> {
+        match self {
+            Self::Selecting(selecting) => Some(selecting),
+            Self::Reading | Self::Finding(_) => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -126,7 +155,7 @@ impl Transcript {
             ui,
             panes: Panes::default(),
             drawn: None,
-            selecting: None,
+            doing: Doing::default(),
             had_keys: false,
             last_click: None,
             clipboard: SharedClipboard::default(),
@@ -180,23 +209,32 @@ impl Transcript {
     }
 
     /// Moves `rows` down, or up when negative, through what the last draw of this view showed.
-    /// Over a selection, or what one had pinned, it never follows: more may have arrived.
+    /// Over a selection, what one had pinned, or a find, it never follows: more may have
+    /// arrived, and a match would move away.
     fn scroll(&mut self, rows: isize) {
-        let Some(drawn) = self.drawn_view().cloned() else {
+        let Some(drawn) = self.drawn_view() else {
             return;
         };
+        let (viewed, height, pinned) = (drawn.viewed, drawn.height, drawn.pinned);
         let from = self.position();
-        let pane = self.panes.of(drawn.viewed);
-        let Some(layout) = pane.cache.laid_out() else {
+        let Some(layout) = self.panes.of(viewed).cache.laid_out() else {
             return;
         };
-        let to = if drawn.pinned || self.ui.borrow().select(transcript_mode).is_some() {
-            layout.hold(from, drawn.height, rows)
+        let to = if pinned || self.ui.borrow().select(transcript_mode).is_some() {
+            layout.hold(from, height, rows)
         } else {
-            layout.scroll(from, drawn.height, rows)
+            layout.scroll(from, height, rows)
         };
-        if from == Position::Latest {
-            pane.held_since = Some(drawn.props.session);
+        self.move_to(to);
+    }
+
+    /// Reads the view from `to`, recording what a view that followed had shown: every move that
+    /// may hold the view goes through here.
+    fn move_to(&mut self, to: Position) {
+        if self.position() == Position::Latest
+            && let Some(drawn) = self.drawn_view().cloned()
+        {
+            self.panes.of(drawn.viewed).held_since = Some(drawn.props.session);
         }
         self.read_from(to);
     }
@@ -269,14 +307,14 @@ impl Component for Transcript {
         self.had_keys = screen.keys == Keys::Transcript;
         let modal = screen.modal_picker;
         // A Modal and what covers the whole frame take the screen over, which ends a mouse
-        // selection. Select mode returns when they go.
+        // selection. Select mode and find return when they go.
         if (area.height == 0 || modal)
-            && !self
-                .selecting
-                .as_ref()
-                .is_some_and(ActiveSelection::has_cursor)
+            && self
+                .doing
+                .selection()
+                .is_some_and(|selecting| !selecting.has_cursor())
         {
-            self.selecting = None;
+            self.doing = Doing::Reading;
         }
         // Given no area while it is not shown.
         if area.height == 0 {
@@ -296,11 +334,16 @@ impl Component for Transcript {
         else {
             return;
         };
-        self.selecting = self
-            .selecting
-            .take()
-            .filter(|selecting| selecting.outlives(viewed, &live.session, mode));
-        let (props, pinned) = match &mut self.selecting {
+        self.doing = match std::mem::take(&mut self.doing) {
+            Doing::Selecting(selecting) if selecting.outlives(viewed, &live.session, mode) => {
+                Doing::Selecting(selecting)
+            }
+            Doing::Finding(find) if find.outlives(viewed, &live.session, mode) => {
+                Doing::Finding(find)
+            }
+            _ => Doing::Reading,
+        };
+        let (props, pinned) = match self.doing.selection_mut() {
             Some(selecting) => {
                 selecting.selection.pinned.width = live.width;
                 (selecting.selection.pinned.clone(), true)
@@ -318,7 +361,7 @@ impl Component for Transcript {
         );
         let held = position != Position::Latest;
         let at_end = !layout.more_below(position, height);
-        if let Some(selecting) = &self.selecting {
+        if let Some(selecting) = self.doing.selection() {
             let reversed = Style::default().add_modifier(Modifier::REVERSED);
             for cells in selecting.highlighted(&mut pane.cache, position, height) {
                 let cells = Rect {
@@ -328,6 +371,12 @@ impl Component for Transcript {
                 };
                 frame.buffer_mut().set_style(cells, reversed);
             }
+        }
+        let finding = matches!(self.doing, Doing::Finding(_));
+        if let Doing::Finding(find) = &self.doing
+            && let Some(layout) = pane.cache.laid_out()
+        {
+            find.light(frame, Rect { height, ..area }, layout, position, &theme);
         }
         if !held {
             pane.held_since = None;
@@ -352,16 +401,21 @@ impl Component for Transcript {
                 height: 1,
                 ..area
             };
-            frame.render_widget(Paragraph::new(control.line(&theme)), row);
-            clickable = (takes_pointer && control != FollowControl::Following).then_some(row);
+            // Find's query takes the follow control's row.
+            if let Doing::Finding(find) = &mut self.doing {
+                find.draw(frame, row, theme.clone(), self.had_keys);
+            } else {
+                frame.render_widget(Paragraph::new(control.line(&theme)), row);
+                clickable = (takes_pointer && control != FollowControl::Following).then_some(row);
+            }
         }
         self.drawn = Some(Drawn {
             viewed,
             height,
             props,
             pinned,
-            // A selection holds the view wherever it is.
-            reached_end: (held && at_end && !selected).then_some(position),
+            // A selection and a find hold the view wherever it is.
+            reached_end: (held && at_end && !selected && !finding).then_some(position),
             pointer,
             control: clickable,
         });
@@ -391,6 +445,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Transcript {
         match ev {
             Event::Tick => {
                 self.tick_selection();
+                self.tick_find();
                 // A key since that draw moved the Position, which the Tick then leaves alone.
                 let reached_end = self.drawn_view().and_then(|drawn| drawn.reached_end);
                 if reached_end == Some(self.position())
@@ -407,9 +462,15 @@ impl AppComponent<UiMsg, NoUserEvent> for Transcript {
                     Key::PageDown => self.page(true),
                     _ => {}
                 },
-                Keys::Transcript if self.had_keys => self.select_key(key),
+                Keys::Transcript if self.had_keys => match self.doing {
+                    Doing::Finding(_) => self.find_key(key),
+                    Doing::Reading | Doing::Selecting(_) => self.select_key(key),
+                },
                 _ => {}
             },
+            Event::Paste(text) if self.had_keys && self.screen().keys == Keys::Transcript => {
+                self.find_paste(text);
+            }
             Event::Mouse(mouse) => self.point(*mouse),
             _ => {}
         }
