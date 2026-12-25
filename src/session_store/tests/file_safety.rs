@@ -203,3 +203,27 @@ fn latest_rejects_symlinked_log_files_without_repairing_the_target() {
         0o644
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn a_log_locked_by_another_writer_is_left_untouched() {
+    use crate::session_store::log::{LogError, SessionLog};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().join("root"), project());
+    let record = session_record(Utc::now());
+    seed_record(&store, &record);
+    let path = store.log_path(record.id());
+    let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    let open = || SessionLog::open_writer(&path, record.id(), store.origin());
+    let holder = open().unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+
+    assert!(matches!(open(), Err(LogError::Locked { .. })));
+    assert_eq!(mode(), 0o640);
+
+    drop(holder);
+    drop(open().unwrap());
+    assert_eq!(mode(), 0o600);
+}
