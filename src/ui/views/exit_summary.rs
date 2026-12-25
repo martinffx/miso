@@ -28,6 +28,7 @@ impl ResumableSession {
 pub(crate) fn lines(session: &ResumableSession) -> Vec<String> {
     let mut lines: Vec<String> = LOGO.map(String::from).into();
     lines.push(String::new());
+    // review-decision: the label says "Continue", but the command opens a Session by its id, which `CONTEXT.md` calls Resume — the approved fullscreen design (story 8) gives this line word for word. Reconsider if story 8 changes.
     lines.push(format!("Continue  miso --resume {}", session.id));
     let usage = &session.usage;
     if !usage.is_empty() {

@@ -112,3 +112,15 @@ Corrections approved by the human before the run started, then Unattended Decisi
   - The exit summary is plain text, without colour.
 - **Why:** each is what Miso already does elsewhere, or the simplest choice that meets the stories. A false "New activity" costs one look, and avoiding it would need a deep comparison.
 - **Source:** Loop batch 3
+
+## `exit_summary.rs`: the approved label "Continue" is a word the glossary avoids here
+
+- **Answer:** the label stays "Continue", with a `review-decision:` comment, and the PR asks the human whether it should be "Resume".
+- **Why:** `design.md`, story 8, gives the line word for word, and changing text the human approved is not the run's to do. `CONTEXT.md` calls opening a Session by its id Resume, and Scrollback Mode's hint says so.
+- **Source:** Finish review round 1, PR 3
+
+## `terminal.rs`: the display mode and the saved root viewport could disagree
+
+- **Answer:** `RealmTerminal` holds one private `Surface` (`Inline`, `Inspection { root }` or `Fullscreen`) in place of its `DisplayMode` and `root_viewport`. `DisplayMode` is still what a launch and `restore_terminal_modes` take. This rewrites `set_inspection`, which Scrollback Mode uses, with the same writes in the same order.
+- **Why:** ADR-0003, decision 2: Fullscreen Mode never has a saved root viewport, but the two fields allowed it. Scrollback Mode is frozen in what it does, and `inspection_tests.rs` passes unmodified.
+- **Source:** Finish review round 1, PR 3
