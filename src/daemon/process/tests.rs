@@ -167,3 +167,55 @@ async fn a_live_root_keeps_the_daemon_alive_until_it_stops() {
     assert_eq!(stopped(daemon).await, Stop::Idle);
     fixture.settle().await;
 }
+
+#[test]
+fn a_stuck_blocking_task_does_not_keep_a_stopped_daemons_runtime() {
+    let dir = tempfile::tempdir().unwrap();
+    let lock = InstanceLock::take(dir.path()).unwrap();
+    let runtime = Runtime::new().unwrap();
+    let (release, parked) = std::sync::mpsc::channel::<()>();
+    let (started, running) = std::sync::mpsc::channel();
+    runtime.spawn_blocking(move || {
+        started.send(()).unwrap();
+        let _ = parked.recv();
+    });
+    running.recv().unwrap();
+
+    drop(lock);
+    let (ended, end) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        end_runtime_within(runtime, Duration::from_millis(100));
+        ended.send(()).unwrap();
+    });
+
+    end.recv_timeout(Duration::from_secs(10))
+        .expect("the runtime ends with the task still blocked");
+    InstanceLock::take(dir.path()).unwrap();
+    drop(release);
+}
+
+#[test]
+fn a_lock_released_while_a_starting_daemon_waits_is_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let stopping = InstanceLock::take(dir.path()).unwrap();
+    // Longer than the moment `flock_exclusive` itself retries for.
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        drop(stopping);
+    });
+
+    take_within(dir.path(), Duration::from_secs(10)).unwrap();
+    release.join().unwrap();
+}
+
+#[test]
+fn a_lock_that_stays_held_is_refused_once_the_wait_is_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let _held = InstanceLock::take(dir.path()).unwrap();
+    let started = std::time::Instant::now();
+
+    let error = take_within(dir.path(), Duration::from_millis(400)).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(started.elapsed() >= Duration::from_millis(400));
+}
