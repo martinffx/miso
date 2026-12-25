@@ -1,7 +1,7 @@
 //! Saving one setting to `miso.toml` without disturbing its comments or layout.
 
 use super::{
-    Config, ConfigError, ModelNames, ProviderTable, SavedDefaults, Setting, TrustKey,
+    ConfigError, LoadedConfig, ModelNames, ProviderTable, SavedDefaults, Setting, TrustKey,
     default_config_toml, known_model_provider,
 };
 use crate::agent::mcp_permissions::ServerName;
@@ -16,7 +16,7 @@ use toml_edit::{Decor, DocumentMut, InlineTable, Item, Table, value};
 /// even a dangling one; a missing file starts from the default template. `off` are the servers that
 /// were off before; those the file has no valid entry for stay off, except the one this save
 /// enables. The one it disables joins them, so a server with no entry is off until `/restart`.
-/// Nothing is written when the change would leave a file Miso cannot start from.
+/// Nothing is written when Miso could start from the file and could not after the change.
 pub fn save(
     path: &Path,
     setting: &Setting,
@@ -52,8 +52,10 @@ pub fn save(
     if let Setting::DecisionModel(Some(model)) = setting {
         known_model_provider(model, providers).map_err(ConfigError::Validation)?;
     }
-    if startable(path, &current, model_names).is_ok() {
-        startable(path, &updated, model_names)?;
+    // Checked with no Env Lock in force. A file that already fails is still edited: an environment
+    // override may be what makes it load, or this change its repair.
+    if LoadedConfig::parse(path, &current, |_| None, model_names).is_ok() {
+        LoadedConfig::parse(path, &updated, |_| None, model_names)?;
     }
     let mut off = off.clone();
     match setting {
@@ -76,18 +78,6 @@ pub fn save(
     temp.as_file().sync_all().map_err(write_err)?;
     temp.persist(&target).map_err(|e| write_err(e.error))?;
     Ok(saved)
-}
-
-/// Whether Miso would start from `text`, by the checks a load makes with no Env Lock in force.
-/// `save` refuses only a change that breaks a file which passes: one that already fails may load
-/// through an environment override, or the change may be its repair.
-fn startable(path: &Path, text: &str, model_names: &ModelNames) -> Result<(), ConfigError> {
-    let mut table = text
-        .parse::<toml::Table>()
-        .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e.into()))?;
-    super::reject_removed_keys(&table)?;
-    super::parse_keybinds(table.get("keybinds"))?;
-    Config::parse_table(path, text, &mut table, |_| None, model_names)?.validate()
 }
 
 /// The file to write: the symlink's target, even when it does not exist yet, else `path`.
