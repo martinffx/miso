@@ -478,13 +478,34 @@ fn callback_listener_ignores_invalid_requests_until_valid_callback_arrives() {
     );
 }
 
+/// Closes `stream` with a reset instead of an orderly end.
+fn reset(stream: TcpStream) {
+    use std::os::fd::AsRawFd;
+    let linger = libc::linger {
+        l_onoff: 1,
+        l_linger: 0,
+    };
+    // SAFETY: the descriptor is open and `linger` is the type SO_LINGER reads.
+    let set = unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_LINGER,
+            (&raw const linger).cast(),
+            size_of::<libc::linger>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(set, 0);
+}
+
 #[test]
-fn callback_listener_outlasts_an_empty_and_a_silent_socket() {
+fn callback_listener_outlasts_an_empty_a_reset_and_a_silent_socket() {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let connect = || TcpStream::connect(("127.0.0.1", port)).unwrap();
-    // A browser opens spare connections: one is closed unused, one stays open and says nothing.
+    // Spare connections: one is closed unused, one is reset, one stays open and says nothing.
     drop(connect());
+    reset(connect());
     let _silent = connect();
     let mut valid = connect();
     valid
@@ -525,13 +546,13 @@ fn callback_listener_times_out_while_connections_keep_arriving() {
     assert!(err.to_string().contains("timed out"), "{err}");
 }
 
-fn store_login(path: &Path, access: &str, account_id: &str) {
+fn store_login(path: &Path, access: &str, refresh: &str) {
     store_openai_oauth_record(
         path,
         access.to_string(),
-        "old-refresh".to_string(),
+        refresh.to_string(),
         1_000,
-        Some(account_id.to_string()),
+        Some("acct-1".to_string()),
     )
     .unwrap();
 }
@@ -549,7 +570,7 @@ fn refreshed_tokens(access: &str, refresh: Option<&str>) -> RefreshTokenResponse
 async fn a_logout_during_a_refresh_is_not_undone() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    store_login(&path, "old-access", "acct-1");
+    store_login(&path, "old-access", "old-refresh");
 
     let err = refresh_oauth_record(
         &path,
@@ -571,10 +592,10 @@ async fn a_logout_during_a_refresh_is_not_undone() {
 }
 
 #[tokio::test]
-async fn a_login_to_another_account_during_a_refresh_is_kept() {
+async fn a_new_login_to_the_same_account_during_a_refresh_is_kept() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    store_login(&path, "old-access", "acct-1");
+    store_login(&path, "old-access", "old-refresh");
 
     let err = refresh_oauth_record(
         &path,
@@ -582,14 +603,14 @@ async fn a_login_to_another_account_during_a_refresh_is_kept() {
         "acct-1".to_string(),
         1_000,
         |_refresh| async {
-            store_login(&path, "other-access", "acct-2");
+            store_login(&path, "other-access", "other-refresh");
             Ok(refreshed_tokens("new-access", None))
         },
     )
     .await
     .unwrap_err();
 
-    assert!(matches!(err, AuthError::MissingCredentials(_)), "{err}");
+    assert!(err.to_string().contains("/restart"), "{err}");
     let store = load_auth_store(&path).unwrap();
     assert!(matches!(
         store.get(OPENAI_OAUTH_PROVIDER),
@@ -601,7 +622,7 @@ async fn a_login_to_another_account_during_a_refresh_is_kept() {
 async fn a_refresh_that_returns_a_blank_access_token_keeps_the_stored_login() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    store_login(&path, "old-access", "acct-1");
+    store_login(&path, "old-access", "old-refresh");
 
     let err = refresh_oauth_record(
         &path,
@@ -625,7 +646,7 @@ async fn a_refresh_that_returns_a_blank_access_token_keeps_the_stored_login() {
 async fn a_refresh_that_returns_a_blank_refresh_token_keeps_the_one_it_used() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    store_login(&path, "old-access", "acct-1");
+    store_login(&path, "old-access", "old-refresh");
 
     let refreshed = refresh_oauth_record(
         &path,
