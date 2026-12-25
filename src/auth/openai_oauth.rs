@@ -1,6 +1,6 @@
 use crate::auth::{
-    AuthError, OAuthCredentials, OPENAI_OAUTH_PROVIDER, REDACTED, SecretValue, load_auth_store,
-    store_openai_oauth_record,
+    AuthError, AuthRecord, OAuthCredentials, OPENAI_OAUTH_PROVIDER, REDACTED, SecretValue,
+    load_auth_store, store_openai_oauth_record,
 };
 use base64::Engine;
 use jsonwebtoken::jwk::JwkSet;
@@ -378,6 +378,20 @@ pub fn authorize_and_store<P: AsRef<Path>>(auth_path: P) -> Result<(), AuthError
     )
 }
 
+/// Fails unless the stored login is still the one for `account_id`. A logout removes the record and
+/// a new login may replace it; a refresh must overwrite neither.
+fn ensure_still_logged_in<P: AsRef<Path>>(auth_path: P, account_id: &str) -> Result<(), AuthError> {
+    match load_auth_store(auth_path)?.get(OPENAI_OAUTH_PROVIDER) {
+        Some(AuthRecord::OAuth {
+            account_id: Some(stored),
+            ..
+        }) if stored == account_id => Ok(()),
+        _ => Err(AuthError::MissingCredentials(
+            "OpenAI login was removed; run `miso auth openai`".to_string(),
+        )),
+    }
+}
+
 pub async fn refresh_oauth_record<P, F, Fut>(
     auth_path: P,
     refresh: SecretValue,
@@ -390,19 +404,17 @@ where
     F: FnOnce(&str) -> Fut,
     Fut: Future<Output = Result<RefreshTokenResponse, AuthError>>,
 {
-    // A logout removes the record; refreshing must not write it back.
-    if load_auth_store(&auth_path)?
-        .get(OPENAI_OAUTH_PROVIDER)
-        .is_none()
-    {
-        return Err(AuthError::MissingCredentials(
-            "OpenAI login was removed; run `miso auth openai`".to_string(),
+    ensure_still_logged_in(&auth_path, &account_id)?;
+    let tokens = refresh_tokens(refresh.expose_secret()).await?;
+    if tokens.access_token.trim().is_empty() {
+        return Err(AuthError::OAuth(
+            "OpenAI OAuth refresh returned no access token".to_string(),
         ));
     }
-    let tokens = refresh_tokens(refresh.expose_secret()).await?;
     let next_refresh = tokens
         .refresh_token
         .clone()
+        .filter(|token| !token.trim().is_empty())
         .map(SecretValue::from)
         .unwrap_or(refresh);
     let expires_in = tokens.expires_in.unwrap_or(3600);
@@ -418,6 +430,8 @@ where
     // verification here before considering claim-derived account changes.
     // `account_id` is already required by this point (parsed once into
     // `OAuthCredentials` by the caller), so there is nothing left to check.
+    // The user may have logged out, or in to another account, while the request ran.
+    ensure_still_logged_in(&auth_path, &account_id)?;
     store_openai_oauth_record(
         auth_path,
         tokens.access_token.clone(),
