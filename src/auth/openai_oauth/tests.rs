@@ -472,6 +472,121 @@ fn callback_listener_ignores_invalid_requests_until_valid_callback_arrives() {
     );
 }
 
+fn store_login(path: &Path, access: &str, account_id: &str) {
+    store_openai_oauth_record(
+        path,
+        access.to_string(),
+        "old-refresh".to_string(),
+        1_000,
+        Some(account_id.to_string()),
+    )
+    .unwrap();
+}
+
+fn refreshed_tokens(access: &str, refresh: Option<&str>) -> RefreshTokenResponse {
+    RefreshTokenResponse {
+        id_token: None,
+        access_token: access.to_string(),
+        refresh_token: refresh.map(str::to_string),
+        expires_in: Some(3600),
+    }
+}
+
+#[tokio::test]
+async fn a_logout_during_a_refresh_is_not_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    store_login(&path, "old-access", "acct-1");
+
+    let err = refresh_oauth_record(
+        &path,
+        secret("old-refresh"),
+        "acct-1".to_string(),
+        1_000,
+        |_refresh| async {
+            let openai = crate::config::ProviderId::new("openai").unwrap();
+            crate::auth::remove_auth_records(&path, &openai).unwrap();
+            Ok(refreshed_tokens("new-access", None))
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(err, AuthError::MissingCredentials(_)), "{err}");
+    let store = load_auth_store(&path).unwrap();
+    assert!(store.get(OPENAI_OAUTH_PROVIDER).is_none());
+}
+
+#[tokio::test]
+async fn a_login_to_another_account_during_a_refresh_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    store_login(&path, "old-access", "acct-1");
+
+    let err = refresh_oauth_record(
+        &path,
+        secret("old-refresh"),
+        "acct-1".to_string(),
+        1_000,
+        |_refresh| async {
+            store_login(&path, "other-access", "acct-2");
+            Ok(refreshed_tokens("new-access", None))
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(err, AuthError::MissingCredentials(_)), "{err}");
+    let store = load_auth_store(&path).unwrap();
+    assert!(matches!(
+        store.get(OPENAI_OAUTH_PROVIDER),
+        Some(crate::auth::AuthRecord::OAuth { access, .. }) if access.expose_secret() == "other-access"
+    ));
+}
+
+#[tokio::test]
+async fn a_refresh_that_returns_a_blank_access_token_keeps_the_stored_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    store_login(&path, "old-access", "acct-1");
+
+    let err = refresh_oauth_record(
+        &path,
+        secret("old-refresh"),
+        "acct-1".to_string(),
+        1_000,
+        |_refresh| async { Ok(refreshed_tokens("  ", None)) },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(err, AuthError::OAuth(_)), "{err}");
+    let store = load_auth_store(&path).unwrap();
+    assert!(matches!(
+        store.get(OPENAI_OAUTH_PROVIDER),
+        Some(crate::auth::AuthRecord::OAuth { access, .. }) if access.expose_secret() == "old-access"
+    ));
+}
+
+#[tokio::test]
+async fn a_refresh_that_returns_a_blank_refresh_token_keeps_the_one_it_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    store_login(&path, "old-access", "acct-1");
+
+    let refreshed = refresh_oauth_record(
+        &path,
+        secret("old-refresh"),
+        "acct-1".to_string(),
+        1_000,
+        |_refresh| async { Ok(refreshed_tokens("new-access", Some(""))) },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(refreshed.refresh, secret("old-refresh"));
+}
+
 #[test]
 fn validated_token_response_rejects_expiry_overflow() {
     let err = validated_token_response(
