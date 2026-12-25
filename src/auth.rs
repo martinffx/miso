@@ -5,11 +5,10 @@ use crate::config::{
     ProviderId, ProviderKind, ProviderTable,
 };
 pub use crate::config::{OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
-use crate::fs_private::absolute;
+use crate::fs_private::{absolute, read_private_file, replace_private_file};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -189,56 +188,23 @@ impl From<PersistedAuthRecord> for AuthRecord {
 impl AuthStore {
     pub fn load_from<P: AsRef<Path>>(path: P) -> Result<Self, AuthError> {
         let path = path.as_ref();
-        ensure_auth_store_path_not_symlink(path, AuthError::Read)?;
-        if !path.exists() {
-            return Ok(Self::default());
-        }
-
-        repair_private_permissions(path)?;
-
-        let contents =
-            fs::read_to_string(path).map_err(|err| AuthError::Read(path.to_path_buf(), err))?;
+        let contents = match read_private_file(path) {
+            Ok(contents) => contents,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) => return Err(AuthError::Read(path.to_path_buf(), err)),
+        };
         let persisted = serde_json::from_str::<PersistedAuthStore>(&contents)
             .map_err(|err| AuthError::Parse(path.to_path_buf(), err))?;
         Ok(persisted.into())
     }
 
+    /// Replaces the file whole, so a crash leaves the old credentials or the new, never half.
     pub fn write_to<P: AsRef<Path>>(&self, path: P) -> Result<(), AuthError> {
         let path = path.as_ref();
-        ensure_auth_store_path_not_symlink(path, AuthError::Write)?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|err| AuthError::Write(parent.to_path_buf(), err))?;
-        }
-
         let contents = serde_json::to_string_pretty(&PersistedAuthStore::from(self))
             .map_err(|err| AuthError::Parse(path.to_path_buf(), err))?;
-
-        #[cfg(unix)]
-        {
-            use std::fs::Permissions;
-            use std::io::Write;
-            use std::os::unix::fs::OpenOptionsExt;
-            use std::os::unix::fs::PermissionsExt;
-
-            let mut file = fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .mode(0o600)
-                .open(path)
-                .map_err(|err| AuthError::Write(path.to_path_buf(), err))?;
-            file.write_all(contents.as_bytes())
-                .map_err(|err| AuthError::Write(path.to_path_buf(), err))?;
-            fs::set_permissions(path, Permissions::from_mode(0o600))
-                .map_err(|err| AuthError::Write(path.to_path_buf(), err))?;
-            Ok(())
-        }
-
-        #[cfg(not(unix))]
-        {
-            fs::write(path, contents).map_err(|err| AuthError::Write(path.to_path_buf(), err))
-        }
+        replace_private_file(path, contents.as_bytes())
+            .map_err(|err| AuthError::Write(path.to_path_buf(), err))
     }
 
     pub fn get(&self, provider: &str) -> Option<&AuthRecord> {
@@ -698,48 +664,6 @@ pub fn remove_auth_records<P: AsRef<Path>>(
         )));
     }
     store.write_to(path)
-}
-
-fn repair_private_permissions(path: &Path) -> Result<(), AuthError> {
-    #[cfg(unix)]
-    {
-        use std::fs::Permissions;
-        use std::os::unix::fs::PermissionsExt;
-
-        ensure_auth_store_path_not_symlink(path, AuthError::Read)?;
-        fs::set_permissions(path, Permissions::from_mode(0o600))
-            .map_err(|err| AuthError::Read(path.to_path_buf(), err))?;
-    }
-
-    Ok(())
-}
-
-fn ensure_auth_store_path_not_symlink(
-    path: &Path,
-    map_error: fn(PathBuf, io::Error) -> AuthError,
-) -> Result<(), AuthError> {
-    #[cfg(unix)]
-    {
-        // This is best-effort hardening for a user-owned auth store path.
-        // Stronger descriptor-based no-follow handling is deferred until the
-        // extra platform-specific file-opening complexity is justified here.
-        match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                return Err(map_error(
-                    path.to_path_buf(),
-                    io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "auth store path must not be a symlink",
-                    ),
-                ));
-            }
-            Ok(_) => {}
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-            Err(err) => return Err(map_error(path.to_path_buf(), err)),
-        }
-    }
-
-    Ok(())
 }
 
 pub fn store_openai_oauth_record<P: AsRef<Path>>(
