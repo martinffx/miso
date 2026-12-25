@@ -4,7 +4,9 @@ use crate::protocol::{
     ServerResult, SessionEntry, SessionsParams, Update,
 };
 use std::cell::Cell;
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::net::UnixListener;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -697,4 +699,116 @@ fn lines_sent_from_several_threads_arrive_whole() {
     for sender in senders {
         sender.join().unwrap();
     }
+}
+
+/// Long enough to outlast any scheduling hiccup, short enough to wait out in a test.
+const SHORT_WRITE_TIMEOUT: Duration = Duration::from_millis(100);
+
+/// A split Client that gives up on a write after `SHORT_WRITE_TIMEOUT`, and the Daemon's end.
+fn impatient_pair() -> (Sending, Receiving, UnixStream) {
+    let (ours, daemon) = UnixStream::pair().unwrap();
+    let client = Client::with_write_timeout(ours, SHORT_WRITE_TIMEOUT).unwrap();
+    let (sending, receiving) = client.split();
+    (sending, receiving, daemon)
+}
+
+/// A message no socket buffer holds, so writing it needs a peer that reads.
+fn oversized() -> ClientMessage {
+    ClientMessage {
+        id: Uuid::new_v4(),
+        call: ClientCall::Sessions(SessionsParams {
+            cwd: Some("x".repeat(16 * 1024 * 1024).into()),
+        }),
+    }
+}
+
+/// Runs `send` on a thread, so that a write that never returns fails the test.
+fn sent_within_patience(sending: &Sending, message: ClientMessage) -> io::Result<()> {
+    let sending = sending.clone();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || tx.send(sending.send(&message)));
+    rx.recv_timeout(PATIENCE).expect("the send never returned")
+}
+
+#[test]
+fn a_write_the_daemon_never_reads_fails_and_ends_the_connection() {
+    let (sending, receiving, daemon) = impatient_pair();
+
+    sent_within_patience(&sending, oversized()).expect_err("nobody reads");
+
+    let (got, _) = waiting(receiving)
+        .recv_timeout(PATIENCE)
+        .expect("the reader ended");
+    assert!(matches!(got, Some(Inbound::Disconnected(_))), "{got:?}");
+    // Nothing more may follow the half-written line.
+    let error = sent_within_patience(&sending, hello(Uuid::new_v4())).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::BrokenPipe, "{error}");
+    drop(daemon);
+}
+
+#[test]
+fn an_unsplit_clients_failed_write_ends_the_connection_too() {
+    let (ours, _daemon) = UnixStream::pair().unwrap();
+    let mut client = Client::with_write_timeout(ours, SHORT_WRITE_TIMEOUT).unwrap();
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let failed = client.send(&oversized()).is_err();
+        let _ = tx.send((failed, client));
+    });
+
+    let (failed, client) = rx.recv_timeout(PATIENCE).expect("the send never returned");
+
+    assert!(failed);
+    let got = wait_for(&client, 1);
+    assert!(
+        matches!(got.as_slice(), [Inbound::Disconnected(_)]),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn the_write_timeout_leaves_an_idle_connection_open() {
+    let (sending, receiving, mut daemon) = impatient_pair();
+    let waiter = waiting(receiving);
+
+    thread::sleep(SHORT_WRITE_TIMEOUT * 3);
+    say(&mut daemon, &closed_message(Uuid::new_v4()));
+
+    let (got, _) = waiter.recv_timeout(PATIENCE).expect("woke");
+    assert!(matches!(got, Some(Inbound::Message(_))), "{got:?}");
+    sending.send(&hello(Uuid::new_v4())).unwrap();
+}
+
+#[test]
+fn a_message_that_cannot_be_serialised_leaves_the_connection_open() {
+    let (sending, _receiving, daemon) = impatient_pair();
+    let not_utf8 = PathBuf::from(OsString::from_vec(vec![0xff]));
+    let unserialisable = ClientMessage {
+        id: Uuid::new_v4(),
+        call: ClientCall::Sessions(SessionsParams {
+            cwd: Some(not_utf8),
+        }),
+    };
+    let request_id = Uuid::new_v4();
+
+    sending.send(&unserialisable).unwrap_err();
+    sending.send(&hello(request_id)).unwrap();
+
+    let mut line = String::new();
+    BufReader::new(daemon).read_line(&mut line).unwrap();
+    assert_eq!(Incoming::parse(&line), Ok::<_, Fault>(hello(request_id)));
+}
+
+#[test]
+fn a_connection_the_daemon_already_closed_is_still_taken() {
+    let (ours, daemon) = UnixStream::pair().unwrap();
+    drop(daemon);
+
+    let client = Client::with_write_timeout(ours, SHORT_WRITE_TIMEOUT).unwrap();
+
+    let got = wait_for(&client, 1);
+    assert!(
+        matches!(got.as_slice(), [Inbound::Disconnected(None)]),
+        "{got:?}"
+    );
 }
