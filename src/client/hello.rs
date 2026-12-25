@@ -9,7 +9,9 @@
 //! connection before it answers is one that was idling out as we connected, so the connect treats
 //! it as not running and starts over.
 
+use std::cell::Cell;
 use std::cmp::Ordering;
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
@@ -74,6 +76,21 @@ impl Standing {
     }
 }
 
+/// Passes on the first launch and ignores the rest.
+struct LaunchOnce<'a> {
+    launcher: &'a dyn Launcher,
+    launched: Cell<bool>,
+}
+
+impl Launcher for LaunchOnce<'_> {
+    fn launch(&self) -> io::Result<()> {
+        if self.launched.replace(true) {
+            return Ok(());
+        }
+        self.launcher.launch()
+    }
+}
+
 /// How a `hello` ended.
 #[derive(Debug)]
 enum Greeting {
@@ -96,9 +113,14 @@ impl Client {
         target: &Target,
     ) -> Result<(Self, Standing, Version), ConnectError> {
         let started = Instant::now();
+        // One for every retry, so they start at most one Daemon between them.
+        let launcher = LaunchOnce {
+            launcher: &*target.launcher,
+            launched: Cell::new(false),
+        };
         loop {
             let patience = target.patience.saturating_sub(started.elapsed());
-            let mut client = Self::connect(&target.socket, &*target.launcher, patience)?;
+            let mut client = Self::connect(&target.socket, &launcher, patience)?;
             match client.greet(HELLO_PATIENCE)? {
                 Greeting::Answered(daemon) => {
                     let standing = Standing::of(&daemon)?;
