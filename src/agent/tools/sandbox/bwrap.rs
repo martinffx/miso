@@ -3,7 +3,7 @@
 use super::Argv;
 use super::policy::{SandboxPolicy, SecretKind};
 use std::ffi::{OsStr, OsString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// `scratch` is an untrusted call's private temp dir (canonical, made by the caller): its one
 /// write bind. `program` (the `bwrap` the probe resolved) with the policy's binds, masks and namespaces around
@@ -41,12 +41,18 @@ pub(crate) fn argv(
 
     // Protected Paths are read-only over the binds above. `-try`: one removed since the policy
     // was built must not abort every call. A missing one gets an empty read-only directory, so
-    // creating it fails.
+    // creating it fails. `bwrap` can only make that mount point under a write root, and would
+    // abort the call elsewhere (`/` or a Protected Path is read-only), where the command can't
+    // create it either.
     let protected = policy.protected();
     for path in protected.present() {
         push(&["--ro-bind-try".as_ref(), path.as_os_str(), path.as_os_str()]);
     }
-    for path in protected.absent_dirs() {
+    let creatable = |path: &&PathBuf| {
+        let under = |dirs: &[PathBuf]| dirs.iter().any(|dir| path.starts_with(dir));
+        under(policy.write_roots()) && !under(protected.present())
+    };
+    for path in protected.absent_dirs().iter().filter(creatable) {
         push(&[
             "--perms".as_ref(),
             "555".as_ref(),

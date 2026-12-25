@@ -145,6 +145,79 @@ fn a_symlinked_git_dir_protects_the_link_and_its_target() {
     assert_eq!(policy.protected().present(), [root.join(".git"), real]);
 }
 
+/// The Protected Paths of `root` with its `.git` linked to `target`, which need not exist.
+fn protected_through_link(root: &Path, target: impl AsRef<Path>) -> ProtectedPaths {
+    std::os::unix::fs::symlink(target, root.join(".git")).unwrap();
+    ProtectedPaths::of(root)
+}
+
+#[test]
+fn a_dangling_relative_git_link_protects_the_link_and_its_missing_target() {
+    let (_guard, base) = canonical_dir();
+    let root = base.join("repo");
+    std::fs::create_dir(&root).unwrap();
+
+    let protected = protected_through_link(&root, "../gitstore");
+
+    assert_eq!(protected.present(), [root.join(".git")]);
+    assert_eq!(
+        protected.absent_dirs(),
+        [base.join("gitstore"), root.join(".miso")]
+    );
+}
+
+#[test]
+fn a_dangling_absolute_git_link_names_its_target_by_the_existing_canonical_ancestor() {
+    let (_guard, base) = canonical_dir();
+    let (root, real) = (base.join("repo"), base.join("real"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, base.join("alias")).unwrap();
+
+    let protected = protected_through_link(&root, base.join("alias/gone/git"));
+
+    assert_eq!(
+        protected.absent_dirs(),
+        [real.join("gone/git"), root.join(".miso")]
+    );
+}
+
+#[test]
+fn a_chain_of_git_links_protects_its_missing_end() {
+    let (_guard, base) = canonical_dir();
+    let root = base.join("repo");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::os::unix::fs::symlink("../b", root.join("sub/a")).unwrap();
+
+    let protected = protected_through_link(&root, "sub/a");
+
+    assert_eq!(protected.present(), [root.join(".git")]);
+    assert_eq!(
+        protected.absent_dirs(),
+        [root.join("b"), root.join(".miso")]
+    );
+}
+
+#[test]
+fn a_git_link_loop_has_no_target() {
+    let (_guard, root) = canonical_dir();
+
+    let protected = protected_through_link(&root, ".git");
+
+    assert_eq!(protected.present(), [root.join(".git")]);
+    assert_eq!(protected.absent_dirs(), [root.join(".miso")]);
+}
+
+#[test]
+fn a_git_link_target_that_cannot_be_resolved_is_not_listed() {
+    let (_guard, root) = canonical_dir();
+
+    let protected = protected_through_link(&root, "missing/../elsewhere");
+
+    assert_eq!(protected.present(), [root.join(".git")]);
+    assert_eq!(protected.absent_dirs(), [root.join(".miso")]);
+}
+
 #[test]
 fn protected_paths_contain_themselves_and_whatever_is_below_them() {
     let (_guard, base) = canonical_dir();

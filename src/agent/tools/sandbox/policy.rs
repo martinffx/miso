@@ -3,7 +3,7 @@
 use crate::config::DirectoryTrust;
 use crate::project::ClientEnv;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Directories under the Client's HOME a sandboxed call may write.
 const HOME_WRITE_ROOTS: &[&str] = &[".cache", ".cargo/registry", ".cargo/git"];
@@ -14,6 +14,8 @@ const HOME_WRITE_FILES: &[&str] = &[
     ".cargo/.global-cache",
     ".cargo/.global-cache-journal",
 ];
+/// Symlinks followed from a dangling `.git` before giving up, as many as Linux follows.
+const MAX_LINKS: usize = 40;
 /// Credentials a sandboxed call can neither read nor write.
 const HOME_SECRETS: &[&str] = &[
     ".ssh",
@@ -209,8 +211,9 @@ impl SandboxPolicy {
 
 /// The paths a sandboxed call and the file tools must not write under a Workspace Root: its
 /// `.git` (and, for a worktree or submodule, the `gitdir:` target and the git common dir) and
-/// `.miso`. A missing `.git` is protected too, so a sandboxed `git init` can't plant a
-/// `core.fsmonitor` that Miso's own git calls would run.
+/// `.miso`. A missing `.git`, or the missing target of a dangling `.git` symlink, is protected
+/// too, so a sandboxed `git init` can't plant a `core.fsmonitor` that Miso's own git calls
+/// would run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ProtectedPaths {
     present: Vec<PathBuf>,
@@ -219,7 +222,8 @@ pub(crate) struct ProtectedPaths {
 
 impl ProtectedPaths {
     /// The Protected Paths of the canonical Workspace Root `root`, read from the filesystem
-    /// now. A `.git` or `.miso` that does not exist is an absent dir.
+    /// now. A `.git` or `.miso` that does not exist is an absent dir, and so is the missing
+    /// target of a dangling `.git` symlink.
     pub(crate) fn of(root: &Path) -> Self {
         let mut paths = Self::default();
         let git = root.join(".git");
@@ -239,6 +243,7 @@ impl ProtectedPaths {
                 }
             }
         } else {
+            paths.absent_dirs.extend(missing_target(&git));
             paths.add_present(git);
         }
         let miso = root.join(".miso");
@@ -255,7 +260,8 @@ impl ProtectedPaths {
         &self.present
     }
 
-    /// Directories that do not exist yet and must stay uncreatable.
+    /// Directories that do not exist yet and must stay uncreatable. A dangling `.git`
+    /// symlink's target may lie anywhere, outside every write root too.
     pub(crate) fn absent_dirs(&self) -> &[PathBuf] {
         &self.absent_dirs
     }
@@ -304,6 +310,29 @@ fn gitdir_target(git_file: &Path, root: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(git_file).ok()?;
     let target = text.lines().find_map(|line| line.strip_prefix("gitdir:"))?;
     root.join(target.trim()).canonicalize().ok()
+}
+
+/// Where the chain of symlinks starting at `link` ends, when nothing is there yet: canonical up
+/// to the deepest existing ancestor. `None` for a loop, a chain that cannot be read and a path
+/// that cannot be resolved (`..` through a missing directory).
+fn missing_target(link: &Path) -> Option<PathBuf> {
+    let mut path = link.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_symlink() => {
+                path = path.parent()?.join(std::fs::read_link(&path).ok()?);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let target = canonical_lenient(&path);
+                let unresolved = target
+                    .components()
+                    .any(|part| matches!(part, Component::CurDir | Component::ParentDir));
+                return (!unresolved).then_some(target);
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// The canonical git common dir of a gitdir that names one in its `commondir` file (a linked
