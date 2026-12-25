@@ -30,7 +30,7 @@ impl AutoRig {
 
     fn observe(&mut self) -> bool {
         self.agent.borrow_mut().drain_inbound();
-        let refocus = observe(&mut self.observed, &self.agent, &self.ui, &self.composer);
+        let refocus = observe(&mut self.observed, &self.agent, &self.ui, &self.composer).refocus;
         shown_prompt(&self.agent, &self.ui);
         refocus
     }

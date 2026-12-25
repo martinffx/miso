@@ -1,5 +1,7 @@
-//! When the Runtime asks for a Git Snapshot: once at startup and once each time work ends, with
-//! at most one probe running and requests made meanwhile collapsed into a single rerun.
+//! When the Runtime asks for a Git Snapshot: once at startup, once each time the UI moves to
+//! another root Session and once each time work ends, with at most one probe running and requests
+//! made meanwhile collapsed into a single rerun. A move to another root does not wait for the
+//! probe running for the old one.
 
 use super::Runtime;
 use crate::ui::realm::terminal::MisoTerminal;
@@ -42,6 +44,13 @@ impl<T: MisoTerminal> Runtime<T> {
         if self.git_schedule.request() {
             self.start_git_probe();
         }
+    }
+
+    /// Probes for a root just moved to, at once: the Agent Store drops the answer to a probe
+    /// still running for the old root.
+    pub(super) fn probe_new_root(&mut self) {
+        self.git_schedule.supersede();
+        self.start_git_probe();
     }
 
     /// Starts one probe: the Daemon's, of the Session's Workspace Root.

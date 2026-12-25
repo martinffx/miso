@@ -1,4 +1,5 @@
-//! Schedule the Status Bar's Git Snapshot probes: at most one runs, with one rerun queued.
+//! Schedule the Status Bar's Git Snapshot probes: at most one runs, with one rerun queued. A new
+//! root supersedes both.
 
 /// Keeps at most one probe running, with at most one rerun queued behind it.
 ///
@@ -25,6 +26,12 @@ impl ProbeSchedule {
                 false
             }
         }
+    }
+
+    /// The caller starts a probe now whose answer replaces the running one's, which is for
+    /// another root. A queued rerun was for that root too, so it is dropped.
+    pub(super) fn supersede(&mut self) {
+        *self = Self::Running;
     }
 
     /// The running probe finished. True means start the one queued rerun now.
@@ -77,6 +84,18 @@ mod tests {
         assert!(!schedule.finished());
         assert_eq!(schedule, ProbeSchedule::Idle);
         assert!(schedule.request(), "the next request starts immediately");
+    }
+
+    #[test]
+    fn superseding_leaves_one_probe_running_and_none_queued() {
+        let mut schedule = ProbeSchedule::default();
+        let _ = schedule.request();
+        let _ = schedule.request();
+
+        schedule.supersede();
+
+        assert_eq!(schedule, ProbeSchedule::Running);
+        assert!(!schedule.finished(), "the queued rerun was dropped");
     }
 
     #[test]

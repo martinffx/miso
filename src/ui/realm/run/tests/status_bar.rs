@@ -362,8 +362,17 @@ fn startup_runs_one_probe() {
 #[test]
 fn turn_endings_while_a_probe_runs_queue_exactly_one_rerun() {
     let mut model = idle_model();
+    // Every turn is on one root: another root's probe would supersede the one running.
+    let mut working = Session::default();
+    apply_decider(&mut working, |s| {
+        s.create_pending_user_turn(UserMessage::new("work"))
+    })
+    .unwrap();
     let end_turn = |model: &mut Runtime<RealmTerminal>, text: &str| {
-        start_work(model);
+        model.publish(working.clone());
+        model.update_published(|session| {
+            *session = session.apply_live(&crate::agent::types::LiveChange::Error(None))
+        });
         model.update_published(|session| {
             session
                 .live_mut()
@@ -411,4 +420,31 @@ fn the_probe_names_the_root_session() {
             if git.session_id == model.root().unwrap().id()),
         "{probes:?}"
     );
+}
+
+#[test]
+fn an_unrelated_publish_and_viewing_a_child_probe_nothing() {
+    let mut harness = UiHarness::new();
+    let root = harness.root(Session::default());
+    let parent = harness.sessions[&root].clone();
+    harness.child(root, viewport_child(&parent, "Reviewer"));
+    let asked = git_probes(&harness.model).len();
+
+    publish_unrelated_change(&mut harness.model);
+    harness.inspect_first_agent();
+    harness.frame();
+
+    assert_eq!(git_probes(&harness.model).len(), asked);
+}
+
+#[test]
+fn leaving_a_root_mid_turn_leaves_one_probe_and_no_rerun() {
+    let mut model = idle_model();
+    start_work(&mut model);
+    assert!(git_probes(&model).is_empty());
+
+    model.publish(Session::default());
+    answer_git(&mut model, Some(git_snapshot(Some("new"), None)));
+
+    assert_eq!(git_probes(&model).len(), 1);
 }
