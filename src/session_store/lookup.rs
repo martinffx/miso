@@ -36,30 +36,25 @@ impl From<ApplyError> for SessionStoreError {
     }
 }
 
-/// The log's first line says what the Session is: only `Created` may open a log.
-fn created(lines: &[LogLine]) -> Option<&SessionEvent> {
-    lines
-        .first()
-        .map(|line| &line.event)
-        .filter(|event| matches!(event, SessionEvent::Created { .. }))
-}
-
 /// Replays `lines` into a record, whose origin is the latest the log holds; `None` for an empty
-/// log.
+/// log. A log that does not open with `Created` is corrupt.
 fn record_from_lines(lines: &[LogLine]) -> Result<Option<StoredSession>, SessionStoreError> {
+    let Some(session) = replay(lines)? else {
+        return Ok(None);
+    };
     let (
-        Some(SessionEvent::Created {
-            branch, created_at, ..
+        Some(LogLine {
+            event: SessionEvent::Created {
+                branch, created_at, ..
+            },
+            ..
         }),
         Some(origin),
         Some(last),
-    ) = (created(lines), latest_origin(lines), lines.last())
+    ) = (lines.first(), latest_origin(lines), lines.last())
     else {
-        return Ok(None);
+        unreachable!("only a log opened by `Created` replays");
     };
-    let session = replay(lines)
-        .map_err(SessionStoreError::from)?
-        .expect("a log with lines replays");
     Ok(Some(StoredSession::new(
         origin.clone(),
         branch.clone(),

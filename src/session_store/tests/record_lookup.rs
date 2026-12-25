@@ -321,6 +321,34 @@ fn latest_finds_a_v5_record_beside_a_log_torn_before_its_first_commit() {
     latest_beside_a_damaged_log(b"{\"seq\":1,\"at\":\"2026-");
 }
 
+#[test]
+fn a_log_that_does_not_open_with_created_is_corrupt_and_never_read_as_its_record() {
+    use crate::agent::types::event::{SessionEvent, SessionField};
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().to_path_buf(), project());
+    let record = session_record(Utc::now());
+    seed_record(&store, &record);
+    let log = store.log_path(record.id());
+    let mut line = crate::session_store::log::read_log(&log).unwrap().remove(0);
+    line.event = SessionEvent::SessionSet(SessionField::Todos(imbl::Vector::new()));
+    fs::write(&log, serde_json::to_string(&line).unwrap() + "\n").unwrap();
+    fs::write(
+        store.session_path(record.id()),
+        serde_json::to_string(&record).unwrap(),
+    )
+    .unwrap();
+
+    let error = store.read(record.id()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("the first event must be Created"),
+        "{error}"
+    );
+    assert!(crate::session_store::log::probe_log(&log).is_err());
+    assert_eq!(store.latest().unwrap(), None);
+}
+
 /// What a listing reads of the log: whether it has turns, and its title.
 fn probe(store: &SessionStore, session: &Session) -> (bool, Option<String>) {
     let probe = crate::session_store::log::probe_log(&store.log_path(session.id()))
