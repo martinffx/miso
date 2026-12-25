@@ -14,7 +14,7 @@
 //! logged and a Client that missed some could not be brought up to date by lines alone.
 //!
 //! `files` scans the root's Workspace Root and answers every file it found, unranked: ranking
-//! stays in the Client.
+//! stays in the Client. The answer is owed like a request's reply, so a slow scan holds up nothing.
 //!
 //! `git` probes the root's Workspace Root and answers the Git Snapshot, or none when the probe
 //! timed out. The answer is owed like a request's reply, so a slow probe holds up nothing.
@@ -175,10 +175,7 @@ impl<'a> Serving<'a> {
             ClientCall::Open(params) => self.open(params).await,
             ClientCall::Request(params) => return self.request(id, params).await,
             ClientCall::Attach(params) => self.attach(params).await,
-            ClientCall::Files(params) => match self.workspace_root(params.session_id) {
-                Ok((root, git_timeout)) => files(root, git_timeout).await,
-                Err(error) => Err(error),
-            },
+            ClientCall::Files(params) => return self.files(id, params.session_id),
             ClientCall::Git(params) => return self.git(id, params.session_id),
             ClientCall::Sessions(params) => return self.sessions(id, params),
             ClientCall::Reload(params) => self.reload(params).await,
@@ -279,6 +276,25 @@ impl<'a> Serving<'a> {
         }
     }
 
+    /// Queues the scan of the open root's Workspace Root for every file, unranked: the Client
+    /// ranks them. The answer is written when it is done.
+    fn files(&mut self, id: RequestId, session_id: Uuid) -> Option<ServerMessage> {
+        let (root, git_timeout) = match self.workspace_root(session_id) {
+            Ok(found) => found,
+            Err(error) => return Some(ServerMessage::error(Some(id), error)),
+        };
+        self.pending.push(Box::pin(async move {
+            let scan = tokio::task::spawn_blocking(move || {
+                discover_file_references(&root, FileReferenceSearchOptions::default(), git_timeout)
+            });
+            match scan.await {
+                Ok(files) => ServerMessage::ok(id, ServerResult::Files(files)),
+                Err(error) => ServerMessage::error(Some(id), scan_failed("the file scan", &error)),
+            }
+        }));
+        None
+    }
+
     /// Queues the probe of the open root's Workspace Root; its answer is written when it is done.
     fn git(&mut self, id: RequestId, session_id: Uuid) -> Option<ServerMessage> {
         let (root, timeout) = match self.workspace_root(session_id) {
@@ -360,18 +376,6 @@ impl<'a> Serving<'a> {
         }));
         None
     }
-}
-
-/// Every file under `root`, unranked: the Client ranks them. The
-/// scan runs off the executor, and the Server reads no further message until it is done, as for
-/// `open`.
-async fn files(root: PathBuf, git_timeout: Option<Duration>) -> Result<ServerResult, RpcError> {
-    tokio::task::spawn_blocking(move || {
-        discover_file_references(&root, FileReferenceSearchOptions::default(), git_timeout)
-    })
-    .await
-    .map(ServerResult::Files)
-    .map_err(|error| scan_failed("the file scan", &error))
 }
 
 /// What the Server refuses with for an `OpenError`.
