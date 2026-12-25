@@ -169,7 +169,8 @@ fn assign(table: &mut Table, key: &str, new: impl Into<toml_edit::Value>) {
     }
 }
 
-/// Sets `key` in the nested table at `path`, creating missing tables.
+/// Sets `key` in the nested table at `path`, creating missing tables. A table missing from an
+/// inline table is inline too: `toml_edit` panics on a standard table inside one.
 fn assign_in(
     root: &mut Table,
     path: &[&str],
@@ -177,10 +178,17 @@ fn assign_in(
     new: impl Into<toml_edit::Value>,
 ) -> Result<(), ConfigError> {
     let mut table: &mut dyn toml_edit::TableLike = root;
+    let mut inline = false;
     for name in path {
-        table = table
-            .entry(name)
-            .or_insert_with(|| Item::Table(Table::new()))
+        let item = table.entry(name).or_insert_with(|| {
+            if inline {
+                value(InlineTable::new())
+            } else {
+                Item::Table(Table::new())
+            }
+        });
+        inline = item.is_inline_table();
+        table = item
             .as_table_like_mut()
             .ok_or_else(|| ConfigError::Validation(format!("`{name}` must be a table")))?;
     }
