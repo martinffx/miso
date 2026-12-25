@@ -101,3 +101,14 @@ Corrections approved by the human before the run started, then Unattended Decisi
 - **Answer:** T8 may also change `transcript/cache.rs`, `position.rs` and `tests.rs`, and ADR-0014, and its description says that the root passes the clock for a running shell's timer.
 - **Why:** the banner becomes the first entry, and entries are built and placed in those files. Scrollback Mode shows the timer, so Fullscreen Mode must too. ADR-0014 can name the Composer as the Position's reader once T8 makes it one (miso-uroc).
 - **Source:** Loop batch 3
+
+## T7-T10: what the plan left open
+
+- **Answer:**
+  - The banner is built once at launch, as in Scrollback Mode: `/reload` and a theme change do not alter it.
+  - "New activity" means that the turns or a running tool's output changed since the view was held. After a reconnect or `/reload` it can show although nothing is new.
+  - On a very short terminal the Composer, a prompt and the follow control keep their rows first, and the Transcript gets what is left.
+  - The wheel moves three rows. It works under a prompt or a locked Composer, but not under a Modal or the permissions panel.
+  - The exit summary is plain text, without colour.
+- **Why:** each is what Miso already does elsewhere, or the simplest choice that meets the stories. A false "New activity" costs one look, and avoiding it would need a deep comparison.
+- **Source:** Loop batch 3

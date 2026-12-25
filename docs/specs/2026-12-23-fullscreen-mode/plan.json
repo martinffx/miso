@@ -962,7 +962,7 @@
           "inputs": [
             "design.md stories on find"
           ],
-          "description": "transcript.find (F3) opens the query, edited through TextEditor, paste included. Ctrl+N and Ctrl+P move, Enter stays, Esc returns to the earlier position, following included. Matches are highlighted and counted. The action does nothing in Scrollback Mode. One commit with T15 and T16.",
+          "description": "transcript.find (F3) opens the query, edited through TextEditor, paste included. Ctrl+N and Ctrl+P move, Enter stays, Esc returns to the earlier position, following included. Matches are highlighted and counted. The action does nothing in Scrollback Mode. A view that find leaves held must report New activity too: today only scrolling records what the view showed when it was held. One commit with T15 and T16.",
           "files": {
             "reuse": [
               "src/ui/realm/components/text_editor.rs",
@@ -1090,7 +1090,7 @@
             "design.md on delivery and removal of Scrollback Mode",
             "ADR format in docs/adr"
           ],
-          "description": "flip default_fullscreen(). ADR-0024 amends ADR-0009 and ADR-0007 and records that Scrollback Mode is frozen, temporary, and what triggers its removal. File the bd removal issue.",
+          "description": "flip default_fullscreen(). ADR-0024 amends ADR-0009 and ADR-0007 and records that Scrollback Mode is frozen, temporary, and what triggers its removal. It also amends ADR-0013, which says that the Stream Section is committed every frame. File the bd removal issue, which names what goes with the mode: the Transcript's Enter path and the mode check on MessageSent.",
           "files": {
             "reuse": [
               "src/config/settings.rs"
@@ -1103,6 +1103,7 @@
               "src/config/tests/limits_and_defaults.rs",
               "docs/adr/0007-minimal-terminal-only-scope.md",
               "docs/adr/0009-native-scrollback-inline-viewport.md",
+              "docs/adr/0013-lazy-typed-views-over-the-published-session.md",
               "README.md",
               "AGENTS.md",
               "docs/usage.md",
