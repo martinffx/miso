@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::ui::realm::clipboard::{Clipboard, Delivery, TerminalCopy};
-use crate::ui::store::ui::{CopyId, copy_notice};
+use crate::ui::store::ui::{CopyId, CopyResult, copy_notice, last_copy};
 use crate::ui::views::footer::CopyOutcome;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -70,4 +70,36 @@ fn a_frame_reports_a_finished_copy_and_quit_lets_the_clipboard_go() {
     runtime.request_quit();
     runtime.run().unwrap();
     assert!(dropped.get());
+}
+
+#[test]
+fn a_frame_writes_the_terminal_and_tells_the_store_it_was_sent() {
+    const SEQUENCE: &str = "\x1b]52;c;aGVsbG8=\x07";
+    let mut harness = UiHarness::new();
+    *harness.model.clipboard.borrow_mut() = Some(Box::new(Fake {
+        finished: vec![Delivery {
+            id: CopyId(3),
+            native: Err("no display".into()),
+            terminal: TerminalCopy::Write(SEQUENCE.into()),
+        }],
+        dropped: Default::default(),
+    }));
+
+    harness.model.begin_frame();
+
+    assert_eq!(
+        harness.model.terminal.as_ref().unwrap().clipboard,
+        [SEQUENCE]
+    );
+    assert_eq!(
+        harness
+            .model
+            .ui
+            .borrow()
+            .select(|ui| last_copy(ui).cloned()),
+        Some(CopyResult {
+            id: CopyId(3),
+            outcome: CopyOutcome::SentToTerminal
+        })
+    );
 }

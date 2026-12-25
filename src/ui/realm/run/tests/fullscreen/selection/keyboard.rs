@@ -410,6 +410,21 @@ fn rebound(mode: DisplayMode, id: &str, keys: &str) -> UiHarness {
 }
 
 #[test]
+fn the_select_key_works_while_the_composer_is_locked() {
+    let (mut harness, _) = selectable();
+    for ch in "hello".chars() {
+        harness.key(Key::Char(ch));
+    }
+    harness.key(Key::Enter);
+    harness.frame();
+    assert_eq!(draft(&harness), "hello", "locked until the Agent answers");
+
+    start(&mut harness);
+
+    assert_eq!(owner(&harness), Keys::Transcript);
+}
+
+#[test]
 fn a_rebound_select_key_starts_it_and_the_default_no_longer_does() {
     let mut harness = rebound(DisplayMode::Fullscreen, "transcript.select", "<leader>v");
 

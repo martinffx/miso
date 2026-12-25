@@ -193,7 +193,7 @@ mod tests {
     use super::*;
     use crate::ui::realm::components::prompt::system_clock;
     use crate::ui::store::ui::{
-        ActiveTheme, COPY_NOTICE_WINDOW, CopyId, CopyNotice, CopyResult, UiAction,
+        ActiveTheme, COPY_NOTICE_WINDOW, CopyId, CopyNotice, CopyResult, TranscriptMode, UiAction,
     };
     use std::sync::Mutex;
     use std::time::Duration;
@@ -406,7 +406,8 @@ mod tests {
         const HINT: &str = "  arrows move · space marks · enter copies · esc exits";
         let selecting = || {
             let ui = Shared::new(UiStore::default());
-            ui.borrow_mut().dispatch(UiAction::StartSelect);
+            ui.borrow_mut()
+                .dispatch(UiAction::TranscriptMode(Some(TranscriptMode::Select)));
             ui
         };
 
@@ -414,7 +415,7 @@ mod tests {
         assert_eq!(row_with(selecting(), true), "  Press ctrl+c again to exit");
 
         let ui = selecting();
-        ui.borrow_mut().dispatch(UiAction::ClearSelection);
+        ui.borrow_mut().dispatch(UiAction::TranscriptMode(None));
         assert_eq!(row_with(ui, false), "  ⏵⏵ code mode (shift+tab to cycle)");
     }
 

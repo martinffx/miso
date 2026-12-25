@@ -8,7 +8,7 @@
 
 use super::Transcript;
 use super::mouse_selection::{ActiveSelection, Gesture};
-use crate::ui::store::ui::UiAction;
+use crate::ui::store::ui::{TranscriptMode, UiAction};
 use crate::ui::views::transcript::select_mode::{Motion, SelectMode};
 use tuirealm::event::{Key, KeyEvent};
 
@@ -49,10 +49,7 @@ impl Transcript {
     pub(super) fn start_select_mode(&mut self) {
         let position = self.position();
         self.selecting = self.drawn_view().cloned().and_then(|drawn| {
-            let cache = match drawn.viewed {
-                None => &mut self.root.cache,
-                Some(_) => &mut self.child.cache,
-            };
+            let cache = &mut self.panes.of(drawn.viewed).cache;
             let (select, selection) =
                 SelectMode::start(cache, drawn.props, position, drawn.height)?;
             Some(ActiveSelection {
@@ -92,10 +89,7 @@ impl Transcript {
         else {
             return;
         };
-        let cache = match viewed {
-            None => &mut self.root.cache,
-            Some(_) => &mut self.child.cache,
-        };
+        let cache = &mut self.panes.of(*viewed).cache;
         let to = select.motion(selection, cache, position, height, motion);
         if to != position {
             self.read_from(to);
@@ -112,10 +106,7 @@ impl Transcript {
         else {
             return;
         };
-        let cache = match viewed {
-            None => &mut self.root.cache,
-            Some(_) => &mut self.child.cache,
-        };
+        let cache = &mut self.panes.of(*viewed).cache;
         select.toggle_mark(selection, cache);
     }
 
@@ -132,7 +123,9 @@ impl Transcript {
             self.clear_selection();
             return;
         }
-        self.ui.borrow_mut().dispatch(UiAction::SelectionStarted);
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::TranscriptMode(Some(TranscriptMode::Selection)));
         self.copy_selection();
     }
 }

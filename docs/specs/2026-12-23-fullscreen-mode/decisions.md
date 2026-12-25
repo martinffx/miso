@@ -184,7 +184,7 @@ Corrections approved by the human before the run started, then Unattended Decisi
 
 ## T14: `leader = "ctrl+space"` stopped Miso at startup
 
-- **Answer:** `transcript.select` loses its default key when the leader is that key, as other overlapped defaults do, and `docs/usage.md` says so. T16 must do the same for `transcript.find`.
+- **Answer:** `transcript.select` alone loses its default key when the leader is that key (any other default there is still an error), and `docs/usage.md` says so. T16 must do the same for `transcript.find`.
 - **Why:** `design.md` promises that no config stops working.
 - **Source:** Finish review round 1, PR 4
 
@@ -199,3 +199,12 @@ Corrections approved by the human before the run started, then Unattended Decisi
 - **Answer:** Unchanged, and `docs/usage.md` says what it means. A fourth result, or no fallback when tmux refuses, changes approved behaviour: the PR asks.
 - **Why:** `design.md` names three results and Codex's rule. "Failed" would be wrong with `ssh -X` and in a local tmux.
 - **Source:** Finish review round 1, PR 4
+
+## PR 4 follow-up pass: a correction, and findings left as they are
+
+- **T11-T13, "If Miso quits first, the system's clipboard still gets the text":** on Linux only if a clipboard manager runs. `docs/usage.md` says so.
+- **`views/transcript/selection.rs`, `highlighted` walks a long line once per visible row:** left. It passes a frame only for a single line of tens of kilobytes, and the highlight is right.
+- **`clipboard/tests.rs`, the quit bound scales with `HANDOVER_WAIT`:** left. The 250 ms is one named constant.
+- **`projection/render.rs`, a row can split a joined emoji:** left. It is older than this work, Scrollback Mode draws the same rows, and the copied text is right.
+- **`mode_line.stories.tsx`, select mode's hint is drawn by its story:** left. The README says so.
+- **Source:** Finish follow-up pass, PR 4

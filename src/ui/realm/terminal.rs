@@ -532,40 +532,6 @@ mod tests {
         assert!(terminal.last_height() >= MIN_INLINE_VIEWPORT_HEIGHT);
     }
 
-    thread_local! {
-        static WRITTEN: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-
-    struct Captured;
-
-    impl Write for Captured {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            WRITTEN.with_borrow_mut(|written| written.extend_from_slice(bytes));
-            Ok(bytes.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn a_clipboard_sequence_is_written_verbatim() {
-        let screen = Screen {
-            size: || Ok((40, 10)),
-            cursor: || Ok((0, 0)),
-        };
-        let mut terminal =
-            RealmTerminal::over(|| Captured, screen, Rect::new(0, 0, 40, 10)).unwrap();
-
-        terminal.write_clipboard("\x1b]52;c;aGVsbG8=\x07").unwrap();
-
-        assert_eq!(
-            WRITTEN.with_borrow(|written| written.clone()),
-            b"\x1b]52;c;aGVsbG8=\x07"
-        );
-    }
-
     #[test]
     fn keyboard_enhancement_probe_does_not_error() {
         let _ = RealmTerminal::keyboard_enhancement_supported();
