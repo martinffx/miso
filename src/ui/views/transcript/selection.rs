@@ -4,8 +4,8 @@
 //! Derived from OpenAI Codex, `codex-rs/tui/src/transcript_view/selection.rs` and the unit
 //! boundaries of `text_selection.rs` at commit af74524125 (Apache-2.0, see `LICENSE-CODEX`).
 //! Modified for Miso: an end names a line and a character of an entry, a word or a line stays
-//! within one logical line, and the view's position is passed in. Tables, bidi, links, keyboard
-//! motions and the clipboard are left out.
+//! within one logical line, and the view's position is passed in. Tables, bidi, links and the
+//! clipboard are left out; keyboard motions are in [`super::select_mode`].
 
 use super::cache::TranscriptCache;
 use super::position::{Placed, Position, TranscriptLayout};
@@ -27,19 +27,31 @@ pub(crate) enum SelectionUnit {
 /// keep the entries, and another width keeps their lines but cuts some of them shorter, so it
 /// counts characters of a line rather than an offset into the entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct End {
-    entry: usize,
-    line: usize,
-    character: usize,
+pub(super) struct End {
+    pub(super) entry: usize,
+    pub(super) line: usize,
+    pub(super) character: usize,
+}
+
+impl End {
+    /// The place at `offset` of the text of the entry at `entry`.
+    pub(super) fn at(text: &TextLayout, entry: usize, offset: usize) -> Self {
+        let (line, character) = text.line_of(offset);
+        Self {
+            entry,
+            line,
+            character,
+        }
+    }
 }
 
 pub(crate) struct Selection {
-    snapshot: TranscriptSnapshot,
-    unit: SelectionUnit,
+    pub(super) snapshot: TranscriptSnapshot,
+    pub(super) unit: SelectionUnit,
     /// The unit first pressed, and the unit under the pointer: both are selected, with all
     /// between them.
-    origin: Range<End>,
-    head: Range<End>,
+    pub(super) origin: Range<End>,
+    pub(super) head: Range<End>,
 }
 
 impl Selection {
@@ -188,14 +200,7 @@ impl Hit {
         let row = row.min(height.saturating_sub(1));
         let (index, text_row) = layout.locate(layout.top(position, height) + usize::from(row));
         let text = &layout.entries()[index].entry.layout;
-        let end = |offset| {
-            let (line, character) = text.line_of(offset);
-            End {
-                entry: index,
-                line,
-                character,
-            }
-        };
+        let end = |offset| End::at(text, index, offset);
         // A blank row between entries is the start of the one below.
         let Some(text_row) = text_row else {
             return Some(Self {

@@ -12,10 +12,12 @@ use crate::ui::realm::submit::send_submission;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{SubmissionSource, awaiting, composer_free, mode};
 use crate::ui::store::composer::DraftKind;
+use crate::ui::store::screen::{Keys, current};
 use crate::ui::store::turn::SessionTurnMemo;
 use crate::ui::store::ui::{
-    ActiveTheme, Pending, PickerKey, PickerKind, PickerRequest, UiAction, keymap,
-    modal_picker_open, pending, picker_open, picker_opens, transcript_held, transcript_selected,
+    ActiveTheme, DisplayMode, Pending, PickerKey, PickerKind, PickerRequest, UiAction,
+    display_mode, keymap, modal_picker_open, pending, picker_open, picker_opens, transcript_held,
+    transcript_selected,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::views::transcript::position::Position;
@@ -204,6 +206,37 @@ impl Composer {
             self.store.borrow_mut().close_shell();
         }
         closes
+    }
+
+    /// In select mode the keys are the Transcript's: a paste and every key are dropped here,
+    /// but for the cancel key, which means what it always does. Returns whether it was either.
+    fn in_select_mode(&self, ev: &Event<NoUserEvent>) -> bool {
+        if !matches!(ev, Event::Keyboard(_) | Event::Paste(_))
+            || self
+                .ui
+                .borrow()
+                .select(|ui| current(&self.agent.borrow(), ui).keys)
+                != Keys::Transcript
+        {
+            return false;
+        }
+        if let Some(key) = ev.as_keyboard()
+            && self.resolve(&[], key) == Resolution::Bound(KeyAction::Cancel)
+        {
+            self.interrupt(InterruptSource::CtrlC);
+        }
+        true
+    }
+
+    /// Select mode is Fullscreen Mode's alone.
+    fn selects(&self) -> bool {
+        self.ui.borrow().select(display_mode) == DisplayMode::Fullscreen
+    }
+
+    fn start_select_mode(&self) {
+        if self.selects() {
+            self.ui.borrow_mut().dispatch(UiAction::StartSelect);
+        }
     }
 
     /// A key or a paste ends a Mouse Selection, and is then handled as usual; Esc alone does
@@ -589,7 +622,8 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         self.resync();
         // In this order: Esc takes one of them at a time.
-        if self.end_selection(ev)
+        if self.in_select_mode(ev)
+            || self.end_selection(ev)
             || self.follow_held_view(ev)
             || agent_list_key(&self.agent, &self.ui, ev)
         {
@@ -601,6 +635,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                 match self.resolve(&[], key) {
                     Resolution::Bound(KeyAction::Interrupt) => self.interrupt(InterruptSource::Esc),
                     Resolution::Bound(KeyAction::Cancel) => self.interrupt(InterruptSource::CtrlC),
+                    Resolution::Bound(KeyAction::TranscriptSelect) => self.start_select_mode(),
                     _ => {}
                 }
             }
@@ -654,7 +689,13 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             }
             return None;
         }
-        let resolution = self.resolve(chords, key);
+        let resolution = match self.resolve(chords, key) {
+            // Elsewhere the key is as if nothing were bound to it.
+            Resolution::Bound(KeyAction::TranscriptSelect) if !self.selects() => {
+                Resolution::Unbound
+            }
+            resolution => resolution,
+        };
         if resolution == Resolution::Prefix {
             // Keys queued behind the one that showed a prompt are the prompt's, not a sequence's.
             if composer_free(self.agent.borrow().state()) {
@@ -715,6 +756,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             Resolution::Bound(KeyAction::Cancel) => self.interrupt(InterruptSource::CtrlC),
             Resolution::Bound(KeyAction::CycleMode) => self.cycle_mode(),
             Resolution::Bound(KeyAction::Command(id)) => self.run_command(id),
+            Resolution::Bound(KeyAction::TranscriptSelect) => self.start_select_mode(),
             Resolution::Bound(KeyAction::ChecklistToggle) => self.toggle_checklist(),
             Resolution::Bound(KeyAction::VerboseToggle) => {
                 self.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);

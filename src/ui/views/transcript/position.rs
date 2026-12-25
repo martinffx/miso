@@ -164,6 +164,18 @@ impl TranscriptLayout {
         Position::Reading(self.anchor_at(row.min(self.end(height))))
     }
 
+    /// [`Self::hold`], moving no further than it takes to show `row` of the whole transcript.
+    pub(super) fn reveal(&self, position: Position, height: u16, row: usize) -> Position {
+        let top = self.top(position, height);
+        let bottom = top + usize::from(height).saturating_sub(1);
+        let rows = match row {
+            row if row < top => -((top - row) as isize),
+            row if row > bottom => (row - bottom) as isize,
+            _ => return position,
+        };
+        self.hold(position, height, rows)
+    }
+
     /// Whether there are rows under the view.
     pub(crate) fn more_below(&self, position: Position, height: u16) -> bool {
         self.top(position, height) < self.end(height)

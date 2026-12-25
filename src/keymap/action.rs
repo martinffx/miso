@@ -44,6 +44,7 @@ pub enum KeyAction {
     CycleMode,
     ChecklistToggle,
     VerboseToggle,
+    TranscriptSelect,
     OpenPicker(PickerKind),
     Edit(EditCommand),
 }
@@ -108,6 +109,12 @@ const ROWS: &[Row] = &[
         KeyAction::VerboseToggle,
         "Show or hide tool card bodies (Verbose Mode)",
         &["ctrl+o"],
+    ),
+    row(
+        "transcript.select",
+        KeyAction::TranscriptSelect,
+        "Select transcript text with the keyboard",
+        &["ctrl+space"],
     ),
     row(
         "picker.commands",

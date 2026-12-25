@@ -82,10 +82,12 @@ appear in the picker; see [Skills](#skills).
 | Ctrl+T | Show or hide the full [checklist](#checklist) |
 | Ctrl+O | Show or hide tool detail: each tool call is one line by default (repeated identical calls fold into one line with a count), and Ctrl+O shows its output for the rest of the run. A delegated result is always one line |
 | `@` | Open the [file picker](#file-references) |
+| Ctrl+Space | [Select text with the keyboard](#the-fullscreen-transcript) in the fullscreen transcript |
 
 ### Ctrl+C and Esc
 
-With a [mouse selection](#the-fullscreen-transcript) in the fullscreen transcript,
+While you [select with the keyboard](#the-fullscreen-transcript), Esc only leaves
+that; Ctrl+C acts as below. With a [mouse selection](#the-fullscreen-transcript) in the fullscreen transcript,
 and no prompt or Modal open, Esc clears it and does nothing else. With that
 transcript scrolled up, and no
 prompt, picker, permissions panel or unfinished key sequence open, Esc returns to the
@@ -158,6 +160,7 @@ Setting one action twice, in two of these forms, is an error.
 | `composer.cycle_mode` | `shift+tab` |
 | `checklist.toggle` | `ctrl+t` |
 | `verbose.toggle` | `ctrl+o` |
+| `transcript.select` | `ctrl+space` |
 | `picker.commands`, `picker.help`, `picker.files` | `/`, `?`, `@` |
 | `editor.cursor.left`, `right`, `up`, `down` | `left,ctrl+b`, `right,ctrl+f`, `up,ctrl+p`, `down,ctrl+n` |
 | `editor.line.start`, `editor.line.end` | `home,ctrl+a`, `end,ctrl+e` |
@@ -502,6 +505,20 @@ only the terminal or tmux was given the text, and neither says whether it took i
 Miso captures the mouse while it is fullscreen. To use the terminal's own
 selection instead, hold its bypass key while you drag: Shift in most terminals,
 Option in iTerm2.
+
+To select with the keyboard, press Ctrl+Space. A cursor appears at the start of
+the last line in view, and the line under the Status Bar lists the keys. The
+arrows move it by character and by row, Home and End go to the start and end of
+the line, and PageUp and PageDown move it a view less one row; the view scrolls
+with it. Space sets the mark, or takes it away again, and everything from the
+mark to the cursor, both ends included, is selected. Enter copies that and
+leaves; with no mark it only leaves. Esc leaves and copies nothing. Other keys
+and pastes do nothing until you leave, except Ctrl+C. What you read does not
+change while output continues, and a prompt or a Modal takes the keys until it
+closes. A mouse press leaves and selects with the mouse instead. Some systems
+keep Ctrl+Space for themselves (on macOS, switching input sources); bind
+`transcript.select` to another key then. Scrollback Mode has no keyboard
+selection.
 
 A child's view works the same way and opens at its latest output; main keeps its
 place while you visit it. Here Esc on a scrolled-up child returns to its latest

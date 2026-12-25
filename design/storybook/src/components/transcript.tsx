@@ -1,6 +1,6 @@
 // src/ui/realm/components/transcript.rs: main's Transcript in Fullscreen Mode, the startup banner first,
 // with the follow control (src/ui/views/transcript/follow_control.rs) on the row under it, and the
-// Mouse Selection (transcript/mouse_selection.rs).
+// Mouse Selection (transcript/mouse_selection.rs) and select mode (transcript/select_mode.rs).
 import { useMemo, useRef } from 'react';
 import { banner } from '../fixtures/sessions';
 import { useAgentStore } from '../store/agent';
@@ -25,7 +25,10 @@ export type Cell = { row: number; column: number };
 export type TranscriptProps = {
   /** Seeds what the view showed when it was held (stories): other blocks now are new activity. */
   initialHeldSince?: RenderBlock[];
-  /** A Mouse Selection from one shown cell to another (stories): the mock takes no mouse. */
+  /**
+   * A selection from one shown cell to another (stories): the mock takes no mouse and no keys.
+   * Select mode's cursor with nothing marked is a selection of the one cell under it.
+   */
   selection?: { from: Cell; to: Cell };
 };
 

@@ -34,3 +34,8 @@ export const MouseSelection = story(
     selection: { from: { row: 2, column: 8 }, to: { row: 5, column: 30 } },
   },
 );
+/** Select mode: the text from the mark to the cursor, the character under it included. */
+export const KeyboardSelection = story(
+  { Reading: 9 },
+  { selection: { from: { row: 3, column: 2 }, to: { row: 4, column: 17 } } },
+);

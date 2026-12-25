@@ -29,8 +29,8 @@ pub(crate) use picker::{
 #[cfg(test)]
 pub(crate) use transcript::COPY_NOTICE_WINDOW;
 pub(crate) use transcript::{
-    CopyId, CopyNotice, CopyResult, TranscriptState, copy_notice, last_copy, transcript_held,
-    transcript_position, transcript_selected,
+    CopyId, CopyNotice, CopyResult, TranscriptMode, TranscriptState, copy_notice, last_copy,
+    transcript_held, transcript_mode, transcript_position, transcript_selected,
 };
 
 /// The size used until the terminal has been read, and when it cannot be.
@@ -295,9 +295,11 @@ pub(crate) enum UiAction {
     ReadFrom(Position),
     /// A copy ended.
     CopyFinished(CopyNotice),
-    /// Something in the Transcript is selected with the mouse.
+    /// Something in the Transcript is selected, and the Composer has the keys.
     SelectionStarted,
-    /// Nothing is selected any more: the Transcript drops what it held.
+    /// The Transcript takes the keys for select mode.
+    StartSelect,
+    /// Nothing is selected any more and select mode is left: the Transcript drops what it held.
     ClearSelection,
     /// A message was sent to the Viewed Agent: Fullscreen Mode follows its output again.
     MessageSent,
@@ -517,11 +519,15 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             ..state
         },
         UiAction::SelectionStarted => UiState {
-            transcript: state.transcript.selected(true),
+            transcript: state.transcript.in_mode(Some(TranscriptMode::Selection)),
+            ..state
+        },
+        UiAction::StartSelect => UiState {
+            transcript: state.transcript.in_mode(Some(TranscriptMode::Select)),
             ..state
         },
         UiAction::ClearSelection => UiState {
-            transcript: state.transcript.selected(false),
+            transcript: state.transcript.in_mode(None),
             ..state
         },
         UiAction::ReadFrom(position) => UiState {

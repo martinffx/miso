@@ -165,3 +165,13 @@ Corrections approved by the human before the run started, then Unattended Decisi
   - Miso does not ask the terminal for focus reports, so a drag that loses the window ends with the next press or key.
 - **Why:** each is the smaller choice that meets the stories, or what Codex does.
 - **Source:** Loop batch 4
+
+## T14: what the plan left open
+
+- **Answer:**
+  - The cursor starts at the start of the lowest visible row with text. Home and End follow the whole line, not the wrapped row, and a page is the view less one row. Enter without a mark leaves and copies nothing. All of these are Codex's rules.
+  - Esc leaves at once, even with a mark, as `design.md` says; Codex clears the mark first.
+  - The follow control or a press in the Transcript ends select mode, the wheel does not. Keys it does not use are dropped, not typed into the draft.
+  - `transcript.select` during a mouse selection starts afresh.
+- **Why:** `design.md` names the keys but not these cases.
+- **Source:** Loop batch 4

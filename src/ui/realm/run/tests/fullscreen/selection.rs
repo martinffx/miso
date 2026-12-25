@@ -13,6 +13,8 @@ use tuirealm::component::AppComponent;
 use tuirealm::event::{MouseButton, MouseEventKind};
 use unicode_width::UnicodeWidthStr;
 
+mod keyboard;
+
 const COPIED: &str = "Copied to clipboard";
 
 #[derive(Default)]
