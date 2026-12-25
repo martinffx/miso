@@ -8,7 +8,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use super::{Catalog, CatalogError, ModelCatalog};
+use serde::de::IgnoredAny;
+use serde_json::value::RawValue;
+
+use super::{Catalog, CatalogError, ModelCatalog, provider_models};
 use crate::config::ModelNames;
 use crate::fs_private::write_atomically;
 
@@ -77,17 +80,13 @@ fn read_cache_bytes(path: &Path) -> Option<Vec<u8>> {
 }
 
 fn parse_model_names(bytes: &[u8]) -> Result<ModelNames, serde_json::Error> {
-    let document: BTreeMap<String, serde_json::Value> = serde_json::from_slice(bytes)?;
+    let document: BTreeMap<String, &RawValue> = serde_json::from_slice(bytes)?;
     Ok(ModelNames::new(
         document
             .into_iter()
             .map(|(provider, entry)| {
-                let names = entry
-                    .get("models")
-                    .and_then(serde_json::Value::as_object)
-                    .map(|models| models.keys().cloned().collect())
-                    .unwrap_or_default();
-                (provider, names)
+                let models: BTreeMap<String, IgnoredAny> = provider_models(entry);
+                (provider, models.into_keys().collect())
             })
             .collect(),
     ))
@@ -370,6 +369,20 @@ mod tests {
         assert_eq!(names.models("openrouter"), ["a/y", "z/x"]);
         assert!(names.models("empty").is_empty());
         assert!(names.models("absent").is_empty());
+    }
+
+    #[test]
+    fn a_provider_of_the_wrong_shape_has_no_model_names() {
+        let names = parse_model_names(
+            br#"{"text":"nope","list":[{"models":{"m":{}}}],"null":{"models":null},
+                "open\u0061i":{"models":{"g\u006fod":7}}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(names.models("openai"), ["good"]);
+        for provider in ["text", "list", "null"] {
+            assert!(names.models(provider).is_empty(), "{provider}");
+        }
     }
 
     #[test]

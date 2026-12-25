@@ -5,7 +5,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use serde::Deserialize;
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::config::{ModelId, ProviderKind, ProviderTable};
 use crate::provider::types::{MicroUsd, TokenCounts};
@@ -60,11 +62,11 @@ impl Catalog {
     /// Keeps every models.dev provider. A bad entry yields `None` fields; only an
     /// unparseable document is an error.
     pub fn parse(bytes: &[u8]) -> Result<Self, CatalogError> {
-        let document: HashMap<String, Value> = serde_json::from_slice(bytes)?;
+        let document: HashMap<String, &RawValue> = serde_json::from_slice(bytes)?;
         Ok(Self {
             providers: document
-                .iter()
-                .map(|(provider, entry)| (provider.clone(), parse_models(entry)))
+                .into_iter()
+                .map(|(provider, entry)| (provider, parse_models(entry)))
                 .collect(),
         })
     }
@@ -78,13 +80,25 @@ impl Catalog {
     }
 }
 
-fn parse_models(provider: &Value) -> HashMap<String, ModelInfo> {
-    let Some(models) = provider.get("models").and_then(Value::as_object) else {
-        return HashMap::new();
-    };
-    models
-        .iter()
-        .map(|(id, entry)| (id.clone(), parse_model(entry)))
+/// A provider entry's `models`, read from its text, or none when either is not that shape.
+/// The document is read one level at a time: as one `Value` tree it takes many times its size.
+fn provider_models<'a, M>(provider: &'a RawValue) -> M
+where
+    M: Deserialize<'a> + Default,
+{
+    serde_json::from_str::<HashMap<String, &RawValue>>(provider.get())
+        .ok()
+        .and_then(|entry| serde_json::from_str(entry.get("models")?.get()).ok())
+        .unwrap_or_default()
+}
+
+fn parse_models(provider: &RawValue) -> HashMap<String, ModelInfo> {
+    provider_models::<HashMap<String, &RawValue>>(provider)
+        .into_iter()
+        .map(|(id, entry)| {
+            let entry: Value = serde_json::from_str(entry.get()).unwrap_or_default();
+            (id, parse_model(&entry))
+        })
         .collect()
 }
 

@@ -62,6 +62,19 @@ enum Launch {
     Acp,
 }
 
+/// A `miso auth` command, which finishes at once.
+enum AuthCommand {
+    OpenAi,
+    OpenRouter,
+    Logout(miso::config::ProviderId),
+}
+
+/// A command, sorted before any startup work.
+enum Plan {
+    Auth(AuthCommand),
+    Launch(Launch),
+}
+
 fn command_defers_config_errors(command: &miso::cli::Command) -> bool {
     matches!(
         command,
@@ -187,6 +200,34 @@ fn run() -> std::io::Result<()> {
             ));
         }
     };
+    // The Daemon takes its instance lock before any other startup work, so a second one fails
+    // before it parses the model cache, loads the config or resolves credentials.
+    let plan = match &command {
+        miso::cli::Command::Run { yolo } => Plan::Launch(Launch::Client {
+            start: StartupSessionMode::New,
+            yolo: *yolo,
+        }),
+        miso::cli::Command::Continue { yolo } => Plan::Launch(Launch::Client {
+            start: StartupSessionMode::Continue,
+            yolo: *yolo,
+        }),
+        miso::cli::Command::Resume { id, yolo } => Plan::Launch(Launch::Client {
+            start: StartupSessionMode::Resume(*id),
+            yolo: *yolo,
+        }),
+        miso::cli::Command::Daemon => Plan::Launch(Launch::Daemon(
+            miso::daemon::acquire_lock().inspect_err(|e| {
+                init_tracing(&miso::config::Config::default(), &command);
+                tracing::error!(error = %e, "could not take the daemon instance lock");
+            })?,
+        )),
+        miso::cli::Command::Acp => Plan::Launch(Launch::Acp),
+        miso::cli::Command::AuthOpenAi => Plan::Auth(AuthCommand::OpenAi),
+        miso::cli::Command::AuthOpenRouter => Plan::Auth(AuthCommand::OpenRouter),
+        miso::cli::Command::AuthLogout(provider) => {
+            Plan::Auth(AuthCommand::Logout(provider.clone()))
+        }
+    };
     let config_path = miso::config::config_path();
     let model_names = miso::model_catalog::fetch::read_model_names();
     let startup_config = match load_startup_config(&command, &config_path, &model_names) {
@@ -212,72 +253,9 @@ fn run() -> std::io::Result<()> {
         tracing::warn!(prompt_file = %diagnostic.path.display(), warning = %diagnostic.message,
             "skipped prompt file");
     }
-    let launch = match command {
-        miso::cli::Command::Run { yolo } => Launch::Client {
-            start: StartupSessionMode::New,
-            yolo,
-        },
-        miso::cli::Command::Continue { yolo } => Launch::Client {
-            start: StartupSessionMode::Continue,
-            yolo,
-        },
-        miso::cli::Command::Resume { id, yolo } => Launch::Client {
-            start: StartupSessionMode::Resume(id),
-            yolo,
-        },
-        // The Daemon takes its instance lock before any other startup work, so a second one
-        // fails before it resolves credentials or builds a Host.
-        miso::cli::Command::Daemon => {
-            Launch::Daemon(miso::daemon::acquire_lock().map_err(|e| {
-                tracing::error!(error = %e, "could not take the daemon instance lock");
-                e
-            })?)
-        }
-        miso::cli::Command::Acp => Launch::Acp,
-        miso::cli::Command::AuthOpenAi => {
-            let auth_path = miso::auth::auth_store_path().map_err(|e| {
-                tracing::error!(error = %e, "failed to resolve auth store path");
-                startup_error(std::io::ErrorKind::InvalidData, e)
-            })?;
-            miso::cli::run_openai_auth_command(auth_path, |auth_path| {
-                miso::auth::openai_oauth::authorize_and_store(auth_path)
-            })
-            .map_err(|e| {
-                tracing::error!(error = %e, "openai auth command failed");
-                std::io::Error::other(e.to_string())
-            })?;
-            miso::cli::restart_daemon_for_new_credentials()?;
-            return Ok(());
-        }
-        miso::cli::Command::AuthOpenRouter => {
-            let auth_path = miso::auth::auth_store_path().map_err(|e| {
-                tracing::error!(error = %e, "failed to resolve auth store path");
-                startup_error(std::io::ErrorKind::InvalidData, e)
-            })?;
-            miso::cli::run_openrouter_auth_command(
-                auth_path,
-                miso::cli::prompt_for_openrouter_api_key,
-            )
-            .map_err(|e| {
-                tracing::error!(error = %e, "openrouter auth command failed");
-                std::io::Error::other(e.to_string())
-            })?;
-            miso::cli::restart_daemon_for_new_credentials()?;
-            return Ok(());
-        }
-        miso::cli::Command::AuthLogout(provider) => {
-            let auth_path = miso::auth::auth_store_path().map_err(|e| {
-                tracing::error!(error = %e, "failed to resolve auth store path");
-                startup_error(std::io::ErrorKind::InvalidData, e)
-            })?;
-            miso::auth::remove_auth_records(auth_path, &provider).map_err(|e| {
-                tracing::error!(error = %e, "auth logout command failed");
-                std::io::Error::other(e.to_string())
-            })?;
-            println!("Logged out of {provider}.");
-            miso::cli::restart_daemon_for_new_credentials()?;
-            return Ok(());
-        }
+    let launch = match plan {
+        Plan::Auth(auth) => return run_auth(auth),
+        Plan::Launch(launch) => launch,
     };
 
     let prompt_modes = startup_config.prompt_modes;
@@ -302,19 +280,53 @@ fn run() -> std::io::Result<()> {
         Launch::Acp => return run_acp(config.providers.clone(), model_names),
         Launch::Daemon(lock) => lock,
     };
-    let auth_path = miso::auth::auth_store_path().map_err(|e| {
-        tracing::error!(error = %e, "failed to resolve auth store path");
-        startup_error(std::io::ErrorKind::InvalidData, e)
-    })?;
     run_daemon(
         lock,
         config,
         prompt_modes,
-        auth_path,
+        resolve_auth_path()?,
         config_path,
         config_state,
         model_names,
     )
+}
+
+fn resolve_auth_path() -> std::io::Result<std::path::PathBuf> {
+    miso::auth::auth_store_path().map_err(|e| {
+        tracing::error!(error = %e, "failed to resolve auth store path");
+        startup_error(std::io::ErrorKind::InvalidData, e)
+    })
+}
+
+/// Runs a `miso auth` command, then restarts the Daemon so it reads the new credentials.
+fn run_auth(command: AuthCommand) -> std::io::Result<()> {
+    let auth_path = resolve_auth_path()?;
+    match command {
+        AuthCommand::OpenAi => miso::cli::run_openai_auth_command(auth_path, |auth_path| {
+            miso::auth::openai_oauth::authorize_and_store(auth_path)
+        })
+        .map_err(|e| {
+            tracing::error!(error = %e, "openai auth command failed");
+            std::io::Error::other(e.to_string())
+        })?,
+        AuthCommand::OpenRouter => miso::cli::run_openrouter_auth_command(
+            auth_path,
+            miso::cli::prompt_for_openrouter_api_key,
+        )
+        .map_err(|e| {
+            tracing::error!(error = %e, "openrouter auth command failed");
+            std::io::Error::other(e.to_string())
+        })?,
+        AuthCommand::Logout(provider) => {
+            miso::auth::remove_auth_records(auth_path, &provider).map_err(|e| {
+                tracing::error!(error = %e, "auth logout command failed");
+                std::io::Error::other(e.to_string())
+            })?;
+            println!("Logged out of {provider}.");
+        }
+    }
+    miso::cli::restart_daemon_for_new_credentials()?;
+    Ok(())
 }
 
 /// The canonical directory `miso` was launched from.
