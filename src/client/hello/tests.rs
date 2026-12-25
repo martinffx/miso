@@ -3,6 +3,7 @@ use crate::protocol::{BUILD_ID, Incoming, MIN_SUPPORTED};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SOON: Duration = Duration::from_secs(5);
 
@@ -203,6 +204,50 @@ fn a_daemon_that_only_ever_closes_is_given_up_on_at_the_patience() {
         .expect("never answered");
 
     assert!(matches!(error, ConnectError::Hello(_)), "{error}");
+}
+
+/// Each launch starts a Daemon that is gone, socket and all, when it closes its first
+/// connection.
+struct StartsVanishing {
+    socket: PathBuf,
+    launches: Arc<AtomicUsize>,
+}
+
+impl Launcher for StartsVanishing {
+    fn launch(&self) -> io::Result<()> {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        let listener = UnixListener::bind(&self.socket)?;
+        let socket = self.socket.clone();
+        thread::spawn(move || {
+            let accepted = listener.accept();
+            drop(listener);
+            std::fs::remove_file(socket).unwrap();
+            drop(accepted);
+        });
+        Ok(())
+    }
+}
+
+#[test]
+fn one_connect_launches_at_most_one_daemon_however_often_it_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let launches = Arc::new(AtomicUsize::new(0));
+    let target = Target {
+        launcher: Arc::new(StartsVanishing {
+            socket: socket.clone(),
+            launches: launches.clone(),
+        }),
+        patience: Duration::from_millis(300),
+        ..target_at(socket)
+    };
+
+    let error = Client::connect_greeted(&target)
+        .err()
+        .expect("never answered");
+
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+    assert!(matches!(error, ConnectError::NotStarted { .. }), "{error}");
 }
 
 #[test]
