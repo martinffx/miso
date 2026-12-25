@@ -34,22 +34,19 @@ impl SandboxMode {
     pub(super) fn lenient(raw: Option<&str>) -> Self {
         raw.and_then(Self::parse).unwrap_or_default()
     }
-}
 
-/// The `[sandbox]` table as written; `Config::try_from` parses it into a [`SandboxMode`].
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct RawSandbox {
-    mode: Option<String>,
-}
-
-impl RawSandbox {
-    pub(super) fn into_mode(self) -> SandboxMode {
-        let Some(raw) = self.mode else {
-            return SandboxMode::default();
+    /// Warns about a `[sandbox]` value that names no mode, which `lenient` reads as `On`. Called
+    /// by the config load only, so a save or a re-read of the file does not repeat it.
+    pub(super) fn warn_unknown(table: &toml::Table) {
+        let Some(sandbox) = table.get("sandbox") else {
+            return;
         };
-        SandboxMode::parse(&raw).unwrap_or_else(|| {
-            tracing::warn!("unknown sandbox mode '{raw}'; using 'on'");
-            SandboxMode::default()
-        })
+        // A `sandbox` that is not a table names no mode either.
+        let Some(value) = sandbox.as_table().map_or(Some(sandbox), |t| t.get("mode")) else {
+            return;
+        };
+        if value.as_str().and_then(Self::parse).is_none() {
+            tracing::warn!("unknown sandbox mode {value}; using 'on'");
+        }
     }
 }

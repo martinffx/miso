@@ -298,7 +298,6 @@ pub struct Config {
     pub tools: ToolsConfig,
     pub agents: AgentsConfig,
     pub permissions: PermissionsConfig,
-    pub sandbox: SandboxMode,
     pub spinner_verbs: SpinnerVerbs,
     /// Whether Claude Code's own prompt stays under Miso's for `claude-agent`. Read at startup
     /// only: it is not a setting in `/config`.
@@ -340,8 +339,6 @@ struct RawConfig {
     /// Accepted and type-checked here; read through Saved Defaults.
     #[serde(default, rename = "auto_approval")]
     _auto_approval: bool,
-    #[serde(default)]
-    sandbox: sandbox::RawSandbox,
     #[serde(default)]
     spinner_verbs: spinner_verbs::RawSpinnerVerbs,
     #[serde(default = "default_claude_code_prompt")]
@@ -389,7 +386,6 @@ impl Config {
             tools: raw.tools,
             agents: raw.agents,
             permissions: raw.permissions,
-            sandbox: raw.sandbox.into_mode(),
             spinner_verbs: raw.spinner_verbs.into(),
             claude_code_prompt: raw.claude_code_prompt,
             keymap: crate::keymap::Keymap::default(),
@@ -490,7 +486,6 @@ impl Default for Config {
             tools: ToolsConfig::default(),
             agents: AgentsConfig::default(),
             permissions: PermissionsConfig::default(),
-            sandbox: SandboxMode::default(),
             spinner_verbs: SpinnerVerbs::default(),
             claude_code_prompt: default_claude_code_prompt(),
             keymap: crate::keymap::Keymap::default(),

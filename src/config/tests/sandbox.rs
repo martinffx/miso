@@ -1,28 +1,17 @@
 use super::*;
 use crate::config::SandboxMode;
 
-fn sandbox_of(contents: &str) -> LoadedSandbox {
+fn saved_mode_of(contents: &str) -> SandboxMode {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
     std::fs::write(&path, contents).unwrap();
     let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
-    LoadedSandbox {
-        effective: loaded.config.sandbox,
-        saved: loaded.saved.sandbox_mode,
-    }
-}
-
-struct LoadedSandbox {
-    effective: SandboxMode,
-    saved: SandboxMode,
+    loaded.saved.sandbox_mode
 }
 
 #[test]
 fn without_a_sandbox_section_the_mode_is_on() {
-    let loaded = sandbox_of("");
-    assert_eq!(loaded.effective, SandboxMode::On);
-    assert_eq!(loaded.saved, SandboxMode::On);
-    assert_eq!(Config::default().sandbox, SandboxMode::On);
+    assert_eq!(saved_mode_of(""), SandboxMode::On);
 }
 
 #[test]
@@ -32,29 +21,38 @@ fn each_mode_parses() {
         ("prompt", SandboxMode::Prompt),
         ("off", SandboxMode::Off),
     ] {
-        let loaded = sandbox_of(&format!("[sandbox]\nmode = \"{text}\"\n"));
-        assert_eq!(loaded.effective, expected, "{text}");
-        assert_eq!(loaded.saved, expected, "{text}");
+        let saved = saved_mode_of(&format!("[sandbox]\nmode = \"{text}\"\n"));
+        assert_eq!(saved, expected, "{text}");
     }
 }
 
-#[test]
-fn an_unknown_mode_warns_and_gives_on() {
-    use std::sync::{Arc, Mutex};
+#[derive(Clone, Default)]
+struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
-    #[derive(Clone)]
-    struct LogWriter(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for LogWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
+impl std::io::Write for LogWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
     }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
-    let logs = LogWriter(Arc::new(Mutex::new(Vec::new())));
+/// This thread's warnings, for as long as the returned value lives.
+struct Warnings {
+    logs: LogWriter,
+    _guard: tracing::subscriber::DefaultGuard,
+}
+
+impl Warnings {
+    fn text(&self) -> String {
+        String::from_utf8(self.logs.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+fn captured_warnings() -> Warnings {
+    let logs = LogWriter::default();
     let writer = logs.clone();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
@@ -62,13 +60,22 @@ fn an_unknown_mode_warns_and_gives_on() {
         .with_max_level(tracing::Level::WARN)
         .with_writer(move || writer.clone())
         .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    Warnings {
+        logs,
+        _guard: tracing::subscriber::set_default(subscriber),
+    }
+}
 
-    let loaded = sandbox_of("[sandbox]\nmode = \"strict\"\n");
-    assert_eq!(loaded.effective, SandboxMode::On);
-    assert_eq!(loaded.saved, SandboxMode::On);
+#[test]
+fn an_unknown_mode_warns_and_gives_on() {
+    let logs = captured_warnings();
 
-    let output = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    assert_eq!(
+        saved_mode_of("[sandbox]\nmode = \"strict\"\n"),
+        SandboxMode::On
+    );
+
+    let output = logs.text();
     let warn_lines: Vec<_> = output
         .lines()
         .filter(|line| line.contains("WARN"))
@@ -76,6 +83,19 @@ fn an_unknown_mode_warns_and_gives_on() {
     assert_eq!(warn_lines.len(), 1, "{output}");
     assert!(warn_lines[0].contains("sandbox"), "{output}");
     assert!(warn_lines[0].contains("strict"), "{output}");
+}
+
+#[test]
+fn rereading_an_unknown_mode_does_not_warn() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "[sandbox]\nmode = \"strict\"\n").unwrap();
+    let (providers, names) = (ProviderTable::built_in(), ModelNames::default());
+    let logs = captured_warnings();
+
+    SavedDefaults::read(&path, &providers, &names, &Default::default()).unwrap();
+
+    assert_eq!(logs.text(), "");
 }
 
 #[test]
@@ -96,7 +116,7 @@ fn saving_the_mode_writes_the_sandbox_section_and_reloads() {
         let text = std::fs::read_to_string(&path).unwrap();
         let table: toml::Table = text.parse().unwrap();
         assert_eq!(table["sandbox"]["mode"].as_str(), Some(mode.as_str()));
-        assert_eq!(sandbox_of(&text).effective, mode);
+        assert_eq!(saved_mode_of(&text), mode);
     }
 }
 

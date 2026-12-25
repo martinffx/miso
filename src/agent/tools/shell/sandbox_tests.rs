@@ -12,6 +12,15 @@ use serde_json::json;
 use std::path::Path;
 
 fn sandbox(mode: SandboxMode, availability: Availability, root: &Path) -> Arc<ShellSandbox> {
+    sandbox_trusting(mode, availability, root, DirectoryTrust::Trusted)
+}
+
+fn sandbox_trusting(
+    mode: SandboxMode,
+    availability: Availability,
+    root: &Path,
+    trust: DirectoryTrust,
+) -> Arc<ShellSandbox> {
     let env = crate::project::ClientEnv::capture();
     Arc::new(
         ShellSandbox::new(mode, availability, || {
@@ -20,7 +29,7 @@ fn sandbox(mode: SandboxMode, availability: Availability, root: &Path) -> Arc<Sh
                 &env,
                 &root.join("data/auth.json"),
                 &root.join("run"),
-                DirectoryTrust::Trusted,
+                trust,
             )
         })
         .unwrap(),
@@ -72,6 +81,48 @@ fn active(root: &Path, mode: SandboxMode) -> ShellTool {
         root,
         sandbox(mode, Availability::Available(Backend::Seatbelt), root),
     )
+}
+
+/// The whole description the model reads, for every Sandbox Mode and Directory Trust.
+#[test]
+fn the_description_is_the_approval_sentence_and_the_limits_of_the_sandbox() {
+    const INTRO: &str =
+        "Execute a non-interactive command with /bin/sh -c from the Workspace Root. ";
+    const RULES: &str = "Commands not covered by a permission rule require user approval.";
+    const ON: &str = "Sandboxed commands run without user approval.";
+    const PROMPT: &str =
+        "Commands not covered by a permission rule require user approval, then run sandboxed.";
+    const TRUSTED: &str = " Commands run in a sandbox: they can write only in the workspace, temp dirs and user caches, but not `.git`, the git common dir or `.miso/` (read-only); they have no network except localhost; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. Git writes (commit, add, checkout, stash, fetch) need `unsandboxed`. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
+    const UNTRUSTED: &str = " Commands run in a read-only sandbox: this folder is untrusted: nothing is writable except a private temp dir (`$TMPDIR`, emptied after each call); set `unsandboxed` with a reason for any other write. They have no network; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
+
+    let root = tempfile::tempdir().unwrap();
+    let available = || Availability::Available(Backend::Seatbelt);
+    let cases = [
+        (SandboxMode::Off, available(), RULES, ""),
+        (
+            SandboxMode::On,
+            Availability::Unavailable("none".into()),
+            RULES,
+            "",
+        ),
+        (SandboxMode::On, available(), ON, TRUSTED),
+        (SandboxMode::On, available(), ON, UNTRUSTED),
+        (SandboxMode::Prompt, available(), PROMPT, TRUSTED),
+        (SandboxMode::Prompt, available(), PROMPT, UNTRUSTED),
+    ];
+    for (mode, availability, approval, limits) in cases {
+        let trust = if limits == UNTRUSTED {
+            DirectoryTrust::Untrusted
+        } else {
+            DirectoryTrust::Trusted
+        };
+        let sandbox = sandbox_trusting(mode, availability, root.path(), trust);
+        assert_eq!(
+            tool(root.path(), sandbox).definition().description,
+            format!("{INTRO}{approval}{limits}"),
+            "{mode:?} {trust:?}"
+        );
+    }
 }
 
 #[tokio::test]

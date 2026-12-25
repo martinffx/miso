@@ -471,6 +471,7 @@ impl LoadedConfig {
                 .unwrap_or_else(|_| ProviderTable::built_in());
         let mcp = super::mcp::parse(table.get("mcp"));
         let saved = SavedDefaults::from_file(&table, &file_providers, model_names);
+        SandboxMode::warn_unknown(&table);
         let mut config =
             Config::parse_table(path, contents, &mut table, &mut get_env, model_names)?;
         config.keymap = keymap;

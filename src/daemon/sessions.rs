@@ -143,7 +143,7 @@ impl SessionRegistry {
     }
 
     /// How long `files` and `git` let a `git` call run: the Saved Default as of now.
-    pub(crate) fn git_timeout(&self) -> Duration {
+    fn git_timeout(&self) -> Duration {
         let saved = self.0.host.config_state();
         Duration::from_millis(saved.saved.file_reference_git_timeout_ms.get())
     }
