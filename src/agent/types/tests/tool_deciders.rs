@@ -196,6 +196,58 @@ fn a_duplicate_decision_is_rejected_without_events_and_leaves_the_session_untouc
     assert!(approved.approve_provider_tool(id, Approver::Auto).is_err());
 }
 
+/// A shell call waiting for approval, as an Unsandboxed Request when `justification` is set.
+fn awaiting_shell_approval(justification: Option<&str>) -> (Session, ItemId) {
+    let (id, session, _) = append(&streaming(), "call_1");
+    let mut request = gate_request(r#"{"command":"cargo fetch"}"#);
+    request.approval.as_mut().unwrap().subject =
+        crate::tool::ApprovalSubject::Shell(crate::tool::ShellApproval {
+            command: "cargo fetch".into(),
+            offer: Vec::new(),
+            justification: justification.map(|text| Box::new(text.to_owned().try_into().unwrap())),
+        });
+    let (_, session, _) = decide(&session, |s| s.prepare_provider_tool(id, request)).unwrap();
+    (session, id)
+}
+
+#[test]
+fn only_the_user_approves_an_unsandboxed_request() {
+    let (session, id) = awaiting_shell_approval(Some("needs network"));
+
+    for by in [Approver::Auto, Approver::Model] {
+        let mut refused = session.clone();
+        let result = apply_decider(&mut refused, |s| s.approve_provider_tool(id, by.clone()));
+        assert_eq!(
+            result,
+            Err(ToolItemUpdateError::InvalidToolStatus),
+            "{by:?}"
+        );
+        assert!(refused.same(&session), "{by:?}");
+    }
+
+    let (_, approved, _) = decide(&session, |s| {
+        s.approve_provider_tool(id, Approver::Manual { note: None })
+    })
+    .unwrap();
+    assert_eq!(
+        approved.tool_item_status(id),
+        Some(ToolItemStatus::Approved)
+    );
+}
+
+#[test]
+fn a_rule_still_approves_an_ordinary_shell_call() {
+    let (session, id) = awaiting_shell_approval(None);
+
+    let (_, approved, _) =
+        decide(&session, |s| s.approve_provider_tool(id, Approver::Auto)).unwrap();
+
+    assert_eq!(
+        approved.tool_item_status(id),
+        Some(ToolItemStatus::Approved)
+    );
+}
+
 #[test]
 fn a_refused_call_decides_no_events() {
     let session = streaming();

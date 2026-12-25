@@ -490,11 +490,13 @@ impl ToolItemLifecycle {
         }
     }
 
-    /// Only a call waiting for a decision can be approved; the loop filters to those, so a
-    /// decision for any other call never reaches here.
+    /// Only a call waiting for a decision can be approved, and a user-only one only by the user.
+    /// The loop filters to both, so a refused decision never reaches here.
     pub(super) fn approved(&self, by: Approver) -> Result<Self, ToolItemUpdateError> {
         match self {
-            Self::AwaitingApproval { gate, .. } => {
+            Self::AwaitingApproval { gate, .. }
+                if matches!(by, Approver::Manual { .. }) || !gate.approval.subject.user_only() =>
+            {
                 Ok(Self::Approved(Approval::new(gate.clone(), by)))
             }
             _ => Err(ToolItemUpdateError::InvalidToolStatus),
