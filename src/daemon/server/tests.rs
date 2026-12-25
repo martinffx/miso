@@ -710,10 +710,34 @@ async fn a_root_gets_git_with_the_sandbox_off() {
     assert!(changed);
 }
 
+/// Saves `root` as trusted from the followed Session `id`, and waits for the Live Config to
+/// show it.
+async fn save_trust(client: &mut Client, id: Uuid, root: &std::path::Path) {
+    use crate::agent::types::LiveChange;
+    use crate::config::{DirectoryTrust::Trusted, Setting, TrustKey};
+    let key = TrustKey::new(root).unwrap();
+    let setting = Setting::ProjectTrust(key.clone(), Trusted);
+    let reply = client.request(id, Action::SetSetting(setting)).await;
+    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    loop {
+        let (from, update) = client.next_update().await;
+        if let (
+            true,
+            Update::Live {
+                change: LiveChange::Config(config),
+                ..
+            },
+        ) = (from == id, update)
+            && config.saved.projects.get(&key) == Some(&Trusted)
+        {
+            break;
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_resumed_after_the_trust_answer_on_the_same_connection_is_trusted() {
-    use crate::agent::types::LiveChange;
-    use crate::config::{DirectoryTrust::Trusted, SandboxMode, Setting, TrustKey};
+    use crate::config::SandboxMode;
     use crate::protocol::AttachParams;
     if matches!(
         crate::agent::tools::sandbox::probe::availability(),
@@ -755,28 +779,7 @@ async fn a_session_resumed_after_the_trust_answer_on_the_same_connection_is_trus
         matches!(before, Ok(ServerResult::Git(Some(GitSnapshot::NoBranch)))),
         "{before:?}"
     );
-    let key = TrustKey::new(&root).unwrap();
-    let reply = client
-        .request(
-            temporary,
-            Action::SetSetting(Setting::ProjectTrust(key.clone(), Trusted)),
-        )
-        .await;
-    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
-    loop {
-        let (from, update) = client.next_update().await;
-        if let (
-            true,
-            Update::Live {
-                change: LiveChange::Config(config),
-                ..
-            },
-        ) = (from == temporary, update)
-            && config.saved.projects.get(&key) == Some(&Trusted)
-        {
-            break;
-        }
-    }
+    save_trust(&mut client, temporary, &root).await;
     let resumed = client.open(OpenStart::Resume { id: stored_id }).await;
 
     assert_eq!(resumed, stored_id);

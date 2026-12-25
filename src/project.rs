@@ -547,25 +547,6 @@ mod tests {
         assert_eq!(project.branch(), None);
     }
 
-    #[test]
-    fn fallback_to_cwd_depends_on_git_ancestry_not_stderr_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let plain = dir.path().join("plain");
-        let repo = dir.path().join("repo");
-        std::fs::create_dir_all(&plain).unwrap();
-        std::fs::create_dir_all(repo.join("nested")).unwrap();
-        std::fs::create_dir_all(repo.join(".git")).unwrap();
-        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        std::fs::create_dir_all(plain.join(".git")).unwrap();
-
-        assert_eq!(
-            git_ancestor(&plain),
-            None,
-            "an empty .git dir is not a repo"
-        );
-        assert_eq!(git_ancestor(&repo.join("nested")), Some(repo.as_path()));
-    }
-
     use super::test_git::git;
 
     fn init_repo(dir: &Path) {

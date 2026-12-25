@@ -2,6 +2,7 @@
 //! `MISO_REQUIRE_SANDBOX=1` (CI and `make test` on macOS set it), and skip otherwise.
 
 use super::*;
+use crate::agent::tools::sandbox::plan::ActiveMode;
 use crate::agent::tools::sandbox::probe;
 use crate::config::{DirectoryTrust, SandboxMode};
 use crate::project::{ClientEnv, test_git};
@@ -40,6 +41,16 @@ impl Rig {
 
     /// Like `new`, with the Workspace Root's Directory Trust.
     fn with_trust(root: Option<PathBuf>, extra: &[(&str, &str)], trust: DirectoryTrust) -> Self {
+        Self::with_mode(root, extra, trust, SandboxMode::On)
+    }
+
+    /// Like `with_trust`, in the Sandbox Mode `mode`.
+    fn with_mode(
+        root: Option<PathBuf>,
+        extra: &[(&str, &str)],
+        trust: DirectoryTrust,
+        mode: SandboxMode,
+    ) -> Self {
         let home_dir = target_dir();
         let home = home_dir.path().canonicalize().unwrap();
         std::fs::write(home.join(".netrc"), "machine x password y").unwrap();
@@ -72,7 +83,7 @@ impl Rig {
             .tempdir_in("/tmp")
             .unwrap();
         let sandbox = probe::shell_sandbox(
-            SandboxMode::On,
+            mode,
             &root,
             &env,
             &home.join("miso/auth.json"),
@@ -113,8 +124,10 @@ impl Rig {
         }
         let task = tokio::spawn(async move { tool.execute(arguments, context).await });
         let gate = runtime.requests.recv().await.unwrap();
-        // On mode gates only an Unsandboxed Request, and always asks the user for it.
-        assert_eq!(gate.request.approval.is_some(), run == Run::Unsandboxed);
+        // An Unsandboxed Request always asks the user; `on` mode gates nothing else.
+        let gated =
+            run == Run::Unsandboxed || self.sandbox.active_mode() == Some(ActiveMode::Prompt);
+        assert_eq!(gate.request.approval.is_some(), gated);
         gate.decision.send(Ok(())).unwrap();
         let output = task.await.unwrap().expect("the call completes");
         let data = *output.data.unwrap();
@@ -156,6 +169,21 @@ async fn credentials_are_hidden_while_the_auth_file_is_replaced() {
 }
 
 #[tokio::test]
+async fn an_approved_call_in_prompt_mode_still_runs_sandboxed() {
+    if !enabled() {
+        return;
+    }
+    let rig = Rig::with_mode(None, &[], DirectoryTrust::Trusted, SandboxMode::Prompt);
+    // `run` asserts that the call asked for approval, and approves it.
+    let (code, _, _) = rig.run("echo x > \"$HOME/outside\"").await;
+    assert_ne!(code, 0);
+    assert!(!rig.home.join("outside").exists());
+    let (code, _, err) = rig.run("echo x > inside").await;
+    assert_eq!(code, 0, "{err}");
+    assert!(rig.root.join("inside").exists());
+}
+
+#[tokio::test]
 async fn external_connections_fail_and_loopback_works() {
     if !enabled() {
         return;
@@ -185,6 +213,20 @@ async fn credential_files_and_env_vars_are_hidden() {
     assert_eq!((code, out.as_str()), (0, "plain text"), "{err}");
     let (_, out, _) = rig.run("printenv FOO_TOKEN; printenv KEEP_ME").await;
     assert_eq!(out.trim(), "kept");
+}
+
+#[tokio::test]
+async fn misos_auth_file_can_be_neither_read_nor_written() {
+    if !enabled() {
+        return;
+    }
+    // TMPDIR is HOME, so the auth file is inside a write root and only its mask protects it.
+    let rig = Rig::new(None, &[("TMPDIR", "$HOME")]);
+    let (_, out, _) = rig.run("cat \"$HOME/miso/auth.json\"").await;
+    assert!(!out.contains("login-secret"), "{out}");
+    rig.run("echo x > \"$HOME/miso/auth.json\"").await;
+    let kept = std::fs::read_to_string(rig.home.join("miso/auth.json")).unwrap();
+    assert_eq!(kept, "login-secret");
 }
 
 #[tokio::test]
