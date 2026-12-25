@@ -443,11 +443,9 @@ const THEME_VAR: &str = "MISO_THEME";
 const MODEL_VARS: [&str; 2] = ["MISO_PROVIDER", "MISO_MODEL"];
 const EFFORT_VAR: &str = "MISO_REASONING_EFFORT";
 
-/// Records each environment override that is set. `RUST_LOG` wins over `MISO_LOG_LEVEL`, as it
-/// does when tracing starts; `MISO_MODEL` is shown ahead of `MISO_PROVIDER`.
 impl LoadedConfig {
-    /// Parses the config file's `contents`: every check Miso makes on the file before it starts.
-    /// `path` only names the file in errors.
+    /// Parses the config file's `contents`: every check a load makes on its text.
+    /// `mode` is checked later, against the prompt files. `path` only names the file in errors.
     pub(super) fn parse<F>(
         path: &Path,
         contents: &str,
@@ -493,6 +491,8 @@ impl LoadedConfig {
     }
 }
 
+/// Records each environment override that is set. `RUST_LOG` wins over `MISO_LOG_LEVEL`, as it
+/// does when tracing starts; `MISO_MODEL` is shown ahead of `MISO_PROVIDER`.
 pub(super) fn env_locks(
     effective_model: &ModelId,
     effective_effort: Option<Effort>,

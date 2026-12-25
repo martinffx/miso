@@ -547,6 +547,7 @@ async fn startup_uses_still_valid_oauth_token_when_refresh_fails() {
         },
     );
 
+    store.write_to(&path).unwrap();
     let resolved = resolve_credentials_for_startup_with(
         &config,
         &store,
@@ -585,6 +586,7 @@ async fn startup_falls_back_to_the_env_key_when_an_expired_login_cannot_refresh(
         },
     );
 
+    store.write_to(&path).unwrap();
     let resolved = resolve_credentials_for_startup_with(
         &config,
         &store,
