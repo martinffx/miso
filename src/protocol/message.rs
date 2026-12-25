@@ -21,6 +21,7 @@ use crate::skills::SkillCatalog;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use serde_json::value::RawValue;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use uuid::Uuid;
@@ -500,23 +501,35 @@ impl Serialize for ServerMessage {
     }
 }
 
+/// The envelope, with `params` and `result` left as their own text: a Snapshot is one long line,
+/// and a `Value` of all of it would take several times its size.
 #[derive(Deserialize)]
-struct RawServerMessage {
+struct RawServerMessage<'a> {
     jsonrpc: String,
     #[serde(default)]
     id: Option<RequestId>,
     method: Option<String>,
-    params: Option<Value>,
-    result: Option<Value>,
+    #[serde(borrow)]
+    params: Option<&'a RawValue>,
+    #[serde(borrow)]
+    result: Option<&'a RawValue>,
     error: Option<RpcError>,
 }
 
 impl Incoming for ServerMessage {
     fn parse(line: &str) -> Result<Self, Fault> {
-        let (value, named) = json_line(line)?;
+        let raw = match serde_json::from_str::<RawServerMessage>(line) {
+            Ok(raw) => raw,
+            // Read again as a whole, to tell a line that is not JSON from one that is not a
+            // message, and to name the request it answers.
+            Err(error) => {
+                let (_, named) = json_line(line)?;
+                let error = RpcError::InvalidRequest(error.to_string());
+                return Err(Fault::new(named, error));
+            }
+        };
+        let named = raw.id;
         let invalid = |message: String| Fault::new(named, RpcError::InvalidRequest(message));
-        let raw = serde_json::from_value::<RawServerMessage>(value)
-            .map_err(|error| invalid(error.to_string()))?;
         check_version(&raw.jsonrpc, named)?;
         match raw {
             RawServerMessage {
@@ -527,9 +540,9 @@ impl Incoming for ServerMessage {
                 if method != UPDATE_METHOD {
                     return Err(Fault::new(named, RpcError::MethodNotFound(method)));
                 }
-                let params = params.unwrap_or(Value::Null);
+                let params = params.map_or("null", RawValue::get);
                 let UpdateParams { session_id, update } =
-                    serde_json::from_value(params).map_err(|error| {
+                    serde_json::from_str(params).map_err(|error| {
                         Fault::new(named, RpcError::InvalidParams(error.to_string()))
                     })?;
                 Ok(Self::SessionUpdate { session_id, update })
@@ -546,7 +559,7 @@ impl Incoming for ServerMessage {
                 result: Some(result),
                 ..
             } => {
-                let result = serde_json::from_value(result).map_err(|error| {
+                let result = serde_json::from_str(result.get()).map_err(|error| {
                     Fault::new(Some(id), RpcError::InvalidParams(error.to_string()))
                 })?;
                 Ok(Self::ok(id, result))
