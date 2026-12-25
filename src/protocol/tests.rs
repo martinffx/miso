@@ -401,7 +401,6 @@ async fn the_client_reads_a_malformed_server_line_as_a_fault() {
         json!({"jsonrpc": "2.0", "id": id, "result": {"Teleport": {}}}),
         json!({"jsonrpc": "2.0", "method": "session/update", "params": {"session_id": id, "update": "Haunted"}}),
         json!({"jsonrpc": "2.0", "method": "elsewhere", "params": {}}),
-        json!({"jsonrpc": "2.0", "id": id, "error": {"code": 1, "message": "x"}}),
     ] {
         near.write_all(format!("{line}\n").as_bytes())
             .await
@@ -413,6 +412,35 @@ async fn the_client_reads_a_malformed_server_line_as_a_fault() {
         .await
         .unwrap();
     assert!(reader.next().await.unwrap().unwrap().is_ok());
+}
+
+/// A newer Daemon's refusal still reaches the caller: it names the request and is not a `Fault`.
+#[test]
+fn an_error_this_build_does_not_know_is_read_as_other() {
+    let id = Uuid::new_v4();
+    for error in [
+        json!({"code": 1, "message": "unheard of"}),
+        json!({"code": -32000, "message": "unheard of", "data": {"Exhausted": {"message": "x"}}}),
+        json!({"code": -32000, "message": "unheard of", "data": "Frozen"}),
+        json!({"code": -32000, "message": "unheard of"}),
+        json!({"code": -32000, "message": "unheard of", "data": null}),
+    ] {
+        let line = json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string();
+
+        let message = ServerMessage::parse(&line).unwrap();
+
+        let ServerMessage::Error {
+            id: named,
+            error: read,
+        } = &message
+        else {
+            panic!("expected an error, got {message:?}");
+        };
+        assert_eq!(*named, Some(id), "{line}");
+        assert_eq!(read.to_string(), "unheard of");
+        let sent_on = json!({"code": error["code"], "message": "unheard of"});
+        assert_eq!(wire(&message)["error"], sent_on, "{line}");
+    }
 }
 
 #[test]
