@@ -1,6 +1,6 @@
 use crate::auth::{
     AuthError, AuthRecord, OAuthCredentials, OPENAI_OAUTH_PROVIDER, REDACTED, SecretValue,
-    load_auth_store, store_openai_oauth_record,
+    load_auth_store, store_openai_oauth_record, usable_secret,
 };
 use base64::Engine;
 use jsonwebtoken::jwk::JwkSet;
@@ -387,18 +387,21 @@ pub fn authorize_and_store<P: AsRef<Path>>(auth_path: P) -> Result<(), AuthError
     )
 }
 
-/// Fails unless the stored login is still the one for `account_id`. A logout removes the record and
-/// a new login may replace it; a refresh must overwrite neither.
-fn ensure_still_logged_in<P: AsRef<Path>>(auth_path: P, account_id: &str) -> Result<(), AuthError> {
-    match load_auth_store(auth_path)?.get(OPENAI_OAUTH_PROVIDER) {
+/// Fails unless the stored login is still the one whose `refresh` token is being spent. A logout
+/// removes it and a new login replaces it, even one to the same account; a refresh must overwrite
+/// neither.
+fn ensure_still_logged_in<P: AsRef<Path>>(
+    auth_path: P,
+    refresh: &SecretValue,
+) -> Result<(), AuthError> {
+    let problem = match load_auth_store(auth_path)?.get(OPENAI_OAUTH_PROVIDER) {
         Some(AuthRecord::OAuth {
-            account_id: Some(stored),
-            ..
-        }) if stored == account_id => Ok(()),
-        _ => Err(AuthError::MissingCredentials(
-            "OpenAI login was removed; run `miso auth openai`".to_string(),
-        )),
-    }
+            refresh: stored, ..
+        }) if stored == refresh => return Ok(()),
+        Some(_) => "the OpenAI login changed; run /restart to use the new one",
+        None => "OpenAI login was removed; run `miso auth openai`",
+    };
+    Err(AuthError::MissingCredentials(problem.to_string()))
 }
 
 pub async fn refresh_oauth_record<P, F, Fut>(
@@ -413,19 +416,11 @@ where
     F: FnOnce(&str) -> Fut,
     Fut: Future<Output = Result<RefreshTokenResponse, AuthError>>,
 {
-    ensure_still_logged_in(&auth_path, &account_id)?;
+    ensure_still_logged_in(&auth_path, &refresh)?;
     let tokens = refresh_tokens(refresh.expose_secret()).await?;
-    if tokens.access_token.trim().is_empty() {
-        return Err(AuthError::OAuth(
-            "OpenAI OAuth refresh returned no access token".to_string(),
-        ));
-    }
-    let next_refresh = tokens
-        .refresh_token
-        .clone()
-        .filter(|token| !token.trim().is_empty())
-        .map(SecretValue::from)
-        .unwrap_or(refresh);
+    let access = usable_secret(Some(tokens.access_token)).ok_or_else(|| {
+        AuthError::OAuth("OpenAI OAuth refresh returned no access token".to_string())
+    })?;
     let expires_in = tokens.expires_in.unwrap_or(3600);
     let next_expires = now_ms
         .checked_add(
@@ -439,18 +434,21 @@ where
     // verification here before considering claim-derived account changes.
     // `account_id` is already required by this point (parsed once into
     // `OAuthCredentials` by the caller), so there is nothing left to check.
-    // The user may have logged out, or in to another account, while the request ran.
-    ensure_still_logged_in(&auth_path, &account_id)?;
+    // The user may have logged out, or in again, while the request ran.
+    // shortcut: `auth.json` has no lock, so a login or logout between this check and the write
+    // is lost; lock the file if that is ever seen.
+    ensure_still_logged_in(&auth_path, &refresh)?;
+    let next_refresh = usable_secret(tokens.refresh_token).unwrap_or(refresh);
     store_openai_oauth_record(
         auth_path,
-        tokens.access_token.clone(),
+        access.expose_secret().to_string(),
         next_refresh.expose_secret().to_string(),
         next_expires,
         Some(account_id.clone()),
     )?;
 
     Ok(OAuthCredentials {
-        access: SecretValue::from(tokens.access_token),
+        access,
         refresh: next_refresh,
         expires: next_expires,
         account_id,
@@ -664,15 +662,14 @@ fn wait_for_callback(
         stream.set_nonblocking(false).map_err(|err| {
             AuthError::OAuth(format!("failed to configure OAuth callback stream: {err}"))
         })?;
-        stream
-            .set_read_timeout(Some(left.min(CALLBACK_READ_TIMEOUT)))
-            .map_err(|err| {
-                AuthError::OAuth(format!("failed to set OAuth callback timeout: {err}"))
-            })?;
 
         let mut buffer = [0_u8; 8192];
-        // Browsers open spare connections: one closed, reset or silent is not the callback.
-        let size = match stream.read(&mut buffer) {
+        // Browsers open spare connections: one closed, reset or silent is not the callback. On
+        // macOS a reset one already fails to take the timeout.
+        let read = stream
+            .set_read_timeout(Some(left.min(CALLBACK_READ_TIMEOUT)))
+            .and_then(|()| stream.read(&mut buffer));
+        let size = match read {
             Ok(0) | Err(_) => continue,
             Ok(size) => size,
         };

@@ -158,7 +158,7 @@ async fn stale_unauthorized_streams_reuse_new_credentials_and_retry_only_once() 
                 access: secret("access"),
                 refresh: secret("refresh"),
                 expires: u64::MAX,
-                account_id: "acct-1".to_string(),
+                account_id: "acct".to_string(),
             },
             saved_login(&dir),
         )
@@ -232,7 +232,7 @@ async fn concurrent_unauthorized_requests_refresh_each_generation_only_once() {
             access: secret("access"),
             refresh: secret("refresh"),
             expires: u64::MAX,
-            account_id: "acct-1".to_string(),
+            account_id: "acct".to_string(),
         },
         saved_login(&dir),
     )
@@ -273,7 +273,7 @@ async fn oauth_session_refresh_updates_credentials_before_requests() {
         auth_path: path,
         credentials: OAuthCredentials {
             access: secret("old-access"),
-            refresh: secret("old-refresh"),
+            refresh: secret("refresh"),
             expires: 1_000,
             account_id: "acct-1".to_string(),
         },
@@ -715,7 +715,7 @@ fn oauth_provider_construction_rejects_blank_access_token() {
             access: secret(""),
             refresh: secret("refresh"),
             expires: 1_000,
-            account_id: "acct-1".to_string(),
+            account_id: "acct".to_string(),
         },
         std::path::PathBuf::from("auth.json"),
     )
@@ -732,7 +732,7 @@ fn saved_login(dir: &tempfile::TempDir) -> std::path::PathBuf {
         "access".to_string(),
         "refresh".to_string(),
         u64::MAX,
-        Some("acct-1".to_string()),
+        Some("acct".to_string()),
     )
     .unwrap();
     path
