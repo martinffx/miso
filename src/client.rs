@@ -235,13 +235,14 @@ impl Launcher for NoLaunch {
     }
 }
 
-/// Asks the running Daemon to shut down, as `/restart` does, and never starts one.
+/// Asks the running Daemon to shut down, as `/restart` does, and never starts one. It does so
+/// whatever the Daemon's version: replacing one this build cannot talk to starts with stopping it.
 pub fn shutdown_daemon() -> Result<(), ConnectError> {
     shutdown_daemon_at(&Target::current(Arc::new(NoLaunch)))
 }
 
 fn shutdown_daemon_at(target: &Target) -> Result<(), ConnectError> {
-    let (mut client, _) = Client::connect_greeted(target)?;
+    let (mut client, _) = Client::connect_hello(target)?;
     match client.call(ClientCall::Shutdown(ShutdownParams {}))? {
         ServerResult::Shutdown => Ok(()),
         _ => Err(ConnectError::Open(
@@ -323,7 +324,8 @@ impl Client {
     }
 
     /// Sends `call` and waits for its answer; what else arrives meanwhile is dropped, as nothing
-    /// else is due before the Session is attached. A refusal is the inner error.
+    /// else is due before the Session is attached. A refusal is the inner error. An answer that
+    /// cannot be read is not a refusal: it is an `Open` failure, at once.
     fn ask(&mut self, call: ClientCall) -> Result<Result<ServerResult, RpcError>, ConnectError> {
         let id = Uuid::new_v4();
         self.send(&ClientMessage { id, call })
@@ -340,6 +342,9 @@ impl Client {
                     id: Some(answered),
                     error,
                 })) if answered == id => return Ok(Err(error)),
+                Ok(Inbound::Malformed(fault)) if fault.id == Some(id) => {
+                    return Err(ConnectError::Open(fault.to_string()));
+                }
                 Ok(Inbound::Disconnected(_)) | Err(RecvTimeoutError::Disconnected) => {
                     return Err(ConnectError::Open("lost the daemon".into()));
                 }
