@@ -14,6 +14,8 @@ use crate::config::ModelNames;
 const CATALOG_URL: &str = "https://models.dev/api.json";
 const CACHE_FILE: &str = "models-dev.json";
 const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Several times the size of `api.json`, so only a wrong answer reaches it.
+const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Why a fetched catalog was not published.
@@ -160,17 +162,27 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 async fn fetch_models_dev() -> Result<Vec<u8>, String> {
-    let response = reqwest::Client::builder()
+    fetch(CATALOG_URL, MAX_BODY_BYTES).await
+}
+
+async fn fetch(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut response = reqwest::Client::builder()
         .timeout(FETCH_TIMEOUT)
         .build()
         .map_err(|error| error.to_string())?
-        .get(CATALOG_URL)
+        .get(url)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|error| error.to_string())?;
-    let bytes = response.bytes().await.map_err(|error| error.to_string())?;
-    Ok(bytes.to_vec())
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if chunk.len() > max_bytes - body.len() {
+            return Err(format!("the body is larger than {max_bytes} bytes"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 #[cfg(test)]
@@ -278,6 +290,21 @@ mod tests {
         assert_eq!(rig.fetches.get(), 1);
         assert_eq!(rig.context_of("new"), Some(2000));
         assert_eq!(rig.cached().as_deref(), Some(NEW));
+    }
+
+    #[tokio::test]
+    async fn a_body_over_the_limit_fails_instead_of_being_cut_short() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(NEW))
+            .mount(&server)
+            .await;
+
+        let whole = fetch(&server.uri(), NEW.len()).await.unwrap();
+        assert_eq!(whole, NEW.as_bytes());
+        let error = fetch(&server.uri(), NEW.len() - 1).await.unwrap_err();
+        assert!(error.contains("larger than"), "{error}");
     }
 
     #[tokio::test]
