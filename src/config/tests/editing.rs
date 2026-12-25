@@ -681,7 +681,11 @@ fn cf_table() -> ProviderTable {
 fn config_file_save_decision_model_on_a_profile_in_the_passed_table_is_written() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
-    std::fs::write(&path, "mode = \"code\"\n").unwrap();
+    std::fs::write(
+        &path,
+        "mode = \"code\"\n\n[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\n",
+    )
+    .unwrap();
 
     edit::save(
         &path,
@@ -817,4 +821,44 @@ fn an_inline_or_dotted_server_can_be_disabled_and_enabled() {
         on.parse::<toml::Table>().unwrap();
         assert_eq!(disabled_after(&on), Vec::<String>::new());
     }
+}
+
+/// Saves a shell default timeout of 1,000,000 ms, above the default maximum, over `contents`.
+fn save_long_shell_timeout(contents: &str) -> (Result<(), ConfigError>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, contents).unwrap();
+    let saved = edit::save(
+        &path,
+        &Setting::ToolLimit(
+            ToolLimit::ShellDefaultTimeoutMs,
+            NonZeroUsize::new(1_000_000).unwrap(),
+        ),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+        &Default::default(),
+    );
+    (saved.map(drop), std::fs::read_to_string(&path).unwrap())
+}
+
+#[test]
+fn config_file_save_refuses_a_change_that_would_stop_miso_starting() {
+    let contents = "# mine\nmode = \"code\"\n";
+    let (saved, after) = save_long_shell_timeout(contents);
+    let err = saved.unwrap_err();
+    assert!(
+        matches!(&err, ConfigError::Validation(message) if message.contains("shell_max_timeout_ms")),
+        "{err}"
+    );
+    assert_eq!(after, contents);
+}
+
+#[test]
+fn config_file_save_still_edits_a_file_that_already_needs_an_env_override() {
+    let (saved, after) = save_long_shell_timeout("provider = \"gone\"\n");
+    saved.unwrap();
+    assert!(
+        after.contains("shell_default_timeout_ms = 1000000"),
+        "{after}"
+    );
 }
