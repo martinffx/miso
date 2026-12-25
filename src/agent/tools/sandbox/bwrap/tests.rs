@@ -232,6 +232,29 @@ fn a_missing_git_dir_gets_an_empty_read_only_directory() {
     );
 }
 
+/// A missing mount point outside every write root, or in a read-only Protected Path, can't be
+/// made, and `bwrap` would abort the call.
+#[test]
+fn an_absent_dir_is_mounted_only_where_it_could_be_created() {
+    let policy = SandboxPolicy::for_test("/r", &["/r", "/tmp"], &[], &[], None)
+        .with_protected_for_test(ProtectedPaths::for_test(
+            &["/r/.miso"],
+            &["/tmp/gone/git", "/elsewhere/git", "/r/.miso/git"],
+        ));
+
+    let args = strings(&argv(
+        &policy,
+        None,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "true".as_ref(),
+    ));
+
+    position(&args, &["--tmpfs", "/tmp/gone/git"]);
+    assert!(!args.iter().any(|arg| arg == "/elsewhere/git"), "{args:?}");
+    assert!(!args.iter().any(|arg| arg == "/r/.miso/git"), "{args:?}");
+}
+
 #[test]
 fn the_command_is_one_argument_after_the_separator() {
     let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], None);

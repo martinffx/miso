@@ -552,6 +552,60 @@ async fn git_init_fails_sandboxed_in_a_root_without_a_git_dir() {
     assert!(!rig.root.join(".git/hooks/h").exists());
 }
 
+/// A Rig whose root's `.git` is a symlink to the missing `target`.
+fn dangling_git_rig(target: &std::path::Path) -> (tempfile::TempDir, Rig) {
+    let base = target_dir();
+    let root = base.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    std::os::unix::fs::symlink(target, root.join(".git")).unwrap();
+    (base, Rig::new(Some(root), &[]))
+}
+
+#[tokio::test]
+async fn a_dangling_git_links_target_cannot_be_created() {
+    if !enabled() {
+        return;
+    }
+    let holder = tempfile::Builder::new()
+        .prefix("mg")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let target = holder.path().canonicalize().unwrap().join("repo.git");
+    let (_base, rig) = dangling_git_rig(&target);
+
+    for command in [
+        "git init -q".to_owned(),
+        format!("git init -q --bare '{}'", target.display()),
+        format!(
+            "mkdir -p '{0}/hooks' && echo h > '{0}/hooks/h'",
+            target.display()
+        ),
+    ] {
+        let (code, _, _) = rig.run(&command).await;
+        assert_ne!(code, 0, "{command}");
+    }
+    // bwrap leaves the empty directory it mounted over, as it does for a missing `.git`.
+    assert!(!target.join("HEAD").exists() && !target.join("hooks").exists());
+    #[cfg(target_os = "macos")]
+    assert!(!target.exists(), "{} was created", target.display());
+    let (code, _, err) = rig.run("echo x > normal.txt").await;
+    assert_eq!(code, 0, "{err}");
+}
+
+#[tokio::test]
+async fn a_dangling_git_link_out_of_the_write_roots_does_not_stop_commands() {
+    if !enabled() {
+        return;
+    }
+    let outside = target_dir();
+    let target = outside.path().canonicalize().unwrap().join("repo.git");
+    let (_base, rig) = dangling_git_rig(&target);
+
+    let (code, _, err) = rig.run("echo x > normal.txt").await;
+    assert_eq!(code, 0, "{err}");
+    assert!(!target.exists());
+}
+
 #[tokio::test]
 async fn an_untrusted_root_is_read_only_everywhere() {
     if !enabled() {
