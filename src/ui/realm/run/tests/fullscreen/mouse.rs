@@ -1,29 +1,22 @@
 //! Fullscreen Mode: the wheel and the click.
 
 use super::*;
-use tuirealm::event::{Event, MouseButton, MouseEvent, MouseEventKind, NoUserEvent};
+use tuirealm::event::{Event, KeyEvent, MouseButton, MouseEvent, MouseEventKind, NoUserEvent};
 use tuirealm::listener::{EventListenerCfg, Poll, PortResult};
 
-/// A terminal's input with one mouse event in it.
-struct Pointer(Option<MouseEvent>);
+/// A terminal's input with one event in it.
+struct Input(Option<Event<NoUserEvent>>);
 
-impl Poll<NoUserEvent> for Pointer {
+impl Poll<NoUserEvent> for Input {
     fn poll(&mut self) -> PortResult<Option<Event<NoUserEvent>>> {
-        Ok(self.0.take().map(Event::Mouse))
+        Ok(self.0.take())
     }
 }
 
-/// A mouse event as the Application delivers it, to the focused component and the subscribed
-/// ones.
-pub(super) fn mouse(harness: &mut UiHarness, kind: MouseEventKind, column: u16, row: usize) {
-    let event = MouseEvent {
-        kind,
-        modifiers: KeyModifiers::NONE,
-        column,
-        row: u16::try_from(row).unwrap(),
-    };
+/// An event as the Application delivers it, to the focused component and the subscribed ones.
+pub(super) fn deliver(harness: &mut UiHarness, event: Event<NoUserEvent>) {
     let listener = EventListenerCfg::default().add_port(
-        Box::new(Pointer(Some(event))),
+        Box::new(Input(Some(event))),
         std::time::Duration::from_millis(1),
         1,
     );
@@ -34,6 +27,16 @@ pub(super) fn mouse(harness: &mut UiHarness, kind: MouseEventKind, column: u16, 
         .tick(tuirealm::application::PollStrategy::BlockCollectUpTo(1))
         .unwrap();
     harness.model.handle_event(messages);
+}
+
+pub(super) fn mouse(harness: &mut UiHarness, kind: MouseEventKind, column: u16, row: usize) {
+    let event = MouseEvent {
+        kind,
+        modifiers: KeyModifiers::NONE,
+        column,
+        row: u16::try_from(row).unwrap(),
+    };
+    deliver(harness, Event::Mouse(event));
 }
 
 pub(super) const LEFT: MouseEventKind = MouseEventKind::Down(MouseButton::Left);
@@ -267,6 +270,29 @@ fn scrollback_modes_child_view_takes_no_mouse() {
     wheel_up(&mut harness, 0);
 
     assert_eq!(harness.frame(), latest);
+}
+
+#[test]
+fn scrollback_modes_child_view_takes_no_modified_page_key() {
+    let mut harness = viewing_a_child(DisplayMode::Scrollback);
+    let latest = harness.frame();
+    let page_up = |harness: &mut UiHarness, modifiers| {
+        deliver(
+            harness,
+            Event::Keyboard(KeyEvent::new(Key::PageUp, modifiers)),
+        );
+        harness.frame()
+    };
+
+    for modifiers in [
+        KeyModifiers::CONTROL,
+        KeyModifiers::ALT,
+        KeyModifiers::SHIFT,
+    ] {
+        assert_eq!(page_up(&mut harness, modifiers), latest, "{modifiers:?}");
+    }
+
+    assert_ne!(page_up(&mut harness, KeyModifiers::NONE), latest);
 }
 
 #[test]

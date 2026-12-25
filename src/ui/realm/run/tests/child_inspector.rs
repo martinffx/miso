@@ -16,8 +16,8 @@ pub(super) fn above_composer(frame: &str) -> String {
 }
 
 /// A key in a Subagent's view as the Application routes it: to the Composer, which has the keys,
-/// and, for PgUp, PgDn and Enter, to the Transcript, which is subscribed to them. The Composer
-/// sees it first, as it does in the Application.
+/// and, for PgUp, PgDn and Enter, to the Transcript, which is subscribed to every event and acts
+/// on these. The Composer sees it first, as it does in the Application.
 pub(super) fn key_in_view(harness: &mut UiHarness, code: Key) {
     // The window height is known from the frame before it.
     harness.frame();

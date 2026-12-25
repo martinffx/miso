@@ -3,14 +3,45 @@
 //! it, it is one: it stays until the copy ends.
 //!
 //! The keys are derived from OpenAI Codex, `codex-rs/tui/src/transcript_view/select_mode.rs` at
-//! commit af74524125 (Apache-2.0, see `LICENSE-CODEX`), without its Vim keys and counts.
+//! commit af74524125 (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: its Vim keys and counts
+//! are left out.
 
 use super::Transcript;
 use super::mouse_selection::{ActiveSelection, Gesture};
 use crate::ui::store::ui::UiAction;
 use crate::ui::views::transcript::select_mode::{Motion, SelectMode};
-use crate::ui::views::transcript::snapshot::TranscriptSnapshot;
 use tuirealm::event::{Key, KeyEvent};
+
+/// What a key does in select mode.
+pub(crate) enum SelectKey {
+    Move(Motion),
+    Mark,
+    Copy,
+    Leave,
+}
+
+impl SelectKey {
+    /// `None` for a key that is not select mode's: only these, unmodified, are.
+    pub(crate) fn parse(key: &KeyEvent) -> Option<Self> {
+        if !key.modifiers.is_empty() {
+            return None;
+        }
+        Some(match key.code {
+            Key::Left => Self::Move(Motion::Left),
+            Key::Right => Self::Move(Motion::Right),
+            Key::Up => Self::Move(Motion::Up),
+            Key::Down => Self::Move(Motion::Down),
+            Key::Home => Self::Move(Motion::LineStart),
+            Key::End => Self::Move(Motion::LineEnd),
+            Key::PageUp => Self::Move(Motion::PageUp),
+            Key::PageDown => Self::Move(Motion::PageDown),
+            Key::Char(' ') => Self::Mark,
+            Key::Enter => Self::Copy,
+            Key::Esc => Self::Leave,
+            _ => return None,
+        })
+    }
+}
 
 impl Transcript {
     /// Puts a cursor over what the view shows, in place of any selection, and holds the view. With
@@ -22,39 +53,28 @@ impl Transcript {
                 None => &mut self.root.cache,
                 Some(_) => &mut self.child.cache,
             };
-            let snapshot = TranscriptSnapshot::take(drawn.props.clone());
-            let (select, selection) = SelectMode::start(cache, snapshot, position, drawn.height)?;
+            let (select, selection) =
+                SelectMode::start(cache, drawn.props, position, drawn.height)?;
             Some(ActiveSelection {
                 selection,
-                pinned: drawn.props,
                 viewed: drawn.viewed,
                 gesture: Gesture::Cursor(select),
             })
         });
         match self.selecting {
-            Some(_) => self.hold_view(),
+            Some(_) => self.scroll(0),
             None => self.clear_selection(),
         }
     }
 
-    /// A key while select mode has the keys: only these, unmodified, do anything.
+    /// A key while select mode has the keys: any that is not its own does nothing.
     pub(super) fn select_key(&mut self, key: &KeyEvent) {
-        if !key.modifiers.is_empty() {
-            return;
-        }
-        match key.code {
-            Key::Left => self.move_cursor(Motion::Left),
-            Key::Right => self.move_cursor(Motion::Right),
-            Key::Up => self.move_cursor(Motion::Up),
-            Key::Down => self.move_cursor(Motion::Down),
-            Key::Home => self.move_cursor(Motion::LineStart),
-            Key::End => self.move_cursor(Motion::LineEnd),
-            Key::PageUp => self.move_cursor(Motion::PageUp),
-            Key::PageDown => self.move_cursor(Motion::PageDown),
-            Key::Char(' ') => self.toggle_mark(),
-            Key::Enter => self.copy_and_leave(),
-            Key::Esc => self.clear_selection(),
-            _ => {}
+        match SelectKey::parse(key) {
+            Some(SelectKey::Move(motion)) => self.move_cursor(motion),
+            Some(SelectKey::Mark) => self.toggle_mark(),
+            Some(SelectKey::Copy) => self.copy_and_leave(),
+            Some(SelectKey::Leave) => self.clear_selection(),
+            None => {}
         }
     }
 

@@ -177,6 +177,17 @@ fn over_ssh_the_terminal_is_sent_the_text_as_well() {
 }
 
 #[test]
+fn an_unknown_clipboard_error_is_told_by_its_description_alone() {
+    let unknown = arboard::Error::Unknown {
+        description: "no server".into(),
+    };
+    assert_eq!(why(unknown), "no server");
+
+    let other = arboard::Error::ClipboardOccupied;
+    assert_eq!(why(other), arboard::Error::ClipboardOccupied.to_string());
+}
+
+#[test]
 fn a_terminal_write_that_fails_is_reported() {
     let delivery = Delivery {
         id: CopyId(4),
@@ -188,7 +199,7 @@ fn a_terminal_write_that_fails_is_reported() {
 
     assert_eq!(
         result.outcome,
-        CopyOutcome::Failed("no display; the terminal write failed: broken pipe".into())
+        CopyOutcome::Failed("the terminal write failed: broken pipe; no display".into())
     );
 }
 
@@ -208,7 +219,7 @@ fn no_more_than_the_limit_is_sent_towards_a_terminal() {
         assert_eq!(
             ended,
             (
-                CopyOutcome::Failed(format!("no display; {too_large}")),
+                CopyOutcome::Failed(format!("{too_large}; no display")),
                 vec![]
             )
         );
@@ -272,15 +283,22 @@ fn when_tmux_cannot_forward_the_sequence_is_passed_through_it() {
         assert!(!loaded, "{command}");
     }
 
-    // A tmux that does not run, and a pane that is not named.
-    for route in [tmux(), Route::Tmux { pane: None }] {
-        let (system, _log) = FakeSystem::new();
-        let ended = copy(route, system, "hello");
-        assert_eq!(
-            ended,
-            (CopyOutcome::Copied, vec![PASSTHROUGH_HELLO.to_string()])
-        );
-    }
+    // A tmux that does not run.
+    let (system, _log) = FakeSystem::new();
+    let ended = copy(tmux(), system, "hello");
+    assert_eq!(
+        ended,
+        (CopyOutcome::Copied, vec![PASSTHROUGH_HELLO.to_string()])
+    );
+
+    // A pane that is not named: tmux is not asked.
+    let (system, log) = FakeSystem::new();
+    let ended = copy(Route::Tmux { pane: None }, system.with_tmux(), "hello");
+    assert_eq!(
+        ended,
+        (CopyOutcome::Copied, vec![PASSTHROUGH_HELLO.to_string()])
+    );
+    assert!(log.lock().unwrap().tmux.is_empty());
 }
 
 #[test]

@@ -5,7 +5,8 @@
 //!
 //! Click counts, edge scrolling and copy on release are derived from OpenAI Codex,
 //! `codex-rs/tui/src/transcript_view/input.rs` and `selection.rs` at commit af74524125
-//! (Apache-2.0, see `LICENSE-CODEX`).
+//! (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: clicks are timed by the injected Clock,
+//! the selection is the component's own state, and links, hover and right-click are left out.
 
 use super::Transcript;
 use crate::agent::types::Session;
@@ -13,11 +14,10 @@ use crate::ui::store::ui::{
     CopyId, TranscriptMode, UiAction, inspected, last_copy, transcript_mode,
 };
 use crate::ui::views::footer::CopyOutcome;
-use crate::ui::views::transcript::cache::{TranscriptCache, TranscriptProps};
+use crate::ui::views::transcript::cache::TranscriptCache;
 use crate::ui::views::transcript::position::Position;
 use crate::ui::views::transcript::select_mode::SelectMode;
 use crate::ui::views::transcript::selection::{Selection, SelectionUnit};
-use crate::ui::views::transcript::snapshot::TranscriptSnapshot;
 use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
 use tuirealm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -38,8 +38,6 @@ pub(super) struct Click {
 
 pub(super) struct ActiveSelection {
     pub(super) selection: Selection,
-    /// What the selection reads, which the view draws while it lasts.
-    pub(super) pinned: TranscriptProps,
     pub(super) viewed: Option<Uuid>,
     pub(super) gesture: Gesture,
 }
@@ -77,7 +75,7 @@ impl ActiveSelection {
         live: &Session,
         mode: Option<TranscriptMode>,
     ) -> bool {
-        self.viewed == viewed && self.pinned.session.id() == live.id() && self.is_in(mode)
+        self.viewed == viewed && self.selection.pinned.session.id() == live.id() && self.is_in(mode)
     }
 
     /// Whether the UI Store is still in the mode this belongs to.
@@ -94,13 +92,6 @@ impl ActiveSelection {
     /// Whether select mode made it, which covering the view does not end.
     pub(super) fn has_cursor(&self) -> bool {
         matches!(self.gesture, Gesture::Cursor(_))
-    }
-
-    /// Wraps what is pinned for `width`, and returns it to be drawn.
-    pub(super) fn resize(&mut self, width: u16) -> TranscriptProps {
-        self.pinned.width = width;
-        self.selection.resize(width);
-        self.pinned.clone()
     }
 
     /// The selected cells of the view, and select mode's cursor.
@@ -178,16 +169,15 @@ impl Transcript {
             None => &mut self.root.cache,
             Some(_) => &mut self.child.cache,
         };
-        let snapshot = TranscriptSnapshot::take(drawn.props.clone());
         let cell = in_view(drawn.pointer, (row, column));
-        let Some(selection) = Selection::start(cache, snapshot, position, drawn.height, cell, unit)
+        let pinned = drawn.props.clone();
+        let Some(selection) = Selection::start(cache, pinned, position, drawn.height, cell, unit)
         else {
             return;
         };
         let taken = !selection.is_empty();
         self.selecting = Some(ActiveSelection {
             selection,
-            pinned: drawn.props.clone(),
             viewed: drawn.viewed,
             gesture: Gesture::Pressed { row },
         });
@@ -269,32 +259,8 @@ impl Transcript {
         selecting.gesture = Gesture::Dragging(drag);
         if first {
             self.ui.borrow_mut().dispatch(UiAction::SelectionStarted);
-            self.hold_view();
+            self.scroll(0);
         }
-    }
-
-    /// Holds a view that follows where it is, for as long as what it shows is selected from.
-    pub(super) fn hold_view(&mut self) {
-        if self.position() != Position::Latest {
-            return;
-        }
-        let Some(since) = self.selecting.as_ref().map(|s| s.pinned.session.clone()) else {
-            return;
-        };
-        let Some((viewed, height)) = self.drawn_view().map(|drawn| (drawn.viewed, drawn.height))
-        else {
-            return;
-        };
-        let pane = match viewed {
-            None => &mut self.root,
-            Some(_) => &mut self.child,
-        };
-        let Some(layout) = pane.cache.laid_out() else {
-            return;
-        };
-        let held = layout.hold(Position::Latest, height, 0);
-        pane.held_since = Some(since);
-        self.read_from(held);
     }
 
     fn release(&mut self, (row, column): (u16, u16)) {

@@ -1,15 +1,15 @@
-//! A selection over a [`TranscriptSnapshot`]: what a press and a drag take, the cells it covers
-//! and the text it copies.
+//! A selection over the Session as it was when it began, which it reads while the live one moves
+//! on: what a press and a drag take, the cells it covers and the text it copies.
 //!
 //! Derived from OpenAI Codex, `codex-rs/tui/src/transcript_view/selection.rs` and the unit
 //! boundaries of `text_selection.rs` at commit af74524125 (Apache-2.0, see `LICENSE-CODEX`).
 //! Modified for Miso: an end names a line and a character of an entry, a word or a line stays
 //! within one logical line, and the view's position is passed in. Tables, bidi, links and the
-//! clipboard are left out; keyboard motions are in [`super::select_mode`].
+//! clipboard are left out; keyboard motions are in [`super::select_mode`]. Codex's snapshot is
+//! the pinned props here: the Session is persistent, so no layout or entry is copied.
 
-use super::cache::TranscriptCache;
+use super::cache::{TranscriptCache, TranscriptProps};
 use super::position::{Placed, Position, TranscriptLayout};
-use super::snapshot::TranscriptSnapshot;
 use super::text::TextLayout;
 use ratatui::layout::Rect;
 use std::ops::Range;
@@ -46,7 +46,8 @@ impl End {
 }
 
 pub(crate) struct Selection {
-    pub(super) snapshot: TranscriptSnapshot,
+    /// What the selection reads, which the view draws while it lasts.
+    pub(crate) pinned: TranscriptProps,
     pub(super) unit: SelectionUnit,
     /// The unit first pressed, and the unit under the pointer: both are selected, with all
     /// between them.
@@ -59,20 +60,20 @@ impl Selection {
     /// select: an empty transcript, or a word or line pressed where there is no text.
     pub(crate) fn start(
         cache: &mut TranscriptCache,
-        snapshot: TranscriptSnapshot,
+        pinned: TranscriptProps,
         position: Position,
         height: u16,
         cell: (u16, u16),
         unit: SelectionUnit,
     ) -> Option<Self> {
-        let width = snapshot.width();
-        let layout = snapshot.lay_out(cache);
+        let width = pinned.width;
+        let layout = cache.lay_out(pinned.clone());
         let hit = Hit::at(layout, width, position, height, cell, unit)?;
         if unit != SelectionUnit::Character && !hit.on_text {
             return None;
         }
         Some(Self {
-            snapshot,
+            pinned,
             unit,
             origin: hit.range.clone(),
             head: hit.range,
@@ -87,8 +88,8 @@ impl Selection {
         height: u16,
         cell: (u16, u16),
     ) {
-        let width = self.snapshot.width();
-        let layout = self.snapshot.lay_out(cache);
+        let width = self.pinned.width;
+        let layout = self.lay_out(cache);
         if let Some(hit) = Hit::at(layout, width, position, height, cell, self.unit) {
             self.head = hit.range;
         }
@@ -103,11 +104,7 @@ impl Selection {
         &self,
         cache: &'cache mut TranscriptCache,
     ) -> &'cache TranscriptLayout {
-        self.snapshot.lay_out(cache)
-    }
-
-    pub(crate) fn resize(&mut self, width: u16) {
-        self.snapshot.resize(width);
+        cache.lay_out(self.pinned.clone())
     }
 
     /// The selected cells of a view, relative to it, one rect for each row that has some.
@@ -118,7 +115,7 @@ impl Selection {
         height: u16,
     ) -> Vec<Rect> {
         let span = self.span();
-        let width = self.snapshot.width();
+        let width = self.pinned.width;
         let layout = self.lay_out(cache);
         let top = layout.top(position, height);
         (0..height)

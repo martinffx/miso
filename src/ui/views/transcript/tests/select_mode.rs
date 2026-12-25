@@ -3,7 +3,6 @@
 use super::*;
 use crate::ui::views::transcript::select_mode::{Motion, SelectMode};
 use crate::ui::views::transcript::selection::Selection;
-use crate::ui::views::transcript::snapshot::TranscriptSnapshot;
 use Motion::{Down, Left, LineEnd, LineStart, PageDown, PageUp, Right, Up};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -98,8 +97,8 @@ fn some(text: &str) -> Option<String> {
 }
 
 fn start(view: &mut View, session: &Session) -> Option<(SelectMode, Selection)> {
-    let snapshot = TranscriptSnapshot::take(view.props(session));
-    SelectMode::start(&mut view.cache, snapshot, Position::Latest, view.height)
+    let pinned = view.props(session);
+    SelectMode::start(&mut view.cache, pinned, Position::Latest, view.height)
 }
 
 #[test]
@@ -164,6 +163,32 @@ fn up_and_down_keep_the_wanted_column_through_shorter_and_blank_rows() {
 
     // A step along the row takes another column as the wanted one.
     assert_eq!(walk.go(&[Left, Left, Up, Up]).under(), "fgh");
+}
+
+#[test]
+fn down_passes_a_row_that_holds_only_the_rest_of_a_joined_emoji() {
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
+    let mut view = View::new(20);
+    view.width = 20;
+    let text = format!("abcdefghijklm{family}\nsix\nten");
+    let mut walk = Walk::over(vec![answer(&text)], view);
+    walk.go(&[Up, Up, Up]);
+    assert_eq!(walk.cell().0, 0);
+
+    for row in 1..=3 {
+        assert_eq!(walk.go(&[Down]).cell().0, row);
+    }
+}
+
+#[test]
+fn up_stops_at_the_last_character_of_a_row_shorter_than_the_column() {
+    let mut view = View::new(20);
+    view.width = 12;
+    let mut walk = Walk::over(vec![answer("alpha beta gamma-gam")], view);
+
+    walk.go(&[LineEnd, Up]);
+
+    assert_eq!(walk.cell(), (1, 6));
 }
 
 #[test]
@@ -257,7 +282,7 @@ fn a_resize_keeps_the_cursor_on_its_character() {
     }
     assert_eq!(walk.under(), "beta gamma delta");
 
-    walk.selection.resize(12);
+    walk.selection.pinned.width = 12;
 
     assert_eq!(walk.under(), "beta");
     assert_eq!(walk.go(&[Right]).under(), "eta");

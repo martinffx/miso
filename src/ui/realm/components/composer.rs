@@ -4,6 +4,7 @@ use crate::keymap::{Chord, EditCommand, KeyAction, Keymap, PickerKind as OpenerK
 use crate::ui::realm::components::picker::picker_key;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
+use crate::ui::realm::components::transcript::SelectKey;
 use crate::ui::realm::components::viewed_agent::{ViewedAgent, agent_list_key};
 use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
 use crate::ui::realm::layout::Measure;
@@ -209,7 +210,8 @@ impl Composer {
     }
 
     /// In select mode the keys are the Transcript's: a paste and every key are dropped here,
-    /// but for the cancel key, which means what it always does. Returns whether it was either.
+    /// but for a cancel key that is not select mode's own, which means what it always does.
+    /// Returns whether it was either.
     fn in_select_mode(&self, ev: &Event<NoUserEvent>) -> bool {
         if !matches!(ev, Event::Keyboard(_) | Event::Paste(_))
             || self
@@ -221,6 +223,7 @@ impl Composer {
             return false;
         }
         if let Some(key) = ev.as_keyboard()
+            && SelectKey::parse(key).is_none()
             && self.resolve(&[], key) == Resolution::Bound(KeyAction::Cancel)
         {
             self.interrupt(InterruptSource::CtrlC);

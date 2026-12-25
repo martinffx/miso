@@ -8,6 +8,7 @@ mod mouse_selection;
 mod select_mode;
 
 use self::mouse_selection::{ActiveSelection, Click};
+pub(super) use self::select_mode::SelectKey;
 use crate::agent::types::Session;
 use crate::identity::{same_map, same_vec_by};
 use crate::ui::realm::clipboard::SharedClipboard;
@@ -18,7 +19,7 @@ use crate::ui::store::screen::{Keys, Screen, current};
 use crate::ui::store::turn::SessionTurns;
 use crate::ui::store::ui::{
     DisplayMode, UiAction, display_mode, inspected, phase, terminal_size, theme, transcript_mode,
-    transcript_position, transcript_selected, verbosity,
+    transcript_position, verbosity,
 };
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::agent_header::{TickReprojectionMemo, session_needs_tick_reprojection};
@@ -179,7 +180,7 @@ impl Transcript {
         let Some(layout) = pane.cache.laid_out() else {
             return;
         };
-        let to = if drawn.pinned || self.ui.borrow().select(transcript_selected) {
+        let to = if drawn.pinned || self.ui.borrow().select(transcript_mode).is_some() {
             layout.hold(from, drawn.height, rows)
         } else {
             layout.scroll(from, drawn.height, rows)
@@ -293,7 +294,10 @@ impl Component for Transcript {
             .take()
             .filter(|selecting| selecting.outlives(viewed, &live.session, mode));
         let (props, pinned) = match &mut self.selecting {
-            Some(selecting) => (selecting.resize(live.width), true),
+            Some(selecting) => {
+                selecting.selection.pinned.width = live.width;
+                (selecting.selection.pinned.clone(), true)
+            }
             None => (live.clone(), false),
         };
         // A press that has selected nothing yet pins the view, and changes nothing else.
@@ -390,7 +394,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Transcript {
             }
             // A prompt or a Modal that has the keys owns PgUp and PgDn itself.
             Event::Keyboard(key) => match self.screen().keys {
-                Keys::Composer => match key.code {
+                Keys::Composer if key.modifiers.is_empty() => match key.code {
                     Key::Enter if self.sent_to_viewed() => self.read_from(Position::Latest),
                     Key::PageUp => self.page(false),
                     Key::PageDown => self.page(true),
