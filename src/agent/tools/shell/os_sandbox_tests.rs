@@ -1,5 +1,5 @@
 //! Real sandboxed Shell Calls against the OS backend. They run only with
-//! `MISO_REQUIRE_SANDBOX=1` (CI sets it; set it locally to run them), and skip otherwise.
+//! `MISO_REQUIRE_SANDBOX=1` (CI and `make test` on macOS set it), and skip otherwise.
 
 use super::*;
 use crate::agent::tools::sandbox::probe;
