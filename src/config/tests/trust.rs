@@ -146,6 +146,8 @@ fn standing_of_a_root() {
             TrustStanding::Decided(key("/home/me"), Trusted),
             Trusted,
         ),
+        // `/` is saved as trusted above.
+        ("/", None, TrustStanding::Untrustable, Untrusted),
     ];
     for (root, home, standing, effective) in cases {
         let got = of(root, home);
@@ -154,6 +156,8 @@ fn standing_of_a_root() {
     }
     assert_eq!(of("/work/app", Some(home)).key(), Some(&key("/work/app")));
     assert_eq!(of("/", Some(home)).key(), None);
+    let undecided = TrustStanding::of(Path::new("/"), None, &Projects::new());
+    assert_eq!(undecided, TrustStanding::Untrustable);
 }
 
 #[cfg(unix)]
