@@ -1,6 +1,7 @@
 //! The frame drains what the Daemon sent into the Agent Store before it observes the Agent.
 
 use super::*;
+use crate::agent::protocol::Outcome;
 use crate::agent::types::event::{LiveDelta, SessionEvent};
 use crate::agent::types::{LiveChange, RunOutcome};
 use crate::client::Inbound;
@@ -10,7 +11,7 @@ use crate::protocol::{OpenParams, OpenStart, ServerMessage, Snapshot, Update};
 use crate::session_store::log::LogLine;
 use crate::ui::store::agent::remote::fake::FakeConnection;
 use crate::ui::store::agent::{AgentStore, mode};
-use crate::ui::store::test_support::child_with_outcome;
+use crate::ui::store::test_support::{accepted, child_with_outcome};
 use crate::ui::store::ui::UiAction;
 
 #[test]
@@ -263,6 +264,99 @@ fn one_probe_is_in_flight_and_requests_meanwhile_collapse_into_one_rerun() {
     assert_eq!(git_calls_on(&wire).len(), 2, "nothing more was queued");
     let bar = screen(&runtime);
     assert!(bar.contains("⎇ main  (+1,-0)"), "{bar}");
+}
+
+/// Types `/clear` and plays the Daemon: the accepted reply names a fresh root, and the attach
+/// that follows is answered with its Snapshot.
+fn clear_to_a_fresh_root(runtime: &mut Runtime<FakeTerminal>, wire: &FakeConnection) -> Session {
+    type_text(runtime, "/clear");
+    send_key(runtime, tuirealm::event::Key::Enter);
+    let submit = wire.sent().pop().expect("/clear was sent");
+    let fresh = Session::default();
+    wire.arrive(Inbound::Message(ServerMessage::Result {
+        id: submit.id,
+        result: crate::protocol::ServerResult::Reply(accepted(Outcome::NewSession {
+            session_id: Some(fresh.id()),
+        })),
+    }));
+    runtime.draw();
+    let attach = wire.sent().pop().expect("the fresh root is attached to");
+    assert!(matches!(
+        attach.call,
+        crate::protocol::ClientCall::Attach(_)
+    ));
+    wire.arrive(Inbound::Message(ServerMessage::Result {
+        id: attach.id,
+        result: crate::protocol::ServerResult::Snapshot(Box::new(Snapshot {
+            seq: 0,
+            session: fresh.clone(),
+            live: Vec::new(),
+            children: Vec::new(),
+            mcp: None,
+            project_servers: None,
+        })),
+    }));
+    runtime.draw();
+    fresh
+}
+
+fn names(call: &crate::protocol::ClientMessage, root: &Session) -> bool {
+    matches!(&call.call, crate::protocol::ClientCall::Git(git) if git.session_id == root.id())
+}
+
+#[test]
+fn moving_to_a_fresh_root_probes_git_once_for_it() {
+    let (mut runtime, wire) = runtime_over(Session::default());
+    runtime.draw();
+    assert!(git_calls_on(&wire).is_empty(), "a first root is no switch");
+
+    let fresh = clear_to_a_fresh_root(&mut runtime, &wire);
+
+    let calls = git_calls_on(&wire);
+    assert_eq!(calls.len(), 1);
+    assert!(names(&calls[0], &fresh), "{calls:?}");
+    answer_git_call(&wire, &calls[0], GitSnapshot::branch("feature", None));
+    runtime.draw();
+    let bar = screen(&runtime);
+    assert!(bar.contains("⎇ feature"), "{bar}");
+    assert_eq!(git_calls_on(&wire).len(), 1);
+}
+
+#[test]
+fn a_switch_supersedes_the_probe_in_flight_for_the_old_root() {
+    let (mut runtime, wire) = runtime_over(Session::default());
+    runtime.draw();
+    runtime.request_git_probe();
+    runtime.request_git_probe();
+
+    let fresh = clear_to_a_fresh_root(&mut runtime, &wire);
+
+    let calls = git_calls_on(&wire);
+    assert_eq!(calls.len(), 2, "the new probe does not wait for the old");
+    assert!(names(&calls[1], &fresh), "{calls:?}");
+    answer_git_call(&wire, &calls[0], GitSnapshot::branch("stale", None));
+    runtime.draw();
+    let bar = screen(&runtime);
+    assert!(!bar.contains("stale"), "{bar}");
+    answer_git_call(&wire, &calls[1], GitSnapshot::branch("fresh", None));
+    runtime.draw();
+    let bar = screen(&runtime);
+    assert!(bar.contains("⎇ fresh"), "{bar}");
+    assert_eq!(git_calls_on(&wire).len(), 2, "no rerun was left queued");
+}
+
+#[test]
+fn a_reconnect_to_the_same_root_probes_nothing() {
+    let root = Session::default();
+    let (mut runtime, wire) = runtime_over(root.clone());
+    runtime.draw();
+
+    reconnects_to(&wire, &root);
+    wire.arrive(Inbound::Disconnected(None));
+    runtime.draw();
+    runtime.draw();
+
+    assert!(git_calls_on(&wire).is_empty());
 }
 
 /// The next reconnect succeeds with a Snapshot of `root`, an empty Session.

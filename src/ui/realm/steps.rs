@@ -169,10 +169,19 @@ fn turn_inputs(previous: Option<&Session>, now: &Session) -> bool {
     !previous.is_some_and(|previous| TurnInputs::of(previous).holds_for(now))
 }
 
+/// What a frame's look at the Agent leaves for the Runtime to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct Observed {
+    /// The keyboard is to be given again.
+    pub refocus: bool,
+    /// The UI moved to another root Session (never on the first one seen).
+    pub new_session: bool,
+}
+
 /// One frame's look at the Agent: drains the replies that settled, pins its root and, when that
 /// is not the Session `observed` holds, applies it and remembers it. An unchanged Session is
 /// ignored, except that a settled reply can still release the Interrupted hold or settle the
-/// submission. Returns whether the keyboard is to be given again.
+/// submission.
 ///
 /// The drain comes before the pin_root: a reply sent after its publish is never seen before that
 /// publish. Pinned first, a frame could pin a Session older than a reply it then drains, and
@@ -182,7 +191,7 @@ pub(super) fn observe(
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
     composer: &Shared<ComposerStore>,
-) -> bool {
+) -> Observed {
     let settled = agent.borrow_mut().drain_replies();
     agent.borrow_mut().pin_root();
     // A refused Cancel leaves its turn running, so the hold it set has nothing to wait for.
@@ -194,7 +203,10 @@ pub(super) fn observe(
         settle_submission(settled.submission, agent, ui, composer, &mut refocus);
         apply_prompt_failures(&settled.prompt_failures, agent, ui);
         apply_auto_approval_failures(&settled.auto_approval_unavailable, agent, ui);
-        return refocus;
+        return Observed {
+            refocus,
+            ..Observed::default()
+        };
     };
     if observed.as_ref().is_some_and(|seen| seen.same(&session)) {
         let mut refocus = false;
@@ -204,7 +216,10 @@ pub(super) fn observe(
         apply_prompt_failures(&settled.prompt_failures, agent, ui);
         apply_auto_approval_failures(&settled.auto_approval_unavailable, agent, ui);
         release_hold(settled.moved, &session, ui);
-        return refocus;
+        return Observed {
+            refocus,
+            ..Observed::default()
+        };
     }
     let previous = observed.replace(session.clone());
     apply(previous.as_ref(), &session, settled, agent, ui, composer)
@@ -212,8 +227,9 @@ pub(super) fn observe(
 
 /// Applies a published root that is not the one last applied, running each named step whose slice
 /// moved, in order: new-Session reset, Checklist, agents, prompt queue, settle, restorations,
-/// refused prompts, error and pending model, hold release. Returns whether the keyboard is to be
-/// given again to whoever has it (a new Session, a settled draft, a panel opened).
+/// refused prompts, error and pending model, hold release. Returns whether the root is another
+/// Session, and whether the keyboard is to be given again to whoever has it (a new Session, a
+/// settled draft, a panel opened).
 fn apply(
     previous: Option<&Session>,
     session: &Session,
@@ -221,9 +237,10 @@ fn apply(
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
     composer: &Shared<ComposerStore>,
-) -> bool {
+) -> Observed {
     let mut refocus = false;
-    if new_session(previous, session) {
+    let new_session = new_session(previous, session);
+    if new_session {
         reset_for_new_session(agent, ui, composer);
         refocus = true;
     }
@@ -259,7 +276,10 @@ fn apply(
     let inputs_moved = turn_inputs(previous, session);
     apply_error(previous, session, inputs_moved, agent, ui);
     release_hold(reply_settled || inputs_moved, session, ui);
-    refocus
+    Observed {
+        refocus,
+        new_session,
+    }
 }
 
 /// Restore step: offers the pending restorations to the Composer.
@@ -396,7 +416,8 @@ fn close_picker(ui: &Shared<UiStore>) {
     ui.borrow_mut().dispatch(UiAction::ClosePicker);
 }
 
-/// A new Session starts with no prompt, no children and no failure on show. The stream section
+/// A new Session starts with no prompt, no children, no failure on show and no work seen, so
+/// leaving a Session mid-turn does not read as that work ending. The stream section
 /// is keyed by the id itself and needs no reset; the Question drafts of the Sessions before it
 /// are forgotten. An open agents picker drops the children's rows on its next event.
 fn reset_for_new_session(
@@ -405,6 +426,13 @@ fn reset_for_new_session(
     composer: &Shared<ComposerStore>,
 ) {
     dispatch_turn(ui, TurnAction::Notice(None));
+    dispatch_turn(
+        ui,
+        TurnAction::Seen {
+            shown: TurnSummary::Idle,
+            own: TurnSummary::Idle,
+        },
+    );
     agent.borrow_mut().clear_children();
     composer.borrow_mut().forget_children();
     ui.borrow_mut().dispatch(UiAction::ForgetChildren);

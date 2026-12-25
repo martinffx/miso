@@ -209,6 +209,43 @@ fn an_answer_in_a_session_with_no_turns_starts_the_fresh_session_once_the_save_i
     assert!(harness.commands().is_empty());
 }
 
+#[test]
+fn an_answer_at_launch_probes_git_once_for_the_fresh_session() {
+    let mut harness = harness(seatbelt());
+    harness.frame();
+    harness.key(tuirealm::event::Key::Enter);
+    harness.commands();
+    publish_trust(&mut harness, DirectoryTrust::Trusted);
+    harness.frame();
+    let sent = harness.commands();
+    let [Action::SubmitComposer { submission_id, .. }] = sent.as_slice() else {
+        panic!("expected /clear, got {sent:?}");
+    };
+    assert!(git_probes(&harness.model).is_empty());
+
+    let fresh = Session::default();
+    harness.commands_rx.reply_to_submission(
+        *submission_id,
+        crate::ui::store::test_support::accepted(crate::agent::protocol::Outcome::NewSession {
+            session_id: Some(fresh.id()),
+        }),
+    );
+    let publisher = harness.model.publisher.as_mut().unwrap();
+    publisher
+        .live
+        .edit_for_test(|current| *current.live_mut() = Default::default());
+    publisher.publish(&fresh);
+    harness.frame();
+
+    let probes = git_probes(&harness.model);
+    assert_eq!(probes.len(), 1, "{probes:?}");
+    assert!(
+        matches!(&probes[0].call, crate::protocol::ClientCall::Git(git)
+            if git.session_id == fresh.id()),
+        "{probes:?}"
+    );
+}
+
 /// The Session as published after a failed save of `key`.
 fn publish_save_error(harness: &mut UiHarness, key: crate::config::SettingKey, message: &str) {
     let mut config = ConfigState::for_test_on(
