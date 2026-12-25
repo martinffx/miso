@@ -26,7 +26,12 @@ pub(crate) use picker::{
     PickerKey, PickerRequest, PickerRequests, modal_picker_open, picker_keys, picker_open,
     picker_opens, picker_providers,
 };
-pub(crate) use transcript::{TranscriptState, transcript_held, transcript_position};
+#[cfg(test)]
+pub(crate) use transcript::COPY_NOTICE_WINDOW;
+pub(crate) use transcript::{
+    CopyId, CopyNotice, CopyResult, TranscriptState, copy_notice, last_copy, transcript_held,
+    transcript_position, transcript_selected,
+};
 
 /// The size used until the terminal has been read, and when it cannot be.
 pub(crate) const FALLBACK_TERMINAL_SIZE: (u16, u16) = (0, 24);
@@ -167,6 +172,8 @@ pub(crate) struct UiState {
     pub inspected: Option<Uuid>,
     /// Where the Transcript is read from.
     pub transcript: TranscriptState,
+    /// The last copy to end, which the Mode Line reports for a moment.
+    pub copy: Option<CopyNotice>,
     /// The Agent List has asked for the keys. The Screen gives it them only while the list shows
     /// and nothing with priority has them.
     pub list_focus: bool,
@@ -221,6 +228,7 @@ impl Default for UiState {
             theme: ActiveTheme::default(),
             inspected: None,
             transcript: TranscriptState::default(),
+            copy: None,
             list_focus: false,
             provider_table: Arc::new(ProviderTable::built_in()),
             model_names: Arc::new(ModelNames::default()),
@@ -285,6 +293,12 @@ pub(crate) enum UiAction {
     Inspect(Option<Uuid>),
     /// The Transcript is read from here.
     ReadFrom(Position),
+    /// A copy ended.
+    CopyFinished(CopyNotice),
+    /// Something in the Transcript is selected with the mouse.
+    SelectionStarted,
+    /// Nothing is selected any more: the Transcript drops what it held.
+    ClearSelection,
     /// A message was sent to the Viewed Agent: Fullscreen Mode follows its output again.
     MessageSent,
     /// Down from an empty Composer: the Agent List asks for the keys.
@@ -496,6 +510,18 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
                 state.transcript.leave_child()
             },
             inspected,
+            ..state
+        },
+        UiAction::CopyFinished(notice) => UiState {
+            copy: Some(notice),
+            ..state
+        },
+        UiAction::SelectionStarted => UiState {
+            transcript: state.transcript.selected(true),
+            ..state
+        },
+        UiAction::ClearSelection => UiState {
+            transcript: state.transcript.selected(false),
             ..state
         },
         UiAction::ReadFrom(position) => UiState {

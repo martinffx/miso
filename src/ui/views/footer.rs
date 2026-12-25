@@ -271,6 +271,37 @@ pub struct ModeLineKeys {
     pub cycle: Option<Arc<str>>,
 }
 
+/// How a copy ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyOutcome {
+    /// The system's clipboard has the text.
+    Copied,
+    /// Only the terminal, or tmux, was given it, and neither says whether it took it.
+    SentToTerminal,
+    /// Nothing was given the text, for this reason.
+    Failed(String),
+}
+
+/// The Mode Line for a moment after a copy.
+pub fn copy_outcome_line(outcome: &CopyOutcome, theme: &UiTheme) -> Line<'static> {
+    let (text, style) = match outcome {
+        CopyOutcome::Copied => ("  Copied to clipboard".to_string(), theme.accent_bold),
+        CopyOutcome::SentToTerminal => (
+            "  Sent to the terminal's clipboard".to_string(),
+            theme.accent_bold,
+        ),
+        // A reason from the system or tmux may run over several lines; the row has one.
+        CopyOutcome::Failed(why) => (
+            format!(
+                "  Copy failed: {}",
+                safe(&why.lines().collect::<Vec<_>>().join(" "))
+            ),
+            theme.error_accent,
+        ),
+    };
+    Line::from(Span::styled(text, style))
+}
+
 /// The Mode Line when the caller already knows whether the exit window is open. Without an exit
 /// key nothing can have armed the window, so the mode shows; without a cycle key the hint goes.
 pub fn mode_line_armed(

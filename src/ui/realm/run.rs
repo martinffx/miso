@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 pub use self::startup::{LoadWarning, PermissionsOverview, StartupSelectionMetadata};
 use super::app;
+use super::clipboard::{self, SharedClipboard};
 use super::steps;
 use crate::agent::types::Session;
 use crate::ui::realm::components::Composer;
@@ -73,6 +74,8 @@ pub struct Runtime<T: MisoTerminal = RealmTerminal> {
     /// When the animation phase counts from; see `read_phase`.
     animation_start: Instant,
     git_schedule: ProbeSchedule,
+    /// Fullscreen Mode's clipboard: Scrollback Mode leaves copying to the terminal and has none.
+    clipboard: SharedClipboard,
     clock: Clock,
     /// The wall clock each frame's `now` is read from.
     wall_clock: WallClock,
@@ -153,8 +156,8 @@ impl<T: MisoTerminal> Runtime<T> {
         self.composer_store.borrow().draft().to_string()
     }
 
-    /// The steps of a frame before its draw, in order: the terminal size, what the Daemon
-    /// sent, then `observe_agent` (the published
+    /// The steps of a frame before its draw, in order: the terminal size, the copies that ended,
+    /// what the Daemon sent, then `observe_agent` (the published
     /// Session, whether the Agent is gone, then focus). Nothing wakes the UI for these; the
     /// frame Tick reads them. Events handled between frames see the previous frame's Session.
     fn begin_frame(&mut self) {
@@ -164,6 +167,8 @@ impl<T: MisoTerminal> Runtime<T> {
             .borrow_mut()
             .dispatch(UiAction::Phase { phase, now });
         self.read_terminal_size();
+        let ended = self.now();
+        clipboard::deliver(&self.clipboard, self.terminal.as_mut(), &self.ui, ended);
         // What the Daemon sent since the last frame, folded in before the frame observes the Agent.
         self.agent.borrow_mut().drain_inbound();
         let reloaded = self.agent.borrow_mut().take_reloaded();
@@ -464,6 +469,8 @@ impl<T: MisoTerminal> Runtime<T> {
     pub fn run(&mut self) -> io::Result<()> {
         let result = self.run_loop();
         let restore_result = self.restore_terminal();
+        // With the shell given back, a finished copy gets its moment to reach the system.
+        drop(self.clipboard.borrow_mut().take());
 
         match (result, restore_result) {
             (Err(err), Err(restore_err)) => {

@@ -58,6 +58,12 @@ pub trait MisoTerminal {
         Ok(())
     }
 
+    /// Writes a clipboard sequence, which draws nothing. Called between frames, so it cannot land
+    /// inside one's output.
+    fn write_clipboard(&mut self, _sequence: &str) -> io::Result<()> {
+        Err(io::Error::other("this terminal takes no clipboard text"))
+    }
+
     fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()>;
 
     fn restore(&mut self) -> io::Result<()>;
@@ -377,6 +383,12 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
         )
     }
 
+    fn write_clipboard(&mut self, sequence: &str) -> io::Result<()> {
+        let backend = self.terminal.backend_mut();
+        Write::write_all(backend, sequence.as_bytes())?;
+        Backend::flush(backend)
+    }
+
     fn report_status(&mut self, status: ProgramStatus) -> io::Result<()> {
         if !self.reports_status {
             return Ok(());
@@ -518,6 +530,40 @@ mod tests {
             return;
         };
         assert!(terminal.last_height() >= MIN_INLINE_VIEWPORT_HEIGHT);
+    }
+
+    thread_local! {
+        static WRITTEN: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    struct Captured;
+
+    impl Write for Captured {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            WRITTEN.with_borrow_mut(|written| written.extend_from_slice(bytes));
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_clipboard_sequence_is_written_verbatim() {
+        let screen = Screen {
+            size: || Ok((40, 10)),
+            cursor: || Ok((0, 0)),
+        };
+        let mut terminal =
+            RealmTerminal::over(|| Captured, screen, Rect::new(0, 0, 40, 10)).unwrap();
+
+        terminal.write_clipboard("\x1b]52;c;aGVsbG8=\x07").unwrap();
+
+        assert_eq!(
+            WRITTEN.with_borrow(|written| written.clone()),
+            b"\x1b]52;c;aGVsbG8=\x07"
+        );
     }
 
     #[test]

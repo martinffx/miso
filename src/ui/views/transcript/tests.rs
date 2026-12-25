@@ -21,6 +21,8 @@ use ratatui::text::Line;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod selection;
+
 fn at() -> DateTime<Utc> {
     DateTime::from_timestamp(1_700_000_000, 0).unwrap()
 }

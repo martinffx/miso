@@ -15,7 +15,7 @@ use crate::ui::store::composer::DraftKind;
 use crate::ui::store::turn::SessionTurnMemo;
 use crate::ui::store::ui::{
     ActiveTheme, Pending, PickerKey, PickerKind, PickerRequest, UiAction, keymap,
-    modal_picker_open, pending, picker_open, picker_opens, transcript_held,
+    modal_picker_open, pending, picker_open, picker_opens, transcript_held, transcript_selected,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::views::transcript::position::Position;
@@ -204,6 +204,21 @@ impl Composer {
             self.store.borrow_mut().close_shell();
         }
         closes
+    }
+
+    /// A key or a paste ends a Mouse Selection, and is then handled as usual; Esc alone does
+    /// nothing more. Returns whether it was that Esc.
+    fn end_selection(&self, ev: &Event<NoUserEvent>) -> bool {
+        if !matches!(ev, Event::Keyboard(_) | Event::Paste(_))
+            || !self.ui.borrow().select(transcript_selected)
+        {
+            return false;
+        }
+        self.ui.borrow_mut().dispatch(UiAction::ClearSelection);
+        matches!(
+            ev,
+            Event::Keyboard(key) if key.code == Key::Esc && key.modifiers.is_empty()
+        )
     }
 
     /// Esc on a held view follows the output again and does nothing else, unless a picker or a
@@ -573,7 +588,11 @@ impl Component for Composer {
 impl AppComponent<UiMsg, NoUserEvent> for Composer {
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         self.resync();
-        if self.follow_held_view(ev) || agent_list_key(&self.agent, &self.ui, ev) {
+        // In this order: Esc takes one of them at a time.
+        if self.end_selection(ev)
+            || self.follow_held_view(ev)
+            || agent_list_key(&self.agent, &self.ui, ev)
+        {
             return None;
         }
         let modal = self.ui.borrow().select(modal_picker_open);

@@ -143,3 +143,25 @@ Corrections approved by the human before the run started, then Unattended Decisi
 - **`terminal/fullscreen_tests.rs`, `quit_alone_releases_the_mouse` overlaps the quit-then-drop test:** left. One shows that quitting does the work, the other that `Drop` adds nothing.
 - **`run.rs`, no test for the Scrollback Mode guard on leaving a lost Subagent:** left. A test would pin the behaviour that miso-6s35 asks the human to decide.
 - **Source:** Finish follow-up pass, PR 3
+
+## T12: a selection cannot reach the entries it needs, in files the plan marks as reuse
+
+- **Answer:**
+  - The snapshot pins the `TranscriptProps`, and while a selection exists the pane's own cache lays those out. `cache.rs` only derives `Clone` on them. `position.rs` shows its entries to its siblings and gains `hold`, a scroll that never follows. T14 to T16 may add to `position.rs` and `selection.rs` what they first call.
+  - A view that follows is held once something is selected, not on a press. The wheel scrolls the pinned text and keeps the selection.
+  - A drag selects between the left edges of two cells, and the view's last column means the row's end. A double or triple click past a row's end selects nothing.
+  - Entries are joined by the line breaks drawn between them. Line breaks at either end of a selection are not copied, and only selected characters are highlighted. Codex copies such a break and highlights a cell for it.
+- **Why:** `TranscriptLayout`'s entries are private, and `rows()` gives only drawn lines. Pinned props give the same allocations back from the Memo, so a selection lays out nothing, and a resize lays the Session out once instead of twice. A Delegated Result can fill its row, so its last character could not be reached by a drag. `design.md`, story 3, leaves out only gutter, padding and soft wraps.
+- **Source:** Loop batch 4
+
+## T11-T13: what the plan left open
+
+- **Answer:**
+  - A local copy that fails says so; it does not fall back to OSC 52, as Codex does. Over SSH or in tmux, "Copied" means that the clipboard of the machine Miso runs on took the text, whatever the terminal did.
+  - One copy runs at a time: a second one fails at once and says why. GNU screen, WSL, HTML and the primary selection are left out.
+  - A copy result shows in the Mode Line for three seconds. If Miso quits first, the system's clipboard still gets the text, but a pending OSC 52 is not written.
+  - A prompt keeps a mouse selection; a Modal, the permissions panel or a prompt that fills the frame ends it. A click elsewhere leaves it.
+  - Clicks count together within 400 ms on the same cell, as in Codex. Edge scrolling moves one row a frame.
+  - Miso does not ask the terminal for focus reports, so a drag that loses the window ends with the next press or key.
+- **Why:** each is the smaller choice that meets the stories, or what Codex does.
+- **Source:** Loop batch 4

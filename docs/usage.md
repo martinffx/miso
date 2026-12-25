@@ -85,7 +85,9 @@ appear in the picker; see [Skills](#skills).
 
 ### Ctrl+C and Esc
 
-With the [fullscreen transcript](#the-fullscreen-transcript) scrolled up, and no
+With a [mouse selection](#the-fullscreen-transcript) in the fullscreen transcript,
+and no prompt or Modal open, Esc clears it and does nothing else. With that
+transcript scrolled up, and no
 prompt, picker, permissions panel or unfinished key sequence open, Esc returns to the
 latest output and does nothing else. Ctrl+C is not affected. Otherwise:
 
@@ -481,9 +483,25 @@ follow again with Esc, by clicking that row, by reaching the end, or by sending 
 message. A page is the height of the view less two rows, and the wheel moves
 three rows at a time. The wheel and the click also work while a prompt is shown.
 
-Miso captures the mouse while it is fullscreen. To select text with the
-terminal's own selection, hold its bypass key while you drag: Shift in most
-terminals, Option in iTerm2.
+Drag with the mouse to select text; double-click takes a word and triple-click a
+line. Drag onto the view's first or last row to scroll while you select. The
+release copies what is selected, without gutters, padding or the breaks that
+wrapping added. The highlight then clears and the line under the Status Bar says
+`Copied to clipboard`. If the copy fails, the highlight stays and that line says
+why. What you selected does not change while output continues. Esc clears a
+selection and does nothing else; any other key or a paste clears it and then does
+what it always does.
+
+Over SSH and in tmux, Miso also sends the copy towards the terminal you sit at:
+over SSH with the OSC 52 sequence, and in tmux through a tmux buffer (tmux's
+`set-clipboard` must not be `off`), falling back to OSC 52 passed through tmux
+(`allow-passthrough on`). Some terminals need clipboard access turned on for OSC
+52. At most 100 kB is sent this way. `Sent to the terminal's clipboard` means that
+only the terminal or tmux was given the text, and neither says whether it took it.
+
+Miso captures the mouse while it is fullscreen. To use the terminal's own
+selection instead, hold its bypass key while you drag: Shift in most terminals,
+Option in iTerm2.
 
 A child's view works the same way and opens at its latest output; main keeps its
 place while you visit it. Here Esc on a scrolled-up child returns to its latest

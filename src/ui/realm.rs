@@ -1,5 +1,6 @@
 mod agents;
 mod app;
+mod clipboard;
 mod components;
 mod file_reference;
 mod git_probe;

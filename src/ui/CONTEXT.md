@@ -32,7 +32,7 @@ The Store of the drafts the user is writing: for each agent (main and each Subag
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart), the display mode, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It also holds the Stream Section, which the Runtime commits each frame in Scrollback Mode. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart) and whether it has a Mouse Selection, how the last copy ended, the display mode, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It also holds the Stream Section, which the Runtime commits each frame in Scrollback Mode. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -98,6 +98,10 @@ _Avoid_: Inspector, Agent Inspector, transcript view.
 **Follow Control**:
 The row under the Transcript in Fullscreen Mode. It is blank while the view follows, and on a held view offers the way back to the latest output, saying so once new output has arrived.
 _Avoid_: Scroll button, jump button.
+
+**Mouse Selection**:
+Text of the Transcript marked with the mouse in Fullscreen Mode, by dragging, or by a double or triple click that takes a word or a line. It is read from the Session as it was at the press, which the Transcript shows until the selection is gone, and releasing the button copies it.
+_Avoid_: Drag selection, native selection.
 
 **Position**:
 Where the Transcript is read from: the latest output, which the view follows as more arrives, or a place in the text being read, which stays at the top whatever arrives.
@@ -323,6 +327,7 @@ _Avoid_: Persistent settings screen, Agent control.
 - Esc in a child's view, with no Shell Draft open and no prompt shown, returns to the root with its own draft; in Fullscreen Mode a held view takes that Esc first. Ctrl-C stops the Viewed Agent only, and never arms the Exit Confirmation there; a first Esc or Ctrl-C only closes an open Shell Draft.
 - A Transcript follows the latest output until PgUp, or in Fullscreen Mode the wheel, holds it, which keeps the same text at the top through new output and a resize. A held view follows again as soon as it reaches the end, whatever brought it there (PgDn, the wheel, a larger window, showing less tool detail, a new Session), and when a message is sent or the Follow Control is clicked. A Subagent's view opens at its latest output; main keeps its place while one is viewed.
 - In Fullscreen Mode the wheel and a click reach the Transcript whoever has the keys, a prompt included, but not under a Modal or the permissions panel.
+- A Mouse Selection holds the view and never follows: a press that selects nothing leaves a following view following. It ends when its copy succeeds, on any key or paste (Esc does nothing more; Ctrl-C and the rest then act as usual), on a press elsewhere in the Transcript or on the Follow Control, under a Modal or the permissions panel, and when another agent or Session is shown. A prompt and a resize keep it; a failed copy keeps it too.
 - In Fullscreen Mode, Esc on a held view follows again and does nothing else, before it leaves the Agent List or a child's view, closes a Shell Draft or cancels work. A Modal, a Composer Picker, a Pending Prefix and a prompt keep their own Esc; Ctrl-C is not affected.
 - A Subagent that finishes while not viewed leaves the rows; main's Transcript, or Native Scrollback in Scrollback Mode, gets one line with the outcome of each finished Assignment.
 - Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.

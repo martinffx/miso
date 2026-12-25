@@ -44,6 +44,19 @@ export function statusBarLine(model: string, git: GitSnapshot | null): StyledSpa
   return spans;
 }
 
+/** How a copy ended. */
+export type CopyOutcome = 'Copied' | 'SentToTerminal' | { Failed: string };
+
+/** `copy_outcome_line`: the Mode Line for a moment after a copy. */
+export function copyOutcomeLine(outcome: CopyOutcome): StyledSpan[] {
+  if (outcome === 'Copied') return [{ text: '  Copied to clipboard', style: 'accent_bold' }];
+  if (outcome === 'SentToTerminal') {
+    return [{ text: "  Sent to the terminal's clipboard", style: 'accent_bold' }];
+  }
+  const why = sanitizeTerminalText(outcome.Failed.split(/\r?\n/).join(' '));
+  return [{ text: `  Copy failed: ${why}`, style: 'error_accent' }];
+}
+
 /** `mode_line_armed`: the Mode Line when the caller already knows whether the exit window is open. */
 export function modeLineArmed(mode: string, armed: boolean): StyledSpan[] {
   if (armed) return [{ text: '  Press Ctrl-C again to exit', style: 'error_accent' }];

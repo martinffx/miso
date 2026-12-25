@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// What the transcript's layout depends on.
+#[derive(Clone)]
 pub(crate) struct TranscriptProps {
     pub(crate) session: Session,
     pub(crate) theme: UiTheme,

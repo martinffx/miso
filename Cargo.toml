@@ -53,6 +53,7 @@ tuirealm = "4"
 tui-textarea-2 = "0.14"
 unicode-width = "0.2"
 unicode-segmentation = "1.14"
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 libc = "0.2"
 process-wrap = { version = "11", default-features = false, features = ["tokio1", "process-group", "kill-on-drop"] }
 serde-saphyr = "3.1.0"

@@ -66,6 +66,30 @@ impl TextLayout {
         &self.rows
     }
 
+    /// The source in a range of offsets: hard breaks are newlines, and soft wraps are not in it.
+    pub(crate) fn text(&self, range: Range<usize>) -> &str {
+        &self.text[range]
+    }
+
+    /// The cells of a row's graphemes that are in a range of offsets.
+    pub(crate) fn cells(&self, row: usize, range: &Range<usize>) -> Range<u16> {
+        let Some(source) = self.sources.get(row) else {
+            return 0..0;
+        };
+        let mut cells: Option<Range<usize>> = None;
+        let mut right = source.column;
+        for (at, grapheme) in self.text[source.range.clone()].grapheme_indices(true) {
+            let start = source.range.start + at;
+            let left = right;
+            right += grapheme.width();
+            if start < range.end && start + grapheme.len() > range.start {
+                cells.get_or_insert(left..right).end = right;
+            }
+        }
+        let cell = |column| u16::try_from(column).unwrap_or(u16::MAX);
+        cells.map_or(0..0, |cells| cell(cells.start)..cell(cells.end))
+    }
+
     /// The start of the grapheme drawn at a cell. A cell in the gutter gives the row's start, one
     /// past the row's text its end, and a row past the last the end of the text.
     pub(crate) fn offset_at(&self, row: usize, column: u16) -> usize {
@@ -267,12 +291,16 @@ mod tests {
         let all = "Read(a.rs)\none two   three\n\n    indented_code();";
         // Each row's text, after what lies between it and the row before.
         let mut end = 0;
+        assert_eq!(
+            layout.text(0..layout.offset_at(layout.rows().len(), 0)),
+            all
+        );
         let rows: Vec<(&str, &str)> = (0..layout.rows().len())
             .map(|row| {
                 let from = layout.offset_at(row, 0);
-                let gap = &all[end..from];
+                let gap = layout.text(end..from);
                 end = layout.offset_at(row, u16::MAX);
-                (gap, &all[from..end])
+                (gap, layout.text(from..end))
             })
             .collect();
         assert_eq!(
@@ -288,6 +316,19 @@ mod tests {
             ]
         );
         assert_eq!(layout.offset_at(layout.rows().len(), 0), all.len());
+    }
+
+    #[test]
+    fn the_cells_of_a_range_cover_its_graphemes_on_a_row() {
+        // The gutter is two cells; 日 and 本 are two each, and the accent none of its own.
+        let layout = TextLayout::new(vec![line("> ", true, "e\u{301}日本x", Wrap::Character)], 40);
+
+        assert_eq!(layout.cells(0, &(0..11)), 2..8);
+        assert_eq!(layout.cells(0, &(3..9)), 3..7);
+        // A range that starts inside a grapheme takes all of it.
+        assert_eq!(layout.cells(0, &(1..3)), 2..3);
+        assert!(layout.cells(0, &(3..3)).is_empty());
+        assert!(layout.cells(1, &(0..11)).is_empty());
     }
 
     #[test]

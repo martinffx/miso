@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use super::startup::StartupSelectionMetadata;
 use super::{FRAME_INTERVAL, Runtime};
+use crate::ui::realm::clipboard::{ClipboardWorker, Native, Route};
 use crate::ui::realm::components::activity::ActivityRow;
 use crate::ui::realm::components::agent_rows::AgentRows;
 use crate::ui::realm::components::config_prompt::ConfigPrompt;
@@ -29,14 +30,14 @@ use crate::ui::realm::git_probe::ProbeSchedule;
 use crate::ui::realm::interrupt::Interrupter;
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, RealmApp};
-use crate::ui::store::ui::{ActiveTheme, UiAction};
+use crate::ui::store::ui::{ActiveTheme, DisplayMode, UiAction};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::{UiTheme, name_for};
 use crate::ui::views::PermissionsSources;
 use tuirealm::application::{Application, ApplicationResult};
-use tuirealm::event::{Key, KeyEvent, KeyModifiers, MouseEventKind, NoUserEvent};
+use tuirealm::event::NoUserEvent;
 use tuirealm::listener::EventListenerCfg;
-use tuirealm::subscription::{EventClause, MouseEventClause, Sub, SubClause};
+use tuirealm::subscription::{EventClause, Sub, SubClause};
 
 /// What differs between the live Runtime and a test Runtime.
 pub(super) struct RuntimeParts {
@@ -79,7 +80,15 @@ impl Runtime<RealmTerminal> {
         theme: UiTheme,
         selection_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
-        Self::new(RuntimeOpts::runtime(agent, theme, selection_metadata)?)
+        let display_mode = selection_metadata.display_mode;
+        let runtime = Self::new(RuntimeOpts::runtime(agent, theme, selection_metadata)?)?;
+        // Only here, so no other Runtime can reach the machine's clipboard or its tmux.
+        if display_mode == DisplayMode::Fullscreen {
+            let route = Route::parse(|name| std::env::var_os(name));
+            *runtime.clipboard.borrow_mut() =
+                Some(Box::new(ClipboardWorker::new(route, Native::default())));
+        }
+        Ok(runtime)
     }
 }
 
@@ -205,6 +214,7 @@ impl<T: MisoTerminal> Runtime<T> {
             session_turn,
             animation_start: (opts.clock)(),
             git_schedule: ProbeSchedule::Idle,
+            clipboard: Default::default(),
             clock: opts.clock.clone(),
             wall_clock: opts.wall_clock.clone(),
             last_tick_frame: None,
@@ -230,28 +240,18 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// Mounts the Transcript, which selects its props from the stores in its draw. The Composer
-    /// has the keys in a Subagent's view, so the Transcript is handed the keys that scroll it or
-    /// follow it (PgUp, PgDn and Enter), the mouse, and the Tick.
+    /// has the keys, so the Transcript is handed every event: the keys that scroll or follow it
+    /// (PgUp, PgDn and Enter), any other key or paste, which ends a press, the mouse and the
+    /// Tick.
     fn mount_transcript(&mut self) -> ApplicationResult<()> {
-        let keys = [Key::PageUp, Key::PageDown, Key::Enter]
-            .map(|key| EventClause::Keyboard(KeyEvent::from(key)));
-        // tuirealm matches a mouse clause by its ranges alone, so this one takes every kind and
-        // modifier; a second clause would hand each event over twice.
-        let mouse = EventClause::Mouse(MouseEventClause {
-            kind: MouseEventKind::Down(tuirealm::event::MouseButton::Left),
-            modifiers: KeyModifiers::NONE,
-            column: 0..u16::MAX,
-            row: 0..u16::MAX,
-        });
-        let subscriptions = keys
-            .into_iter()
-            .chain([mouse, EventClause::Tick])
-            .map(|event| Sub::new(event, SubClause::Always))
-            .collect();
         self.app.mount(
             Id::Transcript,
-            Box::new(Transcript::new(self.agent.clone(), self.ui.clone())),
-            subscriptions,
+            Box::new(
+                Transcript::new(self.agent.clone(), self.ui.clone())
+                    .with_clipboard(self.clipboard.clone())
+                    .with_clock(self.clock.clone()),
+            ),
+            vec![Sub::new(EventClause::Any, SubClause::Always)],
         )
     }
 
