@@ -463,13 +463,66 @@ fn callback_listener_ignores_invalid_requests_until_valid_callback_arrives() {
         }
     });
 
-    let callback = wait_for_callback(listener, &state, "/auth/callback").unwrap();
+    let callback = wait_for_callback(
+        listener,
+        &state,
+        "/auth/callback",
+        Duration::from_secs(CALLBACK_TIMEOUT_SECS),
+    )
+    .unwrap();
     sender.join().unwrap();
 
     assert_eq!(
         callback,
         format!("http://localhost:{port}/auth/callback?code=good&state={state}")
     );
+}
+
+#[test]
+fn callback_listener_outlasts_an_empty_and_a_silent_socket() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connect = || TcpStream::connect(("127.0.0.1", port)).unwrap();
+    // A browser opens spare connections: one is closed unused, one stays open and says nothing.
+    drop(connect());
+    let _silent = connect();
+    let mut valid = connect();
+    valid
+        .write_all(b"GET /auth/callback?code=good&state=expected HTTP/1.1\r\n\r\n")
+        .unwrap();
+
+    let callback = wait_for_callback(
+        listener,
+        "expected",
+        "/auth/callback",
+        Duration::from_secs(20),
+    )
+    .unwrap();
+
+    assert!(callback.contains("code=good"));
+}
+
+#[test]
+fn callback_listener_times_out_while_connections_keep_arriving() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Enough waiting requests that the listener never finds its queue empty.
+    let _waiting: Vec<_> = (0..20)
+        .map(|_| {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream.write_all(b"POST / HTTP/1.1\r\n\r\n").unwrap();
+            stream
+        })
+        .collect();
+    let mut valid = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    valid
+        .write_all(b"GET /auth/callback?code=late&state=expected HTTP/1.1\r\n\r\n")
+        .unwrap();
+
+    let err =
+        wait_for_callback(listener, "expected", "/auth/callback", Duration::ZERO).unwrap_err();
+
+    assert!(err.to_string().contains("timed out"), "{err}");
 }
 
 fn store_login(path: &Path, access: &str, account_id: &str) {

@@ -23,6 +23,8 @@ const JWT_ISSUERS: &[&str] = &["https://auth0.openai.com/", "https://auth.openai
 pub const DEFAULT_PORT: u16 = 1455;
 pub const FALLBACK_PORT: u16 = 1457;
 pub const CALLBACK_TIMEOUT_SECS: u64 = 300;
+/// How long one connection may stay silent before the next is served.
+const CALLBACK_READ_TIMEOUT: Duration = Duration::from_secs(2);
 pub const TOKEN_EXCHANGE_TIMEOUT_SECS: u64 = 30;
 pub const REFRESH_WINDOW_MS: u64 = 5 * 60 * 1000;
 
@@ -371,7 +373,14 @@ pub fn authorize_and_store<P: AsRef<Path>>(auth_path: P) -> Result<(), AuthError
         auth_path,
         &redirect_uri,
         open_browser,
-        |state| wait_for_callback(listener, state, "/auth/callback"),
+        |state| {
+            wait_for_callback(
+                listener,
+                state,
+                "/auth/callback",
+                Duration::from_secs(CALLBACK_TIMEOUT_SECS),
+            )
+        },
         exchange_code_for_tokens,
         current_time_ms,
         Some(&jwks),
@@ -626,44 +635,47 @@ fn wait_for_callback(
     listener: TcpListener,
     expected_state: &str,
     expected_path: &str,
+    timeout: Duration,
 ) -> Result<String, AuthError> {
     listener.set_nonblocking(true).map_err(|err| {
         AuthError::OAuth(format!("failed to configure OAuth callback server: {err}"))
     })?;
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(CALLBACK_TIMEOUT_SECS);
+    let deadline = std::time::Instant::now() + timeout;
     loop {
-        let (mut stream, _) = loop {
-            match listener.accept() {
-                Ok(stream) => break stream,
-                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    if std::time::Instant::now() >= deadline {
-                        return Err(AuthError::OAuth(
-                            "timed out waiting for OpenAI OAuth callback".to_string(),
-                        ));
-                    }
-                    thread::sleep(Duration::from_millis(50));
-                }
-                Err(err) => {
-                    return Err(AuthError::OAuth(format!(
-                        "failed to receive OAuth callback: {err}"
-                    )));
-                }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(AuthError::OAuth(
+                "timed out waiting for OpenAI OAuth callback".to_string(),
+            ));
+        }
+        let mut stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            Err(err) => {
+                return Err(AuthError::OAuth(format!(
+                    "failed to receive OAuth callback: {err}"
+                )));
             }
         };
         stream.set_nonblocking(false).map_err(|err| {
             AuthError::OAuth(format!("failed to configure OAuth callback stream: {err}"))
         })?;
         stream
-            .set_read_timeout(Some(Duration::from_secs(CALLBACK_TIMEOUT_SECS)))
+            .set_read_timeout(Some(left.min(CALLBACK_READ_TIMEOUT)))
             .map_err(|err| {
                 AuthError::OAuth(format!("failed to set OAuth callback timeout: {err}"))
             })?;
 
         let mut buffer = [0_u8; 8192];
-        let size = stream
-            .read(&mut buffer)
-            .map_err(|err| AuthError::OAuth(format!("failed to read OAuth callback: {err}")))?;
+        // Browsers open spare connections: one closed, reset or silent is not the callback.
+        let size = match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => continue,
+            Ok(size) => size,
+        };
         let request = String::from_utf8_lossy(&buffer[..size]);
         let parts: Vec<&str> = request
             .lines()
@@ -762,14 +774,7 @@ fn open_browser(auth_url: &str) -> Result<(), AuthError> {
         cmd
     };
 
-    #[cfg(target_os = "windows")]
-    let mut command = {
-        let mut cmd = Command::new("cmd");
-        cmd.args(["/C", "start", auth_url]);
-        cmd
-    };
-
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let mut command = {
         return Err(AuthError::OAuth(format!(
             "unsupported platform for browser launch; open this URL manually: {auth_url}"
