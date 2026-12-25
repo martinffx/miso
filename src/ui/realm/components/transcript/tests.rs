@@ -325,6 +325,23 @@ fn new_output_moves_a_following_view_and_leaves_a_held_view_in_place() {
 }
 
 #[test]
+fn output_a_held_child_put_out_is_new_activity() {
+    let mut viewer = viewer();
+    viewer.ui.borrow_mut().dispatch(UiAction::DisplayMode(
+        crate::ui::store::ui::DisplayMode::Fullscreen,
+    ));
+    let child = viewer.list("transcript", 30);
+    viewer.open(child.id());
+    viewer.body(12);
+    viewer.key(Key::PageUp);
+    assert!(shows(&viewer.body(12), "Back to bottom"));
+
+    viewer.grow(child);
+
+    assert!(shows(&viewer.body(12), "New activity"));
+}
+
+#[test]
 fn a_page_down_to_the_bottom_or_end_follows_again() {
     let mut viewer = viewer();
     let child = viewer.list("transcript", 30);

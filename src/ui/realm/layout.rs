@@ -63,8 +63,9 @@ pub(super) struct LayoutInputs {
 /// Heights of each band of the frame, top to bottom.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Layout {
-    pub display_mode: DisplayMode,
     pub viewport_height: u16,
+    /// Main's Transcript and its follow control, 0 in Scrollback Mode.
+    pub transcript_height: u16,
     pub stream_height: u16,
     pub stream_composer_gap_height: u16,
     pub activity_height: u16,
@@ -144,17 +145,19 @@ pub(super) fn measure(inputs: LayoutInputs, rows_for: impl FnOnce(u16) -> u16) -
 
 impl Layout {
     /// Fullscreen Mode takes all `height` rows. The Composer and a prompt keep theirs first, then
-    /// the follow control its row, in the gap; the other bands keep what is left in turn, and the
-    /// Transcript, in the stream's place, has the rest.
+    /// the follow control its row; the other bands keep what is left in turn, and the Transcript,
+    /// in the place of the stream and its gap, has the rest.
     fn fill(&mut self, height: u16) {
-        self.stream_composer_gap_height = STREAM_COMPOSER_GAP_HEIGHT;
+        self.stream_height = 0;
+        self.stream_composer_gap_height = 0;
+        self.transcript_height = STREAM_COMPOSER_GAP_HEIGHT;
         let mut spare = height;
         for band in [
             &mut self.composer_height,
             &mut self.prompt_height,
-            &mut self.stream_composer_gap_height,
-            &mut self.activity_height,
+            &mut self.transcript_height,
             &mut self.status_height,
+            &mut self.activity_height,
             &mut self.mode_line_height,
             &mut self.todo_height,
             &mut self.mcp_height,
@@ -163,7 +166,7 @@ impl Layout {
             *band = (*band).min(spare);
             spare -= *band;
         }
-        self.stream_height = spare;
+        self.transcript_height += spare;
         self.viewport_height = height;
     }
 
@@ -172,6 +175,7 @@ impl Layout {
         let chunks = ratatui::layout::Layout::default()
             .direction(Direction::Vertical)
             .constraints([
+                Constraint::Length(self.transcript_height),
                 Constraint::Length(self.stream_height),
                 Constraint::Length(self.stream_composer_gap_height),
                 Constraint::Length(self.todo_height),
@@ -185,30 +189,17 @@ impl Layout {
             ])
             .split(area);
 
-        let (stream, transcript) = match self.display_mode {
-            DisplayMode::Scrollback => (chunks[0], Rect::default()),
-            DisplayMode::Fullscreen => {
-                let height = chunks[0].height + chunks[1].height;
-                (
-                    Rect::default(),
-                    Rect {
-                        height,
-                        ..chunks[0]
-                    },
-                )
-            }
-        };
         Areas {
-            stream,
-            transcript,
-            todos: chunks[2],
-            activity: chunks[3],
-            mcp: chunks[4],
-            prompt: chunks[5],
-            composer: chunks[6],
-            status: chunks[7],
-            mode_line: chunks[8],
-            agents: below_gap(chunks[9]),
+            transcript: chunks[0],
+            stream: chunks[1],
+            todos: chunks[3],
+            activity: chunks[4],
+            mcp: chunks[5],
+            prompt: chunks[6],
+            composer: chunks[7],
+            status: chunks[8],
+            mode_line: chunks[9],
+            agents: below_gap(chunks[10]),
         }
     }
 }
@@ -484,8 +475,8 @@ fn pass(inputs: &LayoutInputs, terminal_height: u16) -> Layout {
         .max(MIN_STREAM_HEIGHT.min(viewport_height));
 
     Layout {
-        display_mode: inputs.display_mode,
         viewport_height,
+        transcript_height: 0,
         stream_height,
         stream_composer_gap_height,
         activity_height,

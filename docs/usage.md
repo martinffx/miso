@@ -85,8 +85,9 @@ appear in the picker; see [Skills](#skills).
 
 ### Ctrl+C and Esc
 
-With the [fullscreen transcript](#the-fullscreen-transcript) scrolled up, Esc first
-returns to the latest output and does nothing else. Ctrl+C is not affected. Otherwise:
+With the [fullscreen transcript](#the-fullscreen-transcript) scrolled up, and no
+prompt, picker, permissions panel or unfinished key sequence open, Esc returns to the
+latest output and does nothing else. Ctrl+C is not affected. Otherwise:
 
 1. While an approval or question [prompt](#approval-prompts) is on screen,
    either one acts on it.
@@ -137,7 +138,8 @@ Setting one action twice, in two of these forms, is an error.
 - `composer.newline`, `composer.interrupt`, `composer.cancel` and every `editor.*` action take single
   keys, not sequences.
 - Keys inside the file picker, command picker, prompts and the permissions
-  panel are fixed.
+  panel are fixed. So are PageUp, PageDown and the Esc that returns to the latest
+  output in the [fullscreen transcript](#the-fullscreen-transcript).
 - An invalid entry (an unknown action or key, a sequence that is too long, one
   sequence bound to two actions or being the start of another) stops Miso at
   startup with an error naming the entry.
@@ -578,7 +580,7 @@ owner and queue.
 
 A child that finishes while you are not viewing it leaves the rows. A child you
 are viewing keeps its row until you leave. Each finished assignment adds one line to
-the scrollback with its outcome (green completed, red failed, muted canceled or
+the conversation with its outcome (green completed, red failed, muted canceled or
 interrupted).
 
 ## Results and cancellation
@@ -618,8 +620,8 @@ approval. Each item has a description (at most 1,000 characters) and a status:
 `todo`, `in_progress` (at most one), or `done`. A list holds at most 20 items.
 
 The checklist above the Composer shows progress and up to five items: active,
-pending, then completed. **Ctrl+T** opens the full list with wrapped text;
-**Page Up/Page Down** scroll it, and the Composer keeps focus and your draft.
+pending, then completed. **Ctrl+T** opens the full list with wrapped text,
+and the Composer keeps focus and your draft.
 Ctrl+T again returns to the short view. The checklist is read-only for you; ask the
 assistant to change it. `--continue` and `--resume` restore it, and new Sessions
 start empty.
@@ -707,7 +709,7 @@ file_reference_git_timeout_ms = 2000
 decision_model = "openai/gpt-6-luna" # optional Model ID for automated approval review
 auto_approval = false            # default for new sessions; requires decision_model
 spinner_verbs = ["Cooking", "Hyperspacing"]  # see below
-fullscreen = false               # opts in to the fullscreen transcript; applies on restart
+fullscreen = false               # opts in to the fullscreen transcript; applies the next time miso starts
 
 [permissions]
 shell = ["cargo test *", "npm run *"]
@@ -786,7 +788,8 @@ set without `decision_model`, new sessions start with Auto Approval off and show
 the error "auto_approval disabled: set decision_model".
 
 `fullscreen` (default `false`) opts in to
-[the fullscreen transcript](#the-fullscreen-transcript). It applies on restart.
+[the fullscreen transcript](#the-fullscreen-transcript). It applies the next time
+miso starts.
 
 `[sandbox] mode` (default `on`) sets how shell calls are sandboxed; see
 [The shell sandbox](#the-shell-sandbox). An unknown value logs a warning and uses
@@ -874,8 +877,8 @@ save fails, the tab shows a `Not saved: ...` banner.
 The form shows the saved defaults in `miso.toml`, which can differ from this run
 after `/model`, `/provider`, `/theme` or `/mode`, and from a resumed session. Theme,
 model, mode and reasoning effort apply at once. Max agents, log level, git timeout,
-fullscreen, the permission lists and the tool limits apply on restart; the sandbox mode also applies on
-`/clear` or `/reload`. A field whose environment
+the permission lists and the tool limits apply on restart, the sandbox mode also on `/clear` or
+`/reload`, and fullscreen the next time miso starts. A field whose environment
 variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
 and read-only: its row says `set by VAR` and the tab shows a banner.
 `/theme`, `/model`, `/provider` and `/mode` save their pick as the Saved Default. If an env var locks the key (mode has no env lock) or no config is loaded, the pick applies for the session only and nothing is saved or reported. Shift-Tab mode cycling stays session-only.

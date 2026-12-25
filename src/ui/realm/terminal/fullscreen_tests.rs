@@ -39,8 +39,13 @@ fn output() -> String {
     OUTPUT.with(|out| String::from_utf8_lossy(&std::mem::take(&mut *out.borrow_mut())).into_owned())
 }
 
+/// Fullscreen Mode never asks where the cursor is: a terminal slow to answer would end the UI.
 fn start(keyboard: bool) -> io::Result<RealmTerminal<Pipe>> {
-    RealmTerminal::fullscreen(|| Pipe, SCREEN, keyboard)
+    let screen = Screen {
+        cursor: || Err(io::Error::other("the cursor was asked for")),
+        ..SCREEN
+    };
+    RealmTerminal::fullscreen(|| Pipe, screen, keyboard)
 }
 
 /// Buttons (1000) and drags (1002), reported in SGR form (1006); never every pointer move (1003).

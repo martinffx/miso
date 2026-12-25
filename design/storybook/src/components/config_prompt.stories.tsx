@@ -31,7 +31,7 @@ const general = tab('general', 'General', [
   field('max agents', '4', RESTART),
   field('log level', 'info', RESTART),
   field('git timeout', '2000 ms', 'How long an @path waits for git before reading the file as is.'),
-  field('fullscreen', 'off', RESTART),
+  field('fullscreen', 'off', 'Applies the next time miso starts.'),
 ]);
 
 const model = tab('model', 'Model', [

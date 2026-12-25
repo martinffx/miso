@@ -15,7 +15,8 @@ fn inputs(terminal_height: u16) -> LayoutInputs {
 }
 
 fn total(layout: &Layout) -> u16 {
-    layout.stream_height
+    layout.transcript_height
+        + layout.stream_height
         + layout.stream_composer_gap_height
         + layout.activity_height
         + layout.todo_height
@@ -752,17 +753,18 @@ fn fullscreen_fills_the_screen_and_always_keeps_the_follow_controls_row() {
 
     let roomy = measure(fullscreen(30, true), |_| 0);
     assert_eq!(roomy.viewport_height, 30);
-    assert_eq!(roomy.stream_composer_gap_height, 1);
+    // 30 rows less the Composer, the Activity Row, the Status Bar and the Mode Line.
+    assert_eq!(roomy.transcript_height, 23);
     assert_eq!(total(&roomy), 30);
     assert_eq!(area(&roomy).transcript.bottom(), area(&roomy).activity.y);
-    assert_eq!(area(&roomy).stream, Rect::default());
+    assert!(area(&roomy).stream.is_empty());
 
     // The Composer keeps its rows first, then the follow control, then the Transcript.
     for height in 0..6 {
         let layout = measure(fullscreen(height, true), |_| 0);
         assert_eq!(layout.composer_height, height.min(MIN_COMPOSER_HEIGHT));
         assert_eq!(
-            layout.stream_composer_gap_height,
+            layout.transcript_height,
             height.saturating_sub(MIN_COMPOSER_HEIGHT).min(1)
         );
         assert!(total(&layout) <= height, "{layout:?}");
@@ -777,7 +779,16 @@ fn fullscreen_fills_the_screen_and_always_keeps_the_follow_controls_row() {
         |_| 0,
     );
     assert_eq!(prompting.prompt_height, 7);
-    assert_eq!(prompting.stream_composer_gap_height, 1);
-    assert_eq!(prompting.stream_height, 0);
+    assert_eq!(prompting.transcript_height, 1);
     assert_eq!(total(&prompting), 12);
+
+    // An open picker keeps its row, and the Activity Row gives way.
+    let picking = measure(
+        LayoutInputs {
+            picker: Some(picker_of(3)),
+            ..fullscreen(6, true)
+        },
+        |_| 0,
+    );
+    assert_eq!(picking.status_height, 1);
 }
