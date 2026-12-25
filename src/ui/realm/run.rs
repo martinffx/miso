@@ -441,7 +441,7 @@ impl<T: MisoTerminal> Runtime<T> {
             Keys::Prompt(kind) => app::prompt_id(kind),
             Keys::Picker => Id::Picker,
             Keys::Permissions => Id::Permissions,
-            Keys::Composer | Keys::AgentList => Id::Composer,
+            Keys::Composer | Keys::AgentList | Keys::Transcript => Id::Composer,
         };
         if reassert || self.app.focus() != Some(&target) {
             let _ = self.app.active(&target);

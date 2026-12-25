@@ -1,7 +1,7 @@
-//! The UI Store's transcript slice: where the Transcript is read from, whether it has a Mouse
-//! Selection, and how the last copy out of it ended. The first two are here, not in the
-//! Transcript, because a new Session and a change of Viewed Agent reset them, and the Composer's
-//! Esc reads them. What is selected stays in the Transcript.
+//! The UI Store's transcript slice: where the Transcript is read from, what it is doing besides,
+//! and how the last copy out of it ended. The first two are here, not in the Transcript, because
+//! a new Session and a change of Viewed Agent reset them, and the Screen and the Composer read
+//! them. What is selected, and select mode's cursor, stay in the Transcript.
 
 use super::{DisplayMode, UiState};
 use crate::ui::views::footer::CopyOutcome;
@@ -29,13 +29,22 @@ pub(crate) struct CopyNotice {
     pub at: Instant,
 }
 
+/// What the Transcript is doing besides being read, one thing at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TranscriptMode {
+    /// Text is selected; the Composer keeps the keys.
+    Selection,
+    /// The Transcript has the keys: a cursor moves and marks.
+    Select,
+}
+
 /// The default follows the latest output. The root's place is kept apart from the Viewed
 /// Subagent's, so a visit to a child leaves it where it was.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct TranscriptState {
     root: Position,
     child: Position,
-    selected: bool,
+    mode: Option<TranscriptMode>,
 }
 
 impl TranscriptState {
@@ -53,18 +62,18 @@ impl TranscriptState {
         }
     }
 
-    /// Another Subagent is viewed, or none: its view starts at the latest output, and nothing is
-    /// selected.
+    /// Another Subagent is viewed, or none: its view starts at the latest output, with nothing
+    /// selected and select mode left.
     pub(super) fn leave_child(self) -> Self {
         Self {
             child: Position::Latest,
-            selected: false,
+            mode: None,
             ..self
         }
     }
 
-    pub(super) fn selected(self, selected: bool) -> Self {
-        Self { selected, ..self }
+    pub(super) fn in_mode(self, mode: Option<TranscriptMode>) -> Self {
+        Self { mode, ..self }
     }
 }
 
@@ -82,9 +91,14 @@ pub(crate) fn transcript_held(state: &UiState) -> bool {
     state.display_mode == DisplayMode::Fullscreen && transcript_position(state) != Position::Latest
 }
 
-/// Selector: whether the Transcript has a Mouse Selection.
+/// Selector: what the Transcript is doing besides being read.
+pub(crate) fn transcript_mode(state: &UiState) -> Option<TranscriptMode> {
+    state.transcript.mode
+}
+
+/// Selector: whether the Transcript has a selection that the Composer's next key ends.
 pub(crate) fn transcript_selected(state: &UiState) -> bool {
-    state.transcript.selected
+    state.transcript.mode == Some(TranscriptMode::Selection)
 }
 
 /// Selector: the last copy to end, however long ago.

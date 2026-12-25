@@ -21,6 +21,7 @@ use ratatui::text::Line;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod select_mode;
 mod selection;
 
 fn at() -> DateTime<Utc> {

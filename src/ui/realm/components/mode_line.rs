@@ -1,5 +1,6 @@
 //! The Mode Line Component: the active mode, or the Exit Confirmation prompt while it is armed, or
-//! how to select while the Agent List has the keys, or for a moment how a copy ended.
+//! the keys of the Agent List or of select mode while it has them, or for a moment how a copy
+//! ended.
 
 use crate::identity::same_by_eq;
 use crate::ui::component::Memo;
@@ -27,10 +28,12 @@ use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
 
 /// What the Mode Line shows: how a copy just ended, the selection hint while the Agent List has
-/// the keys, the shell hint while a Shell Draft is open, otherwise the Mode.
+/// the keys, select mode's keys while the Transcript has them, the shell hint while a Shell Draft
+/// is open, otherwise the Mode.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ModeLineView {
     Select(UiTheme),
+    SelectMode(UiTheme),
     Shell(UiTheme),
     Copy(CopyOutcome, UiTheme),
     Mode(ModeLineProps),
@@ -42,6 +45,10 @@ impl ModeLineView {
     fn line(&self) -> Line<'static> {
         match self {
             Self::Select(theme) => Line::from(Span::styled("  ↑/↓ to select", theme.accent_bold)),
+            Self::SelectMode(theme) => Line::from(Span::styled(
+                "  arrows move · space marks · enter copies · esc exits",
+                theme.accent_bold,
+            )),
             Self::Shell(theme) => Line::from(Span::styled(
                 "  ! shell command (esc to exit)",
                 theme.accent_bold,
@@ -53,8 +60,8 @@ impl ModeLineView {
 }
 
 /// Selector: what the Mode Line shows. A copy that just ended comes first, though not over an
-/// armed Exit Confirmation. While the Agent List has the keys it is the selection hint,
-/// and while a Shell Draft is open the shell hint. Otherwise
+/// armed Exit Confirmation. While the Agent List has the keys it is the selection hint, in select
+/// mode that mode's keys unless the Exit Confirmation is armed, and while a Shell Draft is open the shell hint. Otherwise
 /// the mode is the Session's once published (a blank mode changes nothing), the startup mode
 /// before that, and the Exit Confirmation is armed while `now` is inside its window and the draft
 /// is the one it was armed on.
@@ -79,8 +86,10 @@ pub(crate) fn mode_line_props(
     {
         return ModeLineView::Copy(outcome, theme.clone());
     }
-    if ui.borrow().select(|ui| current(&agent, ui).keys) == Keys::AgentList {
-        return ModeLineView::Select(theme.clone());
+    match ui.borrow().select(|ui| current(&agent, ui).keys) {
+        Keys::AgentList => return ModeLineView::Select(theme.clone()),
+        Keys::Transcript if !exit_armed => return ModeLineView::SelectMode(theme.clone()),
+        _ => {}
     }
     if composer.borrow().draft_kind() == DraftKind::Shell {
         return ModeLineView::Shell(theme.clone());
@@ -390,6 +399,23 @@ mod tests {
     fn an_unbound_cancel_omits_the_exit_prompt_key() {
         let ui = rebound(&[("composer.cancel", "none")]);
         assert_eq!(row_with(ui, true), "  ⏵⏵ code mode (shift+tab to cycle)");
+    }
+
+    #[test]
+    fn select_mode_names_its_keys_until_the_exit_prompt_takes_the_row() {
+        const HINT: &str = "  arrows move · space marks · enter copies · esc exits";
+        let selecting = || {
+            let ui = Shared::new(UiStore::default());
+            ui.borrow_mut().dispatch(UiAction::StartSelect);
+            ui
+        };
+
+        assert_eq!(row_with(selecting(), false), HINT);
+        assert_eq!(row_with(selecting(), true), "  Press ctrl+c again to exit");
+
+        let ui = selecting();
+        ui.borrow_mut().dispatch(UiAction::ClearSelection);
+        assert_eq!(row_with(ui, false), "  ⏵⏵ code mode (shift+tab to cycle)");
     }
 
     #[test]

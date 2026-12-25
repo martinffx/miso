@@ -71,6 +71,32 @@ impl TextLayout {
         &self.text[range]
     }
 
+    /// Where the grapheme at `offset` ends, a hard break being one; the end of the text there.
+    pub(crate) fn next_grapheme(&self, offset: usize) -> usize {
+        offset
+            + self.text[offset..]
+                .graphemes(true)
+                .next()
+                .map_or(0, str::len)
+    }
+
+    /// Where the grapheme before `offset` starts, a hard break being one; the start of the text
+    /// there.
+    pub(crate) fn previous_grapheme(&self, offset: usize) -> usize {
+        offset
+            - self.text[..offset]
+                .graphemes(true)
+                .next_back()
+                .map_or(0, str::len)
+    }
+
+    /// The source a row shows, which what a soft wrap dropped is not part of.
+    pub(super) fn source(&self, row: usize) -> Range<usize> {
+        self.sources
+            .get(row)
+            .map_or(0..0, |source| source.range.clone())
+    }
+
     /// The cells of a row's graphemes that are in a range of offsets.
     pub(crate) fn cells(&self, row: usize, range: &Range<usize>) -> Range<u16> {
         let Some(source) = self.sources.get(row) else {
@@ -386,6 +412,46 @@ mod tests {
         // Past its line and past the last line.
         assert_eq!(layout.offset_of(0, 3), 2);
         assert_eq!(layout.offset_of(3, 0), text.len());
+    }
+
+    /// e + U+0301, 日, a hard break, a zero-width space, x.
+    const GRAPHEMES: &str = "e\u{301}日\n\u{200b}x";
+
+    fn graphemes() -> TextLayout {
+        TextLayout::new(
+            vec![
+                line("> ", true, "e\u{301}日", Wrap::Character),
+                line("> ", false, "\u{200b}x", Wrap::Character),
+            ],
+            40,
+        )
+    }
+
+    #[test]
+    fn the_next_grapheme_ends_the_one_at_an_offset() {
+        let layout = graphemes();
+
+        let mut offsets = vec![0];
+        while *offsets.last().unwrap() < GRAPHEMES.len() {
+            offsets.push(layout.next_grapheme(*offsets.last().unwrap()));
+        }
+
+        // The accent goes with its letter, and the character with no width stands alone.
+        assert_eq!(offsets, [0, 3, 6, 7, 10, 11]);
+        assert_eq!(layout.next_grapheme(GRAPHEMES.len()), GRAPHEMES.len());
+    }
+
+    #[test]
+    fn the_previous_grapheme_starts_the_one_before_an_offset() {
+        let layout = graphemes();
+
+        let mut offsets = vec![GRAPHEMES.len()];
+        while *offsets.last().unwrap() > 0 {
+            offsets.push(layout.previous_grapheme(*offsets.last().unwrap()));
+        }
+
+        assert_eq!(offsets, [11, 10, 7, 6, 3, 0]);
+        assert_eq!(layout.previous_grapheme(0), 0);
     }
 
     #[test]

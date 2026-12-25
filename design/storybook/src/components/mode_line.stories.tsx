@@ -2,6 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { sessions } from '../fixtures/sessions';
 import { AgentStoreProvider } from '../store/agent';
 import { initialUiState, UiStoreProvider, type UiState } from '../store/ui';
+import { Line, Span } from '../tui/text';
 import { Viewport } from '../tui/viewport';
 import type { CopyOutcome } from '../views/footer';
 import { ModeLine } from './mode_line';
@@ -26,4 +27,13 @@ export const Mode = story(initialUiState);
 export const ExitConfirmation = story({ ...initialUiState, exit: { Armed: { until: Date.now() + 1e12 } } });
 export const Copied = story(initialUiState, 'Copied');
 export const SentToTerminal = story(initialUiState, 'SentToTerminal');
-export const CopyFailed = story(initialUiState, { Failed: 'the last copy has not finished' });
+export const CopyFailed = story(initialUiState, { Failed: 'the last copy has not finished' });/** `ModeLineView::SelectMode`. The mock's UI Store has no select mode, so the line is drawn here. */
+export const SelectMode: StoryObj = {
+  render: () => (
+    <Viewport width={60}>
+      <Line>
+        <Span style="accent_bold">{'  arrows move · space marks · enter copies · esc exits'}</Span>
+      </Line>
+    </Viewport>
+  ),
+};

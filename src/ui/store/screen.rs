@@ -2,14 +2,15 @@
 //! the stores (the permissions panel, the Viewed Agent, the shown prompt, a Modal picker), never
 //! stored. A prompt on screen has the keys and replaces the Composer; a Modal picker has the keys
 //! and hides it. The Composer has the keys in a Subagent's view as it does in the root,
-//! until the Agent List asks for them, which it can only while it shows.
+//! until the Agent List asks for them, which it can only while it shows, or the Transcript is in
+//! select mode.
 
 use crate::agent::types::Session;
 use crate::ui::store::AgentStore;
 use crate::ui::store::agent::{AgentState, ChildView, WaitingKind, any_child, waiting_kind};
 use crate::ui::store::ui::{
-    UiState, config_open, inspected, list_focus, modal_picker_open, permissions_open,
-    project_servers_open, trust_open,
+    TranscriptMode, UiState, config_open, inspected, list_focus, modal_picker_open,
+    permissions_open, project_servers_open, transcript_mode, trust_open,
 };
 
 /// Which prompt is on screen.
@@ -60,6 +61,8 @@ pub(crate) enum Keys {
     /// The Agent List: Up and Down switch the Viewed Agent.
     AgentList,
     Permissions,
+    /// The Transcript in select mode: its cursor moves and marks.
+    Transcript,
     /// A Modal picker: Help, Agents, Models, Modes, Themes or Providers.
     Picker,
     Prompt(PromptKind),
@@ -82,6 +85,15 @@ impl Screen {
             Base::Subagent(child) => Some(child),
             Base::Root | Base::Permissions => None,
         }
+    }
+
+    /// Gives the keys to the Transcript's select mode where the Composer or the Agent List would
+    /// have them: a prompt, a Modal and the permissions panel outrank it.
+    fn with_select_mode(mut self, select_mode: bool) -> Self {
+        if select_mode && matches!(self.keys, Keys::Composer | Keys::AgentList) {
+            self.keys = Keys::Transcript;
+        }
+        self
     }
 
     /// Whether a prompt over the root layout takes the whole frame: the layout leaves it `room`
@@ -178,6 +190,7 @@ pub(crate) fn current(agent: &AgentStore, ui: &UiState) -> Screen {
         modal_picker_open(ui),
         (shows_list(agent.state(), viewed), list_focus(ui)),
     )
+    .with_select_mode(transcript_mode(ui) == Some(TranscriptMode::Select))
 }
 
 fn lists_child(session: Option<&Session>, child: uuid::Uuid) -> bool {
@@ -364,6 +377,50 @@ mod tests {
         let panel = screen(None, None, true, None, false, asked);
         assert_eq!(panel.agent_list, AgentList::Hidden);
         assert_eq!(panel.keys, Keys::Permissions);
+    }
+
+    #[test]
+    fn select_mode_has_the_keys_under_a_prompt_a_modal_and_the_permissions_panel() {
+        let approval = Some(PromptKind::Approval);
+        let question = Some(PromptKind::Question);
+        let config = Some(PromptKind::Config);
+        // Permissions panel, prompt, Modal, Agent List (shown and asked), expected keys.
+        let table = [
+            (false, None, false, NO_LIST, Keys::Transcript),
+            (false, None, false, (true, true), Keys::Transcript),
+            (
+                false,
+                approval,
+                false,
+                NO_LIST,
+                Keys::Prompt(PromptKind::Approval),
+            ),
+            (
+                false,
+                question,
+                true,
+                NO_LIST,
+                Keys::Prompt(PromptKind::Question),
+            ),
+            (
+                false,
+                config,
+                false,
+                NO_LIST,
+                Keys::Prompt(PromptKind::Config),
+            ),
+            (false, None, true, NO_LIST, Keys::Picker),
+            (true, None, false, NO_LIST, Keys::Permissions),
+        ];
+        for (permissions, prompt, modal, list, expected) in table {
+            let under = screen(None, None, permissions, prompt, modal, list);
+            assert_eq!(
+                under.with_select_mode(true).keys,
+                expected,
+                "{permissions} {prompt:?} {modal} {list:?}"
+            );
+            assert_eq!(under.with_select_mode(false), under);
+        }
     }
 
     #[test]

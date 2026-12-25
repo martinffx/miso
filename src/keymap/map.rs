@@ -211,6 +211,22 @@ mod tests {
     }
 
     #[test]
+    fn transcript_select_is_ctrl_space_and_can_be_rebound() {
+        use tuirealm::event::{Key, KeyEvent, KeyModifiers};
+        // What the terminal sends for Ctrl+Space: a NUL byte is read as this too.
+        let ctrl_space = Chord::from(&KeyEvent::new(Key::Char(' '), KeyModifiers::CONTROL));
+        let action = KeyAction::from_id("transcript.select").expect("the action");
+
+        assert_eq!(
+            Keymap::default().resolve(&[], ctrl_space),
+            Resolution::Bound(action)
+        );
+        let rebound = keymap(&[("transcript.select", "f2")]);
+        assert_eq!(resolve(&rebound, "f2"), Resolution::Bound(action));
+        assert_eq!(rebound.resolve(&[], ctrl_space), Resolution::Unbound);
+    }
+
+    #[test]
     fn sequences_hold_one_to_four_chords() {
         assert!(Sequence::new(vec![]).is_none());
         assert!(Sequence::new(vec![chord("a"); 4]).is_some());

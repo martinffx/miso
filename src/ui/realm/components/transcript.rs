@@ -1,11 +1,13 @@
 //! The Transcript Component: the Viewed Agent's whole Session over the area it is given, main's
 //! under the startup banner and a Subagent's under its prompt. Fullscreen Mode draws both, and
 //! keeps the bottom row for the follow control; Scrollback Mode draws a Subagent's alone.
-//! In Fullscreen Mode the mouse selects in it too (`mouse_selection`).
+//! In Fullscreen Mode the mouse selects in it too (`mouse_selection`), and so do the keys in
+//! select mode (`select_mode`).
 
 mod mouse_selection;
+mod select_mode;
 
-use self::mouse_selection::{Click, MouseSelection};
+use self::mouse_selection::{ActiveSelection, Click};
 use crate::agent::types::Session;
 use crate::identity::{same_map, same_vec_by};
 use crate::ui::realm::clipboard::SharedClipboard;
@@ -15,7 +17,7 @@ use crate::ui::store::agent::{SubmissionSource, awaiting, child};
 use crate::ui::store::screen::{Keys, Screen, current};
 use crate::ui::store::turn::SessionTurns;
 use crate::ui::store::ui::{
-    DisplayMode, UiAction, display_mode, inspected, phase, terminal_size, theme,
+    DisplayMode, UiAction, display_mode, inspected, phase, terminal_size, theme, transcript_mode,
     transcript_position, transcript_selected, verbosity,
 };
 use crate::ui::store::{AgentStore, Shared, UiStore};
@@ -42,9 +44,10 @@ const SCROLLBACK_PAGE: u16 = 10;
 const PAGE_OVERLAP: u16 = 2;
 
 /// It selects its props in its draw and reads its Position from the UI Store's transcript slice.
-/// It never has the keys: the Composer does, and the Application hands it every event. PgUp and
-/// PgDn scroll, and Enter follows the output once a message to the viewed child is sent; Home and
-/// End are the Composer's. The mouse answers to where the last draw put the view, whoever has the
+/// It never has the focus: the Composer does, and the Application hands it every event. While
+/// the Composer has the keys, PgUp and PgDn scroll, and Enter follows the output once a message
+/// to the viewed child is sent; Home and End are the Composer's. In select mode the keys that
+/// move and mark are its own. The mouse answers to where the last draw put the view, whoever has the
 /// keys.
 pub(crate) struct Transcript {
     agent: Shared<AgentStore>,
@@ -54,7 +57,11 @@ pub(crate) struct Transcript {
     child: Pane,
     /// What the last draw showed, or `None` when it showed no transcript.
     drawn: Option<Drawn>,
-    selecting: Option<MouseSelection>,
+    selecting: Option<ActiveSelection>,
+    /// Whether select mode had the keys before the event at hand. The Component with the focus
+    /// gets a key first, so one that starts select mode, or closes what had the keys over it,
+    /// reaches the Transcript with the keys already its own.
+    had_keys: bool,
     /// The last press in the view, which the next one may repeat.
     last_click: Option<Click>,
     clipboard: SharedClipboard,
@@ -106,6 +113,7 @@ impl Transcript {
             child: Pane::default(),
             drawn: None,
             selecting: None,
+            had_keys: false,
             last_click: None,
             clipboard: SharedClipboard::default(),
             clock: system_clock(),
@@ -182,12 +190,6 @@ impl Transcript {
         self.read_from(to);
     }
 
-    /// Whether the Composer has the keys, so a key that reaches the Transcript too is its own: a
-    /// prompt or a Modal that has them owns PgUp and PgDn itself.
-    fn composer_has_keys(&self) -> bool {
-        self.screen().keys == Keys::Composer
-    }
-
     fn screen(&self) -> Screen {
         let agent = self.agent.borrow();
         self.ui.borrow().select(|ui| current(&agent, ui))
@@ -252,9 +254,17 @@ fn transcript_props(
 impl Component for Transcript {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
         self.drawn = None;
-        let modal = self.screen().modal_picker;
-        // A Modal and what covers the whole frame take the screen over.
-        if area.height == 0 || modal {
+        let screen = self.screen();
+        self.had_keys = screen.keys == Keys::Transcript;
+        let modal = screen.modal_picker;
+        // A Modal and what covers the whole frame take the screen over, which ends a mouse
+        // selection. Select mode returns when they go.
+        if (area.height == 0 || modal)
+            && !self
+                .selecting
+                .as_ref()
+                .is_some_and(ActiveSelection::has_cursor)
+        {
             self.selecting = None;
         }
         // Given no area while it is not shown.
@@ -269,7 +279,7 @@ impl Component for Transcript {
         let position = self.position();
         let theme = self.ui.borrow().select(theme);
         let takes_pointer = fullscreen && !modal;
-        let selected = self.ui.borrow().select(transcript_selected);
+        let mode = self.ui.borrow().select(transcript_mode);
         let pane = match viewed {
             None => &mut self.root,
             Some(_) => &mut self.child,
@@ -281,13 +291,13 @@ impl Component for Transcript {
         self.selecting = self
             .selecting
             .take()
-            .filter(|selecting| selecting.outlives(viewed, &live.session, selected));
+            .filter(|selecting| selecting.outlives(viewed, &live.session, mode));
         let (props, pinned) = match &mut self.selecting {
             Some(selecting) => (selecting.resize(live.width), true),
             None => (live.clone(), false),
         };
         // A press that has selected nothing yet pins the view, and changes nothing else.
-        let selected = selected && pinned;
+        let selected = mode.is_some() && pinned;
         // Fullscreen Mode keeps the bottom row for the follow control.
         let height = area.height - u16::from(fullscreen);
         let layout = pane.cache.lay_out(props.clone());
@@ -373,20 +383,26 @@ impl AppComponent<UiMsg, NoUserEvent> for Transcript {
                 // A key since that draw moved the Position, which the Tick then leaves alone.
                 let reached_end = self.drawn_view().and_then(|drawn| drawn.reached_end);
                 if reached_end == Some(self.position())
-                    && !self.ui.borrow().select(transcript_selected)
+                    && self.ui.borrow().select(transcript_mode).is_none()
                 {
                     self.read_from(Position::Latest);
                 }
             }
-            Event::Keyboard(key) if self.composer_has_keys() => match key.code {
-                Key::Enter if self.sent_to_viewed() => self.read_from(Position::Latest),
-                Key::PageUp => self.page(false),
-                Key::PageDown => self.page(true),
+            // A prompt or a Modal that has the keys owns PgUp and PgDn itself.
+            Event::Keyboard(key) => match self.screen().keys {
+                Keys::Composer => match key.code {
+                    Key::Enter if self.sent_to_viewed() => self.read_from(Position::Latest),
+                    Key::PageUp => self.page(false),
+                    Key::PageDown => self.page(true),
+                    _ => {}
+                },
+                Keys::Transcript if self.had_keys => self.select_key(key),
                 _ => {}
             },
             Event::Mouse(mouse) => self.point(*mouse),
             _ => {}
         }
+        self.had_keys = self.screen().keys == Keys::Transcript;
         None
     }
 }
