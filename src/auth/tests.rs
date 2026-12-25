@@ -389,6 +389,39 @@ fn auth_store_path_requires_data_dir_resolution() {
     assert!(err.to_string().contains("data directory"));
 }
 
+#[test]
+fn auth_store_write_replaces_the_file_whole_and_keeps_it_private() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("miso");
+    let path = data.join("auth.json");
+    store_openrouter_api_key(&path, "first".to_string()).unwrap();
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&data), 0o700);
+    assert_eq!(mode(&path), 0o600);
+    // A reader that opened the file before the write still sees the old contents whole.
+    let mut before = fs::File::open(&path).unwrap();
+    let inode = fs::metadata(&path).unwrap().ino();
+
+    store_openrouter_api_key(&path, "second".to_string()).unwrap();
+
+    let mut held = String::new();
+    io::Read::read_to_string(&mut before, &mut held).unwrap();
+    assert!(held.contains("first"));
+    assert_ne!(fs::metadata(&path).unwrap().ino(), inode);
+    assert_eq!(mode(&path), 0o600);
+    assert_eq!(
+        AuthStore::load_from(&path)
+            .unwrap()
+            .get(OPENROUTER_PROVIDER),
+        Some(&AuthRecord::ApiKey {
+            key: secret("second"),
+        })
+    );
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn auth_store_write_rejects_symlink_paths() {

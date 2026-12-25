@@ -3,9 +3,9 @@
 //! the Session Log and the Daemon's runtime files, whose directory `runtime_dir` resolves.
 
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 /// Takes the exclusive lock on `file` without waiting for a holder. A holder that has just let go
@@ -65,6 +65,51 @@ fn repair_private_permissions(path: &Path, mode: u32) -> io::Result<()> {
     if metadata.permissions().mode() & 0o7777 != mode {
         fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
     }
+    Ok(())
+}
+
+/// Sets an open file to `0600`, so the file repaired is the one held, whatever its path now names.
+pub(crate) fn repair_open_file(file: &File) -> io::Result<()> {
+    if file.metadata()?.permissions().mode() & 0o7777 != 0o600 {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+/// Reads the private file at `path`, set to `0600` first. The link check, the repair and the read
+/// are all on one open file, so nothing can be swapped in between them.
+pub(crate) fn read_private_file(path: &Path) -> io::Result<String> {
+    let mut file = File::options()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|error| match error.raw_os_error() {
+            Some(libc::ELOOP) => io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "refusing to read through a symbolic link",
+            ),
+            _ => error,
+        })?;
+    repair_open_file(&file)?;
+    let mut contents = String::new();
+    file.read_to_string(&mut contents)?;
+    Ok(contents)
+}
+
+/// Writes the private file at `path` through a temporary file beside it, synced and then renamed
+/// into place. A missing directory is created `0700`; an existing one keeps its permissions.
+pub(crate) fn replace_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    reject_symlink(path)?;
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    create_private_directory(dir)?;
+    // Created `0600`, which the rename keeps.
+    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
     Ok(())
 }
 
@@ -262,6 +307,27 @@ mod tests {
         }
         reject_symlink(&target).unwrap();
         reject_symlink(&dir.path().join("absent")).unwrap();
+    }
+
+    #[test]
+    fn a_private_file_is_read_and_repaired_but_never_through_a_symbolic_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let file = dir.path().join("f");
+        fs::write(&file, "text").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+
+        let error = read_private_file(&link).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(mode(&file), 0o644);
+
+        assert_eq!(read_private_file(&file).unwrap(), "text");
+        assert_eq!(mode(&file), 0o600);
+
+        let error = read_private_file(&dir.path().join("absent")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 
     #[test]
