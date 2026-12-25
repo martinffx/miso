@@ -396,7 +396,7 @@ with `TMPDIR` pointing at it, removed when the call ends, so here-documents and 
 files work (on macOS under zsh; macOS's bash 3.2 writes here-documents under `/tmp`, so
 they fail there). There is no network at all, not even localhost. Secrets
 stay hidden. This covers shell calls only: the `write` and `edit` tools prompt as before,
-and `.miso/` config still loads. Your home directory and its parents are never trusted:
+and `.miso/` config still loads. Your home directory and its parents, and `/`, are never trusted:
 Miso does not ask, ignores a `trusted` entry for them, and the banner says so.
 
 Run `/trust` to see the question again. For shell commands a change applies from the next
@@ -411,8 +411,8 @@ restricts them through AppArmor, so you may need to allow `bwrap` there. If the
 backend is missing or fails its check, shell calls run unsandboxed and the startup
 banner warns about it. The banner otherwise shows `sandbox: seatbelt (on)` or
 `sandbox: bubblewrap (prompt)`, and the unsandboxed warning when the mode is `off`.
-The banner shows `Off` until a sandboxed root has probed, so a mode saved in `/config`
-while the daemon runs shows in a new client's banner before running sessions restart. Limits and design: [ADR-0018](adr/0018-os-native-shell-sandbox.md).
+The banner shows the mode the session runs under: a mode saved in `/config` shows there once
+it applies, after `/reload` or a restart. Limits and design: [ADR-0018](adr/0018-os-native-shell-sandbox.md).
 
 ## Approval prompts
 

@@ -14,8 +14,8 @@ The user decided this in review round 1 (B3), following Codex's trust prompt (`c
   - No Protected Paths: with no write roots there is nothing to protect, and bwrap could not mount a missing `.git` or `.miso`.
   - Secrets stay masked. The fixed `/dev/null` and `/dev/stdout` literals stay writable.
   - Writes need an Unsandboxed Request.
-- HOME and its ancestors, including `/`, are never trusted. They get no prompt, a hand-edited `trusted` for them is ignored, and the banner explains this in one line.
-- While a Sandbox is active, Miso runs no git of its own (the git status probe, file search's changed paths) in an untrusted or undecided root: no git status, as for a non-git root. The Daemon decides when it starts the root, so the fresh Session after the answer gets git. With Sandbox Mode `off` or no backend nothing changes.
+- HOME and its ancestors, and `/` whatever HOME is, are never trusted. They get no prompt, a hand-edited `trusted` for them is ignored, and the banner explains this in one line.
+- While a Sandbox is active, Miso runs no git of its own (the git status probe, file search's changed paths) in an untrusted or undecided root: the answer is `NoBranch`, as for a non-git root, so the UI drops the branch of the root before it. The Daemon decides when it starts the root, and the UI probes when it moves to another root, so the fresh Session after the answer shows git status at once. With Sandbox Mode `off` or no backend nothing changes.
 - Trust governs the Sandbox and that git gate. `.miso/` config still loads. The write and edit tools are unchanged.
 - `/trust` re-shows the prompt. A change applies from the next Session (`/clear` or restart).
 - **First launch:** if the answered Session has no turns yet, the UI starts a fresh Session, as `/clear` does, so the answer applies at once. The save is asynchronous and a fresh root reads the config when it starts, so the UI waits (`UiState.trust_awaited`, frame step `trust_answered`) until the published config shows the decision, then submits `/clear`.
@@ -29,7 +29,7 @@ pub enum DirectoryTrust { Trusted, Untrusted }
 pub struct TrustKey(String); // absolute UTF-8 canonical root; parsed, never just validated
 pub type Projects = BTreeMap<TrustKey, DirectoryTrust>; // SavedDefaults.projects, #[serde(default)]
 pub enum TrustStanding {
-    Untrustable,                       // HOME, an ancestor, or a non-UTF-8 path: always Untrusted
+    Untrustable,                       // HOME, an ancestor, `/`, or a non-UTF-8 path: always Untrusted
     Undecided(TrustKey),               // acts as Untrusted
     Decided(TrustKey, DirectoryTrust),
 }
@@ -59,7 +59,7 @@ pub enum TrustStanding {
   - `Some(Untrusted)`: "this folder is untrusted: nothing is writable except a private temp dir (`$TMPDIR`); set `unsandboxed` with a reason for any other write"
 
 ### Daemon
-`Host::start_root` (`src/daemon/host.rs`) gates Miso's own git on the sandbox's active trust (`Root::git_allowed`, kept on the live root; `Attached::git_timeout` is `None` when git is not allowed, for `git` and `files`). It derives `TrustStanding::of(root, home_of(env), &saved.projects).effective()` and passes it to `probe::shell_sandbox`.
+`Host::start_root` (`src/daemon/host.rs`) gates Miso's own git on the sandbox's active trust (`ShellSandbox::git_allowed`, read from the sandbox kept on the live root; `Attached::git_timeout` is `None` when git is not allowed, for `git` and `files`). It derives `TrustStanding::of(root, home_of(env), &saved.projects).effective()` and passes it to `probe::shell_sandbox`.
 
 ### UI
 - **UI Store:** `trust_open`, `UiAction::OpenTrust` and `CloseTrust`.
