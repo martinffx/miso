@@ -279,10 +279,13 @@ impl SessionStore {
         }
     }
 
-    /// `error`, as `NotFound` when it says a file or its directory is missing.
+    /// `error`, as `NotFound` when a file or its directory is missing and `Validation` when the
+    /// contents are damaged.
     fn read_error(&self, error: io::Error, session_id: Uuid) -> SessionStoreError {
         match error.kind() {
             io::ErrorKind::NotFound => self.not_found(session_id),
+            // Not UTF-8: the file is damaged, not unreadable.
+            io::ErrorKind::InvalidData => SessionStoreError::Validation(error.to_string()),
             _ => SessionStoreError::Io(error),
         }
     }
@@ -392,7 +395,8 @@ impl SessionStore {
     /// `updated_at`), and the best is read in full. If that log does not replay, it is skipped with
     /// a warning and the next best is tried. A record that is corrupt is skipped the same way. The
     /// first such error is returned when no Session reads. A file that vanishes during the scan is
-    /// skipped; a symlink or another I/O error still fails it.
+    /// skipped; a symlink or another I/O error still fails it. A log that cannot be probed is never
+    /// reported, only logged: nothing says which Workspace Root it belongs to.
     /// Only `.json` files from an older miso is an error, so the user learns why `--continue`
     /// found nothing.
     pub fn latest(&self) -> Result<Option<StoredSession>, SessionStoreError> {

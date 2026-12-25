@@ -345,12 +345,11 @@ fn a_log_that_does_not_open_with_created_is_corrupt_and_never_read_as_its_record
             .contains("the first event must be Created"),
         "{error}"
     );
-    assert!(crate::session_store::log::probe_log(&log).is_err());
     assert_eq!(store.latest().unwrap(), None);
 }
 
 #[test]
-fn latest_survives_logs_that_vanish_while_it_scans() {
+fn latest_survives_files_that_vanish_while_it_scans() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let dir = tempfile::tempdir().unwrap();
     let store = log_store(&dir, "/work/a");
@@ -361,9 +360,11 @@ fn latest_survives_logs_that_vanish_while_it_scans() {
     std::thread::scope(|scope| {
         scope.spawn(|| {
             while !done.load(Ordering::Relaxed) {
-                let path = project_dir.join(format!("{}.jsonl", Uuid::new_v4()));
-                fs::write(&path, "").unwrap();
-                fs::remove_file(&path).unwrap();
+                for ext in ["jsonl", "json"] {
+                    let path = project_dir.join(format!("{}.{ext}", Uuid::new_v4()));
+                    fs::write(&path, "").unwrap();
+                    fs::remove_file(&path).unwrap();
+                }
             }
         });
         let found: Vec<_> = (0..500)

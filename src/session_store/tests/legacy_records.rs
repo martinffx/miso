@@ -114,3 +114,20 @@ fn latest_skips_invalid_records_and_filename_mismatches() {
         SessionStoreError::Validation(_) | SessionStoreError::Parse(_)
     ));
 }
+
+#[test]
+fn latest_skips_a_record_that_is_not_utf8() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().to_path_buf(), project());
+    let valid = session_record(Utc::now());
+    seed_record(&store, &valid);
+    std::fs::write(store.session_path(Uuid::new_v4()), b"{\"a\":\"\xc3").unwrap();
+
+    assert_eq!(store.latest().unwrap(), Some(valid.clone()));
+
+    std::fs::remove_file(store.log_path(valid.id())).unwrap();
+    assert!(matches!(
+        store.latest().unwrap_err(),
+        SessionStoreError::Validation(_)
+    ));
+}
