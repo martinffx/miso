@@ -403,6 +403,7 @@ impl<T: MisoTerminal> Runtime<T> {
     /// The frame's layout at `width` by `height`, as the App view measures it.
     pub(super) fn layout_at(&mut self, width: u16, height: u16) -> Layout {
         let screen = self.screen();
-        app::measure(&mut self.app, &screen, (width, height)).layout
+        let mode = self.ui.borrow().select(crate::ui::store::ui::display_mode);
+        app::measure(&mut self.app, &screen, (width, height), mode).layout
     }
 }

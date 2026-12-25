@@ -5,7 +5,6 @@
 use crate::agent::types::{ItemId, Session, Turn};
 use crate::identity::{Same, same_map, same_vec_by};
 use crate::tool::context::ToolProgress;
-use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{SubmissionSource, awaiting, child};
 use crate::ui::store::screen::{Keys, Screen, current};
@@ -119,10 +118,6 @@ impl Transcript {
         self.root.cache.set_banner(lines);
     }
 
-    pub(crate) fn display_mode(&self) -> DisplayMode {
-        self.ui.borrow().select(display_mode)
-    }
-
     fn position(&self) -> Position {
         self.ui.borrow().select(transcript_position)
     }
@@ -143,7 +138,7 @@ impl Transcript {
         let Some(height) = self.drawn_view().map(|drawn| drawn.height) else {
             return;
         };
-        let rows = match self.display_mode() {
+        let rows = match self.ui.borrow().select(display_mode) {
             DisplayMode::Scrollback => SCROLLBACK_PAGE,
             DisplayMode::Fullscreen => height.saturating_sub(PAGE_OVERLAP).max(1),
         };
@@ -256,17 +251,6 @@ fn transcript_props(
     })
 }
 
-impl Measure for Transcript {
-    /// Every row the frame can spare in Fullscreen Mode. In Scrollback Mode the root layout
-    /// gives it none.
-    fn desired_height(&mut self, _width: u16) -> u16 {
-        match self.display_mode() {
-            DisplayMode::Scrollback => 0,
-            DisplayMode::Fullscreen => u16::MAX,
-        }
-    }
-}
-
 impl Component for Transcript {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
         self.drawn = None;
@@ -275,7 +259,7 @@ impl Component for Transcript {
             return;
         }
         let viewed = self.ui.borrow().select(inspected);
-        let fullscreen = self.display_mode() == DisplayMode::Fullscreen;
+        let fullscreen = self.ui.borrow().select(display_mode) == DisplayMode::Fullscreen;
         if viewed.is_none() && !fullscreen {
             return;
         }

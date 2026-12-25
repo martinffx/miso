@@ -54,8 +54,17 @@ pub(crate) struct TranscriptCache {
 impl TranscriptCache {
     /// The rows that come before everything the Session says: the startup banner.
     pub(crate) fn set_banner(&mut self, lines: Vec<Line<'static>>) {
+        // A banner row is one unwrapped row at any width, so it is laid out here, once.
+        let banner = (!lines.is_empty()).then(|| {
+            let block = TurnBlock {
+                item: None,
+                lines: lines.into_iter().map(|line| clipped(line.spans)).collect(),
+                joined: false,
+            };
+            Block::new(block, 0)
+        });
         self.blocks = Blocks {
-            banner_lines: lines,
+            banner,
             ..Blocks::default()
         };
         self.laid = Memo::default();
@@ -75,8 +84,7 @@ impl TranscriptCache {
 #[derive(Default)]
 struct Blocks {
     drawn_with: Option<(u16, UiTheme, Verbosity)>,
-    /// Kept when the rest is dropped, to be laid out again.
-    banner_lines: Vec<Line<'static>>,
+    /// Kept when the rest is dropped.
     banner: Option<Block>,
     assignment: Option<(DelegationMetadata, Block)>,
     turns: Vec<CachedTurn>,
@@ -142,7 +150,7 @@ impl Blocks {
         if self.drawn_with.as_ref() != Some(&drawn_with) {
             *self = Self {
                 drawn_with: Some(drawn_with),
-                banner_lines: std::mem::take(&mut self.banner_lines),
+                banner: self.banner.take(),
                 ..Self::default()
             };
         }
@@ -153,27 +161,10 @@ impl Blocks {
             thinking_tick: props.thinking_tick,
             verbosity: props.verbosity,
         };
-        self.lay_out_banner(ctx.width);
         self.lay_out_assignment(session, ctx);
         self.lay_out_turns(session, ctx, props.clock_secs);
         self.lay_out_error(session, ctx.width);
         self.entries(session)
-    }
-
-    fn lay_out_banner(&mut self, width: u16) {
-        if self.banner.is_none() && !self.banner_lines.is_empty() {
-            let lines = self
-                .banner_lines
-                .iter()
-                .map(|line| clipped(line.spans.clone()))
-                .collect();
-            let block = TurnBlock {
-                item: None,
-                lines,
-                joined: false,
-            };
-            self.banner = Some(Block::new(block, width));
-        }
     }
 
     fn lay_out_assignment(&mut self, session: &Session, ctx: RenderContext<'_>) {

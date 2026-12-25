@@ -855,7 +855,7 @@ fn holds_a_row_of_an_answer_as_another_response_joins_it() {
 }
 
 #[test]
-fn the_banner_is_the_first_entry_and_is_laid_out_again_at_another_width() {
+fn the_banner_is_the_first_entry_and_outlives_a_change_of_width() {
     let mut view = View::new(3);
     view.cache.set_banner(vec![
         Line::default(),
