@@ -47,7 +47,7 @@ use super::sessions::{Attached, OpenError, SessionRegistry};
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::protocol::{Action, Builtin, Command, Outcome, Reply, ReplySender, RequestId};
 use crate::file_search::{FileReferenceSearchOptions, discover_file_references};
-use crate::git_snapshot;
+use crate::git_snapshot::{self, GitSnapshot};
 use crate::project::ClientEnv;
 use crate::protocol::{
     AttachParams, ClientCall, ClientMessage, HelloResult, OpenParams, Opened, Reader, ReloadParams,
@@ -285,9 +285,11 @@ impl<'a> Serving<'a> {
             Ok(found) => found,
             Err(error) => return Some(ServerMessage::error(Some(id), error)),
         };
-        // No git status where Miso may not run git: the answer of a non-git root.
+        // No git status where Miso may not run git: the answer of a non-git root. `None` would
+        // tell the Client to keep the branch it last saw, which may be another root's.
         let Some(timeout) = timeout else {
-            return Some(ServerMessage::ok(id, ServerResult::Git(None)));
+            let no_branch = Some(GitSnapshot::NoBranch);
+            return Some(ServerMessage::ok(id, ServerResult::Git(no_branch)));
         };
         self.pending.push(Box::pin(async move {
             match tokio::task::spawn_blocking(move || git_snapshot::probe(&root, timeout)).await {

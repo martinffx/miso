@@ -680,7 +680,11 @@ async fn an_undecided_root_gets_no_git_while_a_sandbox_is_active() {
     for mode in [SandboxMode::On, SandboxMode::Prompt] {
         for trust in [None, Some(Untrusted)] {
             if let Some(seen) = git_calls_in_planted_repo(mode, trust).await {
-                assert_eq!(seen, (None, false, false), "{mode:?} {trust:?}");
+                assert_eq!(
+                    seen,
+                    (Some(GitSnapshot::NoBranch), false, false),
+                    "{mode:?} {trust:?}"
+                );
             }
         }
     }
@@ -747,7 +751,10 @@ async fn a_session_resumed_after_the_trust_answer_on_the_same_connection_is_trus
         "{attached:?}"
     );
     let before = git_snapshot(&mut client, temporary).await;
-    assert!(matches!(before, Ok(ServerResult::Git(None))), "{before:?}");
+    assert!(
+        matches!(before, Ok(ServerResult::Git(Some(GitSnapshot::NoBranch)))),
+        "{before:?}"
+    );
     let key = TrustKey::new(&root).unwrap();
     let reply = client
         .request(
