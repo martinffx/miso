@@ -21,13 +21,13 @@ use super::components::project_servers_prompt::ProjectServersPrompt;
 use super::components::question_prompt::QuestionPrompt;
 use super::components::stream_section::Stream;
 use super::components::todos::Checklist;
-use super::components::transcript::Transcript;
 use super::components::trust_prompt::TrustPrompt;
 use super::components::which_key::WhichKey;
 use super::layout::{self, Layout, LayoutInputs, Measure, PickerFooter};
 use super::terminal::MisoTerminal;
 use super::types::{Id, RealmApp};
 use crate::ui::store::screen::{Base, PromptKind, Screen};
+use crate::ui::store::ui::DisplayMode;
 
 /// What takes the Status Bar's place: the open picker, else the Which-key popup.
 #[derive(Clone, Copy)]
@@ -139,13 +139,11 @@ pub(super) fn measure(
     app: &mut RealmApp,
     screen: &Screen,
     (width, height): (u16, u16),
+    display_mode: DisplayMode,
 ) -> Measured {
     let stream_lines = rows_of::<Stream>(app, Id::Stream, width);
     let prompt_wanted = prompt_rows(app, screen.prompt, width);
     let status = status_band(app, width, screen.modal_picker);
-    // The Transcript asks for rows in Fullscreen Mode alone.
-    let display_mode = component_mut::<Transcript>(app, Id::Transcript)
-        .map_or_else(Default::default, |transcript| transcript.display_mode());
     let inputs = LayoutInputs {
         display_mode,
         terminal_height: height,
@@ -174,6 +172,7 @@ pub(super) fn view<T: MisoTerminal>(
     terminal: &mut T,
     screen: &Screen,
     size: (u16, u16),
+    display_mode: DisplayMode,
 ) -> io::Result<()> {
     let inspecting = matches!(screen.base, Base::Subagent(_));
     terminal.set_inspection(inspecting)?;
@@ -181,7 +180,7 @@ pub(super) fn view<T: MisoTerminal>(
         return view_subagent(app, terminal, screen, size);
     }
     let (_, height) = size;
-    let measured = measure(app, screen, size);
+    let measured = measure(app, screen, size, display_mode);
     let (metrics, status) = (measured.layout, measured.status);
     let prompt_wanted = measured.prompt_wanted.unwrap_or(0);
     let prompt_rows = prompt_wanted.min(layout::PROMPT_MAX_HEIGHT);

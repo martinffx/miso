@@ -599,10 +599,11 @@ impl<T: MisoTerminal> Runtime<T> {
     fn view(&mut self) -> io::Result<()> {
         let screen = self.screen();
         let size = self.ui.borrow().select(terminal_size);
+        let mode = self.ui.borrow().select(display_mode);
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
-        app::view(&mut self.app, terminal, &screen, size)
+        app::view(&mut self.app, terminal, &screen, size, mode)
     }
 
     /// Reads the terminal's size, the one read of it, and dispatches `Resized`. A terminal that
