@@ -270,17 +270,9 @@ fn provider_event_for_incomplete(
     }
 }
 
-#[cfg(test)]
-pub(crate) fn parse_response_event(
-    provider_label: &str,
-    data: &str,
-) -> Result<Option<ProviderEvent>, ProviderError> {
-    parse_response_message(provider_label, data).map(|(event, _)| event)
-}
-
 /// One message's event, with the usage a terminal `response.completed`, `.done`, `.incomplete` or
 /// `.failed` carries. A mid-stream `error` carries none.
-fn parse_response_message(
+pub(crate) fn parse_response_event(
     provider_label: &str,
     data: &str,
 ) -> Result<(Option<ProviderEvent>, Option<ProviderUsage>), ProviderError> {
@@ -557,7 +549,7 @@ pub(crate) fn process_sse_messages(
             continue;
         }
 
-        match parse_response_message(policy.provider_label.as_str(), &message.data) {
+        match parse_response_event(policy.provider_label.as_str(), &message.data) {
             Ok((Some(event), usage)) => {
                 events.extend(usage.map(ProviderEvent::Usage));
                 if matches!(event, ProviderEvent::Error(_)) {

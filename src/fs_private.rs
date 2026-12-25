@@ -1,6 +1,6 @@
 //! Private files and directories: `0700` directories, `0600` files, symbolic links refused
 //! (ADR-0002), and the exclusive `flock` that guards a file against a second process. Shared by
-//! the Session Log and the Daemon's runtime files, whose directory `runtime_dir` resolves.
+//! the Session Log, the auth store and the Daemon's runtime files, whose directory `runtime_dir` resolves.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -96,16 +96,24 @@ pub(crate) fn read_private_file(path: &Path) -> io::Result<String> {
     Ok(contents)
 }
 
-/// Writes the private file at `path` through a temporary file beside it, synced and then renamed
-/// into place. A missing directory is created `0700`; an existing one keeps its permissions.
+/// Replaces the private file at `path` whole. A missing directory is created `0700`; an existing
+/// one keeps its permissions.
 pub(crate) fn replace_private_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     reject_symlink(path)?;
+    if let Some(dir) = path.parent() {
+        create_private_directory(dir)?;
+    }
+    write_atomically(path, bytes)
+}
+
+/// Writes `path` as a `0600` temporary file beside it, synced and then renamed into place, so a
+/// reader or a crash sees the old contents or the new.
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    create_private_directory(dir)?;
-    // Created `0600`, which the rename keeps.
+    fs::create_dir_all(dir)?;
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
