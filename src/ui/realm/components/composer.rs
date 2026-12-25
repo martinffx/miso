@@ -4,7 +4,7 @@ use crate::keymap::{Chord, EditCommand, KeyAction, Keymap, PickerKind as OpenerK
 use crate::ui::realm::components::picker::picker_key;
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
-use crate::ui::realm::components::transcript::SelectKey;
+use crate::ui::realm::components::transcript::{FindKey, SelectKey};
 use crate::ui::realm::components::viewed_agent::{ViewedAgent, agent_list_key};
 use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
 use crate::ui::realm::layout::Measure;
@@ -18,7 +18,7 @@ use crate::ui::store::turn::SessionTurnMemo;
 use crate::ui::store::ui::{
     ActiveTheme, DisplayMode, Pending, PickerKey, PickerKind, PickerRequest, TranscriptMode,
     UiAction, display_mode, keymap, modal_picker_open, pending, picker_open, picker_opens,
-    transcript_held, transcript_selected,
+    transcript_held, transcript_mode, transcript_selected,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::views::transcript::position::Position;
@@ -209,10 +209,11 @@ impl Composer {
         closes
     }
 
-    /// In select mode the keys are the Transcript's: a paste and every key are dropped here,
-    /// but for a cancel key that is not select mode's own, which means what it always does.
-    /// Returns whether it was either.
-    fn in_select_mode(&self, ev: &Event<NoUserEvent>) -> bool {
+    /// In select mode and find the keys are the Transcript's: a paste and every key are dropped
+    /// here, but for a cancel key that is not one of theirs, which means what it always does, and
+    /// in find the key that toggles Verbosity, which changes what is searched. Returns whether it
+    /// was a key or a paste of theirs.
+    fn in_transcript_mode(&self, ev: &Event<NoUserEvent>) -> bool {
         if !matches!(ev, Event::Keyboard(_) | Event::Paste(_))
             || self
                 .ui
@@ -222,25 +223,39 @@ impl Composer {
         {
             return false;
         }
-        if let Some(key) = ev.as_keyboard()
-            && SelectKey::parse(key).is_none()
-            && self.resolve(&[], key) == Resolution::Bound(KeyAction::Cancel)
-        {
-            self.interrupt(InterruptSource::CtrlC);
+        let Some(key) = ev.as_keyboard() else {
+            return true;
+        };
+        let find = self.ui.borrow().select(transcript_mode) == Some(TranscriptMode::Find);
+        let theirs = if find {
+            FindKey::parse(&self.keymap(), key).is_some()
+        } else {
+            SelectKey::parse(key).is_some()
+        };
+        if !theirs {
+            match self.resolve(&[], key) {
+                Resolution::Bound(KeyAction::Cancel) => self.interrupt(InterruptSource::CtrlC),
+                Resolution::Bound(KeyAction::VerboseToggle) if find => self.toggle_verbosity(),
+                _ => {}
+            }
         }
         true
     }
 
-    /// Select mode is Fullscreen Mode's alone.
-    fn selects(&self) -> bool {
+    fn toggle_verbosity(&self) {
+        self.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
+    }
+
+    /// Select mode and find are Fullscreen Mode's alone.
+    fn fullscreen(&self) -> bool {
         self.ui.borrow().select(display_mode) == DisplayMode::Fullscreen
     }
 
-    fn start_select_mode(&self) {
-        if self.selects() {
+    fn start_transcript_mode(&self, mode: TranscriptMode) {
+        if self.fullscreen() {
             self.ui
                 .borrow_mut()
-                .dispatch(UiAction::TranscriptMode(Some(TranscriptMode::Select)));
+                .dispatch(UiAction::TranscriptMode(Some(mode)));
         }
     }
 
@@ -600,7 +615,15 @@ impl Component for Composer {
             area.width.saturating_sub(2),
             content_height,
         );
+        // Find's query has the only cursor.
+        let finding = self.ui.borrow().select(transcript_mode) == Some(TranscriptMode::Find);
+        let focused = matches!(
+            self.editor.query(Attribute::Focus),
+            Some(QueryResult::Owned(AttrValue::Flag(true)))
+        );
+        self.editor.set_focused(focused && !finding);
         self.editor.draw(frame, text);
+        self.editor.set_focused(focused);
         if let Some(viewed) = viewed.filter(|_| !shell && self.editor.text().is_empty()) {
             viewed.draw_placeholder(frame, text, theme.muted);
         }
@@ -629,7 +652,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         self.resync();
         // In this order: Esc takes one of them at a time.
-        if self.in_select_mode(ev)
+        if self.in_transcript_mode(ev)
             || self.end_selection(ev)
             || self.follow_held_view(ev)
             || agent_list_key(&self.agent, &self.ui, ev)
@@ -642,7 +665,12 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                 match self.resolve(&[], key) {
                     Resolution::Bound(KeyAction::Interrupt) => self.interrupt(InterruptSource::Esc),
                     Resolution::Bound(KeyAction::Cancel) => self.interrupt(InterruptSource::CtrlC),
-                    Resolution::Bound(KeyAction::TranscriptSelect) => self.start_select_mode(),
+                    Resolution::Bound(KeyAction::TranscriptSelect) => {
+                        self.start_transcript_mode(TranscriptMode::Select);
+                    }
+                    Resolution::Bound(KeyAction::TranscriptFind) => {
+                        self.start_transcript_mode(TranscriptMode::Find);
+                    }
                     _ => {}
                 }
             }
@@ -698,7 +726,9 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         }
         let resolution = match self.resolve(chords, key) {
             // Elsewhere the key is as if nothing were bound to it.
-            Resolution::Bound(KeyAction::TranscriptSelect) if !self.selects() => {
+            Resolution::Bound(KeyAction::TranscriptSelect | KeyAction::TranscriptFind)
+                if !self.fullscreen() =>
+            {
                 Resolution::Unbound
             }
             resolution => resolution,
@@ -763,11 +793,14 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             Resolution::Bound(KeyAction::Cancel) => self.interrupt(InterruptSource::CtrlC),
             Resolution::Bound(KeyAction::CycleMode) => self.cycle_mode(),
             Resolution::Bound(KeyAction::Command(id)) => self.run_command(id),
-            Resolution::Bound(KeyAction::TranscriptSelect) => self.start_select_mode(),
-            Resolution::Bound(KeyAction::ChecklistToggle) => self.toggle_checklist(),
-            Resolution::Bound(KeyAction::VerboseToggle) => {
-                self.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
+            Resolution::Bound(KeyAction::TranscriptSelect) => {
+                self.start_transcript_mode(TranscriptMode::Select);
             }
+            Resolution::Bound(KeyAction::TranscriptFind) => {
+                self.start_transcript_mode(TranscriptMode::Find);
+            }
+            Resolution::Bound(KeyAction::ChecklistToggle) => self.toggle_checklist(),
+            Resolution::Bound(KeyAction::VerboseToggle) => self.toggle_verbosity(),
             // A key that was not an edit (see above), an opener that typed instead, or a
             // Prefix, which returned above.
             Resolution::Bound(_) | Resolution::Prefix | Resolution::Unbound => {}

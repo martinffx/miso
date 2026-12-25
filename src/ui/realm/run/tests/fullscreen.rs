@@ -9,6 +9,7 @@ use crate::ui::store::ui::{DisplayMode, picker_open, transcript_position};
 use crate::ui::views::transcript::position::Position;
 use tuirealm::event::{Key, KeyModifiers};
 
+mod find;
 mod mouse;
 mod selection;
 

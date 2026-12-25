@@ -104,8 +104,8 @@ struct Candidate {
 impl Keymap {
     /// The keymap the `[keybinds]` table describes, or the defaults when there is none. An entry
     /// replaces its action's defaults entirely, and a default that equals, begins or extends a
-    /// user sequence is dropped, as is the select key's when it is the leader; the first invalid
-    /// entry is the error.
+    /// user sequence is dropped, as is the select or find key's when it is the leader; the first
+    /// invalid entry is the error.
     pub fn parse(table: Option<&Table>) -> Result<Keymap, KeymapError> {
         let Some(table) = table else {
             return Ok(Keymap::default());
@@ -142,8 +142,12 @@ impl Keymap {
             .collect();
         candidates.retain(|c| {
             let d = c.sequence.chords();
-            // A leader that loaded before the select key took its chord must still load.
-            let led = c.action == KeyAction::TranscriptSelect && leader.is_some_and(|l| d == [l]);
+            // A leader that loaded before the select or find key took its chord must still load.
+            let transcript = matches!(
+                c.action,
+                KeyAction::TranscriptSelect | KeyAction::TranscriptFind
+            );
+            let led = transcript && leader.is_some_and(|l| d == [l]);
             c.entry.is_some() || !(led || user.iter().any(|u| u.starts_with(d) || d.starts_with(u)))
         });
         let mut kept: Vec<Candidate> = Vec::with_capacity(candidates.len());
@@ -365,6 +369,22 @@ mod tests {
         assert_eq!(
             resolve(&map, "f2"),
             Resolution::Bound(KeyAction::TranscriptSelect)
+        );
+    }
+
+    #[test]
+    fn a_leader_on_the_find_key_drops_that_default() {
+        let map = keymap(r#"leader = "f3""#);
+        assert_eq!(resolve(&map, "f3"), Resolution::Prefix);
+        assert_eq!(
+            resolve(&map, "f3 h"),
+            Resolution::Bound(KeyAction::Command(SlashCommandId::Help))
+        );
+
+        let map = keymap("leader = \"f3\"\n\"transcript.find\" = \"f2\"");
+        assert_eq!(
+            resolve(&map, "f2"),
+            Resolution::Bound(KeyAction::TranscriptFind)
         );
     }
 

@@ -45,6 +45,7 @@ pub enum KeyAction {
     ChecklistToggle,
     VerboseToggle,
     TranscriptSelect,
+    TranscriptFind,
     OpenPicker(PickerKind),
     Edit(EditCommand),
 }
@@ -115,6 +116,12 @@ const ROWS: &[Row] = &[
         KeyAction::TranscriptSelect,
         "Select transcript text with the keyboard",
         &["ctrl+space"],
+    ),
+    row(
+        "transcript.find",
+        KeyAction::TranscriptFind,
+        "Find text in the transcript",
+        &["f3"],
     ),
     row(
         "picker.commands",

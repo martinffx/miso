@@ -39,3 +39,14 @@ export const SelectMode: StoryObj = {
     </Viewport>
   ),
 };
+
+/** `ModeLineView::Find`, drawn here as select mode's line is. */
+export const Find: StoryObj = {
+  render: () => (
+    <Viewport width={60}>
+      <Line>
+        <Span style="accent_bold">{'  ctrl+n newer · ctrl+p older · enter stays · esc returns'}</Span>
+      </Line>
+    </Viewport>
+  ),
+};

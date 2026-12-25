@@ -1,7 +1,7 @@
 //! The UI Store's transcript slice: where the Transcript is read from, what it is doing besides,
 //! and how the last copy out of it ended. The first two are here, not in the Transcript, because
 //! a new Session and a change of Viewed Agent reset them, and the Screen and the Composer read
-//! them. What is selected, and select mode's cursor, stay in the Transcript.
+//! them. What is selected, select mode's cursor and find's query stay in the Transcript.
 
 use super::{DisplayMode, UiState};
 use crate::ui::views::footer::CopyOutcome;
@@ -36,6 +36,8 @@ pub(crate) enum TranscriptMode {
     Selection,
     /// The Transcript has the keys: a cursor moves and marks.
     Select,
+    /// The Transcript has the keys: a query is typed and its matches walked.
+    Find,
 }
 
 /// The default follows the latest output. The root's place is kept apart from the Viewed
@@ -63,7 +65,7 @@ impl TranscriptState {
     }
 
     /// Another Subagent is viewed, or none: its view starts at the latest output, with nothing
-    /// selected and select mode left.
+    /// selected, and select mode and find left.
     pub(super) fn leave_child(self) -> Self {
         Self {
             child: Position::Latest,

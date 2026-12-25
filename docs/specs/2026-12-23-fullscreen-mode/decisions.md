@@ -208,3 +208,16 @@ Corrections approved by the human before the run started, then Unattended Decisi
 - **`projection/render.rs`, a row can split a joined emoji:** left. It is older than this work, Scrollback Mode draws the same rows, and the copied text is right.
 - **`mode_line.stories.tsx`, select mode's hint is drawn by its story:** left. The README says so.
 - **Source:** Finish follow-up pass, PR 4
+
+## T15-T16: what the plan left open about find
+
+- **Answer:**
+  - The first match is the newest, and the search runs from there to the oldest, as in Codex. Moving past either end wraps, once all is searched; Codex does not wrap, the plan asks for it.
+  - One frame searches at most 16 KiB of new text, as in Codex. Until all is searched the count is marked `…`. A query over 4 KiB matches nothing.
+  - The view is held as soon as there is a current match, so output does not carry it away. Enter keeps it held and Esc puts back the earlier place.
+  - PgUp, PgDn and the wheel scroll while finding, and Ctrl+O works. F3 again does nothing, nor does it in select mode; Ctrl+Space does nothing in find.
+  - The query is one line: line breaks in a paste become spaces, where Codex keeps them.
+  - A press in the text closes find where it stands. A prompt or a Modal keeps it.
+  - `transcript.find` loses its default key when the leader is F3, like `transcript.select`.
+- **Why:** Codex's rule wherever it has one that fits; otherwise the least that meets `design.md`, story 5.
+- **Source:** Loop batch 5

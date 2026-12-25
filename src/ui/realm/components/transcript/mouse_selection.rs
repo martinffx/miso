@@ -8,7 +8,7 @@
 //! (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: clicks are timed by the injected Clock,
 //! the selection is the component's own state, and links, hover and right-click are left out.
 
-use super::Transcript;
+use super::{Doing, Transcript};
 use crate::agent::types::Session;
 use crate::ui::store::ui::{
     CopyId, TranscriptMode, UiAction, inspected, last_copy, transcript_mode,
@@ -37,7 +37,8 @@ pub(super) struct Click {
 }
 
 pub(super) struct ActiveSelection {
-    pub(super) selection: Selection,
+    /// Boxed, as it pins a Session and its theme.
+    pub(super) selection: Box<Selection>,
     pub(super) viewed: Option<Uuid>,
     pub(super) gesture: Gesture,
 }
@@ -139,10 +140,10 @@ impl Transcript {
     /// The wheel moves the text under a still pointer, which then scrolls no more until it is
     /// dragged again.
     fn wheel(&mut self, rows: isize) {
-        if let Some(ActiveSelection {
+        if let Doing::Selecting(ActiveSelection {
             gesture: Gesture::Dragging(drag),
             ..
-        }) = &mut self.selecting
+        }) = &mut self.doing
         {
             drag.pointer = None;
         }
@@ -150,7 +151,8 @@ impl Transcript {
     }
 
     fn press(&mut self, (row, column): (u16, u16)) {
-        // A release that never came leaves a selection, which this press replaces.
+        // A release that never came leaves a selection, which this press replaces, and a press
+        // closes find where it stands.
         self.clear_selection();
         let unit = match self.count_click((row, column)) {
             1 => SelectionUnit::Character,
@@ -169,8 +171,8 @@ impl Transcript {
             return;
         };
         let taken = !selection.is_empty();
-        self.selecting = Some(ActiveSelection {
-            selection,
+        self.doing = Doing::Selecting(ActiveSelection {
+            selection: Box::new(selection),
             viewed: drawn.viewed,
             gesture: Gesture::Pressed { row },
         });
@@ -198,7 +200,7 @@ impl Transcript {
 
     fn drag(&mut self, (row, column): (u16, u16)) {
         self.last_click = None;
-        let drag = match self.selecting.as_ref().map(|selecting| selecting.gesture) {
+        let drag = match self.doing.selection().map(|selecting| selecting.gesture) {
             Some(Gesture::Pressed { row: pressed_row }) => Drag {
                 pressed_row,
                 left_row: false,
@@ -213,7 +215,7 @@ impl Transcript {
             pointer: Some((row, column)),
             ..drag
         };
-        match &mut self.selecting {
+        match self.doing.selection() {
             Some(ActiveSelection {
                 selection,
                 gesture: Gesture::Pressed { .. },
@@ -231,7 +233,7 @@ impl Transcript {
             return;
         };
         let cache = &mut self.panes.of(viewed).cache;
-        if let Some(selecting) = &mut self.selecting {
+        if let Some(selecting) = self.doing.selection_mut() {
             let cell = in_view(drawn.pointer, cell);
             selecting
                 .selection
@@ -242,7 +244,7 @@ impl Transcript {
     /// Something is selected and the button is down. The first time, the UI Store is told, and
     /// the view is held.
     fn select(&mut self, drag: Drag) {
-        let Some(selecting) = &mut self.selecting else {
+        let Some(selecting) = self.doing.selection_mut() else {
             return;
         };
         let first = matches!(selecting.gesture, Gesture::Pressed { .. });
@@ -256,10 +258,10 @@ impl Transcript {
     }
 
     fn release(&mut self, (row, column): (u16, u16)) {
-        let drag = match self.selecting.as_ref().map(|selecting| selecting.gesture) {
+        let drag = match self.doing.selection().map(|selecting| selecting.gesture) {
             // A click.
             Some(Gesture::Pressed { .. }) => {
-                self.selecting = None;
+                self.doing = Doing::Reading;
                 return;
             }
             Some(Gesture::Dragging(drag)) => drag,
@@ -277,7 +279,7 @@ impl Transcript {
     pub(super) fn copy_selection(&mut self) {
         let viewed = self.ui.borrow().select(inspected);
         let cache = &mut self.panes.of(viewed).cache;
-        let Some(selecting) = &mut self.selecting else {
+        let Some(selecting) = self.doing.selection_mut() else {
             return;
         };
         let copy = selecting.selection.text(cache).and_then(|text| {
@@ -290,28 +292,35 @@ impl Transcript {
         }
     }
 
-    /// Starts select mode when the Composer has asked for it, and lets go of a selection that
-    /// something else cleared, or whose copy has succeeded. Tells the UI Store of one that a draw
-    /// let go of.
+    /// Starts select mode or find when the Composer has asked for it, and lets go of a
+    /// selection or find that something else cleared, or a selection whose copy has succeeded.
+    /// Tells the UI Store of a selection that a draw let go of.
     pub(super) fn settle_selection(&mut self) {
         let mode = self.ui.borrow().select(transcript_mode);
         if mode == Some(TranscriptMode::Select)
             && !self
-                .selecting
-                .as_ref()
+                .doing
+                .selection()
                 .is_some_and(ActiveSelection::has_cursor)
         {
             self.start_select_mode();
             return;
         }
-        let Some(selecting) = &self.selecting else {
+        if mode == Some(TranscriptMode::Find) {
+            if !matches!(self.doing, Doing::Finding(_)) {
+                self.start_find();
+            }
+            return;
+        }
+        let Some(selecting) = self.doing.selection() else {
+            self.doing = Doing::Reading;
             if mode == Some(TranscriptMode::Selection) {
                 self.clear_selection();
             }
             return;
         };
         if !selecting.is_in(mode) {
-            self.selecting = None;
+            self.doing = Doing::Reading;
             return;
         }
         let Gesture::Copying(id) = selecting.gesture else {
@@ -330,18 +339,16 @@ impl Transcript {
     /// A key or a paste ends a press that has selected nothing, which the UI Store, and so the
     /// Composer, does not know of. Its release may never come.
     pub(super) fn abandon_press(&mut self) {
-        if let Some(ActiveSelection {
-            gesture: Gesture::Pressed { .. },
-            ..
-        }) = self.selecting
+        if let Some(Gesture::Pressed { .. }) =
+            self.doing.selection().map(|selecting| selecting.gesture)
         {
-            self.selecting = None;
+            self.doing = Doing::Reading;
         }
     }
 
-    /// Drops any selection and leaves select mode.
+    /// Drops any selection or find and leaves its mode.
     pub(super) fn clear_selection(&mut self) {
-        self.selecting = None;
+        self.doing = Doing::Reading;
         if self.ui.borrow().select(transcript_mode).is_some() {
             self.ui
                 .borrow_mut()
@@ -351,10 +358,10 @@ impl Transcript {
 
     /// Scrolls a row toward the edge a still pointer is on.
     pub(super) fn tick_selection(&mut self) {
-        let Some(ActiveSelection {
+        let Some(&ActiveSelection {
             gesture: Gesture::Dragging(drag),
             ..
-        }) = self.selecting
+        }) = self.doing.selection()
         else {
             return;
         };

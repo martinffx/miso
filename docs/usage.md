@@ -83,11 +83,12 @@ appear in the picker; see [Skills](#skills).
 | Ctrl+O | Show or hide tool detail: each tool call is one line by default (repeated identical calls fold into one line with a count), and Ctrl+O shows its output for the rest of the run. A delegated result is always one line |
 | `@` | Open the [file picker](#file-references) |
 | Ctrl+Space | [Select text with the keyboard](#the-fullscreen-transcript) in the fullscreen transcript |
+| F3 | [Find text](#the-fullscreen-transcript) in the fullscreen transcript |
 
 ### Ctrl+C and Esc
 
-While you [select with the keyboard](#the-fullscreen-transcript), Esc only leaves
-that; Ctrl+C acts as below. With a [mouse selection](#the-fullscreen-transcript) in the fullscreen transcript,
+While you [select with the keyboard or find](#the-fullscreen-transcript), Esc only
+leaves that; Ctrl+C acts as below. With a [mouse selection](#the-fullscreen-transcript) in the fullscreen transcript,
 and no prompt or Modal open, Esc clears it and does nothing else. With that
 transcript scrolled up, and no
 prompt, picker, permissions panel or unfinished key sequence open, Esc returns to the
@@ -135,7 +136,8 @@ Setting one action twice, in two of these forms, is an error.
 - A modified arrow, `home`, `end`, `delete`, `tab` or `esc` with no binding of its own acts as the bare key (`ctrl+left` moves left unless `ctrl+left` is bound). `enter` never falls back. A modified arrow that falls back moves the cursor but does not recall history; only a key bound to `editor.cursor.up` or `editor.cursor.down` itself does.
 - `<leader>` stands for the leader key (default `ctrl+x`). `leader = "none"`
   turns the leader off, which drops the default leader bindings. `leader = "ctrl+space"` takes that key from
-  `transcript.select`, which then has no key until you bind one.
+  `transcript.select`, and `leader = "f3"` takes its key from `transcript.find`;
+  that action then has no key until you bind one.
 - After a partial sequence, such as the leader, a which-key popup lists what can
   come next. Sequences and the popup apply only in the Composer. Esc cancels a
   partial sequence, so `esc` cannot follow the first key of a sequence (a config
@@ -144,7 +146,7 @@ Setting one action twice, in two of these forms, is an error.
   keys, not sequences.
 - Keys inside the file picker, command picker, prompts and the permissions
   panel are fixed. So are PageUp, PageDown, the Esc that returns to the latest
-  output and the keys of keyboard selection in the
+  output and the keys inside keyboard selection and find in the
   [fullscreen transcript](#the-fullscreen-transcript).
 - An invalid entry (an unknown action or key, a sequence that is too long, one
   sequence bound to two actions or being the start of another) stops Miso at
@@ -163,6 +165,7 @@ Setting one action twice, in two of these forms, is an error.
 | `checklist.toggle` | `ctrl+t` |
 | `verbose.toggle` | `ctrl+o` |
 | `transcript.select` | `ctrl+space` |
+| `transcript.find` | `f3` |
 | `picker.commands`, `picker.help`, `picker.files` | `/`, `?`, `@` |
 | `editor.cursor.left`, `right`, `up`, `down` | `left,ctrl+b`, `right,ctrl+f`, `up,ctrl+p`, `down,ctrl+n` |
 | `editor.line.start`, `editor.line.end` | `home,ctrl+a`, `end,ctrl+e` |
@@ -527,6 +530,18 @@ closes. A mouse press leaves and selects with the mouse instead. Some systems
 keep Ctrl+Space for themselves (on macOS, switching input sources); bind
 `transcript.select` to another key then. Scrollback Mode has no keyboard
 selection.
+
+To find text, press F3 and type in the row under the transcript. Find ignores case
+and searches the text as it is drawn at the current tool detail, matches that
+wrap onto the next row included, though not ones that cross a line break. All
+matches in view are highlighted, the current one in the accent colour, and the
+count at the right reads which one that is, such as `3/12`, the oldest being 1.
+A trailing `…` or `searching…` means a long conversation is still being searched.
+Ctrl+N moves to the next, newer match and Ctrl+P to the previous, older one.
+Enter closes find and stays at the match; Esc closes it and returns to where you
+were, following included. PageUp, PageDown, the wheel and Ctrl+O still work, a
+paste goes into the query, and a mouse press on the text closes find where it
+stands. Ctrl+C acts as usual. Scrollback Mode has no find.
 
 A child's view works the same way and opens at its latest output; main keeps its
 place while you visit it. Here Esc on a scrolled-up child returns to its latest

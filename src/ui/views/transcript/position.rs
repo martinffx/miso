@@ -33,7 +33,7 @@ pub(crate) struct Anchor {
     next: Option<EntryKey>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum EntryKey {
     /// The startup banner, the root's first entry.
     Banner,
