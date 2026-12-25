@@ -13,6 +13,7 @@ use super::{
 use crate::agent::protocol::Reply;
 use crate::agent::types::event::{ApplyError, SessionEvent};
 use crate::agent::types::{SessionKind, Turn};
+use crate::fs_private::read_private_file;
 use crate::project::SessionOrigin;
 use std::collections::HashMap;
 use std::fs;
@@ -144,8 +145,7 @@ fn read_listed_record(
     id: Uuid,
     here: Option<&SessionOrigin>,
 ) -> Result<StoredSession, SessionStoreError> {
-    repair_private_file(json)?;
-    let contents = fs::read_to_string(json)?;
+    let contents = read_private_file(json)?;
     let record = match here {
         Some(origin) => parse_record(&contents, origin)?,
         None => {
@@ -279,16 +279,25 @@ impl SessionStore {
         }
     }
 
-    /// Repairs the private permissions of `path` and its directory; a missing one is `NotFound`.
-    fn repair_for_read(&self, path: &Path, session_id: Uuid) -> Result<(), SessionStoreError> {
-        let missing = |error: io::Error| match error.kind() {
+    /// `error`, as `NotFound` when it says a file or its directory is missing.
+    fn read_error(&self, error: io::Error, session_id: Uuid) -> SessionStoreError {
+        match error.kind() {
             io::ErrorKind::NotFound => self.not_found(session_id),
             _ => SessionStoreError::Io(error),
-        };
-        if let Some(parent) = path.parent() {
-            repair_private_directory(parent).map_err(missing)?;
         }
-        repair_private_file(path).map_err(missing)
+    }
+
+    /// Repairs the private permissions of the directory `path` is in; a missing one is `NotFound`.
+    fn repair_directory_of(&self, path: &Path, session_id: Uuid) -> Result<(), SessionStoreError> {
+        path.parent()
+            .map_or(Ok(()), repair_private_directory)
+            .map_err(|error| self.read_error(error, session_id))
+    }
+
+    /// Repairs the private permissions of `path` and its directory; a missing one is `NotFound`.
+    fn repair_for_read(&self, path: &Path, session_id: Uuid) -> Result<(), SessionStoreError> {
+        self.repair_directory_of(path, session_id)?;
+        repair_private_file(path).map_err(|error| self.read_error(error, session_id))
     }
 
     /// The Session the log at `path` holds and the seq of its last line.
@@ -324,9 +333,10 @@ impl SessionStore {
         json: &Path,
         session_id: Uuid,
     ) -> Result<StoredSession, SessionStoreError> {
-        self.repair_for_read(json, session_id)?;
-        let record =
-            parse_record(&fs::read_to_string(json)?, &self.origin)?.ensure_id(session_id)?;
+        self.repair_directory_of(json, session_id)?;
+        let contents =
+            read_private_file(json).map_err(|error| self.read_error(error, session_id))?;
+        let record = parse_record(&contents, &self.origin)?.ensure_id(session_id)?;
         check_persistable(&record)?;
         Ok(record)
     }
