@@ -2,9 +2,6 @@
 //! nor its tmux nor its environment is touched.
 
 use super::*;
-use crate::ui::store::ui::copy_notice;
-use ratatui::Frame;
-use ratatui::text::Line;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -256,13 +253,21 @@ fn tmux_is_given_the_text_for_its_most_recently_active_client() {
 #[test]
 fn when_tmux_cannot_forward_the_sequence_is_passed_through_it() {
     for (command, output) in [
-        ("show-options", "off\n"),
-        ("list-clients", "\n"),
-        ("show-messages", "  193: Ms: [missing]\n"),
+        ("show-options", Some("off\n")),
+        ("list-clients", Some("\n")),
+        ("show-messages", Some("  193: Ms: [missing]\n")),
+        ("show-messages", Some("  193: Ms: (string) \n")),
+        // `None`: the command fails.
+        ("show-options", None),
+        ("display-message", None),
+        ("load-buffer", None),
     ] {
         let (system, log) = without_display();
         let mut system = system.with_tmux();
-        system.tmux.insert(command, output);
+        match output {
+            Some(output) => system.tmux.insert(command, output),
+            None => system.tmux.remove(command),
+        };
 
         let ended = copy(tmux(), system, "hello");
 
@@ -280,16 +285,8 @@ fn when_tmux_cannot_forward_the_sequence_is_passed_through_it() {
             .tmux
             .iter()
             .any(|(args, _)| args[0] == "load-buffer");
-        assert!(!loaded, "{command}");
+        assert_eq!(loaded, command == "load-buffer", "{command}");
     }
-
-    // A tmux that does not run.
-    let (system, _log) = FakeSystem::new();
-    let ended = copy(tmux(), system, "hello");
-    assert_eq!(
-        ended,
-        (CopyOutcome::Copied, vec![PASSTHROUGH_HELLO.to_string()])
-    );
 
     // A pane that is not named: tmux is not asked.
     let (system, log) = FakeSystem::new();
@@ -344,17 +341,6 @@ fn the_next_copy_goes_through_once_the_last_has_ended() {
 }
 
 #[test]
-fn nothing_is_copied_for_an_empty_text() {
-    let (system, log) = FakeSystem::new();
-    let mut worker = ClipboardWorker::new(Route::Local, system);
-
-    worker.copy(String::new());
-
-    assert_eq!(worker.finished()[0].native, Err("nothing to copy".into()));
-    assert!(log.lock().unwrap().copied.is_empty());
-}
-
-#[test]
 fn a_finished_copy_is_handed_over_before_quit_goes_on() {
     let (system, log) = FakeSystem::new();
     let mut worker = ClipboardWorker::new(Route::Local, system);
@@ -368,64 +354,33 @@ fn a_finished_copy_is_handed_over_before_quit_goes_on() {
     assert!(log.handed_over);
 }
 
-/// A terminal that keeps the clipboard sequences it is sent.
-#[derive(Default)]
-struct Captured(Vec<String>);
+/// A system whose copy takes the clipboard thread down, printing nothing.
+struct Panics;
 
-impl MisoTerminal for Captured {
-    fn draw<F: FnOnce(&mut Frame<'_>)>(&mut self, _render: F) -> io::Result<()> {
-        Ok(())
+impl System for Panics {
+    fn set_text(&mut self, _text: &str) -> Result<(), String> {
+        std::panic::resume_unwind(Box::new("boom"))
     }
 
-    fn draw_with_height<F: FnOnce(&mut Frame<'_>)>(
-        &mut self,
-        _height: u16,
-        _render: F,
-    ) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn size(&self) -> io::Result<(u16, u16)> {
-        Ok((80, 24))
-    }
-
-    fn write_clipboard(&mut self, sequence: &str) -> io::Result<()> {
-        self.0.push(sequence.into());
-        Ok(())
-    }
-
-    fn insert_history(&mut self, _lines: Vec<Line<'static>>) -> io::Result<()> {
-        Ok(())
-    }
-
-    fn restore(&mut self) -> io::Result<()> {
-        Ok(())
+    fn tmux(&mut self, _args: &[&str], _input: &str) -> Result<String, String> {
+        Err("tmux failed".into())
     }
 }
 
 #[test]
-fn delivering_writes_the_terminal_and_tells_the_store() {
-    let (system, _log) = without_display();
-    let mut worker = ClipboardWorker::new(Route::Ssh, system);
-    let id = worker.copy("hello".into());
-    let clipboard: SharedClipboard = Shared::new(Some(Box::new(worker)));
-    let ui = Shared::new(UiStore::default());
-    let mut terminal = Captured::default();
-    let now = Instant::now();
+fn a_clipboard_thread_that_dies_fails_every_copy() {
+    let mut worker = ClipboardWorker::new(Route::Local, Panics);
 
-    let deadline = now + Duration::from_secs(5);
-    while ui.borrow().select(|ui| copy_notice(ui, now).is_none()) {
-        assert!(Instant::now() < deadline, "the copy never ended");
-        std::thread::sleep(Duration::from_millis(1));
-        deliver(&clipboard, Some(&mut terminal), &ui, now);
+    for _ in 0..2 {
+        let id = worker.copy("hello".into());
+        assert_eq!(
+            next(&mut worker),
+            [Delivery {
+                id,
+                native: Err("the clipboard stopped working".into()),
+                terminal: TerminalCopy::NotAsked,
+            }]
+        );
+        assert_eq!(worker.finished(), []);
     }
-
-    assert_eq!(terminal.0, [OSC52_HELLO]);
-    assert_eq!(
-        ui.borrow().select(|ui| copy_notice(ui, now).cloned()),
-        Some(CopyResult {
-            id,
-            outcome: CopyOutcome::SentToTerminal
-        })
-    );
 }

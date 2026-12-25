@@ -11,6 +11,7 @@ pub(super) struct FakeTerminal {
     pub(super) fail_inspection: bool,
     pub(super) restored: bool,
     pub(super) statuses: Vec<ProgramStatus>,
+    pub(super) clipboard: Vec<String>,
     pub(super) width: u16,
     pub(super) last_height: u16,
     pub(super) screen_height: Option<u16>,
@@ -31,6 +32,7 @@ impl Default for FakeTerminal {
             fail_inspection: false,
             restored: false,
             statuses: Vec::new(),
+            clipboard: Vec::new(),
             width: 80,
             last_height: 0,
             screen_height: None,
@@ -100,6 +102,11 @@ impl MisoTerminal for FakeTerminal {
 
     fn report_status(&mut self, status: ProgramStatus) -> io::Result<()> {
         self.statuses.push(status);
+        Ok(())
+    }
+
+    fn write_clipboard(&mut self, sequence: &str) -> io::Result<()> {
+        self.clipboard.push(sequence.into());
         Ok(())
     }
 

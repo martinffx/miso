@@ -89,33 +89,27 @@ impl SelectMode {
         let line = self.cursor.line;
         // A page keeps one row of the last view, as in Codex.
         let page = height.saturating_sub(1).max(1);
-        let rows = match motion {
-            Motion::Up => Some((false, 1)),
-            Motion::Down => Some((true, 1)),
-            Motion::PageUp => Some((false, page)),
-            Motion::PageDown => Some((true, page)),
-            Motion::Left | Motion::Right | Motion::LineStart | Motion::LineEnd => None,
+        let column = self
+            .column
+            .take()
+            .unwrap_or_else(|| text.position_of(from.1).1);
+        let mut along_rows = |down, rows| {
+            self.column = Some(column);
+            vertical(layout, from, down, rows, column)
         };
-        let to = match rows {
-            Some((down, rows)) => {
-                let column = self.column.unwrap_or_else(|| text.position_of(from.1).1);
-                self.column = Some(column);
-                vertical(layout, from, down, rows, column)
-            }
-            None => {
-                self.column = None;
-                match motion {
-                    Motion::Left => before(layout, from).unwrap_or(from),
-                    Motion::Right => after(layout, from).unwrap_or(from),
-                    Motion::LineStart => (from.0, text.offset_of(line, 0)),
-                    _ => (
-                        from.0,
-                        text.previous_grapheme(text.offset_of(line, usize::MAX)),
-                    ),
-                }
-            }
+        let (index, offset) = match motion {
+            Motion::Up => along_rows(false, 1),
+            Motion::Down => along_rows(true, 1),
+            Motion::PageUp => along_rows(false, page),
+            Motion::PageDown => along_rows(true, page),
+            Motion::Left => before(layout, from).unwrap_or(from),
+            Motion::Right => after(layout, from).unwrap_or(from),
+            Motion::LineStart => (from.0, text.offset_of(line, 0)),
+            Motion::LineEnd => (
+                from.0,
+                text.previous_grapheme(text.offset_of(line, usize::MAX)),
+            ),
         };
-        let (index, offset) = to;
         let text = text_of(layout, index);
         self.cursor = End::at(text, index, offset);
         let Placed { top, gap, .. } = layout.entries()[index];

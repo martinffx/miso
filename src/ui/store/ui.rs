@@ -295,12 +295,9 @@ pub(crate) enum UiAction {
     ReadFrom(Position),
     /// A copy ended.
     CopyFinished(CopyNotice),
-    /// Something in the Transcript is selected, and the Composer has the keys.
-    SelectionStarted,
-    /// The Transcript takes the keys for select mode.
-    StartSelect,
-    /// Nothing is selected any more and select mode is left: the Transcript drops what it held.
-    ClearSelection,
+    /// What the Transcript does besides being read. `None` ends a selection and leaves select
+    /// mode: the Transcript drops what it held.
+    TranscriptMode(Option<TranscriptMode>),
     /// A message was sent to the Viewed Agent: Fullscreen Mode follows its output again.
     MessageSent,
     /// Down from an empty Composer: the Agent List asks for the keys.
@@ -518,16 +515,8 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             copy: Some(notice),
             ..state
         },
-        UiAction::SelectionStarted => UiState {
-            transcript: state.transcript.in_mode(Some(TranscriptMode::Selection)),
-            ..state
-        },
-        UiAction::StartSelect => UiState {
-            transcript: state.transcript.in_mode(Some(TranscriptMode::Select)),
-            ..state
-        },
-        UiAction::ClearSelection => UiState {
-            transcript: state.transcript.in_mode(None),
+        UiAction::TranscriptMode(mode) => UiState {
+            transcript: state.transcript.in_mode(mode),
             ..state
         },
         UiAction::ReadFrom(position) => UiState {

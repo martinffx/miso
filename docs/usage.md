@@ -143,8 +143,9 @@ Setting one action twice, in two of these forms, is an error.
 - `composer.newline`, `composer.interrupt`, `composer.cancel` and every `editor.*` action take single
   keys, not sequences.
 - Keys inside the file picker, command picker, prompts and the permissions
-  panel are fixed. So are PageUp, PageDown and the Esc that returns to the latest
-  output in the [fullscreen transcript](#the-fullscreen-transcript).
+  panel are fixed. So are PageUp, PageDown, the Esc that returns to the latest
+  output and the keys of keyboard selection in the
+  [fullscreen transcript](#the-fullscreen-transcript).
 - An invalid entry (an unknown action or key, a sequence that is too long, one
   sequence bound to two actions or being the start of another) stops Miso at
   startup with an error naming the entry.
@@ -500,19 +501,21 @@ Over SSH and in tmux, Miso also sends the copy towards the terminal you sit at:
 over SSH with the OSC 52 sequence, and in tmux through a tmux buffer (tmux's
 `set-clipboard` must not be `off`), falling back to OSC 52 passed through tmux
 (`allow-passthrough on`). Some terminals need clipboard access turned on for OSC
-52. At most 100 kB is sent this way.
+52. If you run ssh inside a tmux on your own machine, that tmux needs
+`set-clipboard on`. At most 100 kB is sent this way.
 `Copied to clipboard` means that the clipboard of the machine Miso runs on took
 the text. Over SSH that is usually the remote machine, so it does not say
 whether your own clipboard has the text, and a copy over 100 kB does not reach
 it. `Sent to the terminal's clipboard` means that only the terminal or tmux was
-given the text, and neither says whether it took it.
+given the text, and neither says whether it took it. On Linux, what the
+machine's clipboard took outlasts Miso only if a clipboard manager runs.
 
 Miso captures the mouse while it is fullscreen. To use the terminal's own
 selection instead, hold its bypass key while you drag: Shift in most terminals,
 Option in iTerm2.
 
 To select with the keyboard, press Ctrl+Space. A cursor appears at the start of
-the last line in view, and the line under the Status Bar lists the keys. The
+the last row of text in view, and the line under the Status Bar lists the keys. The
 arrows move it by character and by row, Home and End go to the start and end of
 the line, and PageUp and PageDown move it a view less one row; the view scrolls
 with it. Space sets the mark, or takes it away again, and everything from the

@@ -16,9 +16,9 @@ use crate::ui::store::composer::DraftKind;
 use crate::ui::store::screen::{Keys, current};
 use crate::ui::store::turn::SessionTurnMemo;
 use crate::ui::store::ui::{
-    ActiveTheme, DisplayMode, Pending, PickerKey, PickerKind, PickerRequest, UiAction,
-    display_mode, keymap, modal_picker_open, pending, picker_open, picker_opens, transcript_held,
-    transcript_selected,
+    ActiveTheme, DisplayMode, Pending, PickerKey, PickerKind, PickerRequest, TranscriptMode,
+    UiAction, display_mode, keymap, modal_picker_open, pending, picker_open, picker_opens,
+    transcript_held, transcript_selected,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::views::transcript::position::Position;
@@ -238,7 +238,9 @@ impl Composer {
 
     fn start_select_mode(&self) {
         if self.selects() {
-            self.ui.borrow_mut().dispatch(UiAction::StartSelect);
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::TranscriptMode(Some(TranscriptMode::Select)));
         }
     }
 
@@ -250,7 +252,9 @@ impl Composer {
         {
             return false;
         }
-        self.ui.borrow_mut().dispatch(UiAction::ClearSelection);
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::TranscriptMode(None));
         matches!(
             ev,
             Event::Keyboard(key) if key.code == Key::Esc && key.modifiers.is_empty()

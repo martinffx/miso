@@ -264,7 +264,9 @@ fn a_character_with_no_width_that_no_row_shows_is_still_passed_over_and_selected
     let mut walk = Walk::over(vec![answer("ab \u{200b} cd")], view);
     walk.go(&[LineStart]).mark();
 
-    walk.go(&[Right, Right, Right]);
+    walk.go(&[Right, Right]);
+    assert_eq!(walk.cell(), (0, 4));
+    walk.go(&[Right]);
     assert_eq!(walk.copied(), some("ab \u{200b}"));
     walk.cell();
     // It is at the third column, so Down lands on the second row's last character.

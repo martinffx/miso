@@ -15,7 +15,7 @@ use base64::Engine;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// The most that is sent towards a terminal, in bytes of text: more can overwhelm it.
@@ -208,8 +208,8 @@ fn load_tmux_buffer(
     Ok(())
 }
 
-/// What the worker thread calls, and may block in. Dropping it hands its last copy over to the
-/// system.
+/// What the worker thread calls, and may block in. Dropping it lets X11 hand its last copy to a
+/// clipboard manager.
 pub(crate) trait System: Send + 'static {
     fn set_text(&mut self, text: &str) -> Result<(), String>;
 
@@ -322,9 +322,7 @@ impl Clipboard for ClipboardWorker {
     fn copy(&mut self, text: String) -> CopyId {
         let id = CopyId(self.next);
         self.next += 1;
-        if text.is_empty() {
-            self.refuse(id, "nothing to copy");
-        } else if self.busy.is_some() {
+        if self.busy.is_some() {
             self.refuse(id, "the last copy has not finished");
         } else if self
             .requests
@@ -363,13 +361,8 @@ impl Drop for ClipboardWorker {
         self.requests = None;
         // A stuck call keeps the thread; the wait ends without it.
         let deadline = Instant::now() + HANDOVER_WAIT;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.replies.recv_timeout(left) {
-                Ok(_) => {}
-                Err(RecvTimeoutError::Disconnected | RecvTimeoutError::Timeout) => break,
-            }
-        }
+        let left = || deadline.saturating_duration_since(Instant::now());
+        while self.replies.recv_timeout(left()).is_ok() {}
     }
 }
 

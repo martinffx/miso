@@ -76,9 +76,8 @@ Open `screens/Screens` (`components/screens.stories.tsx`) for full layouts, size
 - Default theme only.
 - The ItemCard status badge is not mocked, so tool card `⏺` markers always use `item_card_prefix` (Rust colours them by badge tone).
 - Not mocked: Composer History, argument hint, `V` unfold of a clipped command, the note editor, arming a decision, `Reading files...`, Checklist, Agent Rows, a Subagent's view, the Transcript's scroll keys (a story seeds the held row), permissions panel, Composer Pickers and Question Prompt.
-- The Transcript takes no mouse: a story seeds its Mouse Selection, in shown rows and one column per character, and draws it with `accent_reversed`, where Rust reverses the text's own colours.
+- The Transcript takes no keys or mouse: a story seeds its `selection`, which stands for the Mouse Selection and for select mode, in shown rows and one column per character, and draws it with `accent_reversed`, where Rust reverses the text's own colours.
 - The Mode Line's copy results are seeded by a story through its `copy` prop and do not expire (Rust drops them after 3 s). Its select mode hint is drawn by its story alone.
-- The Transcript takes no keys or mouse: select mode and the Mouse Selection are both a story's `selection`.
 - Tab, Shift+Tab, Home/End and Ctrl-Up/Down are inert, even though footers mention them.
 - The Composer clears its own draft on Enter (Rust's Model clears it after the submit is accepted). Root cannot see the draft, so Esc or Ctrl-C with a draft does not clear it: Ctrl-C arms the Exit Confirmation and a second Ctrl-C logs `quit`, and typing does not disarm it (Rust clears the draft and `ComposerChanged` disarms).
 - Detail lines (Timeout, Workspace Root, Shell) are omitted from the Permission Prompt.

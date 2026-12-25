@@ -54,8 +54,7 @@ pub(crate) struct Transcript {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
     /// Main's and the Viewed Subagent's, so a visit to a child lays out nothing of main again.
-    root: Pane,
-    child: Pane,
+    panes: Panes,
     /// What the last draw showed, or `None` when it showed no transcript.
     drawn: Option<Drawn>,
     selecting: Option<ActiveSelection>,
@@ -67,6 +66,21 @@ pub(crate) struct Transcript {
     last_click: Option<Click>,
     clipboard: SharedClipboard,
     clock: Clock,
+}
+
+#[derive(Default)]
+struct Panes {
+    root: Pane,
+    child: Pane,
+}
+
+impl Panes {
+    fn of(&mut self, viewed: Option<Uuid>) -> &mut Pane {
+        match viewed {
+            None => &mut self.root,
+            Some(_) => &mut self.child,
+        }
+    }
 }
 
 /// What is kept for one of the two views between draws.
@@ -110,8 +124,7 @@ impl Transcript {
         Self {
             agent,
             ui,
-            root: Pane::default(),
-            child: Pane::default(),
+            panes: Panes::default(),
             drawn: None,
             selecting: None,
             had_keys: false,
@@ -135,7 +148,7 @@ impl Transcript {
 
     /// Puts the startup banner over main's transcript.
     pub(crate) fn set_banner(&mut self, lines: Vec<Line<'static>>) {
-        self.root.cache.set_banner(lines);
+        self.panes.root.cache.set_banner(lines);
     }
 
     fn position(&self) -> Position {
@@ -173,10 +186,7 @@ impl Transcript {
             return;
         };
         let from = self.position();
-        let pane = match drawn.viewed {
-            None => &mut self.root,
-            Some(_) => &mut self.child,
-        };
+        let pane = self.panes.of(drawn.viewed);
         let Some(layout) = pane.cache.laid_out() else {
             return;
         };
@@ -281,10 +291,7 @@ impl Component for Transcript {
         let theme = self.ui.borrow().select(theme);
         let takes_pointer = fullscreen && !modal;
         let mode = self.ui.borrow().select(transcript_mode);
-        let pane = match viewed {
-            None => &mut self.root,
-            Some(_) => &mut self.child,
-        };
+        let pane = self.panes.of(viewed);
         let Some(live) = transcript_props(&self.agent, &self.ui, viewed, &mut pane.needs_tick)
         else {
             return;

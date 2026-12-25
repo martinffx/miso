@@ -309,3 +309,13 @@ fn inspection_is_ignored_and_history_is_refused_without_writing() {
     assert!(inserted.is_err());
     assert_eq!(output(), "");
 }
+
+#[test]
+fn a_clipboard_sequence_is_written_verbatim() {
+    let mut terminal = start(false).unwrap();
+    output();
+
+    terminal.write_clipboard("\x1b]52;c;aGVsbG8=\x07").unwrap();
+
+    assert_eq!(output(), "\x1b]52;c;aGVsbG8=\x07");
+}

@@ -223,34 +223,26 @@ fn a_drag_highlights_and_the_release_copies_the_source() {
 
 #[test]
 fn a_click_selects_nothing_and_keeps_following() {
-    let (mut harness, clipboard) = selectable();
-    let cell = at(&harness, "line 38");
+    // A drag within the pressed cell is still a click.
+    for drags in [false, true] {
+        let (mut harness, clipboard) = selectable();
+        let cell = at(&harness, "line 38");
 
-    press(&mut harness, cell);
-    harness.frame();
-    assert_eq!(position(&harness), Position::Latest);
-    release(&mut harness, cell);
-    says(&mut harness, "something new");
+        press(&mut harness, cell);
+        if drags {
+            drag(&mut harness, cell);
+        }
+        harness.frame();
+        assert_eq!(position(&harness), Position::Latest);
+        release(&mut harness, cell);
+        says(&mut harness, "something new");
 
-    let frame = settle(&mut harness);
-    assert!(frame.contains("something new"), "{frame}");
-    assert_eq!(position(&harness), Position::Latest);
-    assert_eq!(highlighted(&harness), "");
-    assert!(clipboard.copied().is_empty());
-}
-
-#[test]
-fn a_drag_within_the_pressed_cell_is_still_a_click() {
-    let (mut harness, clipboard) = selectable();
-    let cell = at(&harness, "line 38");
-
-    press(&mut harness, cell);
-    drag(&mut harness, cell);
-    harness.frame();
-    assert_eq!(position(&harness), Position::Latest);
-    release(&mut harness, cell);
-
-    assert!(clipboard.copied().is_empty());
+        let frame = settle(&mut harness);
+        assert!(frame.contains("something new"), "{frame}");
+        assert_eq!(position(&harness), Position::Latest);
+        assert_eq!(highlighted(&harness), "");
+        assert!(clipboard.copied().is_empty());
+    }
 }
 
 #[test]
@@ -690,7 +682,28 @@ fn a_modal_and_the_permissions_panel_end_the_selection() {
 
         assert_eq!(highlighted(&harness), "");
         assert!(clipboard.copied().is_empty());
+        // The UI Store was told, so Esc is free to follow.
+        harness.key(Key::Esc);
+        assert_eq!(position(&harness), Position::Latest);
     }
+}
+
+#[test]
+fn a_prompt_that_fills_the_frame_ends_the_selection() {
+    let (mut harness, _) = with_clipboard(long_root(8));
+    select(&mut harness, "line 40", "line 40");
+    assert_eq!(highlighted(&harness), "line 40");
+    let root = harness.root.unwrap();
+
+    harness.waiting(
+        root,
+        vec![simple_call(uuid::Uuid::new_v4(), "Approval test")],
+    );
+    harness.frame();
+    harness.clear_waiting(root);
+    let back = harness.frame();
+
+    assert_eq!(highlighted(&harness), "", "{back}");
 }
 
 #[test]
@@ -765,6 +778,19 @@ fn a_release_outside_the_view_copies_to_its_edge() {
 
     assert_eq!(clipboard.copied().len(), 1);
     assert!(clipboard.copied()[0].starts_with("line 39\nline 40"));
+}
+
+#[test]
+fn after_the_wheel_a_release_copies_what_was_dragged_over() {
+    let (mut harness, clipboard) = selectable();
+    select(&mut harness, "line 36", "line 37");
+    let end = after(&harness, "line 37");
+
+    wheel_up(&mut harness, 0);
+    harness.frame();
+    release(&mut harness, end);
+
+    assert_eq!(clipboard.copied(), ["line 36\nline 37"]);
 }
 
 #[test]

@@ -27,7 +27,9 @@ export const Mode = story(initialUiState);
 export const ExitConfirmation = story({ ...initialUiState, exit: { Armed: { until: Date.now() + 1e12 } } });
 export const Copied = story(initialUiState, 'Copied');
 export const SentToTerminal = story(initialUiState, 'SentToTerminal');
-export const CopyFailed = story(initialUiState, { Failed: 'the last copy has not finished' });/** `ModeLineView::SelectMode`. The mock's UI Store has no select mode, so the line is drawn here. */
+export const CopyFailed = story(initialUiState, { Failed: 'the last copy has not finished' });
+
+/** `ModeLineView::SelectMode`. The mock's UI Store has no select mode, so the line is drawn here. */
 export const SelectMode: StoryObj = {
   render: () => (
     <Viewport width={60}>

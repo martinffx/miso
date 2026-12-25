@@ -51,10 +51,8 @@ pub(super) enum Gesture {
     Dragging(Drag),
     /// Select mode: the keys move the cursor.
     Cursor(SelectMode),
-    /// Released: the selection stays until this copy ends.
+    /// Released: the selection stays until this copy succeeds, and for another try if it fails.
     Copying(CopyId),
-    /// The copy failed, so the selection stays for another try.
-    CopyFailed,
 }
 
 #[derive(Clone, Copy)]
@@ -83,9 +81,7 @@ impl ActiveSelection {
         match self.gesture {
             Gesture::Pressed { .. } => true,
             Gesture::Cursor(_) => mode == Some(TranscriptMode::Select),
-            Gesture::Dragging(_) | Gesture::Copying(_) | Gesture::CopyFailed => {
-                mode == Some(TranscriptMode::Selection)
-            }
+            Gesture::Dragging(_) | Gesture::Copying(_) => mode == Some(TranscriptMode::Selection),
         }
     }
 
@@ -165,10 +161,7 @@ impl Transcript {
         let Some(drawn) = self.drawn_view().cloned() else {
             return;
         };
-        let cache = match drawn.viewed {
-            None => &mut self.root.cache,
-            Some(_) => &mut self.child.cache,
-        };
+        let cache = &mut self.panes.of(drawn.viewed).cache;
         let cell = in_view(drawn.pointer, (row, column));
         let pinned = drawn.props.clone();
         let Some(selection) = Selection::start(cache, pinned, position, drawn.height, cell, unit)
@@ -212,7 +205,7 @@ impl Transcript {
                 pointer: None,
             },
             Some(Gesture::Dragging(drag)) => drag,
-            Some(Gesture::Cursor(_) | Gesture::Copying(_) | Gesture::CopyFailed) | None => return,
+            Some(Gesture::Cursor(_) | Gesture::Copying(_)) | None => return,
         };
         self.extend((row, column));
         let drag = Drag {
@@ -237,10 +230,7 @@ impl Transcript {
         let Some(drawn) = self.drawn.as_ref().filter(|drawn| drawn.viewed == viewed) else {
             return;
         };
-        let cache = match viewed {
-            None => &mut self.root.cache,
-            Some(_) => &mut self.child.cache,
-        };
+        let cache = &mut self.panes.of(viewed).cache;
         if let Some(selecting) = &mut self.selecting {
             let cell = in_view(drawn.pointer, cell);
             selecting
@@ -258,7 +248,9 @@ impl Transcript {
         let first = matches!(selecting.gesture, Gesture::Pressed { .. });
         selecting.gesture = Gesture::Dragging(drag);
         if first {
-            self.ui.borrow_mut().dispatch(UiAction::SelectionStarted);
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::TranscriptMode(Some(TranscriptMode::Selection)));
             self.scroll(0);
         }
     }
@@ -271,7 +263,7 @@ impl Transcript {
                 return;
             }
             Some(Gesture::Dragging(drag)) => drag,
-            Some(Gesture::Cursor(_) | Gesture::Copying(_) | Gesture::CopyFailed) | None => return,
+            Some(Gesture::Cursor(_) | Gesture::Copying(_)) | None => return,
         };
         // After the wheel, the cell under the pointer is not where the drag ended.
         if drag.pointer.is_some() {
@@ -284,10 +276,7 @@ impl Transcript {
     /// at once.
     pub(super) fn copy_selection(&mut self) {
         let viewed = self.ui.borrow().select(inspected);
-        let cache = match viewed {
-            None => &mut self.root.cache,
-            Some(_) => &mut self.child.cache,
-        };
+        let cache = &mut self.panes.of(viewed).cache;
         let Some(selecting) = &mut self.selecting else {
             return;
         };
@@ -302,7 +291,8 @@ impl Transcript {
     }
 
     /// Starts select mode when the Composer has asked for it, and lets go of a selection that
-    /// something else cleared, or whose copy has ended.
+    /// something else cleared, or whose copy has succeeded. Tells the UI Store of one that a draw
+    /// let go of.
     pub(super) fn settle_selection(&mut self) {
         let mode = self.ui.borrow().select(transcript_mode);
         if mode == Some(TranscriptMode::Select)
@@ -314,7 +304,10 @@ impl Transcript {
             self.start_select_mode();
             return;
         }
-        let Some(selecting) = &mut self.selecting else {
+        let Some(selecting) = &self.selecting else {
+            if mode == Some(TranscriptMode::Selection) {
+                self.clear_selection();
+            }
             return;
         };
         if !selecting.is_in(mode) {
@@ -324,15 +317,13 @@ impl Transcript {
         let Gesture::Copying(id) = selecting.gesture else {
             return;
         };
-        let failed = self.ui.borrow().select(|ui| {
-            last_copy(ui)
-                .filter(|result| result.id == id)
-                .map(|result| matches!(result.outcome, CopyOutcome::Failed(_)))
+        let copied = self.ui.borrow().select(|ui| {
+            last_copy(ui).is_some_and(|result| {
+                result.id == id && !matches!(result.outcome, CopyOutcome::Failed(_))
+            })
         });
-        match failed {
-            Some(true) => selecting.gesture = Gesture::CopyFailed,
-            Some(false) => self.clear_selection(),
-            None => {}
+        if copied {
+            self.clear_selection();
         }
     }
 
@@ -352,23 +343,20 @@ impl Transcript {
     pub(super) fn clear_selection(&mut self) {
         self.selecting = None;
         if self.ui.borrow().select(transcript_mode).is_some() {
-            self.ui.borrow_mut().dispatch(UiAction::ClearSelection);
+            self.ui
+                .borrow_mut()
+                .dispatch(UiAction::TranscriptMode(None));
         }
     }
 
-    /// Tells the UI Store of a selection a draw let go of, and scrolls a row toward the edge a
-    /// still pointer is on.
+    /// Scrolls a row toward the edge a still pointer is on.
     pub(super) fn tick_selection(&mut self) {
-        let drag = match &self.selecting {
-            None => {
-                self.clear_selection();
-                return;
-            }
-            Some(ActiveSelection {
-                gesture: Gesture::Dragging(drag),
-                ..
-            }) => *drag,
-            Some(_) => return,
+        let Some(ActiveSelection {
+            gesture: Gesture::Dragging(drag),
+            ..
+        }) = self.selecting
+        else {
+            return;
         };
         let Some(pointer) = drag.pointer.filter(|_| drag.left_row) else {
             return;
@@ -376,7 +364,7 @@ impl Transcript {
         let Some(drawn) = self.drawn_view() else {
             return;
         };
-        let (area, height) = (drawn.pointer, drawn.height);
+        let (viewed, area, height) = (drawn.viewed, drawn.pointer, drawn.height);
         let row = in_view(area, pointer).0;
         let rows = if row == 0 {
             -1
@@ -385,12 +373,11 @@ impl Transcript {
         } else {
             return;
         };
-        let cache = match drawn.viewed {
-            None => &self.root.cache,
-            Some(_) => &self.child.cache,
-        };
         let from = self.position();
-        let Some(to) = cache
+        let Some(to) = self
+            .panes
+            .of(viewed)
+            .cache
             .laid_out()
             .map(|layout| layout.hold(from, height, rows))
         else {
