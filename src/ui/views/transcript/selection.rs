@@ -1,0 +1,227 @@
+//! A selection over a [`TranscriptSnapshot`]: what a press and a drag take, the cells it covers
+//! and the text it copies.
+//!
+//! Derived from OpenAI Codex, `codex-rs/tui/src/transcript_view/selection.rs` and the unit
+//! boundaries of `text_selection.rs` at commit af74524125 (Apache-2.0, see `LICENSE-CODEX`).
+//! Modified for Miso: an end names a line and a character of an entry, a word or a line stays
+//! within one logical line, and the view's position is passed in. Tables, bidi, links, keyboard
+//! motions and the clipboard are left out.
+
+use super::cache::TranscriptCache;
+use super::position::{Placed, Position, TranscriptLayout};
+use super::snapshot::TranscriptSnapshot;
+use super::text::TextLayout;
+use ratatui::layout::Rect;
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+
+/// What a press takes, and a drag extends by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SelectionUnit {
+    Character,
+    Word,
+    Line,
+}
+
+/// A place between two characters, ordered as they are drawn. The pinned Session and Verbosity
+/// keep the entries, and another width keeps their lines but cuts some of them shorter, so it
+/// counts characters of a line rather than an offset into the entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct End {
+    entry: usize,
+    line: usize,
+    character: usize,
+}
+
+pub(crate) struct Selection {
+    snapshot: TranscriptSnapshot,
+    unit: SelectionUnit,
+    /// The unit first pressed, and the unit under the pointer: both are selected, with all
+    /// between them.
+    origin: Range<End>,
+    head: Range<End>,
+}
+
+impl Selection {
+    /// A press at a cell of the view, as `(row, column)`. `None` when there is nothing to
+    /// select: an empty transcript, or a word or line pressed where there is no text.
+    pub(crate) fn start(
+        cache: &mut TranscriptCache,
+        snapshot: TranscriptSnapshot,
+        position: Position,
+        height: u16,
+        cell: (u16, u16),
+        unit: SelectionUnit,
+    ) -> Option<Self> {
+        let width = snapshot.width();
+        let layout = snapshot.lay_out(cache);
+        let hit = Hit::at(layout, width, position, height, cell, unit)?;
+        if unit != SelectionUnit::Character && !hit.on_text {
+            return None;
+        }
+        Some(Self {
+            snapshot,
+            unit,
+            origin: hit.range.clone(),
+            head: hit.range,
+        })
+    }
+
+    /// Drags to a cell of the view.
+    pub(crate) fn extend(
+        &mut self,
+        cache: &mut TranscriptCache,
+        position: Position,
+        height: u16,
+        cell: (u16, u16),
+    ) {
+        let width = self.snapshot.width();
+        let layout = self.snapshot.lay_out(cache);
+        if let Some(hit) = Hit::at(layout, width, position, height, cell, self.unit) {
+            self.head = hit.range;
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.span().is_empty()
+    }
+
+    /// The layout of the pinned Session, to draw in place of the live one.
+    pub(crate) fn lay_out<'cache>(
+        &self,
+        cache: &'cache mut TranscriptCache,
+    ) -> &'cache TranscriptLayout {
+        self.snapshot.lay_out(cache)
+    }
+
+    pub(crate) fn resize(&mut self, width: u16) {
+        self.snapshot.resize(width);
+    }
+
+    /// The selected cells of a view, relative to it, one rect for each row that has some.
+    pub(crate) fn highlighted(
+        &self,
+        cache: &mut TranscriptCache,
+        position: Position,
+        height: u16,
+    ) -> Vec<Rect> {
+        let span = self.span();
+        let width = self.snapshot.width();
+        let layout = self.lay_out(cache);
+        let top = layout.top(position, height);
+        (0..height)
+            .filter_map(|y| {
+                let (index, text_row) = layout.locate(top + usize::from(y));
+                if !(span.start.entry..=span.end.entry).contains(&index) {
+                    return None;
+                }
+                let text = &layout.entries()[index].entry.layout;
+                let cells = text.cells(text_row?, &offsets(text, index, &span));
+                let end = cells.end.min(width);
+                (cells.start < end).then(|| Rect::new(cells.start, y, end - cells.start, 1))
+            })
+            .collect()
+    }
+
+    /// The selected source: no gutters, padding or soft wraps, and a newline for each hard break
+    /// and blank row. `None` when that leaves nothing but newlines.
+    pub(crate) fn text(&self, cache: &mut TranscriptCache) -> Option<String> {
+        let span = self.span();
+        let layout = self.lay_out(cache);
+        let mut text = String::new();
+        let mut joins = false;
+        for index in span.start.entry..=span.end.entry {
+            let Placed { entry, gap, .. } = &layout.entries()[index];
+            if entry.layout.rows().is_empty() {
+                continue;
+            }
+            if std::mem::replace(&mut joins, true) {
+                text.extend(std::iter::repeat_n('\n', 1 + gap));
+            }
+            text.push_str(entry.layout.text(offsets(&entry.layout, index, &span)));
+        }
+        let text = text.trim_matches('\n');
+        (!text.is_empty()).then(|| text.to_string())
+    }
+
+    fn span(&self) -> Range<End> {
+        self.origin.start.min(self.head.start)..self.origin.end.max(self.head.end)
+    }
+}
+
+/// The part of an entry's text that is in `span`, which reaches the entry.
+fn offsets(text: &TextLayout, index: usize, span: &Range<End>) -> Range<usize> {
+    let offset = |end: End| text.offset_of(end.line, end.character);
+    let from = if index == span.start.entry {
+        offset(span.start)
+    } else {
+        0
+    };
+    let to = if index == span.end.entry {
+        offset(span.end)
+    } else {
+        text.offset_of(usize::MAX, 0)
+    };
+    from..to
+}
+
+/// What a cell of the view names.
+struct Hit {
+    /// The unit there: empty for a character, and where there is no text.
+    range: Range<End>,
+    /// Whether the cell is on a row's text or its gutter.
+    on_text: bool,
+}
+
+impl Hit {
+    fn at(
+        layout: &TranscriptLayout,
+        width: u16,
+        position: Position,
+        height: u16,
+        (row, column): (u16, u16),
+        unit: SelectionUnit,
+    ) -> Option<Self> {
+        if layout.entries().is_empty() {
+            return None;
+        }
+        let row = row.min(height.saturating_sub(1));
+        let (index, text_row) = layout.locate(layout.top(position, height) + usize::from(row));
+        let text = &layout.entries()[index].entry.layout;
+        let end = |offset| {
+            let (line, character) = text.line_of(offset);
+            End {
+                entry: index,
+                line,
+                character,
+            }
+        };
+        // A blank row between entries is the start of the one below.
+        let Some(text_row) = text_row else {
+            return Some(Self {
+                range: end(0)..end(0),
+                on_text: false,
+            });
+        };
+        // A row can fill the view, leaving no cell past its text to drag to.
+        let last_column = unit == SelectionUnit::Character && column >= width.saturating_sub(1);
+        let offset = text.offset_at(text_row, if last_column { u16::MAX } else { column });
+        let on_text = offset < text.offset_at(text_row, u16::MAX);
+        let (line, _) = text.line_of(offset);
+        let line = text.offset_of(line, 0)..text.offset_of(line, usize::MAX);
+        let range = match unit {
+            SelectionUnit::Word if on_text => text
+                .text(line.clone())
+                .split_word_bound_indices()
+                .map(|(at, word)| line.start + at..line.start + at + word.len())
+                .find(|word| word.contains(&offset))
+                .unwrap_or(offset..offset),
+            SelectionUnit::Character | SelectionUnit::Word => offset..offset,
+            SelectionUnit::Line => line,
+        };
+        Some(Self {
+            range: end(range.start)..end(range.end),
+            on_text,
+        })
+    }
+}

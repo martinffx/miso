@@ -26,3 +26,11 @@ export const Following = story('Latest');
 export const Held = story({ Reading: 9 });
 /** Held, and output arrived after that. */
 export const NewActivity = story({ Reading: 9 }, { initialHeldSince: sessions.toolCards.blocks });
+/** Text marked by a drag, over what was held at the press; output arrived since. */
+export const MouseSelection = story(
+  { Reading: 9 },
+  {
+    initialHeldSince: sessions.toolCards.blocks,
+    selection: { from: { row: 2, column: 8 }, to: { row: 5, column: 30 } },
+  },
+);

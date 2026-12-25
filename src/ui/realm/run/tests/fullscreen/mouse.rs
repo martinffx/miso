@@ -15,7 +15,7 @@ impl Poll<NoUserEvent> for Pointer {
 
 /// A mouse event as the Application delivers it, to the focused component and the subscribed
 /// ones.
-fn mouse(harness: &mut UiHarness, kind: MouseEventKind, column: u16, row: usize) {
+pub(super) fn mouse(harness: &mut UiHarness, kind: MouseEventKind, column: u16, row: usize) {
     let event = MouseEvent {
         kind,
         modifiers: KeyModifiers::NONE,
@@ -36,18 +36,18 @@ fn mouse(harness: &mut UiHarness, kind: MouseEventKind, column: u16, row: usize)
     harness.model.handle_event(messages);
 }
 
-const LEFT: MouseEventKind = MouseEventKind::Down(MouseButton::Left);
+pub(super) const LEFT: MouseEventKind = MouseEventKind::Down(MouseButton::Left);
 
-fn wheel_up(harness: &mut UiHarness, row: usize) {
+pub(super) fn wheel_up(harness: &mut UiHarness, row: usize) {
     mouse(harness, MouseEventKind::ScrollUp, 5, row);
 }
 
-fn wheel_down(harness: &mut UiHarness, row: usize) {
+pub(super) fn wheel_down(harness: &mut UiHarness, row: usize) {
     mouse(harness, MouseEventKind::ScrollDown, 5, row);
 }
 
 /// The number of the answer's line on the frame's first row.
-fn top_line(frame: &str) -> usize {
+pub(super) fn top_line(frame: &str) -> usize {
     let row = frame.lines().next().unwrap();
     row.split_whitespace()
         .last()

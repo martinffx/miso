@@ -1,27 +1,34 @@
 //! The Transcript Component: the Viewed Agent's whole Session over the area it is given, main's
 //! under the startup banner and a Subagent's under its prompt. Fullscreen Mode draws both, and
 //! keeps the bottom row for the follow control; Scrollback Mode draws a Subagent's alone.
+//! In Fullscreen Mode the mouse selects in it too (`mouse_selection`).
 
+mod mouse_selection;
+
+use self::mouse_selection::{Click, MouseSelection};
 use crate::agent::types::Session;
 use crate::identity::{same_map, same_vec_by};
+use crate::ui::realm::clipboard::SharedClipboard;
+use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{SubmissionSource, awaiting, child};
 use crate::ui::store::screen::{Keys, Screen, current};
 use crate::ui::store::turn::SessionTurns;
 use crate::ui::store::ui::{
     DisplayMode, UiAction, display_mode, inspected, phase, terminal_size, theme,
-    transcript_position, verbosity,
+    transcript_position, transcript_selected, verbosity,
 };
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::agent_header::{TickReprojectionMemo, session_needs_tick_reprojection};
 use crate::ui::views::transcript::cache::{TranscriptCache, TranscriptProps};
 use crate::ui::views::transcript::follow_control::FollowControl;
 use crate::ui::views::transcript::position::Position;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, Key, MouseButton, MouseEvent, MouseEventKind, NoUserEvent};
+use tuirealm::event::{Event, Key, NoUserEvent};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
@@ -33,14 +40,12 @@ use uuid::Uuid;
 const SCROLLBACK_PAGE: u16 = 10;
 /// Rows of the view a page keeps in sight in Fullscreen Mode.
 const PAGE_OVERLAP: u16 = 2;
-/// Rows one wheel event moves.
-const WHEEL_ROWS: isize = 3;
 
 /// It selects its props in its draw and reads its Position from the UI Store's transcript slice.
-/// It never has the keys: the Composer does, and the Application hands it the keys that scroll the
-/// transcript, PgUp and PgDn, and Enter, which follows the output once a message to the viewed
-/// child is sent. Home and End are the Composer's, so they never reach it. It is handed the mouse
-/// too, which answers to where the last draw put the view, whoever has the keys.
+/// It never has the keys: the Composer does, and the Application hands it every event. PgUp and
+/// PgDn scroll, and Enter follows the output once a message to the viewed child is sent; Home and
+/// End are the Composer's. The mouse answers to where the last draw put the view, whoever has the
+/// keys.
 pub(crate) struct Transcript {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
@@ -49,6 +54,11 @@ pub(crate) struct Transcript {
     child: Pane,
     /// What the last draw showed, or `None` when it showed no transcript.
     drawn: Option<Drawn>,
+    selecting: Option<MouseSelection>,
+    /// The last press in the view, which the next one may repeat.
+    last_click: Option<Click>,
+    clipboard: SharedClipboard,
+    clock: Clock,
 }
 
 /// What is kept for one of the two views between draws.
@@ -74,7 +84,10 @@ struct Drawn {
     viewed: Option<Uuid>,
     /// Rows of the transcript, without the follow control.
     height: u16,
-    session: Session,
+    /// What was laid out, which is what a press selects from.
+    props: TranscriptProps,
+    /// Whether a selection had pinned it, so that more may have arrived than it shows.
+    pinned: bool,
     /// The held Position the draw showed to the end, which the next Tick turns into `Latest`.
     reached_end: Option<Position>,
     /// Where the pointer reaches the view, follow control included; empty in Scrollback Mode and
@@ -92,7 +105,23 @@ impl Transcript {
             root: Pane::default(),
             child: Pane::default(),
             drawn: None,
+            selecting: None,
+            last_click: None,
+            clipboard: SharedClipboard::default(),
+            clock: system_clock(),
         }
+    }
+
+    /// Copies a selection to `clipboard`.
+    pub(crate) fn with_clipboard(mut self, clipboard: SharedClipboard) -> Self {
+        self.clipboard = clipboard;
+        self
+    }
+
+    /// Times clicks by `clock` instead of the wall clock.
+    pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Puts the startup banner over main's transcript.
@@ -129,6 +158,7 @@ impl Transcript {
     }
 
     /// Moves `rows` down, or up when negative, through what the last draw of this view showed.
+    /// Over a selection, or what one had pinned, it never follows: more may have arrived.
     fn scroll(&mut self, rows: isize) {
         let Some(drawn) = self.drawn_view().cloned() else {
             return;
@@ -141,29 +171,15 @@ impl Transcript {
         let Some(layout) = pane.cache.laid_out() else {
             return;
         };
-        let to = layout.scroll(from, drawn.height, rows);
+        let to = if drawn.pinned || self.ui.borrow().select(transcript_selected) {
+            layout.hold(from, drawn.height, rows)
+        } else {
+            layout.scroll(from, drawn.height, rows)
+        };
         if from == Position::Latest {
-            pane.held_since = Some(drawn.session);
+            pane.held_since = Some(drawn.props.session);
         }
         self.read_from(to);
-    }
-
-    /// The wheel over the view scrolls it, and a left press on the follow control follows.
-    fn point(&mut self, mouse: MouseEvent) {
-        let Some(drawn) = self.drawn_view() else {
-            return;
-        };
-        let at = (mouse.column, mouse.row).into();
-        let over = drawn.pointer.contains(at);
-        let on_control = drawn.control.is_some_and(|row| row.contains(at));
-        match mouse.kind {
-            MouseEventKind::ScrollUp if over => self.scroll(-WHEEL_ROWS),
-            MouseEventKind::ScrollDown if over => self.scroll(WHEEL_ROWS),
-            MouseEventKind::Down(MouseButton::Left) if on_control => {
-                self.read_from(Position::Latest);
-            }
-            _ => {}
-        }
     }
 
     /// Whether the Composer has the keys, so a key that reaches the Transcript too is its own: a
@@ -236,6 +252,11 @@ fn transcript_props(
 impl Component for Transcript {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
         self.drawn = None;
+        let modal = self.screen().modal_picker;
+        // A Modal and what covers the whole frame take the screen over.
+        if area.height == 0 || modal {
+            self.selecting = None;
+        }
         // Given no area while it is not shown.
         if area.height == 0 {
             return;
@@ -247,35 +268,63 @@ impl Component for Transcript {
         }
         let position = self.position();
         let theme = self.ui.borrow().select(theme);
-        let takes_pointer = fullscreen && !self.screen().modal_picker;
+        let takes_pointer = fullscreen && !modal;
+        let selected = self.ui.borrow().select(transcript_selected);
         let pane = match viewed {
             None => &mut self.root,
             Some(_) => &mut self.child,
         };
-        let Some(props) = transcript_props(&self.agent, &self.ui, viewed, &mut pane.needs_tick)
+        let Some(live) = transcript_props(&self.agent, &self.ui, viewed, &mut pane.needs_tick)
         else {
             return;
         };
-        let session = props.session.clone();
+        self.selecting = self
+            .selecting
+            .take()
+            .filter(|selecting| selecting.outlives(viewed, &live.session, selected));
+        let (props, pinned) = match &mut self.selecting {
+            Some(selecting) => (selecting.resize(live.width), true),
+            None => (live.clone(), false),
+        };
+        // A press that has selected nothing yet pins the view, and changes nothing else.
+        let selected = selected && pinned;
         // Fullscreen Mode keeps the bottom row for the follow control.
         let height = area.height - u16::from(fullscreen);
-        let layout = pane.cache.lay_out(props);
+        let layout = pane.cache.lay_out(props.clone());
         frame.render_widget(
             Paragraph::new(layout.rows(position, height)),
             Rect { height, ..area },
         );
         let held = position != Position::Latest;
-        let reached_end = held && !layout.more_below(position, height);
+        let at_end = !layout.more_below(position, height);
+        if let Some(selecting) = &self.selecting {
+            let reversed = Style::default().add_modifier(Modifier::REVERSED);
+            for cells in selecting.highlighted(&mut pane.cache, position, height) {
+                let cells = Rect {
+                    x: area.x + cells.x,
+                    y: area.y + cells.y,
+                    ..cells
+                };
+                frame.buffer_mut().set_style(cells, reversed);
+            }
+        }
         if !held {
             pane.held_since = None;
         }
         let pointer = if takes_pointer { area } else { Rect::default() };
         let mut clickable = None;
         if fullscreen {
-            let control = match &pane.held_since {
-                _ if !held || reached_end => FollowControl::Following,
-                Some(since) if new_output(since, &session) => FollowControl::NewActivity,
-                _ => FollowControl::BackToBottom,
+            let arrived = pane
+                .held_since
+                .as_ref()
+                .is_some_and(|since| new_output(since, &live.session));
+            // What arrives during a selection is not drawn, even at the end of what is.
+            let control = if arrived && (selected || (held && !at_end)) {
+                FollowControl::NewActivity
+            } else if held && !at_end {
+                FollowControl::BackToBottom
+            } else {
+                FollowControl::Following
             };
             let row = Rect {
                 y: area.y + height,
@@ -288,8 +337,10 @@ impl Component for Transcript {
         self.drawn = Some(Drawn {
             viewed,
             height,
-            session,
-            reached_end: reached_end.then_some(position),
+            props,
+            pinned,
+            // A selection holds the view wherever it is.
+            reached_end: (held && at_end && !selected).then_some(position),
             pointer,
             control: clickable,
         });
@@ -312,11 +363,18 @@ impl Component for Transcript {
 
 impl AppComponent<UiMsg, NoUserEvent> for Transcript {
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
+        self.settle_selection();
+        if matches!(ev, Event::Keyboard(_) | Event::Paste(_)) {
+            self.abandon_press();
+        }
         match ev {
-            // A key since that draw moved the Position, which the Tick then leaves alone.
             Event::Tick => {
+                self.tick_selection();
+                // A key since that draw moved the Position, which the Tick then leaves alone.
                 let reached_end = self.drawn_view().and_then(|drawn| drawn.reached_end);
-                if reached_end == Some(self.position()) {
+                if reached_end == Some(self.position())
+                    && !self.ui.borrow().select(transcript_selected)
+                {
                     self.read_from(Position::Latest);
                 }
             }

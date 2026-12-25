@@ -1,5 +1,5 @@
 //! The Mode Line Component: the active mode, or the Exit Confirmation prompt while it is armed, or
-//! how to select while the Agent List has the keys.
+//! how to select while the Agent List has the keys, or for a moment how a copy ended.
 
 use crate::identity::same_by_eq;
 use crate::ui::component::Memo;
@@ -8,9 +8,10 @@ use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{auto_approval, mode, yolo};
 use crate::ui::store::composer::DraftKind;
 use crate::ui::store::screen::{Keys, current};
-use crate::ui::store::ui::{exit_armed, key_hints, theme};
+use crate::ui::store::ui::{copy_notice, exit_armed, key_hints, theme};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::theme::UiTheme;
+use crate::ui::views::footer::{CopyOutcome, copy_outcome_line};
 use crate::ui::views::{ModeLineKeys, ModeLineProps};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -25,12 +26,13 @@ use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
 
-/// What the Mode Line shows: the selection hint while the Agent List has the keys, the shell hint
-/// while a Shell Draft is open, otherwise the Mode.
+/// What the Mode Line shows: how a copy just ended, the selection hint while the Agent List has
+/// the keys, the shell hint while a Shell Draft is open, otherwise the Mode.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ModeLineView {
     Select(UiTheme),
     Shell(UiTheme),
+    Copy(CopyOutcome, UiTheme),
     Mode(ModeLineProps),
 }
 
@@ -44,12 +46,14 @@ impl ModeLineView {
                 "  ! shell command (esc to exit)",
                 theme.accent_bold,
             )),
+            Self::Copy(outcome, theme) => copy_outcome_line(outcome, theme),
             Self::Mode(props) => props.line(),
         }
     }
 }
 
-/// Selector: what the Mode Line shows. While the Agent List has the keys it is the selection hint,
+/// Selector: what the Mode Line shows. A copy that just ended comes first, though not over an
+/// armed Exit Confirmation. While the Agent List has the keys it is the selection hint,
 /// and while a Shell Draft is open the shell hint. Otherwise
 /// the mode is the Session's once published (a blank mode changes nothing), the startup mode
 /// before that, and the Exit Confirmation is armed while `now` is inside its window and the draft
@@ -63,6 +67,18 @@ pub(crate) fn mode_line_props(
     theme: &UiTheme,
 ) -> ModeLineView {
     let agent = agent.borrow();
+    let draft = composer.borrow().draft().clone();
+    let (exit_armed, copied) = ui.borrow().select(|ui| {
+        (
+            exit_armed(ui, now, &draft),
+            copy_notice(ui, now).map(|result| result.outcome.clone()),
+        )
+    });
+    if let Some(outcome) = copied
+        && !exit_armed
+    {
+        return ModeLineView::Copy(outcome, theme.clone());
+    }
     if ui.borrow().select(|ui| current(&agent, ui).keys) == Keys::AgentList {
         return ModeLineView::Select(theme.clone());
     }
@@ -71,10 +87,7 @@ pub(crate) fn mode_line_props(
     }
     ModeLineView::Mode(ModeLineProps {
         mode: mode(&agent, startup_mode),
-        exit_armed: {
-            let draft = composer.borrow().draft().clone();
-            ui.borrow().select(|ui| exit_armed(ui, now, &draft))
-        },
+        exit_armed,
         keys: {
             let hints = ui.borrow().select(key_hints);
             ModeLineKeys {
@@ -90,7 +103,7 @@ pub(crate) fn mode_line_props(
 
 /// The Mode Line: selects its props from the stores in its draw and keeps its line in a `Memo`,
 /// so it is rebuilt only when the mode, the Shell Draft, the Exit Confirmation, Yolo Mode,
-/// `auto_approval` or the theme changes.
+/// `auto_approval`, the copy it reports or the theme changes.
 pub(crate) struct ModeLine {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
@@ -170,7 +183,11 @@ impl AppComponent<UiMsg, NoUserEvent> for ModeLine {
 mod tests {
     use super::*;
     use crate::ui::realm::components::prompt::system_clock;
-    use crate::ui::store::ui::{ActiveTheme, UiAction};
+    use crate::ui::store::ui::{
+        ActiveTheme, COPY_NOTICE_WINDOW, CopyId, CopyNotice, CopyResult, UiAction,
+    };
+    use std::sync::Mutex;
+    use std::time::Duration;
 
     fn composer() -> Shared<ComposerStore> {
         Shared::new(ComposerStore::new(Arc::default()))
@@ -249,6 +266,61 @@ mod tests {
             !Arc::ptr_eq(&line.current_line(), &armed),
             "a new theme rebuilds the line"
         );
+    }
+
+    #[test]
+    fn a_finished_copy_is_reported_until_its_window_ends_by_the_clock() {
+        let start = Instant::now();
+        let now = Arc::new(Mutex::new(start));
+        let ui = Shared::new(UiStore::default());
+        let composer = composer();
+        let read = Arc::clone(&now);
+        let mut line = ModeLine::new(
+            Shared::new(crate::ui::store::test_support::detached()),
+            ui.clone(),
+            composer.clone(),
+            "code".into(),
+            Arc::new(move || *read.lock().unwrap()),
+        );
+        let set = |at| *now.lock().unwrap() = at;
+        let finished = |outcome| {
+            UiAction::CopyFinished(CopyNotice {
+                result: CopyResult {
+                    id: CopyId(1),
+                    outcome,
+                },
+                at: start,
+            })
+        };
+        let mode = "  ⏵⏵ code mode (shift+tab to cycle)";
+
+        for (outcome, text) in [
+            (CopyOutcome::Copied, "  Copied to clipboard"),
+            (
+                CopyOutcome::SentToTerminal,
+                "  Sent to the terminal's clipboard",
+            ),
+            (
+                CopyOutcome::Failed("no\n\u{1b}[31mdisplay".into()),
+                "  Copy failed: no display",
+            ),
+        ] {
+            ui.borrow_mut().dispatch(finished(outcome));
+            set(start + COPY_NOTICE_WINDOW - Duration::from_millis(1));
+            assert_eq!(drawn(&mut line), text);
+            set(start + COPY_NOTICE_WINDOW);
+            assert_eq!(drawn(&mut line), mode);
+            set(start);
+        }
+
+        // The result of a copy shows over a hint, but never hides the way out.
+        composer.borrow_mut().edit("!", 1);
+        assert!(drawn(&mut line).contains("Copy failed"));
+        composer.borrow_mut().close_shell();
+        let draft = composer.borrow().draft().clone();
+        ui.borrow_mut()
+            .dispatch(UiAction::ArmExit { at: start, draft });
+        assert_eq!(drawn(&mut line), "  Press ctrl+c again to exit");
     }
 
     #[test]

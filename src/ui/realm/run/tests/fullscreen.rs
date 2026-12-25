@@ -10,6 +10,7 @@ use crate::ui::views::transcript::position::Position;
 use tuirealm::event::{Key, KeyModifiers};
 
 mod mouse;
+mod selection;
 
 const BACK: &str = "↓ Back to bottom";
 const NEW: &str = "New activity";

@@ -41,6 +41,7 @@ mod approval_queue;
 mod builtin_commands;
 mod child_composer;
 mod child_inspector;
+mod clipboard;
 mod command_picker;
 mod composer_history;
 mod file_reference;

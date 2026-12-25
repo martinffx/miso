@@ -2,7 +2,7 @@
 import { useMemo } from 'react';
 import { useAgentStore } from '../store/agent';
 import { useUiStore } from '../store/ui';
-import { isArmed, modeLineArmed } from '../views/footer';
+import { copyOutcomeLine, isArmed, modeLineArmed, type CopyOutcome } from '../views/footer';
 import { Line, Span } from '../tui/text';
 import type { ModeLineProps } from '../views/mode_line';
 
@@ -14,9 +14,13 @@ export function useModeLineProps(startupMode: string): ModeLineProps {
   return useMemo(() => ({ mode, exit_armed }), [mode, exit_armed]);
 }
 
-export function ModeLine({ startupMode = 'code' }: { startupMode?: string }) {
+/** `copy` stands for the UI Store's recent copy result, which a story seeds and never expires. */
+export function ModeLine({ startupMode = 'code', copy }: { startupMode?: string; copy?: CopyOutcome }) {
   const props = useModeLineProps(startupMode);
-  const spans = useMemo(() => modeLineArmed(props.mode, props.exit_armed), [props]);
+  const spans = useMemo(
+    () => (copy && !props.exit_armed ? copyOutcomeLine(copy) : modeLineArmed(props.mode, props.exit_armed)),
+    [props, copy],
+  );
   return (
     <Line>
       {spans.map((span, i) => (

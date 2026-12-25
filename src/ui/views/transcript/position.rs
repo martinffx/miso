@@ -69,11 +69,12 @@ pub(super) struct Entry {
     pub(super) layout: Arc<TextLayout>,
 }
 
-struct Placed {
-    entry: Entry,
+pub(super) struct Placed {
+    pub(super) entry: Entry,
     /// The row of the whole transcript where the entry, blank row included, starts.
-    top: usize,
-    gap: usize,
+    pub(super) top: usize,
+    /// The blank rows above the entry's text.
+    pub(super) gap: usize,
 }
 
 impl Placed {
@@ -113,6 +114,19 @@ impl TranscriptLayout {
         self.entries.iter().map(|placed| &placed.entry.layout)
     }
 
+    /// The entries, in drawn order.
+    pub(super) fn entries(&self) -> &[Placed] {
+        &self.entries
+    }
+
+    /// The entry holding `row`, and the row of its text there, `None` for the blank row above it.
+    /// A row past the last is past the text of the last entry. The layout must not be empty.
+    pub(super) fn locate(&self, row: usize) -> (usize, Option<usize>) {
+        let index = self.index_at(row);
+        let Placed { top, gap, .. } = self.entries[index];
+        (index, (row - top).checked_sub(gap))
+    }
+
     /// The rows a view `height` tall shows at `position`.
     pub(crate) fn rows(&self, position: Position, height: u16) -> Vec<Line<'static>> {
         let top = self.top(position, height);
@@ -142,6 +156,14 @@ impl TranscriptLayout {
         }
     }
 
+    /// [`Self::scroll`], but stopping at the end without following: the view is held whatever it
+    /// shows.
+    /// The layout must not be empty.
+    pub(crate) fn hold(&self, position: Position, height: u16, rows: isize) -> Position {
+        let row = self.top(position, height).saturating_add_signed(rows);
+        Position::Reading(self.anchor_at(row.min(self.end(height))))
+    }
+
     /// Whether there are rows under the view.
     pub(crate) fn more_below(&self, position: Position, height: u16) -> bool {
         self.top(position, height) < self.end(height)
@@ -152,7 +174,8 @@ impl TranscriptLayout {
         self.height.saturating_sub(usize::from(height))
     }
 
-    fn top(&self, position: Position, height: u16) -> usize {
+    /// The row of the whole transcript at the top of a view.
+    pub(super) fn top(&self, position: Position, height: u16) -> usize {
         let end = self.end(height);
         match position {
             Position::Latest => end,
@@ -168,11 +191,11 @@ impl TranscriptLayout {
             .saturating_sub(1)
     }
 
-    /// The anchor of a row above the end, so an entry holds it.
+    /// The anchor of a row no lower than the end, in a layout with entries.
     fn anchor_at(&self, row: usize) -> Anchor {
-        let index = self.index_at(row);
-        let Placed { entry, top, gap } = &self.entries[index];
-        let place = match (row - top).checked_sub(*gap) {
+        let (index, text_row) = self.locate(row);
+        let entry = &self.entries[index].entry;
+        let place = match text_row {
             None => Place::Above,
             Some(text_row) => {
                 let (line, character) = entry.layout.line_of(entry.layout.offset_at(text_row, 0));

@@ -3,17 +3,18 @@ import { sessions } from '../fixtures/sessions';
 import { AgentStoreProvider } from '../store/agent';
 import { initialUiState, UiStoreProvider, type UiState } from '../store/ui';
 import { Viewport } from '../tui/viewport';
+import type { CopyOutcome } from '../views/footer';
 import { ModeLine } from './mode_line';
 
 const meta: Meta = { title: 'components/Mode Line' };
 export default meta;
 
-const story = (ui: UiState): StoryObj => ({
+const story = (ui: UiState, copy?: CopyOutcome): StoryObj => ({
   render: () => (
     <AgentStoreProvider session={{ ...sessions.idle, mode: 'code' }}>
       <UiStoreProvider initial={ui}>
         <Viewport width={60}>
-          <ModeLine />
+          <ModeLine copy={copy} />
         </Viewport>
       </UiStoreProvider>
     </AgentStoreProvider>
@@ -23,3 +24,6 @@ const story = (ui: UiState): StoryObj => ({
 export const Mode = story(initialUiState);
 /** Armed with a far-off deadline so the story does not expire after 1.5 s. */
 export const ExitConfirmation = story({ ...initialUiState, exit: { Armed: { until: Date.now() + 1e12 } } });
+export const Copied = story(initialUiState, 'Copied');
+export const SentToTerminal = story(initialUiState, 'SentToTerminal');
+export const CopyFailed = story(initialUiState, { Failed: 'the last copy has not finished' });
