@@ -183,8 +183,9 @@ paste that would exceed it is rejected whole, leaving your draft and cursor alon
 **Status bar.** Under the Composer: `model  ⎇ branch  (+N,-M)`. The model is the last part
 of its Model ID (`openrouter/amazon/ergo-1.0` shows as `ergo-1.0`). The counts are
 tracked changes against `HEAD` (untracked files are not counted). The branch and
-counts hide on a detached `HEAD` or outside a repository. Git state refreshes at
-startup and when a turn ends, within `file_reference_git_timeout_ms`.
+counts hide on a detached `HEAD`, outside a repository, or in a folder you have not
+trusted while the sandbox is active. Git state refreshes at startup, on `/clear` and
+when a turn ends, within `file_reference_git_timeout_ms`.
 
 Against the right edge of the Status Bar sit the Session's context fill, token usage and
 cost: `72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42`. That is how many tokens the last
@@ -411,8 +412,9 @@ restricts them through AppArmor, so you may need to allow `bwrap` there. If the
 backend is missing or fails its check, shell calls run unsandboxed and the startup
 banner warns about it. The banner otherwise shows `sandbox: seatbelt (on)` or
 `sandbox: bubblewrap (prompt)`, and the unsandboxed warning when the mode is `off`.
-The banner shows the mode the session runs under: a mode saved in `/config` shows there once
-it applies, after `/reload` or a restart. Limits and design: [ADR-0018](adr/0018-os-native-shell-sandbox.md).
+The banner is printed once, at startup, and shows the mode the session runs under then. A mode
+saved in `/config` applies after `/clear`, `/reload` or a restart, which print no new banner in a
+running Miso. Limits and design: [ADR-0018](adr/0018-os-native-shell-sandbox.md).
 
 ## Approval prompts
 
@@ -712,7 +714,7 @@ the error "auto_approval disabled: set decision_model".
 
 `[sandbox] mode` (default `on`) sets how shell calls are sandboxed; see
 [The shell sandbox](#the-shell-sandbox). An unknown value logs a warning and uses
-`on`. It applies on restart.
+`on`. A change applies on `/clear`, `/reload` or restart.
 
 ### Warnings and logs
 
@@ -796,7 +798,8 @@ save fails, the tab shows a `Not saved: ...` banner.
 The form shows the saved defaults in `miso.toml`, which can differ from this run
 after `/model`, `/provider`, `/theme` or `/mode`, and from a resumed session. Theme,
 model, mode and reasoning effort apply at once. Max agents, log level, git timeout,
-the permission lists, the sandbox mode and the tool limits apply on restart. A field whose environment
+the permission lists and the tool limits apply on restart; the sandbox mode also applies on
+`/clear` or `/reload`. A field whose environment
 variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
 and read-only: its row says `set by VAR` and the tab shows a banner.
 `/theme`, `/model`, `/provider` and `/mode` save their pick as the Saved Default. If an env var locks the key (mode has no env lock) or no config is loaded, the pick applies for the session only and nothing is saved or reported. Shift-Tab mode cycling stays session-only.
