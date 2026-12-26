@@ -4,6 +4,7 @@
 
 Accepted. Amends [ADR-0001](0001-approved-unsandboxed-shell-execution.md) (Shell Calls are sandboxed by default; an approved call no longer always runs with Miso's full authority), [ADR-0004](0004-shell-permission-rules.md) (Permission Rules apply only to gated calls and never approve an Unsandboxed Request) and [ADR-0005](0005-workspace-boundary-guard.md) (the Workspace Guard is skipped for sandboxed calls in `on` mode). Builds on [ADR-0003](0003-type-driven-simplification-and-file-size.md), [ADR-0008](0008-event-driven-layered-architecture.md) and [ADR-0016](0016-auto-approval-by-a-decision-model.md).
 Amended by [ADR-0022](0022-mcp-servers.md): MCP servers and their calls are outside the Sandbox, whatever the Sandbox Mode, and an MCP call is gated by MCP Rules, Yolo Mode and approval in every mode. Like the `read`, `write` and `edit` tools, they are not covered by it.
+Amended 2026-12-26: User Shell Calls are outside the Sandbox, because the user typed them (see the last Decision item).
 
 ## Context
 
@@ -25,6 +26,7 @@ Under ADR-0001 an approved Shell Call runs with Miso's full OS authority and env
 - **Yolo Mode.** [ADR-0017](0017-yolo-mode.md) still applies in every Sandbox Mode: a model call Yolo Mode refuses (unreadable, or outside the workspace) is refused before it is planned, sandboxed or not. It never prompts and never runs.
 - **Unavailable fallback.** If `bwrap` or `sandbox-exec` is missing or fails its probe (a real run of `true`, 5-second deadline), Shell Calls behave as in `off` and the startup banner warns that commands run unsandboxed. `MISO_REQUIRE_SANDBOX=1` makes that a startup error, for tests and CI.
 - **Denials are not interpreted.** A blocked command fails with its own stderr and exit code. The tool description lists the limits and tells the model to retry with `unsandboxed` and a reason.
+- **User Shell Calls are outside the Sandbox.** A `!` command is typed by the user, so it has their authority, as in their own shell: in every Sandbox Mode and either trust, in the root and in a Subagent, it runs unsandboxed with the full env and no prompt, as an approved Unsandboxed Request does. In the Sandbox it failed at ordinary work (a command that writes a linked worktree's git common dir) with nothing the user could approve. Who asked is the Agent's own `ToolOrigin`, set by how the call was scheduled, so nothing in a model's arguments or a stored Session selects it. The model's calls are planned as before. What changes for the user: a `!` command that runs workspace files a sandboxed call wrote (`!make`, a git hook) runs them unsandboxed, as their terminal would.
 - **Layering.** The backends are pure functions in `src/agent/tools/sandbox/`; only the probe and the spawn do IO. The UI never probes. It reads a `SandboxStatus` from the Protocol: from the Catalogs for the banner, and from each Snapshot, so it follows a fresh root after `/clear`.
 
 ## Considered Options

@@ -22,7 +22,7 @@ thread_local! {
     pub(super) static SEEN_SESSION: std::cell::RefCell<Option<Session>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(super) fn remember_feed(feed: FeedHandle) {
+pub(crate) fn remember_feed(feed: FeedHandle) {
     LAST_FEED.with(|last| *last.borrow_mut() = Some(feed.clone()));
     let mut follower = Follower::attach(feed);
     SEEN_SESSION.with(|seen| *seen.borrow_mut() = Some(follower.session()));

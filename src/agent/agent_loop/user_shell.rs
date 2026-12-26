@@ -1,6 +1,7 @@
 //! User Shell Calls in the loop: `Action::SubmitShell` records a User Turn holding a running
 //! `shell` Tool Item and runs it through the scheduler as user-requested work (ADR-0001), in any
-//! Mode and with no approval. The result settles the Tool Item and records the turn.
+//! Mode, with no approval and outside the Sandbox. The result settles the Tool Item and records
+//! the turn.
 
 use super::send_error;
 use crate::agent::live_session::LiveSession;
