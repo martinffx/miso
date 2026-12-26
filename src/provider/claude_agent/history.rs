@@ -282,9 +282,13 @@ fn tag(name: &str, body: &Value) -> String {
 
 /// `parts` and the current checklist, if there is one.
 fn message(parts: impl IntoIterator<Item = String>, projection: &PromptProjection) -> String {
+    // Only with todos: the text a process is given needs no message to close it.
+    let checklist = projection
+        .runtime_checklist_message()
+        .filter(|_| !projection.runtime_context().todos.is_empty());
     parts
         .into_iter()
-        .chain(projection.runtime_checklist_message())
+        .chain(checklist)
         .collect::<Vec<_>>()
         .join("\n\n")
 }

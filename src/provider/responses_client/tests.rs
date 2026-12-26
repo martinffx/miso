@@ -35,6 +35,7 @@ fn input_message(item: &ResponsesInputItem) -> &ResponsesInputMessage {
     message
 }
 
+mod closing_message;
 mod request_building;
 mod request_trace;
 mod response_event_parsing;
