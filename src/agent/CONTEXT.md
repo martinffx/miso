@@ -234,7 +234,7 @@ An MCP Server defined by a repo's `.mcp.json` and not by `miso.toml`. It starts 
 _Avoid_: Repo plugin, workspace server.
 
 **Project Server Decision**:
-The user's saved answer, per Workspace Root, on whether its Project Servers may start, for one exact version of the file: approved or declined. It applies in the running Session: the servers start or stop between turns, in every root on that folder. A changed file counts as unanswered, so Miso asks again and starts none until then. For a root the user marked untrusted, or HOME or a parent of it, none ever starts and Miso does not ask. Neither Yolo Mode nor Auto Approval answers it. It is separate from Directory Trust.
+The user's saved answer, per Workspace Root, on whether its Project Servers may start, for one exact version of the file: approved or declined. It applies in the running Session: the servers start or stop between turns, in every root on that folder. A changed file counts as unanswered, so Miso asks again and starts none until then. For a root the user marked untrusted, or an Untrustable one, none ever starts and Miso does not ask. Neither Yolo Mode nor Auto Approval answers it. It is separate from Directory Trust.
 _Avoid_: Directory Trust, repo trust.
 
 **Unsandboxed Request**:

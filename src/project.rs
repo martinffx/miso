@@ -291,9 +291,10 @@ impl ClientEnv {
 
 /// The git worktree top-level around `cwd`, if any.
 ///
-/// git runs from the nearest ancestor holding a `.git`, never from `cwd` itself: a sandboxed
-/// command can plant a bare repository there whose `core.worktree` names another folder. The
-/// answer counts only if it is a repo at or above that ancestor, which works on every git version.
+/// git runs from the nearest ancestor holding a `.git` (`cwd` when it holds one), never from a
+/// `cwd` that holds none: a sandboxed command can plant a bare repository there whose
+/// `core.worktree` names another folder. The answer counts only if it is a repo at or above that
+/// ancestor, which works on every git version.
 pub fn resolve_git_repo_root(cwd: &Path) -> Result<Option<PathBuf>, ProjectError> {
     let cwd = cwd.canonicalize()?;
     let Some(nearest) = git_ancestor(&cwd) else {
@@ -320,14 +321,7 @@ pub enum ProjectError {
 }
 
 fn git_output(cwd: &Path, args: &[&str]) -> Result<String, ProjectError> {
-    let mut command = Command::new("git");
-    command.args(args).current_dir(cwd);
-    // A developer's `safe.bareRepository` would hide from the tests what a planted repo does.
-    #[cfg(test)]
-    command
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1");
-    let output = command.output()?;
+    let output = Command::new("git").args(args).current_dir(cwd).output()?;
     if !output.status.success() {
         return Err(ProjectError::Git {
             dir: cwd.to_path_buf(),

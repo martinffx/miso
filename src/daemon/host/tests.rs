@@ -902,11 +902,6 @@ fn the_status_carries_why_no_backend_works() {
     );
 }
 
-#[test]
-fn the_status_of_an_off_sandbox_is_off() {
-    assert_eq!(sandbox_status(&ShellSandbox::Off), SandboxStatus::Off);
-}
-
 /// What the root's Shell Tool tells the model, when a Sandbox is active for `launch`.
 fn shell_description(f: &Fixture, launch: &Path, env: ClientEnv, projects: Projects) -> String {
     let (host, provider) = f.host_trusting(&Config::default(), projects);

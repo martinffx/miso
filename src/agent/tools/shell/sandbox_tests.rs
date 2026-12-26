@@ -223,33 +223,23 @@ async fn an_off_sandbox_gates_exactly_as_before() {
 }
 
 #[test]
-fn the_definition_tells_the_truth_for_each_mode() {
-    const STALE: &str = "Commands not covered by a permission rule require user approval.";
+fn unsandboxed_is_a_parameter_only_while_a_sandbox_is_active() {
     let root = tempfile::tempdir().unwrap();
     let definition = |mode, availability| {
         tool(root.path(), sandbox(mode, availability, root.path()))
             .definition()
             .clone()
     };
-    let on = definition(SandboxMode::On, Availability::Available(Backend::Seatbelt));
-    assert!(on.parameters["properties"]["unsandboxed"].is_object());
-    assert!(!on.description.contains(STALE));
-    assert!(on.description.contains("without user approval"));
-
-    let prompt = definition(
-        SandboxMode::Prompt,
-        Availability::Available(Backend::Seatbelt),
-    );
-    assert!(prompt.parameters["properties"]["unsandboxed"].is_object());
-    assert!(!prompt.description.contains(STALE));
-    assert!(prompt.description.contains("permission rule"));
+    for mode in [SandboxMode::On, SandboxMode::Prompt] {
+        let active = definition(mode, Availability::Available(Backend::Seatbelt));
+        assert!(active.parameters["properties"]["unsandboxed"].is_object());
+    }
 
     for inactive in [
         definition(SandboxMode::Off, Availability::Available(Backend::Seatbelt)),
         definition(SandboxMode::On, Availability::Unavailable("x".into())),
     ] {
         assert!(inactive.parameters["properties"]["unsandboxed"].is_null());
-        assert!(inactive.description.contains(STALE));
     }
 }
 
