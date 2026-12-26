@@ -9,6 +9,8 @@ use ratatui::style::{Color, Modifier};
 use std::sync::Arc;
 use tuirealm::event::{Event, KeyEvent, NoUserEvent};
 
+mod enter;
+
 const HINT: &str = "ctrl+n newer · ctrl+p older · enter stays · esc returns";
 
 /// An event as the Application delivers it, then the frame's Tick and the frame.
@@ -305,18 +307,6 @@ fn a_view_that_enter_leaves_held_reports_new_activity() {
 
     assert!(stayed.contains(NEW), "{stayed}");
     assert!(!stayed.contains("arrived meanwhile"), "{stayed}");
-}
-
-#[test]
-fn entering_with_nothing_new_at_the_end_follows_again() {
-    let mut harness = searchable();
-    open(&mut harness);
-    typed(&mut harness, "needle");
-
-    key(&mut harness, Key::Enter);
-    settle(&mut harness);
-
-    assert_eq!(position(&harness), Position::Latest);
 }
 
 #[test]

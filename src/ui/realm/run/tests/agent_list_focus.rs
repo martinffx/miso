@@ -288,3 +288,19 @@ fn an_empty_shell_draft_in_a_subagents_view_hides_the_message_placeholder() {
     let frame = harness.frame();
     assert!(!frame.contains("Message @"), "{frame}");
 }
+
+#[test]
+fn a_subagent_a_reattach_loses_leaves_its_row_to_the_next() {
+    let (mut harness, root_id, ids) = with_agents(&["Alpha", "Beta"]);
+    assert!(harness.frame().contains("Alpha"));
+
+    // A re-attach answers with a Snapshot that lists Beta alone.
+    let mut root = harness.sessions[&root_id].clone();
+    root.live_mut().put_child(harness.sessions[&ids[1]].clone());
+    harness.model.publisher.as_mut().unwrap().replace(&root);
+    let listed = harness.frame();
+
+    assert!(!listed.contains("Alpha"), "{listed}");
+    let next = frame_after(&mut harness, &[Key::Down, Key::Down]);
+    assert!(next.contains("Message @Beta"), "{next}");
+}

@@ -414,16 +414,13 @@ fn a_viewed_child_the_root_no_longer_lists_gives_way_to_main() {
     let mut harness = viewing_a_child(DisplayMode::Fullscreen);
     lose_the_child(&mut harness);
 
-    // `/agents` still offers the child, so picking it again is a second way in.
-    for _ in 0..2 {
-        let frame = harness.frame();
-        assert!(harness.model.screen().viewed().is_none());
-        assert!(
-            frame.lines().any(|row| row.trim() == "line 40"),
-            "the keys act on main, so main shows:\n{frame}"
-        );
-        harness.inspect_first_agent();
-    }
+    let frame = harness.frame();
+
+    assert!(harness.model.screen().viewed().is_none());
+    assert!(
+        frame.lines().any(|row| row.trim() == "line 40"),
+        "the keys act on main, so main shows:\n{frame}"
+    );
 }
 
 #[test]

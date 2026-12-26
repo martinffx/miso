@@ -37,7 +37,7 @@ const formatCost = ({ cost, cost_incomplete }: SessionUsage): string | null => {
 };
 
 export function lines({ id, usage }: ResumableSession): string[] {
-  const summary = [...LOGO, '', `Continue  miso --resume ${id}`];
+  const summary = [...LOGO, '', `Resume    miso --resume ${id}`];
   if (!isEmpty(usage)) {
     const { input, cached, output } = usage.tokens;
     const parts = [`↑${formatTokens(input)} ↓${formatTokens(output)}`, `⟳${formatTokens(cached)}`, formatCost(usage)];

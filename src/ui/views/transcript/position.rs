@@ -157,11 +157,16 @@ impl TranscriptLayout {
     }
 
     /// [`Self::scroll`], but stopping at the end without following: the view is held whatever it
-    /// shows.
+    /// shows. A held view whose top row stays put keeps its Position: a new anchor there would
+    /// read as a move, where a taller window has clamped the old one.
     /// The layout must not be empty.
     pub(crate) fn hold(&self, position: Position, height: u16, rows: isize) -> Position {
-        let row = self.top(position, height).saturating_add_signed(rows);
-        Position::Reading(self.anchor_at(row.min(self.end(height))))
+        let top = self.top(position, height);
+        let row = top.saturating_add_signed(rows).min(self.end(height));
+        if row == top && position != Position::Latest {
+            return position;
+        }
+        Position::Reading(self.anchor_at(row))
     }
 
     /// [`Self::hold`], moving no further than it takes to show `row` of the whole transcript.
