@@ -32,6 +32,7 @@ pub enum SettingKey {
     DecisionModel,
     AutoApproval,
     Fullscreen,
+    FlushOnExit,
     SandboxMode,
     ProjectTrust,
     McpServers,
@@ -112,6 +113,7 @@ impl std::fmt::Display for SettingKey {
             Self::DecisionModel => "decision_model",
             Self::AutoApproval => "auto_approval",
             Self::Fullscreen => "fullscreen",
+            Self::FlushOnExit => "flush_on_exit",
             Self::SandboxMode => "sandbox.mode",
             Self::ProjectTrust => "projects",
             Self::McpServers => "mcp.servers",
@@ -156,6 +158,7 @@ pub enum Setting {
     DecisionModel(Option<ModelId>),
     AutoApproval(bool),
     Fullscreen(bool),
+    FlushOnExit(bool),
     SandboxMode(SandboxMode),
     /// `[projects."<root>"] trust`: the Directory Trust decision for one Workspace Root.
     ProjectTrust(TrustKey, DirectoryTrust),
@@ -182,6 +185,7 @@ impl Setting {
             Self::DecisionModel(_) => SettingKey::DecisionModel,
             Self::AutoApproval(_) => SettingKey::AutoApproval,
             Self::Fullscreen(_) => SettingKey::Fullscreen,
+            Self::FlushOnExit(_) => SettingKey::FlushOnExit,
             Self::SandboxMode(_) => SettingKey::SandboxMode,
             Self::ProjectTrust(..) | Self::ProjectServers(..) => SettingKey::ProjectTrust,
             Self::McpServerEnabled(..) => SettingKey::McpServers,
@@ -209,6 +213,9 @@ pub struct SavedDefaults {
     /// Missing in an older Daemon's state.
     #[serde(default = "default_fullscreen")]
     pub fullscreen: bool,
+    /// Whether quitting Fullscreen Mode prints the transcript. Missing in an older Daemon's state.
+    #[serde(default)]
+    pub flush_on_exit: bool,
     pub sandbox_mode: SandboxMode,
     /// The Directory Trust decisions; absent in an older Daemon's state.
     #[serde(default)]
@@ -311,6 +318,10 @@ impl SavedDefaults {
             .get("fullscreen")
             .and_then(toml::Value::as_bool)
             .unwrap_or_else(default_fullscreen);
+        let flush_on_exit = table
+            .get("flush_on_exit")
+            .and_then(toml::Value::as_bool)
+            .unwrap_or(false);
         let sandbox_mode = SandboxMode::lenient(super::sandbox::raw_mode(table));
         Self {
             theme: text("theme").unwrap_or_default().to_owned(),
@@ -328,6 +339,7 @@ impl SavedDefaults {
             decision_model,
             auto_approval,
             fullscreen,
+            flush_on_exit,
             sandbox_mode,
             projects: super::trust::projects_from_file(table),
             project_servers: super::project_servers::decisions_from_file(table),
@@ -435,6 +447,7 @@ impl ConfigState {
             decision_model: None,
             auto_approval: false,
             fullscreen: default_fullscreen(),
+            flush_on_exit: false,
             sandbox_mode: SandboxMode::default(),
             projects: Projects::new(),
             project_servers: ProjectServerDecisions::new(),

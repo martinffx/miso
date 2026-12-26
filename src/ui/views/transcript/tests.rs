@@ -897,3 +897,29 @@ fn a_held_row_whose_turn_is_gone_is_not_held_by_the_banner() {
 
     view.assert_top(&session, held, "new 1");
 }
+
+#[test]
+fn every_row_is_the_whole_transcript_however_far_past_a_view_it_goes() {
+    let text = (1..=70_000)
+        .map(|line| format!("line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut session = Session::new();
+    session.turns_mut_for_test().push(answer(&text));
+    let mut cache = TranscriptCache::default();
+    cache.set_banner(vec![Line::from("banner")]);
+
+    let rows = cache.every_row(TranscriptProps {
+        session,
+        theme: default_theme(),
+        width: 80,
+        thinking_tick: 0,
+        verbosity: Verbosity::Quiet,
+        clock_secs: None,
+    });
+
+    assert_eq!(rows.len(), 70_001);
+    assert_eq!(rows[0].to_string(), "banner");
+    assert!(rows[1].to_string().contains("line 1"));
+    assert!(rows[70_000].to_string().contains("line 70000"));
+}

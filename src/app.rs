@@ -2,6 +2,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use ratatui::text::Line;
 use tokio::task::JoinHandle;
 
 use crate::agent::definitions::AgentCatalog;
@@ -14,6 +15,14 @@ use crate::ui::store::AgentStore;
 use crate::ui::store::ui::DisplayMode;
 use crate::ui::theme::UiTheme;
 use crate::ui::views::exit_summary::ResumableSession;
+
+/// What there is to print once the terminal is restored, in this order.
+pub(crate) struct AtQuit {
+    /// The rows of the transcript, when `flush_on_exit` asks for them.
+    pub(crate) transcript: Vec<Line<'static>>,
+    /// The root Session that can be resumed.
+    pub(crate) session: Option<ResumableSession>,
+}
 
 /// The UI for a run: the theme, the Agent Catalog the Picker lists and what the banner and panels
 /// show.
@@ -73,12 +82,12 @@ fn selection_metadata(
 }
 
 impl MisoUi {
-    /// Runs the UI until the user quits, then says which root Session can be resumed.
+    /// Runs the UI until the user quits, then says what there is to print.
     pub(crate) async fn run(
         self,
         agent: AgentStore,
         quit: Arc<std::sync::atomic::AtomicBool>,
-    ) -> io::Result<Option<ResumableSession>> {
+    ) -> io::Result<AtQuit> {
         let theme = self.theme;
         let selection_metadata = self.selection_metadata;
         let catalog = self.catalog;
@@ -87,7 +96,10 @@ impl MisoUi {
             runtime.set_agent_catalog(catalog);
             runtime.set_external_quit(quit);
             runtime.run()?;
-            Ok(runtime.resumable_session())
+            Ok(AtQuit {
+                transcript: runtime.exit_transcript(),
+                session: runtime.resumable_session(),
+            })
         })
         .await
         .map_err(|err| io::Error::other(err.to_string()))?
@@ -165,6 +177,7 @@ fn hard_exit_with(
     exit();
 }
 
+mod exit_flush;
 pub mod remote;
 #[cfg(test)]
 mod tests;

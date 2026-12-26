@@ -64,7 +64,7 @@ How `root.tsx` mirrors the Model: `SubmitComposer` becomes `Command::SubmitCompo
 
 ## Exit summary
 
-`components/Exit Summary` shows `views/exit_summary.ts`, the plain text the shell gets after quitting Fullscreen Mode (`src/app/remote.rs` prints it; there is no component). Scrollback Mode's resume hint is not mocked.
+`components/Exit Summary` shows `views/exit_summary.ts`, the plain text the shell gets after quitting Fullscreen Mode (`src/app/remote.rs` prints it; there is no component). With `flush_on_exit` on, `src/app/exit_flush.rs` prints the transcript above it, which is not mocked. Scrollback Mode's resume hint is not mocked.
 
 ## Screens
 

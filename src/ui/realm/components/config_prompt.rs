@@ -78,6 +78,7 @@ impl TabKey {
             | SettingKey::ReadRoots
             | SettingKey::DecisionModel
             | SettingKey::AutoApproval
+            | SettingKey::FlushOnExit
             | SettingKey::SandboxMode => Self::Permissions,
             // `ProjectTrust` also stands for the `.mcp.json` answer, which this tab sends, so a
             // failed save of either shows here. The trust setting has no row in `/config`.
@@ -411,6 +412,12 @@ impl ConfigPrompt {
                             on_off_name(saved.fullscreen).to_owned(),
                             Some("Applies the next time miso starts."),
                         ),
+                        setting(
+                            SettingKey::FlushOnExit,
+                            "flush on exit",
+                            on_off_name(saved.flush_on_exit).to_owned(),
+                            Some("Applies at quit, in fullscreen."),
+                        ),
                     ],
                     Vec::new(),
                 )
@@ -574,6 +581,11 @@ impl ConfigPrompt {
                 "fullscreen".into(),
                 on_off(Setting::Fullscreen),
                 on_off_name(saved.fullscreen).to_owned(),
+            ),
+            Field::Setting(SettingKey::FlushOnExit) => (
+                "flush on exit".into(),
+                on_off(Setting::FlushOnExit),
+                on_off_name(saved.flush_on_exit).to_owned(),
             ),
             Field::Setting(SettingKey::SandboxMode) => (
                 "sandbox".into(),

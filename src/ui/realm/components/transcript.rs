@@ -182,6 +182,15 @@ impl Transcript {
         self.panes.root.cache.set_banner(lines);
     }
 
+    /// All of main's rows, under the banner as it was first drawn, at the width and Verbosity in
+    /// force, whatever the view shows: what `flush_on_exit` prints.
+    pub(crate) fn exit_rows(&mut self) -> Vec<Line<'static>> {
+        let root = &mut self.panes.root;
+        transcript_props(&self.agent, &self.ui, None, &mut root.needs_tick)
+            .map(|props| root.cache.every_row(props))
+            .unwrap_or_default()
+    }
+
     fn position(&self) -> Position {
         self.ui.borrow().select(transcript_position)
     }

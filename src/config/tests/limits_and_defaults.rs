@@ -230,3 +230,14 @@ fn a_configured_agent_limit_is_kept() {
     let config: Config = toml::from_str("[agents]\nmax_concurrent = 4").unwrap();
     assert_eq!(config.agents.max_concurrent, 4);
 }
+
+#[test]
+fn flush_on_exit_is_off_when_nothing_says_otherwise() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "").unwrap();
+
+    let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
+
+    assert!(!loaded.saved.flush_on_exit);
+}

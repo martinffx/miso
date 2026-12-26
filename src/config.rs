@@ -350,6 +350,9 @@ struct RawConfig {
     #[serde(default = "default_fullscreen")]
     fullscreen: bool,
     /// Accepted and type-checked here; read through Saved Defaults.
+    #[serde(default, rename = "flush_on_exit")]
+    _flush_on_exit: bool,
+    /// Accepted and type-checked here; read through Saved Defaults.
     #[serde(default, rename = "sandbox")]
     _sandbox: sandbox::RawSandbox,
     #[serde(default)]

@@ -182,6 +182,7 @@ fn saved(model: &str, effort: Option<Effort>) -> Arc<ConfigState> {
         decision_model: None,
         auto_approval: false,
         fullscreen: crate::config::Config::default().fullscreen,
+        flush_on_exit: false,
         sandbox_mode: Default::default(),
         projects: Default::default(),
         project_servers: Default::default(),

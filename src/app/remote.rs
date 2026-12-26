@@ -9,12 +9,12 @@
 //! Session (its skills, agents, Modes, permission overview and Model, read from the Session's own
 //! Workspace Root), with the Client's own theme and settings from its config.
 
-use std::io;
+use std::io::{self, IsTerminal};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use super::{MisoUi, hard_exit, selection_metadata, shutdown_on_signals};
+use super::{MisoUi, exit_flush, hard_exit, selection_metadata, shutdown_on_signals};
 use crate::agent::live_session::{StartupSessionMode, stored_model};
 use crate::agent::protocol::AgentError;
 use crate::agent::types::LiveChange;
@@ -159,15 +159,24 @@ impl ClientApp {
         let mode = ui.selection_metadata.display_mode;
         let signals = shutdown_on_signals(quit.clone(), move || hard_exit(mode))?;
         let result = ui.run(store, quit).await;
-        signals.abort();
+        let (transcript, session, result) = match result {
+            Ok(at_quit) => (at_quit.transcript, at_quit.session, Ok(())),
+            Err(error) => (Vec::new(), None, Err(error)),
+        };
         // The terminal is restored by now, so this is seen.
-        if let Some(reason) = ended.reason() {
-            eprintln!("{reason}");
-        }
-        if let Some(session) = result? {
-            println!("{}", exit_text(mode, &session));
-        }
-        Ok(())
+        let mut out = io::stdout();
+        let styled = out.is_terminal();
+        exit_flush::print(
+            &mut out,
+            &mut io::stderr(),
+            styled,
+            &transcript,
+            ended.reason(),
+            session.map(|session| exit_text(mode, &session)),
+        );
+        // Only now, so that a second signal still ends a write that is stuck.
+        signals.abort();
+        result
     }
 }
 

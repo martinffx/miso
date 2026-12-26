@@ -97,6 +97,7 @@ fn saved_defaults_ignore_env_overrides() {
             decision_model: None,
             auto_approval: false,
             fullscreen: settings::default_fullscreen(),
+            flush_on_exit: false,
             sandbox_mode: SandboxMode::On,
             projects: Projects::new(),
             project_servers: Default::default(),
@@ -220,4 +221,16 @@ fn config_state_is_same_only_for_shared_arcs() {
     );
     assert_eq!(state, rebuilt);
     assert!(!state.same(&rebuilt));
+}
+
+#[test]
+fn saved_defaults_from_a_daemon_without_flush_on_exit_leave_it_off() {
+    let mut saved = load_state("flush_on_exit = true\n", &[]).unwrap().saved;
+    assert!(saved.flush_on_exit);
+    let mut wire = serde_json::to_value(&saved).unwrap();
+    wire.as_object_mut().unwrap().remove("flush_on_exit");
+
+    saved = serde_json::from_value(wire).unwrap();
+
+    assert!(!saved.flush_on_exit);
 }
