@@ -118,6 +118,7 @@ fn scrollback_child() {
     assert!(reports.is_none());
     assert!(on_thread("ui", || panic!("boom")));
     mark("<joined>");
+    flush();
 }
 
 struct Ran {
