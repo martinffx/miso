@@ -109,7 +109,9 @@ fn session_files(
 }
 
 /// The `.json` files of `dir` named by a Session id whose `.jsonl` beside them holds no complete
-/// commit (none, or one torn by a crash during import): v4/v5 records not imported yet.
+/// commit (none, or one torn by a crash during import): v4/v5 records not imported yet. A scan
+/// reads these before the logs: an import writes the log and then removes the record, so a Session
+/// another Client imports meanwhile is found in one or both, never in neither.
 fn unimported_records(
     dir: &Path,
     refused: Refused,
@@ -189,23 +191,7 @@ fn list_project(
         tracing::warn!(path = %path.display(), %error, "skipping a refused session file");
         Ok(())
     };
-    for (id, path) in session_files(dir, "jsonl", &skip)? {
-        if let Err(error) = repair_private_file(&path) {
-            tracing::warn!(path = %path.display(), %error, "skipping a session log that cannot be read");
-            continue;
-        }
-        if let Some(probe) = probe_root(&path, id)
-            && probe.has_turns
-            && wanted(&probe.origin)
-        {
-            listed.push(ListedSession {
-                id,
-                launch_directory: probe.origin.launch_directory().to_path_buf(),
-                title: probe.title,
-                updated_at: probe.last_at,
-            });
-        }
-    }
+    let mut records = Vec::new();
     for (id, path) in unimported_records(dir, &skip)? {
         match read_listed_record(&path, id, here) {
             Ok(record)
@@ -213,7 +199,7 @@ fn list_project(
                     && !record.session.turns().is_empty()
                     && wanted(&record.origin) =>
             {
-                listed.push(ListedSession {
+                records.push(ListedSession {
                     id,
                     launch_directory: record.origin.launch_directory().to_path_buf(),
                     title: record
@@ -233,6 +219,28 @@ fn list_project(
             ),
         }
     }
+    let mut logs = Vec::new();
+    for (id, path) in session_files(dir, "jsonl", &skip)? {
+        if let Err(error) = repair_private_file(&path) {
+            tracing::warn!(path = %path.display(), %error, "skipping a session log that cannot be read");
+            continue;
+        }
+        if let Some(probe) = probe_root(&path, id)
+            && probe.has_turns
+            && wanted(&probe.origin)
+        {
+            logs.push(ListedSession {
+                id,
+                launch_directory: probe.origin.launch_directory().to_path_buf(),
+                title: probe.title,
+                updated_at: probe.last_at,
+            });
+        }
+    }
+    // A record imported during the scan is in both; its log is the one to show.
+    records.retain(|record| logs.iter().all(|log: &ListedSession| log.id != record.id));
+    listed.extend(logs);
+    listed.extend(records);
     Ok(())
 }
 
@@ -402,21 +410,6 @@ impl SessionStore {
     pub fn latest(&self) -> Result<Option<StoredSession>, SessionStoreError> {
         let dir = self.project_dir();
         let mut candidates: Vec<(chrono::DateTime<chrono::Utc>, Candidate)> = Vec::new();
-        for (id, path) in session_files(&dir, "jsonl", &refuse)? {
-            match self.repair_for_read(&path, id) {
-                Err(SessionStoreError::NotFound { .. }) => {
-                    tracing::warn!(path = %path.display(), "skipping a session log that vanished");
-                    continue;
-                }
-                repaired => repaired?,
-            }
-            let Some(probe) = probe_root(&path, id) else {
-                continue;
-            };
-            if probe.origin.workspace_root() == self.origin.workspace_root() {
-                candidates.push((probe.last_at, Candidate::Log(id, path)));
-            }
-        }
         let mut failure = None;
         let mut unsupported = 0;
         for (id, path) in unimported_records(&dir, &refuse)? {
@@ -441,8 +434,25 @@ impl SessionStore {
                 candidates.push((record.updated_at, Candidate::Record(Box::new(record))));
             }
         }
-        // Stable: of equal times, a log (scanned first) wins over a record.
-        candidates.sort_by(|(a, _), (b, _)| b.cmp(a));
+        for (id, path) in session_files(&dir, "jsonl", &refuse)? {
+            match self.repair_for_read(&path, id) {
+                Err(SessionStoreError::NotFound { .. }) => {
+                    tracing::warn!(path = %path.display(), "skipping a session log that vanished");
+                    continue;
+                }
+                repaired => repaired?,
+            }
+            let Some(probe) = probe_root(&path, id) else {
+                continue;
+            };
+            if probe.origin.workspace_root() == self.origin.workspace_root() {
+                candidates.push((probe.last_at, Candidate::Log(id, path)));
+            }
+        }
+        // Of equal times, a log wins over the record it was imported from.
+        candidates.sort_by_key(|(at, candidate)| {
+            std::cmp::Reverse((*at, matches!(candidate, Candidate::Log(..))))
+        });
         for (_, candidate) in candidates {
             match candidate {
                 Candidate::Record(record) => return Ok(Some(*record)),
