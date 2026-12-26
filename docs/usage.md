@@ -499,6 +499,7 @@ message. A view that Enter in find left is the exception: it stays held even on
 the last page, with the row offering the way back, until you press Esc, click
 that row, scroll down to the end or send a message. A page is the height of the view less two rows, and the wheel moves
 three rows at a time. The wheel and the click also work while a prompt is shown.
+If Miso crashes, the report is [printed in the shell](#warnings-and-logs).
 
 Drag with the mouse to select text; double-click takes a word and triple-click a
 line. Drag onto the view's first or last row to scroll while you select. The
@@ -885,6 +886,13 @@ to `claude` over stdin and are not recorded.
 Prompt files, agent definitions and skills that Miso skips are reported as
 warnings in the startup banner and in the log. Skipped Instruction Files are
 logged only.
+
+A crash of [the fullscreen transcript](#the-fullscreen-transcript) is printed in
+the shell once the terminal is restored: the thread, the message and where in the
+code it happened, with a backtrace when `RUST_BACKTRACE=1` is set. It is logged
+as an error too. If only a background part of Miso crashes, the UI keeps running
+and the report is printed when you quit. A forced exit prints nothing, but the log
+still has the report.
 
 ### Tool limits
 

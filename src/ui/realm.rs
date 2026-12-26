@@ -2,6 +2,7 @@ mod agents;
 mod app;
 mod clipboard;
 mod components;
+mod crash;
 mod file_reference;
 mod git_probe;
 mod herdr_status;
@@ -14,6 +15,8 @@ mod submit;
 mod terminal;
 pub(crate) mod types;
 
+pub(crate) use crash::CrashReports;
+pub use crash::flush_log_with;
 pub(crate) use herdr_status::clear_if_herdr;
 pub use run::{LoadWarning, PermissionsOverview, Runtime, StartupSelectionMetadata};
 pub use slash::ModeCatalogEntry;

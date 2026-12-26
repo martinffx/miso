@@ -23,7 +23,7 @@ use crate::client::{Client, DetachedDaemon, Inbound, Seated};
 use crate::config::{Config, ModelNames, home_of};
 use crate::project::ClientEnv;
 use crate::protocol::{Catalogs, ClientMessage, OpenParams, OpenStart, Snapshot};
-use crate::ui::realm::LoadWarning;
+use crate::ui::realm::{CrashReports, LoadWarning};
 use crate::ui::store::AgentStore;
 use crate::ui::store::agent::remote::DaemonConnection;
 use crate::ui::store::ui::DisplayMode;
@@ -157,6 +157,8 @@ impl ClientApp {
         let quit = Arc::new(AtomicBool::new(false));
         // A signal ends the UI; the Session stays in the Daemon.
         let mode = ui.selection_metadata.display_mode;
+        // Declared before anything that can fail, so an early way out still reports.
+        let crash_reports = CrashReports::install(mode);
         let signals = shutdown_on_signals(quit.clone(), move || hard_exit(mode))?;
         let result = ui.run(store, quit).await;
         let (transcript, session, result) = match result {
@@ -174,6 +176,8 @@ impl ClientApp {
             ended.reason(),
             session.map(|session| exit_text(mode, &session)),
         );
+        // The reports of panics that left the UI running come last, where they are seen.
+        drop(crash_reports);
         // Only now, so that a second signal still ends a write that is stuck.
         signals.abort();
         result

@@ -83,3 +83,16 @@ fn the_display_mode_is_chosen_from_the_config() {
         assert_eq!(metadata.display_mode, mode);
     }
 }
+
+#[tokio::test]
+async fn a_panic_is_not_repeated_in_the_error_that_ends_fullscreen_mode() {
+    let error = tokio::task::spawn_blocking::<_, ()>(|| panic!("boom"))
+        .await
+        .unwrap_err();
+
+    let fullscreen = ui_stopped(&error, DisplayMode::Fullscreen).to_string();
+    let scrollback = ui_stopped(&error, DisplayMode::Scrollback).to_string();
+
+    assert_eq!(fullscreen, "the UI stopped on a panic");
+    assert!(scrollback.contains("boom"), "{scrollback}");
+}

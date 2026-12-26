@@ -153,6 +153,7 @@ fn init_tracing(config: &miso::config::Config, command: &miso::cli::Command) {
     let (non_blocking, guard) = tracing_appender::non_blocking(file);
 
     *TRACING_GUARD.lock().expect("tracing guard lock") = Some(guard);
+    miso::ui::realm::flush_log_with(flush_tracing);
 
     let layer = fmt::layer().with_writer(non_blocking).with_ansi(false);
     let layer = layer
