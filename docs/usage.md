@@ -377,11 +377,18 @@ hook) gives that file your full permissions.
 
 Inside the sandbox a command can write only in the Workspace Root, `/tmp`, `TMPDIR`,
 `~/.cache`,
-`~/Library/Caches` and cargo's registry, git checkouts and lock files. Inside the workspace, `.git` (and for a worktree its `gitdir:` target and
-the git common dir) and `.miso/` are read-only, and a missing `.git/` or `.miso/` cannot be created, so `git init` needs an
-unsandboxed request (on Linux an empty `.git/` or `.miso/` may appear, and it hides a real one created later until the root
-restarts). The root and its parent directories under a writable root such as `/tmp` cannot be renamed.
-The `write` and `edit` tools refuse those paths in every mode
+`~/Library/Caches` and cargo's registry, git checkouts and lock files. When the folder is a git
+checkout, it can also write every other checkout of the repo (the main checkout and each linked
+worktree, wherever they are), so **a command can change your other worktrees**. Bare repos,
+submodules and separate git dirs add nothing, and your home folder is never added. A worktree
+added while a session runs is covered from the next one, unless it lies inside a folder that is
+already writable; there its `.git` file is not yet read-only. In every writable checkout,
+`.git` (and for a worktree its `gitdir:` target and the git common dir) and `.miso/` are read-only,
+as is the folder git runs hooks from (`core.hooksPath`). A missing `.git/`, `.miso/` or hooks
+folder cannot be created, so `git init` needs an unsandboxed request (on Linux an empty one may
+appear, and it hides a real one created later until the root restarts). The root and its parent
+directories under a writable root such as `/tmp` cannot be renamed.
+The `write` and `edit` tools refuse the folder's own `.git` and `.miso/` in every mode
 (`.git` and `.miso` in any letter case); use the shell tool, with `unsandboxed` when a sandbox is active. While a sandbox is active, Miso's own git calls (branch, diff, file search) run only in a trusted folder and never look above the root, so a repo planted in a parent folder cannot run code through them; a git command you run yourself in a parent folder is not covered. It has no
 network except localhost in a trusted folder (on macOS the host's loopback, so local services are
 reachable; on Linux a private one, so they are not). Pathname Unix sockets are blocked on both

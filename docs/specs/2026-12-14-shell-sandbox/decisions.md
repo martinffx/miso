@@ -133,3 +133,10 @@ _Superseded by the user's Protected Paths decision below: every git write needs 
 - **Answer:** while a Sandbox is active (`on` or `prompt`), Miso runs its own git calls (the git status probe, file search's changed paths) only in a trusted Workspace Root. An untrusted or undecided root shows no git status until the user trusts it. With Sandbox Mode `off` or no backend, behaviour is unchanged.
 - **Why:** review round 4 reproduced that a repo planted in a parent folder becomes the Workspace Root on the next launch (launch discovery can't be hardened without breaking launches from a repo subdirectory), and Miso's startup git probe then ran its `core.fsmonitor`. The planted root is a new path, so it is undecided: the Trust Prompt names it before any git runs. This narrows the round 3 limit.
 - **Source:** user, Finish review round 4
+
+## User decision (2026-12-26): the whole repo is writable
+
+- **Answer (user):** in a trusted Workspace Root that is a git checkout, a sandboxed command may write anywhere in the repo: the main checkout and every linked worktree, whichever of them Miso was started in and wherever the worktrees are. No new setting; an untrusted root stays read-only. Every checkout keeps its `.git` data and `.miso/` read-only, and the hooks folder is read-only too. HOME, its ancestors and `/` are never added.
+- **Why:** in a linked worktree `bd` failed, because its database is in the main checkout's `.beads`.
+- **Choices made while building:** links are read as files and believed only when both ends agree; `git config` is run for `core.hooksPath`, `core.bare` and `core.worktree`, because includes and config scopes are git's to resolve; any doubt (unreadable config, no HOME) widens nothing. ADR-0018 lists the limits.
+- **Source:** user

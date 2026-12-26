@@ -138,7 +138,8 @@ impl Run {
                         },
                     )?,
                     Availability::Bubblewrap(program) => {
-                        bwrap::argv(policy, tmpdir, program, shell, cmd)
+                        let policy = policy.without_vanished_absent_dirs();
+                        bwrap::argv(&policy, tmpdir, program, shell, cmd)
                     }
                     Availability::Unavailable(_) => unreachable!("rejected above"),
                 };
