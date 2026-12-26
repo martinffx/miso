@@ -1,0 +1,1108 @@
+{
+  "feature": "workspace-crates",
+  "spec": "docs/specs/2026-12-26-workspace-crates/design.md",
+  "goal": "Split Miso into workspace crates so an edit rebuilds and tests only its own area, with no change in behaviour",
+  "start_conditions": [
+    "PRs #146, #147, #148, #149, #150, #152, #156 and #158 have merged",
+    "Re-check file paths against main first: the fullscreen work adds and moves UI files"
+  ],
+  "delivery": "One PR per phase, stacked, merged by rebase. From P5 on, compare timings after each phase and stop if the edit loop is fast enough.",
+  "spec_deviations": [
+    "miso-session is extracted right after miso-core, because tests of core, the client and the UI store use it",
+    "The UI application is two crates from the start, miso-ui-views (~28k lines) and miso-ui (~22k), because Find (#158) takes one crate past 50k; 14 crates in all"
+  ],
+  "preserved_behavior": [
+    "Session Logs, miso.toml, auth.json and the wire format stay byte-compatible; golden fixtures move unmodified",
+    "The Client and Daemon version check, --version, the banner and the build id in hello read as today, in dev and release builds",
+    "Every test still runs: it may move or change imports, but none is deleted or weakened",
+    "The Seatbelt and bubblewrap tests still run where they do today"
+  ],
+  "extraction_recipe": [
+    "1. Cut the wrong-way imports in place first, as their own commit, with make test passing.",
+    "2. git mv the modules, keeping their file layout.",
+    "3. While code still waits in src/, src/lib.rs re-exports the moved modules under their old paths as pub(crate) use. Remove an alias when its last user moves.",
+    "4. lib.rs keeps modules private and lists the public items; miso-core instead has public topic modules. The crate's Cargo.toml sets [lints] workspace = true.",
+    "5. Test helpers that other crates need become #[cfg(any(test, feature = \"test-support\"))]. Only dev-dependencies enable the feature.",
+    "6. A test that needs a higher crate moves up to it, or waits in src/ until that crate exists. Never add a dev-dependency cycle: the crate would be built twice, with types that do not match.",
+    "7. Checks: make lint; make test; test count not lower; cargo tree -e normal matches the spec's May import column; crate size in range; an empty commit recompiles no extracted crate; a new row in timings.md."
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Groundwork",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Record the baseline",
+          "depends_on": [],
+          "inputs": [
+            "design.md: Problem, Delivery",
+            "kache caches by content, so touching a file measures a cache restore"
+          ],
+          "description": "Add a script that, for the UI, the agent, a provider and core, makes a one-line code edit that differs on every run, runs that area's tests, restores the file through a trap and reports the median of three. It also times a build in a new worktree from a commit that changes one crate, with new content per run. Save the results and the test count to timings.md.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "scripts/time-crates.sh",
+              "docs/specs/2026-12-26-workspace-crates/timings.md"
+            ],
+            "modify": [],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Two runs of the script agree within 15%",
+              "Interrupting the script leaves the tree clean"
+            ],
+            "acceptance": [
+              "timings.md holds the baseline for all four areas, the new worktree and the test count"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "The binary supplies the build id",
+          "depends_on": [],
+          "inputs": [
+            "design.md: US-4, Rules",
+            "Cargo applies cargo:rustc-env to the whole package; it cannot be scoped to the binary"
+          ],
+          "description": "Only src/main.rs reads MISO_BUILD_COMMIT. It passes a parsed build version to the Client and the Daemon, which use it in HelloParams and HelloResult. The rebuild check for a new commit starts with T9, once a crate is extracted.",
+          "files": {
+            "reuse": [
+              "build.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/main.rs",
+              "src/protocol.rs",
+              "src/protocol/message.rs",
+              "src/client.rs",
+              "src/client/hello.rs",
+              "src/daemon/server.rs",
+              "src/app/remote.rs",
+              "src/cli.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "The build id assertion in tests/daemon.rs passes unmodified",
+              "Hello tests cover the Client and the Daemon side"
+            ],
+            "acceptance": [
+              "No library module reads MISO_BUILD_COMMIT",
+              "--version, the banner and hello read as before"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Component and View",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Rename the modules",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "design.md: UI: components, stores, application"
+          ],
+          "description": "Two commits so git follows the files. First ui/views, ui/component and ui/theme become ui/components; then ui/realm/components becomes ui/views. Ten files share a relative path across the two, such as transcript.rs, so an open UI branch must rebase onto the first commit and then the second, or its edits can land in the wrong file. Say so in the PR.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "src/ui/components.rs"
+            ],
+            "modify": [
+              "src/ui.rs",
+              "src/ui/views.rs",
+              "src/ui/realm.rs",
+              "src/ui/realm/components.rs"
+            ],
+            "delete": [
+              "src/ui/component.rs",
+              "src/ui/theme.rs"
+            ]
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "The full test suite passes with only path changes"
+            ],
+            "acceptance": [
+              "No behaviour or logic change in the diff"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Redefine the terms",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "design.md: glossary entries and the ADR-0014 amendment"
+          ],
+          "description": "Apply the glossary entries for Component, View and Props, and the dated ADR-0014 amendment. Bring the architecture guide, the AGENTS.md bullet and the miso-development skill in line. Older specs stay as written. If PR #146 has moved the skill, edit it at its new path.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/CONTEXT.md",
+              "docs/adr/0014-react-style-components-stores-and-a-frame-tick.md",
+              "docs/ui-architecture.md",
+              "AGENTS.md",
+              ".agent/skills/miso-development/references/ui-components.md",
+              ".agent/skills/miso-development/references/react-mapping.md",
+              ".agent/skills/miso-development/references/testing.md",
+              ".agent/skills/miso-development/references/anti-patterns.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Every file path named in the edited docs exists"
+            ],
+            "acceptance": [
+              "Outside docs/specs/, no doc calls the stateful part a Component"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "miso-core",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Move shared types down",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "design.md: Imports to cut first"
+          ],
+          "description": "Within the one crate, move into core-bound modules. From the session side: Seq, LogLine, ListedSession, SessionUpdate, stored_model, LOG_WRITE_FAILED. From the provider side: provider/types.rs, trait Provider, CredentialStatus, Readiness, the request-field constants and ReasoningField. From tools: tool/protocol.rs with trait Tool, tool/context.rs, ToolFailure and ReadArguments. Reading and writing logs, credentials and tool implementations stay where they are.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/session_store.rs",
+              "src/session_store/log.rs",
+              "src/session_store/lookup.rs",
+              "src/agent/live_session.rs",
+              "src/agent/live_session/attach.rs",
+              "src/agent/live_session/write_failure.rs",
+              "src/provider/types.rs",
+              "src/provider/trait_def.rs",
+              "src/provider/chat_client.rs",
+              "src/provider/responses_client.rs",
+              "src/auth.rs",
+              "src/config/providers.rs",
+              "src/agent/protocol.rs",
+              "src/tool.rs",
+              "src/tool/protocol.rs",
+              "src/tool/context.rs",
+              "src/tool/catalog.rs",
+              "src/tool/read.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Golden Session Log tests pass unmodified",
+              "Wire protocol tests pass unmodified"
+            ],
+            "acceptance": [
+              "No type changes its serialised form"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Cut core's behaviour dependencies",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "design.md: Imports to cut first"
+          ],
+          "description": "Command, the in-process envelope, moves to the agent; Action, which goes on the wire, stays. AgentDefinition::resolve and ChildSettings move to the agent; parsing definitions stays. Projection takes the eligible tool definitions instead of a ToolRegistry. WorkspaceResolver and ProtectedPaths move to core-bound modules.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/protocol.rs",
+              "src/agent/reload.rs",
+              "src/agent/definitions.rs",
+              "src/agent/projection.rs",
+              "src/agent/subagents.rs",
+              "src/tool/workspace.rs",
+              "src/agent/tools/sandbox/policy.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Projection, agent definition and workspace tests pass"
+            ],
+            "acceptance": [
+              "No core-bound module imports agent_loop, live_session, session_store, auth, agent::tools or what remains of tool"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Workspace version, lints and a plain build",
+          "depends_on": [],
+          "inputs": [
+            "design.md: Rules",
+            "release.yml stamps only the miso entry of Cargo.lock, so --locked would fail once other crates share its version"
+          ],
+          "description": "Add [workspace.package] version, and [workspace.lints] with mod_module_files and unreachable_pub. The root package adopts unreachable_pub last, in T25. Make release.yml stamp every Cargo.lock entry that inherits the version, and check scripts/release.sh. Add cargo check --workspace --locked to make lint: test builds enable test-support everywhere, so only a plain build catches production code that uses a test helper.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              ".github/workflows/release.yml",
+              "scripts/release.sh",
+              "Makefile"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "On a scratch copy, the stamp step then cargo build --locked succeeds and miso --version shows the stamped version"
+            ],
+            "acceptance": [
+              "make lint runs the plain build locally and in CI"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Sort core's tests and helpers",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "extraction_recipe in this file, steps 5 and 6"
+          ],
+          "description": "Still in one crate, move core-bound tests that need a higher module up to that module, and put helpers that other areas use behind test-support. Move the picker test in config/tests/limits_and_defaults.rs beside the picker (closes miso-ddca.18).",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "Cargo.toml",
+              "src/agent/replica/tests.rs",
+              "src/agent/types/baseline_tests.rs",
+              "src/agent/types/delegated_message.rs",
+              "src/agent/types/tests/session_validation.rs",
+              "src/agent/projection.rs",
+              "src/agent/projection/tests/user_shell_calls.rs",
+              "src/agent/definitions.rs",
+              "src/config/tests/limits_and_defaults.rs",
+              "src/config/tests/loading.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "The test count does not drop"
+            ],
+            "acceptance": [
+              "No core-bound test imports a higher module"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Extract miso-core",
+          "depends_on": [
+            "T7",
+            "T8"
+          ],
+          "inputs": [
+            "extraction_recipe in this file",
+            "design.md: Layout"
+          ],
+          "description": "Create crates/core with the Session types and rules, Action, permission rules, projection, Replica, config, project, prompt, instructions, skills, keymap, command, file and git helpers, model catalog and the types moved in T5 and T6. It exposes public topic modules, because it is shared vocabulary. Prompts and the model catalog fixture stay embedded.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/core/Cargo.toml",
+              "crates/core/src/lib.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/lib.rs"
+            ],
+            "delete": [
+              "src/agent/types.rs",
+              "src/agent/types/",
+              "src/config.rs",
+              "src/config/",
+              "src/project.rs",
+              "src/project/",
+              "src/keymap.rs",
+              "src/keymap/",
+              "src/model_catalog.rs",
+              "src/model_catalog/",
+              "src/prompt.rs",
+              "src/prompts/",
+              "src/skills.rs",
+              "src/instructions.rs"
+            ]
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Moved tests run in the new crate"
+            ],
+            "acceptance": [
+              "Every extraction_recipe check passes",
+              "miso-core depends on no miso crate"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Record the decision",
+          "depends_on": [
+            "T9"
+          ],
+          "inputs": [
+            "design.md: API Design, Trade-offs"
+          ],
+          "description": "New ADR for the crate layout and for when a seam gets a public trait. It reverses miso-xrq5. Amend ADR-0008, and update the build commands, documentation map and repo map.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "docs/adr/0023-workspace-crates.md"
+            ],
+            "modify": [
+              "docs/adr/0008-event-driven-layered-architecture.md",
+              "AGENTS.md",
+              ".agent/skills/miso-development/SKILL.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Every path named in the edited docs exists"
+            ],
+            "acceptance": [
+              "The ADR states the layout, the size range, the trait rule and the trade-offs"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "miso-session",
+      "tasks": [
+        {
+          "id": "T11",
+          "name": "Extract miso-session",
+          "depends_on": [
+            "T9"
+          ],
+          "inputs": [
+            "extraction_recipe in this file",
+            "Tests of core, the client and the UI store use SessionStore and LiveSession, so this comes before them"
+          ],
+          "description": "Create crates/agent/session with live_session, session_store and startup, plus the core tests that need a store. The test that uses accept_message goes to the agent.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/agent/session/Cargo.toml",
+              "crates/agent/session/src/lib.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/lib.rs",
+              "src/agent.rs"
+            ],
+            "delete": [
+              "src/agent/live_session.rs",
+              "src/agent/live_session/",
+              "src/session_store.rs",
+              "src/session_store/",
+              "src/startup.rs"
+            ]
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Golden fixtures pass unmodified"
+            ],
+            "acceptance": [
+              "Every extraction_recipe check passes",
+              "The public surface is LiveSession, FeedHandle, SessionStore, startup and their errors"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Client, UI components and UI store",
+      "tasks": [
+        {
+          "id": "T12",
+          "name": "Extract miso-client",
+          "depends_on": [
+            "T11"
+          ],
+          "inputs": [
+            "extraction_recipe in this file"
+          ],
+          "description": "Create crates/daemon/client with protocol, client and SOCKET_FILE. Its tests may take miso-session as a dev-dependency.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/daemon/client/Cargo.toml",
+              "crates/daemon/client/src/lib.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/lib.rs",
+              "src/daemon.rs"
+            ],
+            "delete": [
+              "src/protocol.rs",
+              "src/protocol/",
+              "src/client.rs",
+              "src/client/"
+            ]
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Wire protocol and hello tests pass unmodified"
+            ],
+            "acceptance": [
+              "Every extraction_recipe check passes"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Separate stores from drawing",
+          "depends_on": [
+            "T4",
+            "T9"
+          ],
+          "inputs": [
+            "design.md: Imports to cut first"
+          ],
+          "description": "The UI Store holds a ThemeName from core and components turn it into colours. StreamSection leaves the store for the application. TurnSummary, SessionTurns and CurrentRun move to core. Verbosity, ExitConfirmation, CopyOutcome and the transcript Position go to core or the store by who reads them. The banner gets its own Props for load warnings and sandbox status, filled in by the application.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/ui/store/ui.rs",
+              "src/ui/store/ui/stream_section.rs",
+              "src/ui/store/turn.rs",
+              "src/ui/store/composer.rs",
+              "src/ui/components/banner.rs",
+              "src/ui/components/stream_section.rs",
+              "src/ui/components/footer.rs",
+              "src/ui/realm/run.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ThemeName",
+              "requirement": "The UI Store and the drawing code must not depend on each other",
+              "consumers": [
+                "config",
+                "UI Store",
+                "miso-ui-components"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "An unknown theme name still falls back to default",
+              "/theme preview, save and session-only behave as before",
+              "Frame tests pass"
+            ],
+            "acceptance": [
+              "ui/store and ui/components do not import each other",
+              "ui/components does not import the protocol"
+            ]
+          }
+        },
+        {
+          "id": "T14",
+          "name": "Extract miso-ui-components",
+          "depends_on": [
+            "T13"
+          ],
+          "inputs": [
+            "extraction_recipe in this file"
+          ],
+          "description": "Create crates/ui/components with ui/components. The code moves as it is; nothing is made more generic here.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/ui/components/Cargo.toml",
+              "crates/ui/components/src/lib.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/lib.rs",
+              "src/ui.rs"
+            ],
+            "delete": [
+              "src/ui/components.rs",
+              "src/ui/components/"
+            ]
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Component tests run in the new crate"
+            ],
+            "acceptance": [
+              "Every extraction_recipe check passes"
+            ]
+          }
+        },
+        {
+          "id": "T15",
+          "name": "Extract miso-ui-store",
+          "depends_on": [
+            "T12",
+            "T13"
+          ],
+          "inputs": [
+            "extraction_recipe in this file"
+          ],
+          "description": "Create crates/ui/store with the Agent, UI and Composer Stores and their Selectors. DaemonConnection becomes public. FakeConnection and store/test_support.rs go behind test-support.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/ui/store/Cargo.toml",
+              "crates/ui/store/src/lib.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/lib.rs",
+              "src/ui.rs",
+              "src/app/remote.rs"
+            ],
+            "delete": [
+              "src/ui/store.rs",
+              "src/ui/store/"
+            ]
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Store tests run over FakeConnection in the new crate"
+            ],
+            "acceptance": [
+              "Every extraction_recipe check passes",
+              "It does not depend on miso-ui-components"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "The UI application",
+      "tasks": [
+        {
+          "id": "T16",
+          "name": "Extract miso-ui-views",
+          "depends_on": [
+            "T14",
+            "T15"
+          ],
+          "inputs": [
+            "extraction_recipe in this file"
+          ],
+          "description": "Create crates/ui/views with ui/views and what it uses from ui/realm: types, layout's Measure, slash, submit, interrupt, clipboard (added by the fullscreen work), agents, file_reference and StartupSelectionMetadata.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/ui/views/Cargo.toml",
+              "crates/ui/views/src/lib.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/lib.rs",
+              "src/ui.rs",
+              "src/ui/realm.rs",
+              "src/ui/realm/layout.rs"
+            ],
+            "delete": [
+              "src/ui/views.rs",
+              "src/ui/views/",
+              "src/ui/realm/types.rs",
+              "src/ui/realm/submit.rs",
+              "src/ui/realm/interrupt.rs",
+              "src/ui/realm/agents.rs",
+              "src/ui/realm/file_reference.rs"
+            ]
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "View tests run in the new crate"
+            ],
+            "acceptance": [
+              "Every extraction_recipe check passes",
+              "No view imports the runtime"
+            ]
+          }
+        },
+        {
+          "id": "T17",
+          "name": "Extract miso-ui",
+          "depends_on": [
+            "T16"
+          ],
+          "inputs": [
+            "extraction_recipe in this file"
+          ],
+          "description": "Create crates/ui/app with the runtime, steps, layout, terminal and StreamSection. Its surface is one run function with its options. MisoTerminal stays inside.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/ui/app/Cargo.toml",
+              "crates/ui/app/src/lib.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/lib.rs",
+              "src/app.rs",
+              "src/app/remote.rs"
+            ],
+            "delete": [
+              "src/ui.rs",
+              "src/ui/realm.rs",
+              "src/ui/realm/"
+            ]
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "UiHarness tests run in the new crate"
+            ],
+            "acceptance": [
+              "Every extraction_recipe check passes",
+              "Running a view's tests after an edit to it compiles only miso-ui-views"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P7",
+      "name": "Providers",
+      "tasks": [
+        {
+          "id": "T18",
+          "name": "Add the Providers trait",
+          "depends_on": [
+            "T9"
+          ],
+          "inputs": [
+            "design.md: API Design",
+            "Provider returns impl Future, so it cannot be a trait object"
+          ],
+          "description": "Add Providers to core with an associated Provider type: get a provider by id, list credential statuses. It replaces the closures in ProviderSwitch and the loop's use of ProviderPool and ActiveProvider. The loop stays generic over its provider.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/core/src/providers.rs"
+            ],
+            "modify": [
+              "crates/core/src/lib.rs",
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/active_choice.rs",
+              "src/agent/agent_loop/review_outcomes.rs",
+              "src/agent/subagents.rs",
+              "src/provider/factory.rs",
+              "src/daemon/host.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Providers",
+              "requirement": "US-1: a provider edit must not rebuild the agent",
+              "consumers": [
+                "the agent loop",
+                "Subagents",
+                "auto approval"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Provider switch, auto approval and subagent tests pass over a fake Providers"
+            ],
+            "acceptance": [
+              "Production code in src/agent imports neither provider::factory nor auth"
+            ]
+          }
+        },
+        {
+          "id": "T19",
+          "name": "Extract miso-provider-http",
+          "depends_on": [
+            "T18"
+          ],
+          "inputs": [
+            "extraction_recipe in this file"
+          ],
+          "description": "Create crates/provider/http with the Responses and Chat clients, openai, openrouter, SSE, HTTP errors and auth. Tests that use the factory wait in src/.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/provider/http/Cargo.toml",
+              "crates/provider/http/src/lib.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/lib.rs",
+              "src/provider.rs",
+              "src/provider/factory.rs",
+              "src/cli.rs"
+            ],
+            "delete": [
+              "src/provider/chat_client.rs",
+              "src/provider/chat_client/",
+              "src/provider/responses_client.rs",
+              "src/provider/responses_client/",
+              "src/provider/openai.rs",
+              "src/provider/openai/",
+              "src/provider/openrouter.rs",
+              "src/provider/sse.rs",
+              "src/provider/http_errors.rs",
+              "src/auth.rs",
+              "src/auth/"
+            ]
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Mock server and OAuth tests run in the new crate"
+            ],
+            "acceptance": [
+              "Every extraction_recipe check passes"
+            ]
+          }
+        },
+        {
+          "id": "T20",
+          "name": "Extract miso-provider-claude",
+          "depends_on": [
+            "T18"
+          ],
+          "inputs": [
+            "extraction_recipe in this file"
+          ],
+          "description": "Create crates/provider/claude with claude_agent, over the existing claude-agent crate. FakeClaude goes behind test-support. History tests that drive the real loop wait in src/.",
+          "files": {
+            "reuse": [
+              "crates/claude-agent/"
+            ],
+            "create": [
+              "crates/provider/claude/Cargo.toml",
+              "crates/provider/claude/src/lib.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/lib.rs",
+              "src/provider.rs",
+              "src/provider/factory.rs"
+            ],
+            "delete": [
+              "src/provider/claude_agent.rs",
+              "src/provider/claude_agent/"
+            ]
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "FakeClaude tests run in the new crate"
+            ],
+            "acceptance": [
+              "Every extraction_recipe check passes"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P8",
+      "name": "Tools and agent",
+      "tasks": [
+        {
+          "id": "T21",
+          "name": "Extract miso-tools",
+          "depends_on": [
+            "T9"
+          ],
+          "inputs": [
+            "extraction_recipe in this file"
+          ],
+          "description": "Create crates/agent/tools with the rest of tool, agent/tools except the subagent tool, mcp and auto_approval. McpCaller and ReviewResolver become public. The sandbox tests' target_dir() must find the workspace target directory.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/agent/tools/Cargo.toml",
+              "crates/agent/tools/src/lib.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/lib.rs",
+              "src/agent.rs",
+              "src/agent/tools/sandbox.rs",
+              "src/agent/tools/subagent.rs"
+            ],
+            "delete": [
+              "src/tool.rs",
+              "src/tool/",
+              "src/mcp.rs",
+              "src/mcp/",
+              "src/agent/auto_approval.rs",
+              "src/agent/auto_approval/"
+            ]
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "With MISO_REQUIRE_SANDBOX=1 the Seatbelt tests run on macOS and the bubblewrap tests run in CI"
+            ],
+            "acceptance": [
+              "Every extraction_recipe check passes",
+              "No public item exposes an rmcp type"
+            ]
+          }
+        },
+        {
+          "id": "T22",
+          "name": "One entry point for a root",
+          "depends_on": [
+            "T18",
+            "T21"
+          ],
+          "inputs": [
+            "design.md: API Design"
+          ],
+          "description": "The agent takes a root's spec and returns a handle. The Daemon stops assembling LoopConfig, LoopWiring, RootServers and the tool registry.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "src/agent/agent_loop.rs",
+              "src/agent/agent_loop/mcp_servers.rs",
+              "src/daemon/host.rs",
+              "src/daemon/sessions.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Daemon host tests pass"
+            ],
+            "acceptance": [
+              "LoopConfig, LoopWiring and RootServers are not public"
+            ]
+          }
+        },
+        {
+          "id": "T23",
+          "name": "Extract miso-agent",
+          "depends_on": [
+            "T11",
+            "T12",
+            "T20",
+            "T22"
+          ],
+          "inputs": [
+            "extraction_recipe in this file"
+          ],
+          "description": "Create crates/agent/loop with the loop, Subagents, the subagent tool, materialization, submission parsing, the config owner and reload. The feed driver sits behind test-support, which turns on an optional miso-client dependency. The agent's own tests take miso-client and miso-provider-claude as dev-dependencies. Tests that use the provider factory wait in src/.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/agent/loop/Cargo.toml",
+              "crates/agent/loop/src/lib.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/lib.rs"
+            ],
+            "delete": [
+              "src/agent.rs",
+              "src/agent/"
+            ]
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Loop integration tests run in the new crate"
+            ],
+            "acceptance": [
+              "Every extraction_recipe check passes",
+              "No normal dependency on a provider crate or miso-client"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P9",
+      "name": "Daemon, ACP and finish",
+      "tasks": [
+        {
+          "id": "T24",
+          "name": "Extract miso-daemon and miso-acp",
+          "depends_on": [
+            "T19",
+            "T20",
+            "T23"
+          ],
+          "inputs": [
+            "extraction_recipe in this file"
+          ],
+          "description": "One commit each. crates/daemon/server takes the daemon, provider/factory.rs and the tests that waited in src/. crates/daemon/acp takes acp; its tests use the agent's test-support.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/daemon/server/Cargo.toml",
+              "crates/daemon/server/src/lib.rs",
+              "crates/daemon/acp/Cargo.toml",
+              "crates/daemon/acp/src/lib.rs"
+            ],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/lib.rs"
+            ],
+            "delete": [
+              "src/daemon.rs",
+              "src/daemon/",
+              "src/provider.rs",
+              "src/provider/",
+              "src/acp.rs",
+              "src/acp/"
+            ]
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Daemon host and ACP tests run in their crates"
+            ],
+            "acceptance": [
+              "Every extraction_recipe check passes",
+              "miso-acp has no normal dependency on session, agent, tools or a provider"
+            ]
+          }
+        },
+        {
+          "id": "T25",
+          "name": "Finish",
+          "depends_on": [
+            "T17",
+            "T24"
+          ],
+          "inputs": [
+            "design.md: User Stories"
+          ],
+          "description": "Remove the last aliases, so src/ is app wiring, CLI and main. Turn on unreachable_pub for the root package. Update the docs and CONTEXT.md paths. Record the final timings.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "Cargo.toml",
+              "Cargo.lock",
+              "src/lib.rs",
+              "src/main.rs",
+              "AGENTS.md",
+              "CONTEXT.md",
+              "docs/ui-architecture.md",
+              ".agent/skills/miso-development/SKILL.md",
+              "docs/specs/2026-12-26-workspace-crates/timings.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "tests/daemon.rs passes",
+              "cargo install --path . works",
+              "By hand: start, run a turn, resume an older Session"
+            ],
+            "acceptance": [
+              "Every crate is 10-50k lines apart from miso, miso-provider-claude, miso-client and claude-agent",
+              "US-1 to US-5 hold"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
