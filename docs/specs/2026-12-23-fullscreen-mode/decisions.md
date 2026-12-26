@@ -221,3 +221,15 @@ Corrections approved by the human before the run started, then Unattended Decisi
   - `transcript.find` loses its default key when the leader is F3, like `transcript.select`.
 - **Why:** Codex's rule wherever it has one that fits; otherwise the least that meets `design.md`, story 5.
 - **Source:** Loop batch 5
+
+## T15: Ctrl+N and Ctrl+P could step over matches not found yet
+
+- **Answer:** A step, wrapping included, goes only through text already searched; until then the key does nothing. "Once all is searched" in T15-T16 now means the text that way. A query over 1 KiB matches nothing, not 4 KiB.
+- **Why:** An entry is searched from its start, so the last match found so far may not be its last. With a 4 KiB query, streamed text took the whole step and the wait would never end.
+- **Source:** Finish review round 1, PR 5
+
+## T15: find counted text that the view cuts off
+
+- **Answer:** A match that starts past the right edge is not found. Only an entry with a cut row is searched again at another width. Copying still takes the whole row.
+- **Why:** `design.md`, story 5: "the text as drawn". At 80 columns a match late in a long shell command was counted with nothing lit.
+- **Source:** Finish review round 1, PR 5

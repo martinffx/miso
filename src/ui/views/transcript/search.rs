@@ -17,11 +17,12 @@ use unicode_segmentation::GraphemeCursor;
 /// and a mebibyte is read in about a second of frames.
 const STEP_BYTES: usize = 16 * 1024;
 
-/// A longer query matches nothing: a step also reads up to four times the query past its share.
-const QUERY_BYTES: usize = 4 * 1024;
+/// A longer query matches nothing: its reach, four times its folded form, must stay under a step,
+/// or streamed text would take all of it.
+const QUERY_BYTES: usize = 1024;
 
-/// The matches of a query. They are kept as entries and offsets, so another width needs no new
-/// search.
+/// The matches of a query. They are kept as entries and offsets, so another width needs a new
+/// search only where the view cuts a row off.
 #[derive(Default)]
 pub(crate) struct Search {
     query: String,
@@ -31,13 +32,15 @@ pub(crate) struct Search {
     entries: Vec<Searched>,
     /// The current match: its entry, and which of that entry's matches it is.
     current: Option<(EntryKey, usize)>,
+    /// The width of the view last stepped over.
+    width: u16,
 }
 
 impl Search {
-    /// One frame's work: follows the query and the layout, and searches more of the newest text
-    /// not yet searched. `true` when it chose a current match, the newest, which the view should
-    /// then reveal.
-    pub(crate) fn step(&mut self, query: &str, layout: &TranscriptLayout) -> bool {
+    /// One frame's work: follows the query and the layout, drawn `width` cells wide, and searches
+    /// more of the newest text not yet searched. `true` when it chose a current match, the newest,
+    /// which the view should then reveal.
+    pub(crate) fn step(&mut self, query: &str, layout: &TranscriptLayout, width: u16) -> bool {
         if query != self.query {
             *self = Self {
                 query: query.to_string(),
@@ -49,13 +52,13 @@ impl Search {
         if self.folded.is_empty() || query.len() > QUERY_BYTES || query.contains('\n') {
             return false;
         }
-        self.follow(layout);
+        self.follow(layout, width);
         let mut budget = STEP_BYTES;
         for entry in self.entries.iter_mut().rev() {
             if budget == 0 {
                 break;
             }
-            entry.search(&self.folded, &mut budget);
+            entry.search(&self.folded, width, &mut budget);
         }
         self.choose()
     }
@@ -77,8 +80,8 @@ impl Search {
         self.entries.iter().map(|e| e.matches.len()).sum()
     }
 
-    /// Moves to the next, newer match. It wraps to the oldest only once the search is finished,
-    /// as an older match may still be found.
+    /// Moves to the next, newer match, and from the newest round to the oldest. It stays put while
+    /// text on the way is not yet searched.
     pub(crate) fn next(&mut self) {
         self.walk(true);
     }
@@ -103,17 +106,20 @@ impl Search {
             return;
         }
         // Past the last entry that way, the walk comes round through this one.
-        let wraps = self.finished();
         let (older, rest) = self.entries.split_at(index);
-        let found = |entry: &&Searched| !entry.matches.is_empty();
+        // A match may still be found in text not yet searched, so a step stops there.
+        let stops = |entry: &&Searched| !entry.finished() || !entry.matches.is_empty();
         let other = if newer {
-            let round = older.iter().chain(&rest[..1]).filter(|_| wraps);
-            rest[1..].iter().chain(round).find(found)
+            let from = usize::from(entry.finished());
+            rest[from..]
+                .iter()
+                .chain(older)
+                .chain(&rest[..1])
+                .find(stops)
         } else {
-            let round = rest.iter().rev().filter(|_| wraps);
-            older.iter().rev().chain(round).find(found)
+            older.iter().rev().chain(rest.iter().rev()).find(stops)
         };
-        if let Some(entry) = other {
+        if let Some(entry) = other.filter(|entry| entry.finished()) {
             let nth = if newer { 0 } else { entry.matches.len() - 1 };
             self.current = Some((entry.key, nth));
         }
@@ -196,9 +202,11 @@ impl Search {
     }
 
     /// Takes the layout's entries, keeping what was found in those it already had.
-    fn follow(&mut self, layout: &TranscriptLayout) {
+    fn follow(&mut self, layout: &TranscriptLayout, width: u16) {
         let placed = layout.entries();
-        let unchanged = placed.len() == self.entries.len()
+        let old_width = std::mem::replace(&mut self.width, width);
+        let unchanged = old_width == width
+            && placed.len() == self.entries.len()
             && placed.iter().zip(&self.entries).all(|(placed, searched)| {
                 placed.entry.key == searched.key
                     && Arc::ptr_eq(&placed.entry.layout, &searched.layout)
@@ -217,6 +225,13 @@ impl Search {
                 let (key, layout) = (placed.entry.key, &placed.entry.layout);
                 match old.remove(&key) {
                     Some(mut searched) => {
+                        // What is cut off, and so what is found, goes by the width.
+                        if old_width != width
+                            && (searched.layout.overflows(old_width) || layout.overflows(width))
+                        {
+                            searched.matches.clear();
+                            searched.scanned = 0;
+                        }
                         searched.read(layout, overlap);
                         searched
                     }
@@ -307,8 +322,9 @@ impl Searched {
         self.layout = Arc::clone(layout);
     }
 
-    /// Searches on from `scanned`, through at most `budget` bytes of the text.
-    fn search(&mut self, query: &str, budget: &mut usize) {
+    /// Searches on from `scanned`, through at most `budget` bytes of the text, leaving out what a
+    /// view of `width` cells does not draw.
+    fn search(&mut self, query: &str, width: u16, budget: &mut usize) {
         let text = source(&self.layout);
         let from = self.scanned;
         if from == text.len() {
@@ -343,7 +359,9 @@ impl Searched {
             let after = spans.partition_point(|(_, source)| source.start < range.end);
             at = spans[..after].last().map_or(0, |(end, _)| *end);
             scanned = scanned.max(range.end);
-            self.matches.push(range);
+            if !self.layout.cut(range.start, width) {
+                self.matches.push(range);
+            }
         }
         self.scanned = scanned;
     }

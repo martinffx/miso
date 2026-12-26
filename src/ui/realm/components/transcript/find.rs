@@ -209,7 +209,10 @@ impl Transcript {
 
     /// One frame's share of the search, over the layout on screen.
     pub(super) fn tick_find(&mut self) {
-        let Some(viewed) = self.drawn_view().map(|drawn| drawn.viewed) else {
+        let Some((viewed, width)) = self
+            .drawn_view()
+            .map(|drawn| (drawn.viewed, drawn.props.width))
+        else {
             return;
         };
         let Doing::Finding(find) = &mut self.doing else {
@@ -218,7 +221,7 @@ impl Transcript {
         let Some(layout) = self.panes.of(viewed).cache.laid_out() else {
             return;
         };
-        if find.search.step(&find.query.text(), layout) {
+        if find.search.step(&find.query.text(), layout, width) {
             self.reveal_match();
         }
     }

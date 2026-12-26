@@ -24,6 +24,8 @@ pub(crate) struct TextLayout {
     rows: Vec<Line<'static>>,
     /// What each row of `rows` shows.
     sources: Vec<RowSource>,
+    /// The cells the longest row takes, gutter included.
+    widest: usize,
 }
 
 struct RowSource {
@@ -38,6 +40,7 @@ impl TextLayout {
         let mut line_starts = Vec::with_capacity(lines.len());
         let mut rows = Vec::new();
         let mut sources = Vec::new();
+        let mut widest = 0;
         for (index, line) in lines.iter().enumerate() {
             if index > 0 {
                 text.push('\n');
@@ -46,6 +49,8 @@ impl TextLayout {
             line_starts.push(start);
             text.push_str(&line.source());
             for row in line.mapped_rows(width) {
+                let cells = row.gutter_width + text[start..][row.source.clone()].width();
+                widest = widest.max(cells);
                 sources.push(RowSource {
                     column: row.gutter_width,
                     range: start + row.source.start..start + row.source.end,
@@ -58,6 +63,7 @@ impl TextLayout {
             line_starts,
             rows,
             sources,
+            widest,
         }
     }
 
@@ -114,6 +120,26 @@ impl TextLayout {
         }
         let cell = |column| u16::try_from(column).unwrap_or(u16::MAX);
         cells.map_or(0..0, |cells| cell(cells.start)..cell(cells.end))
+    }
+
+    /// Whether a view of `width` cells cuts a row off.
+    pub(super) fn overflows(&self, width: u16) -> bool {
+        self.widest > usize::from(width)
+    }
+
+    /// Whether the grapheme at `offset` is past the right edge of a view of `width` cells, or
+    /// across it, and so not drawn.
+    pub(super) fn cut(&self, offset: usize, width: u16) -> bool {
+        if !self.overflows(width) {
+            return false;
+        }
+        let row = self
+            .sources
+            .partition_point(|source| source.range.start <= offset)
+            .saturating_sub(1);
+        // The first grapheme that does not end inside the view, or the end of a row that fits.
+        let edge = self.offset_at(row, width);
+        offset >= edge && edge < self.source(row).end
     }
 
     /// The start of the grapheme drawn at a cell. A cell in the gutter gives the row's start, one
@@ -355,6 +381,32 @@ mod tests {
         assert_eq!(layout.cells(0, &(1..3)), 2..3);
         assert!(layout.cells(0, &(3..3)).is_empty());
         assert!(layout.cells(1, &(0..11)).is_empty());
+    }
+
+    #[test]
+    fn what_a_view_cuts_off_a_row_starts_past_its_right_edge() {
+        // The prefix is two cells and 日 is in cells 3 and 4.
+        let layout = TextLayout::new(
+            vec![
+                spans("> ", &["a日bcdefghi"]),
+                line("> ", true, "one two   three", Wrap::Word),
+            ],
+            12,
+        );
+
+        for (width, cut) in [(6, vec![]), (5, vec![4]), (4, vec![1, 4]), (3, vec![1, 4])] {
+            let found: Vec<usize> = [0, 1, 4]
+                .into_iter()
+                .filter(|offset| layout.cut(*offset, width))
+                .collect();
+            assert_eq!(found, cut, "width {width}");
+        }
+        // The third space, which the soft wrap dropped, is on a row that fits, whatever other rows
+        // do.
+        assert_eq!(layout.rows().len(), 3);
+        assert!(!layout.cut(22, 12));
+        assert!(layout.overflows(12));
+        assert!(!layout.overflows(13));
     }
 
     #[test]

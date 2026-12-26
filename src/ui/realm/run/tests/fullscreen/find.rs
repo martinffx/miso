@@ -358,8 +358,14 @@ fn an_entry_that_streams_stays_lit_and_is_walked_to() {
     // It changes after the last step and before the next draw.
     harness.model.update_published(|session| {
         let last = session.turns().len() - 1;
-        session.turns_mut_for_test()[last] =
-            assistant_turn("fresh needle and more", TurnStatus::Streaming);
+        let mut turns = session.turns_mut_for_test();
+        let Turn::Assistant(turn) = &mut turns[last] else {
+            panic!("not an Assistant Turn");
+        };
+        let Item::Response(response) = Arc::make_mut(&mut turn.items_mut_for_test()[0]) else {
+            panic!("not a response");
+        };
+        response.push_text_for_test(" and more");
     });
     harness.frame();
     ctrl(&mut harness, 'p');
@@ -742,6 +748,30 @@ fn a_height_of_four_shows_the_query_alone() {
     assert_eq!(count(&harness), "2/3");
 }
 
+#[test]
+fn a_match_the_window_cuts_off_is_not_counted() {
+    let path = format!("{}/needle.rs", "d".repeat(40));
+    let item = Item::Tool(ToolItem::fixture(
+        "read",
+        format!(r#"{{"path":"{path}"}}"#),
+        ToolItemStatus::Running,
+        None,
+    ));
+    let mut harness = searchable();
+    harness.model.update_published(|session| {
+        session
+            .turns_mut_for_test()
+            .push(assistant_turn_with_items(TurnStatus::Streaming, vec![item]));
+    });
+    harness.model.terminal.as_mut().unwrap().width = 40;
+    harness.frame();
+    open(&mut harness);
+
+    typed(&mut harness, "needle");
+
+    assert_eq!(count(&harness), "3/3", "{}", harness.last_frame());
+}
+
 /// A finished turn whose read output shows only in Verbose Mode.
 fn tool_turn(output: &str) -> Turn {
     let result =
@@ -765,5 +795,5 @@ fn a_terminal_that_shrinks_keeps_find() {
     harness.frame();
     ctrl(&mut harness, 'p');
 
-    assert!(finding(&harness));
+    assert_eq!(count(&harness), "2/3");
 }
