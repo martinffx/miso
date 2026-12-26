@@ -463,13 +463,202 @@ fn callback_listener_ignores_invalid_requests_until_valid_callback_arrives() {
         }
     });
 
-    let callback = wait_for_callback(listener, &state, "/auth/callback").unwrap();
+    let callback = wait_for_callback(
+        listener,
+        &state,
+        "/auth/callback",
+        Duration::from_secs(CALLBACK_TIMEOUT_SECS),
+    )
+    .unwrap();
     sender.join().unwrap();
 
     assert_eq!(
         callback,
         format!("http://localhost:{port}/auth/callback?code=good&state={state}")
     );
+}
+
+/// Closes `stream` with a reset instead of an orderly end.
+fn reset(stream: TcpStream) {
+    use std::os::fd::AsRawFd;
+    let linger = libc::linger {
+        l_onoff: 1,
+        l_linger: 0,
+    };
+    // SAFETY: the descriptor is open and `linger` is the type SO_LINGER reads.
+    let set = unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_LINGER,
+            (&raw const linger).cast(),
+            size_of::<libc::linger>() as libc::socklen_t,
+        )
+    };
+    assert_eq!(set, 0);
+}
+
+#[test]
+fn callback_listener_outlasts_an_empty_a_reset_and_a_silent_socket() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connect = || TcpStream::connect(("127.0.0.1", port)).unwrap();
+    // Spare connections: one is closed unused, one is reset, one stays open and says nothing.
+    drop(connect());
+    reset(connect());
+    let _silent = connect();
+    let mut valid = connect();
+    valid
+        .write_all(b"GET /auth/callback?code=good&state=expected HTTP/1.1\r\n\r\n")
+        .unwrap();
+
+    let callback = wait_for_callback(
+        listener,
+        "expected",
+        "/auth/callback",
+        Duration::from_secs(20),
+    )
+    .unwrap();
+
+    assert!(callback.contains("code=good"));
+}
+
+#[test]
+fn callback_listener_times_out_while_connections_keep_arriving() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Enough waiting requests that the listener never finds its queue empty.
+    let _waiting: Vec<_> = (0..20)
+        .map(|_| {
+            let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            stream.write_all(b"POST / HTTP/1.1\r\n\r\n").unwrap();
+            stream
+        })
+        .collect();
+    let mut valid = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    valid
+        .write_all(b"GET /auth/callback?code=late&state=expected HTTP/1.1\r\n\r\n")
+        .unwrap();
+
+    let err =
+        wait_for_callback(listener, "expected", "/auth/callback", Duration::ZERO).unwrap_err();
+
+    assert!(err.to_string().contains("timed out"), "{err}");
+}
+
+fn store_login(path: &Path, access: &str, refresh: &str) {
+    store_openai_oauth_record(
+        path,
+        access.to_string(),
+        refresh.to_string(),
+        1_000,
+        Some("acct-1".to_string()),
+    )
+    .unwrap();
+}
+
+fn refreshed_tokens(access: &str, refresh: Option<&str>) -> RefreshTokenResponse {
+    RefreshTokenResponse {
+        id_token: None,
+        access_token: access.to_string(),
+        refresh_token: refresh.map(str::to_string),
+        expires_in: Some(3600),
+    }
+}
+
+#[tokio::test]
+async fn a_logout_during_a_refresh_is_not_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    store_login(&path, "old-access", "old-refresh");
+
+    let err = refresh_oauth_record(
+        &path,
+        secret("old-refresh"),
+        "acct-1".to_string(),
+        1_000,
+        |_refresh| async {
+            let openai = crate::config::ProviderId::new("openai").unwrap();
+            crate::auth::remove_auth_records(&path, &openai).unwrap();
+            Ok(refreshed_tokens("new-access", None))
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(err, AuthError::MissingCredentials(_)), "{err}");
+    let store = load_auth_store(&path).unwrap();
+    assert!(store.get(OPENAI_OAUTH_PROVIDER).is_none());
+}
+
+#[tokio::test]
+async fn a_new_login_to_the_same_account_during_a_refresh_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    store_login(&path, "old-access", "old-refresh");
+
+    let err = refresh_oauth_record(
+        &path,
+        secret("old-refresh"),
+        "acct-1".to_string(),
+        1_000,
+        |_refresh| async {
+            store_login(&path, "other-access", "other-refresh");
+            Ok(refreshed_tokens("new-access", None))
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(err.to_string().contains("/restart"), "{err}");
+    let store = load_auth_store(&path).unwrap();
+    assert!(matches!(
+        store.get(OPENAI_OAUTH_PROVIDER),
+        Some(crate::auth::AuthRecord::OAuth { access, .. }) if access.expose_secret() == "other-access"
+    ));
+}
+
+#[tokio::test]
+async fn a_refresh_that_returns_a_blank_access_token_keeps_the_stored_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    store_login(&path, "old-access", "old-refresh");
+
+    let err = refresh_oauth_record(
+        &path,
+        secret("old-refresh"),
+        "acct-1".to_string(),
+        1_000,
+        |_refresh| async { Ok(refreshed_tokens("  ", None)) },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(matches!(err, AuthError::OAuth(_)), "{err}");
+    let store = load_auth_store(&path).unwrap();
+    assert!(matches!(
+        store.get(OPENAI_OAUTH_PROVIDER),
+        Some(crate::auth::AuthRecord::OAuth { access, .. }) if access.expose_secret() == "old-access"
+    ));
+}
+
+#[tokio::test]
+async fn a_refresh_that_returns_a_blank_refresh_token_keeps_the_one_it_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    store_login(&path, "old-access", "old-refresh");
+
+    let refreshed = refresh_oauth_record(
+        &path,
+        secret("old-refresh"),
+        "acct-1".to_string(),
+        1_000,
+        |_refresh| async { Ok(refreshed_tokens("new-access", Some(""))) },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(refreshed.refresh, secret("old-refresh"));
 }
 
 #[test]

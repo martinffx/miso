@@ -1,6 +1,11 @@
 use super::*;
 use crate::provider::types::{MicroUsd, ProviderUsage, TokenCounts};
 
+/// The event alone; `process_sse_messages` covers the usage beside it.
+fn parse_response_event(label: &str, data: &str) -> Result<Option<ProviderEvent>, ProviderError> {
+    super::parse_response_event(label, data).map(|(event, _)| event)
+}
+
 #[test]
 fn parse_response_event_maps_text_delta() {
     let event = parse_response_event(

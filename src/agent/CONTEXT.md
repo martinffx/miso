@@ -221,12 +221,20 @@ _Avoid_: Blocked path, deny list.
 The user's saved decision, per Workspace Root, on whether its Sandbox may write. A Trusted root gets the workspace-write Sandbox; an Untrusted or undecided one gets a read-only Sandbox with no network and only a private temp dir per call.
 _Avoid_: Permission, workspace trust, allow-list.
 
+**Trust Standing**:
+What Miso knows about a Workspace Root's Directory Trust: decided, undecided or Untrustable. Only a root decided as trusted acts as trusted.
+_Avoid_: Trust level, trust state.
+
+**Untrustable**:
+The Trust Standing of a Workspace Root that can never be trusted: HOME, a parent of it, `/`, or a path Miso cannot save a decision for. Miso never asks about it and ignores a saved decision.
+_Avoid_: Untrusted (the user's decision), forbidden.
+
 **Project Server**:
 An MCP Server defined by a repo's `.mcp.json` and not by `miso.toml`. It starts only when a Project Server Decision approves the file.
 _Avoid_: Repo plugin, workspace server.
 
 **Project Server Decision**:
-The user's saved answer, per Workspace Root, on whether its Project Servers may start, for one exact version of the file: approved or declined. It applies in the running Session: the servers start or stop between turns, in every root on that folder. A changed file counts as unanswered, so Miso asks again and starts none until then. For a root the user marked untrusted, or HOME or a parent of it, none ever starts and Miso does not ask. Neither Yolo Mode nor Auto Approval answers it. It is separate from Directory Trust.
+The user's saved answer, per Workspace Root, on whether its Project Servers may start, for one exact version of the file: approved or declined. It applies in the running Session: the servers start or stop between turns, in every root on that folder. A changed file counts as unanswered, so Miso asks again and starts none until then. For a root the user marked untrusted, or an Untrustable one, none ever starts and Miso does not ask. Neither Yolo Mode nor Auto Approval answers it. It is separate from Directory Trust.
 _Avoid_: Directory Trust, repo trust.
 
 **Unsandboxed Request**:
@@ -410,7 +418,7 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 - Open Provider Tool Items are valid only inside an active Assistant Turn. Approval states require stored approval facts, regardless of tool name.
 - Tool execution uses one registry, gate, and terminal result. Calls without approval requirements, including Shell Calls permitted by a Permission Rule and MCP calls permitted by an MCP Rule, can run during Provider streaming and while other calls await approval. The scheduler admits ready calls under the shared `concurrent_tools` limit; approval waits reserve neither capacity nor mutation targets. Same-target mutations never overlap, but Provider order is not an execution dependency.
 - Both File Reference and model-requested reads use the registered reader and gate. File References retain User Turn ownership and priority, and are never prompted.
-- A Session is stored as its Session Log. Opening a `miso-session-v4` or `miso-session-v5` file imports it into a new Session Log and removes the file, so older Miso builds can no longer open it. Files older than v4 are never migrated, rewritten, or deleted (pre-v1, deliberate break, precedent dd88d8d). `--continue` skips root files with a missing/unsupported format (warning) and resumes the newest readable; if none, it reports N older-miso sessions unsupported. `--resume <id>` on one fails with a clear error. Child files with an unsupported format, and unreadable child Session Logs, are skipped with a warning; `--continue` also skips an unreadable root Session Log with a warning. Valid tool results remain usable without a registered implementation.
+- A Session is stored as its Session Log. Opening a `miso-session-v4` or `miso-session-v5` file imports it into a new Session Log and removes the file, so older Miso builds can no longer open it. Files older than v4 are never migrated, rewritten, or deleted (pre-v1, deliberate break, precedent dd88d8d). `--continue` skips root files with a missing/unsupported format (warning) and resumes the newest readable; if none, it reports N older-miso sessions unsupported. `--resume <id>` on one fails with a clear error. Child files with an unsupported format, and unreadable child Session Logs, are skipped with a warning; `--continue` also skips an unreadable root Session Log or record with a warning. Valid tool results remain usable without a registered implementation.
 - A Session's `kind` (Root | Delegated) is required, so a child Session cannot load as a root.
 - Every request gets one reply, even one that changes nothing: accepted, rejected, or failed when its Session Events could not be appended to the Session Log. A retry with a known Request Id gets the original reply and changes nothing (after a restart it gets the original seqs without the outcome); after a restart this holds only when the request's effect reached the Session Log (a request that wrote no line, or ended Failed, is answered only by the live process).
 - The UI sees only the Replica folded from the Feed, so a version it skips loses nothing; a one-off outcome arrives once, as its request's Reply.

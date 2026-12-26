@@ -207,6 +207,29 @@ fn the_root_and_its_ancestors_under_a_write_root_are_self_bound_before_the_read_
 }
 
 #[test]
+fn the_ancestors_of_a_protected_path_outside_the_root_are_self_bound_under_a_write_root() {
+    // A worktree: the git common dir belongs to a checkout beside the root, both under /tmp.
+    let policy = SandboxPolicy::for_test("/tmp/ws/repo", &["/tmp"], &[], &[], None)
+        .with_protected_for_test(ProtectedPaths::for_test(&["/tmp/main/.git"], &[]));
+
+    let args = strings(&argv(
+        &policy,
+        None,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "true".as_ref(),
+    ));
+
+    let tmp = position(&args, &["--bind-try", "/tmp", "/tmp"]);
+    let main = position(&args, &["--bind-try", "/tmp/main", "/tmp/main"]);
+    let ro_git = position(
+        &args,
+        &["--ro-bind-try", "/tmp/main/.git", "/tmp/main/.git"],
+    );
+    assert!(tmp < main && main < ro_git);
+}
+
+#[test]
 fn a_missing_git_dir_gets_an_empty_read_only_directory() {
     let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], None)
         .with_protected_for_test(ProtectedPaths::for_test(&[], &["/r/.git", "/r/.miso"]));
@@ -230,6 +253,56 @@ fn a_missing_git_dir_gets_an_empty_read_only_directory() {
             "/r/.git",
         ],
     );
+}
+
+/// A missing mount point outside every write root, or in a read-only Protected Path, can't be
+/// made, and `bwrap` would abort the call.
+#[test]
+fn an_absent_dir_is_mounted_only_where_it_could_be_created() {
+    let policy = SandboxPolicy::for_test("/r", &["/r", "/tmp"], &[], &[], None)
+        .with_protected_for_test(ProtectedPaths::for_test(
+            &["/r/.miso"],
+            &["/tmp/gone/git", "/elsewhere/git", "/r/.miso/git"],
+        ));
+
+    let args = strings(&argv(
+        &policy,
+        None,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "true".as_ref(),
+    ));
+
+    position(&args, &["--tmpfs", "/tmp/gone/git"]);
+    assert!(!args.iter().any(|arg| arg == "/elsewhere/git"), "{args:?}");
+    assert!(!args.iter().any(|arg| arg == "/r/.miso/git"), "{args:?}");
+}
+
+/// `bwrap` cannot mount on a symlink: the call would abort once the target exists.
+#[test]
+fn a_linked_git_dir_is_mounted_by_its_target_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let (root, real) = (base.join("repo"), base.join("realgit"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, root.join(".git")).unwrap();
+    let dir = root.to_str().unwrap();
+    let policy = SandboxPolicy::for_test(dir, &[dir], &[], &[], None)
+        .with_protected_for_test(ProtectedPaths::of(&root));
+
+    let args = strings(&argv(
+        &policy,
+        None,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "true".as_ref(),
+    ));
+
+    let real = real.to_str().unwrap();
+    position(&args, &["--ro-bind-try", real, real]);
+    let link = root.join(".git").display().to_string();
+    assert!(!args.contains(&link), "{args:?}");
 }
 
 #[test]

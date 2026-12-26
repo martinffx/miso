@@ -33,8 +33,8 @@ struct RawShellInput {
 /// The longest Justification, in characters.
 const JUSTIFICATION_MAX_CHARS: usize = 500;
 
-/// Why a Shell Call must run outside the Sandbox: one line (control characters stripped), trimmed, non-empty and at most
-/// [`JUSTIFICATION_MAX_CHARS`] characters. Deserializing parses it, so a stored one is valid.
+/// Why a Shell Call must run outside the Sandbox: one line (each run of control characters is
+/// one space), trimmed, non-empty and at most [`JUSTIFICATION_MAX_CHARS`] characters. Deserializing parses it, so a stored one is valid.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Justification(String);
@@ -62,8 +62,12 @@ impl TryFrom<String> for Justification {
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         // One line, and nothing a terminal would act on: the user reads it on the approval.
-        let stripped: String = value.chars().filter(|c| !c.is_control()).collect();
-        let trimmed = stripped.trim();
+        let parts: Vec<&str> = value
+            .split(char::is_control)
+            .filter(|part| !part.is_empty())
+            .collect();
+        let line = parts.join(" ");
+        let trimmed = line.trim();
         if trimmed.is_empty() {
             return Err(JustificationError::Empty);
         }
@@ -78,6 +82,15 @@ impl Justification {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// The modes that sandbox calls: `Off` and a missing backend have no active Sandbox at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveMode {
+    /// Sandboxed without a prompt.
+    On,
+    /// Gated by the rules, then sandboxed.
+    Prompt,
 }
 
 /// Whether a Shell Call runs inside the Sandbox or the model asked to leave it (an
@@ -349,21 +362,29 @@ const SANDBOX_LIMITS: &str = " Commands run in a sandbox: they can write only in
 /// What the model is told in an untrusted folder, where the Sandbox is read-only.
 const UNTRUSTED_LIMITS: &str = " Commands run in a read-only sandbox: this folder is untrusted: nothing is writable except a private temp dir (`$TMPDIR`, emptied after each call); set `unsandboxed` with a reason for any other write. They have no network; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
 
-/// `sandbox_trust` is the Directory Trust of the active Sandbox: `Some` advertises `unsandboxed`
-/// and the Sandbox limits for it; `None` is what the definition was before the Sandbox.
+/// `sandbox` is the mode and Directory Trust of the active Sandbox: `Some` advertises
+/// `unsandboxed`, says when a call needs approval and states the Sandbox limits; `None` is what
+/// the definition was before the Sandbox.
 pub fn shell_tool_definition_with_limits(
     resolved_shell: &str,
     limits: &ToolLimits,
-    sandbox_trust: Option<DirectoryTrust>,
+    sandbox: Option<(ActiveMode, DirectoryTrust)>,
 ) -> Value {
+    let approval = match sandbox {
+        Some((ActiveMode::On, _)) => "Sandboxed commands run without user approval.",
+        Some((ActiveMode::Prompt, _)) => {
+            "Commands not covered by a permission rule require user approval, then run sandboxed."
+        }
+        None => "Commands not covered by a permission rule require user approval.",
+    };
     let mut description = format!(
-        "Execute a non-interactive command with {resolved_shell} -c from the Workspace Root. Commands not covered by a permission rule require user approval."
+        "Execute a non-interactive command with {resolved_shell} -c from the Workspace Root. {approval}"
     );
     let mut properties = json!({
         "command": { "type": "string", "description": format!("At most {} UTF-8 bytes after control-character normalization.", limits.shell_command_bytes) },
         "timeout_ms": { "type": "integer", "minimum": 1, "maximum": limits.shell_max_timeout_ms, "default": limits.shell_default_timeout_ms }
     });
-    if let Some(trust) = sandbox_trust {
+    if let Some((_, trust)) = sandbox {
         description.push_str(match trust {
             DirectoryTrust::Trusted => SANDBOX_LIMITS,
             DirectoryTrust::Untrusted => UNTRUSTED_LIMITS,
@@ -515,11 +536,20 @@ mod tests {
     }
 
     #[test]
-    fn a_justification_has_its_control_characters_stripped() {
-        let escape = Justification::try_from("\x1b[2J reason".to_owned()).unwrap();
-        assert!(!escape.as_str().contains('\x1b'));
-        let lines = Justification::try_from("a\r\nb".to_owned()).unwrap();
-        assert!(!lines.as_str().contains(['\r', '\n']));
+    fn a_justification_turns_each_run_of_control_characters_into_one_space() {
+        let read = |raw: &str| Justification::try_from(raw.to_owned()).unwrap();
+        assert_eq!(read("\x1b[2J reason").as_str(), "[2J reason");
+        assert_eq!(read("a\r\nb").as_str(), "a b");
+        assert_eq!(read("\n a\x07\x00\tb \n").as_str(), "a b");
+        // A stored one reads back unchanged.
+        let stored = read("a\r\nb");
+        assert_eq!(read(stored.as_str()), stored);
+        // The limit counts what is kept.
+        assert!(Justification::try_from(format!("{}\r\n\n", "x".repeat(500))).is_ok());
+        assert_eq!(
+            Justification::try_from(format!("{}\r\nx", "x".repeat(499))),
+            Err(JustificationError::TooLong)
+        );
         assert_eq!(
             Justification::try_from("\x1b\t\n\r".to_owned()),
             Err(JustificationError::Empty)
@@ -551,7 +581,7 @@ mod tests {
         let untrusted = shell_tool_definition_with_limits(
             "/bin/zsh",
             &ToolLimits::default(),
-            Some(DirectoryTrust::Untrusted),
+            Some((ActiveMode::On, DirectoryTrust::Untrusted)),
         );
         assert_eq!(
             untrusted["parameters"]["properties"]["unsandboxed"]["type"],
@@ -580,7 +610,7 @@ mod tests {
         let active = shell_tool_definition_with_limits(
             "/bin/zsh",
             &ToolLimits::default(),
-            Some(DirectoryTrust::Trusted),
+            Some((ActiveMode::On, DirectoryTrust::Trusted)),
         );
         assert_eq!(
             active["parameters"]["properties"]["unsandboxed"]["type"],

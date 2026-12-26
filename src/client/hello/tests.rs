@@ -3,6 +3,7 @@ use crate::protocol::{BUILD_ID, Incoming, MIN_SUPPORTED};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const SOON: Duration = Duration::from_secs(5);
 
@@ -205,8 +206,52 @@ fn a_daemon_that_only_ever_closes_is_given_up_on_at_the_patience() {
     assert!(matches!(error, ConnectError::Hello(_)), "{error}");
 }
 
+/// Each launch starts a Daemon that is gone, socket and all, when it closes its first
+/// connection.
+struct StartsVanishing {
+    socket: PathBuf,
+    launches: Arc<AtomicUsize>,
+}
+
+impl Launcher for StartsVanishing {
+    fn launch(&self) -> io::Result<()> {
+        self.launches.fetch_add(1, Ordering::SeqCst);
+        let listener = UnixListener::bind(&self.socket)?;
+        let socket = self.socket.clone();
+        thread::spawn(move || {
+            let accepted = listener.accept();
+            drop(listener);
+            std::fs::remove_file(socket).unwrap();
+            drop(accepted);
+        });
+        Ok(())
+    }
+}
+
 #[test]
-fn shutdown_daemon_greets_then_asks_the_daemon_to_shut_down() {
+fn one_connect_launches_at_most_one_daemon_however_often_it_retries() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let launches = Arc::new(AtomicUsize::new(0));
+    let target = Target {
+        launcher: Arc::new(StartsVanishing {
+            socket: socket.clone(),
+            launches: launches.clone(),
+        }),
+        patience: Duration::from_millis(300),
+        ..target_at(socket)
+    };
+
+    let error = Client::connect_greeted(&target)
+        .err()
+        .expect("never answered");
+
+    assert_eq!(launches.load(Ordering::SeqCst), 1);
+    assert!(matches!(error, ConnectError::NotStarted { .. }), "{error}");
+}
+
+/// Shuts down a Daemon of `build`, and gives the calls it was asked.
+fn shut_down(build: Build) -> Vec<ClientCall> {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("daemon.sock");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -217,12 +262,15 @@ fn shutdown_daemon_greets_then_asks_the_daemon_to_shut_down() {
         let mut calls = Vec::new();
         for _ in 0..2 {
             let mut line = String::new();
-            lines.read_line(&mut line).unwrap();
+            // A Client that gave up after the hello asks nothing more.
+            if lines.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
             let message = ClientMessage::parse(&line).unwrap();
             let result = match message.call {
                 ClientCall::Hello(_) => ServerResult::Hello(HelloResult {
-                    version: THIS_RELEASE.version.parse().unwrap(),
-                    min_supported: THIS_RELEASE.min_supported.parse().unwrap(),
+                    version: build.version.parse().unwrap(),
+                    min_supported: build.min_supported.parse().unwrap(),
                 }),
                 _ => ServerResult::Shutdown,
             };
@@ -235,14 +283,82 @@ fn shutdown_daemon_greets_then_asks_the_daemon_to_shut_down() {
 
     crate::client::shutdown_daemon_at(&target_at(socket)).unwrap();
 
-    let calls = daemon.join().unwrap();
+    daemon.join().unwrap()
+}
+
+fn assert_greeted_then_shut_down(calls: &[ClientCall]) {
     assert!(
-        matches!(
-            calls.as_slice(),
-            [ClientCall::Hello(_), ClientCall::Shutdown(_)]
-        ),
+        matches!(calls, [ClientCall::Hello(_), ClientCall::Shutdown(_)]),
         "{calls:?}"
     );
+}
+
+#[test]
+fn shutdown_daemon_greets_then_asks_the_daemon_to_shut_down() {
+    assert_greeted_then_shut_down(&shut_down(THIS_RELEASE));
+}
+
+#[test]
+fn a_daemon_too_old_to_talk_to_can_still_be_shut_down() {
+    assert_greeted_then_shut_down(&shut_down(TOO_OLD));
+}
+
+#[test]
+fn a_daemon_too_new_to_talk_to_can_still_be_shut_down() {
+    assert_greeted_then_shut_down(&shut_down(TOO_NEW));
+}
+
+/// Answers `hello` on `id` with a result this build cannot read.
+fn unreadable_hello(id: Uuid) -> String {
+    format!(r#"{{"jsonrpc":"2.0","id":"{id}","result":{{"Hello":{{"version":5}}}}}}"#)
+}
+
+#[test]
+fn a_hello_answer_that_cannot_be_read_fails_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        lines.read_line(&mut line).unwrap();
+        let id = ClientMessage::parse(&line).unwrap().id;
+        writeln!(&stream, "{}", unreadable_hello(id)).unwrap();
+        let _ = lines.read_line(&mut String::new());
+    });
+    let started = Instant::now();
+
+    let error = Client::connect_greeted(&target_at(socket))
+        .err()
+        .expect("unreadable");
+
+    assert!(started.elapsed() < SOON, "waited out the patience: {error}");
+    assert!(
+        matches!(&error, ConnectError::Hello(reason) if reason.contains("invalid type")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn an_unreadable_line_that_is_not_the_hello_answer_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        lines.read_line(&mut line).unwrap();
+        let id = ClientMessage::parse(&line).unwrap().id;
+        writeln!(&stream, "not json").unwrap();
+        writeln!(&stream, "{}", unreadable_hello(Uuid::new_v4())).unwrap();
+        let answer = ServerMessage::ok(id, ServerResult::Hello(HelloResult::ours()));
+        writeln!(&stream, "{}", serde_json::to_string(&answer).unwrap()).unwrap();
+        let _ = lines.read_line(&mut String::new());
+    });
+
+    Client::connect_greeted(&target_at(socket)).unwrap();
 }
 
 #[test]

@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tokio::net::{UnixListener, UnixStream};
+use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior};
@@ -35,6 +36,10 @@ use crate::provider::factory::ProviderPool;
 
 /// How long the Daemon stays up with no Client and no executing work.
 pub const IDLE_GRACE: Duration = Duration::from_secs(5 * 60);
+
+/// How long `acquire_lock` waits for a held lock, and how often it tries meanwhile.
+const LOCK_PATIENCE: Duration = Duration::from_secs(1);
+const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 /// The instance lock's file name in the runtime directory; the running Daemon holds it, so a second one cannot start.
 pub(crate) const LOCK_FILE: &str = "daemon.lock";
@@ -99,8 +104,38 @@ impl InstanceLock {
 
 /// Takes the instance lock in the user's runtime directory. `miso daemon` calls it before any
 /// other startup work, so a second Daemon fails before it resolves credentials or builds a Host.
+/// A held lock is retried for a moment: a stopping Daemon closes its connections before its lock
+/// goes, so the Client that lost it can have started this one already, and it launches only once.
 pub fn acquire_lock() -> io::Result<InstanceLock> {
-    InstanceLock::take(&runtime_dir())
+    take_within(&runtime_dir(), LOCK_PATIENCE)
+}
+
+fn take_within(dir: &Path, patience: Duration) -> io::Result<InstanceLock> {
+    let deadline = std::time::Instant::now() + patience;
+    loop {
+        match InstanceLock::take(dir) {
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(LOCK_RETRY);
+            }
+            taken => return taken,
+        }
+    }
+}
+
+/// How long a stopped Daemon's runtime gets to finish what it is writing.
+const EXIT_GRACE: Duration = Duration::from_secs(5);
+
+/// Ends the Daemon's runtime once it has stopped. Dropping a runtime waits without limit for its
+/// blocking tasks, and one that is stuck would leave an unreachable process behind.
+pub fn end_runtime(runtime: Runtime) {
+    end_runtime_within(runtime, EXIT_GRACE);
+}
+
+fn end_runtime_within(runtime: Runtime, grace: Duration) {
+    runtime.shutdown_timeout(grace);
 }
 
 /// Runs the Daemon in the foreground, in the user's runtime directory, until `Stop`.

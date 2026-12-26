@@ -3,7 +3,7 @@
 
 use super::Argv;
 use super::launch::ShellSandbox;
-use super::plan::Availability;
+use super::plan::{Availability, Backend};
 use super::policy::SandboxPolicy;
 use crate::config::{DirectoryTrust, SandboxMode};
 use crate::project::ClientEnv;
@@ -25,18 +25,15 @@ pub(crate) fn availability() -> Availability {
     PROBED.get_or_init(detect).clone()
 }
 
-/// What the probe found, if it has run; never probes.
-pub(crate) fn cached_availability() -> Option<Availability> {
-    PROBED.get().cloned()
-}
-
 #[cfg(target_os = "macos")]
 fn detect() -> Availability {
     probe_with(|policy| {
         super::seatbelt::argv(policy, None, OsStr::new("/bin/sh"), OsStr::new("true"))
             .map_err(|path| format!("path {} is not UTF-8", path.0.display()))
     })
-    .map_or_else(Availability::Unavailable, |()| Availability::Seatbelt)
+    .map_or_else(Availability::Unavailable, |()| {
+        Availability::Available(Backend::Seatbelt)
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -54,7 +51,7 @@ fn detect() -> Availability {
         ))
     })
     .map_or_else(Availability::Unavailable, |()| {
-        Availability::Bubblewrap(program)
+        Availability::Available(Backend::Bubblewrap(program))
     })
 }
 
@@ -70,7 +67,7 @@ fn probe_with(build: impl FnOnce(&SandboxPolicy) -> Result<Argv, String>) -> Res
     let policy = SandboxPolicy::new(
         root.path(),
         &ClientEnv::default(),
-        &root.path().join("auth.json"),
+        &root.path().join("data/auth.json"),
         &root.path().join("run"),
         DirectoryTrust::Trusted,
     )

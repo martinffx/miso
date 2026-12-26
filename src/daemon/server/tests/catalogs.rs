@@ -187,3 +187,66 @@ async fn reload_rereads_config_skills_and_agents_and_bad_config_changes_nothing(
     client.hang_up().await;
     f.settle().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn catalogs_report_the_sandbox_a_live_root_runs_under_not_the_saved_mode() {
+    use crate::agent::protocol::{Action, Reply};
+    use crate::config::{SandboxMode, Setting};
+    use crate::protocol::{AttachParams, SandboxStatus};
+    // Without a backend an `on` root reads as unavailable, which still differs from `off`.
+    for (running, saved) in [
+        (SandboxMode::Off, SandboxMode::On),
+        (SandboxMode::On, SandboxMode::Off),
+    ] {
+        let f = Fixture::with_sandbox(instant("answer"), running, "work", None).await;
+        f.launch();
+        let mut first = f.connect();
+        first.hello().await;
+        let started = opened(&mut first, OpenStart::New).await;
+        let id = started.session_id;
+        let status = |mode, seen: &SandboxStatus| match mode {
+            SandboxMode::Off => *seen == SandboxStatus::Off,
+            _ => *seen != SandboxStatus::Off,
+        };
+        assert!(
+            status(running, &started.catalogs.sandbox),
+            "{running:?}: {:?}",
+            started.catalogs.sandbox
+        );
+        let attach = first
+            .call(ClientCall::Attach(AttachParams { session_id: id }))
+            .await;
+        assert!(
+            matches!(attach, Ok(ServerResult::Snapshot(_))),
+            "{attach:?}"
+        );
+        let reply = first
+            .request(id, Action::SetSetting(Setting::SandboxMode(saved)))
+            .await;
+        assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+        eventually("the mode is saved", || {
+            f.registry.config_state_for_test().saved.sandbox_mode == saved
+        })
+        .await;
+
+        let mut second = f.connect();
+        second.hello().await;
+        let joined = opened(&mut second, OpenStart::Resume { id }).await;
+        assert_eq!(joined.catalogs.sandbox, started.catalogs.sandbox);
+
+        let Ok(ServerResult::Reloaded(reloaded)) = second
+            .call(ClientCall::Reload(ReloadParams { session_id: id }))
+            .await
+        else {
+            panic!("reload should answer the fresh catalogs");
+        };
+        assert!(
+            status(saved, &reloaded.sandbox),
+            "{saved:?}: {:?}",
+            reloaded.sandbox
+        );
+        first.leave().await;
+        second.hang_up().await;
+        f.settle().await;
+    }
+}

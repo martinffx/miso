@@ -4,16 +4,22 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use super::{Catalog, CatalogError, ModelCatalog};
+use serde::de::IgnoredAny;
+use serde_json::value::RawValue;
+
+use super::{Catalog, CatalogError, ModelCatalog, provider_models};
 use crate::config::ModelNames;
+use crate::fs_private::write_atomically;
 
 const CATALOG_URL: &str = "https://models.dev/api.json";
 const CACHE_FILE: &str = "models-dev.json";
 const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Several times the size of `api.json`, so only a wrong answer reaches it.
+const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Why a fetched catalog was not published.
@@ -74,17 +80,13 @@ fn read_cache_bytes(path: &Path) -> Option<Vec<u8>> {
 }
 
 fn parse_model_names(bytes: &[u8]) -> Result<ModelNames, serde_json::Error> {
-    let document: BTreeMap<String, serde_json::Value> = serde_json::from_slice(bytes)?;
+    let document: BTreeMap<String, &RawValue> = serde_json::from_slice(bytes)?;
     Ok(ModelNames::new(
         document
             .into_iter()
             .map(|(provider, entry)| {
-                let names = entry
-                    .get("models")
-                    .and_then(serde_json::Value::as_object)
-                    .map(|models| models.keys().cloned().collect())
-                    .unwrap_or_default();
-                (provider, names)
+                let models: BTreeMap<String, IgnoredAny> = provider_models(entry);
+                (provider, models.into_keys().collect())
             })
             .collect(),
     ))
@@ -146,31 +148,28 @@ where
     Ok(())
 }
 
-fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(dir)?;
-    let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    temp.write_all(bytes)?;
-    temp.as_file().sync_all()?;
-    temp.persist(path).map_err(|error| error.error)?;
-    Ok(())
+async fn fetch_models_dev() -> Result<Vec<u8>, String> {
+    fetch(CATALOG_URL, MAX_BODY_BYTES).await
 }
 
-async fn fetch_models_dev() -> Result<Vec<u8>, String> {
-    let response = reqwest::Client::builder()
+async fn fetch(url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let mut response = reqwest::Client::builder()
         .timeout(FETCH_TIMEOUT)
         .build()
         .map_err(|error| error.to_string())?
-        .get(CATALOG_URL)
+        .get(url)
         .send()
         .await
         .and_then(reqwest::Response::error_for_status)
         .map_err(|error| error.to_string())?;
-    let bytes = response.bytes().await.map_err(|error| error.to_string())?;
-    Ok(bytes.to_vec())
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if chunk.len() > max_bytes - body.len() {
+            return Err(format!("the body is larger than {max_bytes} bytes"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 #[cfg(test)]
@@ -281,6 +280,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_body_over_the_limit_fails_instead_of_being_cut_short() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(NEW))
+            .mount(&server)
+            .await;
+
+        let whole = fetch(&server.uri(), NEW.len()).await.unwrap();
+        assert_eq!(whole, NEW.as_bytes());
+        let error = fetch(&server.uri(), NEW.len() - 1).await.unwrap_err();
+        assert!(error.contains("larger than"), "{error}");
+    }
+
+    #[tokio::test]
     async fn a_failed_fetch_leaves_a_stale_cache_published() {
         let rig = Rig::new();
         rig.write_cache(OLD, 25 * HOUR);
@@ -355,6 +369,20 @@ mod tests {
         assert_eq!(names.models("openrouter"), ["a/y", "z/x"]);
         assert!(names.models("empty").is_empty());
         assert!(names.models("absent").is_empty());
+    }
+
+    #[test]
+    fn a_provider_of_the_wrong_shape_has_no_model_names() {
+        let names = parse_model_names(
+            br#"{"text":"nope","list":[{"models":{"m":{}}}],"null":{"models":null},
+                "open\u0061i":{"models":{"g\u006fod":7}}}"#,
+        )
+        .unwrap();
+
+        assert_eq!(names.models("openai"), ["good"]);
+        for provider in ["text", "list", "null"] {
+            assert!(names.models(provider).is_empty(), "{provider}");
+        }
     }
 
     #[test]

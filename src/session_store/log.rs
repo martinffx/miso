@@ -7,8 +7,8 @@ use crate::agent::protocol::Reply;
 use crate::agent::types::event::{ApplyError, Rejection, SessionEvent, SessionField};
 use crate::agent::types::{Item, Session, TurnHeader, TurnStatus};
 use crate::fs_private::{
-    create_private_directory, flock_exclusive, holds_path, reject_symlink,
-    repair_private_directory, repair_private_file,
+    create_private_directory, flock_exclusive, holds_path, read_private_file, reject_symlink,
+    repair_open_file, repair_private_directory,
 };
 use crate::project::SessionOrigin;
 use chrono::{DateTime, Utc};
@@ -222,10 +222,7 @@ fn import_record(
     seam: &Seam,
     log_path: &Path,
 ) -> Result<Vec<u8>, LogError> {
-    reject_symlink(json)?;
-    repair_private_file(json)?;
-    let record =
-        parse_record(&std::fs::read_to_string(json)?, handle_origin)?.ensure_id(session_id)?;
+    let record = parse_record(&read_private_file(json)?, handle_origin)?.ensure_id(session_id)?;
     check_persistable(&record)?;
     let at = record.updated_at;
     let line = LogLine {
@@ -676,17 +673,25 @@ impl Drop for SessionLog {
 /// whether it existed. A lock on a file that was unlinked or replaced while we waited guards
 /// nothing, so the open is retried once, then reported `Locked`.
 fn lock_log(path: &Path, session_id: Uuid) -> Result<(File, bool), LogError> {
+    let mut options = OpenOptions::new();
+    options
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW);
     for _ in 0..2 {
-        let existed = path.exists();
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)?;
-        repair_private_file(path)?;
+        // Only `create_new` says for certain whether this open made the file.
+        let (file, existed) = match options.clone().create_new(true).open(path) {
+            Ok(file) => (file, false),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                match options.open(path) {
+                    Ok(file) => (file, true),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            Err(error) => return Err(error.into()),
+        };
         if let Err(error) = flock_exclusive(&file) {
             return Err(if error.kind() == io::ErrorKind::WouldBlock {
                 LogError::Locked { session_id }
@@ -695,6 +700,7 @@ fn lock_log(path: &Path, session_id: Uuid) -> Result<(File, bool), LogError> {
             });
         }
         if holds_path(&file, path)? {
+            repair_open_file(&file)?;
             return Ok((file, existed));
         }
     }

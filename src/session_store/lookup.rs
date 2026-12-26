@@ -13,6 +13,7 @@ use super::{
 use crate::agent::protocol::Reply;
 use crate::agent::types::event::{ApplyError, SessionEvent};
 use crate::agent::types::{SessionKind, Turn};
+use crate::fs_private::read_private_file;
 use crate::project::SessionOrigin;
 use std::collections::HashMap;
 use std::fs;
@@ -36,30 +37,25 @@ impl From<ApplyError> for SessionStoreError {
     }
 }
 
-/// The log's first line says what the Session is: only `Created` may open a log.
-fn created(lines: &[LogLine]) -> Option<&SessionEvent> {
-    lines
-        .first()
-        .map(|line| &line.event)
-        .filter(|event| matches!(event, SessionEvent::Created { .. }))
-}
-
 /// Replays `lines` into a record, whose origin is the latest the log holds; `None` for an empty
-/// log.
+/// log. A log that does not open with `Created` is corrupt.
 fn record_from_lines(lines: &[LogLine]) -> Result<Option<StoredSession>, SessionStoreError> {
+    let Some(session) = replay(lines)? else {
+        return Ok(None);
+    };
     let (
-        Some(SessionEvent::Created {
-            branch, created_at, ..
+        Some(LogLine {
+            event: SessionEvent::Created {
+                branch, created_at, ..
+            },
+            ..
         }),
         Some(origin),
         Some(last),
-    ) = (created(lines), latest_origin(lines), lines.last())
+    ) = (lines.first(), latest_origin(lines), lines.last())
     else {
-        return Ok(None);
+        unreachable!("only a log opened by `Created` replays");
     };
-    let session = replay(lines)
-        .map_err(SessionStoreError::from)?
-        .expect("a log with lines replays");
     Ok(Some(StoredSession::new(
         origin.clone(),
         branch.clone(),
@@ -113,14 +109,16 @@ fn session_files(
 }
 
 /// The `.json` files of `dir` named by a Session id whose `.jsonl` beside them holds no complete
-/// commit (none, or one torn by a crash during import): v4/v5 records not imported yet.
+/// commit (none, or one torn by a crash during import): v4/v5 records not imported yet. A scan
+/// reads these before the logs: an import writes the log and then removes the record, so a Session
+/// another Client imports meanwhile is found in one or both, never in neither.
 fn unimported_records(
     dir: &Path,
     refused: Refused,
 ) -> Result<Vec<(Uuid, PathBuf)>, SessionStoreError> {
     let mut files = session_files(dir, "json", refused)?;
-    files.retain(|(_, json)| match read_log(&json.with_extension("jsonl")) {
-        Ok(lines) => lines.is_empty(),
+    files.retain(|(_, json)| match probe_log(&json.with_extension("jsonl")) {
+        Ok(probe) => probe.is_none(),
         Err(LogError::Io(error)) => error.kind() == io::ErrorKind::NotFound,
         Err(_) => false,
     });
@@ -149,8 +147,7 @@ fn read_listed_record(
     id: Uuid,
     here: Option<&SessionOrigin>,
 ) -> Result<StoredSession, SessionStoreError> {
-    repair_private_file(json)?;
-    let contents = fs::read_to_string(json)?;
+    let contents = read_private_file(json)?;
     let record = match here {
         Some(origin) => parse_record(&contents, origin)?,
         None => {
@@ -194,23 +191,7 @@ fn list_project(
         tracing::warn!(path = %path.display(), %error, "skipping a refused session file");
         Ok(())
     };
-    for (id, path) in session_files(dir, "jsonl", &skip)? {
-        if let Err(error) = repair_private_file(&path) {
-            tracing::warn!(path = %path.display(), %error, "skipping a session log that cannot be read");
-            continue;
-        }
-        if let Some(probe) = probe_root(&path, id)
-            && probe.has_turns
-            && wanted(&probe.origin)
-        {
-            listed.push(ListedSession {
-                id,
-                launch_directory: probe.origin.launch_directory().to_path_buf(),
-                title: probe.title,
-                updated_at: probe.last_at,
-            });
-        }
-    }
+    let mut records = Vec::new();
     for (id, path) in unimported_records(dir, &skip)? {
         match read_listed_record(&path, id, here) {
             Ok(record)
@@ -218,7 +199,7 @@ fn list_project(
                     && !record.session.turns().is_empty()
                     && wanted(&record.origin) =>
             {
-                listed.push(ListedSession {
+                records.push(ListedSession {
                     id,
                     launch_directory: record.origin.launch_directory().to_path_buf(),
                     title: record
@@ -238,6 +219,28 @@ fn list_project(
             ),
         }
     }
+    let mut logs = Vec::new();
+    for (id, path) in session_files(dir, "jsonl", &skip)? {
+        if let Err(error) = repair_private_file(&path) {
+            tracing::warn!(path = %path.display(), %error, "skipping a session log that cannot be read");
+            continue;
+        }
+        if let Some(probe) = probe_root(&path, id)
+            && probe.has_turns
+            && wanted(&probe.origin)
+        {
+            logs.push(ListedSession {
+                id,
+                launch_directory: probe.origin.launch_directory().to_path_buf(),
+                title: probe.title,
+                updated_at: probe.last_at,
+            });
+        }
+    }
+    // A record imported during the scan is in both; its log is the one to show.
+    records.retain(|record| logs.iter().all(|log: &ListedSession| log.id != record.id));
+    listed.extend(logs);
+    listed.extend(records);
     Ok(())
 }
 
@@ -284,16 +287,28 @@ impl SessionStore {
         }
     }
 
+    /// `error`, as `NotFound` when a file or its directory is missing and `Validation` when the
+    /// contents are damaged.
+    fn read_error(&self, error: io::Error, session_id: Uuid) -> SessionStoreError {
+        match error.kind() {
+            io::ErrorKind::NotFound => self.not_found(session_id),
+            // Not UTF-8: the file is damaged, not unreadable.
+            io::ErrorKind::InvalidData => SessionStoreError::Validation(error.to_string()),
+            _ => SessionStoreError::Io(error),
+        }
+    }
+
+    /// Repairs the private permissions of the directory `path` is in; a missing one is `NotFound`.
+    fn repair_directory_of(&self, path: &Path, session_id: Uuid) -> Result<(), SessionStoreError> {
+        path.parent()
+            .map_or(Ok(()), repair_private_directory)
+            .map_err(|error| self.read_error(error, session_id))
+    }
+
     /// Repairs the private permissions of `path` and its directory; a missing one is `NotFound`.
     fn repair_for_read(&self, path: &Path, session_id: Uuid) -> Result<(), SessionStoreError> {
-        let missing = |error: io::Error| match error.kind() {
-            io::ErrorKind::NotFound => self.not_found(session_id),
-            _ => SessionStoreError::Io(error),
-        };
-        if let Some(parent) = path.parent() {
-            repair_private_directory(parent).map_err(missing)?;
-        }
-        repair_private_file(path).map_err(missing)
+        self.repair_directory_of(path, session_id)?;
+        repair_private_file(path).map_err(|error| self.read_error(error, session_id))
     }
 
     /// The Session the log at `path` holds and the seq of its last line.
@@ -329,9 +344,10 @@ impl SessionStore {
         json: &Path,
         session_id: Uuid,
     ) -> Result<StoredSession, SessionStoreError> {
-        self.repair_for_read(json, session_id)?;
-        let record =
-            parse_record(&fs::read_to_string(json)?, &self.origin)?.ensure_id(session_id)?;
+        self.repair_directory_of(json, session_id)?;
+        let contents =
+            read_private_file(json).map_err(|error| self.read_error(error, session_id))?;
+        let record = parse_record(&contents, &self.origin)?.ensure_id(session_id)?;
         check_persistable(&record)?;
         Ok(record)
     }
@@ -385,21 +401,16 @@ impl SessionStore {
     /// stop the listing; a log that cannot be probed is skipped with a warning. Probed logs and v4/v5
     /// records not imported yet then compete by when they were last written (a record by its
     /// `updated_at`), and the best is read in full. If that log does not replay, it is skipped with
-    /// a warning and the next best is tried; the first such error is returned when none of them reads.
+    /// a warning and the next best is tried. A record that is corrupt is skipped the same way. The
+    /// first such error is returned when no Session reads. A file that vanishes during the scan is
+    /// skipped; a symlink or another I/O error still fails it. A log that cannot be probed is never
+    /// reported, only logged: nothing says which Workspace Root it belongs to.
     /// Only `.json` files from an older miso is an error, so the user learns why `--continue`
     /// found nothing.
     pub fn latest(&self) -> Result<Option<StoredSession>, SessionStoreError> {
         let dir = self.project_dir();
         let mut candidates: Vec<(chrono::DateTime<chrono::Utc>, Candidate)> = Vec::new();
-        for (id, path) in session_files(&dir, "jsonl", &refuse)? {
-            self.repair_for_read(&path, id)?;
-            let Some(probe) = probe_root(&path, id) else {
-                continue;
-            };
-            if probe.origin.workspace_root() == self.origin.workspace_root() {
-                candidates.push((probe.last_at, Candidate::Log(id, path)));
-            }
-        }
+        let mut failure = None;
         let mut unsupported = 0;
         for (id, path) in unimported_records(&dir, &refuse)? {
             let record = match self.read_unimported(&path, id) {
@@ -408,7 +419,14 @@ impl SessionStore {
                     unsupported += 1;
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error @ SessionStoreError::Io(_)) => return Err(error),
+                Err(error) => {
+                    tracing::warn!(path = %path.display(), %error, "skipping a session record that cannot be read");
+                    if !matches!(error, SessionStoreError::NotFound { .. }) {
+                        failure.get_or_insert(error);
+                    }
+                    continue;
+                }
             };
             if matches!(record.session.kind(), SessionKind::Root { .. })
                 && record.origin.workspace_root() == self.origin.workspace_root()
@@ -416,9 +434,25 @@ impl SessionStore {
                 candidates.push((record.updated_at, Candidate::Record(Box::new(record))));
             }
         }
-        // Stable: of equal times, a log (scanned first) wins over a record.
-        candidates.sort_by(|(a, _), (b, _)| b.cmp(a));
-        let mut failure = None;
+        for (id, path) in session_files(&dir, "jsonl", &refuse)? {
+            match self.repair_for_read(&path, id) {
+                Err(SessionStoreError::NotFound { .. }) => {
+                    tracing::warn!(path = %path.display(), "skipping a session log that vanished");
+                    continue;
+                }
+                repaired => repaired?,
+            }
+            let Some(probe) = probe_root(&path, id) else {
+                continue;
+            };
+            if probe.origin.workspace_root() == self.origin.workspace_root() {
+                candidates.push((probe.last_at, Candidate::Log(id, path)));
+            }
+        }
+        // Of equal times, a log wins over the record it was imported from.
+        candidates.sort_by_key(|(at, candidate)| {
+            std::cmp::Reverse((*at, matches!(candidate, Candidate::Log(..))))
+        });
         for (_, candidate) in candidates {
             match candidate {
                 Candidate::Record(record) => return Ok(Some(*record)),
@@ -426,7 +460,9 @@ impl SessionStore {
                     Ok((_, record)) => return Ok(Some(record)),
                     Err(error) => {
                         tracing::warn!(path = %path.display(), %error, "skipping a session log that does not replay");
-                        failure.get_or_insert(error);
+                        if !matches!(error, SessionStoreError::NotFound { .. }) {
+                            failure.get_or_insert(error);
+                        }
                     }
                 },
             }

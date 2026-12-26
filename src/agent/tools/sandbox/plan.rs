@@ -1,28 +1,27 @@
 //! The call plan: what a Shell Call needs before it runs and where it runs, decided from the
 //! active Sandbox (if any), the call's containment and the Permission Rules' verdict. Pure.
 
+pub(crate) use crate::agent::shell::ActiveMode;
 use crate::agent::shell::{Containment, Justification, ShellErrorCode, ShellParseError};
 use crate::agent::shell_permissions::Verdict;
 use std::path::PathBuf;
 
-/// Which backend can sandbox a call here, found once by probing it.
+/// A backend that works here.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Availability {
+pub(crate) enum Backend {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Seatbelt,
     /// The absolute path of the `bwrap` the probe ran; the spawn runs the same one.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Bubblewrap(PathBuf),
-    Unavailable(String),
 }
 
-/// The modes that sandbox calls: `Off` and a missing backend have no active Sandbox at all.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ActiveMode {
-    /// Sandboxed without a prompt.
-    On,
-    /// Gated by the rules, then sandboxed.
-    Prompt,
+/// Whether any backend can sandbox a call here, found once by probing it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Availability {
+    Available(Backend),
+    /// Why none works.
+    Unavailable(String),
 }
 
 /// Where a call runs. The spawn turns it into a command line.

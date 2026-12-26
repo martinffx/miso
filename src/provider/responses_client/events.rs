@@ -170,18 +170,6 @@ fn parse_usage(value: &Value) -> Option<ProviderUsage> {
     })
 }
 
-/// The usage a terminal `response.completed`, `.done`, `.incomplete` or
-/// `.failed` message carries. A mid-stream `error` event carries none.
-fn terminal_usage(data: &str) -> Option<ProviderUsage> {
-    match serde_json::from_str(data).ok()? {
-        ResponseStreamEvent::Completed(payload)
-        | ResponseStreamEvent::Done(payload)
-        | ResponseStreamEvent::Failed(payload)
-        | ResponseStreamEvent::Incomplete(payload) => payload.usage,
-        _ => None,
-    }
-}
-
 /// The outcome payload shared by `response.done`, `response.failed`,
 /// `response.incomplete` and the mid-stream `error` event. Some backends nest
 /// it under a `response` object (matching the non-streaming Responses API
@@ -282,14 +270,29 @@ fn provider_event_for_incomplete(
     }
 }
 
+/// One message's event, with the usage a terminal `response.completed`, `.done`, `.incomplete` or
+/// `.failed` carries. A mid-stream `error` carries none.
 pub(crate) fn parse_response_event(
     provider_label: &str,
     data: &str,
-) -> Result<Option<ProviderEvent>, ProviderError> {
-    let event: ResponseStreamEvent = serde_json::from_str(data).map_err(|err| {
+) -> Result<(Option<ProviderEvent>, Option<ProviderUsage>), ProviderError> {
+    let mut event: ResponseStreamEvent = serde_json::from_str(data).map_err(|err| {
         ProviderError::Parse(format!("invalid {provider_label} Responses event: {err}"))
     })?;
+    let usage = match &mut event {
+        ResponseStreamEvent::Completed(payload)
+        | ResponseStreamEvent::Done(payload)
+        | ResponseStreamEvent::Failed(payload)
+        | ResponseStreamEvent::Incomplete(payload) => payload.usage.take(),
+        _ => None,
+    };
+    Ok((provider_event(provider_label, event)?, usage))
+}
 
+fn provider_event(
+    provider_label: &str,
+    event: ResponseStreamEvent,
+) -> Result<Option<ProviderEvent>, ProviderError> {
     match event {
         ResponseStreamEvent::OutputTextDelta { delta } => Ok(delta.map(ProviderEvent::TextDelta)),
         ResponseStreamEvent::ReasoningSummaryTextDelta {
@@ -547,19 +550,15 @@ pub(crate) fn process_sse_messages(
         }
 
         match parse_response_event(policy.provider_label.as_str(), &message.data) {
-            Ok(Some(event)) => {
-                if matches!(event, ProviderEvent::Done { .. } | ProviderEvent::Error(_))
-                    && let Some(usage) = terminal_usage(&message.data)
-                {
-                    events.push(ProviderEvent::Usage(usage));
-                }
+            Ok((Some(event), usage)) => {
+                events.extend(usage.map(ProviderEvent::Usage));
                 if matches!(event, ProviderEvent::Error(_)) {
                     events.push(event);
                     return Ok(events);
                 }
                 events.push(event);
             }
-            Ok(None) => {
+            Ok((None, _)) => {
                 tracing::trace!(
                     provider = policy.provider_label.as_str(),
                     backend = policy.backend_label.as_str(),

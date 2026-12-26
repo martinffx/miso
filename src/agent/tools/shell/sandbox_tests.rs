@@ -3,7 +3,7 @@
 use super::*;
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::agent::tools::sandbox::launch::ShellSandbox;
-use crate::agent::tools::sandbox::plan::Availability;
+use crate::agent::tools::sandbox::plan::{Availability, Backend};
 use crate::agent::tools::sandbox::policy::SandboxPolicy;
 use crate::config::{DirectoryTrust, SandboxMode};
 use crate::tool::ToolContext;
@@ -12,15 +12,24 @@ use serde_json::json;
 use std::path::Path;
 
 fn sandbox(mode: SandboxMode, availability: Availability, root: &Path) -> Arc<ShellSandbox> {
+    sandbox_trusting(mode, availability, root, DirectoryTrust::Trusted)
+}
+
+fn sandbox_trusting(
+    mode: SandboxMode,
+    availability: Availability,
+    root: &Path,
+    trust: DirectoryTrust,
+) -> Arc<ShellSandbox> {
     let env = crate::project::ClientEnv::capture();
     Arc::new(
         ShellSandbox::new(mode, availability, || {
             SandboxPolicy::new(
                 root,
                 &env,
-                &root.join("auth.json"),
+                &root.join("data/auth.json"),
                 &root.join("run"),
-                DirectoryTrust::Trusted,
+                trust,
             )
         })
         .unwrap(),
@@ -68,7 +77,52 @@ async fn gate_of(
 }
 
 fn active(root: &Path, mode: SandboxMode) -> ShellTool {
-    tool(root, sandbox(mode, Availability::Seatbelt, root))
+    tool(
+        root,
+        sandbox(mode, Availability::Available(Backend::Seatbelt), root),
+    )
+}
+
+/// The whole description the model reads, for every Sandbox Mode and Directory Trust.
+#[test]
+fn the_description_is_the_approval_sentence_and_the_limits_of_the_sandbox() {
+    const INTRO: &str =
+        "Execute a non-interactive command with /bin/sh -c from the Workspace Root. ";
+    const RULES: &str = "Commands not covered by a permission rule require user approval.";
+    const ON: &str = "Sandboxed commands run without user approval.";
+    const PROMPT: &str =
+        "Commands not covered by a permission rule require user approval, then run sandboxed.";
+    const TRUSTED: &str = " Commands run in a sandbox: they can write only in the workspace, temp dirs and user caches, plus the other checkouts of its git repository (the main checkout and linked worktrees), but not `.git`, the git common dir or `.miso/` (read-only) in any of them, nor the git hooks folder; they have no network except localhost; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. Git writes (commit, add, checkout, stash, fetch) need `unsandboxed`. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
+    const UNTRUSTED: &str = " Commands run in a read-only sandbox: this folder is untrusted: nothing is writable except a private temp dir (`$TMPDIR`, emptied after each call); set `unsandboxed` with a reason for any other write. They have no network; pathname Unix sockets are blocked, while local socketpair IPC works; credential files and credential env vars are hidden. If a command fails because of the sandbox, retry it with `unsandboxed` set to a short reason; the user is always asked.";
+
+    let root = tempfile::tempdir().unwrap();
+    let available = || Availability::Available(Backend::Seatbelt);
+    let cases = [
+        (SandboxMode::Off, available(), RULES, ""),
+        (
+            SandboxMode::On,
+            Availability::Unavailable("none".into()),
+            RULES,
+            "",
+        ),
+        (SandboxMode::On, available(), ON, TRUSTED),
+        (SandboxMode::On, available(), ON, UNTRUSTED),
+        (SandboxMode::Prompt, available(), PROMPT, TRUSTED),
+        (SandboxMode::Prompt, available(), PROMPT, UNTRUSTED),
+    ];
+    for (mode, availability, approval, limits) in cases {
+        let trust = if limits == UNTRUSTED {
+            DirectoryTrust::Untrusted
+        } else {
+            DirectoryTrust::Trusted
+        };
+        let sandbox = sandbox_trusting(mode, availability, root.path(), trust);
+        assert_eq!(
+            tool(root.path(), sandbox).definition().description,
+            format!("{INTRO}{approval}{limits}"),
+            "{mode:?} {trust:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -123,7 +177,11 @@ async fn an_unsandboxed_request_always_reaches_the_user_with_no_offer() {
 #[tokio::test]
 async fn an_unsandboxed_request_without_an_active_sandbox_is_a_tool_input_error() {
     let root = tempfile::tempdir().unwrap();
-    let off = sandbox(SandboxMode::Off, Availability::Seatbelt, root.path());
+    let off = sandbox(
+        SandboxMode::Off,
+        Availability::Available(Backend::Seatbelt),
+        root.path(),
+    );
     let missing = sandbox(
         SandboxMode::On,
         Availability::Unavailable("no bwrap".into()),
@@ -146,7 +204,11 @@ async fn an_off_sandbox_gates_exactly_as_before() {
     let root = tempfile::tempdir().unwrap();
     let tool = Arc::new(tool(
         root.path(),
-        sandbox(SandboxMode::Off, Availability::Seatbelt, root.path()),
+        sandbox(
+            SandboxMode::Off,
+            Availability::Available(Backend::Seatbelt),
+            root.path(),
+        ),
     ));
     let approval = gate_of(tool.clone(), json!({"command": "rm x"}))
         .await
@@ -161,30 +223,23 @@ async fn an_off_sandbox_gates_exactly_as_before() {
 }
 
 #[test]
-fn the_definition_tells_the_truth_for_each_mode() {
-    const STALE: &str = "Commands not covered by a permission rule require user approval.";
+fn unsandboxed_is_a_parameter_only_while_a_sandbox_is_active() {
     let root = tempfile::tempdir().unwrap();
     let definition = |mode, availability| {
         tool(root.path(), sandbox(mode, availability, root.path()))
             .definition()
             .clone()
     };
-    let on = definition(SandboxMode::On, Availability::Seatbelt);
-    assert!(on.parameters["properties"]["unsandboxed"].is_object());
-    assert!(!on.description.contains(STALE));
-    assert!(on.description.contains("without user approval"));
-
-    let prompt = definition(SandboxMode::Prompt, Availability::Seatbelt);
-    assert!(prompt.parameters["properties"]["unsandboxed"].is_object());
-    assert!(!prompt.description.contains(STALE));
-    assert!(prompt.description.contains("permission rule"));
+    for mode in [SandboxMode::On, SandboxMode::Prompt] {
+        let active = definition(mode, Availability::Available(Backend::Seatbelt));
+        assert!(active.parameters["properties"]["unsandboxed"].is_object());
+    }
 
     for inactive in [
-        definition(SandboxMode::Off, Availability::Seatbelt),
+        definition(SandboxMode::Off, Availability::Available(Backend::Seatbelt)),
         definition(SandboxMode::On, Availability::Unavailable("x".into())),
     ] {
         assert!(inactive.parameters["properties"]["unsandboxed"].is_null());
-        assert!(inactive.description.contains(STALE));
     }
 }
 
@@ -200,7 +255,11 @@ async fn a_child_registry_shares_the_sandbox() {
         &[],
         crate::agent::tools::ShellGate {
             permissions: ShellPermissions::prompt_always(),
-            sandbox: sandbox(SandboxMode::On, Availability::Seatbelt, root.path()),
+            sandbox: sandbox(
+                SandboxMode::On,
+                Availability::Available(Backend::Seatbelt),
+                root.path(),
+            ),
         },
     )
     .unwrap();
@@ -233,7 +292,11 @@ async fn a_yolo_refusal_errors_in_every_sandbox_mode() {
             crate::project::ClientEnv::capture(),
             &ToolLimits::default(),
             yolo_permissions(root.path()),
-            sandbox(mode, Availability::Seatbelt, root.path()),
+            sandbox(
+                mode,
+                Availability::Available(Backend::Seatbelt),
+                root.path(),
+            ),
         );
         let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
         let result = tool

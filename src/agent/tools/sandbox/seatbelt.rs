@@ -67,9 +67,7 @@ fn profile_for(policy: &SandboxPolicy, scratch: Option<&Path>) -> Result<String,
     // Protected Paths come after the write allow so they win: no create, rename or write.
     let protected = policy.protected();
     let regexes = protected
-        .present()
-        .iter()
-        .chain(protected.absent_dirs())
+        .named()
         .map(|path| protected_regex(path))
         .collect::<Result<Vec<_>, NonUtf8Path>>()?;
     if !regexes.is_empty() {
@@ -80,9 +78,7 @@ fn profile_for(policy: &SandboxPolicy, scratch: Option<&Path>) -> Result<String,
     // ~/.c2` would put `gh/hosts.yml` outside the secret denies below. Ancestors outside a write
     // root can't be renamed anyway, so denying them costs nothing.
     let below = protected
-        .present()
-        .iter()
-        .chain(protected.absent_dirs())
+        .named()
         .chain(policy.secrets().iter().map(|secret| &secret.path));
     for path in anchors(policy.root(), below) {
         let _ = writeln!(

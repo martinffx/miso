@@ -118,13 +118,17 @@ fn latest_reports_only_unsupported_when_the_readable_roots_belong_to_another_wor
 }
 
 #[test]
-fn latest_still_fails_strictly_on_a_corrupt_file_next_to_an_old_format_root() {
+fn latest_reports_a_corrupt_file_over_an_old_format_root_only_when_nothing_reads() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     write_old_format_root(&store);
-    seed_record(&store, &session_record(Utc::now()));
+    let current = session_record(Utc::now());
+    seed_record(&store, &current);
     std::fs::write(store.session_path(Uuid::new_v4()), "{not-json").unwrap();
 
+    assert_eq!(store.latest().unwrap(), Some(current.clone()));
+
+    std::fs::remove_file(store.log_path(current.id())).unwrap();
     let err = store.latest().unwrap_err();
 
     assert!(matches!(err, SessionStoreError::Parse(_)), "{err:?}");

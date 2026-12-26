@@ -66,7 +66,14 @@ fn requiring_a_sandbox_turns_unavailable_into_a_startup_error() {
     assert!(require_available(SandboxMode::Prompt, &none, true).is_err());
     assert!(require_available(SandboxMode::Off, &none, true).is_ok());
     assert!(require_available(SandboxMode::On, &none, false).is_ok());
-    assert!(require_available(SandboxMode::On, &Availability::Seatbelt, true).is_ok());
+    assert!(
+        require_available(
+            SandboxMode::On,
+            &Availability::Available(Backend::Seatbelt),
+            true
+        )
+        .is_ok()
+    );
 }
 
 #[test]

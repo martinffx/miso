@@ -15,7 +15,7 @@ use crate::agent::subagents::{
     ChildEvent, CoordinatorConfig, LaunchContext, SpawnRequest, SubagentCoordinator, SubagentHandle,
 };
 use crate::agent::tools::sandbox::launch::ShellSandbox;
-use crate::agent::tools::sandbox::plan::Availability;
+use crate::agent::tools::sandbox::plan::{Availability, Backend};
 use crate::agent::tools::sandbox::policy::SandboxPolicy;
 use crate::agent::tools::{ShellGate, runtime_tools};
 use crate::agent::types::{DelegatedMessageStatus, DelegatedMessageTurn, MessageContent, TurnId};
@@ -255,15 +255,19 @@ pub(super) fn echo_sandbox_tools(
     root: &std::path::Path,
     env: ClientEnv,
 ) -> Arc<ToolRegistry> {
-    let sandbox = ShellSandbox::new(mode, Availability::Bubblewrap("/bin/echo".into()), || {
-        SandboxPolicy::new(
-            root,
-            &env,
-            &root.join("auth.json"),
-            &root.join("run"),
-            trust,
-        )
-    })
+    let sandbox = ShellSandbox::new(
+        mode,
+        Availability::Available(Backend::Bubblewrap("/bin/echo".into())),
+        || {
+            SandboxPolicy::new(
+                root,
+                &env,
+                &root.join("auth.json"),
+                &root.join("run"),
+                trust,
+            )
+        },
+    )
     .unwrap();
     let tools = runtime_tools(
         root.to_path_buf(),

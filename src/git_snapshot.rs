@@ -171,14 +171,6 @@ mod tests {
     #[test]
     fn non_repo_has_no_branch() {
         let dir = TempDir::new().unwrap();
-        // git walks up, so this only holds when the temp dir is not inside a checkout.
-        let inside_work_tree =
-            run_git_with_timeout(dir.path(), &["rev-parse", "--is-inside-work-tree"], TIMEOUT)
-                .is_some_and(|output| output.status.success());
-        if inside_work_tree {
-            eprintln!("skipped: TMPDIR is inside a git work tree");
-            return;
-        }
         assert_eq!(probe(dir.path(), TIMEOUT), Some(GitSnapshot::NoBranch));
     }
 

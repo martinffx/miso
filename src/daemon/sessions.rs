@@ -13,7 +13,6 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -32,7 +31,7 @@ use crate::agent::tools::sandbox::launch::ShellSandbox;
 use crate::agent::tools::sandbox::probe;
 use crate::agent::types::CallSettings;
 use crate::agent::workspace_scope::ReadRoot;
-use crate::config::{DirectoryTrust, TrustStanding, home_of};
+use crate::config::{TrustStanding, home_of};
 use crate::project::{ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths};
 use crate::protocol::{Catalogs, OpenStart, SessionEntry};
 use crate::session_store::{SessionStore, SessionStoreError};
@@ -144,7 +143,7 @@ impl SessionRegistry {
     }
 
     /// How long `files` and `git` let a `git` call run: the Saved Default as of now.
-    pub(crate) fn git_timeout(&self) -> Duration {
+    fn git_timeout(&self) -> Duration {
         let saved = self.0.host.config_state();
         Duration::from_millis(saved.saved.file_reference_git_timeout_ms.get())
     }
@@ -175,11 +174,7 @@ impl SessionRegistry {
             .collect();
         let mut prepared = Vec::with_capacity(roots.len());
         for root in roots {
-            let old = root
-                .context
-                .read()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .clone();
+            let old = root.running().context;
             let saved = saved.clone();
             let config_path = config_path.clone();
             let auth_path = auth_path.clone();
@@ -200,7 +195,6 @@ impl SessionRegistry {
                 read_roots,
                 sandbox,
                 max_children,
-                git_allowed,
             } = built;
             let reload = RootReload {
                 config: config.clone(),
@@ -210,15 +204,14 @@ impl SessionRegistry {
                 shell_rules,
                 config_mcp_rules: self.0.host.config_mcp_rules().clone(),
                 read_roots,
-                sandbox,
+                sandbox: sandbox.clone(),
                 max_children,
                 changed_providers: changed_providers.clone(),
             };
             *root
-                .context
+                .running
                 .write()
-                .unwrap_or_else(|poison| poison.into_inner()) = context;
-            root.git_allowed.store(git_allowed, Ordering::SeqCst);
+                .unwrap_or_else(|poison| poison.into_inner()) = Running { context, sandbox };
             let _ = root.commands.send(Command::Reload(Box::new(reload)));
         }
         Ok(())
@@ -359,8 +352,10 @@ impl SessionRegistry {
             id,
             commands,
             feed: root.live_session.feed_handle(),
-            context: RwLock::new(root.context.clone()),
-            git_allowed: AtomicBool::new(root.git_allowed()),
+            running: RwLock::new(Running {
+                context: root.context.clone(),
+                sandbox: root.shell_sandbox.clone(),
+            }),
             clients: watch::Sender::new(0),
             closing: Mutex::default(),
         });
@@ -409,12 +404,7 @@ impl Attached {
 
     /// The Workspace Root, Instruction Set, Skill Catalog and Agent Catalog the root runs in.
     pub(crate) fn context(&self) -> Arc<ProjectContext> {
-        self.seat
-            .0
-            .context
-            .read()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clone()
+        self.seat.0.running().context
     }
 
     /// How long `files` and `git` let a `git` call run in this root, or `None` when Miso may not
@@ -422,15 +412,16 @@ impl Attached {
     pub(crate) fn git_timeout(&self) -> Option<Duration> {
         self.seat
             .0
-            .git_allowed
-            .load(Ordering::SeqCst)
+            .running()
+            .sandbox
+            .git_allowed()
             .then(|| self.registry.git_timeout())
     }
 
-    /// The catalogs of the root's own context, not of the Client that opened it.
+    /// The catalogs of the root's own context and Sandbox, not of the Client that opened it.
     pub(crate) fn catalogs(&self) -> Catalogs {
-        let context = self.context();
-        self.registry.0.host.catalogs(&context)
+        let Running { context, sandbox } = self.seat.0.running();
+        self.registry.0.host.catalogs(&context, &sandbox)
     }
 
     /// Follows the root without a command to its loop.
@@ -501,14 +492,28 @@ struct LiveRoot {
     id: Uuid,
     commands: mpsc::UnboundedSender<Command>,
     feed: FeedHandle,
-    context: RwLock<Arc<ProjectContext>>,
-    /// Whether Miso may run its own `git` in the root (see `Root::git_allowed`).
-    git_allowed: AtomicBool,
+    running: RwLock<Running>,
     /// How many seats are held; changed only through `Seat`.
     clients: watch::Sender<usize>,
     /// The hold on this root's Closing slot, kept here until its loop has ended. Set, under the
     /// roots lock, by the loop's close handshake.
     closing: Mutex<Option<Pending>>,
+}
+
+impl LiveRoot {
+    fn running(&self) -> Running {
+        self.running
+            .read()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone()
+    }
+}
+
+/// What the root runs under, swapped together by `/reload`.
+#[derive(Clone)]
+struct Running {
+    context: Arc<ProjectContext>,
+    sandbox: Arc<ShellSandbox>,
 }
 
 struct PreparedRoot {
@@ -518,7 +523,6 @@ struct PreparedRoot {
     read_roots: Vec<ReadRoot>,
     sandbox: Arc<ShellSandbox>,
     max_children: usize,
-    git_allowed: bool,
 }
 
 fn prepare_root_reload(
@@ -564,7 +568,6 @@ fn prepare_root_reload(
         )
         .map_err(|error| error.to_string())?,
     );
-    let git_allowed = !matches!(sandbox.active_trust(), Some(DirectoryTrust::Untrusted));
     let read_roots = ReadRoot::resolve_all(&saved.read_roots, &context.env);
     Ok(PreparedRoot {
         context,
@@ -573,7 +576,6 @@ fn prepare_root_reload(
         read_roots,
         sandbox,
         max_children: saved.max_concurrent_agents.get(),
-        git_allowed,
     })
 }
 

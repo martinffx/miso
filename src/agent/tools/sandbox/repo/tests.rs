@@ -56,7 +56,14 @@ fn policy_with(root: &Path, home: &Path, trust: DirectoryTrust) -> SandboxPolicy
         ("HOME", home.as_os_str()),
         ("GIT_CONFIG_NOSYSTEM", "1".as_ref()),
     ]);
-    SandboxPolicy::new(root, &env, &home.join("auth"), &home.join("run"), trust).unwrap()
+    SandboxPolicy::new(
+        root,
+        &env,
+        &home.join("data/auth"),
+        &home.join("run"),
+        trust,
+    )
+    .unwrap()
 }
 
 fn policy(root: &Path, home: &Path) -> SandboxPolicy {
@@ -367,7 +374,7 @@ fn without_a_known_home_nothing_is_widened() {
         let policy = SandboxPolicy::new(
             &f.far,
             &env,
-            &f.base.join("auth"),
+            &f.base.join("data/auth"),
             &f.base.join("run"),
             DirectoryTrust::Trusted,
         )
@@ -453,7 +460,7 @@ fn a_symlinked_hooks_folder_protects_the_link_and_its_target() {
     symlink("later", f.main.join("dangling")).unwrap();
     hooks_path(&f.main, f.main.join("via/hooks").to_str().unwrap());
     let through = policy(&f.main, &f.home);
-    assert!(through.protected().present().contains(&f.main.join("via")));
+    assert!(through.protected().contains(&f.main.join("via")));
     assert!(through.protected().contains(&real));
     assert!(writable(&through, &f.main.join("scripts/build")));
     hooks_path(&f.main, "dangling");
@@ -489,7 +496,7 @@ fn a_removed_worktree_leaves_no_folder_for_bubblewrap_to_create() {
     );
 
     fs::remove_dir_all(&f.far).unwrap();
-    let pruned = policy.without_vanished_absent_dirs();
+    let pruned = policy.without_removed_checkouts();
 
     assert!(
         !pruned
@@ -618,7 +625,10 @@ fn a_hooks_folder_behind_several_symlinks_keeps_every_link() {
     let through = policy(&f.main, &f.home);
     for link in ["one", "two"] {
         assert!(
-            through.protected().present().contains(&f.main.join(link)),
+            through
+                .protected()
+                .named()
+                .any(|path| *path == f.main.join(link)),
             "{link}"
         );
     }
@@ -628,7 +638,10 @@ fn a_hooks_folder_behind_several_symlinks_keeps_every_link() {
     let dangling = policy(&f.main, &f.home);
     for link in ["first", "second"] {
         assert!(
-            dangling.protected().present().contains(&f.main.join(link)),
+            dangling
+                .protected()
+                .named()
+                .any(|path| *path == f.main.join(link)),
             "{link}"
         );
     }
@@ -677,4 +690,58 @@ fn inherited_git_variables_change_nothing() {
         assert!(output.status.success(), "{name}: {stdout}");
         assert!(stdout.contains("1 passed"), "{name}: {stdout}");
     }
+}
+
+/// bwrap cannot mount on a link, so it is given only what links point at.
+#[test]
+fn bubblewrap_is_never_given_a_link_of_any_checkout() {
+    let f = fixture();
+    let (real, shared) = (f.main.join("real"), f.base.join("shared-miso"));
+    fs::create_dir_all(real.join("hooks")).unwrap();
+    fs::create_dir(&shared).unwrap();
+    symlink("two", f.main.join("one")).unwrap();
+    symlink("real", f.main.join("two")).unwrap();
+    symlink(&shared, f.far.join(".miso")).unwrap();
+    hooks_path(&f.main, f.main.join("one/hooks").to_str().unwrap());
+
+    let policy = policy(&f.main, &f.home);
+    let links = [f.main.join("one"), f.main.join("two"), f.far.join(".miso")];
+    let argv = super::super::bwrap::argv(
+        &policy,
+        None,
+        "/usr/bin/bwrap".as_ref(),
+        "/bin/sh".as_ref(),
+        "true".as_ref(),
+    );
+    for link in &links {
+        assert!(policy.protected().contains(link), "{}", link.display());
+        assert!(
+            !argv.args.iter().any(|arg| arg == link.as_os_str()),
+            "{}",
+            link.display()
+        );
+    }
+    for target in [real.join("hooks"), shared] {
+        assert!(policy.protected().present().contains(&target));
+        assert!(argv.args.iter().any(|arg| arg == target.as_os_str()));
+    }
+}
+
+/// Only a removed checkout takes its missing paths with it; the missing target of a dangling
+/// `.git` link stays, however much of the way to it is missing.
+#[test]
+fn a_missing_git_link_target_is_kept_for_bubblewrap() {
+    let f = fixture();
+    let root = f.base.join("linked");
+    fs::create_dir(&root).unwrap();
+    symlink(f.base.join("gone/git"), root.join(".git")).unwrap();
+
+    let policy = policy(&root, &f.home).without_removed_checkouts();
+
+    assert!(
+        policy
+            .protected()
+            .absent_dirs()
+            .contains(&f.base.join("gone/git"))
+    );
 }

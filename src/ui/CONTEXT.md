@@ -206,7 +206,7 @@ The row below the Status Bar, above any Agent Rows. It shows the active Mode by 
 _Avoid_: Status Bar, mode label.
 
 **Git Snapshot**:
-The branch and diff stat read by one background probe, refreshed at startup and when a Turn ends. A failed or timed-out probe keeps the previous Git Snapshot on screen. No branch means detached HEAD or no repository and hides both Git segments; a branch without a diff stat is an unborn branch.
+The branch and diff stat read by one background probe, refreshed at startup, when the UI moves to another root Session and when a Turn ends. A failed or timed-out probe keeps the previous Git Snapshot on screen. No branch means detached HEAD, no repository or a root where Miso may not run git, and hides both Git segments; a branch without a diff stat is an unborn branch.
 _Avoid_: Git status, live git state.
 
 **Exit Confirmation**:

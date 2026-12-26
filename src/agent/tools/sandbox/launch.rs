@@ -1,6 +1,6 @@
 //! The Sandbox a Session's Shell Tool runs under, and how a call's `Run` becomes a command.
 
-use super::plan::{ActiveMode, Availability, CallPlan, Run, plan_call};
+use super::plan::{ActiveMode, Availability, Backend, CallPlan, Run, plan_call};
 use super::policy::{SandboxPolicy, scrub_env};
 use super::seatbelt::NonUtf8Path;
 use super::{bwrap, seatbelt};
@@ -21,7 +21,7 @@ pub(crate) enum ShellSandbox {
     Unavailable(String),
     Active {
         mode: ActiveMode,
-        availability: Availability,
+        backend: Backend,
         policy: Box<SandboxPolicy>,
     },
 }
@@ -40,9 +40,9 @@ impl ShellSandbox {
         };
         match availability {
             Availability::Unavailable(reason) => Ok(Self::Unavailable(reason)),
-            availability => Ok(Self::Active {
+            Availability::Available(backend) => Ok(Self::Active {
                 mode,
-                availability,
+                backend,
                 policy: Box::new(policy()?),
             }),
         }
@@ -62,6 +62,12 @@ impl ShellSandbox {
             Self::Active { policy, .. } => Some(policy.trust()),
             Self::Off | Self::Unavailable(_) => None,
         }
+    }
+
+    /// Whether Miso may run its own `git` in the Workspace Root: not while a Sandbox is active
+    /// and the root is not trusted, as a repo planted there could run its own hooks.
+    pub(crate) fn git_allowed(&self) -> bool {
+        !matches!(self.active_trust(), Some(DirectoryTrust::Untrusted))
     }
 
     /// What the call needs and where it runs.
@@ -110,23 +116,18 @@ impl Run {
             }
             Self::Sandboxed => {
                 let ShellSandbox::Active {
-                    availability,
-                    policy,
-                    ..
+                    backend, policy, ..
                 } = sandbox
                 else {
                     return Err(io::Error::other("no sandbox is active"));
                 };
                 let (shell, cmd) = (shell.as_os_str(), cmd.as_ref());
-                if matches!(availability, Availability::Unavailable(_)) {
-                    return Err(io::Error::other("the sandbox backend is unavailable"));
-                }
                 let scratch = (policy.trust() == DirectoryTrust::Untrusted)
                     .then(private_temp_dir)
                     .transpose()?;
                 let tmpdir = scratch.as_ref().map(tempfile::TempDir::path);
-                let argv = match availability {
-                    Availability::Seatbelt => seatbelt::argv(policy, tmpdir, shell, cmd).map_err(
+                let argv = match backend {
+                    Backend::Seatbelt => seatbelt::argv(policy, tmpdir, shell, cmd).map_err(
                         |NonUtf8Path(path)| {
                             io::Error::new(
                                 io::ErrorKind::InvalidInput,
@@ -137,11 +138,10 @@ impl Run {
                             )
                         },
                     )?,
-                    Availability::Bubblewrap(program) => {
-                        let policy = policy.without_vanished_absent_dirs();
+                    Backend::Bubblewrap(program) => {
+                        let policy = policy.without_removed_checkouts();
                         bwrap::argv(&policy, tmpdir, program, shell, cmd)
                     }
-                    Availability::Unavailable(_) => unreachable!("rejected above"),
                 };
                 let mut command = Command::new(argv.program);
                 command

@@ -20,7 +20,7 @@ Flow and diagram: `docs/ui-architecture.md` section 1. Decisions: ADR-0011 (Sess
 
 ## Derived, not stored
 
-The turn summary is `shown_turn` (`src/ui/store/turn.rs`): the UI's override while the turn inputs are unchanged, the live error, the notice, the Interrupted hold, then the Session's own summary. The git probe fires when the shown summary, or the Session's own summary, goes from active to settled (`probe_when_work_ends`; cursors `last_shown`, `last_own`). The Screen is `screen` in `src/ui/store/screen.rs`. Store only history a Session no longer states.
+The turn summary is `shown_turn` (`src/ui/store/turn.rs`): the UI's override while the turn inputs are unchanged, the live error, the notice, the Interrupted hold, then the Session's own summary. The git probe fires when the shown summary, or the Session's own summary, goes from active to settled (`probe_when_work_ends`; cursors `last_shown`, `last_own`), and once when `observe` reports another root Session (`probe_new_root`). The Screen is `screen` in `src/ui/store/screen.rs`. Store only history a Session no longer states.
 
 ## Same and ADR-0012
 

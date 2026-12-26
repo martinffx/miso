@@ -1,12 +1,12 @@
 //! Newline-delimited framing: one JSON-RPC message per line.
 
 use super::error::Fault;
-use futures::{SinkExt, StreamExt};
+use futures::StreamExt;
 use serde::Serialize;
 use std::io;
 use std::marker::PhantomData;
-use tokio::io::{AsyncRead, AsyncWrite};
-use tokio_util::codec::{FramedRead, FramedWrite, LinesCodec, LinesCodecError};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio_util::codec::{FramedRead, LinesCodec, LinesCodecError};
 
 /// The longest line a peer may send. A snapshot of a long Session is one line.
 pub const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
@@ -26,8 +26,12 @@ pub struct Reader<R, In> {
 
 impl<R: AsyncRead + Unpin, In: Incoming> Reader<R, In> {
     pub fn new(io: R) -> Self {
+        Self::with_max_line(io, MAX_LINE_BYTES)
+    }
+
+    pub(crate) fn with_max_line(io: R, max: usize) -> Self {
         Self {
-            lines: FramedRead::new(io, LinesCodec::new_with_max_length(MAX_LINE_BYTES)),
+            lines: FramedRead::new(io, LinesCodec::new_with_max_length(max)),
             _in: PhantomData,
         }
     }
@@ -45,23 +49,42 @@ impl<R: AsyncRead + Unpin, In: Incoming> Reader<R, In> {
     }
 }
 
+/// Why a message was not written.
+#[derive(Debug, thiserror::Error)]
+pub enum SendError {
+    /// Over the line limit: nothing was written, so the stream stays usable.
+    #[error("the message is over the line limit")]
+    TooLong,
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
 /// Writes messages, one line each.
 pub struct Writer<W> {
-    lines: FramedWrite<W, LinesCodec>,
+    io: W,
+    max: usize,
 }
 
 impl<W: AsyncWrite + Unpin> Writer<W> {
+    /// The Server's limit is its own, so only tests write with the default.
+    #[cfg(test)]
     pub fn new(io: W) -> Self {
-        Self {
-            lines: FramedWrite::new(io, LinesCodec::new()),
-        }
+        Self::with_max_line(io, MAX_LINE_BYTES)
     }
 
-    pub async fn send<M: Serialize>(&mut self, message: &M) -> io::Result<()> {
-        let line = serde_json::to_string(message).map_err(io::Error::other)?;
-        self.lines.send(line).await.map_err(|error| match error {
-            LinesCodecError::Io(error) => error,
-            other => io::Error::other(other),
-        })
+    pub(crate) fn with_max_line(io: W, max: usize) -> Self {
+        Self { io, max }
+    }
+
+    /// Writes `message` from the buffer it is serialised into: a Snapshot is one long line, too
+    /// big to copy again.
+    pub async fn send<M: Serialize>(&mut self, message: &M) -> Result<(), SendError> {
+        let mut line = serde_json::to_vec(message).map_err(io::Error::other)?;
+        if line.len() > self.max {
+            return Err(SendError::TooLong);
+        }
+        line.push(b'\n');
+        self.io.write_all(&line).await?;
+        Ok(self.io.flush().await?)
     }
 }

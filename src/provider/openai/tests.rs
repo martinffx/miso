@@ -273,7 +273,7 @@ async fn oauth_session_refresh_updates_credentials_before_requests() {
         auth_path: path,
         credentials: OAuthCredentials {
             access: secret("old-access"),
-            refresh: secret("old-refresh"),
+            refresh: secret("refresh"),
             expires: 1_000,
             account_id: "acct-1".to_string(),
         },

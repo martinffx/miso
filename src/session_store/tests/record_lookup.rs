@@ -321,6 +321,105 @@ fn latest_finds_a_v5_record_beside_a_log_torn_before_its_first_commit() {
     latest_beside_a_damaged_log(b"{\"seq\":1,\"at\":\"2026-");
 }
 
+#[test]
+fn a_log_that_does_not_open_with_created_is_corrupt_and_never_read_as_its_record() {
+    use crate::agent::types::event::{SessionEvent, SessionField};
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().to_path_buf(), project());
+    let record = session_record(Utc::now());
+    seed_record(&store, &record);
+    let log = store.log_path(record.id());
+    let mut line = crate::session_store::log::read_log(&log).unwrap().remove(0);
+    line.event = SessionEvent::SessionSet(SessionField::Todos(imbl::Vector::new()));
+    fs::write(&log, serde_json::to_string(&line).unwrap() + "\n").unwrap();
+    fs::write(
+        store.session_path(record.id()),
+        serde_json::to_string(&record).unwrap(),
+    )
+    .unwrap();
+
+    let error = store.read(record.id()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("the first event must be Created"),
+        "{error}"
+    );
+    assert_eq!(store.latest().unwrap(), None);
+}
+
+#[test]
+fn latest_survives_files_that_vanish_while_it_scans() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let store = log_store(&dir, "/work/a");
+    let good = session_record(Utc::now()).session;
+    seeded_at(&store, &good);
+    let project_dir = store.log_path(good.id()).parent().unwrap().to_path_buf();
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                for ext in ["jsonl", "json"] {
+                    let path = project_dir.join(format!("{}.{ext}", Uuid::new_v4()));
+                    fs::write(&path, "").unwrap();
+                    fs::remove_file(&path).unwrap();
+                }
+            }
+        });
+        let found: Vec<_> = (0..500)
+            .map(|_| store.latest().map(|found| found.map(|record| record.id())))
+            .collect();
+        done.store(true, Ordering::Relaxed);
+        for result in found {
+            assert_eq!(result.unwrap(), Some(good.id()));
+        }
+    });
+}
+
+/// Runs `scan` over and over while another Client imports a v5 record into its log, for many
+/// records, and hands each result to `check` with the record.
+fn scan_during_imports<T>(scan: impl Fn(&SessionStore) -> T, check: impl Fn(T, &StoredSession)) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for _ in 0..40 {
+        let dir = tempfile::tempdir().unwrap();
+        let store = log_store(&dir, "/work/a");
+        let record = record_with_origin(store.origin().clone(), Utc::now());
+        stage_record(&store, &record);
+        let imported = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let log = store.log_path(record.id());
+                let opened = crate::session_store::log::SessionLog::open_writer(
+                    &log,
+                    record.id(),
+                    store.origin(),
+                );
+                imported.store(true, Ordering::Release);
+                opened.unwrap();
+            });
+            while !imported.load(Ordering::Acquire) {
+                check(scan(&store), &record);
+            }
+        });
+    }
+}
+
+#[test]
+fn latest_finds_a_session_while_another_client_imports_it() {
+    scan_during_imports(SessionStore::latest, |found, record| {
+        assert_eq!(found.unwrap().map(|found| found.id()), Some(record.id()));
+    });
+}
+
+#[test]
+fn list_shows_a_session_once_while_another_client_imports_it() {
+    scan_during_imports(SessionStore::list, |listed, record| {
+        let ids: Vec<_> = listed.unwrap().iter().map(|listed| listed.id).collect();
+        assert_eq!(ids, [record.id()]);
+    });
+}
+
 /// What a listing reads of the log: whether it has turns, and its title.
 fn probe(store: &SessionStore, session: &Session) -> (bool, Option<String>) {
     let probe = crate::session_store::log::probe_log(&store.log_path(session.id()))

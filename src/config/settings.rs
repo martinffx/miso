@@ -3,9 +3,9 @@
 
 use super::project_servers::ProjectServerDecisions;
 use super::{
-    AgentsConfig, ConfigError, DirectoryTrust, ModelId, ModelNames, ProjectServerDecision,
-    Projects, ProviderId, ProviderKind, ProviderTable, SandboxMode, ToolLimits, TrustKey,
-    default_log_level, default_mode, effective_log_filter, resolve_model,
+    AgentsConfig, Config, ConfigError, DirectoryTrust, LoadedConfig, ModelId, ModelNames,
+    ProjectServerDecision, Projects, ProviderId, ProviderKind, ProviderTable, SandboxMode,
+    ToolLimits, TrustKey, default_log_level, default_mode, effective_log_filter, resolve_model,
 };
 use crate::agent::mcp_permissions::ServerName;
 use crate::agent::types::Effort;
@@ -442,6 +442,54 @@ impl Same for ConfigState {
 const THEME_VAR: &str = "MISO_THEME";
 const MODEL_VARS: [&str; 2] = ["MISO_PROVIDER", "MISO_MODEL"];
 const EFFORT_VAR: &str = "MISO_REASONING_EFFORT";
+
+impl LoadedConfig {
+    /// Parses the config file's `contents`: every check a load makes on its text.
+    /// `mode` is checked later, against the prompt files. `path` only names the file in errors.
+    pub(super) fn parse<F>(
+        path: &Path,
+        contents: &str,
+        mut get_env: F,
+        model_names: &ModelNames,
+    ) -> Result<Self, ConfigError>
+    where
+        F: FnMut(&str) -> Option<String>,
+    {
+        let mut table = contents
+            .parse::<toml::Table>()
+            .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e.into()))?;
+        super::reject_removed_keys(&table)?;
+        // review-decision: `[keybinds]` has no RawConfig field and is parsed here, before
+        // `parse_table` takes the table apart for an env override — serde turns a TryFrom error
+        // into ConfigError::ParseError, but design.md (Config, API Design) makes a bad entry
+        // ConfigError::Validation naming it, and plan T3 chose this. Reconsider if keybind errors
+        // may be ParseError: then parse a `keybinds: Option<toml::Table>` RawConfig field in
+        // TryFrom and delete parse_keybinds.
+        let keymap = super::parse_keybinds(table.get("keybinds"))?;
+        let file_providers =
+            ProviderTable::parse(table.get("providers").and_then(toml::Value::as_table))
+                .unwrap_or_else(|_| ProviderTable::built_in());
+        let mcp = super::mcp::parse(table.get("mcp"));
+        let saved = SavedDefaults::from_file(&table, &file_providers, model_names);
+        let mut config =
+            Config::parse_table(path, contents, &mut table, &mut get_env, model_names)?;
+        config.keymap = keymap;
+        config.mcp = mcp;
+        config.apply_env_overrides_from(&mut get_env)?;
+        config.validate()?;
+        let env_locks = env_locks(
+            &config.model,
+            config.reasoning_effort,
+            &config.log_level,
+            get_env,
+        );
+        Ok(Self {
+            config,
+            saved,
+            env_locks,
+        })
+    }
+}
 
 /// Records each environment override that is set. `RUST_LOG` wins over `MISO_LOG_LEVEL`, as it
 /// does when tracing starts; `MISO_MODEL` is shown ahead of `MISO_PROVIDER`.

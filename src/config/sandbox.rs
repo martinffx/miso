@@ -36,20 +36,20 @@ impl SandboxMode {
     }
 }
 
-/// The `[sandbox]` table as written; `Config::try_from` parses it into a [`SandboxMode`].
+/// The `[sandbox]` table as written. Loading it type-checks the section; the mode itself is read
+/// through Saved Defaults.
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct RawSandbox {
     mode: Option<String>,
 }
 
 impl RawSandbox {
-    pub(super) fn into_mode(self) -> SandboxMode {
-        let Some(raw) = self.mode else {
-            return SandboxMode::default();
-        };
-        SandboxMode::parse(&raw).unwrap_or_else(|| {
+    /// Warns about a `mode` that names no mode, which `lenient` reads as `On`. A save runs
+    /// the load checks, so it warns too; a re-read of the Saved Defaults does not.
+    pub(super) fn warn_unknown(&self) {
+        let unknown = |raw: &&str| SandboxMode::parse(raw).is_none();
+        if let Some(raw) = self.mode.as_deref().filter(unknown) {
             tracing::warn!("unknown sandbox mode '{raw}'; using 'on'");
-            SandboxMode::default()
-        })
+        }
     }
 }

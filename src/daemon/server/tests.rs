@@ -204,6 +204,7 @@ fn outcome(reply: &Reply) -> Option<&Outcome> {
 
 mod catalogs;
 mod following;
+mod limits;
 mod sessions;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -680,7 +681,11 @@ async fn an_undecided_root_gets_no_git_while_a_sandbox_is_active() {
     for mode in [SandboxMode::On, SandboxMode::Prompt] {
         for trust in [None, Some(Untrusted)] {
             if let Some(seen) = git_calls_in_planted_repo(mode, trust).await {
-                assert_eq!(seen, (None, false, false), "{mode:?} {trust:?}");
+                assert_eq!(
+                    seen,
+                    (Some(GitSnapshot::NoBranch), false, false),
+                    "{mode:?} {trust:?}"
+                );
             }
         }
     }
@@ -706,10 +711,34 @@ async fn a_root_gets_git_with_the_sandbox_off() {
     assert!(changed);
 }
 
+/// Saves `root` as trusted from the followed Session `id`, and waits for the Live Config to
+/// show it.
+async fn save_trust(client: &mut Client, id: Uuid, root: &std::path::Path) {
+    use crate::agent::types::LiveChange;
+    use crate::config::{DirectoryTrust::Trusted, Setting, TrustKey};
+    let key = TrustKey::new(root).unwrap();
+    let setting = Setting::ProjectTrust(key.clone(), Trusted);
+    let reply = client.request(id, Action::SetSetting(setting)).await;
+    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    loop {
+        let (from, update) = client.next_update().await;
+        if let (
+            true,
+            Update::Live {
+                change: LiveChange::Config(config),
+                ..
+            },
+        ) = (from == id, update)
+            && config.saved.projects.get(&key) == Some(&Trusted)
+        {
+            break;
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_resumed_after_the_trust_answer_on_the_same_connection_is_trusted() {
-    use crate::agent::types::LiveChange;
-    use crate::config::{DirectoryTrust::Trusted, SandboxMode, Setting, TrustKey};
+    use crate::config::SandboxMode;
     use crate::protocol::AttachParams;
     if matches!(
         crate::agent::tools::sandbox::probe::availability(),
@@ -747,29 +776,11 @@ async fn a_session_resumed_after_the_trust_answer_on_the_same_connection_is_trus
         "{attached:?}"
     );
     let before = git_snapshot(&mut client, temporary).await;
-    assert!(matches!(before, Ok(ServerResult::Git(None))), "{before:?}");
-    let key = TrustKey::new(&root).unwrap();
-    let reply = client
-        .request(
-            temporary,
-            Action::SetSetting(Setting::ProjectTrust(key.clone(), Trusted)),
-        )
-        .await;
-    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
-    loop {
-        let (from, update) = client.next_update().await;
-        if let (
-            true,
-            Update::Live {
-                change: LiveChange::Config(config),
-                ..
-            },
-        ) = (from == temporary, update)
-            && config.saved.projects.get(&key) == Some(&Trusted)
-        {
-            break;
-        }
-    }
+    assert!(
+        matches!(before, Ok(ServerResult::Git(Some(GitSnapshot::NoBranch)))),
+        "{before:?}"
+    );
+    save_trust(&mut client, temporary, &root).await;
     let resumed = client.open(OpenStart::Resume { id: stored_id }).await;
 
     assert_eq!(resumed, stored_id);

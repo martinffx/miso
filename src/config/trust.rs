@@ -72,7 +72,8 @@ pub type Projects = BTreeMap<TrustKey, DirectoryTrust>;
 /// What Miso knows about a Workspace Root's trust.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrustStanding {
-    /// HOME, an ancestor of it, or a path that cannot be a key: always Untrusted, never asked.
+    /// HOME, an ancestor of it, a root with no parent, or a path that cannot be a key: always
+    /// Untrusted, never asked.
     Untrustable,
     /// No saved decision; acts as Untrusted.
     Undecided(TrustKey),
@@ -80,10 +81,10 @@ pub enum TrustStanding {
 }
 
 impl TrustStanding {
-    /// The standing of the canonical `root`. HOME and its ancestors are checked first, so a
-    /// hand-edited `trusted` for them is ignored.
+    /// The standing of the canonical `root`. A root with no parent (whatever HOME is), HOME and
+    /// its ancestors are checked first, so a hand-edited `trusted` for them is ignored.
     pub fn of(root: &Path, home: Option<&Path>, projects: &Projects) -> Self {
-        if home.is_some_and(|home| home.starts_with(root)) {
+        if root.parent().is_none() || home.is_some_and(|home| home.starts_with(root)) {
             return Self::Untrustable;
         }
         let Some(key) = TrustKey::new(root) else {

@@ -632,6 +632,40 @@ async fn cleared(f: &Fixture, client: &mut Client, old: Uuid) -> (Uuid, Session)
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_clear_after_the_trust_answer_gives_the_fresh_root_git() {
+    use crate::config::SandboxMode;
+    if matches!(
+        crate::agent::tools::sandbox::probe::availability(),
+        crate::agent::tools::sandbox::plan::Availability::Unavailable(_)
+    ) {
+        return;
+    }
+    let f = Fixture::with_sandbox(instant("answer"), SandboxMode::On, "plant", None).await;
+    let (root, _) = planted_repo(&f);
+    let mut client = f.connect();
+    client.launch = root.clone();
+    client.hello().await;
+    let old = client.open(OpenStart::New).await;
+    client.attach_snapshot(old).await;
+    let before = git_snapshot(&mut client, old).await;
+    assert!(
+        matches!(before, Ok(ServerResult::Git(Some(GitSnapshot::NoBranch)))),
+        "{before:?}"
+    );
+    save_trust(&mut client, old, &root).await;
+
+    let (fresh, _) = cleared(&f, &mut client, old).await;
+
+    let git = git_snapshot(&mut client, fresh).await;
+    assert!(
+        matches!(&git, Ok(ServerResult::Git(Some(snapshot)))
+            if *snapshot == GitSnapshot::branch("trunk", None)),
+        "{git:?}"
+    );
+    client.hang_up().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_clear_keeps_the_saved_model_and_mode() {
     use crate::config::Setting;
     let f = Fixture::new(instant("hi")).await;

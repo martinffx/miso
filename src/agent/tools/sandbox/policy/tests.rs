@@ -35,7 +35,7 @@ fn lists_the_write_roots_and_files_from_the_client_env() {
     let policy = policy(
         &root,
         &env(&[("HOME", &home), ("TMPDIR", &tmp)]),
-        &base.join("auth.json"),
+        &base.join("data/auth.json"),
     );
 
     let mut expected = vec![
@@ -142,7 +142,85 @@ fn a_symlinked_git_dir_protects_the_link_and_its_target() {
 
     let policy = policy(&root, &ClientEnv::default(), &base);
 
-    assert_eq!(policy.protected().present(), [root.join(".git"), real]);
+    assert_eq!(policy.protected().present(), [real]);
+    assert!(policy.protected().contains(&root.join(".git")));
+}
+
+/// The Protected Paths of `root` with its `.git` linked to `target`, which need not exist.
+fn protected_through_link(root: &Path, target: impl AsRef<Path>) -> ProtectedPaths {
+    std::os::unix::fs::symlink(target, root.join(".git")).unwrap();
+    ProtectedPaths::of(root)
+}
+
+#[test]
+fn a_dangling_relative_git_link_protects_the_link_and_its_missing_target() {
+    let (_guard, base) = canonical_dir();
+    let root = base.join("repo");
+    std::fs::create_dir(&root).unwrap();
+
+    let protected = protected_through_link(&root, "../gitstore");
+
+    assert!(protected.present().is_empty());
+    assert!(protected.contains(&root.join(".git")));
+    assert_eq!(
+        protected.absent_dirs(),
+        [base.join("gitstore"), root.join(".miso")]
+    );
+}
+
+#[test]
+fn a_dangling_absolute_git_link_names_its_target_by_the_existing_canonical_ancestor() {
+    let (_guard, base) = canonical_dir();
+    let (root, real) = (base.join("repo"), base.join("real"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, base.join("alias")).unwrap();
+
+    let protected = protected_through_link(&root, base.join("alias/gone/git"));
+
+    assert_eq!(
+        protected.absent_dirs(),
+        [real.join("gone/git"), root.join(".miso")]
+    );
+}
+
+#[test]
+fn a_chain_of_git_links_protects_its_missing_end() {
+    let (_guard, base) = canonical_dir();
+    let root = base.join("repo");
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    std::os::unix::fs::symlink("../b", root.join("sub/a")).unwrap();
+
+    let protected = protected_through_link(&root, "sub/a");
+
+    assert!(protected.present().is_empty());
+    assert!(protected.contains(&root.join(".git")));
+    assert_eq!(
+        protected.absent_dirs(),
+        [root.join("b"), root.join(".miso")]
+    );
+}
+
+#[test]
+fn a_git_link_loop_has_no_target() {
+    let (_guard, root) = canonical_dir();
+
+    let protected = protected_through_link(&root, ".git");
+
+    assert!(protected.present().is_empty());
+    assert!(protected.contains(&root.join(".git")));
+    assert_eq!(protected.absent_dirs(), [root.join(".miso")]);
+}
+
+#[test]
+fn a_git_link_target_that_cannot_be_resolved_is_not_listed() {
+    let (_guard, root) = canonical_dir();
+
+    let protected = protected_through_link(&root, "missing/../elsewhere");
+
+    assert!(protected.present().is_empty());
+    assert!(protected.contains(&root.join(".git")));
+    assert_eq!(protected.absent_dirs(), [root.join(".miso")]);
 }
 
 #[test]
@@ -197,7 +275,8 @@ fn secrets_are_tagged_by_kind_and_missing_ones_dropped() {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(home.join(".ssh")).unwrap();
     std::fs::write(home.join(".netrc"), "x").unwrap();
-    let auth = base.join("auth.json");
+    let auth = base.join("data/auth.json");
+    std::fs::create_dir(base.join("data")).unwrap();
     std::fs::write(&auth, "{}").unwrap();
 
     let policy = policy(&root, &env(&[("HOME", &home)]), &auth);
@@ -214,8 +293,8 @@ fn secrets_are_tagged_by_kind_and_missing_ones_dropped() {
             kind: SecretKind::File,
         },
         Secret {
-            path: auth,
-            kind: SecretKind::File,
+            path: base.join("data"),
+            kind: SecretKind::Dir,
         },
     ];
     expected.sort_by(|a, b| a.path.cmp(&b.path));
@@ -231,7 +310,11 @@ fn a_symlinked_secret_dir_is_listed_as_its_canonical_target() {
     }
     std::os::unix::fs::symlink(&real, home.join(".ssh")).unwrap();
 
-    let policy = policy(&root, &env(&[("HOME", &home)]), &base.join("auth.json"));
+    let policy = policy(
+        &root,
+        &env(&[("HOME", &home)]),
+        &base.join("data/auth.json"),
+    );
 
     assert!(policy.secrets().contains(&Secret {
         path: real,
@@ -244,7 +327,11 @@ fn a_secret_under_a_write_root_is_still_listed() {
     let (_guard, root) = canonical_dir();
     std::fs::create_dir(root.join(".ssh")).unwrap();
 
-    let policy = policy(&root, &env(&[("HOME", &root)]), &root.join("auth.json"));
+    let policy = policy(
+        &root,
+        &env(&[("HOME", &root)]),
+        &root.join("data/auth.json"),
+    );
 
     assert!(policy.write_roots().contains(&root));
     assert!(policy.secrets().contains(&Secret {
@@ -276,7 +363,7 @@ fn a_missing_cache_dir_is_listed_canonical_by_its_existing_parent() {
 fn without_home_there_are_no_home_entries() {
     let (_guard, root) = canonical_dir();
 
-    let policy = policy(&root, &ClientEnv::default(), &root.join("absent.json"));
+    let policy = policy(&root, &ClientEnv::default(), &root.join("absent/auth.json"));
 
     let system_tmp = Path::new("/tmp").canonicalize().unwrap();
     let mut roots = policy.write_roots().to_vec();
@@ -297,7 +384,7 @@ fn the_daemon_runtime_dir_is_a_dir_secret_even_under_a_write_root() {
     let with = SandboxPolicy::new(
         &root,
         &ClientEnv::default(),
-        &base.join("auth.json"),
+        &base.join("data/auth.json"),
         &daemon,
         DirectoryTrust::Trusted,
     )
@@ -305,7 +392,7 @@ fn the_daemon_runtime_dir_is_a_dir_secret_even_under_a_write_root() {
     let missing = SandboxPolicy::new(
         &root,
         &ClientEnv::default(),
-        &base.join("auth.json"),
+        &base.join("data/auth.json"),
         &base.join("gone"),
         DirectoryTrust::Trusted,
     )
@@ -379,7 +466,7 @@ fn an_untrusted_root_gets_a_read_only_policy_that_keeps_its_masks() {
         SandboxPolicy::new(
             &root,
             &env,
-            &base.join("auth.json"),
+            &base.join("data/auth.json"),
             &base.join("daemon"),
             trust,
         )
@@ -409,29 +496,28 @@ fn an_untrusted_root_gets_a_read_only_policy_that_keeps_its_masks() {
     );
 }
 
-/// A Miso credential file at an OS default location stays hidden when `XDG_DATA_HOME` moved the
+/// Miso's credential directory at an OS default location stays hidden when `XDG_DATA_HOME` moved the
 /// one in use, so an old login left behind is not readable either.
 #[test]
-fn miso_credential_files_at_the_default_locations_are_secrets() {
+fn miso_credential_directories_at_the_default_locations_are_secrets() {
     let (_guard, base) = canonical_dir();
     let (root, home) = (base.join("repo"), base.join("home"));
     std::fs::create_dir(&root).unwrap();
     let defaults = [
-        home.join(".local/share/miso/auth.json"),
-        home.join("Library/Application Support/miso/auth.json"),
+        home.join(".local/share/miso"),
+        home.join("Library/Application Support/miso"),
     ];
-    for file in &defaults {
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, "{}").unwrap();
+    for dir in &defaults {
+        std::fs::create_dir_all(dir).unwrap();
     }
 
     let policy = policy(&root, &env(&[("HOME", &home)]), &base.join("xdg/auth.json"));
 
-    for file in defaults {
+    for dir in defaults {
         assert!(
-            policy.secrets().iter().any(|secret| secret.path == file),
+            policy.secrets().iter().any(|secret| secret.path == dir),
             "{}",
-            file.display()
+            dir.display()
         );
     }
 }

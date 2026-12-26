@@ -190,8 +190,9 @@ paste that would exceed it is rejected whole, leaving your draft and cursor alon
 **Status bar.** Under the Composer: `model  ⎇ branch  (+N,-M)`. The model is the last part
 of its Model ID (`openrouter/amazon/ergo-1.0` shows as `ergo-1.0`). The counts are
 tracked changes against `HEAD` (untracked files are not counted). The branch and
-counts hide on a detached `HEAD` or outside a repository. Git state refreshes at
-startup and when a turn ends, within `file_reference_git_timeout_ms`.
+counts hide on a detached `HEAD`, outside a repository, or in a folder you have not
+trusted while the sandbox is active. Git state refreshes at startup, on `/clear` and
+when a turn ends, within `file_reference_git_timeout_ms`.
 
 Against the right edge of the Status Bar sit the Session's context fill, token usage and
 cost: `72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42`. That is how many tokens the last
@@ -395,7 +396,7 @@ reachable; on Linux a private one, so they are not). Pathname Unix sockets are b
 backends; use `unsandboxed` for a tool that needs one, while loopback TCP and
 stream/seqpacket `socketpair` IPC work (Linux allows only those socketpair types). It can read the whole filesystem
 except `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, `~/.config/gh`, `~/.kube`,
-`~/.docker`, Miso's auth file and the Daemon's runtime directory, so files such as
+`~/.docker`, the directory of Miso's auth file and the Daemon's runtime directory, so files such as
 `~/.npmrc`, `~/.git-credentials` and Miso's session store stay readable. On Linux
 `$XDG_RUNTIME_DIR` is also hidden when set. Environment variables named `*_KEY`, `*_TOKEN`,
 `*_SECRET`, `*PASSWORD*` or `AWS_*`, and `SSH_AUTH_SOCK`, are removed. The `read`,
@@ -417,7 +418,7 @@ with `TMPDIR` pointing at it, removed when the call ends, so here-documents and 
 files work (on macOS under zsh; macOS's bash 3.2 writes here-documents under `/tmp`, so
 they fail there). There is no network at all, not even localhost. Secrets
 stay hidden. This covers shell calls only: the `write` and `edit` tools prompt as before,
-and `.miso/` config still loads. Your home directory and its parents are never trusted:
+and `.miso/` config still loads. Your home directory and its parents, and `/`, are never trusted:
 Miso does not ask, ignores a `trusted` entry for them, and the banner says so.
 
 Run `/trust` to see the question again. For shell commands a change applies from the next
@@ -432,8 +433,9 @@ restricts them through AppArmor, so you may need to allow `bwrap` there. If the
 backend is missing or fails its check, shell calls run unsandboxed and the startup
 banner warns about it. The banner otherwise shows `sandbox: seatbelt (on)` or
 `sandbox: bubblewrap (prompt)`, and the unsandboxed warning when the mode is `off`.
-The banner shows `Off` until a sandboxed root has probed, so a mode saved in `/config`
-while the daemon runs shows in a new client's banner before running sessions restart. Limits and design: [ADR-0018](adr/0018-os-native-shell-sandbox.md).
+The banner is printed once, at startup, and shows the mode the session runs under then. A mode
+saved in `/config` applies after `/clear`, `/reload` or a restart, which print no new banner in a
+running Miso. Limits and design: [ADR-0018](adr/0018-os-native-shell-sandbox.md).
 
 ## Approval prompts
 
@@ -733,7 +735,7 @@ the error "auto_approval disabled: set decision_model".
 
 `[sandbox] mode` (default `on`) sets how shell calls are sandboxed; see
 [The shell sandbox](#the-shell-sandbox). An unknown value logs a warning and uses
-`on`. It applies on restart.
+`on`. A change applies on `/clear`, `/reload` or restart.
 
 ### Warnings and logs
 
@@ -817,7 +819,8 @@ save fails, the tab shows a `Not saved: ...` banner.
 The form shows the saved defaults in `miso.toml`, which can differ from this run
 after `/model`, `/provider`, `/theme` or `/mode`, and from a resumed session. Theme,
 model, mode and reasoning effort apply at once. Max agents, log level, git timeout,
-the permission lists, the sandbox mode and the tool limits apply on restart. A field whose environment
+the permission lists and the tool limits apply on restart; the sandbox mode also applies on
+`/clear` or `/reload`. A field whose environment
 variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
 and read-only: its row says `set by VAR` and the tab shows a banner.
 `/theme`, `/model`, `/provider` and `/mode` save their pick as the Saved Default. If an env var locks the key (mode has no env lock) or no config is loaded, the pick applies for the session only and nothing is saved or reported. Shift-Tab mode cycling stays session-only.

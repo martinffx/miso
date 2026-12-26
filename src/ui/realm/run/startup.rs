@@ -101,7 +101,7 @@ impl Default for StartupSelectionMetadata {
             // Only config defaults to verbs on, so a bare startup says `working...`.
             spinner_verbs: crate::config::SpinnerVerbs::Off,
             keymap: Arc::new(crate::keymap::Keymap::default()),
-            workspace_root: std::path::PathBuf::from("/"),
+            workspace_root: std::path::PathBuf::from("/work/app"),
             home: None,
         }
     }

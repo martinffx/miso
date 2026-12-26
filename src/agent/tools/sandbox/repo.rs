@@ -4,7 +4,7 @@
 //! A repo is untrusted input, so links are read as files and believed only when both ends agree.
 //! `git config` is the one program run: it reads config and runs nothing from the repo.
 
-use super::policy::{ProtectedPaths, common_dir, gitdir_target};
+use super::policy::{MAX_LINKS, ProtectedPaths, common_dir, gitdir_target};
 use crate::git_command::output_with_timeout;
 use crate::project::ClientEnv;
 use std::ffi::OsString;
@@ -16,9 +16,6 @@ use std::process::Command;
 use std::time::Duration;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Links followed from one hooks folder to another before giving up.
-/// No less than the kernels follow (32 on macOS, 40 on Linux).
-const LINK_HOPS: u8 = 40;
 
 /// A checkout and its git dir, both canonical.
 #[derive(Debug, PartialEq, Eq)]
@@ -230,10 +227,10 @@ fn git_config(
 /// Keeps the hooks folder `path` read-only wherever it lies inside a write root: the folder, each
 /// link on the way to it, and, when it does not exist, its first missing part.
 pub(super) fn protect_hooks(protected: &mut ProtectedPaths, path: &Path, write_roots: &[PathBuf]) {
-    follow(protected, path, write_roots, LINK_HOPS);
+    follow(protected, path, write_roots, MAX_LINKS);
 }
 
-fn follow(protected: &mut ProtectedPaths, path: &Path, write_roots: &[PathBuf], hops: u8) {
+fn follow(protected: &mut ProtectedPaths, path: &Path, write_roots: &[PathBuf], hops: usize) {
     let writable = |path: &Path| write_roots.iter().any(|root| path.starts_with(root));
     let mut real = PathBuf::new();
     let mut rest = path.components();

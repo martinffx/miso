@@ -40,6 +40,11 @@ const RETRY_INTERVAL: Duration = Duration::from_millis(25);
 pub const START_PATIENCE: Duration = Duration::from_secs(10);
 /// How long the Daemon has to answer one call that is not the first `hello`.
 const CALL_PATIENCE: Duration = Duration::from_secs(10);
+/// How long one write to the socket may wait for the Daemon to read. The bound is on each write
+/// syscall (`SO_SNDTIMEO`), not on the message. A send to a Daemon that stopped reading takes up
+/// to twice this, about 5 s: one write fills the buffer and a second finds it still full. A
+/// Daemon that reads very slowly can make a send take longer.
+const WRITE_TIMEOUT: Duration = Duration::from_millis(2500);
 
 /// Where the Daemon listens for the current user.
 pub fn socket_path() -> PathBuf {
@@ -131,11 +136,37 @@ pub enum Inbound {
 
 /// The write end of the socket. Dropping it closes the connection: that ends the reader thread
 /// and tells the Daemon this Client left.
-struct Socket(UnixStream);
+struct Socket {
+    stream: UnixStream,
+    /// The longest line the Daemon reads.
+    max_line: usize,
+}
+
+impl Socket {
+    /// Writes `message` as one line. A failed write closes the connection, because a half-written
+    /// line cannot be continued: the reader thread then reports `Disconnected`. A message that
+    /// cannot be serialised, or is over the line limit, writes nothing and leaves the connection
+    /// open.
+    fn write_line(&mut self, message: &ClientMessage) -> io::Result<()> {
+        let mut line = serde_json::to_vec(message).map_err(io::Error::other)?;
+        if line.len() > self.max_line {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the message is over the line limit",
+            ));
+        }
+        line.push(b'\n');
+        let written = self.stream.write_all(&line);
+        if written.is_err() {
+            let _ = self.stream.shutdown(std::net::Shutdown::Both);
+        }
+        written
+    }
+}
 
 impl Drop for Socket {
     fn drop(&mut self) {
-        let _ = self.0.shutdown(std::net::Shutdown::Both);
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }
 }
 
@@ -195,20 +226,34 @@ impl Client {
     }
 
     fn from_stream(stream: UnixStream) -> io::Result<Self> {
+        Self::with_write_timeout(stream, WRITE_TIMEOUT)
+    }
+
+    fn with_write_timeout(stream: UnixStream, timeout: Duration) -> io::Result<Self> {
+        Self::with_limits(stream, timeout, MAX_LINE_BYTES)
+    }
+
+    fn with_limits(stream: UnixStream, timeout: Duration, max_line: usize) -> io::Result<Self> {
+        // macOS refuses options on a socket the Daemon has already closed. Nothing can block on
+        // such a socket, and failing here would hide the close from the connect that retries it.
+        match stream.set_write_timeout(Some(timeout)) {
+            Err(error) if error.raw_os_error() != Some(libc::EINVAL) => return Err(error),
+            _ => {}
+        }
         let reader = stream.try_clone()?;
         let (inbox_tx, inbox) = mpsc::channel();
         thread::Builder::new()
             .name("miso-client-reader".into())
             .spawn(move || read_messages(reader, &inbox_tx))?;
         Ok(Self {
-            writer: Socket(stream),
+            writer: Socket { stream, max_line },
             inbox,
         })
     }
 
-    /// Writes `message` as one line.
+    /// Writes `message` as one line. A failed write closes the connection.
     pub fn send(&mut self, message: &ClientMessage) -> io::Result<()> {
-        write_line(&mut self.writer.0, message)
+        self.writer.write_line(message)
     }
 
     /// Splits the connection so one thread can wait for messages while others send. `drain` and
@@ -235,13 +280,14 @@ impl Launcher for NoLaunch {
     }
 }
 
-/// Asks the running Daemon to shut down, as `/restart` does, and never starts one.
+/// Asks the running Daemon to shut down, as `/restart` does, and never starts one. It does so
+/// whatever the Daemon's version: replacing one this build cannot talk to starts with stopping it.
 pub fn shutdown_daemon() -> Result<(), ConnectError> {
     shutdown_daemon_at(&Target::current(Arc::new(NoLaunch)))
 }
 
 fn shutdown_daemon_at(target: &Target) -> Result<(), ConnectError> {
-    let (mut client, _) = Client::connect_greeted(target)?;
+    let (mut client, _) = Client::connect_hello(target)?;
     match client.call(ClientCall::Shutdown(ShutdownParams {}))? {
         ServerResult::Shutdown => Ok(()),
         _ => Err(ConnectError::Open(
@@ -323,7 +369,8 @@ impl Client {
     }
 
     /// Sends `call` and waits for its answer; what else arrives meanwhile is dropped, as nothing
-    /// else is due before the Session is attached. A refusal is the inner error.
+    /// else is due before the Session is attached. A refusal is the inner error. An answer that
+    /// cannot be read is not a refusal: it is an `Open` failure, at once.
     fn ask(&mut self, call: ClientCall) -> Result<Result<ServerResult, RpcError>, ConnectError> {
         let id = Uuid::new_v4();
         self.send(&ClientMessage { id, call })
@@ -340,6 +387,9 @@ impl Client {
                     id: Some(answered),
                     error,
                 })) if answered == id => return Ok(Err(error)),
+                Ok(Inbound::Malformed(fault)) if fault.id == Some(id) => {
+                    return Err(ConnectError::Open(fault.to_string()));
+                }
                 Ok(Inbound::Disconnected(_)) | Err(RecvTimeoutError::Disconnected) => {
                     return Err(ConnectError::Open("lost the daemon".into()));
                 }
@@ -358,10 +408,11 @@ impl Client {
 pub struct Sending(Arc<Mutex<Socket>>);
 
 impl Sending {
-    /// Writes `message` as one line. Sending after the `Receiving` half is gone still works.
+    /// Writes `message` as one line. Sending after the `Receiving` half is gone still works. A
+    /// failed write closes the connection.
     pub fn send(&self, message: &ClientMessage) -> io::Result<()> {
         let mut socket = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        write_line(&mut socket.0, message)
+        socket.write_line(message)
     }
 }
 
@@ -375,13 +426,6 @@ impl Receiving {
     pub fn recv(&mut self) -> Option<Inbound> {
         self.0.recv().ok()
     }
-}
-
-/// Writes `message` as one line.
-fn write_line(writer: &mut impl Write, message: &ClientMessage) -> io::Result<()> {
-    let mut line = serde_json::to_vec(message).map_err(io::Error::other)?;
-    line.push(b'\n');
-    writer.write_all(&line)
 }
 
 /// Parses each line of `stream` into `Inbound` until the stream ends or the Runtime drops its

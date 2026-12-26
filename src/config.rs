@@ -298,7 +298,6 @@ pub struct Config {
     pub tools: ToolsConfig,
     pub agents: AgentsConfig,
     pub permissions: PermissionsConfig,
-    pub sandbox: SandboxMode,
     pub spinner_verbs: SpinnerVerbs,
     /// Whether Claude Code's own prompt stays under Miso's for `claude-agent`. Read at startup
     /// only: it is not a setting in `/config`.
@@ -379,6 +378,7 @@ impl Config {
             let model: ModelId = raw.parse().map_err(|err: ModelIdError| err.to_string())?;
             known_model_provider(&model, &providers)?;
         }
+        raw.sandbox.warn_unknown();
         Ok(Self {
             theme: raw.theme,
             log_level: raw.log_level,
@@ -389,7 +389,6 @@ impl Config {
             tools: raw.tools,
             agents: raw.agents,
             permissions: raw.permissions,
-            sandbox: raw.sandbox.into_mode(),
             spinner_verbs: raw.spinner_verbs.into(),
             claude_code_prompt: raw.claude_code_prompt,
             keymap: crate::keymap::Keymap::default(),
@@ -490,7 +489,6 @@ impl Default for Config {
             tools: ToolsConfig::default(),
             agents: AgentsConfig::default(),
             permissions: PermissionsConfig::default(),
-            sandbox: SandboxMode::default(),
             spinner_verbs: SpinnerVerbs::default(),
             claude_code_prompt: default_claude_code_prompt(),
             keymap: crate::keymap::Keymap::default(),
@@ -623,7 +621,7 @@ impl Config {
     /// `load_with_state_from` with an injectable environment and model names.
     fn load_with_state_from_env<P, F>(
         path: P,
-        mut get_env: F,
+        get_env: F,
         model_names: &ModelNames,
     ) -> Result<LoadedConfig, ConfigError>
     where
@@ -636,38 +634,7 @@ impl Config {
         }
         let contents = std::fs::read_to_string(path)
             .map_err(|e| ConfigError::ReadError(path.to_path_buf(), e))?;
-        let mut table = contents
-            .parse::<toml::Table>()
-            .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e.into()))?;
-        reject_removed_keys(&table)?;
-        // review-decision: `[keybinds]` has no RawConfig field and is parsed here, before
-        // `parse_table` takes the table apart for an env override — serde turns a TryFrom error
-        // into ConfigError::ParseError, but design.md (Config, API Design) makes a bad entry
-        // ConfigError::Validation naming it, and plan T3 chose this. Reconsider if keybind errors
-        // may be ParseError: then parse a `keybinds: Option<toml::Table>` RawConfig field in
-        // TryFrom and delete parse_keybinds.
-        let keymap = parse_keybinds(table.get("keybinds"))?;
-        let file_providers =
-            ProviderTable::parse(table.get("providers").and_then(toml::Value::as_table))
-                .unwrap_or_else(|_| ProviderTable::built_in());
-        let mcp = mcp::parse(table.get("mcp"));
-        let saved = SavedDefaults::from_file(&table, &file_providers, model_names);
-        let mut config = Self::parse_table(path, &contents, &mut table, &mut get_env, model_names)?;
-        config.keymap = keymap;
-        config.mcp = mcp;
-        config.apply_env_overrides_from(&mut get_env)?;
-        config.validate()?;
-        let env_locks = settings::env_locks(
-            &config.model,
-            config.reasoning_effort,
-            &config.log_level,
-            get_env,
-        );
-        Ok(LoadedConfig {
-            config,
-            saved,
-            env_locks,
-        })
+        LoadedConfig::parse(path, &contents, get_env, model_names)
     }
 
     /// Parses the typed config. `MISO_PROVIDER` and `MISO_MODEL` are applied

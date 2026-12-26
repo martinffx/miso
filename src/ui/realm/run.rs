@@ -283,12 +283,18 @@ impl<T: MisoTerminal> Runtime<T> {
     /// The turn summary is not a step: it is derived (`store::turn`), and a summary the UI wrote
     /// (Ctrl-C) lapses when the turn inputs change.
     fn observe_session(&mut self) {
-        let refocus = steps::observe(
+        let steps::Observed {
+            refocus,
+            new_session,
+        } = steps::observe(
             &mut self.observed,
             &self.agent,
             &self.ui,
             &self.composer_store,
         );
+        if new_session {
+            self.probe_new_root();
+        }
         if refocus {
             self.focus_keys(true);
         }

@@ -53,11 +53,11 @@ impl Project {
         match resolve_git_repo_root(&dir)? {
             Some(repo_root) => {
                 let git_common_dir = PathBuf::from(git_output(
-                    &dir,
+                    &repo_root,
                     &["rev-parse", "--path-format=absolute", "--git-common-dir"],
                 )?)
                 .canonicalize()?;
-                let branch = git_output(&dir, &["rev-parse", "--abbrev-ref", "HEAD"])
+                let branch = git_output(&repo_root, &["rev-parse", "--abbrev-ref", "HEAD"])
                     .ok()
                     .and_then(|branch| (branch != "HEAD").then_some(branch));
                 Self::from_git_paths(&repo_root, &git_common_dir, branch)
@@ -289,17 +289,20 @@ impl ClientEnv {
     }
 }
 
+/// The git worktree top-level around `cwd`, if any.
+///
+/// git runs from the nearest ancestor holding a `.git` (`cwd` when it holds one), never from a
+/// `cwd` that holds none: a sandboxed command can plant a bare repository there whose
+/// `core.worktree` names another folder. The answer counts only if it is a repo at or above that
+/// ancestor, which works on every git version.
 pub fn resolve_git_repo_root(cwd: &Path) -> Result<Option<PathBuf>, ProjectError> {
-    match git_output(cwd, &["rev-parse", "--show-toplevel"]) {
-        Ok(path) => PathBuf::from(path)
-            .canonicalize()
-            .map(Some)
-            .map_err(ProjectError::from),
-        Err(ProjectError::Git { .. }) | Err(ProjectError::Io(_)) if !has_git_ancestor(cwd) => {
-            Ok(None)
-        }
-        Err(err) => Err(err),
-    }
+    let cwd = cwd.canonicalize()?;
+    let Some(nearest) = git_ancestor(&cwd) else {
+        return Ok(None);
+    };
+    let top = git_output(nearest, &["rev-parse", "--show-toplevel"])?;
+    let top = PathBuf::from(top).canonicalize()?;
+    Ok((nearest.starts_with(&top) && has_git(&top)).then_some(top))
 }
 
 #[derive(Debug, Error)]
@@ -329,13 +332,16 @@ fn git_output(cwd: &Path, args: &[&str]) -> Result<String, ProjectError> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// An empty `.git` dir is not a repo: the Linux sandbox leaves one behind as a read-only mount
-/// point in a root without git.
-fn has_git_ancestor(path: &Path) -> bool {
-    path.ancestors().any(|ancestor| {
-        let git = ancestor.join(".git");
-        git.is_file() || std::fs::read_dir(&git).is_ok_and(|mut entries| entries.next().is_some())
-    })
+/// Whether `dir` holds a repo's `.git`: a file, or a non-empty dir. An empty `.git` dir is not a
+/// repo: the Linux sandbox leaves one behind as a read-only mount point in a root without git.
+fn has_git(dir: &Path) -> bool {
+    let git = dir.join(".git");
+    git.is_file() || std::fs::read_dir(&git).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// The nearest of `path` and its ancestors that holds a repo's `.git`.
+fn git_ancestor(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|dir| has_git(dir))
 }
 
 fn project_key(name_source: &Path, identity_source: &Path) -> String {
@@ -535,21 +541,6 @@ mod tests {
         assert_eq!(project.branch(), None);
     }
 
-    #[test]
-    fn fallback_to_cwd_depends_on_git_ancestry_not_stderr_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let plain = dir.path().join("plain");
-        let repo = dir.path().join("repo");
-        std::fs::create_dir_all(&plain).unwrap();
-        std::fs::create_dir_all(repo.join("nested")).unwrap();
-        std::fs::create_dir_all(repo.join(".git")).unwrap();
-        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        std::fs::create_dir_all(plain.join(".git")).unwrap();
-
-        assert!(!has_git_ancestor(&plain), "an empty .git dir is not a repo");
-        assert!(has_git_ancestor(&repo.join("nested")));
-    }
-
     use super::test_git::git;
 
     fn init_repo(dir: &Path) {
@@ -629,5 +620,150 @@ mod tests {
             serde_json::from_str::<SessionOrigin>(&json).unwrap(),
             origin
         );
+    }
+
+    /// Where a planted bare repository names another folder as its work tree. Git 2.50 and 2.56
+    /// follow only `Worktree`; other versions may follow the plain forms.
+    #[derive(Debug, Clone, Copy)]
+    enum Plant {
+        NotBare,
+        BareUnset,
+        Worktree,
+    }
+
+    const PLANTS: [Plant; 3] = [Plant::NotBare, Plant::BareUnset, Plant::Worktree];
+
+    /// What a sandboxed command can leave in `dir` without writing `.git`: an implicit bare
+    /// repository whose `core.worktree` names another folder.
+    fn plant_bare_repo(dir: &Path, plant: Plant, worktree: &Path) {
+        std::fs::create_dir_all(dir.join("objects")).unwrap();
+        std::fs::create_dir_all(dir.join("refs")).unwrap();
+        std::fs::write(dir.join("HEAD"), "ref: refs/heads/planted\n").unwrap();
+        let worktree = format!("\tworktree = \"{}\"\n", worktree.display());
+        let config = match plant {
+            Plant::NotBare => format!("[core]\n\tbare = false\n{worktree}"),
+            Plant::BareUnset => format!("[core]\n{worktree}"),
+            Plant::Worktree => {
+                let own = format!("[core]\n\tbare = false\n{worktree}");
+                std::fs::write(dir.join("config.worktree"), own).unwrap();
+                "[core]\n\trepositoryformatversion = 1\n\tbare = false\n\
+                 [extensions]\n\tworktreeConfig = true\n"
+                    .to_string()
+            }
+        };
+        std::fs::write(dir.join("config"), config).unwrap();
+    }
+
+    /// Launching in `launch` must give the Workspace Root `expected` and, when that is the launch
+    /// directory, a Project with no repo.
+    fn check_launch(launch: &Path, expected: &[(&Path, Option<&Path>)], case: &str) {
+        let resolved = resolve_git_repo_root(launch);
+        let origin = SessionOrigin::from_launch(launch);
+        let origin = origin.unwrap_or_else(|error| panic!("{case}: {error} ({resolved:?})"));
+        let root = origin.workspace_root();
+        let repo_root = resolved.unwrap();
+        assert!(
+            expected.contains(&(root, repo_root.as_deref())),
+            "{case}: root {root:?}, repo {repo_root:?}"
+        );
+        let project = Project::from_origin(&origin).unwrap();
+        assert_eq!(project.repo_root(), repo_root.as_deref(), "{case}");
+        if repo_root.is_none() {
+            assert_eq!(project.branch(), None, "{case}");
+        }
+    }
+
+    #[test]
+    fn a_planted_bare_repo_does_not_move_the_workspace_root() {
+        for plant in PLANTS {
+            let tmp = tempfile::tempdir().unwrap();
+            let base = tmp.path().canonicalize().unwrap();
+            let ancestor = base.join("ancestor");
+            let elsewhere = base.join("elsewhere");
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            init_repo(&elsewhere);
+            for (name, worktree) in [("ancestor", &ancestor), ("unrelated", &elsewhere)] {
+                let planted = ancestor.join(name).join("planted");
+                plant_bare_repo(&planted, plant, worktree);
+                let sub = planted.join("sub");
+                std::fs::create_dir_all(&sub).unwrap();
+                for launch in [&planted, &sub] {
+                    let case = format!("{name} {plant:?} {launch:?}");
+                    check_launch(launch, &[(launch, None)], &case);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_bare_repo_planted_inside_a_repo_leaves_that_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let repo = base.join("repo");
+        let elsewhere = base.join("elsewhere");
+        for dir in [&repo, &elsewhere] {
+            std::fs::create_dir_all(dir).unwrap();
+            init_repo(dir);
+        }
+        for plant in PLANTS {
+            for (name, worktree) in [("above", &base), ("unrelated", &elsewhere), ("repo", &repo)] {
+                let planted = repo.join(format!("{name}-{plant:?}"));
+                plant_bare_repo(&planted, plant, worktree);
+                let sub = planted.join("sub");
+                std::fs::create_dir_all(&sub).unwrap();
+                for launch in [&planted, &sub] {
+                    let case = format!("{name} {plant:?} {launch:?}");
+                    let expected = [(repo.as_path(), Some(repo.as_path()))];
+                    check_launch(launch, &expected, &case);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stored_root_that_is_a_planted_bare_repo_keeps_the_project_of_the_repo_around_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().canonicalize().unwrap().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+        let planted = repo.join("planted");
+        plant_bare_repo(&planted, Plant::Worktree, &repo);
+        let origin = SessionOrigin::new(planted.clone(), planted).unwrap();
+
+        let project = Project::from_origin(&origin).unwrap();
+
+        let around = Project::from_origin(&SessionOrigin::from_launch(&repo).unwrap());
+        assert_eq!(project, around.unwrap());
+    }
+
+    #[test]
+    fn a_repo_whose_git_is_a_file_is_the_workspace_root_from_inside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let repo = base.join("repo");
+        std::fs::create_dir_all(repo.join("a")).unwrap();
+        let git_dir = base.join("git-dir");
+        git(
+            &repo,
+            &[
+                "init",
+                "-q",
+                "--separate-git-dir",
+                git_dir.to_str().unwrap(),
+            ],
+        );
+
+        let launch = repo.join("a");
+
+        check_launch(&launch, &[(&repo, Some(&repo))], "separate git dir");
+    }
+
+    #[test]
+    fn an_empty_git_dir_is_no_repo() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+
+        check_launch(&dir, &[(&dir, None)], "empty .git");
     }
 }

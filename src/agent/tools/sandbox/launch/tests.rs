@@ -16,10 +16,10 @@ fn policy() -> SandboxPolicy {
     )
 }
 
-fn active(availability: Availability) -> ShellSandbox {
+fn active(backend: Backend) -> ShellSandbox {
     ShellSandbox::Active {
         mode: ActiveMode::On,
-        availability,
+        backend,
         policy: Box::new(policy()),
     }
 }
@@ -49,7 +49,7 @@ fn an_unsandboxed_run_is_the_shell_with_the_full_environment() {
 fn a_sandboxed_run_goes_through_the_backend_without_credentials() {
     let (command, _) = Run::Sandboxed
         .command(
-            &active(Availability::Bubblewrap("/usr/bin/bwrap".into())),
+            &active(Backend::Bubblewrap("/usr/bin/bwrap".into())),
             Path::new("/bin/sh"),
             &env(),
             "echo hi",
@@ -65,7 +65,7 @@ fn a_sandboxed_run_goes_through_the_backend_without_credentials() {
 fn a_seatbelt_run_starts_sandbox_exec() {
     let (command, _) = Run::Sandboxed
         .command(
-            &active(Availability::Seatbelt),
+            &active(Backend::Seatbelt),
             Path::new("/bin/sh"),
             &env(),
             "true",
@@ -76,11 +76,7 @@ fn a_seatbelt_run_starts_sandbox_exec() {
 
 #[test]
 fn a_sandboxed_run_without_an_active_sandbox_fails_closed() {
-    for sandbox in [
-        ShellSandbox::Off,
-        ShellSandbox::Unavailable("no".into()),
-        active(Availability::Unavailable("no".into())),
-    ] {
+    for sandbox in [ShellSandbox::Off, ShellSandbox::Unavailable("no".into())] {
         assert!(
             Run::Sandboxed
                 .command(&sandbox, Path::new("/bin/sh"), &env(), "true")
@@ -96,7 +92,7 @@ fn a_non_utf8_path_fails_the_seatbelt_call_instead_of_running_it_unsandboxed() {
     let bad = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b"/work/\xff"));
     let sandbox = ShellSandbox::Active {
         mode: ActiveMode::On,
-        availability: Availability::Seatbelt,
+        backend: Backend::Seatbelt,
         policy: Box::new(
             SandboxPolicy::for_test("/work", &["/work"], &[], &[], None)
                 .with_write_root_for_test(bad),
@@ -112,7 +108,12 @@ fn a_non_utf8_path_fails_the_seatbelt_call_instead_of_running_it_unsandboxed() {
 fn only_an_active_backend_builds_a_policy() {
     let never = || -> io::Result<SandboxPolicy> { panic!("no policy needed") };
     assert_eq!(
-        ShellSandbox::new(SandboxMode::Off, Availability::Seatbelt, never).unwrap(),
+        ShellSandbox::new(
+            SandboxMode::Off,
+            Availability::Available(Backend::Seatbelt),
+            never
+        )
+        .unwrap(),
         ShellSandbox::Off
     );
     assert_eq!(
@@ -124,25 +125,29 @@ fn only_an_active_backend_builds_a_policy() {
         .unwrap(),
         ShellSandbox::Unavailable("x".into())
     );
-    let sandbox =
-        ShellSandbox::new(SandboxMode::Prompt, Availability::Seatbelt, || Ok(policy())).unwrap();
+    let sandbox = ShellSandbox::new(
+        SandboxMode::Prompt,
+        Availability::Available(Backend::Seatbelt),
+        || Ok(policy()),
+    )
+    .unwrap();
     assert_eq!(sandbox.active_mode(), Some(ActiveMode::Prompt));
 }
 
 #[test]
 fn an_active_sandbox_reports_its_trust_and_an_inactive_one_has_none() {
     assert_eq!(
-        active(Availability::Seatbelt).active_trust(),
+        active(Backend::Seatbelt).active_trust(),
         Some(crate::config::DirectoryTrust::Trusted)
     );
     assert_eq!(ShellSandbox::Off.active_trust(), None);
     assert_eq!(ShellSandbox::Unavailable("x".into()).active_trust(), None);
 }
 
-fn untrusted(availability: Availability) -> ShellSandbox {
+fn untrusted(backend: Backend) -> ShellSandbox {
     ShellSandbox::Active {
         mode: ActiveMode::On,
-        availability,
+        backend,
         policy: Box::new(policy().untrusted_for_test()),
     }
 }
@@ -158,12 +163,12 @@ fn tmpdir(command: &Command) -> Option<std::ffi::OsString> {
 #[test]
 fn a_trusted_run_keeps_the_clients_tmpdir_and_makes_no_scratch_dir() {
     let env = ClientEnv::from_vars([("TMPDIR", "/client/tmp")]);
-    for availability in [
-        Availability::Seatbelt,
-        Availability::Bubblewrap("/usr/bin/bwrap".into()),
+    for backend in [
+        Backend::Seatbelt,
+        Backend::Bubblewrap("/usr/bin/bwrap".into()),
     ] {
         let (command, scratch) = Run::Sandboxed
-            .command(&active(availability), Path::new("/bin/sh"), &env, "true")
+            .command(&active(backend), Path::new("/bin/sh"), &env, "true")
             .unwrap();
         assert_eq!(tmpdir(&command), Some("/client/tmp".into()));
         assert!(scratch.is_none());
@@ -172,19 +177,19 @@ fn a_trusted_run_keeps_the_clients_tmpdir_and_makes_no_scratch_dir() {
 
 #[test]
 fn an_untrusted_run_gets_a_private_scratch_dir_until_it_is_dropped() {
-    for availability in [
-        Availability::Seatbelt,
-        Availability::Bubblewrap("/usr/bin/bwrap".into()),
+    for backend in [
+        Backend::Seatbelt,
+        Backend::Bubblewrap("/usr/bin/bwrap".into()),
     ] {
-        untrusted_run_gets_a_scratch_dir(availability);
+        untrusted_run_gets_a_scratch_dir(backend);
     }
 }
 
-fn untrusted_run_gets_a_scratch_dir(availability: Availability) {
+fn untrusted_run_gets_a_scratch_dir(backend: Backend) {
     let env = ClientEnv::from_vars([("TMPDIR", "/client/tmp")]);
     let (command, scratch) = Run::Sandboxed
         .command(
-            &untrusted(availability.clone()),
+            &untrusted(backend.clone()),
             Path::new("/bin/sh"),
             &env,
             "true",
@@ -199,9 +204,9 @@ fn untrusted_run_gets_a_scratch_dir(availability: Availability) {
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     let shown = dir.display().to_string();
-    match availability {
+    match backend {
         // The profile allows writes in it; bwrap binds it writable.
-        Availability::Seatbelt => assert!(args[1].contains(&format!("(subpath \"{shown}\")"))),
+        Backend::Seatbelt => assert!(args[1].contains(&format!("(subpath \"{shown}\")"))),
         _ => assert!(args.windows(3).any(|w| w == ["--bind", &shown, &shown])),
     }
     let prefix = command
