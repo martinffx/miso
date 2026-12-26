@@ -454,3 +454,24 @@ fn a_shutdown_request_ends_a_server_that_ignores_sigterm_and_its_helper() {
         assert_eq!(client.call("shutdown", json!({})), Ok(json!("Shutdown")));
     });
 }
+
+#[test]
+fn a_second_daemon_is_refused_by_the_lock_before_it_reads_the_config() {
+    let home = Home::new();
+    let _daemon = home.spawn_daemon();
+    home.client();
+    home.append_config("this is not toml");
+
+    let mut second = home.spawn_daemon();
+
+    assert!(!second.wait_exit().success());
+    let diagnostics = home.diagnostics().tail();
+    assert!(
+        diagnostics.contains("another daemon holds"),
+        "{diagnostics}"
+    );
+    assert!(
+        !diagnostics.contains("failed to load config"),
+        "{diagnostics}"
+    );
+}

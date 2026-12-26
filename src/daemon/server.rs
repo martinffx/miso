@@ -14,7 +14,7 @@
 //! logged and a Client that missed some could not be brought up to date by lines alone.
 //!
 //! `files` scans the root's Workspace Root and answers every file it found, unranked: ranking
-//! stays in the Client.
+//! stays in the Client. The answer is owed like a request's reply, so a slow scan holds up nothing.
 //!
 //! `git` probes the root's Workspace Root and answers the Git Snapshot, or none when the probe
 //! timed out. The answer is owed like a request's reply, so a slow probe holds up nothing.
@@ -24,6 +24,10 @@
 //!
 //! `shutdown` is answered, and then the Daemon is told to stop as a signal stops it
 //! (`Server::shutdown_requested`).
+//!
+//! A message over the line limit is not sent: an answer is replaced by an error for the same
+//! request, and an update by `Lagged` for the root, ending the follow. A Snapshot that is too big
+//! ends the follow as well, for the Client never got what the updates would apply to.
 //!
 //! `/clear` is the one request the Server answers itself: the root is shared, so resetting it in
 //! place would detach every Client. The caller moves to a fresh root instead (US-5a).
@@ -47,11 +51,12 @@ use super::sessions::{Attached, OpenError, SessionRegistry};
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::protocol::{Action, Builtin, Command, Outcome, Reply, ReplySender, RequestId};
 use crate::file_search::{FileReferenceSearchOptions, discover_file_references};
-use crate::git_snapshot;
+use crate::git_snapshot::{self, GitSnapshot};
 use crate::project::ClientEnv;
 use crate::protocol::{
-    AttachParams, ClientCall, ClientMessage, HelloResult, OpenParams, Opened, Reader, ReloadParams,
-    RequestParams, RpcError, ServerError, ServerMessage, ServerResult, SessionsParams, Writer,
+    AttachParams, ClientCall, ClientMessage, HelloResult, MAX_LINE_BYTES, OpenParams, Opened,
+    Reader, ReloadParams, RequestParams, RpcError, SendError, ServerError, ServerMessage,
+    ServerResult, SessionsParams, Update, Writer,
 };
 
 mod attach;
@@ -72,13 +77,20 @@ const MAX_IN_FLIGHT: usize = 256;
 pub(crate) struct Server {
     registry: SessionRegistry,
     shutdown: Arc<Notify>,
+    /// The longest line written to a Client.
+    max_line: usize,
 }
 
 impl Server {
     pub(crate) fn new(registry: SessionRegistry) -> Self {
+        Self::with_max_line(registry, MAX_LINE_BYTES)
+    }
+
+    pub(crate) fn with_max_line(registry: SessionRegistry, max_line: usize) -> Self {
         Self {
             registry,
             shutdown: Arc::default(),
+            max_line,
         }
     }
 
@@ -98,7 +110,7 @@ impl Server {
         W: AsyncWrite + Unpin,
     {
         let mut reader = Reader::<R, ClientMessage>::new(reader);
-        let mut writer = Writer::new(writer);
+        let mut writer = Writer::with_max_line(writer, self.max_line);
         let mut serving = Serving::new(&self.registry);
         loop {
             let accepting = serving.pending.len() < MAX_IN_FLIGHT;
@@ -119,7 +131,7 @@ impl Server {
                 }
             };
             if let Some(response) = response {
-                writer.send(&response).await?;
+                serving.write(&mut writer, response).await?;
             }
             if serving.shutdown_asked {
                 // The answer is written: the Daemon may go.
@@ -168,6 +180,38 @@ impl<'a> Serving<'a> {
         }
     }
 
+    /// Writes `message`, or what stands in for it when it is over the line limit.
+    async fn write<W: AsyncWrite + Unpin>(
+        &mut self,
+        writer: &mut Writer<W>,
+        message: ServerMessage,
+    ) -> io::Result<()> {
+        match writer.send(&message).await {
+            Ok(()) => return Ok(()),
+            Err(SendError::Io(error)) => return Err(error),
+            Err(SendError::TooLong) => {}
+        }
+        // Updates, and the Snapshot that starts them, are only of the open root.
+        if matches!(
+            message,
+            ServerMessage::SessionUpdate { .. }
+                | ServerMessage::Result {
+                    result: ServerResult::Snapshot(_),
+                    ..
+                }
+        ) {
+            self.follow = None;
+        }
+        let root = match &self.stage {
+            Stage::Open(attached) => Some(attached.session_id()),
+            Stage::Fresh | Stage::Greeted => None,
+        };
+        writer
+            .send(&stand_in(message, root))
+            .await
+            .map_err(io::Error::other)
+    }
+
     /// The response to `message`, or `None` when it is queued in `pending` for later.
     async fn handle(&mut self, ClientMessage { id, call }: ClientMessage) -> Option<ServerMessage> {
         let result = match call {
@@ -175,10 +219,7 @@ impl<'a> Serving<'a> {
             ClientCall::Open(params) => self.open(params).await,
             ClientCall::Request(params) => return self.request(id, params).await,
             ClientCall::Attach(params) => self.attach(params).await,
-            ClientCall::Files(params) => match self.workspace_root(params.session_id) {
-                Ok((root, git_timeout)) => files(root, git_timeout).await,
-                Err(error) => Err(error),
-            },
+            ClientCall::Files(params) => return self.files(id, params.session_id),
             ClientCall::Git(params) => return self.git(id, params.session_id),
             ClientCall::Sessions(params) => return self.sessions(id, params),
             ClientCall::Reload(params) => self.reload(params).await,
@@ -279,15 +320,36 @@ impl<'a> Serving<'a> {
         }
     }
 
+    /// Queues the scan of the open root's Workspace Root for every file, unranked: the Client
+    /// ranks them. The answer is written when it is done.
+    fn files(&mut self, id: RequestId, session_id: Uuid) -> Option<ServerMessage> {
+        let (root, git_timeout) = match self.workspace_root(session_id) {
+            Ok(found) => found,
+            Err(error) => return Some(ServerMessage::error(Some(id), error)),
+        };
+        self.pending.push(Box::pin(async move {
+            let scan = tokio::task::spawn_blocking(move || {
+                discover_file_references(&root, FileReferenceSearchOptions::default(), git_timeout)
+            });
+            match scan.await {
+                Ok(files) => ServerMessage::ok(id, ServerResult::Files(files)),
+                Err(error) => ServerMessage::error(Some(id), scan_failed("the file scan", &error)),
+            }
+        }));
+        None
+    }
+
     /// Queues the probe of the open root's Workspace Root; its answer is written when it is done.
     fn git(&mut self, id: RequestId, session_id: Uuid) -> Option<ServerMessage> {
         let (root, timeout) = match self.workspace_root(session_id) {
             Ok(found) => found,
             Err(error) => return Some(ServerMessage::error(Some(id), error)),
         };
-        // No git status where Miso may not run git: the answer of a non-git root.
+        // No git status where Miso may not run git: the answer of a non-git root. `None` would
+        // tell the Client to keep the branch it last saw, which may be another root's.
         let Some(timeout) = timeout else {
-            return Some(ServerMessage::ok(id, ServerResult::Git(None)));
+            let no_branch = Some(GitSnapshot::NoBranch);
+            return Some(ServerMessage::ok(id, ServerResult::Git(no_branch)));
         };
         self.pending.push(Box::pin(async move {
             match tokio::task::spawn_blocking(move || git_snapshot::probe(&root, timeout)).await {
@@ -362,16 +424,31 @@ impl<'a> Serving<'a> {
     }
 }
 
-/// Every file under `root`, unranked: the Client ranks them. The
-/// scan runs off the executor, and the Server reads no further message until it is done, as for
-/// `open`.
-async fn files(root: PathBuf, git_timeout: Option<Duration>) -> Result<ServerResult, RpcError> {
-    tokio::task::spawn_blocking(move || {
-        discover_file_references(&root, FileReferenceSearchOptions::default(), git_timeout)
-    })
-    .await
-    .map(ServerResult::Files)
-    .map_err(|error| scan_failed("the file scan", &error))
+/// What is sent instead of `message`, which is over the line limit. An update becomes `Lagged`
+/// for `root`, whichever Session it was about, because Clients attach again only for the root.
+fn stand_in(message: ServerMessage, root: Option<Uuid>) -> ServerMessage {
+    let too_long = || {
+        RpcError::Server(ServerError::Io {
+            message: "the answer is over the line limit".into(),
+        })
+    };
+    match message {
+        ServerMessage::Result { id, .. } => {
+            tracing::warn!(%id, "an answer is over the line limit");
+            ServerMessage::error(Some(id), too_long())
+        }
+        ServerMessage::Error { id, .. } => {
+            tracing::warn!(?id, "an error is over the line limit");
+            ServerMessage::error(id, too_long())
+        }
+        ServerMessage::SessionUpdate { session_id, .. } => {
+            tracing::warn!(%session_id, "an update is over the line limit");
+            ServerMessage::SessionUpdate {
+                session_id: root.unwrap_or(session_id),
+                update: Update::Lagged,
+            }
+        }
+    }
 }
 
 /// What the Server refuses with for an `OpenError`.

@@ -234,6 +234,64 @@ async fn every_server_message_round_trips_through_the_codec() {
 }
 
 #[tokio::test]
+async fn a_line_over_the_limit_is_refused_before_any_of_it_is_written() {
+    let message = ServerMessage::error(None, RpcError::Parse("x".repeat(100)));
+    let length = serde_json::to_vec(&message).unwrap().len();
+    let (near, far) = duplex(4096);
+
+    let mut writer = Writer::with_max_line(near, length - 1);
+    let refused = writer.send(&message).await;
+    drop(writer);
+
+    assert!(matches!(refused, Err(SendError::TooLong)), "{refused:?}");
+    let mut reader = Reader::<_, ServerMessage>::with_max_line(far, length);
+    assert!(
+        reader.next().await.unwrap().is_none(),
+        "nothing was written"
+    );
+}
+
+/// The limit counts a line without its newline, as the reader does.
+#[tokio::test]
+async fn a_line_of_exactly_the_limit_is_written_and_read() {
+    let message = ServerMessage::error(None, RpcError::Parse("x".repeat(100)));
+    let length = serde_json::to_vec(&message).unwrap().len();
+    let (near, far) = duplex(4096);
+
+    Writer::with_max_line(near, length)
+        .send(&message)
+        .await
+        .unwrap();
+
+    let mut reader = Reader::<_, ServerMessage>::with_max_line(far, length);
+    let got = reader.next().await.unwrap().unwrap().unwrap();
+    assert_eq!(wire(&got), wire(&message));
+}
+
+/// `params` and `result` are read from their own text, so escapes and `null` must survive it.
+#[test]
+fn escaped_and_null_payloads_parse_as_before() {
+    let id = Uuid::new_v4();
+    let file = "a \"quoted\"\\\n\u{1F980} name";
+    let sent = ServerMessage::ok(
+        id,
+        ServerResult::Files(vec![FileReference::from_path(file)]),
+    );
+    let read = ServerMessage::parse(&serde_json::to_string(&sent).unwrap()).unwrap();
+    assert_eq!(wire(&read), wire(&sent));
+
+    let null_result = json!({"jsonrpc": "2.0", "id": id, "result": null}).to_string();
+    let fault = ServerMessage::parse(&null_result).unwrap_err();
+    assert_eq!(fault.id, Some(id));
+    assert!(matches!(fault.error, RpcError::InvalidRequest(_)));
+
+    let null_params =
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": null}).to_string();
+    let fault = ServerMessage::parse(&null_params).unwrap_err();
+    assert!(matches!(fault.error, RpcError::InvalidParams(_)));
+}
+
+#[tokio::test]
 async fn a_parse_error_gets_a_json_rpc_error_and_the_stream_stays_usable() {
     let (mut near, mut reader) = client_pipe();
     let good = hello();
@@ -401,7 +459,6 @@ async fn the_client_reads_a_malformed_server_line_as_a_fault() {
         json!({"jsonrpc": "2.0", "id": id, "result": {"Teleport": {}}}),
         json!({"jsonrpc": "2.0", "method": "session/update", "params": {"session_id": id, "update": "Haunted"}}),
         json!({"jsonrpc": "2.0", "method": "elsewhere", "params": {}}),
-        json!({"jsonrpc": "2.0", "id": id, "error": {"code": 1, "message": "x"}}),
     ] {
         near.write_all(format!("{line}\n").as_bytes())
             .await
@@ -413,6 +470,35 @@ async fn the_client_reads_a_malformed_server_line_as_a_fault() {
         .await
         .unwrap();
     assert!(reader.next().await.unwrap().unwrap().is_ok());
+}
+
+/// A newer Daemon's refusal still reaches the caller: it names the request and is not a `Fault`.
+#[test]
+fn an_error_this_build_does_not_know_is_read_as_other() {
+    let id = Uuid::new_v4();
+    for error in [
+        json!({"code": 1, "message": "unheard of"}),
+        json!({"code": -32000, "message": "unheard of", "data": {"Exhausted": {"message": "x"}}}),
+        json!({"code": -32000, "message": "unheard of", "data": "Frozen"}),
+        json!({"code": -32000, "message": "unheard of"}),
+        json!({"code": -32000, "message": "unheard of", "data": null}),
+    ] {
+        let line = json!({"jsonrpc": "2.0", "id": id, "error": error}).to_string();
+
+        let message = ServerMessage::parse(&line).unwrap();
+
+        let ServerMessage::Error {
+            id: named,
+            error: read,
+        } = &message
+        else {
+            panic!("expected an error, got {message:?}");
+        };
+        assert_eq!(*named, Some(id), "{line}");
+        assert_eq!(read.to_string(), "unheard of");
+        let sent_on = json!({"code": error["code"], "message": "unheard of"});
+        assert_eq!(wire(&message)["error"], sent_on, "{line}");
+    }
 }
 
 #[test]

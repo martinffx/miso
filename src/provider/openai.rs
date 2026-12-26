@@ -520,7 +520,7 @@ fn parse_sse_message(frame: &str) -> Option<responses_client::SseMessage> {
 
 #[cfg(test)]
 fn parse_response_event(data: &str) -> Result<Option<ProviderEvent>, ProviderError> {
-    responses_client::parse_response_event("OpenAI", data)
+    responses_client::parse_response_event("OpenAI", data).map(|(event, _)| event)
 }
 
 #[cfg(test)]

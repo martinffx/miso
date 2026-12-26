@@ -395,3 +395,35 @@ fn publish_is_seen_by_existing_clones() {
     catalog.publish(fixture());
     assert!(clone.lookup(&id("openai/gpt-full")).is_some());
 }
+
+/// Entries of every wrong shape, beside one good model whose keys carry JSON escapes.
+const ODD_SHAPES: &[u8] = br#"{
+  "text": "nope",
+  "list": [{"models": {"m": {}}}],
+  "null-models": {"models": null},
+  "list-models": {"models": ["m"]},
+  "no-models": {"name": "x"},
+  "open\u0061i": {"models": {
+    "nul\u006c": null,
+    "number": 7,
+    "g\u006fod": {"limit": {"context": 1000}}
+  }}
+}"#;
+
+#[test]
+fn entries_of_the_wrong_shape_give_no_models_or_no_facts() {
+    let catalog = Catalog::parse(ODD_SHAPES).unwrap();
+    for provider in ["text", "list", "null-models", "list-models", "no-models"] {
+        assert!(catalog.has_provider(provider), "{provider}");
+        assert_eq!(catalog.get(provider, "m"), None, "{provider}");
+    }
+    let catalog = ModelCatalog::loaded(catalog);
+    for model in ["openai/null", "openai/number"] {
+        let info = catalog.lookup(&id(model)).unwrap();
+        assert_eq!((info.price, info.context), (None, None), "{model}");
+    }
+    assert_eq!(
+        catalog.lookup(&id("openai/good")).unwrap().context,
+        Some(1000)
+    );
+}

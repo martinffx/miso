@@ -290,6 +290,28 @@ fn the_trust_prompt_counts_an_opening_from_closed() {
 }
 
 #[test]
+fn a_trust_answer_is_awaited_only_while_the_prompt_is_open() {
+    let key = TrustKey::new(std::path::Path::new("/work")).unwrap();
+    let awaited = || UiAction::AwaitTrust(key.clone(), DirectoryTrust::Trusted);
+    let mut store = UiStore::default();
+    store.dispatch(awaited());
+    assert_eq!(store.select(trust_awaited), None);
+    assert!(!store.select(trust_open));
+
+    store.dispatch(UiAction::OpenTrust);
+    store.dispatch(awaited());
+    assert_eq!(
+        store.select(trust_awaited),
+        Some((key.clone(), DirectoryTrust::Trusted))
+    );
+    assert!(store.select(trust_open));
+    // Asking again drops the wait and is not a new opening.
+    store.dispatch(UiAction::OpenTrust);
+    assert_eq!(store.select(trust_awaited), None);
+    assert_eq!(store.select(trust_opens), 1);
+}
+
+#[test]
 fn opening_on_a_tab_counts_each_time_and_a_plain_open_starts_on_the_first_tab_only_from_closed() {
     let mut store = UiStore::default();
     let opening = |store: &UiStore| {

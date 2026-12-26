@@ -12,9 +12,10 @@
 //! never fatal: the Daemon answers an unknown method `RpcError::MethodNotFound` (and a variant it
 //! does not know, `InvalidParams`), both naming the request, so a caller never waits. The Client
 //! logs at warn and ignores a notification or result it cannot read, and settles the request that
-//! line answers as refused. The wire enums are externally tagged and carry data, which
-//! `#[serde(other)]` cannot catch, so the envelope catches them: `Incoming::parse` turns an
-//! unreadable line into a `Fault`.
+//! line answers as refused. An error code or `ServerError` the Client does not know is still an
+//! error answer, `RpcError::Other`, with the sender's message. The wire enums are externally
+//! tagged and carry data, which `#[serde(other)]` cannot catch, so the envelope catches them:
+//! `Incoming::parse` turns an unreadable line into a `Fault`.
 
 mod codec;
 mod encode;
@@ -63,7 +64,7 @@ pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BU
 /// It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
 pub const MIN_SUPPORTED: &str = "0.1.0";
 
-pub use codec::{Incoming, MAX_LINE_BYTES, Reader, Writer};
+pub use codec::{Incoming, MAX_LINE_BYTES, Reader, SendError, Writer};
 pub(crate) use encode::{Unfollowable, progress};
 pub use error::{Fault, RpcError, ServerError};
 pub(crate) use message::MAX_TITLE_CHARS;

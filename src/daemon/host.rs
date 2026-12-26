@@ -22,13 +22,12 @@ use crate::agent::mcp_permissions::McpRules;
 use crate::agent::protocol::{AgentError, Command};
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::tools::sandbox::launch::ShellSandbox;
-use crate::agent::tools::sandbox::plan::Availability;
+use crate::agent::tools::sandbox::plan::{ActiveMode, Backend};
 use crate::agent::tools::sandbox::probe;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
 use crate::config::{
-    Config, ConfigState, DirectoryTrust, LoadedConfig, McpConfig, ModelNames, ProviderId,
-    SandboxMode, ToolLimits,
+    Config, ConfigState, LoadedConfig, McpConfig, ModelNames, ProviderId, ToolLimits,
 };
 use crate::model_catalog::ModelCatalog;
 use crate::project::ProjectContext;
@@ -54,26 +53,21 @@ pub(crate) struct HostInputs<'a> {
     pub models: ModelCatalog,
 }
 
-/// What a Client is told about the Sandbox of a daemon running `mode`. `availability` is what the
-/// probe found so far, read only when the mode asks for a Sandbox. `None` means no root has
-/// probed yet, so every live root runs as in `off`; `catalogs` runs on the async runtime and
-/// must not probe.
-fn sandbox_status(
-    mode: SandboxMode,
-    availability: impl FnOnce() -> Option<Availability>,
-) -> SandboxStatus {
-    if mode == SandboxMode::Off {
-        return SandboxStatus::Off;
-    }
-    let backend = match availability() {
-        None => return SandboxStatus::Off,
-        Some(Availability::Seatbelt) => SandboxBackend::Seatbelt,
-        Some(Availability::Bubblewrap(_)) => SandboxBackend::Bubblewrap,
-        Some(Availability::Unavailable(reason)) => return SandboxStatus::Unavailable(reason),
-    };
-    match mode {
-        SandboxMode::Prompt => SandboxStatus::Prompt(backend),
-        SandboxMode::On | SandboxMode::Off => SandboxStatus::On(backend),
+/// What a Client is told about the Sandbox a root runs under.
+fn sandbox_status(sandbox: &ShellSandbox) -> SandboxStatus {
+    match sandbox {
+        ShellSandbox::Off => SandboxStatus::Off,
+        ShellSandbox::Unavailable(reason) => SandboxStatus::Unavailable(reason.clone()),
+        ShellSandbox::Active { mode, backend, .. } => {
+            let backend = match backend {
+                Backend::Seatbelt => SandboxBackend::Seatbelt,
+                Backend::Bubblewrap(_) => SandboxBackend::Bubblewrap,
+            };
+            match mode {
+                ActiveMode::On => SandboxStatus::On(backend),
+                ActiveMode::Prompt => SandboxStatus::Prompt(backend),
+            }
+        }
     }
 }
 
@@ -213,8 +207,13 @@ impl Host {
 
     /// The catalogs of the Session `context` was resolved for: its skills and agents, the Modes,
     /// the Saved Defaults' permission rules with the read roots expanded from the Session's own
-    /// Client Environment, and the Model a Session starts with when it stores none.
-    pub(crate) fn catalogs(&self, context: &ProjectContext) -> crate::protocol::Catalogs {
+    /// Client Environment, the Model a Session starts with when it stores none, and the Sandbox
+    /// its root runs under.
+    pub(crate) fn catalogs(
+        &self,
+        context: &ProjectContext,
+        sandbox: &ShellSandbox,
+    ) -> crate::protocol::Catalogs {
         let state = self.config_state();
         let read_roots = ReadRoot::resolve_all(&state.saved.read_roots, &context.env)
             .iter()
@@ -233,7 +232,7 @@ impl Host {
             )
             .with_config_mcp(&self.config_mcp_rules),
             model: state.effective_model(),
-            sandbox: sandbox_status(state.saved.sandbox_mode, probe::cached_availability),
+            sandbox: sandbox_status(sandbox),
         }
     }
 
@@ -352,7 +351,7 @@ pub(crate) struct Root {
     /// Read handle on Default, Config and Session shell rules; cloned into the shell tool.
     shell_permissions: ShellPermissions,
     /// The Sandbox every Shell Call of this Session (children included) runs under.
-    shell_sandbox: Arc<ShellSandbox>,
+    pub(crate) shell_sandbox: Arc<ShellSandbox>,
     /// Read-only workspaces from config; the `read` tool may open files there.
     pub(crate) read_roots: Vec<ReadRoot>,
     /// The only write access to the Session rules; held by the root loop.
@@ -382,15 +381,6 @@ impl Root {
                 permissions: self.shell_permissions.clone(),
                 sandbox: Arc::clone(&self.shell_sandbox),
             },
-        )
-    }
-
-    /// Whether Miso may run its own `git` in this root: not while a Sandbox is active and the
-    /// Workspace Root is not trusted, as a repo planted there could run its own hooks.
-    pub(crate) fn git_allowed(&self) -> bool {
-        !matches!(
-            self.shell_sandbox.active_trust(),
-            Some(DirectoryTrust::Untrusted)
         )
     }
 

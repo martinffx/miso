@@ -96,6 +96,11 @@ impl ApprovalSubject {
             Self::Mcp(_) | Self::Other => None,
         }
     }
+
+    /// Whether only the user may decide this call: no Permission Rule or Decision Model may.
+    pub fn user_only(&self) -> bool {
+        self.shell().is_some_and(ShellApproval::user_only)
+    }
 }
 
 /// The MCP-specific part of an [`ApprovalRequest`].

@@ -1,8 +1,8 @@
 //! Saving one setting to `miso.toml` without disturbing its comments or layout.
 
 use super::{
-    ConfigError, ModelNames, ProviderTable, SavedDefaults, Setting, TrustKey, default_config_toml,
-    known_model_provider,
+    ConfigError, LoadedConfig, ModelNames, ProviderTable, SavedDefaults, Setting, TrustKey,
+    default_config_toml, known_model_provider,
 };
 use crate::agent::mcp_permissions::ServerName;
 use std::collections::HashSet;
@@ -16,6 +16,7 @@ use toml_edit::{Decor, DocumentMut, InlineTable, Item, Table, value};
 /// even a dangling one; a missing file starts from the default template. `off` are the servers that
 /// were off before; those the file has no valid entry for stay off, except the one this save
 /// enables. The one it disables joins them, so a server with no entry is off until `/restart`.
+/// Nothing is written when Miso could start from the file and could not after the change.
 pub fn save(
     path: &Path,
     setting: &Setting,
@@ -50,6 +51,11 @@ pub fn save(
         .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e.into()))?;
     if let Setting::DecisionModel(Some(model)) = setting {
         known_model_provider(model, providers).map_err(ConfigError::Validation)?;
+    }
+    // Checked with no Env Lock in force. A file that already fails is still edited: an environment
+    // override may be what makes it load, or this change its repair.
+    if LoadedConfig::parse(path, &current, |_| None, model_names).is_ok() {
+        LoadedConfig::parse(path, &updated, |_| None, model_names)?;
     }
     let mut off = off.clone();
     match setting {
@@ -163,7 +169,8 @@ fn assign(table: &mut Table, key: &str, new: impl Into<toml_edit::Value>) {
     }
 }
 
-/// Sets `key` in the nested table at `path`, creating missing tables.
+/// Sets `key` in the nested table at `path`, creating missing tables. A table missing from an
+/// inline table is inline too: `toml_edit` panics on a standard table inside one.
 fn assign_in(
     root: &mut Table,
     path: &[&str],
@@ -171,10 +178,17 @@ fn assign_in(
     new: impl Into<toml_edit::Value>,
 ) -> Result<(), ConfigError> {
     let mut table: &mut dyn toml_edit::TableLike = root;
+    let mut inline = false;
     for name in path {
-        table = table
-            .entry(name)
-            .or_insert_with(|| Item::Table(Table::new()))
+        let item = table.entry(name).or_insert_with(|| {
+            if inline {
+                value(InlineTable::new())
+            } else {
+                Item::Table(Table::new())
+            }
+        });
+        inline = item.is_inline_table();
+        table = item
             .as_table_like_mut()
             .ok_or_else(|| ConfigError::Validation(format!("`{name}` must be a table")))?;
     }

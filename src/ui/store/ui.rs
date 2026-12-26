@@ -107,6 +107,18 @@ pub(crate) enum ConfigTab {
     Mcp,
 }
 
+/// Where the Trust Prompt stands.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum TrustRequest {
+    #[default]
+    Closed,
+    /// The prompt is open.
+    Asking,
+    /// Open, with an answer sent from a Session with no turns, whose fresh Session waits until
+    /// the published config shows it, so the new root reads the decision.
+    Awaiting(TrustKey, DirectoryTrust),
+}
+
 /// What the UI Store knows.
 #[derive(Debug, Clone)]
 pub(crate) struct UiState {
@@ -155,13 +167,10 @@ pub(crate) struct UiState {
     pub permissions_open: bool,
     /// How many times the panel was opened from closed.
     pub permissions_opens: u64,
-    /// The Trust Prompt is open.
-    pub trust_open: bool,
+    /// The Trust Prompt.
+    pub trust: TrustRequest,
     /// How many times the Trust Prompt was opened from closed: the prompt resets when this moves.
     pub trust_opens: u64,
-    /// An answer sent from a Session with no turns, whose fresh Session waits until the published
-    /// config shows it, so the new root reads the decision.
-    pub trust_awaited: Option<(TrustKey, DirectoryTrust)>,
     /// The Project Servers Prompt is open.
     pub project_servers_open: bool,
     /// How many times it was opened from closed: the prompt resets when this moves.
@@ -200,9 +209,8 @@ impl Default for UiState {
             config_tab: ConfigTab::General,
             permissions_open: false,
             permissions_opens: 0,
-            trust_open: false,
+            trust: TrustRequest::Closed,
             trust_opens: 0,
-            trust_awaited: None,
             project_servers_open: false,
             project_servers_opens: 0,
             picker: PickerRequests::default(),
@@ -274,7 +282,7 @@ pub(crate) enum UiAction {
     /// The Trust Prompt closed.
     CloseTrust,
     /// A Trust Prompt answer was sent from a Session with no turns: a fresh Session follows once
-    /// the published config shows it.
+    /// the published config shows it. Ignored while the prompt is closed.
     AwaitTrust(TrustKey, DirectoryTrust),
     /// A root's `.mcp.json` is to be asked about: the Project Servers Prompt opens.
     OpenProjectServers,
@@ -336,18 +344,21 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             ..state
         },
         UiAction::OpenTrust => UiState {
-            trust_opens: state.trust_opens + u64::from(!state.trust_open),
-            trust_open: true,
-            trust_awaited: None,
+            trust_opens: state.trust_opens + u64::from(state.trust == TrustRequest::Closed),
+            trust: TrustRequest::Asking,
             ..state
         },
         UiAction::CloseTrust => UiState {
-            trust_open: false,
-            trust_awaited: None,
+            trust: TrustRequest::Closed,
             ..state
         },
         UiAction::AwaitTrust(key, trust) => UiState {
-            trust_awaited: Some((key, trust)),
+            trust: match state.trust {
+                TrustRequest::Closed => TrustRequest::Closed,
+                TrustRequest::Asking | TrustRequest::Awaiting(..) => {
+                    TrustRequest::Awaiting(key, trust)
+                }
+            },
             ..state
         },
         UiAction::OpenProjectServers => UiState {
@@ -564,12 +575,15 @@ pub(crate) fn permissions_opens(state: &UiState) -> u64 {
 
 /// Selector: whether the Trust Prompt is open.
 pub(crate) fn trust_open(state: &UiState) -> bool {
-    state.trust_open
+    state.trust != TrustRequest::Closed
 }
 
 /// Selector: the Trust Prompt answer whose fresh Session awaits the published config.
 pub(crate) fn trust_awaited(state: &UiState) -> Option<(TrustKey, DirectoryTrust)> {
-    state.trust_awaited.clone()
+    match &state.trust {
+        TrustRequest::Awaiting(key, trust) => Some((key.clone(), *trust)),
+        TrustRequest::Closed | TrustRequest::Asking => None,
+    }
 }
 
 /// Selector: how many times the Trust Prompt was opened from closed.

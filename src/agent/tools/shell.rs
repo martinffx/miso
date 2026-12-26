@@ -11,7 +11,7 @@ use crate::agent::shell::{
 use crate::agent::shell::{parse_shell_input, shell_tool_definition};
 use crate::agent::shell_permissions::{ShellPermissions, Verdict};
 use crate::agent::tools::sandbox::launch::ShellSandbox;
-use crate::agent::tools::sandbox::plan::{ActiveMode, CallPlan, Gate, Run};
+use crate::agent::tools::sandbox::plan::{CallPlan, Gate, Run};
 use crate::config::ToolLimits;
 use crate::tool::context::ToolOrigin;
 use crate::tool::{
@@ -67,17 +67,15 @@ impl ShellTool {
         permissions: ShellPermissions,
         sandbox: Arc<ShellSandbox>,
     ) -> Self {
-        let mode = sandbox.active_mode();
         let definition = shell_tool_definition_with_limits(
             &authority_path_display(&shell),
             limits,
-            sandbox.active_trust(),
+            sandbox.active_mode().zip(sandbox.active_trust()),
         );
-        let description = definition["description"].as_str().unwrap();
         Self {
             definition: ToolDefinition {
                 name: "shell".into(),
-                description: describe_approval(description, mode),
+                description: definition["description"].as_str().unwrap().into(),
                 parameters: definition["parameters"].clone(),
                 eligibility: ToolEligibility::NonPlanModes,
                 scope: ToolScope::AllSessions,
@@ -147,20 +145,6 @@ impl ShellTool {
             }),
         }
     }
-}
-
-/// The definition's approval sentence, made true for the Sandbox Mode (none when no Sandbox is
-/// active).
-fn describe_approval(description: &str, mode: Option<ActiveMode>) -> String {
-    const RULES_SENTENCE: &str = "Commands not covered by a permission rule require user approval.";
-    let replacement = match mode {
-        None => return description.to_owned(),
-        Some(ActiveMode::On) => "Sandboxed commands run without user approval.",
-        Some(ActiveMode::Prompt) => {
-            "Commands not covered by a permission rule require user approval, then run sandboxed."
-        }
-    };
-    description.replacen(RULES_SENTENCE, replacement, 1)
 }
 
 #[async_trait::async_trait]

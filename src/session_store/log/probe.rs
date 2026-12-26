@@ -131,7 +131,7 @@ pub(in crate::session_store) struct ListingProbe {
 }
 
 /// Probes the log at `path` without taking its lock, like `read_log` otherwise. `None` for a log
-/// with no complete commit or one that does not open with `Created`.
+/// with no complete commit; one that does not open with `Created` is corrupt.
 pub(in crate::session_store) fn probe_log(path: &Path) -> Result<Option<ListingProbe>, LogError> {
     let mut file = OpenOptions::new()
         .read(true)
@@ -140,21 +140,20 @@ pub(in crate::session_store) fn probe_log(path: &Path) -> Result<Option<ListingP
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     let lines = parse_contents::<ProbeLine>(&bytes)?.lines;
-    let (
-        Some(ProbeLine {
-            event:
-                ProbeEvent::Created {
-                    id,
-                    kind,
-                    origin,
-                    session,
-                },
-            ..
-        }),
-        Some(last),
-    ) = (lines.first(), lines.last())
-    else {
+    let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
         return Ok(None);
+    };
+    let ProbeEvent::Created {
+        id,
+        kind,
+        origin,
+        session,
+    } = &first.event
+    else {
+        return Err(LogError::Corrupt {
+            line: 1,
+            reason: "the first event must be Created".to_string(),
+        });
     };
     let mut latest = origin.clone();
     // The ids of the turns in Session order, with a user turn's text. A turn's place needs only

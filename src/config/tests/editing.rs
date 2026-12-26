@@ -681,7 +681,11 @@ fn cf_table() -> ProviderTable {
 fn config_file_save_decision_model_on_a_profile_in_the_passed_table_is_written() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
-    std::fs::write(&path, "mode = \"code\"\n").unwrap();
+    std::fs::write(
+        &path,
+        "mode = \"code\"\n\n[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\n",
+    )
+    .unwrap();
 
     edit::save(
         &path,
@@ -817,4 +821,163 @@ fn an_inline_or_dotted_server_can_be_disabled_and_enabled() {
         on.parse::<toml::Table>().unwrap();
         assert_eq!(disabled_after(&on), Vec::<String>::new());
     }
+}
+
+/// Saves a shell default timeout of 1,000,000 ms, above the default maximum, over `contents`.
+fn save_long_shell_timeout(contents: &str) -> (Result<(), ConfigError>, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, contents).unwrap();
+    let saved = edit::save(
+        &path,
+        &Setting::ToolLimit(
+            ToolLimit::ShellDefaultTimeoutMs,
+            NonZeroUsize::new(1_000_000).unwrap(),
+        ),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+        &Default::default(),
+    );
+    (saved.map(drop), std::fs::read_to_string(&path).unwrap())
+}
+
+#[test]
+fn config_file_save_refuses_a_change_that_would_stop_miso_starting() {
+    let contents = "# mine\nmode = \"code\"\n";
+    let (saved, after) = save_long_shell_timeout(contents);
+    let err = saved.unwrap_err();
+    assert!(
+        matches!(&err, ConfigError::Validation(message) if message.contains("shell_max_timeout_ms")),
+        "{err}"
+    );
+    assert_eq!(after, contents);
+}
+
+#[test]
+fn config_file_save_still_edits_a_file_that_already_needs_an_env_override() {
+    let (saved, after) = save_long_shell_timeout("provider = \"gone\"\n");
+    saved.unwrap();
+    assert!(
+        after.contains("shell_default_timeout_ms = 1000000"),
+        "{after}"
+    );
+}
+
+fn project_settings() -> [Setting; 2] {
+    let key = TrustKey::new(Path::new("/work/app")).unwrap();
+    [
+        Setting::ProjectTrust(key.clone(), DirectoryTrust::Trusted),
+        Setting::ProjectServers(
+            key,
+            ProjectServerDecision {
+                answer: ServerAnswer::Approved,
+                hash: FileHash::of(b"{}"),
+            },
+        ),
+    ]
+}
+
+#[test]
+fn a_project_decision_is_saved_into_header_dotted_and_inline_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    for doc in [
+        "[projects.\"/work/app\"]\ntrust = \"untrusted\"\n",
+        "[projects.\"/other\"]\ntrust = \"trusted\"\n",
+        "projects.\"/work/app\".trust = \"untrusted\"\n",
+        "projects.\"/other\".trust = \"trusted\"\n",
+        "[projects]\n\"/other\".trust = \"trusted\"\n",
+        "projects = {}\n",
+        "projects = { \"/other\" = { trust = \"trusted\" } }\n",
+        "projects = { \"/work/app\" = { trust = \"untrusted\" } }\n",
+    ] {
+        for setting in project_settings() {
+            std::fs::write(&path, doc).unwrap();
+            let saved = edit::save(
+                &path,
+                &setting,
+                &ProviderTable::built_in(),
+                &ModelNames::default(),
+                &Default::default(),
+            )
+            .unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            match setting {
+                Setting::ProjectTrust(key, trust) => {
+                    assert_eq!(saved.projects.get(&key), Some(&trust), "{doc}{text}");
+                }
+                Setting::ProjectServers(key, decision) => {
+                    assert_eq!(
+                        saved.project_servers.get(&key),
+                        Some(&decision),
+                        "{doc}{text}"
+                    );
+                }
+                other => unreachable!("{other:?}"),
+            }
+            if doc.contains("/other") {
+                let other = TrustKey::new(Path::new("/other")).unwrap();
+                assert_eq!(
+                    saved.projects.get(&other),
+                    Some(&DirectoryTrust::Trusted),
+                    "{doc}{text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_project_decision_is_saved_into_inline_projects_with_a_trailing_comma() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    let other = TrustKey::new(Path::new("/other")).unwrap();
+    for doc in [
+        "projects = { \"/other\" = { trust = \"trusted\" }, }\n",
+        "projects = {\n  \"/other\" = { trust = \"trusted\" }, # c\n}\n",
+    ] {
+        for setting in project_settings() {
+            std::fs::write(&path, doc).unwrap();
+            let saved = edit::save(
+                &path,
+                &setting,
+                &ProviderTable::built_in(),
+                &ModelNames::default(),
+                &Default::default(),
+            )
+            .unwrap();
+            match setting {
+                Setting::ProjectTrust(key, trust) => {
+                    assert_eq!(saved.projects.get(&key), Some(&trust), "{doc}");
+                }
+                Setting::ProjectServers(key, decision) => {
+                    assert_eq!(saved.project_servers.get(&key), Some(&decision), "{doc}");
+                }
+                other => unreachable!("{other:?}"),
+            }
+            assert_eq!(
+                saved.projects.get(&other),
+                Some(&DirectoryTrust::Trusted),
+                "{doc}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tool_limit_is_saved_into_inline_tools_without_a_limits_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "tools = { other = 1, }\n").unwrap();
+    let saved = edit::save(
+        &path,
+        &Setting::ToolLimit(ToolLimit::ReadLines, NonZeroUsize::new(6).unwrap()),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(saved.tool_limits.get(ToolLimit::ReadLines).get(), 6);
+    let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
+    assert_eq!(loaded.saved.tool_limits, saved.tool_limits);
 }

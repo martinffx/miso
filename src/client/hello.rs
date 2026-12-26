@@ -5,11 +5,14 @@
 //! the `+` is for information): a Daemon older than this build's minimum is
 //! `ConnectError::DaemonTooOld`, a build older than the Daemon's minimum is
 //! `ConnectError::ClientTooOld`, and any other different version is `Standing::Other`, which the
-//! caller shows as a notice. Nothing here stops or replaces a Daemon. A Daemon that closes the
+//! caller shows as a notice. Nothing here stops or replaces a Daemon, though `shutdown_daemon`
+//! greets one without judging its versions, so it can stop any. A Daemon that closes the
 //! connection before it answers is one that was idling out as we connected, so the connect treats
 //! it as not running and starts over.
 
+use std::cell::Cell;
 use std::cmp::Ordering;
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
@@ -74,6 +77,21 @@ impl Standing {
     }
 }
 
+/// Passes on the first launch and ignores the rest.
+struct LaunchOnce<'a> {
+    launcher: &'a dyn Launcher,
+    launched: Cell<bool>,
+}
+
+impl Launcher for LaunchOnce<'_> {
+    fn launch(&self) -> io::Result<()> {
+        if self.launched.replace(true) {
+            return Ok(());
+        }
+        self.launcher.launch()
+    }
+}
+
 /// How a `hello` ended.
 #[derive(Debug)]
 enum Greeting {
@@ -95,15 +113,25 @@ impl Client {
     pub(crate) fn connect_greeted_with_version(
         target: &Target,
     ) -> Result<(Self, Standing, Version), ConnectError> {
+        let (client, daemon) = Self::connect_hello(target)?;
+        let standing = Standing::of(&daemon)?;
+        Ok((client, standing, daemon.version))
+    }
+
+    /// Connects and greets as `connect_greeted` does, handing back the Daemon's `hello` answer
+    /// without judging its versions.
+    pub(super) fn connect_hello(target: &Target) -> Result<(Self, HelloResult), ConnectError> {
         let started = Instant::now();
+        // One for every retry, so they start at most one Daemon between them.
+        let launcher = LaunchOnce {
+            launcher: &*target.launcher,
+            launched: Cell::new(false),
+        };
         loop {
             let patience = target.patience.saturating_sub(started.elapsed());
-            let mut client = Self::connect(&target.socket, &*target.launcher, patience)?;
+            let mut client = Self::connect(&target.socket, &launcher, patience)?;
             match client.greet(HELLO_PATIENCE)? {
-                Greeting::Answered(daemon) => {
-                    let standing = Standing::of(&daemon)?;
-                    return Ok((client, standing, daemon.version));
-                }
+                Greeting::Answered(daemon) => return Ok((client, daemon)),
                 Greeting::Closed if started.elapsed() < target.patience => {
                     thread::sleep(super::RETRY_INTERVAL);
                 }
@@ -153,6 +181,9 @@ impl Client {
                     error,
                 }) if answered == id => return Err(ConnectError::Hello(error.to_string())),
                 Inbound::Disconnected(_) => return Ok(Greeting::Closed),
+                Inbound::Malformed(fault) if fault.id == Some(id) => {
+                    return Err(ConnectError::Hello(fault.to_string()));
+                }
                 // Nothing else is due before the answer to the first call.
                 Inbound::Message(_) | Inbound::Malformed(_) => {}
             }

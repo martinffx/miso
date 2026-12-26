@@ -2,6 +2,7 @@
 //! `MISO_REQUIRE_SANDBOX=1` (CI and `make test` on macOS set it), and skip otherwise.
 
 use super::*;
+use crate::agent::tools::sandbox::plan::ActiveMode;
 use crate::agent::tools::sandbox::probe;
 use crate::config::{DirectoryTrust, SandboxMode};
 use crate::project::{ClientEnv, test_git};
@@ -40,6 +41,16 @@ impl Rig {
 
     /// Like `new`, with the Workspace Root's Directory Trust.
     fn with_trust(root: Option<PathBuf>, extra: &[(&str, &str)], trust: DirectoryTrust) -> Self {
+        Self::with_mode(root, extra, trust, SandboxMode::On)
+    }
+
+    /// Like `with_trust`, in the Sandbox Mode `mode`.
+    fn with_mode(
+        root: Option<PathBuf>,
+        extra: &[(&str, &str)],
+        trust: DirectoryTrust,
+        mode: SandboxMode,
+    ) -> Self {
         let home_dir = target_dir();
         let home = home_dir.path().canonicalize().unwrap();
         std::fs::write(home.join(".netrc"), "machine x password y").unwrap();
@@ -48,6 +59,8 @@ impl Rig {
         std::fs::write(home.join("plain.txt"), "plain text").unwrap();
         std::fs::create_dir_all(home.join(".config/gh")).unwrap();
         std::fs::write(home.join(".config/gh/hosts.yml"), "oauth_token: gh-secret").unwrap();
+        std::fs::create_dir(home.join("miso")).unwrap();
+        std::fs::write(home.join("miso/auth.json"), "login-secret").unwrap();
         let root = root.unwrap_or_else(|| {
             let root = home.join("work");
             std::fs::create_dir(&root).unwrap();
@@ -70,7 +83,7 @@ impl Rig {
             .tempdir_in("/tmp")
             .unwrap();
         let sandbox = probe::shell_sandbox(
-            SandboxMode::On,
+            mode,
             &root,
             &env,
             &home.join("miso/auth.json"),
@@ -111,8 +124,10 @@ impl Rig {
         }
         let task = tokio::spawn(async move { tool.execute(arguments, context).await });
         let gate = runtime.requests.recv().await.unwrap();
-        // On mode gates only an Unsandboxed Request, and always asks the user for it.
-        assert_eq!(gate.request.approval.is_some(), run == Run::Unsandboxed);
+        // An Unsandboxed Request always asks the user; `on` mode gates nothing else.
+        let gated =
+            run == Run::Unsandboxed || self.sandbox.active_mode() == Some(ActiveMode::Prompt);
+        assert_eq!(gate.request.approval.is_some(), gated);
         gate.decision.send(Ok(())).unwrap();
         let output = task.await.unwrap().expect("the call completes");
         let data = *output.data.unwrap();
@@ -130,6 +145,36 @@ async fn writes_outside_the_roots_fail_and_inside_succeed() {
         return;
     }
     let rig = Rig::new(None, &[]);
+    let (code, _, _) = rig.run("echo x > \"$HOME/outside\"").await;
+    assert_ne!(code, 0);
+    assert!(!rig.home.join("outside").exists());
+    let (code, _, err) = rig.run("echo x > inside").await;
+    assert_eq!(code, 0, "{err}");
+    assert!(rig.root.join("inside").exists());
+}
+
+/// `auth.json` is replaced through a temporary file beside it, by a login or a token refresh that
+/// can run at any time during a call.
+#[tokio::test]
+async fn credentials_are_hidden_while_the_auth_file_is_replaced() {
+    if !enabled() {
+        return;
+    }
+    let rig = Rig::new(None, &[]);
+    std::fs::write(rig.home.join("miso/.tmpAbc123"), "login-secret").unwrap();
+    let command = "cat \"$HOME\"/miso/auth.json \"$HOME\"/miso/.tmpAbc123; ls -a \"$HOME\"/miso";
+    let (_, out, _) = rig.run(command).await;
+    assert!(!out.contains("login-secret"), "{out}");
+    assert!(!out.contains(".tmpAbc123"), "{out}");
+}
+
+#[tokio::test]
+async fn an_approved_call_in_prompt_mode_still_runs_sandboxed() {
+    if !enabled() {
+        return;
+    }
+    let rig = Rig::with_mode(None, &[], DirectoryTrust::Trusted, SandboxMode::Prompt);
+    // `run` asserts that the call asked for approval, and approves it.
     let (code, _, _) = rig.run("echo x > \"$HOME/outside\"").await;
     assert_ne!(code, 0);
     assert!(!rig.home.join("outside").exists());
@@ -168,6 +213,20 @@ async fn credential_files_and_env_vars_are_hidden() {
     assert_eq!((code, out.as_str()), (0, "plain text"), "{err}");
     let (_, out, _) = rig.run("printenv FOO_TOKEN; printenv KEEP_ME").await;
     assert_eq!(out.trim(), "kept");
+}
+
+#[tokio::test]
+async fn misos_auth_file_can_be_neither_read_nor_written() {
+    if !enabled() {
+        return;
+    }
+    // TMPDIR is HOME, so the auth file is inside a write root and only its mask protects it.
+    let rig = Rig::new(None, &[("TMPDIR", "$HOME")]);
+    let (_, out, _) = rig.run("cat \"$HOME/miso/auth.json\"").await;
+    assert!(!out.contains("login-secret"), "{out}");
+    rig.run("echo x > \"$HOME/miso/auth.json\"").await;
+    let kept = std::fs::read_to_string(rig.home.join("miso/auth.json")).unwrap();
+    assert_eq!(kept, "login-secret");
 }
 
 #[tokio::test]
@@ -533,6 +592,85 @@ async fn git_init_fails_sandboxed_in_a_root_without_a_git_dir() {
         .await;
     assert_ne!(code, 0);
     assert!(!rig.root.join(".git/hooks/h").exists());
+}
+
+/// A Rig whose root's `.git` is a symlink to `target`, which need not exist.
+fn git_link_rig(target: &std::path::Path) -> (tempfile::TempDir, Rig) {
+    let base = target_dir();
+    let root = base.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    std::os::unix::fs::symlink(target, root.join(".git")).unwrap();
+    (base, Rig::new(Some(root), &[]))
+}
+
+#[tokio::test]
+async fn a_dangling_git_links_target_cannot_be_created() {
+    if !enabled() {
+        return;
+    }
+    let holder = tempfile::Builder::new()
+        .prefix("mg")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let target = holder.path().canonicalize().unwrap().join("repo.git");
+    let (_base, rig) = git_link_rig(&target);
+
+    for command in [
+        "git init -q".to_owned(),
+        format!("git init -q --bare '{}'", target.display()),
+        format!(
+            "mkdir -p '{0}/hooks' && echo h > '{0}/hooks/h'",
+            target.display()
+        ),
+    ] {
+        let (code, _, _) = rig.run(&command).await;
+        assert_ne!(code, 0, "{command}");
+    }
+    // bwrap leaves the empty directory it mounted over, as it does for a missing `.git`.
+    assert!(!target.join("HEAD").exists() && !target.join("hooks").exists());
+    #[cfg(target_os = "macos")]
+    assert!(!target.exists(), "{} was created", target.display());
+    let (code, _, err) = rig.run("echo x > normal.txt").await;
+    assert_eq!(code, 0, "{err}");
+}
+
+#[tokio::test]
+async fn a_dangling_git_link_out_of_the_write_roots_does_not_stop_commands() {
+    if !enabled() {
+        return;
+    }
+    let outside = target_dir();
+    let target = outside.path().canonicalize().unwrap().join("repo.git");
+    let (_base, rig) = git_link_rig(&target);
+
+    let (code, _, err) = rig.run("echo x > normal.txt").await;
+    assert_eq!(code, 0, "{err}");
+    assert!(!target.exists());
+}
+
+#[tokio::test]
+async fn an_absolute_git_link_to_a_directory_leaves_commands_working() {
+    if !enabled() {
+        return;
+    }
+    // Under /tmp, a write root, so only the protection stops a write into the target.
+    let holder = tempfile::Builder::new()
+        .prefix("ml")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let target = holder.path().canonicalize().unwrap().join("repo.git");
+    std::fs::create_dir(&target).unwrap();
+    let (_base, rig) = git_link_rig(&target);
+
+    for _ in 0..2 {
+        let (code, _, err) = rig.run("echo x > normal.txt").await;
+        assert_eq!(code, 0, "{err}");
+    }
+    let (code, _, _) = rig
+        .run(&format!("echo x > '{}/planted'", target.display()))
+        .await;
+    assert_ne!(code, 0);
+    assert!(!target.join("planted").exists());
 }
 
 #[tokio::test]

@@ -175,3 +175,28 @@ fn a_client_that_leaves_during_a_scan_ends_its_connection() {
         holder.await.unwrap();
     });
 }
+
+#[test]
+fn other_calls_are_served_while_a_file_scan_is_waiting() {
+    one_blocking_thread().block_on(async {
+        let f = Fixture::new(instant("answer")).await;
+        let mut client = f.connect();
+        client.hello().await;
+        let session_id = client.open(OpenStart::New).await;
+        let (release, holder) = hold_the_blocking_thread().await;
+        let scan = Uuid::new_v4();
+        client
+            .send(scan, ClientCall::Files(FilesParams { session_id }))
+            .await;
+
+        // `call_with` checks that the response is this call's, not the scan's.
+        client.hello().await;
+        release.send(()).unwrap();
+        holder.await.unwrap();
+        let (answered, outcome) = client.recv().await;
+
+        assert_eq!(answered, Some(scan));
+        assert!(matches!(outcome, Ok(ServerResult::Files(_))), "{outcome:?}");
+        client.hang_up().await;
+    });
+}
