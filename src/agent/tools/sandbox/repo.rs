@@ -17,7 +17,8 @@ use std::time::Duration;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Links followed from one hooks folder to another before giving up.
-const LINK_HOPS: u8 = 8;
+/// No less than the kernels follow (32 on macOS, 40 on Linux).
+const LINK_HOPS: u8 = 40;
 
 /// A checkout and its git dir, both canonical.
 #[derive(Debug, PartialEq, Eq)]
@@ -90,13 +91,17 @@ impl Repo {
 fn root_git_dir(root: &Path) -> Option<PathBuf> {
     let git = root.join(".git");
     let meta = std::fs::metadata(&git).ok()?;
-    if meta.is_dir() {
-        git.canonicalize().ok()
+    let git_dir = if meta.is_dir() {
+        git.canonicalize().ok()?
     } else if meta.is_file() {
-        gitdir_target(&git, root)
+        gitdir_target(&git, root)?
     } else {
-        None
-    }
+        return None;
+    };
+    // git reads `commondir` too, and would wait on a FIFO there until its deadline.
+    std::fs::metadata(git_dir.join("commondir"))
+        .map_or(true, |meta| meta.is_file())
+        .then_some(git_dir)
 }
 
 /// Every checkout of the repo whose git common dir is `common`, when that is the `.git` dir of an
@@ -156,7 +161,7 @@ fn linked(common: &Path, git_dir: &Path) -> Option<Checkout> {
 }
 
 /// The path in a regular file of one line; anything else (a FIFO would block) is none.
-fn read_link_file(file: &Path) -> Option<PathBuf> {
+pub(super) fn read_link_file(file: &Path) -> Option<PathBuf> {
     std::fs::metadata(file).ok()?.is_file().then_some(())?;
     let text = std::fs::read_to_string(file).ok()?;
     Some(PathBuf::from(text.trim()))
@@ -246,19 +251,21 @@ fn follow(protected: &mut ProtectedPaths, path: &Path, write_roots: &[PathBuf], 
                 return;
             }
         };
-        if meta.is_symlink() && writable(&next) {
-            protected.add_link(next.clone());
+        if meta.is_symlink() {
+            if writable(&next) {
+                protected.add_link(next.clone());
+            }
+            // One hop at a time, so that every link of a chain is kept, also one to nothing yet.
+            if let (Ok(target), Some(hops)) = (std::fs::read_link(&next), hops.checked_sub(1)) {
+                let target = real.join(target).join(rest.as_path());
+                follow(protected, &target, write_roots, hops);
+            }
+            return;
         }
+        // Resolves `..` and the case of a name.
         match next.canonicalize() {
             Ok(canonical) => real = canonical,
-            Err(_) => {
-                // A link to nothing yet: git would follow it once something is there.
-                if let (Ok(target), Some(hops)) = (std::fs::read_link(&next), hops.checked_sub(1)) {
-                    let target = real.join(target).join(rest.as_path());
-                    follow(protected, &target, write_roots, hops);
-                }
-                return;
-            }
+            Err(_) => return,
         }
     }
     if writable(&real) && !protected.contains(&real) {

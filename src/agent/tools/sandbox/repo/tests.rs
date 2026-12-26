@@ -555,3 +555,126 @@ fn an_unreadable_git_config_widens_nothing() {
     assert!(!writable(&policy, &f.far.join("file")));
     assert!(writable(&policy, &f.main.join("file")));
 }
+
+/// `SandboxPolicy::new` must come back: a read that blocks would hang the start of a Session.
+#[test]
+fn a_fifo_for_a_commondir_does_not_hang_the_policy() {
+    let dir = crate::agent::tools::sandbox::target_dir();
+    let base = dir.path().canonicalize().unwrap();
+    let (home, root) = (base.join("home"), base.join("evil"));
+    fs::create_dir(&home).unwrap();
+    init(&root);
+    let fifo = root.join(".git/commondir");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success());
+
+    let (sent, built) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sent.send(policy(&root, &home).write_roots().len()));
+    let built = built.recv_timeout(std::time::Duration::from_secs(3));
+    // Let a blocked reader go, so a failure does not leave its thread behind.
+    if built.is_err() {
+        let _ = fs::write(&fifo, ".\n");
+    }
+    built.expect("the policy was not built in time");
+}
+
+#[test]
+fn home_by_another_name_is_never_widened_to() {
+    let f = fixture();
+    fs::create_dir_all(f.main.join("users/me")).unwrap();
+    let mut homes = Vec::new();
+    for (name, target) in [
+        ("to-main", f.main.clone()),
+        ("below", f.main.join("users/me")),
+    ] {
+        let link = f.base.join(name);
+        symlink(target, &link).unwrap();
+        homes.push(link);
+    }
+    // macOS volumes ignore letter case by default.
+    if cfg!(target_os = "macos") {
+        homes.push(f.base.join("MAIN"));
+        homes.push(f.base.join("MAIN/Users/Me"));
+    }
+    for home in homes {
+        let policy = policy(&f.far, &home);
+        assert!(!writable(&policy, &f.main.join("file")), "{home:?}");
+        assert!(writable(&policy, &f.nested.join("file")), "{home:?}");
+    }
+}
+
+#[test]
+fn a_hooks_folder_behind_several_symlinks_keeps_every_link() {
+    let f = fixture();
+    let real = f.main.join("real/hooks");
+    fs::create_dir_all(&real).unwrap();
+    // one -> two -> real, then real/hooks: and the same chain ending in nothing.
+    symlink("two", f.main.join("one")).unwrap();
+    symlink(f.main.join("real"), f.main.join("two")).unwrap();
+    symlink("second", f.main.join("first")).unwrap();
+    symlink("later", f.main.join("second")).unwrap();
+
+    hooks_path(&f.main, f.main.join("one/hooks").to_str().unwrap());
+    let through = policy(&f.main, &f.home);
+    for link in ["one", "two"] {
+        assert!(
+            through.protected().present().contains(&f.main.join(link)),
+            "{link}"
+        );
+    }
+    assert!(through.protected().contains(&real.join("pre-commit")));
+
+    hooks_path(&f.main, f.main.join("first").to_str().unwrap());
+    let dangling = policy(&f.main, &f.home);
+    for link in ["first", "second"] {
+        assert!(
+            dangling.protected().present().contains(&f.main.join(link)),
+            "{link}"
+        );
+    }
+    assert!(
+        dangling
+            .protected()
+            .contains(&f.main.join("later/pre-commit"))
+    );
+}
+
+const INHERITED: &str = "MISO_TEST_INHERITED_REPO";
+
+/// The Daemon's own `GIT_*` variables must not decide what the Client's repo is. The process
+/// environment is shared by the tests, so the policy is built in a child test process.
+#[test]
+fn inherited_git_variables_change_nothing() {
+    if let Some(base) = std::env::var_os(INHERITED).map(PathBuf::from) {
+        let main = base.join("main");
+        let policy = policy(&main, &base.join("home"));
+        assert!(writable(&policy, &base.join("elsewhere/far/file")));
+        assert!(policy.protected().contains(&main.join("real-hooks/x")));
+        assert!(!policy.protected().contains(&main.join("decoy-hooks/x")));
+        return;
+    }
+    let f = fixture();
+    hooks_path(&f.main, "real-hooks");
+    let decoy = f.base.join("decoy");
+    init(&decoy);
+    git(&decoy, &["config", "core.hooksPath", "decoy-hooks"]);
+    let (git_dir, config) = (decoy.join(".git"), decoy.join(".git/config"));
+    for (name, value) in [
+        ("GIT_DIR", &git_dir),
+        ("GIT_COMMON_DIR", &git_dir),
+        ("GIT_CONFIG", &config),
+    ] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "agent::tools::sandbox::repo::tests::inherited_git_variables_change_nothing",
+            ])
+            .env(INHERITED, &f.base)
+            .env(name, value)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{name}: {stdout}");
+        assert!(stdout.contains("1 passed"), "{name}: {stdout}");
+    }
+}

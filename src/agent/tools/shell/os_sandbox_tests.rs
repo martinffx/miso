@@ -434,6 +434,70 @@ async fn a_planted_git_file_reaches_no_other_checkout() {
     assert!(!main.join("p").exists());
 }
 
+/// A sibling's path and a configured folder reach the Seatbelt profile as they are spelled.
+#[tokio::test]
+async fn odd_characters_in_protected_paths_keep_the_sandbox_working() {
+    if !enabled() {
+        return;
+    }
+    let base = target_dir();
+    let path = base.path().canonicalize().unwrap();
+    let repo = path.join("repo");
+    let odd = path.join(r#"w "q" \b (x)+[y]{z}|^$"#);
+    let hooks = repo.join(r#"h"ooks"#);
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::create_dir(path.join("odd-home")).unwrap();
+    test_git::git(&repo, &["init", "-q"]);
+    test_git::git(&repo, &["commit", "-q", "--allow-empty", "-m", "c"]);
+    let at = odd.to_str().unwrap();
+    test_git::git(&repo, &["worktree", "add", "-q", "-b", "odd", at]);
+    std::fs::create_dir(&hooks).unwrap();
+    test_git::git(
+        &repo,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    let rig = Rig::new(Some(repo.clone()), &[]);
+
+    for file in [repo.join("normal"), odd.join("normal")] {
+        let (code, _, err) = rig.run(&format!("echo x > '{}'", file.display())).await;
+        assert_eq!(code, 0, "{err}");
+    }
+    for protected in [
+        odd.join(".git"),
+        odd.join(".miso"),
+        hooks.join("pre-commit"),
+    ] {
+        let command = format!("echo x > '{}'", protected.display());
+        let (code, _, _) = rig.run(&command).await;
+        assert_ne!(code, 0, "{command}");
+    }
+    assert!(!hooks.join("pre-commit").exists());
+}
+
+#[tokio::test]
+async fn no_link_on_the_way_to_the_hooks_folder_can_be_replaced() {
+    if !enabled() {
+        return;
+    }
+    let (_base, rig) = repo_rig(&["real/hooks"]);
+    let link = |from: &str, to: &str| std::os::unix::fs::symlink(to, rig.root.join(from)).unwrap();
+    link("one", "two");
+    link("two", "real");
+    let hooks = rig.root.join("one/hooks");
+    test_git::git(
+        &rig.root,
+        &["config", "core.hooksPath", hooks.to_str().unwrap()],
+    );
+    let rig = Rig::new(Some(rig.root.clone()), &[]);
+    for command in ["rm one", "rm two", "echo x > real/hooks/pre-commit"] {
+        let (code, _, _) = rig.run(command).await;
+        // Linux cannot keep a link in place, only what it points at.
+        if cfg!(target_os = "macos") || command.starts_with("echo") {
+            assert_ne!(code, 0, "{command}");
+        }
+    }
+}
+
 /// Bubblewrap makes mount points for missing protected folders; a removed one has none to make.
 #[tokio::test]
 async fn removing_a_worktree_does_not_break_later_calls() {

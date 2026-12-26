@@ -1,6 +1,6 @@
 //! The sandbox policy: the paths a sandboxed Shell Call may write or must not touch.
 
-use super::repo::{Repo, protect_hooks};
+use super::repo::{Repo, protect_hooks, read_link_file};
 use crate::config::DirectoryTrust;
 use crate::project::ClientEnv;
 use std::io;
@@ -349,8 +349,8 @@ pub(super) fn gitdir_target(git_file: &Path, root: &Path) -> Option<PathBuf> {
 /// The canonical git common dir of a gitdir that names one in its `commondir` file (a linked
 /// worktree), which is not the gitdir itself.
 pub(super) fn common_dir(gitdir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
-    gitdir.join(text.trim()).canonicalize().ok()
+    let target = read_link_file(&gitdir.join("commondir"))?;
+    gitdir.join(target).canonicalize().ok()
 }
 
 /// The Client Environment's variables that name a non-empty path.
