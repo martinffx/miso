@@ -370,3 +370,20 @@ fn tagged(text: &str, tag: &str) -> Vec<Value> {
         .map(|body| serde_json::from_str(body).expect("JSON in a tag"))
         .collect()
 }
+
+#[test]
+fn the_checklist_follows_the_users_text_only_when_there_is_one() {
+    use crate::agent::projection::RuntimeContext;
+    let projection = PromptProjection::new(
+        crate::prompt::SystemContext::from_prompt_body(""),
+        vec![PromptTurn::User {
+            content: "hello".into(),
+        }],
+    );
+    assert_eq!(replay(&projection).0, "hello");
+
+    let todos = serde_json::from_value(json!([{"content":"ship","status":"todo"}])).unwrap();
+    let projection = projection.with_runtime_context(RuntimeContext { todos });
+    let checklist = projection.runtime_checklist_message().unwrap();
+    assert_eq!(replay(&projection).0, format!("hello\n\n{checklist}"));
+}

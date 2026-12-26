@@ -172,6 +172,13 @@ of a reply that has started, or when a tool settles. It can cut the current repl
 fails (for example a bad `@path`), the text returns to the Composer above any
 newer draft.
 
+**Shell commands.** Type `!` first in an empty Composer to run a command yourself, such
+as `!git status`. It runs as in your own shell: outside the [sandbox](#the-shell-sandbox),
+with Miso's full environment and your permissions, with no prompt, in any Mode and any
+folder. A finished command is one line, `> shell(git status)`; a failed one (non-zero
+exit, timeout or error) also shows the last three lines of its output. The model is sent
+the command and its output, and answers it unless you cancelled it.
+
 **History.** Up on the first line recalls older submissions and Down on the last
 line moves back toward newer ones; going past the newest restores your draft.
 History keeps the last 100 accepted submissions, skips consecutive repeats, lasts
@@ -337,6 +344,9 @@ can show that tool as cancelled even though the file changed.
 
 ### The `shell` tool
 
+This covers the model's calls; a [`!` command](#the-composer) you type is yours and is
+neither approved nor sandboxed.
+
 Every shell call shows the full command, timeout, Workspace Root, and resolved
 interpreter for approval unless a [permission rule](#shell-permission-rules)
 matches or [Yolo Mode](#yolo-mode) is on. By default (`[sandbox] mode = "on"`) commands run in an OS
@@ -353,7 +363,11 @@ reversible `unix-bytes:` hex values in approval text.
 
 ### The shell sandbox
 
-`[sandbox] mode` picks one of three behaviours:
+The sandbox contains the model's shell calls. A `!` command you type runs outside it in
+every mode, as in your own shell, so one that runs a file the model wrote (`!make`, a git
+hook) gives that file your full permissions.
+
+`[sandbox] mode` picks one of three behaviours for the model's calls:
 
 - `on` (default): a shell call runs sandboxed with no prompt. Permission rules, the
   workspace guard and `/auto` do not apply to it.
@@ -883,7 +897,7 @@ To message a child yourself, view it and type in its Composer. Your text goes to
 it as you wrote it, with `@file` references and skills working there when the
 child's agent definition allows `read` (for files) or `skill` (for skills), and
 main's transcript shows a `subagent` call marked as yours. A `!cmd` there runs in
-the child without approval, in any Mode. It joins the child's open assignment or
+the child without approval or sandbox, in any Mode. It joins the child's open assignment or
 opens one, the child answers its output, and main's transcript shows the
 command, not its output. Stopping the child kills the command and keeps its
 partial output. Built-in commands such as `/clear` or `/model` typed in a

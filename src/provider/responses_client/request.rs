@@ -143,13 +143,13 @@ pub(crate) fn build_request(
         .iter()
         .filter_map(prompt_turn_to_message)
         .collect();
-    input.push(ResponsesInputItem::Message(ResponsesInputMessage {
-        kind: "message",
-        role: "user".into(),
-        content: vec![ResponsesContentPart::InputText {
-            text: projection.runtime_checklist_message(),
-        }],
-    }));
+    if let Some(text) = projection.runtime_checklist_message() {
+        input.push(ResponsesInputItem::Message(ResponsesInputMessage {
+            kind: "message",
+            role: "user".into(),
+            content: vec![ResponsesContentPart::InputText { text }],
+        }));
+    }
     let model = (policy.normalize_model)(settings.model.model());
     let needs_reasoning_continuity =
         policy.auto_reasoning_continuity && is_known_reasoning_model(&model);

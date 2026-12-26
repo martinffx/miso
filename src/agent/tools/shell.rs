@@ -91,19 +91,16 @@ impl ShellTool {
         }
     }
 
-    /// What `input` needs before it runs and where it runs. A command that cannot be read
-    /// fully, or that leaves the workspace, always prompts and offers no rules; an Unsandboxed
-    /// Request prompts the user alone, with no offer. Under Yolo Mode such a command from the
-    /// model is refused in every Sandbox Mode: it never prompts and never runs.
-    fn plan_for(
+    /// What the model's `input` needs before it runs and where it runs. A command that cannot be
+    /// read fully, or that leaves the workspace, always prompts and offers no rules; an
+    /// Unsandboxed Request prompts the user alone, with no offer. Under Yolo Mode such a command
+    /// is refused in every Sandbox Mode: it never prompts and never runs.
+    fn plan_for_model(
         &self,
         input: &ShellInput,
-        origin: ToolOrigin,
     ) -> Result<(Option<ApprovalRequest>, Run), ToolError> {
         let verdict = self.permissions.evaluate(&input.command);
-        if origin == ToolOrigin::Model
-            && let Verdict::Refused(reason) = &verdict
-        {
+        if let Verdict::Refused(reason) = &verdict {
             return Err(ToolError::failure("yolo_refused", reason.message()));
         }
         let CallPlan { gate, run } = self.sandbox.plan(&input.containment, verdict).map_err(
@@ -180,13 +177,15 @@ impl Tool for ShellTool {
         let input = parse_shell_input_with_limits(&arguments.to_string(), &self.limits).map_err(
             |ShellParseError { code, message }| ToolError::failure(code.to_string(), message),
         )?;
-        let origin = context.origin();
-        let (approval, run) = self.plan_for(&input, origin)?;
+        // The origin comes from how the Agent scheduled the call, never from its arguments.
+        let (approval, run) = match context.origin() {
+            // The user typed it, so it has their authority: no approval, rules or Sandbox
+            // (ADR-0018).
+            ToolOrigin::User => (None, Run::Unsandboxed),
+            ToolOrigin::Model => self.plan_for_model(&input)?,
+        };
         let mut gate = GateRequest::new(json!(input));
-        // The user typed a User Shell Call, so it needs no approval; a model call still does.
-        if origin == ToolOrigin::Model {
-            gate.approval = approval;
-        }
+        gate.approval = approval;
         context.permission(gate).await?;
         // `_scratch` outlives the child: it is dropped when `execute` returns.
         let (command, _scratch) =
