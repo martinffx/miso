@@ -245,6 +245,42 @@ fn a_dangling_link_above_a_git_links_target_is_followed() {
     );
 }
 
+/// Only the link by name: making where it points read-only too would close the whole directory
+/// (`/private/tmp`, for a target spelt `/tmp/...` on macOS).
+#[test]
+fn a_link_above_a_git_links_target_that_resolves_is_protected_by_name_only() {
+    let (_guard, base) = canonical_dir();
+    let (root, disk) = (base.join("repo"), base.join("disk"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir_all(disk.join("repo.git")).unwrap();
+    std::os::unix::fs::symlink(&disk, root.join("store")).unwrap();
+
+    let protected = protected_through_link(&root, "store/repo.git");
+
+    assert_eq!(protected.present(), [disk.join("repo.git")]);
+    assert!(protected.contains(&root.join("store")));
+    assert!(!protected.contains(&disk.join("other")));
+}
+
+#[test]
+fn a_link_above_a_git_files_target_is_protected_by_name_only() {
+    let (_guard, base) = canonical_dir();
+    let (root, disk) = (base.join("repo"), base.join("disk"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir_all(disk.join("repo.git")).unwrap();
+    std::os::unix::fs::symlink(&disk, root.join("store")).unwrap();
+    std::fs::write(root.join(".git"), "gitdir: store/repo.git\n").unwrap();
+
+    let protected = ProtectedPaths::of(&root);
+
+    assert_eq!(
+        protected.present(),
+        [root.join(".git"), disk.join("repo.git")]
+    );
+    assert!(protected.contains(&root.join("store")));
+    assert!(!protected.contains(&disk.join("other")));
+}
+
 #[test]
 fn the_missing_target_of_a_dangling_miso_link_is_protected() {
     let (_guard, base) = canonical_dir();

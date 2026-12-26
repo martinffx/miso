@@ -237,9 +237,12 @@ impl ProtectedPaths {
             let gitdir = if meta.is_file() {
                 gitdir_target(&git, root)
             } else {
-                git.canonicalize().ok()
+                Some(git)
             };
-            if let Some(gitdir) = gitdir {
+            if let Some(gitdir) = &gitdir {
+                paths.add_links(walk(gitdir).links);
+            }
+            if let Some(gitdir) = gitdir.and_then(|dir| dir.canonicalize().ok()) {
                 paths.add_present(gitdir.clone());
                 if let Some(common) = common_dir(&gitdir) {
                     paths.add_present(common);
@@ -253,9 +256,7 @@ impl ProtectedPaths {
     /// Protects `path` itself, every symlink followed from it and whatever is missing.
     fn add_named(&mut self, path: &Path) {
         let walk = walk(path);
-        for link in walk.links {
-            self.add_present(link);
-        }
+        self.add_links(walk.links);
         if let Some(missing) = walk.missing
             && !self.absent_dirs.contains(&missing)
         {
@@ -263,6 +264,16 @@ impl ProtectedPaths {
         }
         if std::fs::symlink_metadata(path).is_ok() {
             self.add_present(path.to_path_buf());
+        }
+    }
+
+    /// Protects each link by its name only: one above a target may point at a directory that must
+    /// stay writable, such as `/tmp` on macOS.
+    fn add_links(&mut self, links: Vec<PathBuf>) {
+        for link in links {
+            if !self.links.contains(&link) {
+                self.links.push(link);
+            }
         }
     }
 
@@ -304,8 +315,8 @@ impl ProtectedPaths {
 
     fn add_present(&mut self, path: PathBuf) {
         let canonical = path.canonicalize().ok();
-        if canonical.as_ref() != Some(&path) && !self.links.contains(&path) {
-            self.links.push(path);
+        if canonical.as_ref() != Some(&path) {
+            self.add_links(vec![path]);
         }
         if let Some(real) = canonical
             && !self.present.contains(&real)
@@ -325,11 +336,11 @@ impl ProtectedPaths {
     }
 }
 
-/// The canonical target of a `.git` file's `gitdir:` line, when it exists.
+/// The target of a `.git` file's `gitdir:` line, which need not exist.
 fn gitdir_target(git_file: &Path, root: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(git_file).ok()?;
     let target = text.lines().find_map(|line| line.strip_prefix("gitdir:"))?;
-    root.join(target.trim()).canonicalize().ok()
+    Some(root.join(target.trim()))
 }
 
 /// What following a Protected Path finds.
@@ -341,8 +352,8 @@ struct Walk {
     missing: Option<PathBuf>,
 }
 
-/// Follows `path` a component at a time, through the symlink it is or ends at and through any
-/// link on the way that does not resolve, and stops at the first component that does not exist.
+/// Follows `path` a component at a time, through every symlink on the way and the one it ends at,
+/// and stops at the first component that does not exist.
 /// A loop, an unreadable link and a `..` after a missing component give no missing path.
 fn walk(path: &Path) -> Walk {
     let mut walk = Walk::default();
@@ -353,11 +364,7 @@ fn walk(path: &Path) -> Walk {
         while let Some(part) = rest.next() {
             prefix.push(part);
             match std::fs::symlink_metadata(&prefix) {
-                // A link on the way that resolves is left to canonicalization.
-                Ok(meta)
-                    if meta.is_symlink()
-                        && (rest.as_path().as_os_str().is_empty() || !prefix.exists()) =>
-                {
+                Ok(meta) if meta.is_symlink() => {
                     let (Some(link), Ok(target)) =
                         (canonical_name(&prefix), std::fs::read_link(&prefix))
                     else {
