@@ -14,7 +14,8 @@ const meta: Meta<Args> = {
 };
 export default meta;
 
-/** A full interactive Root in a fixed-size terminal, seeded with a session and UI state. */
+/** A full interactive Root in a fixed-size terminal, seeded with a session and UI state. It is in
+ *  Fullscreen Mode, as Miso is by default, unless the state says otherwise. */
 const story = (
   session: Session,
   ui?: Partial<UiState>,
@@ -23,7 +24,12 @@ const story = (
   render: ({ width, height }) => (
     <AgentStoreProvider session={session}>
       <UiStoreProvider
-        initial={{ ...initialUiState, git: { Branch: { name: 'main', diff: { insertions: 3, deletions: 1 } } }, ...ui }}
+        initial={{
+          ...initialUiState,
+          display_mode: 'Fullscreen',
+          git: { Branch: { name: 'main', diff: { insertions: 3, deletions: 1 } } },
+          ...ui,
+        }}
       >
         <Viewport width={width} height={height}>
           <Root initialNote={initialNote} />
@@ -33,9 +39,9 @@ const story = (
   ),
 });
 
-/** Conversation: a new session with no blocks. */
+/** Conversation: a new session, the banner alone over the Composer. */
 export const EmptyStart = story(sessions.empty);
-/** Conversation: more transcript than rows, so the top clips like scrollback. */
+/** Conversation: more transcript than rows, so the view follows the latest. */
 export const LongConversation = story(sessions.longConversation);
 /** Conversation: the turn is streaming. */
 export const Working = story(sessions.working);
@@ -61,14 +67,11 @@ export const LongCommand = story(sessions.longCommand);
 export const ExitConfirmation = story(sessions.idle, { exit: { Armed: { until: Date.now() + 1e12 } } });
 /** Footer: detached HEAD, no branch name. */
 export const DetachedHead = story(sessions.idle, { git: 'NoBranch' });
-const fullscreen: Partial<UiState> = { display_mode: 'Fullscreen' };
+/** Transcript: held up the transcript; Esc follows again. */
+export const Held = story(sessions.longConversation, { transcript: { Reading: 9 } });
 
-/** Fullscreen: a new session, the banner alone over the Composer. */
-export const FullscreenStart = story(sessions.empty, fullscreen);
-/** Fullscreen: the banner is the first entry, above the first turn. */
-export const FullscreenConversation: StoryObj<Args> = { ...story(sessions.idle, fullscreen), args: { height: 30 } };
-/** Fullscreen: held up the transcript; Esc follows again. */
-export const FullscreenHeld = story(sessions.longConversation, { ...fullscreen, transcript: { Reading: 9 } });
+/** Scrollback Mode (`fullscreen = false`): no banner entry, and the top clips like scrollback. */
+export const Scrollback = story(sessions.longConversation, { display_mode: 'Scrollback' });
 
 /** Footer: a 60-column terminal. */
 export const NarrowTerminal: StoryObj<Args> = { ...story(sessions.idle), args: { width: 60 } };

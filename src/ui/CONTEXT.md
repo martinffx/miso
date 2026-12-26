@@ -32,7 +32,7 @@ The Store of the drafts the user is writing: for each agent (main and each Subag
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart) and whether it has a selection or is in Select Mode or Find, how the last copy ended, the display mode, what was asked of the Checklist's scroll (a page or back to the top), what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It also holds the Stream Section, which the Runtime commits each frame in Scrollback Mode. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart) and whether it has a selection or is in Select Mode or Find, how the last copy ended, the display mode, what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It also holds the Stream Section, which the Runtime commits each frame in Scrollback Mode. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -84,11 +84,11 @@ An exact known `@name` in user-authored text naming an Agent Definition. It does
 _Avoid_: Assignment, UI launch command.
 
 **Fullscreen Mode**:
-The UI fills the terminal's alternate screen and Miso scrolls the Transcript itself.
+The UI fills the terminal's alternate screen and Miso scrolls the Transcript itself. It is how Miso draws unless the user asks for Scrollback Mode.
 _Avoid_: Fullscreen TUI, alternate screen mode.
 
 **Scrollback Mode**:
-The UI is a Viewport at the bottom, and finished lines go to Native Scrollback. The Stream Section and the Committed Line Cursor exist only here.
+The UI is a Viewport at the bottom, and finished lines go to Native Scrollback. The Stream Section and the Committed Line Cursor exist only here. The user opts into it; it is frozen and temporary.
 _Avoid_: Inline mode.
 
 **Transcript**:
@@ -354,7 +354,7 @@ _Avoid_: Persistent settings screen, Agent control.
 
 ## Diagram
 
-### UI Rendering Flow
+### UI Rendering Flow in Scrollback Mode
 
 ```mermaid
 flowchart TD

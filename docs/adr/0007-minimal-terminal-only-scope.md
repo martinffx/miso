@@ -4,6 +4,7 @@
 
 Accepted. Amended by [ADR-0015](0015-agent-daemon-and-client-protocol.md): Miso ships a terminal client, and the Agent daemon makes other clients, including graphical ones, possible but not promised. The rest stands.
 Amended by [ADR-0022](0022-mcp-servers.md): MCP servers defined in `miso.toml`, and in a repository's `.mcp.json` once the user approves it, are supported. Their tools register through the common tool registry and are not part of the built-in set above.
+Amended by [ADR-0024](0024-fullscreen-mode.md): the interface keeps Claude Code's shape, but fills the alternate screen and scrolls the conversation itself by default instead of writing it to native scrollback.
 
 ## Context
 

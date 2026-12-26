@@ -4,6 +4,7 @@ A major release may change configuration keys, keybindings, or the session forma
 see the [release notes](https://github.com/martinffx/miso/releases).
 
 - [Using Miso](#using-miso)
+  - [The fullscreen transcript](#the-fullscreen-transcript)
   - [Keys and commands](#keys-and-commands)
   - [The Composer](#the-composer)
   - [Sessions](#sessions)
@@ -31,6 +32,11 @@ see the [release notes](https://github.com/martinffx/miso/releases).
   - [Themes](#themes)
 
 # Using Miso
+
+Miso opens fullscreen: it fills the terminal and scrolls the conversation itself,
+so your terminal's scrollback, search and selection work differently. See
+[The fullscreen transcript](#the-fullscreen-transcript), which also says how to
+[turn it off](#going-back-to-scrollback).
 
 ## Keys and commands
 
@@ -244,7 +250,7 @@ first exits or crashes.
 - `miso --resume <session-id>` (`-r`) reopens one exact full UUID of this project, from any of its worktrees; the Session runs in its own stored Workspace Root. A Session is tied to its Workspace Root; if that directory was removed, recreating it (for example with `git worktree add`) lets the Session resume.
 
 Quitting prints the command that reopens the Session. With `fullscreen = false`
-that is all:
+that is all it prints:
 
 ```text
 
@@ -487,9 +493,33 @@ running Miso. Limits and design: [ADR-0018](adr/0018-os-native-shell-sandbox.md)
 
 ## The fullscreen transcript
 
-With `fullscreen = true` in [`miso.toml`](#misotoml), Miso fills the terminal's
-alternate screen and scrolls the conversation itself, the startup banner first,
-instead of writing it to the terminal's scrollback. It is opt-in for now.
+Miso fills the terminal's alternate screen and scrolls the conversation itself,
+the startup banner first, instead of writing it to the terminal's scrollback.
+
+### Going back to scrollback
+
+For the earlier behaviour, where finished lines go to your terminal's scrollback,
+put this in [`miso.toml`](#misotoml) and start Miso again:
+
+```toml
+fullscreen = false
+```
+
+This mode gets bug fixes only and will be removed in a later major release
+([ADR-0024](adr/0024-fullscreen-mode.md)).
+
+While fullscreen, what you may be used to works differently:
+
+- **Ctrl+C** is not a copy key: it cancels, clears or quits [as usual](#ctrlc-and-esc).
+  Releasing a mouse selection copies it.
+- **Copy** with your terminal's own shortcut needs its own selection: hold the
+  bypass key (Shift in most terminals, Option in iTerm2) while you drag.
+- **Your terminal's search and scrollback** do not hold the conversation. Use F3
+  to find, and PageUp or the wheel to scroll.
+- **Quitting** leaves an [exit summary](#sessions), not the conversation, unless
+  `flush_on_exit` is on.
+
+### Scrolling, selecting and finding
 
 The view follows new output until you press PageUp or turn the mouse wheel up.
 The text then stays where it is while output continues, and the row under it
@@ -780,7 +810,7 @@ file_reference_git_timeout_ms = 2000
 decision_model = "openai/gpt-6-luna" # optional Model ID for automated approval review
 auto_approval = false            # default for new sessions; requires decision_model
 spinner_verbs = ["Cooking", "Hyperspacing"]  # see below
-fullscreen = false               # opts in to the fullscreen transcript; applies the next time miso starts
+fullscreen = true                # false writes to the terminal's scrollback; applies the next time miso starts
 flush_on_exit = false            # quitting fullscreen prints the transcript to the shell
 
 [permissions]
@@ -859,9 +889,9 @@ approval review as the default for new sessions; if `auto_approval = true` is
 set without `decision_model`, new sessions start with Auto Approval off and show
 the error "auto_approval disabled: set decision_model".
 
-`fullscreen` (default `false`) opts in to
-[the fullscreen transcript](#the-fullscreen-transcript). It applies the next time
-miso starts.
+`fullscreen` (default `true`) draws [the fullscreen transcript](#the-fullscreen-transcript);
+`false` [writes to the terminal's scrollback](#going-back-to-scrollback). It applies
+the next time miso starts.
 
 `flush_on_exit` (default `false`) makes quitting the fullscreen transcript print it
 to the shell, ahead of the [exit summary](#sessions). It is read at quit, so a

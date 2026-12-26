@@ -2,7 +2,7 @@
 //!
 //! [`ChecklistProps`] is what the Checklist selects from the stores; [`ChecklistView`] keeps the
 //! wrapped rows in a `Memo`, so they are rebuilt only when the todos, the expansion, the theme or
-//! the width change. The Checklist Component owns the scroll and the draw.
+//! the width change. The Checklist Component owns the draw.
 
 use crate::agent::todo::{TodoItem, TodoStatus};
 use crate::identity::{Same, same_vec};

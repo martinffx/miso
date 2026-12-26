@@ -68,7 +68,7 @@ How `root.tsx` mirrors the Model: `SubmitComposer` becomes `Command::SubmitCompo
 
 ## Screens
 
-Open `screens/Screens` (`components/screens.stories.tsx`) for full layouts, sized by the width and height controls; in Scrollback Mode content anchors to the bottom and the top clips like scrollback, and the `Fullscreen*` screens fill the height.
+Open `screens/Screens` (`components/screens.stories.tsx`) for full layouts, sized by the width and height controls. They are in Fullscreen Mode, Miso's default, and fill the height. The `Scrollback` screen shows `fullscreen = false`, where content anchors to the bottom and the top clips like scrollback; `components/Root` runs in that mode too.
 
 ## Known limitations
 

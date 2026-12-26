@@ -86,8 +86,8 @@ fn new_session(previous: Option<&Session>, now: &Session) -> bool {
     previous.is_some_and(|previous| previous.id() != now.id())
 }
 
-/// Checklist step: whether the Checklist collapses back to compact and the top, for another
-/// Session or cleared todos. The Checklist scrolls itself to the top when the todos are replaced.
+/// Checklist step: whether the Checklist collapses back to compact, for another Session or
+/// cleared todos.
 fn checklist_collapses(previous: Option<&Session>, now: &Session) -> bool {
     match previous {
         None => now.todos().is_empty(),

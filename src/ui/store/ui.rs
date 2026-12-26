@@ -131,7 +131,8 @@ pub(crate) enum TrustRequest {
 /// mid-run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DisplayMode {
-    /// Scrollback Mode: a Viewport at the bottom, with finished lines in Native Scrollback.
+    /// Scrollback Mode: a Viewport at the bottom, with finished lines in Native Scrollback. The
+    /// default only for a UI told nothing: a launch takes Config's, which is Fullscreen Mode.
     #[default]
     Scrollback,
     /// Fullscreen Mode: the whole alternate screen.
