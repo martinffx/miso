@@ -377,6 +377,49 @@ fn latest_survives_files_that_vanish_while_it_scans() {
     });
 }
 
+/// Runs `scan` over and over while another Client imports a v5 record into its log, for many
+/// records, and hands each result to `check` with the record.
+fn scan_during_imports<T>(scan: impl Fn(&SessionStore) -> T, check: impl Fn(T, &StoredSession)) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for _ in 0..40 {
+        let dir = tempfile::tempdir().unwrap();
+        let store = log_store(&dir, "/work/a");
+        let record = record_with_origin(store.origin().clone(), Utc::now());
+        stage_record(&store, &record);
+        let imported = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let log = store.log_path(record.id());
+                let opened = crate::session_store::log::SessionLog::open_writer(
+                    &log,
+                    record.id(),
+                    store.origin(),
+                );
+                imported.store(true, Ordering::Release);
+                opened.unwrap();
+            });
+            while !imported.load(Ordering::Acquire) {
+                check(scan(&store), &record);
+            }
+        });
+    }
+}
+
+#[test]
+fn latest_finds_a_session_while_another_client_imports_it() {
+    scan_during_imports(SessionStore::latest, |found, record| {
+        assert_eq!(found.unwrap().map(|found| found.id()), Some(record.id()));
+    });
+}
+
+#[test]
+fn list_shows_a_session_once_while_another_client_imports_it() {
+    scan_during_imports(SessionStore::list, |listed, record| {
+        let ids: Vec<_> = listed.unwrap().iter().map(|listed| listed.id).collect();
+        assert_eq!(ids, [record.id()]);
+    });
+}
+
 /// What a listing reads of the log: whether it has turns, and its title.
 fn probe(store: &SessionStore, session: &Session) -> (bool, Option<String>) {
     let probe = crate::session_store::log::probe_log(&store.log_path(session.id()))
