@@ -101,8 +101,9 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// The loop takes one event per tick, so each key is routed after the effects of the one
-    /// before it, with the keys re-derived in between.
-    const POLL_STRATEGY: PollStrategy = PollStrategy::BlockCollectUpTo(1);
+    /// before it, with the keys re-derived in between. The wait is bounded so that the loop sees
+    /// `external_quit` when the listener sends nothing: crossterm reads a closed terminal forever.
+    const POLL_STRATEGY: PollStrategy = PollStrategy::Once(Duration::from_millis(250));
 
     /// The turn summary and whether a user turn is materializing, derived from the Agent Store's
     /// root and the UI Store's turn state.

@@ -51,10 +51,10 @@ fn attributed_approvals_queue_route_and_restore_focus() {
 
 #[test]
 fn the_poll_takes_one_event_per_tick_whether_or_not_a_prompt_is_on_screen() {
-    assert_eq!(
+    assert!(matches!(
         Runtime::<RealmTerminal>::POLL_STRATEGY,
-        PollStrategy::BlockCollectUpTo(1)
-    );
+        PollStrategy::Once(_)
+    ));
 }
 
 #[test]
