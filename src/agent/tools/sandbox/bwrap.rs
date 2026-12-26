@@ -40,18 +40,17 @@ pub(crate) fn argv(
     }
 
     // Protected Paths are read-only over the binds above. `-try`: one removed since the policy
-    // was built must not abort every call. A missing one gets an empty read-only directory, so
-    // creating it fails. `bwrap` would abort the call making that mount point outside a write
-    // root (`/` or a Protected Path is read-only), where the command can't create it either.
-    // Under a write root it can usually, not always, be made: a missing write root, or a parent
-    // that is a dangling link, still aborts the call (ADR-0018 records it).
+    // was built must not abort every call. A missing one (its parent exists) gets an empty
+    // read-only directory, so creating it fails. `bwrap` would abort the call making that mount
+    // point anywhere but strictly below a write root (`/` or a Protected Path is read-only),
+    // where the command can't create it either: a write root that is missing is not bound.
     let protected = policy.protected();
     for path in protected.present() {
         push(&["--ro-bind-try".as_ref(), path.as_os_str(), path.as_os_str()]);
     }
     let creatable = |path: &&PathBuf| {
-        let under = |dirs: &[PathBuf]| dirs.iter().any(|dir| path.starts_with(dir));
-        under(policy.write_roots()) && !under(protected.present())
+        below_write_root(policy, path)
+            && !protected.present().iter().any(|dir| path.starts_with(dir))
     };
     for path in protected.absent_dirs().iter().filter(creatable) {
         push(&[
@@ -113,16 +112,20 @@ fn anchors(policy: &SandboxPolicy) -> Vec<&Path> {
         .flat_map(|path| path.ancestors().skip(1));
     let mut out: Vec<&Path> = Vec::new();
     for path in policy.root().ancestors().chain(below) {
-        let under_write_root = policy
-            .write_roots()
-            .iter()
-            .any(|write_root| path != write_root && path.starts_with(write_root));
-        if under_write_root && !out.contains(&path) {
+        if below_write_root(policy, path) && !out.contains(&path) {
             out.push(path);
         }
     }
     out.sort_by_key(|path| path.components().count());
     out
+}
+
+/// Whether `path` lies strictly under a write root.
+fn below_write_root(policy: &SandboxPolicy, path: &Path) -> bool {
+    policy
+        .write_roots()
+        .iter()
+        .any(|root| path != root && path.starts_with(root))
 }
 
 #[cfg(test)]

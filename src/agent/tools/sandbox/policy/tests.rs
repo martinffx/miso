@@ -180,7 +180,7 @@ fn a_dangling_absolute_git_link_names_its_target_by_the_existing_canonical_ances
 
     assert_eq!(
         protected.absent_dirs(),
-        [real.join("gone/git"), root.join(".miso")]
+        [real.join("gone"), root.join(".miso")]
     );
 }
 
@@ -199,6 +199,63 @@ fn a_chain_of_git_links_protects_its_missing_end() {
         protected.absent_dirs(),
         [root.join("b"), root.join(".miso")]
     );
+}
+
+#[test]
+fn every_link_of_a_chain_that_resolves_is_protected() {
+    let (_guard, base) = canonical_dir();
+    let root = base.join("repo");
+    std::fs::create_dir_all(root.join("b")).unwrap();
+    std::os::unix::fs::symlink("b", root.join("a")).unwrap();
+
+    let protected = protected_through_link(&root, "a");
+
+    assert_eq!(protected.present(), [root.join("b")]);
+    assert!(protected.named().any(|path| *path == root.join("a")));
+    assert_eq!(protected.absent_dirs(), [root.join(".miso")]);
+}
+
+#[test]
+fn a_missing_directory_above_a_git_links_target_is_protected() {
+    let (_guard, base) = canonical_dir();
+    let root = base.join("repo");
+    std::fs::create_dir_all(root.join("store")).unwrap();
+
+    let protected = protected_through_link(&root, "store/x/y/git");
+
+    assert_eq!(
+        protected.absent_dirs(),
+        [root.join("store/x"), root.join(".miso")]
+    );
+}
+
+#[test]
+fn a_dangling_link_above_a_git_links_target_is_followed() {
+    let (_guard, base) = canonical_dir();
+    let root = base.join("repo");
+    std::fs::create_dir(&root).unwrap();
+    std::os::unix::fs::symlink(base.join("unmounted/disk"), root.join("store")).unwrap();
+
+    let protected = protected_through_link(&root, "store/repo.git");
+
+    assert!(protected.named().any(|path| *path == root.join("store")));
+    assert_eq!(
+        protected.absent_dirs(),
+        [base.join("unmounted"), root.join(".miso")]
+    );
+}
+
+#[test]
+fn the_missing_target_of_a_dangling_miso_link_is_protected() {
+    let (_guard, base) = canonical_dir();
+    let root = base.join("repo");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::os::unix::fs::symlink("../shared/miso", root.join(".miso")).unwrap();
+
+    let protected = ProtectedPaths::of(&root);
+
+    assert!(protected.contains(&root.join(".miso")));
+    assert_eq!(protected.absent_dirs(), [base.join("shared")]);
 }
 
 #[test]

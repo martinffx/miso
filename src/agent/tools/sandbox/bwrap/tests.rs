@@ -278,6 +278,24 @@ fn an_absent_dir_is_mounted_only_where_it_could_be_created() {
     assert!(!args.iter().any(|arg| arg == "/r/.miso/git"), "{args:?}");
 }
 
+/// A missing write root is not bound, so its path lies on the read-only `/`, where the command
+/// cannot create it and `bwrap` cannot make a mount point.
+#[test]
+fn an_absent_dir_that_is_a_write_root_is_left_out() {
+    let policy = SandboxPolicy::for_test("/r", &["/r", "/h/.cache"], &[], &[], None)
+        .with_protected_for_test(ProtectedPaths::for_test(&[], &["/h/.cache"]));
+
+    let args = strings(&argv(
+        &policy,
+        None,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "true".as_ref(),
+    ));
+
+    assert!(!args.iter().any(|arg| arg == "--tmpfs"), "{args:?}");
+}
+
 /// `bwrap` cannot mount on a symlink: the call would abort once the target exists.
 #[test]
 fn a_linked_git_dir_is_mounted_by_its_target_only() {

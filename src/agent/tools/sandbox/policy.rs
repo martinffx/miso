@@ -14,7 +14,7 @@ const HOME_WRITE_FILES: &[&str] = &[
     ".cargo/.global-cache",
     ".cargo/.global-cache-journal",
 ];
-/// Symlinks followed from a dangling `.git` before giving up, as many as Linux follows.
+/// Symlinks followed along a Protected Path before giving up, as many as Linux follows.
 const MAX_LINKS: usize = 40;
 /// Credentials a sandboxed call can neither read nor write.
 const HOME_SECRETS: &[&str] = &[
@@ -212,9 +212,8 @@ impl SandboxPolicy {
 
 /// The paths a sandboxed call and the file tools must not write under a Workspace Root: its
 /// `.git` (and, for a worktree or submodule, the `gitdir:` target and the git common dir) and
-/// `.miso`. A missing `.git`, or the missing target of a dangling `.git` symlink, is protected
-/// too, so a sandboxed `git init` can't plant a `core.fsmonitor` that Miso's own git calls
-/// would run.
+/// `.miso`. A symlink on the way to either is protected, and so is the first missing component,
+/// so a sandboxed `git init` can't plant a `core.fsmonitor` that Miso's own git calls would run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ProtectedPaths {
     present: Vec<PathBuf>,
@@ -228,15 +227,13 @@ pub(crate) struct ProtectedPaths {
 
 impl ProtectedPaths {
     /// The Protected Paths of the canonical Workspace Root `root`, read from the filesystem
-    /// now. A `.git` or `.miso` that does not exist is an absent dir, and so is the missing
-    /// target of a dangling `.git` symlink.
+    /// now. A `.git` or `.miso` that does not exist is an absent dir, and so is the first missing
+    /// component on the way through a dangling `.git` or `.miso` symlink.
     pub(crate) fn of(root: &Path) -> Self {
         let mut paths = Self::default();
         let git = root.join(".git");
-        if std::fs::symlink_metadata(&git).is_err() {
-            paths.absent_dirs.push(git);
-        } else if let Ok(meta) = std::fs::metadata(&git) {
-            paths.add_present(git.clone());
+        paths.add_named(&git);
+        if let Ok(meta) = std::fs::metadata(&git) {
             let gitdir = if meta.is_file() {
                 gitdir_target(&git, root)
             } else {
@@ -248,17 +245,25 @@ impl ProtectedPaths {
                     paths.add_present(common);
                 }
             }
-        } else {
-            paths.absent_dirs.extend(missing_target(&git));
-            paths.add_present(git);
         }
-        let miso = root.join(".miso");
-        if std::fs::symlink_metadata(&miso).is_ok() {
-            paths.add_present(miso);
-        } else {
-            paths.absent_dirs.push(miso);
-        }
+        paths.add_named(&root.join(".miso"));
         paths
+    }
+
+    /// Protects `path` itself, every symlink followed from it and whatever is missing.
+    fn add_named(&mut self, path: &Path) {
+        let walk = walk(path);
+        for link in walk.links {
+            self.add_present(link);
+        }
+        if let Some(missing) = walk.missing
+            && !self.absent_dirs.contains(&missing)
+        {
+            self.absent_dirs.push(missing);
+        }
+        if std::fs::symlink_metadata(path).is_ok() {
+            self.add_present(path.to_path_buf());
+        }
     }
 
     /// Paths that exist, by their canonical form: none is a symlink.
@@ -266,8 +271,8 @@ impl ProtectedPaths {
         &self.present
     }
 
-    /// Directories that do not exist yet and must stay uncreatable. A dangling `.git`
-    /// symlink's target may lie anywhere, outside every write root too.
+    /// Directories that do not exist yet and must stay uncreatable; the parent of each exists.
+    /// One found through a symlink may lie anywhere, outside every write root too.
     pub(crate) fn absent_dirs(&self) -> &[PathBuf] {
         &self.absent_dirs
     }
@@ -327,27 +332,61 @@ fn gitdir_target(git_file: &Path, root: &Path) -> Option<PathBuf> {
     root.join(target.trim()).canonicalize().ok()
 }
 
-/// Where the chain of symlinks starting at `link` ends, when nothing is there yet: canonical up
-/// to the deepest existing ancestor. `None` for a loop, a chain that cannot be read and a path
-/// that cannot be resolved (`..` through a missing directory).
-fn missing_target(link: &Path) -> Option<PathBuf> {
-    let mut path = link.to_path_buf();
-    for _ in 0..MAX_LINKS {
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_symlink() => {
-                path = path.parent()?.join(std::fs::read_link(&path).ok()?);
+/// What following a Protected Path finds.
+#[derive(Default)]
+struct Walk {
+    /// Every symlink followed, each named in its canonical parent.
+    links: Vec<PathBuf>,
+    /// The first component that does not exist, named in its canonical parent.
+    missing: Option<PathBuf>,
+}
+
+/// Follows `path` a component at a time, through the symlink it is or ends at and through any
+/// link on the way that does not resolve, and stops at the first component that does not exist.
+/// A loop, an unreadable link and a `..` after a missing component give no missing path.
+fn walk(path: &Path) -> Walk {
+    let mut walk = Walk::default();
+    let mut path = path.to_path_buf();
+    'follow: while walk.links.len() < MAX_LINKS {
+        let mut prefix = PathBuf::new();
+        let mut rest = path.components();
+        while let Some(part) = rest.next() {
+            prefix.push(part);
+            match std::fs::symlink_metadata(&prefix) {
+                // A link on the way that resolves is left to canonicalization.
+                Ok(meta)
+                    if meta.is_symlink()
+                        && (rest.as_path().as_os_str().is_empty() || !prefix.exists()) =>
+                {
+                    let (Some(link), Ok(target)) =
+                        (canonical_name(&prefix), std::fs::read_link(&prefix))
+                    else {
+                        break 'follow;
+                    };
+                    let mut next = link.parent().unwrap_or(&link).join(target);
+                    next.extend(rest);
+                    walk.links.push(link);
+                    path = next;
+                    continue 'follow;
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    let resolvable = rest.all(|part| matches!(part, Component::Normal(_)));
+                    if error.kind() == io::ErrorKind::NotFound && resolvable {
+                        walk.missing = canonical_name(&prefix);
+                    }
+                    break 'follow;
+                }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let target = canonical_lenient(&path);
-                let unresolved = target
-                    .components()
-                    .any(|part| matches!(part, Component::CurDir | Component::ParentDir));
-                return (!unresolved).then_some(target);
-            }
-            _ => return None,
         }
+        break;
     }
-    None
+    walk
+}
+
+/// `path`'s name in its canonical parent.
+fn canonical_name(path: &Path) -> Option<PathBuf> {
+    Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
 }
 
 /// The canonical git common dir of a gitdir that names one in its `commondir` file (a linked
