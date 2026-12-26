@@ -10,6 +10,7 @@ pub(crate) mod launch;
 pub(crate) mod plan;
 pub(crate) mod policy;
 pub(crate) mod probe;
+mod repo;
 pub(crate) mod seatbelt;
 pub(crate) mod seccomp;
 

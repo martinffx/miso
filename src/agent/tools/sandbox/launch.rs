@@ -139,7 +139,8 @@ impl Run {
                         },
                     )?,
                     Backend::Bubblewrap(program) => {
-                        bwrap::argv(policy, tmpdir, program, shell, cmd)
+                        let policy = policy.without_removed_checkouts();
+                        bwrap::argv(&policy, tmpdir, program, shell, cmd)
                     }
                 };
                 let mut command = Command::new(argv.program);
