@@ -3,11 +3,11 @@
 use std::io::{self, Write};
 
 use ratatui::backend::IntoCrossterm;
+use ratatui::buffer::CellWidth;
 use ratatui::crossterm::queue;
 use ratatui::crossterm::style::PrintStyledContent;
 use ratatui::style::{Color, Style};
 use ratatui::text::Line;
-use unicode_width::UnicodeWidthStr;
 
 /// Writes `transcript` to `out`, then `reason` to `err`, then `summary` to `out`, with a blank
 /// line after a transcript that something follows. The transcript
@@ -68,7 +68,7 @@ fn visible_spans(row: &Line<'_>, styled: bool) -> Vec<(String, Style)> {
             let text = span
                 .styled_graphemes(Style::default())
                 .map(|grapheme| grapheme.symbol)
-                .filter(|symbol| symbol.width() > 0)
+                .filter(|symbol| symbol.cell_width() > 0)
                 .collect();
             let style = if styled {
                 row.style.patch(span.style)
@@ -153,8 +153,14 @@ mod tests {
     #[test]
     fn combining_marks_and_joined_emoji_survive() {
         let text = "e\u{301} \u{1f469}\u{200d}\u{1f4bb}";
+        // A halfwidth katakana sound mark takes a cell, although its width is 0.
+        let sound_mark = "\u{ff9e}";
 
         assert_eq!(printed(false, &[Line::from(text)]), format!("{text}\n"));
+        assert_eq!(
+            printed(false, &[Line::from(sound_mark)]),
+            format!("{sound_mark}\n")
+        );
     }
 
     struct Closed;
