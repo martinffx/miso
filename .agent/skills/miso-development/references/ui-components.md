@@ -24,7 +24,7 @@ Convention (ADR-0014): a component is a tuirealm component that owns its local s
 | Child sessions and the Transcript | the children are the Agent Store's (`src/ui/store/agent/children.rs`); the inspected child and the Transcript's Position are UI Store facts; `src/ui/realm/agents.rs` holds the pure picker rows and Agent Row order; the layout and Position types are in `src/ui/views/transcript/` |
 | Theme | `src/ui/theme.rs`; the active theme is a UI Store fact (`ActiveTheme`) that components read in their draw and the Composer selects it too |
 | Composer Store: each agent's draft (text, cursor, kind and argument hint) and Composer History, which is main's alone; every writer of a draft goes through it | `src/ui/store/composer.rs` (`history.rs`) |
-| TextEditor: the plain editing core the Composer and the prompt notes share | `src/ui/realm/components/text_editor.rs` |
+| TextEditor: the plain editing core the Composer, the prompt notes and find's query share | `src/ui/realm/components/text_editor.rs` |
 
 ## The Runtime holds no UI state
 

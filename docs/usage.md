@@ -146,8 +146,9 @@ Setting one action twice, in two of these forms, is an error.
   keys, not sequences.
 - Keys inside the file picker, command picker, prompts and the permissions
   panel are fixed. So are PageUp, PageDown, the Esc that returns to the latest
-  output and the keys inside keyboard selection and find in the
-  [fullscreen transcript](#the-fullscreen-transcript).
+  output, the keys of keyboard selection, and find's Ctrl+N, Ctrl+P, Enter and
+  Esc in the [fullscreen transcript](#the-fullscreen-transcript). Find's query is
+  edited with your `editor.*` keys.
 - An invalid entry (an unknown action or key, a sequence that is too long, one
   sequence bound to two actions or being the start of another) stops Miso at
   startup with an error naming the entry.

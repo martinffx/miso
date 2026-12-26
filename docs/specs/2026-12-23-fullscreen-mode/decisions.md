@@ -233,3 +233,11 @@ Corrections approved by the human before the run started, then Unattended Decisi
 - **Answer:** A match that starts past the right edge is not found. Only an entry with a cut row is searched again at another width. Copying still takes the whole row.
 - **Why:** `design.md`, story 5: "the text as drawn". At 80 columns a match late in a long shell command was counted with nothing lit.
 - **Source:** Finish review round 1, PR 5
+
+## PR 5 follow-up pass: findings left as they are
+
+- **Enter always closes find,** also before a match is found, as `design.md`, story 5, says; Codex keeps an unmatched query open.
+- **More tool detail or another width can take the current match out of view:** left. A held view keeps its top row (story 2); the next Ctrl+N or Ctrl+P brings the match back.
+- **A running thought's pulse puts that entry's highlights out for one frame:** left. Avoiding it means searching in the draw.
+- **A running command's three-line tail can move the current match by a few rows:** left. The text it named is gone.
+- **Source:** Finish follow-up pass, PR 5

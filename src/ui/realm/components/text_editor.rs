@@ -1,4 +1,4 @@
-//! The plain text editor the Composer and the prompt notes share.
+//! The plain text editor the Composer, the prompt notes and find's query share.
 //!
 //! A [`TextEditor`] owns the wrapping `TextArea`, the blink, paste cleaning and the
 //! 32,000-character input limit. It knows no pickers, no

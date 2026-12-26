@@ -49,7 +49,13 @@ impl TextLayout {
             line_starts.push(start);
             text.push_str(&line.source());
             for row in line.mapped_rows(width) {
-                let cells = row.gutter_width + text[start..][row.source.clone()].width();
+                // Grapheme by grapheme, as the cells are drawn: a whole string's width joins
+                // some pairs, such as Arabic lam-alef, into one cell.
+                let cells = row.gutter_width
+                    + text[start..][row.source.clone()]
+                        .graphemes(true)
+                        .map(UnicodeWidthStr::width)
+                        .sum::<usize>();
                 widest = widest.max(cells);
                 sources.push(RowSource {
                     column: row.gutter_width,

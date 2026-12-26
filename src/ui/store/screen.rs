@@ -90,7 +90,7 @@ impl Screen {
     /// Gives the keys to the Transcript's select mode or find, when it `takes_keys`, where the
     /// Composer or the Agent List would have them: a prompt, a Modal and the permissions panel
     /// outrank it.
-    fn with_select_mode(mut self, takes_keys: bool) -> Self {
+    fn with_transcript_keys(mut self, takes_keys: bool) -> Self {
         if takes_keys && matches!(self.keys, Keys::Composer | Keys::AgentList) {
             self.keys = Keys::Transcript;
         }
@@ -191,7 +191,7 @@ pub(crate) fn current(agent: &AgentStore, ui: &UiState) -> Screen {
         modal_picker_open(ui),
         (shows_list(agent.state(), viewed), list_focus(ui)),
     )
-    .with_select_mode(matches!(
+    .with_transcript_keys(matches!(
         transcript_mode(ui),
         Some(TranscriptMode::Select | TranscriptMode::Find)
     ))
@@ -419,11 +419,11 @@ mod tests {
         for (permissions, prompt, modal, list, expected) in table {
             let under = screen(None, None, permissions, prompt, modal, list);
             assert_eq!(
-                under.with_select_mode(true).keys,
+                under.with_transcript_keys(true).keys,
                 expected,
                 "{permissions} {prompt:?} {modal} {list:?}"
             );
-            assert_eq!(under.with_select_mode(false), under);
+            assert_eq!(under.with_transcript_keys(false), under);
         }
     }
 

@@ -127,7 +127,7 @@ impl Transcript {
             MouseEventKind::ScrollUp if over => self.wheel(-WHEEL_ROWS),
             MouseEventKind::ScrollDown if over => self.wheel(WHEEL_ROWS),
             MouseEventKind::Down(MouseButton::Left) if on_control => {
-                self.clear_selection();
+                self.leave_transcript_mode();
                 self.read_from(Position::Latest);
             }
             MouseEventKind::Down(MouseButton::Left) if on_text => self.press(cell),
@@ -153,7 +153,7 @@ impl Transcript {
     fn press(&mut self, (row, column): (u16, u16)) {
         // A release that never came leaves a selection, which this press replaces, and a press
         // closes find where it stands.
-        self.clear_selection();
+        self.leave_transcript_mode();
         let unit = match self.count_click((row, column)) {
             1 => SelectionUnit::Character,
             2 => SelectionUnit::Word,
@@ -288,14 +288,14 @@ impl Transcript {
         });
         match copy {
             Some(id) => selecting.gesture = Gesture::Copying(id),
-            None => self.clear_selection(),
+            None => self.leave_transcript_mode(),
         }
     }
 
     /// Starts select mode or find when the Composer has asked for it, and lets go of a
     /// selection or find that something else cleared, or a selection whose copy has succeeded.
     /// Tells the UI Store of a selection that a draw let go of.
-    pub(super) fn settle_selection(&mut self) {
+    pub(super) fn settle_mode(&mut self) {
         let mode = self.ui.borrow().select(transcript_mode);
         if mode == Some(TranscriptMode::Select)
             && !self
@@ -315,7 +315,7 @@ impl Transcript {
         let Some(selecting) = self.doing.selection() else {
             self.doing = Doing::Reading;
             if mode == Some(TranscriptMode::Selection) {
-                self.clear_selection();
+                self.leave_transcript_mode();
             }
             return;
         };
@@ -332,7 +332,7 @@ impl Transcript {
             })
         });
         if copied {
-            self.clear_selection();
+            self.leave_transcript_mode();
         }
     }
 
@@ -347,7 +347,7 @@ impl Transcript {
     }
 
     /// Drops any selection or find and leaves its mode.
-    pub(super) fn clear_selection(&mut self) {
+    pub(super) fn leave_transcript_mode(&mut self) {
         self.doing = Doing::Reading;
         if self.ui.borrow().select(transcript_mode).is_some() {
             self.ui
