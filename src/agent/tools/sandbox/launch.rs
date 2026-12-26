@@ -1,7 +1,7 @@
 //! The Sandbox a Session's Shell Tool runs under, and how a call's `Run` becomes a command.
 
 use super::plan::{ActiveMode, Availability, Backend, CallPlan, Run, plan_call};
-use super::policy::{SandboxPolicy, scrub_env};
+use super::policy::{ProtectedPaths, SandboxPolicy, scrub_env};
 use super::seatbelt::NonUtf8Path;
 use super::{bwrap, seatbelt};
 use crate::agent::shell::{Containment, ShellParseError};
@@ -61,6 +61,17 @@ impl ShellSandbox {
         match self {
             Self::Active { policy, .. } => Some(policy.trust()),
             Self::Off | Self::Unavailable(_) => None,
+        }
+    }
+
+    /// What the `write` and `edit` tools must refuse in `root`, whatever the Sandbox: a hook they
+    /// changed would run with the user's authority. A trusted policy has worked it out already.
+    pub(crate) fn protected_from_file_tools(&self, root: &Path, env: &ClientEnv) -> ProtectedPaths {
+        match self {
+            Self::Active { policy, .. } if policy.trust() == DirectoryTrust::Trusted => {
+                policy.protected().clone()
+            }
+            _ => ProtectedPaths::for_file_tools(root, env),
         }
     }
 

@@ -31,9 +31,12 @@ pub(crate) fn runtime_tools(
     shell_gate: ShellGate,
 ) -> Result<ToolRegistry, AgentError> {
     let mut registry = ToolRegistry::default();
+    let protected = shell_gate
+        .sandbox
+        .protected_from_file_tools(&workspace_root, &env);
     registry
         .register_all(
-            crate::tool::file_tools_with_read_roots(
+            crate::tool::file_tools_with(
                 &workspace_root,
                 tool_limits,
                 &skills
@@ -45,6 +48,7 @@ pub(crate) fn runtime_tools(
                             .map(|root| root.path().to_path_buf()),
                     )
                     .collect::<Vec<_>>(),
+                protected,
             )
             .map_err(|e| AgentError::Config(format!("{e:?}")))?,
         )

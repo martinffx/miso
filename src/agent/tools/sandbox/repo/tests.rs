@@ -1,7 +1,9 @@
 //! What a trusted git checkout adds to the policy, driven through `SandboxPolicy::new`.
 
+use super::super::launch::ShellSandbox;
+use super::super::plan::{Availability, Backend};
 use super::super::policy::SandboxPolicy;
-use crate::config::DirectoryTrust;
+use crate::config::{DirectoryTrust, SandboxMode};
 use crate::project::ClientEnv;
 use crate::project::test_git::git;
 use std::fs;
@@ -51,14 +53,17 @@ fn fixture() -> Fixture {
     }
 }
 
-fn policy_with(root: &Path, home: &Path, trust: DirectoryTrust) -> SandboxPolicy {
-    let env = ClientEnv::from_vars([
+fn client_env(home: &Path) -> ClientEnv {
+    ClientEnv::from_vars([
         ("HOME", home.as_os_str()),
         ("GIT_CONFIG_NOSYSTEM", "1".as_ref()),
-    ]);
+    ])
+}
+
+fn policy_with(root: &Path, home: &Path, trust: DirectoryTrust) -> SandboxPolicy {
     SandboxPolicy::new(
         root,
-        &env,
+        &client_env(home),
         &home.join("data/auth"),
         &home.join("run"),
         trust,
@@ -744,4 +749,101 @@ fn a_missing_git_link_target_is_kept_for_bubblewrap() {
             .absent_dirs()
             .contains(&f.base.join("gone"))
     );
+}
+
+/// Runs the `write` or `edit` tool of a Session at `root` with `sandbox`, and says whether it was
+/// refused as a Protected Path. Nothing else may stop it.
+async fn refuses(sandbox: ShellSandbox, root: &Path, home: &Path, tool: &str, path: &str) -> bool {
+    let registry = crate::agent::tools::runtime_tools(
+        root.to_path_buf(),
+        "/bin/sh".into(),
+        client_env(home),
+        &Default::default(),
+        Default::default(),
+        &[],
+        crate::agent::tools::ShellGate {
+            permissions: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+            sandbox: std::sync::Arc::new(sandbox),
+        },
+    )
+    .unwrap();
+    let arguments = match tool {
+        "write" => serde_json::json!({"path": path, "content": "x"}),
+        _ => serde_json::json!({"path": path, "old_string": "old", "new_string": "x"}),
+    };
+    let tool = registry.lookup(tool, &arguments, "build").unwrap();
+    let (context, mut runtime) = crate::tool::ToolContext::channel(uuid::Uuid::new_v4());
+    let gates = tokio::spawn(async move {
+        while let Some(gate) = runtime.requests.recv().await {
+            gate.decision.send(Ok(())).unwrap();
+        }
+    });
+    let result = tool.execute(arguments, context).await;
+    gates.abort();
+    match result {
+        Ok(_) => false,
+        Err(crate::tool::ToolError::Failure { code, .. }) if code == "protected_path" => true,
+        Err(error) => panic!("{path}: {error:?}"),
+    }
+}
+
+/// The three Sandboxes a Session can have: none, a trusted root's and an untrusted root's.
+fn sandboxes(root: &Path, home: &Path) -> [ShellSandbox; 3] {
+    let active = |trust| {
+        ShellSandbox::new(
+            SandboxMode::On,
+            Availability::Available(Backend::Seatbelt),
+            || Ok(policy_with(root, home, trust)),
+        )
+        .unwrap()
+    };
+    [
+        ShellSandbox::Off,
+        active(DirectoryTrust::Trusted),
+        active(DirectoryTrust::Untrusted),
+    ]
+}
+
+#[tokio::test]
+async fn the_file_tools_refuse_a_hooks_folder_whatever_the_sandbox() {
+    let f = fixture();
+    hooks_path(&f.main, ".beads/hooks");
+    for checkout in [&f.main, &f.nested] {
+        fs::create_dir_all(checkout.join(".beads/hooks")).unwrap();
+        fs::write(checkout.join(".beads/hooks/pre-commit"), "old").unwrap();
+        fs::write(checkout.join(".beads/notes"), "old").unwrap();
+    }
+    for sandbox in sandboxes(&f.main, &f.home) {
+        for tool in ["write", "edit"] {
+            for dir in ["", ".worktrees/nested/"] {
+                let hook = format!("{dir}.beads/hooks/pre-commit");
+                assert!(refuses(sandbox.clone(), &f.main, &f.home, tool, &hook).await);
+                assert_eq!(fs::read_to_string(f.main.join(&hook)).unwrap(), "old");
+                let notes = format!("{dir}.beads/notes");
+                assert!(!refuses(sandbox.clone(), &f.main, &f.home, tool, &notes).await);
+                fs::write(f.main.join(notes), "old").unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_write_tool_cannot_create_a_missing_hooks_folder_in_any_case() {
+    let f = fixture();
+    hooks_path(&f.main, ".githooks");
+    for sandbox in sandboxes(&f.main, &f.home) {
+        for path in [".githooks/pre-commit", ".GitHooks/pre-commit"] {
+            assert!(refuses(sandbox.clone(), &f.main, &f.home, "write", path).await);
+        }
+        assert!(!f.main.join(".githooks").exists());
+    }
+}
+
+#[tokio::test]
+async fn the_write_tool_refuses_a_nested_worktrees_git_file() {
+    let f = fixture();
+    for sandbox in sandboxes(&f.main, &f.home) {
+        let path = ".worktrees/nested/.git";
+        assert!(refuses(sandbox, &f.main, &f.home, "write", path).await);
+    }
 }

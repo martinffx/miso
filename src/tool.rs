@@ -8,6 +8,7 @@ mod skill;
 mod workspace;
 mod write;
 
+use crate::agent::tools::sandbox::policy::ProtectedPaths;
 pub(crate) use catalog::ToolFailure;
 pub use catalog::{ToolRegistry, ToolRegistryError};
 pub use context::{
@@ -34,19 +35,22 @@ pub fn file_tools(
     root: impl AsRef<std::path::Path>,
     limits: &crate::config::ToolLimits,
 ) -> Result<Vec<std::sync::Arc<dyn Tool>>, ToolError> {
-    file_tools_with_read_roots(root, limits, &[])
+    file_tools_with(root, limits, &[], Default::default())
 }
 
-pub fn file_tools_with_read_roots(
+/// The file tools: `read` may also open files in `read_roots`, and `write` and `edit` refuse
+/// `protected` besides the root's own Protected Paths.
+pub(crate) fn file_tools_with(
     root: impl AsRef<std::path::Path>,
     limits: &crate::config::ToolLimits,
     read_roots: &[std::path::PathBuf],
+    protected: ProtectedPaths,
 ) -> Result<Vec<std::sync::Arc<dyn Tool>>, ToolError> {
     let root = root.as_ref();
     Ok(vec![
         std::sync::Arc::new(ReadTool::with_read_roots(root, limits, read_roots)?),
-        std::sync::Arc::new(WriteTool::with_limits(root, limits)?),
-        std::sync::Arc::new(EditTool::new(root, limits)?),
+        std::sync::Arc::new(WriteTool::with_limits(root, limits)?.protecting(protected.clone())),
+        std::sync::Arc::new(EditTool::new(root, limits)?.protecting(protected)),
     ])
 }
 

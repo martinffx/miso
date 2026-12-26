@@ -1,3 +1,4 @@
+use crate::agent::tools::sandbox::policy::ProtectedPaths;
 #[cfg(test)]
 use crate::config::ToolLimits;
 use crate::tool::{
@@ -51,6 +52,11 @@ impl EditTool {
             source_bytes: limits.edit_source_bytes.get(),
             result_bytes: limits.edit_result_bytes.get(),
         })
+    }
+
+    pub(crate) fn protecting(mut self, protected: ProtectedPaths) -> Self {
+        self.resolver = self.resolver.protecting(protected);
+        self
     }
 }
 
