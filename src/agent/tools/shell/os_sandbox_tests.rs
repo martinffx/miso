@@ -674,6 +674,82 @@ async fn an_absolute_git_link_to_a_directory_leaves_commands_working() {
 }
 
 #[tokio::test]
+async fn a_missing_parent_of_a_git_links_target_cannot_be_replaced_with_a_link() {
+    if !enabled() {
+        return;
+    }
+    let holder = tempfile::Builder::new()
+        .prefix("mx")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = holder.path().canonicalize().unwrap();
+    let (_base, rig) = git_link_rig(&dir.join("x/y/git"));
+
+    let (code, _, _) = rig
+        .run(&format!("cd '{}' && ln -s elsewhere x", dir.display()))
+        .await;
+    assert_ne!(code, 0);
+    assert!(std::fs::read_link(dir.join("x")).is_err());
+    for _ in 0..2 {
+        let (code, _, err) = rig.run("echo x > normal.txt").await;
+        assert_eq!(code, 0, "{err}");
+    }
+}
+
+#[tokio::test]
+async fn a_dangling_miso_links_target_cannot_be_created() {
+    if !enabled() {
+        return;
+    }
+    let holder = tempfile::Builder::new()
+        .prefix("md")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let target = holder.path().canonicalize().unwrap().join("shared");
+    let base = target_dir();
+    let root = base.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    std::os::unix::fs::symlink(&target, root.join(".miso")).unwrap();
+    let rig = Rig::new(Some(root), &[]);
+
+    let (code, _, _) = rig
+        .run(&format!(
+            "mkdir -p '{0}' && echo x > '{0}/planted'",
+            target.display()
+        ))
+        .await;
+    assert_ne!(code, 0);
+    assert!(!target.join("planted").exists());
+    let (code, _, err) = rig.run("echo x > normal.txt").await;
+    assert_eq!(code, 0, "{err}");
+}
+
+#[tokio::test]
+async fn a_git_link_through_a_dangling_link_leaves_commands_working() {
+    if !enabled() {
+        return;
+    }
+    let outside = target_dir();
+    let disk = outside
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("unmounted/disk");
+    let base = target_dir();
+    let root = base.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    std::os::unix::fs::symlink(&disk, root.join("store")).unwrap();
+    std::os::unix::fs::symlink("store/repo.git", root.join(".git")).unwrap();
+    let rig = Rig::new(Some(root), &[]);
+
+    for _ in 0..2 {
+        let (code, _, err) = rig.run("echo x > normal.txt").await;
+        assert_eq!(code, 0, "{err}");
+    }
+    assert!(!disk.exists());
+}
+
+#[tokio::test]
 async fn an_untrusted_root_is_read_only_everywhere() {
     if !enabled() {
         return;
