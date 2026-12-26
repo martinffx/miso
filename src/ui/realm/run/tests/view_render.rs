@@ -94,6 +94,26 @@ fn a_signal_quits_the_run_loop_despite_an_unsent_draft_and_an_open_question() {
 }
 
 #[test]
+fn a_signal_quits_the_run_loop_when_the_input_listener_sends_nothing() {
+    let (done, finished) = std::sync::mpsc::channel();
+    // On its own thread, so that a loop that never ends fails the test instead of hanging it.
+    std::thread::spawn(move || {
+        // The test listener has no input and no Tick, as when its thread is stuck.
+        let (mut model, _rx) = sink_model();
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        model.set_external_quit(flag.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        model.run_loop().unwrap();
+        done.send(model.quit()).unwrap();
+    });
+
+    assert_eq!(finished.recv_timeout(Duration::from_secs(5)), Ok(true));
+}
+
+#[test]
 fn run_loop_inserts_startup_banner_before_rendering() {
     let terminal = FakeTerminal {
         last_height: 24,
