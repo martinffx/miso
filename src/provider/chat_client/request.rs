@@ -87,8 +87,8 @@ struct ChatFunctionDefinition {
 ///
 /// `Reasoning` turns are dropped (Chat Completions has no replayable reasoning). Each `ToolCall`
 /// becomes its own assistant message; an assistant text message immediately before it is absorbed
-/// as that message's content. The runtime checklist is appended as the final user message, with
-/// the same text the Responses request carries.
+/// as that message's content. The runtime checklist, when there are todos, is appended as the
+/// final user message, with the same text the Responses request carries.
 pub(crate) fn build_request(
     projection: &PromptProjection,
     settings: &CallSettings,
@@ -142,9 +142,9 @@ pub(crate) fn build_request(
             }),
         }
     }
-    messages.push(ChatMessage::User {
-        content: projection.runtime_checklist_message(),
-    });
+    if let Some(content) = projection.runtime_checklist_message() {
+        messages.push(ChatMessage::User { content });
+    }
 
     ChatRequest {
         model: settings.model.model().to_string(),

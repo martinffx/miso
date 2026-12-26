@@ -347,9 +347,14 @@ fn tool_card_block(
         )));
     }
 
-    let tail = (tool_kind == ToolKind::Shell && tool.status() == ToolItemStatus::Running)
-        .then(|| live_shell_output.get(&tool.id()).map(shell_tail))
-        .flatten();
+    let tail = match (tool_kind, tool.status()) {
+        (ToolKind::Shell, ToolItemStatus::Running) => {
+            live_shell_output.get(&tool.id()).map(shell_tail)
+        }
+        // The model's call says why it ended in its body instead.
+        (ToolKind::Shell, _) if marker == CardMarker::User => failed_shell_tail(tool),
+        _ => None,
+    };
 
     Some(ProjectedAssistantBlock {
         block: RenderBlock::ItemCard(ItemCard {
@@ -542,6 +547,40 @@ fn shell_tail(output: &LiveOutput) -> ShellTail {
         earlier_lines: total - shown,
         elapsed_secs: output.elapsed_secs,
     }
+}
+
+/// The last lines of a settled User Shell Call that failed, so its card says why. One that
+/// succeeded or was stopped has none.
+fn failed_shell_tail(tool: &crate::agent::types::ToolItem) -> Option<ShellTail> {
+    let result = tool.result()?;
+    let (chunks, truncated) = match ShellResult::parse(result) {
+        Some(ShellResult::Completed {
+            exit_code,
+            stdout,
+            stderr,
+            stdout_truncated,
+            stderr_truncated,
+            ..
+        }) if exit_code != Some(0) => (
+            // A timeout or a signal leaves no exit code, so both count as failed.
+            vec![
+                ShellOutputChunk::Stdout(stdout),
+                ShellOutputChunk::Stderr(stderr),
+            ],
+            stdout_truncated || stderr_truncated,
+        ),
+        None if matches!(result, crate::tool::ToolResult::Failed { .. }) => (
+            vec![ShellOutputChunk::Stderr(result.model_content())],
+            false,
+        ),
+        _ => return None,
+    };
+    let mut tail = shell_tail(&LiveOutput::from(chunks));
+    // The stored output no longer says how many lines were cut from it.
+    if truncated {
+        tail.earlier_lines = 0;
+    }
+    Some(tail)
 }
 
 /// The chunks in the order they arrived. When the stream changes in the middle of a line, the

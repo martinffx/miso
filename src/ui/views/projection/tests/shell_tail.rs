@@ -1,5 +1,5 @@
 //! A running shell call shows its last lines, a count of the earlier ones and a timer; a
-//! finished User Shell Call is one line.
+//! finished User Shell Call is one line, or shows its last lines when it failed.
 use super::*;
 
 const COMMAND: &str = "bd ready";
@@ -269,7 +269,7 @@ fn shell_result(result: ShellResult) -> crate::tool::ToolResult {
 }
 
 #[test]
-fn a_finished_user_shell_call_is_one_line_in_both_modes_however_it_ended() {
+fn a_successful_or_stopped_user_shell_call_is_one_line_in_both_modes() {
     let completed = shell_result(ShellResult::completed(
         "lots\nof\noutput\n",
         "",
@@ -279,10 +279,6 @@ fn a_finished_user_shell_call_is_one_line_in_both_modes_however_it_ended() {
         false,
         false,
     ));
-    let failed = crate::tool::ToolResult::from_execution(
-        Err(crate::tool::ToolError::failure("spawn_failed", "no shell")),
-        true,
-    );
     let interrupted = shell_result(ShellResult::interrupted("partial", ""));
     let cancelled =
         crate::tool::ToolResult::from_execution(Err(crate::tool::ToolError::cancelled()), false);
@@ -292,7 +288,6 @@ fn a_finished_user_shell_call_is_one_line_in_both_modes_however_it_ended() {
             completed,
             default_theme().badge_ok,
         ),
-        (ToolItemStatus::Failed, failed, default_theme().badge_bad),
         (
             ToolItemStatus::Interrupted,
             interrupted,
@@ -320,6 +315,100 @@ fn a_finished_user_shell_call_is_one_line_in_both_modes_however_it_ended() {
             assert_eq!(lines[0].spans[0].style, marker_style, "{status:?}");
         }
     }
+}
+
+/// The rows of a settled User Shell Call, checked to be the same in both Verbosity modes.
+fn settled_rows(status: ToolItemStatus, result: crate::tool::ToolResult) -> Vec<String> {
+    let session = finished_user_shell(status, result);
+    let [quiet, verbose] = [Verbosity::Quiet, Verbosity::Verbose].map(|verbosity| {
+        let rendered =
+            render_session_lines_with_verbosity(&session, &default_theme(), 60, verbosity);
+        trimmed_line_texts(&rendered.to_vec())
+    });
+    assert_eq!(quiet, verbose);
+    quiet
+}
+
+fn exited(stdout: &str, stderr: &str, exit_code: i32) -> crate::tool::ToolResult {
+    shell_result(ShellResult::completed(
+        stdout,
+        stderr,
+        Some(exit_code),
+        None,
+        false,
+        false,
+        false,
+    ))
+}
+
+#[test]
+fn a_user_shell_call_that_exits_non_zero_shows_its_last_three_lines_stderr_included() {
+    let result = exited(
+        "one\ntwo\nthree\n",
+        "\u{1b}[31mbd: operation not permitted\u{1b}[0m\n",
+        1,
+    );
+
+    assert_eq!(
+        settled_rows(ToolItemStatus::Completed, result),
+        [
+            "> shell(bd ready)",
+            "  ⎿  ... 1 earlier line",
+            "     two",
+            "     three",
+            "     bd: operation not permitted",
+        ]
+    );
+}
+
+#[test]
+fn a_user_shell_call_that_timed_out_or_was_signalled_shows_its_output() {
+    for (signal, timed_out) in [(None, true), (Some(9), false)] {
+        let result = shell_result(ShellResult::completed(
+            "waiting\n",
+            "",
+            None,
+            signal,
+            timed_out,
+            false,
+            false,
+        ));
+        assert_eq!(
+            settled_rows(ToolItemStatus::Completed, result),
+            ["> shell(bd ready)", "  ⎿  waiting"]
+        );
+    }
+}
+
+#[test]
+fn a_user_shell_call_that_could_not_run_shows_why() {
+    let failed = crate::tool::ToolResult::from_execution(
+        Err(crate::tool::ToolError::failure("spawn_failed", "no shell")),
+        true,
+    );
+
+    assert_eq!(
+        settled_rows(ToolItemStatus::Failed, failed),
+        ["> shell(bd ready)", "  ⎿  Error [spawn_failed]: no shell"]
+    );
+}
+
+#[test]
+fn truncated_output_gives_no_count_of_earlier_lines_it_cannot_know() {
+    let result = shell_result(ShellResult::completed(
+        "head\n... [900 bytes omitted] ...\na\nb\nc\n",
+        "",
+        Some(2),
+        None,
+        false,
+        true,
+        false,
+    ));
+
+    assert_eq!(
+        settled_rows(ToolItemStatus::Completed, result),
+        ["> shell(bd ready)", "  ⎿  a", "     b", "     c"]
+    );
 }
 
 #[test]

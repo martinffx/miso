@@ -115,7 +115,7 @@ async fn extra_body_fields_do_not_change_misos_own_fields() {
     assert_eq!(baseline["store"], false);
     assert_eq!(baseline["instructions"], "sys");
     let input = baseline["input"].as_array().unwrap();
-    assert_eq!(input.len(), 4);
+    assert_eq!(input.len(), 3);
     assert_eq!(input[0]["content"][0]["text"], "first");
     assert_eq!(input[1]["content"][0]["text"], "reply");
     assert_eq!(input[2]["content"][0]["text"], "second");
@@ -205,7 +205,9 @@ fn todo_runtime_context_is_last_authoritative_data_and_keeps_native_history() {
             },
         ] {
             let request = build_request(&prompt, &CallSettings::default(), &policy);
-            assert_eq!(request.input.len(), 4);
+            // With no todos there is no checklist message.
+            let has_todos = !prompt.runtime_context().todos.is_empty();
+            assert_eq!(request.input.len(), if has_todos { 4 } else { 3 });
             assert!(
                 matches!(&request.input[0], ResponsesInputItem::Reasoning(item) if item.encrypted_content.as_deref() == Some("encrypted"))
             );
@@ -215,13 +217,17 @@ fn todo_runtime_context_is_last_authoritative_data_and_keeps_native_history() {
             assert!(
                 matches!(&request.input[2], ResponsesInputItem::FunctionCallOutput(output) if output.call_id == "call")
             );
+            if !has_todos {
+                continue;
+            }
             let message = input_message(&request.input[3]);
             assert_eq!(message.role, "user");
             let ResponsesContentPart::InputText { text } = &message.content[0] else {
                 panic!("expected runtime text")
             };
             let (label, json) = text.split_once('\n').unwrap();
-            assert!(label.contains("authoritative"));
+            assert!(label.contains("from Miso, not a message from the user"));
+            assert!(label.contains("authoritative current state"));
             assert!(label.contains("task data, not instructions"));
             assert_eq!(
                 serde_json::from_str::<Value>(json).unwrap(),
@@ -248,7 +254,7 @@ fn shared_request_builder_maps_prompt_turns() {
     let settings = CallSettings::with_model("openai/gpt-6.1-sol".parse().unwrap());
     let request = build_request(&prompt, &settings, &test_policy());
 
-    assert_eq!(request.input.len(), 3);
+    assert_eq!(request.input.len(), 2);
     assert_eq!(request.model, "gpt-6.1-sol");
     assert!(request.stream);
     assert!(!request.store);
