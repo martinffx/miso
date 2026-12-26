@@ -533,10 +533,12 @@ selection.
 
 To find text, press F3 and type in the row under the transcript. Find ignores case
 and searches the text as it is drawn at the current tool detail, matches that
-wrap onto the next row included, though not ones that cross a line break. All
+wrap onto the next row included, though not ones that cross a line break. Text
+cut off at the window's right edge is not found. All
 matches in view are highlighted, the current one in the accent colour, and the
 count at the right reads which one that is, such as `3/12`, the oldest being 1.
 A trailing `…` or `searching…` means a long conversation is still being searched.
+Until then Ctrl+N and Ctrl+P do not move past the part already searched.
 Ctrl+N moves to the next, newer match and Ctrl+P to the previous, older one.
 Enter closes find and stays at the match; Esc closes it and returns to where you
 were, following included. PageUp, PageDown, the wheel and Ctrl+O still work, a

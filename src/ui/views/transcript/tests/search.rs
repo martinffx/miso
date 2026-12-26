@@ -29,7 +29,7 @@ impl Finding {
     fn step(&mut self) -> bool {
         let props = self.view.props(&self.session);
         let layout = self.view.cache.lay_out(props);
-        self.search.step(self.query, layout)
+        self.search.step(self.query, layout, self.view.width)
     }
 
     /// Steps until the search is finished, and says how many that took.
@@ -192,6 +192,14 @@ fn streamed_text_updates_the_matches_and_keeps_the_current_one() {
     assert_eq!(finding.count(), (Some(2), 4));
 }
 
+/// Rewrites the first item of the first turn, keeping its id and so the entry's key.
+fn replace(session: &mut Session, from: &str, to: &str) {
+    edit_items(session, 0, |items| {
+        let json = serde_json::to_string(&*items[0]).unwrap().replace(from, to);
+        items[0] = Arc::new(serde_json::from_str(&json).unwrap());
+    });
+}
+
 #[test]
 fn a_match_that_stops_matching_is_dropped() {
     let mut finding = Finding::new(
@@ -200,13 +208,40 @@ fn a_match_that_stops_matching_is_dropped() {
     );
     finding.finish();
 
-    edit_items(&mut finding.session, 0, |items| {
-        items[0] = Arc::new(says("a thread"));
-    });
+    replace(&mut finding.session, "a needle", "a thread");
     finding.finish();
 
     assert_eq!(finding.count(), (None, 0));
     assert!(finding.lit().is_empty());
+}
+
+#[test]
+fn a_current_match_whose_entry_goes_gives_way_to_the_newest() {
+    let mut finding = Finding::new("needle", vec![answer("needle"), answer("needle")]);
+    finding.finish();
+    assert_eq!(finding.count(), (Some(2), 2));
+
+    finding.session.turns_mut_for_test().pop();
+
+    assert!(finding.step());
+    assert_eq!(finding.count(), (Some(1), 1));
+}
+
+#[test]
+fn a_change_before_the_end_of_an_entry_is_searched_again() {
+    let text = format!("thread{}", " x".repeat(100));
+    let mut finding = Finding::new(
+        "needle",
+        vec![assistant(TurnStatus::Streaming, vec![says(&text)])],
+    );
+    finding.finish();
+    assert_eq!(finding.count(), (None, 0));
+
+    // The same entry, one word of its first line replaced.
+    replace(&mut finding.session, "thread", "needle");
+    finding.finish();
+
+    assert_eq!(finding.count(), (Some(1), 1));
 }
 
 #[test]
@@ -237,6 +272,26 @@ fn verbosity_theme_and_width_update_the_matches() {
     finding.view.verbosity = Verbosity::Quiet;
     finding.finish();
     assert_eq!(finding.count(), (Some(1), 1));
+}
+
+#[test]
+fn text_cut_off_at_the_edge_is_not_found() {
+    // A card header and a banner line are one row each, cut at the view's right edge.
+    let path = format!("{}/needle.rs", "d".repeat(40));
+    let items = vec![call("read", &path, ToolItemStatus::Completed, "ok")];
+    let mut finding = Finding::new(
+        "needle",
+        vec![answer("needle"), assistant(TurnStatus::Finalized, items)],
+    );
+    let cwd = format!("cwd: /{}/needle", "d".repeat(50));
+    finding.view.cache.set_banner(vec![Line::from(cwd)]);
+
+    // Narrower and wider again.
+    for (width, total) in [(30, 1), (80, 3), (30, 1)] {
+        finding.view.width = width;
+        finding.finish();
+        assert_eq!(finding.search.total(), total, "width {width}");
+    }
 }
 
 #[test]
@@ -282,25 +337,71 @@ fn one_huge_line_is_searched_across_steps_and_their_seams() {
 }
 
 #[test]
-fn an_unfinished_search_does_not_wrap() {
+fn a_step_waits_for_text_not_yet_searched() {
     let text = format!("needle {}", "x".repeat(20 * 1024));
     let mut finding = Finding::new("needle", vec![answer(&text), answer("needle")]);
     finding.step();
-    assert_eq!(finding.search.total(), 2);
     assert!(!finding.search.finished());
+    assert_eq!(finding.count(), (Some(2), 2));
 
-    // Past the newest is the oldest, which an older entry may yet hold.
+    // Past the newest is the oldest, and the older entry may hold more than was found.
     finding.search.next();
+    assert_eq!(finding.count(), (Some(2), 2), "past the newest");
     finding.search.previous();
-    finding.search.previous();
+    assert_eq!(finding.count(), (Some(2), 2), "into the older entry");
 
     finding.finish();
+    finding.search.previous();
     assert_eq!(finding.count(), (Some(1), 2));
 }
 
 #[test]
+fn a_step_waits_for_the_rest_of_the_current_entry() {
+    let text = format!("a needle{} needle", "x".repeat(20 * 1024));
+    let mut finding = Finding::new(
+        "needle",
+        vec![
+            assistant(TurnStatus::Streaming, vec![says(&text)]),
+            answer("needle"),
+        ],
+    );
+    finding.finish();
+    finding.search.previous();
+    finding.search.previous();
+    assert_eq!(finding.count(), (Some(1), 3));
+
+    // It changes before its first match, so it is read again, a step at a time.
+    replace(&mut finding.session, "a needle", "b needle");
+    finding.step();
+    finding.search.next();
+    assert_eq!(finding.count(), (Some(1), 2), "past what is read");
+
+    finding.finish();
+    finding.search.next();
+    assert_eq!(finding.count(), (Some(2), 3));
+}
+
+#[test]
+fn once_all_is_searched_a_step_goes_round_through_the_current_match() {
+    // The only match, and then the only entry with any.
+    for (text, total) in [("needle", 1), ("needle needle", 2)] {
+        let mut finding = Finding::new("needle", vec![answer("thread"), answer(text), answer("x")]);
+        finding.finish();
+
+        for _ in 0..total {
+            finding.search.next();
+        }
+        assert_eq!(finding.count(), (Some(total), total), "next, {text}");
+        finding.search.next();
+        assert_eq!(finding.count(), (Some(1), total), "next, {text}");
+        finding.search.previous();
+        assert_eq!(finding.count(), (Some(total), total), "previous, {text}");
+    }
+}
+
+#[test]
 fn a_query_past_the_limit_matches_nothing() {
-    let text = "a".repeat(5000);
+    let text = "a".repeat(1025);
     let mut finding = Finding::new(text.clone().leak(), vec![answer(&text)]);
 
     finding.finish();
@@ -320,8 +421,6 @@ fn text_that_changes_after_a_step_keeps_the_matches_it_still_holds() {
     append_text(&mut finding.session, 0, 0, " and more");
     assert_eq!(finding.lit(), lit(&[("needle", true)]));
 
-    edit_items(&mut finding.session, 0, |items| {
-        items[0] = Arc::new(says("a thread and more"));
-    });
-    assert!(finding.lit().is_empty());
+    replace(&mut finding.session, "a needle", "a thread");
+    assert!(finding.lit().is_empty(), "{:?}", finding.lit());
 }
