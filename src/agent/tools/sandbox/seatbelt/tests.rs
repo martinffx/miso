@@ -41,7 +41,7 @@ fn builds_the_golden_profile() {
   (literal "/dev/null") (literal "/dev/stdout") (literal "/dev/stderr") (literal "/dev/tty") (literal "/dev/zero")
   (regex #"^/dev/fd/"))
 (deny file-write*
-  (regex #"^/work/repo/\.git(/.*)?$") (regex #"^/work/repo/\.miso(/.*)?$"))
+  (regex "^/work/repo/\\.git(/.*)?$") (regex "^/work/repo/\\.miso(/.*)?$"))
 (deny file-write-unlink (require-all (literal "/work/repo") (vnode-type DIRECTORY)))
 (deny file-write-unlink (require-all (literal "/work") (vnode-type DIRECTORY)))
 (deny file-write-unlink (require-all (literal "/h") (vnode-type DIRECTORY)))
@@ -95,8 +95,8 @@ fn a_protected_root_is_regex_escaped_and_string_escaped() {
 
     let profile = profile(&policy);
 
-    assert!(profile.contains(r#"(regex #"^/Users/a\.b/c\+d \(x\)/\[r\]/\.git(/.*)?$")"#));
-    assert!(profile.contains(r#"(regex #"^/q\"uo\\te/\.git(/.*)?$")"#));
+    assert!(profile.contains(r#"(regex "^/Users/a\\.b/c\\+d \\(x\\)/\\[r\\]/\\.git(/.*)?$")"#));
+    assert!(profile.contains(r#"(regex "^/q\"uo\\\\te/\\.git(/.*)?$")"#));
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn a_missing_git_dir_is_denied_creation_like_a_missing_miso_dir() {
 
     assert!(profile.contains(
         r#"(deny file-write*
-  (regex #"^/r/\.git(/.*)?$") (regex #"^/r/\.miso(/.*)?$"))"#
+  (regex "^/r/\\.git(/.*)?$") (regex "^/r/\\.miso(/.*)?$"))"#
     ));
 }
 
