@@ -582,6 +582,7 @@ impl Fixture {
                     ..(*state.saved).clone()
                 },
                 env_locks: Default::default(),
+                warnings: Vec::new(),
             },
             modes: PromptModeRegistry::built_in(),
             model_names: crate::config::ModelNames::default(),

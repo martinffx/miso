@@ -32,76 +32,30 @@ fn a_wrongly_typed_sandbox_section_is_an_error() {
     assert!(toml::from_str::<Config>("[sandbox]\nmode = 5").is_err());
 }
 
-#[derive(Clone, Default)]
-struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
-
-impl std::io::Write for LogWriter {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// This thread's warnings, for as long as the returned value lives.
-struct Warnings {
-    logs: LogWriter,
-    _guard: tracing::subscriber::DefaultGuard,
-}
-
-impl Warnings {
-    fn text(&self) -> String {
-        String::from_utf8(self.logs.0.lock().unwrap().clone()).unwrap()
-    }
-}
-
-fn captured_warnings() -> Warnings {
-    let logs = LogWriter::default();
-    let writer = logs.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_ansi(false)
-        .with_max_level(tracing::Level::WARN)
-        .with_writer(move || writer.clone())
-        .finish();
-    Warnings {
-        logs,
-        _guard: tracing::subscriber::set_default(subscriber),
-    }
-}
-
-#[test]
-fn an_unknown_mode_warns_and_gives_on() {
-    let logs = captured_warnings();
-
-    assert_eq!(
-        saved_mode_of("[sandbox]\nmode = \"strict\"\n"),
-        SandboxMode::On
-    );
-
-    let output = logs.text();
-    let warn_lines: Vec<_> = output
-        .lines()
-        .filter(|line| line.contains("WARN"))
-        .collect();
-    assert_eq!(warn_lines.len(), 1, "{output}");
-    assert!(warn_lines[0].contains("sandbox"), "{output}");
-    assert!(warn_lines[0].contains("strict"), "{output}");
-}
-
-#[test]
-fn rereading_an_unknown_mode_does_not_warn() {
+fn load_warnings(contents: &str) -> Vec<String> {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
-    std::fs::write(&path, "[sandbox]\nmode = \"strict\"\n").unwrap();
-    let (providers, names) = (ProviderTable::built_in(), ModelNames::default());
-    let logs = captured_warnings();
+    std::fs::write(&path, contents).unwrap();
+    let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
+    loaded.warnings
+}
 
-    SavedDefaults::read(&path, &providers, &names, &Default::default()).unwrap();
+#[test]
+fn an_unknown_mode_is_a_load_warning_and_gives_on() {
+    let contents = "[sandbox]\nmode = \"strict\"\n";
 
-    assert_eq!(logs.text(), "");
+    assert_eq!(
+        load_warnings(contents),
+        ["unknown sandbox mode 'strict'; using 'on'"]
+    );
+    assert_eq!(saved_mode_of(contents), SandboxMode::On);
+}
+
+#[test]
+fn a_known_or_missing_mode_loads_without_a_warning() {
+    for contents in ["", "[sandbox]\n", "[sandbox]\nmode = \"off\"\n"] {
+        assert!(load_warnings(contents).is_empty(), "{contents}");
+    }
 }
 
 #[test]

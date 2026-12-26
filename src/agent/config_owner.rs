@@ -229,6 +229,7 @@ mod tests {
             config,
             saved: (*state.saved).clone(),
             env_locks: Default::default(),
+            warnings: Vec::new(),
         };
 
         let mut seen = Vec::new();

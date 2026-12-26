@@ -165,6 +165,9 @@ impl Host {
         let model_names = crate::model_catalog::fetch::read_model_names();
         let loaded =
             Config::load_with_state_from(&path, &model_names).map_err(|error| error.to_string())?;
+        for warning in &loaded.warnings {
+            tracing::warn!("{warning}");
+        }
         let modes = loaded
             .config
             .load_prompt_mode_registry(&path)
