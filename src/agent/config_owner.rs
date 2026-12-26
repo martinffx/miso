@@ -5,6 +5,7 @@ use crate::config::{
     ConfigState, LoadedConfig, ModelNames, ProviderTable, SavedDefaults, SettingKey,
 };
 use std::collections::HashSet;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
@@ -89,14 +90,25 @@ impl ConfigOwner {
     /// Table and model names in force inside the lock) and publishes its outcome before
     /// releasing it, so the order the file changed in is the order every root sees: the new
     /// Saved Defaults with `save_error` cleared, or the failure as `save_error`. Applied to the
-    /// state now, since another root's save may have moved it.
+    /// state now, since another root's save may have moved it. A `write` that panics is a failure
+    /// like any other.
     pub(crate) fn save(
         &self,
         key: SettingKey,
         write: impl FnOnce(&ProviderTable, &ModelNames) -> Result<SavedDefaults, String>,
     ) {
         let tables = self.tables();
-        let outcome = write(&tables.providers, &tables.model_names);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            write(&tables.providers, &tables.model_names)
+        }))
+        .unwrap_or_else(|panic| {
+            let panic = panic
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+            tracing::error!(%key, panic, "config save panicked");
+            Err("the save failed unexpectedly, see the log".into())
+        });
         self.state.send_modify(|state| {
             let mut next = (**state).clone();
             match outcome {
@@ -262,5 +274,31 @@ mod tests {
         let saved = owner.follow().current().saved.clone();
         assert_eq!(saved.theme, "new");
         assert_eq!(saved.model.to_string(), "cf/m");
+    }
+
+    #[test]
+    fn a_panicking_save_publishes_save_error_and_a_later_save_clears_it() {
+        let path = std::path::Path::new("miso.toml");
+        let owner = ConfigOwner::new(
+            ConfigState::for_test(Default::default(), path),
+            ProviderTable::built_in(),
+            ModelNames::default(),
+        );
+        let saved = owner.follow().current().saved.clone();
+
+        owner.save(SettingKey::Theme, |_, _| panic!("boom"));
+
+        let state = owner.follow().current();
+        assert_eq!(state.saved, saved);
+        let (key, message) = &**state.save_error.as_ref().expect("a save error");
+        assert_eq!(*key, SettingKey::Theme);
+        assert!(message.contains("failed unexpectedly"), "{message}");
+        assert!(!message.contains("boom"), "{message}");
+
+        owner.save(SettingKey::Theme, |_, _| Ok(saved_with(&owner, "later")));
+
+        let state = owner.follow().current();
+        assert_eq!(state.saved.theme, "later");
+        assert_eq!(state.save_error, None);
     }
 }
