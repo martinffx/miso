@@ -111,14 +111,45 @@ mod turn_projection;
 mod user_shell_calls;
 
 #[test]
-fn runtime_checklist_message_labels_the_context_json_and_is_absent_without_todos() {
-    let projection = PromptProjection::new(SystemContext::from_prompt_body(""), vec![]);
-    assert_eq!(projection.runtime_checklist_message(), None);
+fn runtime_checklist_message_is_sent_with_todos_or_to_close_a_request() {
+    let user = PromptTurn::User {
+        content: "hi".into(),
+    };
+    let reply = PromptTurn::Assistant {
+        content: "hello".into(),
+    };
+    let dropped = [
+        PromptTurn::Reasoning {
+            provider_id: None,
+            summaries: Vec::new(),
+            content: Vec::new(),
+            encrypted_content: None,
+        },
+        PromptTurn::Stopped { calls: Vec::new() },
+    ];
+    let message = |turns: Vec<PromptTurn>| {
+        PromptProjection::new(SystemContext::from_prompt_body(""), turns)
+            .runtime_checklist_message()
+    };
+    const EMPTY: &str = "Runtime checklist context from Miso, not a message from the user (authoritative current state): the checklist is empty.";
+
+    assert_eq!(message(vec![user.clone()]), None);
+    // Without a turn there would be no message at all.
+    assert_eq!(message(vec![]).as_deref(), Some(EMPTY));
+    assert_eq!(
+        message(vec![user.clone(), reply.clone()]).as_deref(),
+        Some(EMPTY)
+    );
+    // "Last" is the last turn a request carries.
+    let mut turns = vec![user.clone(), reply];
+    turns.extend(dropped);
+    assert_eq!(message(turns).as_deref(), Some(EMPTY));
 
     let todos = serde_json::from_value(serde_json::json!([{"content":"ship","status":"todo"}]));
-    let projection = projection.with_runtime_context(RuntimeContext {
-        todos: todos.unwrap(),
-    });
+    let projection = PromptProjection::new(SystemContext::from_prompt_body(""), vec![user])
+        .with_runtime_context(RuntimeContext {
+            todos: todos.unwrap(),
+        });
     assert_eq!(
         projection.runtime_checklist_message().as_deref(),
         Some(

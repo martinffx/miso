@@ -381,6 +381,14 @@ fn the_checklist_follows_the_users_text_only_when_there_is_one() {
         }],
     );
     assert_eq!(replay(&projection).0, "hello");
+    // A request would be closed after a reply; a History Replay needs no such message.
+    let replied = PromptProjection::new(
+        crate::prompt::SystemContext::from_prompt_body(""),
+        vec![PromptTurn::Assistant {
+            content: "hi".into(),
+        }],
+    );
+    assert!(!replay(&replied).0.contains("Runtime checklist"));
 
     let todos = serde_json::from_value(json!([{"content":"ship","status":"todo"}])).unwrap();
     let projection = projection.with_runtime_context(RuntimeContext { todos });

@@ -9,11 +9,18 @@ use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::StartupSessionMode;
 use crate::agent::live_session::attach::ChildFeeds;
 use crate::agent::protocol::{Message, Reply, ReplySender};
+use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::subagents::delivery::{Delivery, answered};
 use crate::agent::subagents::{
     ChildEvent, CoordinatorConfig, LaunchContext, SpawnRequest, SubagentCoordinator, SubagentHandle,
 };
+use crate::agent::tools::sandbox::launch::ShellSandbox;
+use crate::agent::tools::sandbox::plan::Availability;
+use crate::agent::tools::sandbox::policy::SandboxPolicy;
+use crate::agent::tools::{ShellGate, runtime_tools};
 use crate::agent::types::{DelegatedMessageStatus, DelegatedMessageTurn, MessageContent, TurnId};
+use crate::config::{DirectoryTrust, SandboxMode};
+use crate::project::ClientEnv;
 use crate::project::Project;
 use crate::provider::types::{ProviderEvent, StopReason};
 use crate::session_store::SessionStore;
@@ -237,6 +244,40 @@ pub(super) fn shell_context(workspace: &std::path::Path, mode: &str) -> LaunchCo
         .unwrap(),
         ..context()
     }
+}
+
+/// The workspace tools under a Sandbox whose "bwrap" is `echo`: a sandboxed call prints its argv
+/// and runs nothing, so a command that leaves a file behind ran outside the Sandbox. Works with no
+/// real backend. Every shell call is gated by a prompt in `prompt` mode.
+pub(super) fn echo_sandbox_tools(
+    mode: SandboxMode,
+    trust: DirectoryTrust,
+    root: &std::path::Path,
+    env: ClientEnv,
+) -> Arc<ToolRegistry> {
+    let sandbox = ShellSandbox::new(mode, Availability::Bubblewrap("/bin/echo".into()), || {
+        SandboxPolicy::new(
+            root,
+            &env,
+            &root.join("auth.json"),
+            &root.join("run"),
+            trust,
+        )
+    })
+    .unwrap();
+    let tools = runtime_tools(
+        root.to_path_buf(),
+        "/bin/sh".into(),
+        env,
+        &ToolLimits::default(),
+        Arc::default(),
+        &[],
+        ShellGate {
+            permissions: ShellPermissions::prompt_always(),
+            sandbox: Arc::new(sandbox),
+        },
+    );
+    Arc::new(tools.unwrap())
 }
 
 pub(super) fn context() -> LaunchContext {

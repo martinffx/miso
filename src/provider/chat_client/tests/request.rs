@@ -162,7 +162,7 @@ fn text_then_call_then_text_keeps_the_text_on_the_call_message() {
     );
     assert_eq!(messages[2], tool_output("call_a", "A"));
     assert_eq!(messages[3], json!({"role":"assistant","content":"done"}));
-    assert_eq!(messages.len(), 4);
+    assert_eq!(messages.len(), 5);
 }
 
 #[test]

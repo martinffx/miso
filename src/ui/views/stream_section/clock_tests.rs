@@ -250,3 +250,52 @@ fn no_running_model_shell_line_is_committed_and_finishing_leaves_one_line() {
         "{inserted:?}"
     );
 }
+
+/// The user's `!bd ready`, which exited non-zero.
+fn failed_user_shell(id: Uuid) -> Turn {
+    let result = crate::tool::ToolResult::from_execution(
+        crate::agent::tools::shell::shell_execution_result(
+            crate::agent::shell::ShellResult::completed(
+                "",
+                "operation not permitted\n",
+                Some(1),
+                None,
+                false,
+                false,
+                false,
+            ),
+        ),
+        true,
+    );
+    let tool = ToolItem::fixture(
+        "shell",
+        r#"{"command":"bd ready"}"#,
+        ToolItemStatus::Completed,
+        Some(result),
+    )
+    .with_id(id)
+    .with_origin(ToolItemOrigin::user_context("user-shell"));
+    let turn = UserTurn::for_test(
+        Uuid::new_v4(),
+        timestamp(),
+        &["!bd ready"],
+        UserTurnStatus::Recorded,
+    );
+    Turn::User(turn.with_tool_item(tool))
+}
+
+#[test]
+fn a_failed_user_shell_call_commits_its_header_and_tail_once() {
+    let inserted = committed_through(|id| user_shell(id, true), failed_user_shell);
+
+    let card: Vec<_> = inserted
+        .iter()
+        .skip_while(|line| *line != "> shell(bd ready)")
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert_eq!(
+        card,
+        ["> shell(bd ready)", "  ⎿  operation not permitted"],
+        "{inserted:?}"
+    );
+}
