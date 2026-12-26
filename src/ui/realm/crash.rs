@@ -18,7 +18,7 @@ static HELD: Mutex<Vec<String>> = Mutex::new(Vec::new());
 static FLUSH_LOG: OnceLock<fn()> = OnceLock::new();
 
 /// Says how to write out the buffered log lines, for a panic that may end the process before
-/// `main` does it.
+/// `main` does it. The flush ends the log: nothing is logged after it.
 pub fn flush_log_with(flush: fn()) {
     let _ = FLUSH_LOG.set(flush);
 }
@@ -55,9 +55,10 @@ impl Drop for CrashReports {
 }
 
 fn report(info: &PanicHookInfo<'_>) {
-    let report = describe(info);
     // The terminal comes first: nothing after it can then keep the shell from the user.
-    if give_back_screen_on_panic() {
+    let held_screen = give_back_screen_on_panic();
+    let report = describe(info);
+    if held_screen {
         print(&report);
         tracing::error!(%report, "panic");
         flush_log();

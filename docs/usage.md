@@ -152,7 +152,7 @@ Setting one action twice, in two of these forms, is an error.
   keys, not sequences.
 - Keys inside the file picker, command picker, prompts and the permissions
   panel are fixed. So are PageUp, PageDown, the Esc that returns to the latest
-  output, the keys of keyboard selection, and find's Ctrl+N, Ctrl+P, Enter and
+  output, the keys inside keyboard selection, and find's Ctrl+N, Ctrl+P, Enter and
   Esc in the [fullscreen transcript](#the-fullscreen-transcript). Find's query is
   edited with your `editor.*` keys.
 - An invalid entry (an unknown action or key, a sequence that is too long, one
@@ -990,9 +990,9 @@ save fails, the tab shows a `Not saved: ...` banner.
 The form shows the saved defaults in `miso.toml`, which can differ from this run
 after `/model`, `/provider`, `/theme` or `/mode`, and from a resumed session. Theme,
 model, mode and reasoning effort apply at once. Max agents, log level, git timeout,
-the permission lists and the tool limits apply on restart, the sandbox mode also on `/clear` or
-`/reload`, and fullscreen the next time miso starts. A field whose environment
-variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
+the permission lists and the tool limits apply on restart; the sandbox mode also applies on
+`/clear` or `/reload`, fullscreen the next time miso starts, and `flush_on_exit` at quit. A field
+whose environment variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
 and read-only: its row says `set by VAR` and the tab shows a banner.
 `/theme`, `/model`, `/provider` and `/mode` save their pick as the Saved Default. If an env var locks the key (mode has no env lock) or no config is loaded, the pick applies for the session only and nothing is saved or reported. Shift-Tab mode cycling stays session-only.
 `/permissions` and `/agents` are separate: `/permissions` opens the permissions page

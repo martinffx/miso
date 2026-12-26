@@ -7,8 +7,10 @@ use ratatui::crossterm::queue;
 use ratatui::crossterm::style::PrintStyledContent;
 use ratatui::style::{Color, Style};
 use ratatui::text::Line;
+use unicode_width::UnicodeWidthStr;
 
-/// Writes `transcript` to `out`, then `reason` to `err`, then `summary` to `out`. The transcript
+/// Writes `transcript` to `out`, then `reason` to `err`, then `summary` to `out`, with a blank
+/// line after a transcript that something follows. The transcript
 /// keeps its styles only when `styled`, for a terminal. A write that fails, as to a closed pipe,
 /// loses that text and nothing else.
 pub(super) fn print(
@@ -21,6 +23,10 @@ pub(super) fn print(
 ) {
     if let Err(error) = write_rows(out, styled, transcript) {
         tracing::warn!(%error, "failed to print the transcript");
+    }
+    if !transcript.is_empty() && (reason.is_some() || summary.is_some()) {
+        // A failure here shows again, and is logged, at the summary.
+        let _ = writeln!(out);
     }
     if let Some(reason) = reason {
         // There is nowhere left to say that stderr is gone.
@@ -53,13 +59,17 @@ fn write_rows(out: &mut impl Write, styled: bool, rows: &[Line<'static>]) -> io:
     out.flush()
 }
 
-/// A row's text in the styles it is drawn with, without the control characters that the view's
-/// buffer drops too.
+/// A row's text in the styles it is drawn with, without what the view's buffer drops too:
+/// control characters and graphemes of no width.
 fn visible_spans(row: &Line<'_>, styled: bool) -> Vec<(String, Style)> {
     row.spans
         .iter()
         .map(|span| {
-            let text = span.content.chars().filter(|c| !c.is_control()).collect();
+            let text = span
+                .styled_graphemes(Style::default())
+                .map(|grapheme| grapheme.symbol)
+                .filter(|symbol| symbol.width() > 0)
+                .collect();
             let style = if styled {
                 row.style.patch(span.style)
             } else {
@@ -135,9 +145,16 @@ mod tests {
 
     #[test]
     fn control_characters_are_dropped_as_the_view_drops_them() {
-        let row = Line::from("a\u{1b}]0;title\u{7}b\r\tc");
+        let row = Line::from("a\u{1b}]0;title\u{7}b\r\tc\u{202e}d\u{200b}e\u{feff}f");
 
-        assert_eq!(printed(false, &[row]), "a]0;titlebc\n");
+        assert_eq!(printed(false, &[row]), "a]0;titlebcdef\n");
+    }
+
+    #[test]
+    fn combining_marks_and_joined_emoji_survive() {
+        let text = "e\u{301} \u{1f469}\u{200d}\u{1f4bb}";
+
+        assert_eq!(printed(false, &[Line::from(text)]), format!("{text}\n"));
     }
 
     struct Closed;
@@ -204,6 +221,28 @@ mod tests {
             Some("summary".to_owned()),
         );
 
-        assert_eq!(*log.0.borrow(), b"one\ntwo\nlost\nsummary\n");
+        assert_eq!(*log.0.borrow(), b"one\ntwo\n\nlost\nsummary\n");
+    }
+
+    #[test]
+    fn a_blank_line_sets_the_transcript_apart_only_from_what_follows_it() {
+        let shell = |rows: &[Line<'static>], reason: Option<&str>, summary: Option<&str>| {
+            let log = Log::default();
+            print(
+                &mut log.clone(),
+                &mut log.clone(),
+                false,
+                rows,
+                reason.map(str::to_owned),
+                summary.map(str::to_owned),
+            );
+            String::from_utf8(log.0.take()).unwrap()
+        };
+        let rows = [Line::from("one")];
+
+        assert_eq!(shell(&rows, None, Some("summary")), "one\n\nsummary\n");
+        assert_eq!(shell(&rows, Some("lost"), None), "one\n\nlost\n");
+        assert_eq!(shell(&rows, None, None), "one\n");
+        assert_eq!(shell(&[], Some("lost"), Some("summary")), "lost\nsummary\n");
     }
 }

@@ -405,7 +405,7 @@ fn dispatch_turn(ui: &Shared<UiStore>, action: TurnAction) {
     ui.borrow_mut().dispatch(UiAction::Turn(action));
 }
 
-/// Back to the compact Checklist, at the top.
+/// Back to the compact Checklist.
 fn collapse_checklist(ui: &Shared<UiStore>) {
     ui.borrow_mut().dispatch(UiAction::CollapseChecklist);
 }

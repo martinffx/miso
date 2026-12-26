@@ -90,12 +90,12 @@ impl UiHarness {
         clock: Clock,
         adjust: impl FnOnce(RuntimeOpts<FakeTerminal>) -> RuntimeOpts<FakeTerminal>,
     ) -> Self {
-        let model = Runtime::new_test(adjust(
-            RuntimeOpts::test(UiTheme::default())
-                .with_terminal(terminal)
-                .with_clock(clock),
-        ))
-        .unwrap();
+        let mut opts = RuntimeOpts::test(UiTheme::default())
+            .with_terminal(terminal)
+            .with_clock(clock);
+        // The harness tests Scrollback Mode unless `adjust` says otherwise.
+        opts.selection_metadata.display_mode = crate::ui::store::ui::DisplayMode::Scrollback;
+        let model = Runtime::new_test(adjust(opts)).unwrap();
         Self {
             commands_rx: model.receiver(),
             model,

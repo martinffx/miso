@@ -90,8 +90,26 @@ fn the_root_prints_at_the_width_and_verbosity_of_the_quit() {
     let mut harness = long_root(20);
     publish_flush(&mut harness, true);
     says(&mut harness, &"wide ".repeat(30));
+    harness.model.update_published(|session| {
+        session.turns_mut_for_test().push(assistant_turn_with_items(
+            TurnStatus::Finalized,
+            vec![Item::Tool(ToolItem::fixture(
+                "bash",
+                "pnpm test",
+                ToolItemStatus::Completed,
+                Some(crate::agent::types::fixture_tool_result(
+                    ToolItemStatus::Completed,
+                    "the tool detail".to_owned(),
+                )),
+            ))],
+        ));
+    });
     harness.frame();
+    let quiet = printed(&mut harness).join("\n");
+    assert!(!quiet.contains("the tool detail"), "{quiet}");
+    harness.key_with_modifiers(Key::Char('o'), KeyModifiers::CONTROL);
     let wide = printed(&mut harness);
+    assert!(wide.join("\n").contains("the tool detail"), "{wide:#?}");
 
     harness.model.terminal.as_mut().unwrap().width = 40;
     let narrow = printed(&mut harness);

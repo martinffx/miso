@@ -269,3 +269,11 @@ Corrections approved by the human before the run started, then Unattended Decisi
   - Only Fullscreen Mode installs the hook, so Scrollback Mode, the Daemon and `miso acp` print what they did.
 - **Why:** the least that loses no report and draws nothing over the screen.
 - **Source:** miso-gew9, before PR 6
+
+## PR 6 review: findings left as they are
+
+- **No test runs the wiring of the exit flush and the crash hook in `ClientApp::run`:** left. It needs the real binary on a terminal, which the repo has no harness for. The review ran both that way by hand.
+- **A panic does not clear the status shown in herdr:** left. It was so before.
+- **After a crash of the UI the log is closed, so a later panic is only printed:** left. It needs two panics in one crash.
+- **A blank line now separates the printed transcript from the summary.**
+- **Source:** Finish review round 1, PR 6
