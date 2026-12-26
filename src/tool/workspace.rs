@@ -30,6 +30,8 @@ impl ResolvedPath {
 pub(crate) struct WorkspaceResolver {
     root: PathBuf,
     read_roots: Vec<PathBuf>,
+    /// Refused to a mutation besides the root's own Protected Paths, which are read each time.
+    protected: ProtectedPaths,
 }
 
 impl WorkspaceResolver {
@@ -41,7 +43,13 @@ impl WorkspaceResolver {
         Ok(Self {
             root,
             read_roots: Vec::new(),
+            protected: ProtectedPaths::default(),
         })
+    }
+
+    pub(crate) fn protecting(mut self, protected: ProtectedPaths) -> Self {
+        self.protected = protected;
+        self
     }
 
     pub(crate) fn with_read_roots(
@@ -66,7 +74,7 @@ impl WorkspaceResolver {
     }
 
     /// Like `resolve`, for a path a tool is about to write: a Protected Path (the workspace's
-    /// `.git`, its gitdir target and common dir, `.miso`) is refused, whatever the Sandbox Mode (`.git` and `.miso` match in any case).
+    /// `.git`, its gitdir target and common dir, `.miso`, and those of `protecting`) is refused, whatever the Sandbox Mode (`.git` and `.miso` match in any case).
     pub(crate) fn resolve_for_mutation(
         &self,
         path: impl AsRef<Path>,
@@ -74,6 +82,8 @@ impl WorkspaceResolver {
         let resolved = self.resolve(path)?;
         if ProtectedPaths::names_protected_dir(resolved.relative_path())
             || ProtectedPaths::of(&self.root).contains(resolved.execution_path())
+            || self.protected.contains(resolved.execution_path())
+            || self.protected.contains_missing(resolved.execution_path())
         {
             return Err(ToolError::failure(
                 "protected_path",

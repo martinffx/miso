@@ -1,3 +1,4 @@
+use crate::agent::tools::sandbox::policy::ProtectedPaths;
 use crate::config::ToolLimits;
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
@@ -39,6 +40,11 @@ impl WriteTool {
             content_bytes: limits.write_content_bytes.get(),
             resolver: WorkspaceResolver::new(root)?,
         })
+    }
+
+    pub(crate) fn protecting(mut self, protected: ProtectedPaths) -> Self {
+        self.resolver = self.resolver.protecting(protected);
+        self
     }
 }
 

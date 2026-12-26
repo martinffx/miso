@@ -118,13 +118,7 @@ impl SandboxPolicy {
                 write_roots.extend(repo.checkouts.iter().cloned());
                 let write_roots =
                     prune_nested(write_roots.iter().map(|path| canonical_lenient(path)));
-                let mut protected = ProtectedPaths::of(&root);
-                for checkout in &repo.checkouts {
-                    protected.merge(ProtectedPaths::of(checkout));
-                }
-                for hooks in &repo.hooks {
-                    protect_hooks(&mut protected, hooks, &write_roots);
-                }
+                let protected = ProtectedPaths::of_repo(&root, &repo, &write_roots);
                 checkouts = repo.checkouts;
                 (write_roots, write_files, protected)
             }
@@ -285,6 +279,29 @@ impl ProtectedPaths {
         paths
     }
 
+    /// The Protected Paths of `root` and of the repo's other checkouts, with the hooks folders
+    /// inside `write_roots`.
+    fn of_repo(root: &Path, repo: &Repo, write_roots: &[PathBuf]) -> Self {
+        let mut protected = Self::of(root);
+        for checkout in &repo.checkouts {
+            protected.merge(Self::of(checkout));
+        }
+        for hooks in &repo.hooks {
+            protect_hooks(&mut protected, hooks, write_roots);
+        }
+        protected
+    }
+
+    /// What the file tools, which write anywhere in `root`, must refuse there when no trusted
+    /// policy says it. Runs `git config`, as `SandboxPolicy::new` does.
+    pub(crate) fn for_file_tools(root: &Path, env: &ClientEnv) -> Self {
+        let Ok(root) = root.canonicalize() else {
+            return Self::default();
+        };
+        let repo = Repo::of(&root, env_path(env, "HOME").as_deref(), env);
+        Self::of_repo(&root, &repo, std::slice::from_ref(&root))
+    }
+
     /// Protects `path` itself, every symlink followed from it and whatever is missing.
     fn add_named(&mut self, path: &Path) {
         let walk = walk(path);
@@ -319,6 +336,19 @@ impl ProtectedPaths {
     /// Whether `path` is a Protected Path or lies under one.
     pub(crate) fn contains(&self, path: &Path) -> bool {
         self.named().any(|protected| path.starts_with(protected))
+    }
+
+    /// Whether `path` lies under a missing Protected Path spelt in any case: on a case-insensitive
+    /// volume it would create that path, and nothing exists yet to canonicalize to.
+    pub(crate) fn contains_missing(&self, path: &Path) -> bool {
+        self.absent_dirs.iter().any(|absent| {
+            let mut parts = path.components();
+            absent.components().all(|part| {
+                parts
+                    .next()
+                    .is_some_and(|other| part.as_os_str().eq_ignore_ascii_case(other))
+            })
+        })
     }
 
     /// Every path a Protected Path goes by: `present`, the links to them and `absent_dirs`.
