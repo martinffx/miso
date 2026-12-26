@@ -72,13 +72,13 @@ impl TabKey {
             | SettingKey::LogLevel
             | SettingKey::MaxConcurrentAgents
             | SettingKey::GitTimeout
-            | SettingKey::Fullscreen => Self::General,
+            | SettingKey::Fullscreen
+            | SettingKey::FlushOnExit => Self::General,
             SettingKey::Model | SettingKey::Mode | SettingKey::ReasoningEffort => Self::Model,
             SettingKey::ShellRules
             | SettingKey::ReadRoots
             | SettingKey::DecisionModel
             | SettingKey::AutoApproval
-            | SettingKey::FlushOnExit
             | SettingKey::SandboxMode => Self::Permissions,
             // `ProjectTrust` also stands for the `.mcp.json` answer, which this tab sends, so a
             // failed save of either shows here. The trust setting has no row in `/config`.

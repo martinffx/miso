@@ -9,8 +9,8 @@ A minimal, keyboard-first coding agent for the terminal.
 - **Minimal, no bloat.** One native Rust binary and a small set of built-in
   tools: `read`, `write`, `edit`, `shell`, plus `skill`, `todo` and `question`.
   No bundled workflows or opinions you didn't ask for.
-- **Familiar, and borrowed.** The interface follows Claude Code's inline style:
-  a Composer at the bottom and the conversation above it. Miso takes
+- **Familiar, and borrowed.** The interface follows Claude Code's shape: a
+  Composer at the bottom and the conversation above it. Miso takes
   the best ideas from other harnesses, as long as they fit these principles.
 - **Extend, don't plug in.** Add behaviour with subagents, skills and system
   prompts (Modes and `AGENTS.md`), and MCP servers you define in `miso.toml`.

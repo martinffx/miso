@@ -11,7 +11,7 @@ Lines committed to Native Scrollback cannot be redrawn (ADR-0009), so a resize, 
 ## Decision
 
 - **Fullscreen Mode is the default.** Miso fills the alternate screen and scrolls the Transcript itself, so it can redraw any line. The keyboard reaches every feature.
-- **The port.** Text layout, positions, the layout cache, selection, select mode, incremental find and the follow control are ported from [OpenAI Codex](https://github.com/openai/codex) at `af74524125` (Apache-2.0, `LICENSE-CODEX`, `NOTICE`). The algorithms were taken, not Codex's single view object, which ADR-0014 rules out.
+- **The port.** Text layout, positions, the layout cache, selection, select mode, incremental find and clipboard copy are ported from [OpenAI Codex](https://github.com/openai/codex) at `af74524125` (Apache-2.0, `LICENSE-CODEX`, `NOTICE`). The algorithms were taken, not Codex's single view object, which ADR-0014 rules out.
 - **Scrollback Mode stays for now.** `fullscreen = false` selects it. It is frozen, with bug fixes only, and temporary.
 - **It is removed** after two minor releases with Fullscreen Mode as the default and no open bug that forces someone back to it. The removal is a breaking change, tracked as `miso-4ala`.
 

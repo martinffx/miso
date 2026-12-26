@@ -16,10 +16,24 @@ fn flush() {
     drop(GUARD.lock().unwrap().take());
 }
 
+/// A log that is slow to write: a line is there only if something waited for it.
+struct SlowFile(std::fs::File);
+
+impl Write for SlowFile {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
 /// What a child does first: logs to the file the parent reads, and installs the hook.
 fn install(mode: DisplayMode) -> Option<CrashReports> {
     let file = std::fs::File::create(std::env::var_os(LOG).unwrap()).unwrap();
-    let (writer, guard) = tracing_appender::non_blocking(file);
+    let (writer, guard) = tracing_appender::non_blocking(SlowFile(file));
     *GUARD.lock().unwrap() = Some(guard);
     tracing_subscriber::fmt()
         .with_writer(writer)
@@ -76,6 +90,8 @@ fn another_thread_child() {
     mark("<drawn>");
     drop(terminal);
     drop(reports);
+    // As `main` does on its way out.
+    flush();
 }
 
 #[test]

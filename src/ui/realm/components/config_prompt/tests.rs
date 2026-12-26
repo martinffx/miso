@@ -478,6 +478,19 @@ fn a_failed_save_shows_on_the_tab_that_owns_the_key() {
 }
 
 #[test]
+fn a_failed_save_of_the_exit_flush_shows_on_general() {
+    let mut rig = rig(Some(state(|state| {
+        state.save_error = Some(Arc::new((
+            SettingKey::FlushOnExit,
+            "Failed to write config file: Permission denied".into(),
+        )));
+    })));
+    assert!(shows(&rig.draw(), "Not saved"));
+    go_to(&mut rig, 2);
+    assert!(!shows(&rig.draw(), "Not saved"));
+}
+
+#[test]
 fn adding_a_shell_rule_validates_then_saves_the_whole_list() {
     let mut rig = rig(Some(state(|state| {
         saved(state, |saved| saved.shell_rules = vec!["git status".into()])
