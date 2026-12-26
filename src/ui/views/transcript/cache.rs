@@ -69,6 +69,18 @@ impl TranscriptCache {
         self.laid.get(props, |props| self.blocks.lay_out(props))
     }
 
+    /// Every row, the banner first, however far that is past what a view can hold.
+    pub(crate) fn every_row(&mut self, props: TranscriptProps) -> Vec<Line<'static>> {
+        self.lay_out(props)
+            .entries()
+            .iter()
+            .flat_map(|placed| {
+                std::iter::repeat_n(Line::default(), placed.gap)
+                    .chain(placed.entry.layout.rows().iter().cloned())
+            })
+            .collect()
+    }
+
     /// The layout as last made, so that a key moves through the rows on screen.
     pub(crate) fn laid_out(&self) -> Option<&TranscriptLayout> {
         self.laid.cached()

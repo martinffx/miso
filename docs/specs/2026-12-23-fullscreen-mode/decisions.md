@@ -250,3 +250,13 @@ Corrections approved by the human before the run started, then Unattended Decisi
 - **A crash in Fullscreen Mode is printed in the shell once the terminal is restored, and logged** (miso-gew9). Phase 6 does it.
 - **No fourth copy result.** The three stay as they are, over SSH and in tmux too: the gain is too small for the code. `docs/usage.md` says what they mean.
 - **Source:** the human, before PR 5
+
+## T17: what the plan left open about the exit flush
+
+- **Answer:**
+  - It prints every row of main's transcript as the view would, the launch banner first. Rows the view cuts at its right edge print whole.
+  - A Session with no turns prints nothing, as for the summary.
+  - Colours only when stdout is a terminal. A failed write is logged and ignored, for the summary too.
+  - Why the connection was lost now prints between the transcript and the summary, so that a long transcript does not carry it away.
+- **Why:** `design.md`, stories 7 and 8, and the least that keeps the output readable.
+- **Source:** Loop batch 6

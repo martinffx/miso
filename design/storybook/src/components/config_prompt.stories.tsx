@@ -32,6 +32,7 @@ const general = tab('general', 'General', [
   field('log level', 'info', RESTART),
   field('git timeout', '2000 ms', 'How long an @path waits for git before reading the file as is.'),
   field('fullscreen', 'off', 'Applies the next time miso starts.'),
+  field('flush on exit', 'off', 'Applies at quit, in fullscreen.'),
 ]);
 
 const model = tab('model', 'Model', [

@@ -628,6 +628,28 @@ fn the_fullscreen_row_saves_and_says_it_applies_on_restart() {
 }
 
 #[test]
+fn the_flush_on_exit_row_saves_and_says_it_applies_at_quit() {
+    let mut rig = rig(Some(state(|_| {})));
+    down(&mut rig, 5);
+
+    let screen = rig.draw();
+    let at = screen
+        .iter()
+        .position(|line| line.contains("flush on exit: off"))
+        .expect("the flush on exit row is drawn");
+    assert!(
+        shows(&screen[at..at + 2], "Applies at quit, in fullscreen."),
+        "{screen:?}"
+    );
+
+    rig.tap(Key::Enter);
+    rig.tap(Key::Up);
+    rig.tap(Key::Enter);
+
+    assert_eq!(rig.sent(), [Setting::FlushOnExit(true)]);
+}
+
+#[test]
 fn decision_model_editor_validates_saves_and_clears() {
     let expected: ModelId = "openrouter/anthropic/claude-opus-5.5".parse().unwrap();
     {

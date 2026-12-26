@@ -384,7 +384,7 @@ Domain expert: "No. The UI renders a `Session Projection`; the `Agent` owns the 
 
 Developer: "What stays visible after Miso exits?"
 
-Domain expert: "In Scrollback Mode, the committed portion in `Native Scrollback`, not the live `Viewport`. In Fullscreen Mode, only the exit summary."
+Domain expert: "In Scrollback Mode, the committed portion in `Native Scrollback`, not the live `Viewport`. In Fullscreen Mode, the exit summary, under the root's whole Transcript when `flush_on_exit` is on."
 
 Developer: "What is the stream showing?"
 

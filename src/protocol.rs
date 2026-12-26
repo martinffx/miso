@@ -65,7 +65,9 @@ pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BU
 /// request as refused and the server is not reconnected. The same release must cover
 /// `Setting::Fullscreen`: an older Daemon answers it `InvalidParams` and saves nothing. It must
 /// cover `SettingKey::Fullscreen` too, which an older Client cannot decode in a `save_error`, and
-/// `SavedDefaults::fullscreen`, which it ignores.
+/// `SavedDefaults::fullscreen`, which it ignores. The same release must cover
+/// `Setting::FlushOnExit` in the same three ways: the setting, `SettingKey::FlushOnExit` and
+/// `SavedDefaults::flush_on_exit`.
 /// It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
 pub const MIN_SUPPORTED: &str = "0.1.0";
 

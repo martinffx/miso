@@ -252,7 +252,7 @@ Resume this session with:
 miso --resume <session-id>
 ```
 
-From [the fullscreen transcript](#the-fullscreen-transcript), which leaves nothing
+From [the fullscreen transcript](#the-fullscreen-transcript), which by itself leaves nothing
 in the terminal, it prints the Miso logo, the command and the Session's token
 usage, Subagents included, as plain text:
 
@@ -274,6 +274,12 @@ left out, and with no usage there is no `Usage` line.
 
 A Session with no turns cannot be reopened, so quitting it prints nothing. A
 forced exit (a second SIGHUP or SIGTERM) prints nothing either.
+
+With `flush_on_exit = true` in [`miso.toml`](#misotoml), quitting the fullscreen
+transcript first prints it: the startup banner and the whole conversation with
+Miso's own agent, also while a Subagent is viewed, at the width and detail (Ctrl+O)
+you quit with. The summary follows. Text still streaming prints as it stands. Output
+that is not a terminal gets plain text. It does nothing with `fullscreen = false`.
 
 Every root Session records its Model ID, and resuming
 restores it, so the next message goes to that provider. Other settings come from
@@ -774,6 +780,7 @@ decision_model = "openai/gpt-6-luna" # optional Model ID for automated approval 
 auto_approval = false            # default for new sessions; requires decision_model
 spinner_verbs = ["Cooking", "Hyperspacing"]  # see below
 fullscreen = false               # opts in to the fullscreen transcript; applies the next time miso starts
+flush_on_exit = false            # quitting fullscreen prints the transcript to the shell
 
 [permissions]
 shell = ["cargo test *", "npm run *"]
@@ -855,6 +862,10 @@ the error "auto_approval disabled: set decision_model".
 [the fullscreen transcript](#the-fullscreen-transcript). It applies the next time
 miso starts.
 
+`flush_on_exit` (default `false`) makes quitting the fullscreen transcript print it
+to the shell, ahead of the [exit summary](#sessions). It is read at quit, so a
+value saved in `/config` during the run counts.
+
 `[sandbox] mode` (default `on`) sets how shell calls are sandboxed; see
 [The shell sandbox](#the-shell-sandbox). An unknown value logs a warning and uses
 `on`. A change applies on `/clear`, `/reload` or restart.
@@ -922,7 +933,7 @@ your [MCP servers](#the-mcp-tab); `/mcp` opens the prompt on it.
 
 | Tab | Fields |
 | --- | --- |
-| General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms`, `fullscreen` |
+| General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms`, `fullscreen`, `flush_on_exit` |
 | Model | provider (with its credential status), `model`, `reasoning_effort`, `mode` |
 | Permissions | `[permissions]` `shell` rules and `read_roots` (each with `+ Add` and `Remove`), `auto_approval`, `decision_model`, `[sandbox]` `mode` |
 | Tools | the 24 `[tools.limits]` values |

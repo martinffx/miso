@@ -491,6 +491,27 @@ impl<T: MisoTerminal> Runtime<T> {
         agent.root().and_then(ResumableSession::of)
     }
 
+    /// What quitting prints ahead of the exit summary: with `flush_on_exit` on, main's whole
+    /// transcript as Fullscreen Mode lays it out. Empty otherwise, and for a root with no turns,
+    /// which leaves nothing behind.
+    pub(crate) fn exit_transcript(&mut self) -> Vec<ratatui::text::Line<'static>> {
+        if self.writes_scrollback() {
+            return Vec::new();
+        }
+        self.read_terminal_size();
+        self.agent.borrow_mut().pin_root();
+        let flushes = self.root().is_some_and(|root| {
+            let config = root.live().config();
+            !root.is_root_without_turns() && config.is_some_and(|config| config.saved.flush_on_exit)
+        });
+        if !flushes {
+            return Vec::new();
+        }
+        self.component_mut::<Transcript>(Id::Transcript)
+            .map(Transcript::exit_rows)
+            .unwrap_or_default()
+    }
+
     fn run_loop(&mut self) -> io::Result<()> {
         self.insert_startup_banner_once();
         self.request_git_probe();

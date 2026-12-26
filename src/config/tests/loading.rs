@@ -884,3 +884,19 @@ fn a_credential_that_is_not_an_environment_variable_name_is_rejected_without_ech
         assert!(value.trim().is_empty() || !err.contains(value), "{err}");
     }
 }
+
+#[test]
+fn flush_on_exit_is_read_from_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "flush_on_exit = true\n").unwrap();
+
+    let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
+
+    assert!(loaded.saved.flush_on_exit);
+}
+
+#[test]
+fn flush_on_exit_must_be_a_boolean() {
+    assert!(toml::from_str::<Config>(r#"flush_on_exit = "yes""#).is_err());
+}
