@@ -1,6 +1,6 @@
 //! What ends a Responses and a Chat Completions request, for the projections the real loop makes.
-//! Some providers refuse a request that ends with the assistant's text, so the checklist message
-//! closes one even without todos. Nothing else ends a request with it then.
+//! Some providers refuse a request that ends with the assistant's text or reasoning, so the
+//! checklist message closes one even without todos. Nothing else ends a request with it then.
 
 use super::*;
 use crate::agent::agent_loop::{LoopConfig, run_agent_loop};
@@ -8,7 +8,7 @@ use crate::agent::live_session::attach::{FeedHandle, Start};
 use crate::agent::live_session::{LiveSession, StartupSessionMode};
 use crate::agent::protocol::{Action, Command};
 use crate::agent::tools::workspace_tools;
-use crate::agent::types::{Session, UserTurnStatus};
+use crate::agent::types::{Item, ReasoningItemStatus, Session, UserTurnStatus};
 use crate::config::ToolLimits;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::CallScope;
@@ -60,6 +60,30 @@ struct Call {
 impl Call {
     fn emit(&self, event: ProviderEvent) {
         self.events.send(event).unwrap();
+    }
+
+    /// Claude's or another model's finished thought.
+    fn think(&self) {
+        self.emit(ProviderEvent::ReasoningStarted { provider_id: None });
+        self.emit(ProviderEvent::ReasoningDone(ProviderReasoningItem {
+            provider_id: Some("rs_1".into()),
+            summaries: vec!["a thought".into()],
+            content: Vec::new(),
+            encrypted_content: Some("encrypted".into()),
+        }));
+    }
+
+    /// The Responses request ends with the checklist message, straight after the reasoning.
+    fn assert_closed_after_reasoning(&self) {
+        let [.., before, last] = self.responses.as_slice() else {
+            panic!("{:?}", self.responses);
+        };
+        assert_eq!(before["type"], "reasoning", "{:?}", self.responses);
+        assert!(
+            last.to_string()
+                .contains("from Miso, not a message from the user"),
+            "{last}"
+        );
     }
 
     fn reply(&self, text: &str) {
@@ -137,14 +161,14 @@ impl Loop {
         });
     }
 
-    async fn until(&self, pred: impl Fn(&Session) -> bool) {
+    async fn until(&self, pred: impl Fn(&Session) -> bool) -> Session {
         tokio::time::timeout(PATIENCE, async {
             loop {
                 let mut attached = self.feed.attach(None).await.unwrap();
                 if let Start::Snapshot { session, .. } = &attached.start
                     && pred(session)
                 {
-                    return;
+                    return (**session).clone();
                 }
                 let _ = attached.recv().await;
             }
@@ -241,10 +265,58 @@ async fn text_after_a_tool_call_leaves_the_same() {
 }
 
 #[tokio::test]
+async fn a_reply_stopped_after_a_thought_with_a_prompt_queued_leaves_the_same() {
+    let mut session = Loop::start();
+    session.submit("one");
+    let first = session.call().await;
+    session.submit("two");
+    session.queued().await;
+    first.think();
+    let turn_id = session
+        .until(|s| {
+            s.turns()
+                .iter()
+                .filter_map(|turn| turn.as_assistant())
+                .flat_map(|turn| turn.items())
+                .any(|item| {
+                    matches!(&**item, Item::Reasoning(reasoning)
+                        if reasoning.status() == ReasoningItemStatus::Completed)
+                })
+        })
+        .await
+        .current_turn_id();
+    session.send(Action::Cancel { turn_id });
+
+    session.call().await.assert_closed_after_reasoning();
+}
+
+#[tokio::test]
+async fn reasoning_after_a_tool_call_leaves_the_same() {
+    let mut session = Loop::start();
+    session.submit("go");
+    let first = session.call().await;
+    first.emit(ProviderEvent::ToolCallStarted {
+        item_id: "item".into(),
+        call_id: "call".into(),
+        name: "read".into(),
+    });
+    first.emit(ProviderEvent::ToolCallArgumentsDone {
+        item_id: "item".into(),
+        arguments: r#"{"path":"notes.txt"}"#.into(),
+    });
+    first.think();
+    first.emit(DONE);
+
+    session.call().await.assert_closed_after_reasoning();
+}
+
+#[tokio::test]
 async fn a_shell_command_after_a_finished_reply_ends_with_its_call_and_output() {
     let mut session = Loop::start();
     session.submit("one");
-    session.call().await.reply("answer one");
+    let first = session.call().await;
+    first.think();
+    first.reply("answer one");
     session
         .until(|s| !s.has_submitting_user_turn() && !s.has_active_assistant_turn())
         .await;
