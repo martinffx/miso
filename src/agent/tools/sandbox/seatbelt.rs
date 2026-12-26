@@ -136,7 +136,8 @@ fn filters(kind: &str, paths: &[PathBuf]) -> Result<Vec<String>, NonUtf8Path> {
 }
 
 /// An SBPL regex filter matching `path` and everything under it. The path is regex-escaped, so
-/// metacharacters in it (`.`, `+`) match themselves; inside `#"..."` only `"` needs a backslash.
+/// metacharacters in it (`.`, `+`) match themselves, and the regex is then written as an ordinary
+/// string: a raw `#"..."` literal cannot hold a `"`.
 fn protected_regex(path: &Path) -> Result<String, NonUtf8Path> {
     let text = path
         .to_str()
@@ -148,12 +149,11 @@ fn protected_regex(path: &Path) -> Result<String, NonUtf8Path> {
                 out.push('\\');
                 out.push(ch);
             }
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
             other => out.push(other),
         }
     }
-    Ok(format!(r#"(regex #"^{out}(/.*)?$")"#))
+    let regex = format!("^{out}(/.*)?$");
+    Ok(format!("(regex {})", quoted(Path::new(&regex))?))
 }
 
 /// A path as an SBPL double-quoted string.

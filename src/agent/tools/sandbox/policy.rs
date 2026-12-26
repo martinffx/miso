@@ -1,5 +1,6 @@
 //! The sandbox policy: the paths a sandboxed Shell Call may write or must not touch.
 
+use super::repo::{Repo, protect_hooks, read_link_file};
 use crate::config::DirectoryTrust;
 use crate::project::ClientEnv;
 use std::io;
@@ -14,8 +15,9 @@ const HOME_WRITE_FILES: &[&str] = &[
     ".cargo/.global-cache",
     ".cargo/.global-cache-journal",
 ];
-/// Symlinks followed along a Protected Path before giving up, as many as Linux follows.
-const MAX_LINKS: usize = 40;
+/// Symlinks followed along a Protected Path or a hooks folder before giving up, as many as Linux
+/// follows (macOS follows 32).
+pub(super) const MAX_LINKS: usize = 40;
 /// Credentials a sandboxed call can neither read nor write.
 const HOME_SECRETS: &[&str] = &[
     ".ssh",
@@ -52,6 +54,8 @@ pub(crate) struct SandboxPolicy {
     root: PathBuf,
     trust: DirectoryTrust,
     write_roots: Vec<PathBuf>,
+    /// The repo's other checkouts among the write roots.
+    checkouts: Vec<PathBuf>,
     write_files: Vec<PathBuf>,
     secrets: Vec<Secret>,
     runtime_dir: Option<PathBuf>,
@@ -62,8 +66,10 @@ impl SandboxPolicy {
     /// Builds the policy from the Workspace Root, the Client Environment's HOME, TMPDIR and
     /// XDG_RUNTIME_DIR, the directory of Miso's auth file and the Daemon's runtime dir (its socket and lock,
     /// masked like a secret; the caller resolves it). Reads the filesystem to canonicalize and
-    /// tag paths, and the Workspace Root's `.git` to find its Protected Paths; never the process
-    /// environment. An Untrusted root gets a read-only policy: no write roots, write files or
+    /// tag paths, and the Workspace Root's `.git` to find its Protected Paths. A Trusted root
+    /// in a git checkout also gets every checkout of its repo as a write root, each with its own
+    /// Protected Paths, and the repo's hooks folders are protected (see `repo`, which runs
+    /// `git config` with the Client's config sources). An Untrusted root gets a read-only policy: no write roots, write files or
     /// Protected Paths (with nothing writable there is nothing to protect), but the secrets and
     /// the runtime dir stay masked. Each backend adds a private temp dir per call
     /// and drops the network (see `Run::command`).
@@ -87,8 +93,6 @@ impl SandboxPolicy {
         if cfg!(target_os = "macos") {
             write_roots.extend(in_home("Library/Caches"));
         }
-        let write_roots = prune_nested(write_roots.iter().map(|path| canonical_lenient(path)));
-
         let write_files = dedup(
             HOME_WRITE_FILES
                 .iter()
@@ -107,9 +111,21 @@ impl SandboxPolicy {
             .collect();
 
         let runtime_dir = env_path(env, "XDG_RUNTIME_DIR").and_then(|dir| dir.canonicalize().ok());
+        let mut checkouts = Vec::new();
         let (write_roots, write_files, protected) = match trust {
             DirectoryTrust::Trusted => {
-                let protected = ProtectedPaths::of(&root);
+                let repo = Repo::of(&root, home.as_deref(), env);
+                write_roots.extend(repo.checkouts.iter().cloned());
+                let write_roots =
+                    prune_nested(write_roots.iter().map(|path| canonical_lenient(path)));
+                let mut protected = ProtectedPaths::of(&root);
+                for checkout in &repo.checkouts {
+                    protected.merge(ProtectedPaths::of(checkout));
+                }
+                for hooks in &repo.hooks {
+                    protect_hooks(&mut protected, hooks, &write_roots);
+                }
+                checkouts = repo.checkouts;
                 (write_roots, write_files, protected)
             }
             DirectoryTrust::Untrusted => Default::default(),
@@ -119,6 +135,7 @@ impl SandboxPolicy {
             root,
             trust,
             write_roots,
+            checkouts,
             write_files,
             secrets,
             runtime_dir,
@@ -140,6 +157,7 @@ impl SandboxPolicy {
             root: root.into(),
             trust: DirectoryTrust::Trusted,
             write_roots: paths(write_roots),
+            checkouts: Vec::new(),
             write_files: paths(write_files),
             secrets: secrets
                 .iter()
@@ -172,6 +190,20 @@ impl SandboxPolicy {
     pub(crate) fn with_write_root_for_test(mut self, path: PathBuf) -> Self {
         self.write_roots.push(path);
         self
+    }
+
+    /// `self` without the missing Protected Paths of checkouts removed since it was built:
+    /// bubblewrap would fail every call for want of a mount point, or, for one inside another write
+    /// root, make the folder again.
+    pub(crate) fn without_removed_checkouts(&self) -> Self {
+        let mut policy = self.clone();
+        policy.protected.absent_dirs.retain(|path| {
+            !self
+                .checkouts
+                .iter()
+                .any(|checkout| path.starts_with(checkout) && !checkout.is_dir())
+        });
+        policy
     }
 
     /// The canonical Workspace Root.
@@ -257,10 +289,8 @@ impl ProtectedPaths {
     fn add_named(&mut self, path: &Path) {
         let walk = walk(path);
         self.add_links(walk.links);
-        if let Some(missing) = walk.missing
-            && !self.absent_dirs.contains(&missing)
-        {
-            self.absent_dirs.push(missing);
+        if let Some(missing) = walk.missing {
+            self.add_absent(missing);
         }
         if std::fs::symlink_metadata(path).is_ok() {
             self.add_present(path.to_path_buf());
@@ -271,9 +301,7 @@ impl ProtectedPaths {
     /// stay writable, such as `/tmp` on macOS.
     fn add_links(&mut self, links: Vec<PathBuf>) {
         for link in links {
-            if !self.links.contains(&link) {
-                self.links.push(link);
-            }
+            self.add_link(link);
         }
     }
 
@@ -313,15 +341,34 @@ impl ProtectedPaths {
         })
     }
 
-    fn add_present(&mut self, path: PathBuf) {
+    fn merge(&mut self, other: Self) {
+        for path in other.present {
+            push_new(&mut self.present, path);
+        }
+        for path in other.links {
+            self.add_link(path);
+        }
+        for path in other.absent_dirs {
+            self.add_absent(path);
+        }
+    }
+
+    pub(super) fn add_absent(&mut self, path: PathBuf) {
+        push_new(&mut self.absent_dirs, path);
+    }
+
+    /// Protects a link itself, not what it points at.
+    pub(super) fn add_link(&mut self, path: PathBuf) {
+        push_new(&mut self.links, path);
+    }
+
+    pub(super) fn add_present(&mut self, path: PathBuf) {
         let canonical = path.canonicalize().ok();
         if canonical.as_ref() != Some(&path) {
-            self.add_links(vec![path]);
+            self.add_link(path);
         }
-        if let Some(real) = canonical
-            && !self.present.contains(&real)
-        {
-            self.present.push(real);
+        if let Some(real) = canonical {
+            push_new(&mut self.present, real);
         }
     }
 
@@ -336,8 +383,14 @@ impl ProtectedPaths {
     }
 }
 
+fn push_new(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    if !paths.contains(&path) {
+        paths.push(path);
+    }
+}
+
 /// The target of a `.git` file's `gitdir:` line, which need not exist.
-fn gitdir_target(git_file: &Path, root: &Path) -> Option<PathBuf> {
+pub(super) fn gitdir_target(git_file: &Path, root: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(git_file).ok()?;
     let target = text.lines().find_map(|line| line.strip_prefix("gitdir:"))?;
     Some(root.join(target.trim()))
@@ -398,9 +451,9 @@ fn canonical_name(path: &Path) -> Option<PathBuf> {
 
 /// The canonical git common dir of a gitdir that names one in its `commondir` file (a linked
 /// worktree), which is not the gitdir itself.
-fn common_dir(gitdir: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
-    gitdir.join(text.trim()).canonicalize().ok()
+pub(super) fn common_dir(gitdir: &Path) -> Option<PathBuf> {
+    let target = read_link_file(&gitdir.join("commondir"))?;
+    gitdir.join(target).canonicalize().ok()
 }
 
 /// The Client Environment's variables that name a non-empty path.

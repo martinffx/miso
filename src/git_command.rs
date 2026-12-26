@@ -21,14 +21,22 @@ pub(crate) fn run_git_with_timeout(
     timeout: Duration,
 ) -> Option<Output> {
     let mut command = Command::new("git");
-    command.args(["--git-dir=.git", "--work-tree=."]).args(args);
-    let mut child = command
+    command
+        .args(["--git-dir=.git", "--work-tree=."])
+        .args(args)
         .current_dir(root)
         // git's output is parsed, so pin its language; and never take the index lock
         // from a background poll, which could fail a git command the user runs.
         .env("LC_ALL", "C")
         .env("LANGUAGE", "C")
-        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    output_with_timeout(command, timeout)
+}
+
+/// Runs `command` with no input, killing it if it outlives `timeout`: its status and stdout, or
+/// `None` when it could not be spawned or timed out.
+pub(crate) fn output_with_timeout(mut command: Command, timeout: Duration) -> Option<Output> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

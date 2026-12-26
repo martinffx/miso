@@ -17,6 +17,9 @@ fn enabled() -> bool {
 
 use crate::agent::tools::sandbox::target_dir;
 
+/// The other checkouts of the root's repo and its hooks folder.
+mod repo;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Run {
     Sandboxed,
@@ -129,7 +132,10 @@ impl Rig {
             run == Run::Unsandboxed || self.sandbox.active_mode() == Some(ActiveMode::Prompt);
         assert_eq!(gate.request.approval.is_some(), gated);
         gate.decision.send(Ok(())).unwrap();
-        let output = task.await.unwrap().expect("the call completes");
+        let output = task
+            .await
+            .unwrap()
+            .unwrap_or_else(|error| panic!("the call completes: {error:?}"));
         let data = *output.data.unwrap();
         (
             data["exit_code"].as_i64().unwrap_or(-1),
