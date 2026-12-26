@@ -34,19 +34,22 @@ impl SandboxMode {
     pub(super) fn lenient(raw: Option<&str>) -> Self {
         raw.and_then(Self::parse).unwrap_or_default()
     }
+}
 
-    /// Warns about a `[sandbox]` value that names no mode, which `lenient` reads as `On`. Called
-    /// by the config load only, so a save or a re-read of the file does not repeat it.
-    pub(super) fn warn_unknown(table: &toml::Table) {
-        let Some(sandbox) = table.get("sandbox") else {
-            return;
-        };
-        // A `sandbox` that is not a table names no mode either.
-        let Some(value) = sandbox.as_table().map_or(Some(sandbox), |t| t.get("mode")) else {
-            return;
-        };
-        if value.as_str().and_then(Self::parse).is_none() {
-            tracing::warn!("unknown sandbox mode {value}; using 'on'");
+/// The `[sandbox]` table as written. Loading it type-checks the section; the mode itself is read
+/// through Saved Defaults.
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct RawSandbox {
+    mode: Option<String>,
+}
+
+impl RawSandbox {
+    /// Warns about a `mode` that names no mode, which `lenient` reads as `On`. A save runs
+    /// the load checks, so it warns too; a re-read of the Saved Defaults does not.
+    pub(super) fn warn_unknown(&self) {
+        let unknown = |raw: &&str| SandboxMode::parse(raw).is_none();
+        if let Some(raw) = self.mode.as_deref().filter(unknown) {
+            tracing::warn!("unknown sandbox mode '{raw}'; using 'on'");
         }
     }
 }

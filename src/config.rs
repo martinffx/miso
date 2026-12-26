@@ -340,6 +340,8 @@ struct RawConfig {
     #[serde(default, rename = "auto_approval")]
     _auto_approval: bool,
     #[serde(default)]
+    sandbox: sandbox::RawSandbox,
+    #[serde(default)]
     spinner_verbs: spinner_verbs::RawSpinnerVerbs,
     #[serde(default = "default_claude_code_prompt")]
     claude_code_prompt: bool,
@@ -376,6 +378,7 @@ impl Config {
             let model: ModelId = raw.parse().map_err(|err: ModelIdError| err.to_string())?;
             known_model_provider(&model, &providers)?;
         }
+        raw.sandbox.warn_unknown();
         Ok(Self {
             theme: raw.theme,
             log_level: raw.log_level,

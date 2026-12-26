@@ -26,6 +26,12 @@ fn each_mode_parses() {
     }
 }
 
+#[test]
+fn a_wrongly_typed_sandbox_section_is_an_error() {
+    assert!(toml::from_str::<Config>(r#"sandbox = "prompt""#).is_err());
+    assert!(toml::from_str::<Config>("[sandbox]\nmode = 5").is_err());
+}
+
 #[derive(Clone, Default)]
 struct LogWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
