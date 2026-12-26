@@ -278,6 +278,33 @@ fn an_absent_dir_is_mounted_only_where_it_could_be_created() {
     assert!(!args.iter().any(|arg| arg == "/r/.miso/git"), "{args:?}");
 }
 
+/// `bwrap` cannot mount on a symlink: the call would abort once the target exists.
+#[test]
+fn a_linked_git_dir_is_mounted_by_its_target_only() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let (root, real) = (base.join("repo"), base.join("realgit"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, root.join(".git")).unwrap();
+    let dir = root.to_str().unwrap();
+    let policy = SandboxPolicy::for_test(dir, &[dir], &[], &[], None)
+        .with_protected_for_test(ProtectedPaths::of(&root));
+
+    let args = strings(&argv(
+        &policy,
+        None,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "true".as_ref(),
+    ));
+
+    let real = real.to_str().unwrap();
+    position(&args, &["--ro-bind-try", real, real]);
+    let link = root.join(".git").display().to_string();
+    assert!(!args.contains(&link), "{args:?}");
+}
+
 #[test]
 fn the_command_is_one_argument_after_the_separator() {
     let policy = SandboxPolicy::for_test("/r", &["/r"], &[], &[], None);

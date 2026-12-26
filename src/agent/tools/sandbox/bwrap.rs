@@ -41,9 +41,10 @@ pub(crate) fn argv(
 
     // Protected Paths are read-only over the binds above. `-try`: one removed since the policy
     // was built must not abort every call. A missing one gets an empty read-only directory, so
-    // creating it fails. `bwrap` can only make that mount point under a write root, and would
-    // abort the call elsewhere (`/` or a Protected Path is read-only), where the command can't
-    // create it either.
+    // creating it fails. `bwrap` would abort the call making that mount point outside a write
+    // root (`/` or a Protected Path is read-only), where the command can't create it either.
+    // Under a write root it can usually, not always, be made: a missing write root, or a parent
+    // that is a dangling link, still aborts the call (ADR-0018 records it).
     let protected = policy.protected();
     for path in protected.present() {
         push(&["--ro-bind-try".as_ref(), path.as_os_str(), path.as_os_str()]);
