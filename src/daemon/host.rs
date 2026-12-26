@@ -54,7 +54,7 @@ pub(crate) struct HostInputs<'a> {
 }
 
 /// What a Client is told about the Sandbox a root runs under.
-fn sandbox_status(sandbox: &ShellSandbox) -> SandboxStatus {
+pub(super) fn sandbox_status(sandbox: &ShellSandbox) -> SandboxStatus {
     match sandbox {
         ShellSandbox::Off => SandboxStatus::Off,
         ShellSandbox::Unavailable(reason) => SandboxStatus::Unavailable(reason.clone()),

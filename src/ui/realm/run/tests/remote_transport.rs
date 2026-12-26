@@ -7,10 +7,14 @@ use crate::agent::types::{LiveChange, RunOutcome};
 use crate::client::Inbound;
 use crate::git_snapshot::GitSnapshot;
 use crate::project::SessionOrigin;
-use crate::protocol::{OpenParams, OpenStart, ServerMessage, Snapshot, Update};
+use crate::protocol::{
+    OpenParams, OpenStart, SandboxBackend, SandboxStatus, ServerMessage, ServerResult, Snapshot,
+    Update,
+};
 use crate::session_store::log::LogLine;
 use crate::ui::store::agent::remote::fake::FakeConnection;
 use crate::ui::store::agent::{AgentStore, mode};
+use crate::ui::store::screen::PromptKind;
 use crate::ui::store::test_support::{accepted, child_with_outcome};
 use crate::ui::store::ui::UiAction;
 
@@ -31,6 +35,7 @@ fn a_frame_folds_what_the_daemon_sent_into_the_session_it_shows() {
         children: Vec::new(),
         mcp: None,
         project_servers: None,
+        sandbox: None,
     };
     let mut opts = RuntimeOpts::test(UiTheme::default()).with_terminal(FakeTerminal {
         screen_height: Some(24),
@@ -69,12 +74,15 @@ fn runtime_over(root: Session) -> (Runtime<FakeTerminal>, FakeConnection) {
         children: Vec::new(),
         mcp: None,
         project_servers: None,
+        sandbox: None,
     };
     let mut opts = RuntimeOpts::test(UiTheme::default()).with_terminal(FakeTerminal {
         screen_height: Some(24),
         ..Default::default()
     });
     opts.agent = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
+    opts.selection_metadata.workspace_root = PathBuf::from("/work");
+    opts.selection_metadata.home = Some(PathBuf::from("/home/me"));
     (Runtime::new_test_over(opts).unwrap(), wire)
 }
 
@@ -294,6 +302,7 @@ fn clear_to_a_fresh_root(runtime: &mut Runtime<FakeTerminal>, wire: &FakeConnect
             children: Vec::new(),
             mcp: None,
             project_servers: None,
+            sandbox: None,
         })),
     }));
     runtime.draw();
@@ -368,6 +377,7 @@ fn reconnects_to(wire: &FakeConnection, root: &Session) {
         children: Vec::new(),
         mcp: None,
         project_servers: None,
+        sandbox: None,
     }));
 }
 
@@ -428,4 +438,54 @@ fn a_restart_on_a_root_without_turns_reconnects_to_a_new_root_and_the_tui_stays(
         Some(fresh.id()),
         "the store follows the new root"
     );
+}
+
+fn answered(wire: &FakeConnection, result: ServerResult) {
+    let id = wire.sent().last().expect("a call was sent").id;
+    wire.arrive(Inbound::Message(ServerMessage::ok(id, result)));
+}
+
+/// `/clear`, its reply, and the Snapshot the Daemon answers the attach to the fresh root with.
+fn clear(
+    runtime: &mut Runtime<FakeTerminal>,
+    wire: &FakeConnection,
+    sandbox: Option<SandboxStatus>,
+) {
+    runtime.submit_composer("/clear".into());
+    let fresh = Session::default();
+    let outcome = Outcome::NewSession {
+        session_id: Some(fresh.id()),
+    };
+    answered(wire, ServerResult::Reply(accepted(outcome)));
+    runtime.draw();
+    let snapshot = Snapshot {
+        sandbox,
+        ..Snapshot::of(0, fresh, Vec::new())
+    };
+    answered(wire, ServerResult::Snapshot(Box::new(snapshot)));
+    runtime.draw();
+}
+
+#[test]
+fn a_clear_that_turns_the_sandbox_active_asks_about_an_undecided_folder_once() {
+    let (mut runtime, wire) = runtime_over(Session::default());
+    runtime.draw();
+    let on = Some(SandboxStatus::On(SandboxBackend::Seatbelt));
+
+    clear(&mut runtime, &wire, Some(SandboxStatus::Off));
+    clear(&mut runtime, &wire, None);
+    assert_eq!(runtime.screen().prompt, None);
+
+    clear(&mut runtime, &wire, on.clone());
+    assert_eq!(runtime.screen().prompt, Some(PromptKind::Trust));
+
+    runtime.ui.borrow_mut().dispatch(UiAction::CloseTrust);
+    clear(&mut runtime, &wire, on);
+    assert_eq!(runtime.screen().prompt, None);
+    clear(&mut runtime, &wire, None);
+    runtime.submit_composer("/trust".into());
+    runtime.draw();
+    let text = screen(&runtime);
+    assert!(text.contains("Trust this folder?"), "{text}");
+    assert!(!text.contains("No sandbox is active"), "{text}");
 }

@@ -557,6 +557,7 @@ async fn a_subagent_whose_feed_does_not_fold_attaches_again_and_the_thread_goes_
         }],
         mcp: None,
         project_servers: None,
+        sandbox: None,
     });
     child.end(&mut open.conn, done());
     open.tell("marker");

@@ -20,7 +20,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
-use super::host::{Host, LoadedReload};
+use super::host::{self, Host, LoadedReload};
 use crate::agent::agent_loop::RootClose;
 use crate::agent::live_session::attach::FeedHandle;
 use crate::agent::live_session::{LiveSessionError, StartupSessionMode, resolve_stored_model};
@@ -33,7 +33,7 @@ use crate::agent::types::CallSettings;
 use crate::agent::workspace_scope::ReadRoot;
 use crate::config::{TrustStanding, home_of};
 use crate::project::{ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths};
-use crate::protocol::{Catalogs, OpenStart, SessionEntry};
+use crate::protocol::{Catalogs, OpenStart, SandboxStatus, SessionEntry};
 use crate::session_store::{SessionStore, SessionStoreError};
 use crate::startup::{Startup, StartupError, resolve_startup};
 
@@ -422,6 +422,11 @@ impl Attached {
     pub(crate) fn catalogs(&self) -> Catalogs {
         let Running { context, sandbox } = self.seat.0.running();
         self.registry.0.host.catalogs(&context, &sandbox)
+    }
+
+    /// What the Client is told about the root's Sandbox, as in `catalogs`.
+    pub(crate) fn sandbox_status(&self) -> SandboxStatus {
+        host::sandbox_status(&self.seat.0.running().sandbox)
     }
 
     /// Follows the root without a command to its loop.

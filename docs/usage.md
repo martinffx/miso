@@ -389,7 +389,8 @@ that reason and never offers always allow. No rule or `/auto` approves it.
 #### Folder trust
 
 The write roots above apply only to a trusted folder. A folder with no saved decision
-is untrusted, and Miso asks "Trust this folder?" at startup when a sandbox is active.
+is untrusted, and Miso asks "Trust this folder?" at startup when a sandbox is active, or
+on `/clear` when that turns the sandbox on.
 In an untrusted folder the sandbox is read-only for shell calls: nothing is writable,
 not the folder, the shared `/tmp` or your `TMPDIR`, and a write needs an `unsandboxed`
 request. The one exception is a private temp dir: each call gets a fresh, empty one,

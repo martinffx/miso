@@ -666,6 +666,40 @@ async fn a_clear_after_the_trust_answer_gives_the_fresh_root_git() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_clear_after_the_sandbox_mode_is_saved_attaches_with_the_fresh_roots_status() {
+    use crate::config::{SandboxMode, Setting};
+    use crate::protocol::SandboxStatus;
+    let f = Fixture::new(instant("hi")).await;
+    let (mut client, old) = f.open(OpenStart::New).await;
+    let save = Action::SetSetting(Setting::SandboxMode(SandboxMode::On));
+    let reply = client.request(old, save).await;
+    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    let probe = f.probe(old).await;
+    until_session(&probe, |session| {
+        session
+            .live()
+            .config()
+            .is_some_and(|config| config.saved.sandbox_mode == SandboxMode::On)
+    })
+    .await;
+    drop(probe);
+    let before = client.attach_snapshot(old).await;
+
+    let (fresh, _) = cleared(&f, &mut client, old).await;
+    let after = client.attach_snapshot(fresh).await;
+
+    // The old root keeps the Sandbox it started with; the fresh one runs the saved mode.
+    assert_eq!(before.sandbox, Some(SandboxStatus::Off));
+    assert!(
+        !matches!(after.sandbox, None | Some(SandboxStatus::Off)),
+        "{:?}",
+        after.sandbox
+    );
+    client.leave().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_clear_keeps_the_saved_model_and_mode() {
     use crate::config::Setting;
     let f = Fixture::new(instant("hi")).await;

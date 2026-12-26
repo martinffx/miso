@@ -91,6 +91,7 @@ impl Conn {
                 children: Vec::new(),
                 mcp: None,
                 project_servers: None,
+                sandbox: None,
             })),
         ));
     }

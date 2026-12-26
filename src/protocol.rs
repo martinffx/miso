@@ -47,7 +47,9 @@ pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BU
 /// the field it does not know, so it never shows the MCP servers of a root. The same release must
 /// cover `Snapshot::project_servers`: an older Client ignores the field and never asks whether to
 /// start a repo's servers, and it ignores the `LiveChange::ProjectServers` that replaces or clears
-/// it. The same release must cover `Action::RemoveSessionMcpRule` and
+/// it. The same release must cover
+/// `Snapshot::sandbox`: an older Client ignores the field and keeps the Sandbox status it opened
+/// with after `/clear`. The same release must cover `Action::RemoveSessionMcpRule` and
 /// `PermissionsOverview::config_mcp`: an older Daemon answers the action `InvalidParams`, so the
 /// Client settles the request as refused and the Session MCP Rule stays, and an older Client
 /// ignores the field and never lists the Config MCP Rules. The same release must cover

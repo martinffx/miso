@@ -43,6 +43,7 @@ fn snapshot(script: &Script) -> Snapshot {
         children: Vec::new(),
         mcp: None,
         project_servers: None,
+        sandbox: None,
     }
 }
 

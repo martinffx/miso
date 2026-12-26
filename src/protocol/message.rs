@@ -317,6 +317,11 @@ pub struct Snapshot {
     /// is nothing to answer, and from a Daemon that predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_servers: Option<std::sync::Arc<ProjectServersSummary>>,
+    /// The Sandbox the root runs under. Per root, so a Client that opens a fresh root with
+    /// `/clear`, or reopens one after a lost connection, learns it. Absent from a Daemon that
+    /// predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

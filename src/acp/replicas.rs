@@ -88,6 +88,7 @@ impl Replicas {
             children,
             mcp: _,
             project_servers: _,
+            sandbox: _,
         } = snapshot;
         let session = live
             .iter()
