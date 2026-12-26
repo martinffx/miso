@@ -45,7 +45,8 @@ pub(crate) struct Secret {
 }
 
 /// What a sandboxed Shell Call may write, and what it must not read or write.
-/// Every path is canonical (or canonical up to its deepest existing ancestor).
+/// Every path is canonical (or canonical up to its deepest existing ancestor), the Protected
+/// Paths' `links` apart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SandboxPolicy {
     root: PathBuf,
@@ -217,6 +218,11 @@ impl SandboxPolicy {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ProtectedPaths {
     present: Vec<PathBuf>,
+    /// Protected Paths that are not their own canonical form: symlinks, dangling or not (on a
+    /// case-insensitive volume, also a name spelt in another case). Apart from `present` because
+    /// `bwrap` must never be given a symlink: depending on its version, a bind on one lands on the
+    /// target or aborts the call.
+    links: Vec<PathBuf>,
     absent_dirs: Vec<PathBuf>,
 }
 
@@ -255,7 +261,7 @@ impl ProtectedPaths {
         paths
     }
 
-    /// Paths that exist, each also by its canonical target when it is a symlink.
+    /// Paths that exist, by their canonical form: none is a symlink.
     pub(crate) fn present(&self) -> &[PathBuf] {
         &self.present
     }
@@ -268,10 +274,15 @@ impl ProtectedPaths {
 
     /// Whether `path` is a Protected Path or lies under one.
     pub(crate) fn contains(&self, path: &Path) -> bool {
+        self.named().any(|protected| path.starts_with(protected))
+    }
+
+    /// Every path a Protected Path goes by: `present`, the links to them and `absent_dirs`.
+    pub(crate) fn named(&self) -> impl Iterator<Item = &PathBuf> {
         self.present
             .iter()
+            .chain(&self.links)
             .chain(&self.absent_dirs)
-            .any(|protected| path.starts_with(protected))
     }
 
     /// Whether the first component of `relative` (a path under the Workspace Root) is `.git` or
@@ -287,11 +298,14 @@ impl ProtectedPaths {
     }
 
     fn add_present(&mut self, path: PathBuf) {
-        let canonical = path.canonicalize().ok().filter(|real| *real != path);
-        for path in std::iter::once(path).chain(canonical) {
-            if !self.present.contains(&path) {
-                self.present.push(path);
-            }
+        let canonical = path.canonicalize().ok();
+        if canonical.as_ref() != Some(&path) && !self.links.contains(&path) {
+            self.links.push(path);
+        }
+        if let Some(real) = canonical
+            && !self.present.contains(&real)
+        {
+            self.present.push(real);
         }
     }
 
@@ -300,6 +314,7 @@ impl ProtectedPaths {
         let paths = |paths: &[&str]| paths.iter().map(PathBuf::from).collect();
         Self {
             present: paths(present),
+            links: Vec::new(),
             absent_dirs: paths(absent_dirs),
         }
     }

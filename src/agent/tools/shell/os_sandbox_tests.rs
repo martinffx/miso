@@ -594,8 +594,8 @@ async fn git_init_fails_sandboxed_in_a_root_without_a_git_dir() {
     assert!(!rig.root.join(".git/hooks/h").exists());
 }
 
-/// A Rig whose root's `.git` is a symlink to the missing `target`.
-fn dangling_git_rig(target: &std::path::Path) -> (tempfile::TempDir, Rig) {
+/// A Rig whose root's `.git` is a symlink to `target`, which need not exist.
+fn git_link_rig(target: &std::path::Path) -> (tempfile::TempDir, Rig) {
     let base = target_dir();
     let root = base.path().canonicalize().unwrap().join("repo");
     std::fs::create_dir(&root).unwrap();
@@ -613,7 +613,7 @@ async fn a_dangling_git_links_target_cannot_be_created() {
         .tempdir_in("/tmp")
         .unwrap();
     let target = holder.path().canonicalize().unwrap().join("repo.git");
-    let (_base, rig) = dangling_git_rig(&target);
+    let (_base, rig) = git_link_rig(&target);
 
     for command in [
         "git init -q".to_owned(),
@@ -641,11 +641,36 @@ async fn a_dangling_git_link_out_of_the_write_roots_does_not_stop_commands() {
     }
     let outside = target_dir();
     let target = outside.path().canonicalize().unwrap().join("repo.git");
-    let (_base, rig) = dangling_git_rig(&target);
+    let (_base, rig) = git_link_rig(&target);
 
     let (code, _, err) = rig.run("echo x > normal.txt").await;
     assert_eq!(code, 0, "{err}");
     assert!(!target.exists());
+}
+
+#[tokio::test]
+async fn an_absolute_git_link_to_a_directory_leaves_commands_working() {
+    if !enabled() {
+        return;
+    }
+    // Under /tmp, a write root, so only the protection stops a write into the target.
+    let holder = tempfile::Builder::new()
+        .prefix("ml")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let target = holder.path().canonicalize().unwrap().join("repo.git");
+    std::fs::create_dir(&target).unwrap();
+    let (_base, rig) = git_link_rig(&target);
+
+    for _ in 0..2 {
+        let (code, _, err) = rig.run("echo x > normal.txt").await;
+        assert_eq!(code, 0, "{err}");
+    }
+    let (code, _, _) = rig
+        .run(&format!("echo x > '{}/planted'", target.display()))
+        .await;
+    assert_ne!(code, 0);
+    assert!(!target.join("planted").exists());
 }
 
 #[tokio::test]

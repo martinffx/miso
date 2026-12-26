@@ -168,6 +168,31 @@ fn a_missing_git_dir_is_denied_creation_like_a_missing_miso_dir() {
     ));
 }
 
+/// Unlike `bwrap`, the profile names a link as well as where it points.
+#[test]
+fn linked_protected_dirs_are_denied_by_link_and_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let root = base.join("repo");
+    std::fs::create_dir(&root).unwrap();
+    let mut named = Vec::new();
+    for (link, target) in [(".git", "realgit"), (".miso", "realmiso")] {
+        std::fs::create_dir(base.join(target)).unwrap();
+        std::os::unix::fs::symlink(base.join(target), root.join(link)).unwrap();
+        named.extend([root.join(link), base.join(target)]);
+    }
+    let dir = root.to_str().unwrap();
+    let policy = SandboxPolicy::for_test(dir, &[dir], &[], &[], None)
+        .with_protected_for_test(ProtectedPaths::of(&root));
+
+    let profile = profile(&policy);
+
+    for path in named {
+        let regex = protected_regex(&path).unwrap();
+        assert!(profile.contains(&regex), "{regex}\n{profile}");
+    }
+}
+
 #[test]
 fn the_secret_deny_is_omitted_without_secrets() {
     let profile = profile(&policy(&[]));
