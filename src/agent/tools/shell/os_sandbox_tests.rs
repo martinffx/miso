@@ -750,6 +750,41 @@ async fn a_git_link_through_a_dangling_link_leaves_commands_working() {
 }
 
 #[tokio::test]
+async fn a_link_above_a_git_links_target_is_protected_but_not_what_it_points_to() {
+    if !enabled() {
+        return;
+    }
+    // Spelt `/tmp`, itself a link on macOS, so the shared temp dir must stay writable too.
+    let holder = tempfile::Builder::new()
+        .prefix("mm")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let base = target_dir();
+    let root = base.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(holder.path().join("repo.git")).unwrap();
+    std::os::unix::fs::symlink(holder.path(), root.join("store")).unwrap();
+    std::os::unix::fs::symlink("store/repo.git", root.join(".git")).unwrap();
+    let rig = Rig::new(Some(root.clone()), &[]);
+
+    let (code, _, err) = rig.run("echo x > store/normal.txt").await;
+    assert_eq!(code, 0, "{err}");
+    let (code, _, _) = rig.run("echo x > .git/planted").await;
+    assert_ne!(code, 0);
+    // bwrap cannot mount over a link, so on Linux the link itself stays replaceable (ADR-0018).
+    #[cfg(target_os = "macos")]
+    for command in ["rm store", "mv store moved", "ln -sfn /tmp store"] {
+        let (code, _, _) = rig.run(command).await;
+        assert_ne!(code, 0, "{command}");
+        assert_eq!(
+            std::fs::read_link(root.join("store")).unwrap(),
+            holder.path(),
+            "{command}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_untrusted_root_is_read_only_everywhere() {
     if !enabled() {
         return;
