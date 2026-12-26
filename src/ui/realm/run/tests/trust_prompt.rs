@@ -49,6 +49,7 @@ fn started(
         children: Vec::new(),
         mcp: None,
         project_servers: None,
+        sandbox: None,
     };
     let mut opts = RuntimeOpts::test(UiTheme::default()).with_terminal(FakeTerminal {
         screen_height: Some(24),

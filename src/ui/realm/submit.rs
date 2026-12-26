@@ -468,6 +468,7 @@ mod tests {
             children: Vec::new(),
             mcp: None,
             project_servers: None,
+            sandbox: None,
         };
         let open = OpenParams {
             start: OpenStart::New,
@@ -506,6 +507,7 @@ mod tests {
             children: Vec::new(),
             mcp: None,
             project_servers: None,
+            sandbox: None,
         };
         let open = OpenParams {
             start: OpenStart::New,

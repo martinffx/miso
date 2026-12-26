@@ -36,8 +36,8 @@ use crate::git_snapshot::GitSnapshot;
 use crate::identity::Same;
 use crate::protocol::{
     AttachParams, Catalogs, ClientCall, ClientMessage, FilesParams, GitParams, OpenParams,
-    OpenStart, ReloadParams, RequestParams, RpcError, ServerMessage, ServerResult, ShutdownParams,
-    Snapshot, Unfollowable, Update,
+    OpenStart, ReloadParams, RequestParams, RpcError, SandboxStatus, ServerMessage, ServerResult,
+    ShutdownParams, Snapshot, Unfollowable, Update,
 };
 use crate::ui::store::turn::TurnSummary;
 use std::collections::{HashMap, HashSet};
@@ -144,6 +144,8 @@ pub(super) struct Remote {
     reloading: Option<(RequestId, LoadedConfig, ModelNames)>,
     /// A successful `/reload` result waiting for the next frame to apply it.
     reloaded: Option<Reloaded>,
+    /// The root's Sandbox as the latest Snapshot told it, waiting for the next frame.
+    sandbox: Option<SandboxStatus>,
 }
 
 impl std::fmt::Debug for Remote {
@@ -177,6 +179,7 @@ impl Remote {
             notice: None,
             reloading: None,
             reloaded: None,
+            sandbox: None,
         };
         remote.fold_snapshot(snapshot);
         // review-decision: only restorations pending in the first Snapshot are entitled (crash
@@ -349,6 +352,11 @@ impl Remote {
         self.reloaded.take()
     }
 
+    /// Takes the Sandbox a Snapshot told of since the last call.
+    pub(super) fn take_sandbox(&mut self) -> Option<SandboxStatus> {
+        self.sandbox.take()
+    }
+
     fn send_call(&self, id: RequestId, call: ClientCall) -> bool {
         self.connection.send(&ClientMessage { id, call }).is_ok()
     }
@@ -491,6 +499,8 @@ impl Remote {
                         model_names,
                     });
                     self.notice = Some(TurnSummary::Notice("Reloaded".into()));
+                    // Its catalogs are newer than any Snapshot folded before it.
+                    self.sandbox = None;
                 }
             }
             ServerResult::Opened(_)
@@ -629,7 +639,11 @@ impl Remote {
             children,
             mcp,
             project_servers,
+            sandbox,
         } = snapshot;
+        if sandbox.is_some() {
+            self.sandbox = sandbox;
+        }
         for change in &live {
             session = session.apply_live(change);
         }

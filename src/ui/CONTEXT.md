@@ -278,7 +278,7 @@ The prompt in the prompt band opened by `/config`, on the shared Prompt Panel li
 _Avoid_: Config Panel, overlay, page, preferences, settings screen.
 
 **Trust Prompt**:
-The prompt in the prompt band that asks whether the Workspace Root is trusted (Directory Trust); it opens at startup for an undecided root while a Sandbox is active, and with `/trust`.
+The prompt in the prompt band that asks whether the Workspace Root is trusted (Directory Trust); it opens for an undecided root at startup while a Sandbox is active, when the Sandbox turns active in a fresh or reopened root, and with `/trust`.
 _Avoid_: Trust dialog, onboarding screen.
 
 **Project Servers Prompt**:

@@ -37,6 +37,7 @@ pub(super) fn snapshot(root: Session, children: Vec<ChildSnapshot>) -> Snapshot 
         children,
         mcp: None,
         project_servers: None,
+        sandbox: None,
     }
 }
 

@@ -359,6 +359,7 @@ impl LoopFeed {
             children: Vec::new(),
             mcp: None,
             project_servers: None,
+            sandbox: None,
         };
         Self {
             harness,

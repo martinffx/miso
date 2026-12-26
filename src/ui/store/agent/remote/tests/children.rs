@@ -33,6 +33,7 @@ impl World {
                 children,
                 mcp: None,
                 project_servers: None,
+                sandbox: None,
             },
         );
         let world = Self {
@@ -402,6 +403,7 @@ fn a_snapshot_with_children_replaces_the_copies() {
             ],
             mcp: None,
             project_servers: None,
+            sandbox: None,
         })),
     ));
     world.frame();

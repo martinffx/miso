@@ -23,7 +23,7 @@ use crate::ui::realm::components::permissions::PermissionsPanel;
 use crate::ui::realm::components::picker::Picker;
 use crate::ui::realm::components::prompt::{Clock, WallClock};
 use crate::ui::realm::components::status_bar::StatusBar;
-use crate::ui::realm::components::trust_prompt::TrustPrompt;
+use crate::ui::realm::components::trust_prompt::{self, TrustPrompt};
 use crate::ui::realm::git_probe::ProbeSchedule;
 use crate::ui::realm::herdr_status::{self, ProgramStatus};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
@@ -256,12 +256,39 @@ impl<T: MisoTerminal> Runtime<T> {
     fn observe_agent(&mut self) {
         let closed = self.agent.borrow().is_closed();
         self.observe_session();
+        self.follow_sandbox();
         steps::trust_answered(&self.agent, &self.ui);
         if closed {
             self.on_agent_closed();
         }
         self.probe_when_work_ends();
         self.focus_keys(false);
+    }
+
+    /// Follows the Sandbox of a root just attached, as after `/clear`. When it has turned
+    /// active, asks about the folder by the rule of startup. Runs after the root is pinned, whose
+    /// config holds the folder's decision.
+    fn follow_sandbox(&mut self) {
+        let Some(sandbox) = self.agent.borrow_mut().take_sandbox() else {
+            return;
+        };
+        if sandbox == self.selection_metadata.sandbox {
+            return;
+        }
+        let was_active = trust_prompt::sandbox_active(&self.selection_metadata.sandbox);
+        if let Some(trust) = self.component_mut::<TrustPrompt>(Id::Trust) {
+            trust.reload_sandbox(&sandbox);
+        }
+        let metadata = &self.selection_metadata;
+        let standing = trust_prompt::standing(
+            &self.agent.borrow(),
+            &metadata.workspace_root,
+            metadata.home.as_deref(),
+        );
+        if !was_active && trust_prompt::asks_at_startup(&standing, &sandbox) {
+            self.ui.borrow_mut().dispatch(UiAction::OpenTrust);
+        }
+        self.selection_metadata.sandbox = sandbox;
     }
 
     /// The Agent is gone: quit if nothing is left to send, else show the channel-closed error.

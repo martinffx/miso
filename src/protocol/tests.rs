@@ -135,6 +135,11 @@ fn server_messages() -> Vec<ServerMessage> {
             }],
             mcp: None,
             project_servers: None,
+            sandbox: None,
+        })),
+        ServerResult::Snapshot(Box::new(Snapshot {
+            sandbox: Some(SandboxStatus::On(SandboxBackend::Seatbelt)),
+            ..Snapshot::of(1, Session::default(), Vec::new())
         })),
         ServerResult::Shutdown,
         ServerResult::Reply(Reply::Accepted {
@@ -876,4 +881,14 @@ fn auto_approval_action_and_rejection_round_trip() {
     );
     let line = serde_json::to_string(&rejected).unwrap();
     assert_eq!(wire(&ServerMessage::parse(&line).unwrap()), wire(&rejected));
+}
+
+/// A Daemon that predates the field sends none, and a root without one adds nothing to the line.
+#[test]
+fn a_snapshot_without_a_sandbox_status_omits_the_field_and_reads_back_without_one() {
+    let line = serde_json::to_value(Snapshot::of(0, Session::default(), Vec::new())).unwrap();
+
+    assert!(line.get("sandbox").is_none(), "{line}");
+    let read: Snapshot = serde_json::from_value(line).unwrap();
+    assert_eq!(read.sandbox, None);
 }

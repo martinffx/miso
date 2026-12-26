@@ -308,6 +308,7 @@ impl Conn {
                         children,
                         mcp: None,
                         project_servers: None,
+                        sandbox: None,
                     };
                     conn.send(&ServerMessage::ok(
                         id,
@@ -462,6 +463,7 @@ impl Conn {
             children: Vec::new(),
             mcp: None,
             project_servers: None,
+            sandbox: None,
         };
         self.serve_attach(snapshot);
         open

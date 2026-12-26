@@ -8,6 +8,7 @@ use crate::agent::types::{McpState, Session};
 use crate::config::{ModelId, ProjectServersSummary, Setting, SettingKey};
 use crate::file_search::FileReference;
 use crate::git_snapshot::GitSnapshot;
+use crate::protocol::SandboxStatus;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -303,6 +304,11 @@ impl AgentStore {
     /// Takes a successful `/reload` result waiting for the UI to apply.
     pub(crate) fn take_reloaded(&mut self) -> Option<remote::Reloaded> {
         self.remote.take_reloaded()
+    }
+
+    /// Takes the root's Sandbox when a Snapshot has told of it since the last call.
+    pub(crate) fn take_sandbox(&mut self) -> Option<SandboxStatus> {
+        self.remote.take_sandbox()
     }
 
     /// The files of the latest `search_files`, once the Daemon has answered.

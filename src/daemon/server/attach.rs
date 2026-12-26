@@ -31,7 +31,10 @@ pub(super) async fn attach(attached: &Attached) -> Result<(ServerResult, Follow)
         listed.extend(follow.child_snapshot(*child, copy).await?);
     }
     follow.watch(root);
-    let result = ServerResult::Snapshot(Box::new(Snapshot::of(seq, *session, listed)));
+    let result = ServerResult::Snapshot(Box::new(Snapshot {
+        sandbox: Some(attached.sandbox_status()),
+        ..Snapshot::of(seq, *session, listed)
+    }));
     Ok((result, follow))
 }
 
