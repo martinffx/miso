@@ -260,3 +260,12 @@ Corrections approved by the human before the run started, then Unattended Decisi
   - Why the connection was lost now prints between the transcript and the summary, so that a long transcript does not carry it away.
 - **Why:** `design.md`, stories 7 and 8, and the least that keeps the output readable.
 - **Source:** Loop batch 6
+
+## A crash in Fullscreen Mode: what the human's decision left open
+
+- **Answer:**
+  - A panic that ends the UI gives the shell back first, then prints the report and logs it. The last line is `Error: the UI stopped on a panic`.
+  - A panic elsewhere draws nothing: it is logged, and its report prints after a normal quit. A forced exit leaves it to the log.
+  - Only Fullscreen Mode installs the hook, so Scrollback Mode, the Daemon and `miso acp` print what they did.
+- **Why:** the least that loses no report and draws nothing over the screen.
+- **Source:** miso-gew9, before PR 6

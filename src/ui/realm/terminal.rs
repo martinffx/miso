@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::io::{self, Write};
 
 mod inline;
@@ -67,6 +68,35 @@ pub trait MisoTerminal {
     fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()>;
 
     fn restore(&mut self) -> io::Result<()>;
+}
+
+/// Whether this thread has Fullscreen Mode's screen, for the panic hook, which runs on the
+/// panicking thread and cannot reach the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThreadScreen {
+    NotHeld,
+    Held,
+    /// The hook gave the shell back; the terminal, dropped as the panic unwinds, writes nothing.
+    GivenBackOnPanic,
+}
+
+thread_local! {
+    static THREAD_SCREEN: Cell<ThreadScreen> = const { Cell::new(ThreadScreen::NotHeld) };
+}
+
+/// For a panic: gives the shell back at once if this thread holds Fullscreen Mode's screen, and
+/// says whether it is the thread that held it.
+pub(super) fn give_back_screen_on_panic() -> bool {
+    match THREAD_SCREEN.get() {
+        ThreadScreen::NotHeld => false,
+        ThreadScreen::Held => {
+            THREAD_SCREEN.set(ThreadScreen::GivenBackOnPanic);
+            // Nothing can be done about a failure here; the report is written whatever it is.
+            let _ = restore_terminal_modes(DisplayMode::Fullscreen);
+            true
+        }
+        ThreadScreen::GivenBackOnPanic => true,
+    }
 }
 
 /// What the terminal draws on.
@@ -210,6 +240,7 @@ impl<W: Write> RealmTerminal<W> {
             last_height: height,
             viewport_area,
         };
+        THREAD_SCREEN.set(ThreadScreen::Held);
         ratatui::crossterm::execute!(
             this.terminal.backend_mut(),
             EnterAlternateScreen,
@@ -411,7 +442,14 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
                     AlternateScreen::Stay,
                 )
             }
-            Surface::Fullscreen => (Ok(()), AlternateScreen::LeaveAfterPop),
+            Surface::Fullscreen => {
+                if THREAD_SCREEN.replace(ThreadScreen::NotHeld) == ThreadScreen::GivenBackOnPanic {
+                    // Leaving the alternate screen again would move the cursor over the report.
+                    self.restored = true;
+                    return Ok(());
+                }
+                (Ok(()), AlternateScreen::LeaveAfterPop)
+            }
         };
         let modes_result =
             give_back_modes(self.terminal.backend_mut(), alternate, self.kbd_enhanced);
@@ -493,6 +531,8 @@ impl<W: Write> Drop for RealmTerminal<W> {
     }
 }
 
+#[cfg(test)]
+mod crash_tests;
 #[cfg(test)]
 mod fullscreen_tests;
 #[cfg(test)]

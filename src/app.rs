@@ -91,6 +91,7 @@ impl MisoUi {
         let theme = self.theme;
         let selection_metadata = self.selection_metadata;
         let catalog = self.catalog;
+        let mode = selection_metadata.display_mode;
         tokio::task::spawn_blocking(move || {
             let mut runtime = Runtime::new_with_io(agent, theme, selection_metadata)?;
             runtime.set_agent_catalog(catalog);
@@ -102,7 +103,17 @@ impl MisoUi {
             })
         })
         .await
-        .map_err(|err| io::Error::other(err.to_string()))?
+        .map_err(|error| ui_stopped(&error, mode))?
+    }
+}
+
+/// Why the UI's task did not finish.
+fn ui_stopped(error: &tokio::task::JoinError, mode: DisplayMode) -> io::Error {
+    // Fullscreen Mode has reported the panic itself; the task's error would say it again.
+    if error.is_panic() && mode == DisplayMode::Fullscreen {
+        io::Error::other("the UI stopped on a panic")
+    } else {
+        io::Error::other(error.to_string())
     }
 }
 
