@@ -241,3 +241,12 @@ Corrections approved by the human before the run started, then Unattended Decisi
 - **A running thought's pulse puts that entry's highlights out for one frame:** left. Avoiding it means searching in the draw.
 - **A running command's three-line tail can move the current match by a few rows:** left. The text it named is gone.
 - **Source:** Finish follow-up pass, PR 5
+
+## Decided by the human, 2026-12-26
+
+- **Enter in find always stays at the match** (stories 2 and 5): also on the last page with nothing newer, with `↓ Back to bottom` shown at once. Esc, a click on it, scrolling to the end or sending a message follows again. This replaces "Enter keeps it held" in T15-T16, which the last page broke.
+- **The exit summary says "Resume"** (story 8), the glossary's word for opening a Session by its id.
+- **The Agent List drops a Subagent the root no longer lists** (miso-6s35), in both modes: in Scrollback Mode it counts as a bug fix.
+- **A crash in Fullscreen Mode is printed in the shell once the terminal is restored, and logged** (miso-gew9). Phase 6 does it.
+- **No fourth copy result.** The three stay as they are, over SSH and in tmux too: the gain is too small for the code. `docs/usage.md` says what they mean.
+- **Source:** the human, before PR 5

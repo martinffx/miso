@@ -264,7 +264,7 @@ usage, Subagents included, as plain text:
 ██║ ╚═╝ ██║██║███████║╚██████╔╝
 ╚═╝     ╚═╝╚═╝╚══════╝ ╚═════╝
 
-Continue  miso --resume 123e4567-e89b-12d3-a456-426614174000
+Resume    miso --resume 123e4567-e89b-12d3-a456-426614174000
 Usage     ↑27.5k ↓200 · ⟳45.5k · $0.42
 ```
 
@@ -489,7 +489,9 @@ The view follows new output until you press PageUp or turn the mouse wheel up.
 The text then stays where it is while output continues, and the row under it
 reads `↓ Back to bottom`, or `New activity` once something new has arrived. You
 follow again with Esc, by clicking that row, by reaching the end, or by sending a
-message. A page is the height of the view less two rows, and the wheel moves
+message. A view that Enter in find left is the exception: it stays held even on
+the last page, with the row offering the way back, until you press Esc, click
+that row, scroll down to the end or send a message. A page is the height of the view less two rows, and the wheel moves
 three rows at a time. The wheel and the click also work while a prompt is shown.
 
 Drag with the mouse to select text; double-click takes a word and triple-click a
@@ -541,10 +543,11 @@ count at the right reads which one that is, such as `3/12`, the oldest being 1.
 A trailing `…` or `searching…` means a long conversation is still being searched.
 Until then Ctrl+N and Ctrl+P do not move past the part already searched.
 Ctrl+N moves to the next, newer match and Ctrl+P to the previous, older one.
-Enter closes find and stays at the match; Esc closes it and returns to where you
-were, following included. PageUp, PageDown, the wheel and Ctrl+O still work, a
-paste goes into the query, and a mouse press on the text closes find where it
-stands. Ctrl+C acts as usual. Scrollback Mode has no find.
+Enter closes find and stays at the match, and the view holds there until you
+follow again (a following view with no match keeps following); Esc closes it and
+returns to where you were, following included. PageUp, PageDown, the wheel and
+Ctrl+O still work, a paste goes into the query, and a mouse press on the text
+closes find where it stands. Ctrl+C acts as usual. Scrollback Mode has no find.
 
 A child's view works the same way and opens at its latest output; main keeps its
 place while you visit it. Here Esc on a scrolled-up child returns to its latest

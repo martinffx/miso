@@ -239,7 +239,11 @@ impl Transcript {
                 find.search.previous();
                 self.reveal_match();
             }
-            Some(FindKey::Stay) => self.leave_transcript_mode(),
+            Some(FindKey::Stay) => {
+                let viewed = find.viewed;
+                self.leave_transcript_mode();
+                self.panes.of(viewed).stayed = Some(self.position());
+            }
             Some(FindKey::Return) => {
                 let origin = find.origin;
                 self.leave_transcript_mode();

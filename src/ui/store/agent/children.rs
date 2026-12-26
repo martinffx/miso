@@ -71,8 +71,20 @@ impl std::ops::Deref for Children {
 
 impl Children {
     /// Reads the children nested in the root Session. A known child whose Session is unchanged
-    /// keeps its place.
+    /// keeps its place, and one the root no longer lists is dropped: nothing could update it.
     fn sync(&mut self, listed: &imbl::Vector<(Uuid, Session)>) {
+        let unlisted: Vec<Uuid> = self
+            .data
+            .views
+            .keys()
+            .filter(|id| listed.iter().all(|(owner, _)| owner != *id))
+            .copied()
+            .collect();
+        // Copy-on-write only when one goes, so an unchanged listing keeps the `Arc`.
+        if !unlisted.is_empty() {
+            let data = Arc::make_mut(&mut self.data);
+            data.views.retain(|id, _| !unlisted.contains(id));
+        }
         for (owner, session) in listed {
             // Only a delegated session is a child's: one without delegation metadata, or listed
             // under another id, is dropped here rather than trusted by every reader.
@@ -528,6 +540,51 @@ mod tests {
             Arc::ptr_eq(&before, &children.data),
             "an unchanged pass keeps the Arc"
         );
+    }
+
+    #[test]
+    fn a_child_the_root_no_longer_lists_is_dropped_and_the_others_keep_their_order() {
+        let parent = Session::new();
+        let [first, second, third] = ["first-agent", "second-agent", "third-agent"]
+            .map(|name| child_with_outcome(&parent, name, None));
+        let mut children = Children::default();
+        children.sync(&listing(&[&first, &second, &third]));
+
+        children.sync(&listing(&[&third, &first]));
+
+        let state = AgentState {
+            children: children.clone(),
+            ..AgentState::default()
+        };
+        let ids: Vec<Uuid> = children_in_launch_order(&state)
+            .iter()
+            .map(|view| view.session().id())
+            .collect();
+        assert_eq!(ids, [first.id(), third.id()]);
+        let before = Arc::clone(&children.data);
+        children.sync(&listing(&[&third, &first]));
+        assert!(Arc::ptr_eq(&before, &children.data));
+    }
+
+    #[test]
+    fn a_child_that_returns_reads_its_delivered_outcome_again() {
+        let parent = Session::new();
+        let running = child_with_outcome(&parent, "general", None);
+        let mut root = parent.clone();
+        let settled = with_outcome(&running, completed());
+        crate::agent::types::apply_certain_decider(&mut root, |s| s.import_child_result(&settled));
+        let mut children = Children::default();
+        children.sync(&listing(&[&running]));
+        children.record_delivered_results(&root);
+        children.sync(&imbl::Vector::new());
+
+        children.sync(&listing(&[&running]));
+        children.record_delivered_results(&root);
+
+        assert!(matches!(
+            children.views[&running.id()].outcome(),
+            Some(RunOutcome::Completed { .. })
+        ));
     }
 
     #[test]

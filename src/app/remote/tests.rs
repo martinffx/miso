@@ -707,7 +707,7 @@ fn quitting_fullscreen_prints_the_exit_summary() {
     );
     assert!(
         exit_text(DisplayMode::Fullscreen, &session)
-            .ends_with(&format!("\n\nContinue  miso --resume {}", session.id))
+            .ends_with(&format!("\n\nResume    miso --resume {}", session.id))
     );
 }
 

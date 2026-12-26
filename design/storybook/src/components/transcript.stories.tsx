@@ -1,8 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { sessions } from '../fixtures/sessions';
+import { banner, sessions } from '../fixtures/sessions';
 import { AgentStoreProvider } from '../store/agent';
 import { initialUiState, UiStoreProvider, type Position } from '../store/ui';
 import { FullHeight, Viewport } from '../tui/viewport';
+import { renderBlocksToLines } from '../views/projection/render';
 import { Transcript, type TranscriptProps } from './transcript';
 
 const meta: Meta = { title: 'components/Transcript' };
@@ -45,3 +46,8 @@ export const FindMatches = story('Latest', { find: { query: 'test', current: 19 
 export const FindCurrentMatch = story({ Reading: 9 }, { find: { query: 'load_', current: 1 } });
 /** The query takes the follow control's row, and says that nothing matches. */
 export const FindNoMatch = story('Latest', { find: { query: 'absent', current: 0 } });
+
+/** The top row of the last page: the 15 rows the Transcript has above the control's. */
+const lastPage = banner.length + renderBlocksToLines(sessions.longConversation.blocks, 80).length - 15;
+/** Left by Enter in find on the last page: the view holds, and offers the way back with nothing below. */
+export const EnterOnLastPage = story({ Reading: lastPage });

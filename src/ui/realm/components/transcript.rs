@@ -120,6 +120,8 @@ struct Pane {
     needs_tick: TickReprojectionMemo,
     /// What the view showed when it was held: more than that is new activity.
     held_since: Option<Session>,
+    /// Where Enter in find left the view. Held there, showing the end does not make it follow.
+    stayed: Option<Position>,
 }
 
 /// Whether `now` has put out more than `since`: a turn, or the live output of a running tool,
@@ -381,6 +383,13 @@ impl Component for Transcript {
         if !held {
             pane.held_since = None;
         }
+        // Find moves the view about and Esc returns it, so only a move made outside it forgets.
+        if !finding && pane.stayed != Some(position) {
+            pane.stayed = None;
+        }
+        let stayed = pane.stayed == Some(position);
+        // Whether following again would change anything the user sees or was told.
+        let behind = held && (!at_end || stayed);
         let pointer = if takes_pointer { area } else { Rect::default() };
         let mut clickable = None;
         if fullscreen {
@@ -389,9 +398,9 @@ impl Component for Transcript {
                 .as_ref()
                 .is_some_and(|since| new_output(since, &live.session));
             // What arrives during a selection is not drawn, even at the end of what is.
-            let control = if arrived && (selected || (held && !at_end)) {
+            let control = if arrived && (selected || behind) {
                 FollowControl::NewActivity
-            } else if held && !at_end {
+            } else if behind {
                 FollowControl::BackToBottom
             } else {
                 FollowControl::Following
@@ -415,7 +424,7 @@ impl Component for Transcript {
             props,
             pinned,
             // A selection and a find hold the view wherever it is.
-            reached_end: (held && at_end && !selected && !finding).then_some(position),
+            reached_end: (held && at_end && !stayed && !selected && !finding).then_some(position),
             pointer,
             control: clickable,
         });

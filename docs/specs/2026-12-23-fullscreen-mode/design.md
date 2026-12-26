@@ -25,10 +25,10 @@ Miso draws inline and commits finished lines to Native Scrollback (ADR-0009). Co
 ## User stories (all must)
 
 1. **Fullscreen by default.** With no config, Miso opens on the alternate screen with the transcript filling the rows above the Composer. Quitting restores the shell as it was and prints the exit summary (story 8).
-2. **Scrolling.** The view follows new output. Wheel or PgUp holds the text in place while output continues; a `↓ Back to bottom` control shows, and says `New activity` when output arrived. Clicking it, Esc, or reaching the end follows again. A resize keeps the same text at the top. The main view keeps its place while you visit a Subagent's; a Subagent's view opens at the newest output. Switching views closes find and selection.
+2. **Scrolling.** The view follows new output. Wheel or PgUp holds the text in place while output continues; a `↓ Back to bottom` control shows, and says `New activity` when output arrived. Clicking it, Esc, or reaching the end follows again; a view that Enter in find left (story 5) does not follow for showing the end, only for scrolling down to it. A resize keeps the same text at the top. The main view keeps its place while you visit a Subagent's; a Subagent's view opens at the newest output. Switching views closes find and selection.
 3. **Mouse selection.** Drag selects text, double-click a word, triple-click a line; dragging past an edge scrolls. Release copies, then the highlight clears and the Mode Line confirms it; if the copy fails, the highlight stays and the Mode Line says why. Copied text has no gutter, padding or soft-wrap breaks. Streaming doesn't change what is selected.
 4. **Keyboard selection.** Ctrl+Space starts a cursor in the transcript; arrows, Home, End, PgUp and PgDn move it, Space sets the mark, Enter copies and leaves, Esc leaves.
-5. **Find.** F3 opens a query over the text as drawn at the current Verbosity, ignoring case. Matches span soft wraps. Ctrl+N and Ctrl+P move between them. Enter closes find and stays at the match; Esc closes it and returns to where you were.
+5. **Find.** F3 opens a query over the text as drawn at the current Verbosity, ignoring case. Matches span soft wraps. Ctrl+N and Ctrl+P move between them. Enter closes find and stays at the match, with the control shown, until followed again (Esc, clicking it, scrolling down to the end or sending a message); Esc closes it and returns to where you were.
 6. **Scrollback mode.** `fullscreen = false` behaves exactly as Miso does today.
 7. **Exit flush.** With `flush_on_exit = true`, quitting fullscreen prints the root transcript once to the terminal at the current Verbosity.
 8. **Exit summary.** Quitting fullscreen prints the Miso logo, the command that reopens the Session, and its token usage:
@@ -38,7 +38,7 @@ Miso draws inline and commits finished lines to Native Scrollback (ADR-0009). Co
    ...
    ╚═╝     ╚═╝╚═╝╚══════╝ ╚═════╝
 
-   Continue  miso --resume 123e4567-e89b-12d3-a456-426614174000
+   Resume    miso --resume 123e4567-e89b-12d3-a456-426614174000
    Usage     ↑27.5k ↓200 · ⟳45.5k · $0.42
    ```
 
