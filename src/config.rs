@@ -339,8 +339,9 @@ struct RawConfig {
     /// Accepted and type-checked here; read through Saved Defaults.
     #[serde(default, rename = "auto_approval")]
     _auto_approval: bool,
-    #[serde(default)]
-    sandbox: sandbox::RawSandbox,
+    /// Accepted and type-checked here; read through Saved Defaults.
+    #[serde(default, rename = "sandbox")]
+    _sandbox: sandbox::RawSandbox,
     #[serde(default)]
     spinner_verbs: spinner_verbs::RawSpinnerVerbs,
     #[serde(default = "default_claude_code_prompt")]
@@ -378,7 +379,6 @@ impl Config {
             let model: ModelId = raw.parse().map_err(|err: ModelIdError| err.to_string())?;
             known_model_provider(&model, &providers)?;
         }
-        raw.sandbox.warn_unknown();
         Ok(Self {
             theme: raw.theme,
             log_level: raw.log_level,
@@ -585,6 +585,8 @@ pub struct LoadedConfig {
     pub config: Config,
     pub saved: SavedDefaults,
     pub env_locks: std::collections::BTreeMap<SettingKey, EnvLock>,
+    /// What the load would warn about. It logs nothing itself: tracing may not be up yet.
+    pub warnings: Vec<String>,
 }
 
 impl Config {

@@ -8,6 +8,7 @@ fn loaded_config() -> LoadedConfig {
         config: Config::default(),
         saved: (*state.saved).clone(),
         env_locks: Default::default(),
+        warnings: Vec::new(),
     }
 }
 

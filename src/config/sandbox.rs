@@ -40,16 +40,17 @@ impl SandboxMode {
 /// through Saved Defaults.
 #[derive(Debug, Default, Deserialize)]
 pub(super) struct RawSandbox {
-    mode: Option<String>,
+    #[serde(default, rename = "mode")]
+    _mode: Option<String>,
 }
 
-impl RawSandbox {
-    /// Warns about a `mode` that names no mode, which `lenient` reads as `On`. A save runs
-    /// the load checks, so it warns too; a re-read of the Saved Defaults does not.
-    pub(super) fn warn_unknown(&self) {
-        let unknown = |raw: &&str| SandboxMode::parse(raw).is_none();
-        if let Some(raw) = self.mode.as_deref().filter(unknown) {
-            tracing::warn!("unknown sandbox mode '{raw}'; using 'on'");
-        }
-    }
+/// The `[sandbox] mode` of the config file's `table`, as written.
+pub(super) fn raw_mode(table: &toml::Table) -> Option<&str> {
+    table.get("sandbox")?.get("mode")?.as_str()
+}
+
+/// The load warning for a `mode` that names no mode, which `lenient` reads as `On`.
+pub(super) fn unknown_mode_warning(table: &toml::Table) -> Option<String> {
+    let raw = raw_mode(table).filter(|raw| SandboxMode::parse(raw).is_none())?;
+    Some(format!("unknown sandbox mode '{raw}'; using 'on'"))
 }

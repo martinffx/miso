@@ -299,12 +299,7 @@ impl SavedDefaults {
             .get("auto_approval")
             .and_then(toml::Value::as_bool)
             .unwrap_or(false);
-        let sandbox_mode = SandboxMode::lenient(
-            table
-                .get("sandbox")
-                .and_then(|sandbox| sandbox.get("mode"))
-                .and_then(toml::Value::as_str),
-        );
+        let sandbox_mode = SandboxMode::lenient(super::sandbox::raw_mode(table));
         Self {
             theme: text("theme").unwrap_or_default().to_owned(),
             model,
@@ -471,6 +466,9 @@ impl LoadedConfig {
                 .unwrap_or_else(|_| ProviderTable::built_in());
         let mcp = super::mcp::parse(table.get("mcp"));
         let saved = SavedDefaults::from_file(&table, &file_providers, model_names);
+        let warnings = super::sandbox::unknown_mode_warning(&table)
+            .into_iter()
+            .collect();
         let mut config =
             Config::parse_table(path, contents, &mut table, &mut get_env, model_names)?;
         config.keymap = keymap;
@@ -487,6 +485,7 @@ impl LoadedConfig {
             config,
             saved,
             env_locks,
+            warnings,
         })
     }
 }

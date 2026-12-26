@@ -19,6 +19,7 @@ fn applying_a_reload_updates_the_ui_theme_and_metadata() {
             config,
             saved: (*state.saved).clone(),
             env_locks: Default::default(),
+            warnings: Vec::new(),
         },
         model_names: Default::default(),
     });
@@ -63,6 +64,7 @@ fn applying_a_reload_gives_the_pickers_the_new_provider_table_and_model_names() 
             config,
             saved: (*state.saved).clone(),
             env_locks: Default::default(),
+            warnings: Vec::new(),
         },
         model_names: names.clone(),
     });

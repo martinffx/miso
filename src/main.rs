@@ -249,6 +249,11 @@ fn run() -> std::io::Result<()> {
     } else {
         tracing::info!(config_path = %config_path.display(), "loaded config");
     }
+    if let ConfigLoad::Loaded(loaded) = &startup_config.load {
+        for warning in &loaded.warnings {
+            tracing::warn!("{warning}");
+        }
+    }
     for diagnostic in startup_config.prompt_modes.diagnostics() {
         tracing::warn!(prompt_file = %diagnostic.path.display(), warning = %diagnostic.message,
             "skipped prompt file");
@@ -269,6 +274,7 @@ fn run() -> std::io::Result<()> {
         config,
         saved,
         env_locks,
+        warnings: _,
     } = *loaded;
     let config_state = miso::config::ConfigState::new(saved, env_locks, &config_path);
     let lock = match launch {
