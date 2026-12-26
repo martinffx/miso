@@ -210,7 +210,7 @@ pub struct SavedDefaults {
     /// Missing means `false`, so a Client still reads the Snapshot of a Daemon built before it.
     #[serde(default)]
     pub auto_approval: bool,
-    /// Missing in an older Daemon's state.
+    /// Missing in an older Daemon's state, which then reads as on.
     #[serde(default = "default_fullscreen")]
     pub fullscreen: bool,
     /// Whether quitting Fullscreen Mode prints the transcript. Missing in an older Daemon's state.
@@ -350,7 +350,7 @@ impl SavedDefaults {
 
 /// Whether fullscreen is on when nothing says.
 pub(super) fn default_fullscreen() -> bool {
-    false
+    true
 }
 
 fn default_git_timeout() -> NonZeroU64 {

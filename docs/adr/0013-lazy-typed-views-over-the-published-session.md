@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Amends [ADR-0008](0008-event-driven-layered-architecture.md) and builds on [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). Amended in place by [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md): the 16 ms frame tick replaces the blocking wake and its watch port; typed access and `Same`-gated change detection stand.
+Accepted. Amends [ADR-0008](0008-event-driven-layered-architecture.md) and builds on [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). Amended in place by [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md): the 16 ms frame tick replaces the blocking wake and its watch port; typed access and `Same`-gated change detection stand. Amended by [ADR-0024](0024-fullscreen-mode.md): the Stream Section is committed each frame in Scrollback Mode only; Fullscreen Mode, the default, has none.
 
 ## Context
 

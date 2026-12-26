@@ -5,12 +5,12 @@ A minimal, keyboard-first coding agent for the terminal.
 ## Principles
 
 - **Terminal only.** Miso is a TUI and will never ship a GUI. It is driven from
-  the keyboard and writes to your terminal's native scrollback.
+  the keyboard, fills the terminal's screen and scrolls the conversation itself.
 - **Minimal, no bloat.** One native Rust binary and a small set of built-in
   tools: `read`, `write`, `edit`, `shell`, plus `skill`, `todo` and `question`.
   No bundled workflows or opinions you didn't ask for.
 - **Familiar, and borrowed.** The interface follows Claude Code's inline style:
-  a Composer at the bottom and everything else in your scrollback. Miso takes
+  a Composer at the bottom and the conversation above it. Miso takes
   the best ideas from other harnesses, as long as they fit these principles.
 - **Extend, don't plug in.** Add behaviour with subagents, skills and system
   prompts (Modes and `AGENTS.md`), and MCP servers you define in `miso.toml`.
@@ -96,6 +96,10 @@ you reconnect, disable or enable one, and answer a repo's `.mcp.json`, which sta
 you approve it. A new or edited definition in `miso.toml` applies after `/restart`. See
 [MCP servers](docs/usage.md#mcp-servers).
 
+Miso opens [fullscreen](docs/usage.md#the-fullscreen-transcript): PageUp or the
+wheel scrolls, F3 finds, and dragging the mouse copies. To have the conversation in
+your terminal's own scrollback instead, set `fullscreen = false` in `miso.toml`.
+
 Type `/` for commands (including `/auto` to toggle automated approval review and `/trust` to trust or distrust the folder for the shell sandbox), `@` to
 attach a file, and `?` for help.
 
@@ -114,6 +118,8 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
 
 - [Keys and commands](docs/usage.md#keys-and-commands): slash commands, Emacs-style
   editing, steering while the agent works, history recall
+- [Fullscreen transcript](docs/usage.md#the-fullscreen-transcript): scrolling, find,
+  selection and copy; `fullscreen = false` turns it off
 - [Keybindings](docs/usage.md#keybindings): rebind any key, with a leader key and
   key sequences
 - [Config Prompt](docs/usage.md#the-config-prompt): `/config` to view and save settings

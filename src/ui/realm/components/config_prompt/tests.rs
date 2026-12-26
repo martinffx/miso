@@ -604,7 +604,7 @@ fn the_sandbox_row_shows_the_saved_mode_and_that_it_applies_on_restart() {
 }
 
 #[test]
-fn the_fullscreen_row_saves_and_says_it_applies_on_restart() {
+fn the_fullscreen_row_saves_and_says_it_applies_the_next_time_miso_starts() {
     let mut rig = rig(Some(state(|state| {
         saved(state, |saved| saved.fullscreen = false)
     })));

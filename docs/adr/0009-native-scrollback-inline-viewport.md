@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted
+Accepted. Amended by [ADR-0024](0024-fullscreen-mode.md): Fullscreen Mode, on the alternate screen, is the default, and what is decided here is Scrollback Mode (`fullscreen = false`), which is frozen and will be removed.
 
 ## Context
 
