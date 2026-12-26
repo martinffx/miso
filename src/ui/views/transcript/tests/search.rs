@@ -138,6 +138,71 @@ fn matches_do_not_overlap() {
 }
 
 #[test]
+fn two_hits_inside_one_grapheme_are_one_match() {
+    let family = "\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F466}";
+    let mut finding = Finding::new("\u{1F469}", vec![answer(family)]);
+
+    finding.finish();
+
+    assert_eq!(finding.search.total(), 1);
+}
+
+#[test]
+fn a_match_over_a_step_seam_does_not_overlap_the_next() {
+    let text = "a".repeat(40_000);
+    let mut finding = Finding::new("aaa", vec![answer(&text)]);
+
+    finding.finish();
+
+    assert_eq!(finding.search.total(), 13_333);
+}
+
+#[test]
+fn a_match_that_starts_with_a_wrapped_space_shows_its_word() {
+    let filler = numbered("filler", 30);
+    // The space is dropped at the wrap, so the match starts a row above its word.
+    let text = format!("{filler}\n{} needle\n{filler}", "c".repeat(34));
+    let mut finding = Finding::new(" needle", vec![answer(&text)]);
+    finding.view.width = 38;
+    finding.finish();
+    // From the top, so that the match is below the view.
+    let props = finding.view.props(&finding.session);
+    let layout = finding.view.cache.lay_out(props);
+    finding.position = layout.hold(Position::Latest, finding.view.height, isize::MIN / 2);
+
+    finding.reveal();
+
+    let lit = finding.lit();
+    assert!(lit.iter().any(|(text, _)| text == "needle"), "{lit:?}");
+}
+
+#[test]
+fn a_match_in_a_row_of_ligatures_that_the_edge_cuts_is_not_counted() {
+    // A lam-alef pair is one cell to a string's width, and two to its graphemes'.
+    let command = format!("grep {}needle", "\u{633}\u{644}\u{627}\u{645} ".repeat(12));
+    for width in 68..=73 {
+        let item = Item::Tool(ToolItem::fixture(
+            "shell",
+            format!(r#"{{"command":"{command}"}}"#),
+            ToolItemStatus::Running,
+            None,
+        ));
+        let items = vec![item];
+        let mut finding = Finding::new("needle", vec![assistant(TurnStatus::Finalized, items)]);
+        finding.view.width = width;
+
+        finding.finish();
+
+        let total = finding.search.total();
+        assert_eq!(
+            finding.lit().is_empty(),
+            total == 0,
+            "width {width}: {total}"
+        );
+    }
+}
+
+#[test]
 fn next_and_previous_wrap_around_from_the_newest_match() {
     let filler = numbered("filler", 30);
     let mut finding = Finding::new(
@@ -183,7 +248,7 @@ fn streamed_text_updates_the_matches_and_keeps_the_current_one() {
     assert_eq!(finding.count(), (Some(1), 2));
     assert_eq!(finding.lit(), lit(&[("needle", true), ("needle", false)]));
 
-    // Entries before it change, and it stays the same match.
+    // Its entry grows after it and a newer entry comes, and it stays the same match.
     finding.search.next();
     push(&mut finding.session, answer("needle"));
     finding.finish();
@@ -286,7 +351,7 @@ fn text_cut_off_at_the_edge_is_not_found() {
     let cwd = format!("cwd: /{}/needle", "d".repeat(50));
     finding.view.cache.set_banner(vec![Line::from(cwd)]);
 
-    // Narrower and wider again.
+    // Wider, and then narrow again.
     for (width, total) in [(30, 1), (80, 3), (30, 1)] {
         finding.view.width = width;
         finding.finish();
@@ -353,6 +418,24 @@ fn a_step_waits_for_text_not_yet_searched() {
     finding.finish();
     finding.search.previous();
     assert_eq!(finding.count(), (Some(1), 2));
+}
+
+#[test]
+fn a_step_waits_for_an_entry_with_nothing_found_yet() {
+    let text = format!("{} needle", "x".repeat(20 * 1024));
+    let mut finding = Finding::new("needle", vec![answer(&text), answer("needle needle")]);
+    finding.step();
+    assert!(!finding.search.finished());
+    assert_eq!(finding.count(), (Some(2), 2));
+
+    finding.search.previous();
+    assert_eq!(finding.count(), (Some(1), 2));
+    finding.search.previous();
+    assert_eq!(finding.count(), (Some(1), 2), "into the older entry");
+
+    finding.finish();
+    finding.search.previous();
+    assert_eq!(finding.count(), (Some(1), 3));
 }
 
 #[test]

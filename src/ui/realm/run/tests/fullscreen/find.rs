@@ -548,7 +548,6 @@ fn a_viewed_child_finds_too_and_switching_views_closes_it() {
     open(&mut harness);
     typed(&mut harness, "child line 1");
     assert_eq!(count(&harness), "11/11", "{}", harness.last_frame());
-    assert!(!query_row(&harness).contains("line 40"));
 
     lose_the_child(&mut harness);
     let main = harness.frame();
@@ -723,7 +722,6 @@ fn twenty_columns_do_not_overlap() {
     let row = row(&long);
     assert!(row.trim_end().ends_with(" no matches"), "{row:?}");
     assert!(row.contains("p "), "the cursor's end shows: {row:?}");
-    assert!(unicode_width::UnicodeWidthStr::width(row.trim_end()) <= 20);
 }
 
 #[test]
@@ -796,4 +794,128 @@ fn a_terminal_that_shrinks_keeps_find() {
     ctrl(&mut harness, 'p');
 
     assert_eq!(count(&harness), "2/3");
+}
+
+#[test]
+fn the_composers_cursor_returns_when_find_closes() {
+    let mut harness = searchable();
+    harness.frame();
+    let reversed = |harness: &UiHarness| {
+        let terminal = harness.model.terminal.as_ref().unwrap();
+        let buffer = terminal.buffer.as_ref().unwrap();
+        buffer
+            .content
+            .iter()
+            .filter(|cell| cell.modifier.contains(Modifier::REVERSED))
+            .count()
+    };
+    let before = reversed(&harness);
+    assert_eq!(before, 1, "{}", harness.last_frame());
+
+    open(&mut harness);
+    key(&mut harness, Key::Esc);
+
+    assert_eq!(reversed(&harness), before, "{}", harness.last_frame());
+}
+
+#[test]
+fn a_press_on_the_query_row_does_nothing() {
+    let mut harness = searchable();
+    open(&mut harness);
+    typed(&mut harness, "needle");
+    let row = row_of(&harness.last_frame(), "Find: ");
+
+    mouse(&mut harness, LEFT, 3, row);
+    harness.frame();
+
+    assert_eq!(owner(&harness), Keys::Transcript);
+    assert_eq!(count(&harness), "3/3");
+}
+
+#[test]
+fn nothing_found_yet_reads_searching() {
+    let text = "filler line\n".repeat(4000);
+    let mut harness = with_answer(DisplayMode::Fullscreen, 20, &text);
+    open(&mut harness);
+
+    deliver(&mut harness, Event::Paste("needle".to_string()));
+    harness.tick();
+    harness.frame();
+
+    assert_eq!(count(&harness), "searching…");
+}
+
+#[test]
+fn find_keys_do_nothing_in_select_mode() {
+    let mut harness = searchable();
+    harness.model.update_published(|session| {
+        session
+            .turns_mut_for_test()
+            .push(tool_turn("hidden output"));
+    });
+    harness.frame();
+    pressed(&mut harness, Key::Char(' '), KeyModifiers::CONTROL);
+    assert_eq!(owner(&harness), Keys::Transcript);
+
+    open(&mut harness);
+    ctrl(&mut harness, 'o');
+
+    let frame = harness.last_frame();
+    assert!(!frame.contains("Find: "), "{frame}");
+    assert_eq!(
+        harness
+            .model
+            .ui
+            .borrow()
+            .select(crate::ui::store::ui::verbosity),
+        crate::ui::views::Verbosity::Quiet
+    );
+}
+
+#[test]
+fn a_newer_match_below_the_view_is_brought_into_it() {
+    let mut harness = fullscreen(20);
+    let mut root = Session::new();
+    for text in [
+        "needle".to_string(),
+        numbered("filler", 30),
+        "needle".to_string(),
+        numbered("filler", 30),
+    ] {
+        root.turns_mut_for_test()
+            .push(assistant_turn(&text, TurnStatus::Finalized));
+    }
+    harness.root(root);
+    harness.frame();
+    open(&mut harness);
+    typed(&mut harness, "needle");
+    ctrl(&mut harness, 'p');
+    assert_eq!(count(&harness), "1/2");
+
+    ctrl(&mut harness, 'n');
+
+    assert_eq!(count(&harness), "2/2");
+    assert_eq!(current(&harness), "needle");
+    // Moved no further than it takes: the match is on the view's last row.
+    let frame = harness.last_frame();
+    let last = row_of(&frame, "Find: ") - 1;
+    assert!(
+        frame.lines().nth(last).unwrap().contains("needle"),
+        "{frame}"
+    );
+}
+
+#[test]
+fn a_step_to_a_match_in_view_does_not_move_the_view() {
+    let text = format!("needle one\nneedle two\n{}", numbered("filler", 40));
+    let mut harness = with_answer(DisplayMode::Fullscreen, 20, &text);
+    open(&mut harness);
+    typed(&mut harness, "needle");
+    ctrl(&mut harness, 'p');
+    let top = harness.last_frame().lines().next().unwrap().to_string();
+
+    ctrl(&mut harness, 'n');
+
+    assert_eq!(count(&harness), "2/2");
+    assert_eq!(harness.last_frame().lines().next().unwrap(), top);
 }

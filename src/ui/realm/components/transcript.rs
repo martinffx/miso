@@ -438,7 +438,7 @@ impl Component for Transcript {
 
 impl AppComponent<UiMsg, NoUserEvent> for Transcript {
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
-        self.settle_selection();
+        self.settle_mode();
         if matches!(ev, Event::Keyboard(_) | Event::Paste(_)) {
             self.abandon_press();
         }

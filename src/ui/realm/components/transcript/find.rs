@@ -8,8 +8,7 @@
 
 use super::{Doing, Transcript};
 use crate::agent::types::Session;
-use crate::keymap::{Chord, KeyAction, Keymap, Resolution};
-use crate::ui::realm::components::prompt::Clock;
+use crate::keymap::Keymap;
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
 use crate::ui::store::ui::{TranscriptMode, keymap, theme};
 use crate::ui::theme::UiTheme;
@@ -39,13 +38,12 @@ pub(crate) enum FindKey {
     PageUp,
     PageDown,
     Edit(EditAction),
-    /// Find's own, with nothing to do: its key again, or a line break in a query of one line.
-    Ignored,
 }
 
 impl FindKey {
     /// `None` for a key that is not find's. Its fixed keys come first, then whatever edits or
-    /// types, so a key bound to another action is that action's only if it does neither.
+    /// types, so a key bound to another action is that action's only if it does neither. `None`
+    /// also for find's own key and a line break, which do nothing.
     pub(crate) fn parse(keymap: &Keymap, key: &KeyEvent) -> Option<Self> {
         let plain = key.modifiers.is_empty();
         let control = key.modifiers == KeyModifiers::CONTROL;
@@ -56,16 +54,9 @@ impl FindKey {
             Key::Esc if plain => Self::Return,
             Key::PageUp if plain => Self::PageUp,
             Key::PageDown if plain => Self::PageDown,
-            _ => match keymap.resolve(&[], Chord::from(key)) {
-                Resolution::Bound(KeyAction::Edit(command)) => Self::Edit(command.into()),
-                Resolution::Bound(KeyAction::Newline) => Self::Ignored,
-                resolution => match EditAction::typed(key) {
-                    Some(edit) => Self::Edit(edit),
-                    None if resolution == Resolution::Bound(KeyAction::TranscriptFind) => {
-                        Self::Ignored
-                    }
-                    None => return None,
-                },
+            _ => match EditAction::resolve(keymap, key)? {
+                EditAction::Newline => return None,
+                edit => Self::Edit(edit),
             },
         })
     }
@@ -82,22 +73,6 @@ pub(super) struct Find {
 }
 
 impl Find {
-    fn new(
-        viewed: Option<Uuid>,
-        session: &Session,
-        origin: Position,
-        theme: UiTheme,
-        clock: Clock,
-    ) -> Self {
-        Self {
-            viewed,
-            session: session.id(),
-            query: TextEditor::new(theme).with_clock(clock),
-            search: Search::default(),
-            origin,
-        }
-    }
-
     /// Whether it is still of what is shown: the same agent's same Session, and not closed.
     pub(super) fn outlives(
         &self,
@@ -193,17 +168,17 @@ impl Transcript {
     pub(super) fn start_find(&mut self) {
         let origin = self.position();
         let Some(drawn) = self.drawn_view() else {
-            self.clear_selection();
+            self.leave_transcript_mode();
             return;
         };
         let theme = self.ui.borrow().select(theme);
-        let find = Find::new(
-            drawn.viewed,
-            &drawn.props.session,
+        let find = Find {
+            viewed: drawn.viewed,
+            session: drawn.props.session.id(),
+            query: TextEditor::new(theme).with_clock(self.clock.clone()),
+            search: Search::default(),
             origin,
-            theme,
-            self.clock.clone(),
-        );
+        };
         self.doing = Doing::Finding(Box::new(find));
     }
 
@@ -264,10 +239,10 @@ impl Transcript {
                 find.search.previous();
                 self.reveal_match();
             }
-            Some(FindKey::Stay) => self.clear_selection(),
+            Some(FindKey::Stay) => self.leave_transcript_mode(),
             Some(FindKey::Return) => {
                 let origin = find.origin;
-                self.clear_selection();
+                self.leave_transcript_mode();
                 self.read_from(origin);
             }
             Some(FindKey::PageUp) => self.page(false),
@@ -276,7 +251,7 @@ impl Transcript {
                 find.query.edit(&edit);
                 find.query.reset_cursor();
             }
-            Some(FindKey::Ignored) | None => {}
+            None => {}
         }
     }
 

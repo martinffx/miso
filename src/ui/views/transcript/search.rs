@@ -44,7 +44,7 @@ impl Search {
         if query != self.query {
             *self = Self {
                 query: query.to_string(),
-                folded: fold(query),
+                folded: query.chars().flat_map(fold_char).collect(),
                 ..Self::default()
             };
         }
@@ -171,8 +171,9 @@ impl Search {
         lit
     }
 
-    /// The Position that shows the row where the current match starts, moving no further than it
-    /// takes: `position` itself when that row is in view, or when there is no current match.
+    /// The Position that shows the rows of the current match, its start before its end, moving no
+    /// further than it takes: `position` itself when they are in view, or when there is no
+    /// current match.
     pub(crate) fn reveal(
         &self,
         layout: &TranscriptLayout,
@@ -189,8 +190,10 @@ impl Search {
         }) else {
             return position;
         };
-        let row = placed.entry.layout.position_of(range.start).0;
-        layout.reveal(position, height, placed.top + placed.gap + row)
+        let row = |offset| placed.top + placed.gap + placed.entry.layout.position_of(offset).0;
+        // The end first, so that the start wins in a small view.
+        let position = layout.reveal(position, height, row(range.end - 1));
+        layout.reveal(position, height, row(range.start))
     }
 
     /// The current match as an index of `entries` and of its matches, unless it is waiting to be
@@ -260,17 +263,13 @@ impl Search {
                 return nth > last;
             }
         }
-        self.current = None;
-        for entry in self.entries.iter().rev() {
-            if !entry.finished() {
-                break;
-            }
-            if let Some(last) = entry.matches.len().checked_sub(1) {
-                self.current = Some((entry.key, last));
-                return true;
-            }
-        }
-        false
+        self.current = self
+            .entries
+            .iter()
+            .rev()
+            .take_while(|entry| entry.finished())
+            .find_map(|entry| Some((entry.key, entry.matches.len().checked_sub(1)?)));
+        self.current.is_some()
     }
 }
 
@@ -385,10 +384,6 @@ fn fold_char(character: char) -> impl Iterator<Item = char> {
         .to_lowercase()
         .flat_map(char::to_uppercase)
         .flat_map(char::to_lowercase)
-}
-
-fn fold(text: &str) -> String {
-    text.chars().flat_map(fold_char).collect()
 }
 
 /// `range`, widened to whole graphemes.

@@ -63,7 +63,7 @@ impl Transcript {
                 self.doing = Doing::Selecting(selecting);
                 self.scroll(0);
             }
-            None => self.clear_selection(),
+            None => self.leave_transcript_mode(),
         }
     }
 
@@ -73,7 +73,7 @@ impl Transcript {
             Some(SelectKey::Move(motion)) => self.move_cursor(motion),
             Some(SelectKey::Mark) => self.toggle_mark(),
             Some(SelectKey::Copy) => self.copy_and_leave(),
-            Some(SelectKey::Leave) => self.clear_selection(),
+            Some(SelectKey::Leave) => self.leave_transcript_mode(),
             None => {}
         }
     }
@@ -123,7 +123,7 @@ impl Transcript {
             }) if select.has_mark()
         );
         if !marked {
-            self.clear_selection();
+            self.leave_transcript_mode();
             return;
         }
         self.ui
