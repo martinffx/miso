@@ -1,14 +1,10 @@
 //! User Shell Calls: `Action::SubmitShell` runs a command with no approval, in any Mode, records
 //! it as a User Turn, and starts a Provider call once it ends, unless the user stopped it.
+use super::super::delegated_messages::echo_sandbox_tools;
 use super::common::*;
 use crate::agent::live_session::{LiveSession, StartupSessionMode};
 use crate::agent::projection::PromptTurn;
 use crate::agent::protocol::{Action, Command, Decision};
-use crate::agent::shell_permissions::ShellPermissions;
-use crate::agent::tools::sandbox::launch::ShellSandbox;
-use crate::agent::tools::sandbox::plan::Availability;
-use crate::agent::tools::sandbox::policy::SandboxPolicy;
-use crate::agent::tools::{ShellGate, runtime_tools};
 use crate::agent::types::{
     CallSettings, ItemId, Session, ToolItem, ToolItemStatus, UserTurnStatus, apply_certain_decider,
     apply_decider,
@@ -18,7 +14,6 @@ use crate::project::ClientEnv;
 use crate::provider::types::{ProviderEvent, StopReason};
 use crate::tool::{ToolOutput, ToolResult};
 use serde_json::json;
-use std::sync::Arc;
 use uuid::Uuid;
 
 fn submit_shell(command: &str) -> Action {
@@ -568,20 +563,6 @@ async fn cancel_while_a_call_carrying_a_recorded_turn_starts_restores_the_prompt
     let _ = task.await;
 }
 
-/// A Sandbox whose "bwrap" is `echo`: a sandboxed call prints its argv and runs nothing, so a
-/// command that leaves a file behind ran outside the Sandbox. Works with no real backend.
-fn echo_sandbox(
-    mode: SandboxMode,
-    trust: DirectoryTrust,
-    root: &std::path::Path,
-    env: &ClientEnv,
-) -> Arc<ShellSandbox> {
-    let sandbox = ShellSandbox::new(mode, Availability::Bubblewrap("/bin/echo".into()), || {
-        SandboxPolicy::new(root, env, &root.join("auth.json"), &root.join("run"), trust)
-    });
-    Arc::new(sandbox.unwrap())
-}
-
 /// Model calls that try to pass for the user's: the id prefix Miso's own calls carry, and
 /// arguments claiming an origin. Returns the script and the files they would create.
 fn model_calls_posing_as_the_user() -> (StreamScript, [&'static str; 2]) {
@@ -624,19 +605,7 @@ async fn only_the_users_shell_call_runs_outside_the_sandbox() {
         let root = workspace.path().canonicalize().unwrap();
         let store = session_store(state.path());
         let env = ClientEnv::from_vars([("PATH", "/usr/bin:/bin"), ("MISO_TEST_TOKEN", "secret")]);
-        let registry = runtime_tools(
-            root.clone(),
-            "/bin/sh".into(),
-            env.clone(),
-            &ToolLimits::default(),
-            Arc::default(),
-            &[],
-            ShellGate {
-                permissions: ShellPermissions::prompt_always(),
-                sandbox: echo_sandbox(mode, trust, &root, &env),
-            },
-        )
-        .unwrap();
+        let registry = echo_sandbox_tools(mode, trust, &root, env);
         let (script, posed) = model_calls_posing_as_the_user();
         let observations = ProviderObservations::default();
         let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
@@ -644,7 +613,7 @@ async fn only_the_users_shell_call_runs_outside_the_sandbox() {
         track_flush(&store, &runtime);
         remember_feed(runtime.feed_handle());
         let task = tokio::spawn(run_agent_loop(LoopConfig {
-            registry: Arc::new(registry),
+            registry,
             ..workspace_config(
                 command_rx,
                 ScriptedProvider::new(vec![script, done_script()], observations.clone()),
@@ -680,20 +649,36 @@ async fn only_the_users_shell_call_runs_outside_the_sandbox() {
                 .is_empty()
         );
 
-        // The model's are gated and contained as before.
+        // The model's are gated and contained as before: in Prompt mode the plain one waits.
         if mode == SandboxMode::Prompt {
-            wait_for_awaiting_approvals().await;
-        } else {
-            wait_for_prompt_count(&observations, 2).await;
-            let second = observations.prompts.lock().unwrap()[1].clone();
-            let outline = outline(&second);
-            assert!(
-                outline
-                    .iter()
-                    .any(|line| line.contains("--unshare") && line.contains("touch plain")),
-                "{case}: the plain call went through the sandbox: {outline:?}"
+            let waiting = wait_for_awaiting_approvals().await;
+            assert_eq!(
+                waiting.calls.len(),
+                1,
+                "{case}: the false origin never asks"
             );
+            commands
+                .send(Action::ToolApproval {
+                    tool_item_id: waiting.calls[0].tool_item_id,
+                    decision: Decision::Approve { note: None },
+                })
+                .unwrap();
         }
+        wait_for_prompt_count(&observations, 2).await;
+        let second = observations.prompts.lock().unwrap()[1].clone();
+        let outline = outline(&second);
+        let [.., plain, claims] = outline
+            .iter()
+            .filter(|line| line.starts_with("output:"))
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("{case}: {outline:?}");
+        };
+        assert!(
+            plain.contains("--unshare") && plain.contains("touch plain"),
+            "{case}: the plain call went through the sandbox: {plain}"
+        );
+        assert!(claims.contains("invalid_arguments"), "{case}: {claims}");
         for file in posed {
             assert!(!root.join(file).exists(), "{case}: {file} escaped");
         }

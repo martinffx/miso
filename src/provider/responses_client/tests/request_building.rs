@@ -254,7 +254,7 @@ fn shared_request_builder_maps_prompt_turns() {
     let settings = CallSettings::with_model("openai/gpt-6.1-sol".parse().unwrap());
     let request = build_request(&prompt, &settings, &test_policy());
 
-    assert_eq!(request.input.len(), 2);
+    assert_eq!(request.input.len(), 3);
     assert_eq!(request.model, "gpt-6.1-sol");
     assert!(request.stream);
     assert!(!request.store);

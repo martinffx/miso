@@ -3,10 +3,15 @@
 //! answered by the Subagent's model. Commands write files in the workspace, so "ran" and "ran
 //! once" are facts about the disk.
 
-use super::delegated_messages::{Rig, SETTLE, Setup, WAIT, shell_context};
+use super::delegated_messages::{
+    Rig, SETTLE, Setup, WAIT, context, echo_sandbox_tools, shell_context,
+};
 use super::*;
+use crate::agent::subagents::LaunchContext;
 use crate::agent::subagents::delivery::Delivery;
 use crate::agent::types::{RunOutcome, ToolItem, ToolItemStatus};
+use crate::config::{DirectoryTrust, SandboxMode};
+use crate::project::ClientEnv;
 use crate::provider::types::{ProviderEvent, StopReason};
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -162,6 +167,34 @@ async fn a_command_to_a_running_subagent_runs_at_once_and_reaches_its_model_at_t
         0,
         "it joined the open Assignment"
     );
+}
+
+#[tokio::test]
+async fn a_command_to_a_sandboxed_subagent_runs_outside_the_sandbox_with_no_approval() {
+    let mut rig = Rig::start(Setup {
+        workspace_tools: true,
+        ..Setup::default()
+    });
+    let tools = echo_sandbox_tools(
+        SandboxMode::Prompt,
+        DirectoryTrust::Untrusted,
+        rig.dir.path(),
+        ClientEnv::capture(),
+    );
+    let child = rig
+        .spawn_with("general", LaunchContext { tools, ..context() })
+        .await;
+    let ran = rig.dir.path().join("ran");
+    until("the model to be called", || calls(&rig) == 1).await;
+
+    rig.command(child, Uuid::new_v4(), "echo x | tee -a ran")
+        .await;
+
+    // A sandboxed run is `echo`, which writes nothing, and a gated one would wait.
+    until("the command to run", || lines_of(&ran) == 1).await;
+    rig.open();
+    rig.follower.session_until(|s| results(s) == 1).await;
+    rig.finish().await;
 }
 
 #[tokio::test]
