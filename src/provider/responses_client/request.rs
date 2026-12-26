@@ -112,6 +112,8 @@ pub(crate) struct ResponsesToolDefinition {
     pub(crate) name: String,
     pub(crate) description: String,
     pub(crate) parameters: Value,
+    /// Always sent: left out, OpenAI may turn strict mode on, which makes every argument required.
+    pub(crate) strict: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -177,6 +179,7 @@ pub(crate) fn build_request(
             name: definition.name.clone(),
             description: definition.description.clone(),
             parameters: definition.parameters.clone(),
+            strict: false,
         })
         .collect();
 

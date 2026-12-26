@@ -145,6 +145,7 @@ fn responses_owned_body_fields_cover_every_field_the_request_serializes() {
             name: "read".into(),
             description: "read a file".into(),
             parameters: Value::Object(serde_json::Map::new()),
+            strict: false,
         }],
         extra_body: serde_json::Map::new(),
     };
@@ -350,12 +351,13 @@ fn shared_request_builder_uses_the_shell_tool_contract() {
         &CallSettings::default(),
         &test_policy(),
     );
-    let expected = crate::agent::shell::shell_tool_definition(
+    let mut expected = crate::agent::shell::shell_tool_definition(
         &crate::project::ClientEnv::capture()
             .shell()
             .display()
             .to_string(),
     );
+    expected["strict"] = false.into();
 
     assert_eq!(serde_json::to_value(&request.tools[0]).unwrap(), expected);
 }
