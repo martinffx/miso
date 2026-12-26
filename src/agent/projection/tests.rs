@@ -118,15 +118,13 @@ fn runtime_checklist_message_is_sent_with_todos_or_to_close_a_request() {
     let reply = PromptTurn::Assistant {
         content: "hello".into(),
     };
-    let dropped = [
-        PromptTurn::Reasoning {
-            provider_id: None,
-            summaries: Vec::new(),
-            content: Vec::new(),
-            encrypted_content: None,
-        },
-        PromptTurn::Stopped { calls: Vec::new() },
-    ];
+    let thought = PromptTurn::Reasoning {
+        provider_id: None,
+        summaries: Vec::new(),
+        content: Vec::new(),
+        encrypted_content: None,
+    };
+    let stopped = PromptTurn::Stopped { calls: Vec::new() };
     let message = |turns: Vec<PromptTurn>| {
         PromptProjection::new(SystemContext::from_prompt_body(""), turns)
             .runtime_checklist_message()
@@ -140,10 +138,16 @@ fn runtime_checklist_message_is_sent_with_todos_or_to_close_a_request() {
         message(vec![user.clone(), reply.clone()]).as_deref(),
         Some(EMPTY)
     );
-    // "Last" is the last turn a request carries.
-    let mut turns = vec![user.clone(), reply];
-    turns.extend(dropped);
-    assert_eq!(message(turns).as_deref(), Some(EMPTY));
+    // A Responses request carries reasoning, so it can end with it; no request carries Stopped.
+    assert_eq!(
+        message(vec![user.clone(), thought.clone()]).as_deref(),
+        Some(EMPTY)
+    );
+    assert_eq!(message(vec![user.clone(), stopped.clone()]), None);
+    assert_eq!(
+        message(vec![user.clone(), reply, stopped]).as_deref(),
+        Some(EMPTY)
+    );
 
     let todos = serde_json::from_value(serde_json::json!([{"content":"ship","status":"todo"}]));
     let projection = PromptProjection::new(SystemContext::from_prompt_body(""), vec![user])
