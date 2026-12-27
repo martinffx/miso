@@ -573,7 +573,8 @@ fn apply_prompt_failures(
     agent.borrow_mut().reopen_prompts(failures);
     for failure in failures {
         match failure {
-            PromptFailure::Decision { reason, .. } | PromptFailure::PlanReview { reason, .. } => {
+            PromptFailure::PlanReview { reason, .. } => show_failure(agent, ui, reason.clone()),
+            PromptFailure::Decision { reason, .. } => {
                 show_failure(agent, ui, rejection_wording(reason));
             }
             PromptFailure::Answer { id, reason } => {
