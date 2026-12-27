@@ -230,7 +230,7 @@ async fn it_maps_binary_content_and_the_error_flag() {
 }
 
 #[tokio::test]
-async fn a_rejected_call_is_a_fixed_failure() {
+async fn a_rejected_call_carries_the_servers_message() {
     let fixture = Fixture::new();
     let connection = fixture.connect(&[]).await;
 
@@ -239,7 +239,7 @@ async fn a_rejected_call_is_a_fixed_failure() {
         .await
         .unwrap_err();
 
-    assert_eq!(failure, CallFailure::Rejected);
+    assert_eq!(failure, CallFailure::Rejected("no".into()));
 }
 
 #[tokio::test]

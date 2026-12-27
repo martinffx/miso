@@ -459,7 +459,7 @@ async fn a_json_rpc_error_is_rejected() {
 
     let failure = call(&connection, "reject").await.unwrap_err();
 
-    assert_eq!(failure, CallFailure::Rejected);
+    assert_eq!(failure, CallFailure::Rejected("no".into()));
 }
 
 fn cancelled(request: &Request) -> bool {

@@ -818,10 +818,28 @@ async fn each_call_failure_maps_to_a_code() {
         )
     );
 
-    for failure in [CallFailure::Rejected, CallFailure::BadAnswer] {
+    for failure in [CallFailure::Rejected("no".into()), CallFailure::BadAnswer] {
         let outcome = outcome(Err(failure)).await;
         assert_eq!(outcome.code(), Some("mcp_tool_error"));
     }
+}
+
+#[tokio::test]
+async fn a_rejection_tells_the_model_what_the_server_said() {
+    let said = |message: &str| outcome(Err(CallFailure::Rejected(message.into())));
+
+    assert_eq!(
+        said("missing field: projectId").await.message(),
+        Some("the server rejected the call: missing field: projectId")
+    );
+    assert_eq!(
+        said(" ").await.message(),
+        Some("the server rejected the call")
+    );
+    let long = said(&"é".repeat(MAX_RESULT_BYTES)).await;
+    let long = long.message().unwrap();
+    assert!(long.ends_with("[output cut at 100 KiB]"));
+    assert!(long.len() < MAX_RESULT_BYTES + 100);
 }
 
 #[tokio::test]

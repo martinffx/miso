@@ -70,8 +70,9 @@ pub enum McpFailure {
     ReservedHeader,
 }
 
-/// Why a call to a tool gave no result. The text is fixed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+/// Why a call to a tool gave no result. The text is fixed, so what a server said reaches the
+/// model only where the tool adds it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CallFailure {
     #[error("the tool did not answer in time")]
     TimedOut,
@@ -79,8 +80,10 @@ pub enum CallFailure {
     Cancelled,
     #[error("the server gave no usable answer")]
     Unavailable,
+    /// Holds the server's own message. Never text from the MCP library, which can quote
+    /// configured values.
     #[error("the server rejected the call")]
-    Rejected,
+    Rejected(String),
     #[error("the server sent an answer that could not be read")]
     BadAnswer,
     #[error("the server answered with HTTP status {0}")]
@@ -295,7 +298,7 @@ fn binary(kind: BinaryKind, mime_type: Option<&String>) -> McpContent {
 
 fn call_failure(error: &ServiceError) -> CallFailure {
     match error {
-        ServiceError::McpError(_) => CallFailure::Rejected,
+        ServiceError::McpError(error) => CallFailure::Rejected(error.message.to_string()),
         // A status that is not a lost session or a refusal of credentials fails this call only.
         ServiceError::TransportSend(_) => match http::request_failure(error) {
             Some(McpFailure::HttpStatus(code)) if code != 404 => CallFailure::HttpStatus(code),
