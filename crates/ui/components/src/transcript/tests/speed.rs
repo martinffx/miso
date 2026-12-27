@@ -1,0 +1,101 @@
+//! How long one streaming update takes to lay out. Ignored by default.
+
+use super::*;
+use std::fmt::Write;
+use std::time::{Duration, Instant};
+
+const FRAME: Duration = Duration::from_millis(16);
+const UPDATES: usize = 200;
+const WIDTH: u16 = 120;
+const HEIGHT: u16 = 50;
+const FINISHED_ANSWERS: usize = 4;
+const OPEN_PROSE_LINES: usize = 1_500;
+const OPEN_CODE_LINES: usize = 500;
+
+/// At least `lines` source lines of prose, lists, emphasis, inline code and fenced code.
+fn markdown(lines: usize) -> String {
+    let mut source = String::new();
+    let mut section = 0;
+    while source.lines().count() < lines {
+        section += 1;
+        write!(
+            source,
+            "## Step {section}\n\n\
+             The **cache** keeps each finished turn, so only the *open* one is laid out again \
+             when a `TextDelta` arrives. See [the design](https://example.com/design) for why.\n\n\
+             - read `transcript/cache.rs` first\n\
+             - then **measure** before changing anything\n  \
+             - a nested point with `Vec<String>` in it\n\n\
+             1. parse the answer\n\
+             2. wrap it to the width\n\n\
+             > A quoted remark about the *frame budget*.\n\n\
+             ```rust\n\
+             fn lay_out(&mut self, props: TranscriptProps) -> &TranscriptLayout {{\n    \
+                 self.laid.get(props, |props| self.blocks.lay_out(props))\n\
+             }}\n\
+             ```\n\n"
+        )
+        .unwrap();
+    }
+    source
+}
+
+/// An open answer that ends inside a code block.
+fn open_answer() -> String {
+    let mut source = markdown(OPEN_PROSE_LINES);
+    source.push_str("```rust\n");
+    for line in 0..OPEN_CODE_LINES {
+        writeln!(source, "    let value_{line} = compute(input, {line})?;").unwrap();
+    }
+    source
+}
+
+/// One turn: finished answers with a card after each, then the open one.
+fn streaming() -> Session {
+    let mut items = Vec::new();
+    for _ in 0..FINISHED_ANSWERS {
+        items.push(says(&markdown(50)));
+        items.push(call("read", "a.rs", ToolItemStatus::Completed, "x"));
+    }
+    items.push(says(&open_answer()));
+    session_of(vec![assistant(TurnStatus::Streaming, items)])
+}
+
+#[test]
+#[ignore = "benchmark: cargo test --release --locked -p miso-ui-components \
+            one_streaming_update_fits_a_frame -- --ignored --nocapture"]
+fn one_streaming_update_fits_a_frame() {
+    let mut session = streaming();
+    let open = FINISHED_ANSWERS * 2;
+    let mut view = View::new(HEIGHT);
+    view.width = WIDTH;
+    view.all(&session);
+
+    let mut times: Vec<Duration> = (0..UPDATES)
+        .map(|update| {
+            append_text(
+                &mut session,
+                0,
+                open,
+                &format!("    let next_{update} = 0;\n"),
+            );
+            let props = view.props(&session);
+            let start = Instant::now();
+            std::hint::black_box(view.cache.lay_out(props));
+            start.elapsed()
+        })
+        .collect();
+    let last = format!("let next_{} = 0;", UPDATES - 1);
+    let rows = view.rows(&session, Position::Latest);
+    assert!(rows.iter().any(|row| row.contains(&last)), "{rows:?}");
+
+    times.sort();
+    let (median, worst) = (times[UPDATES / 2], times[UPDATES - 1]);
+    println!(
+        "{UPDATES} updates, {} rows: median {median:?}, max {worst:?}",
+        view.all(&session).len()
+    );
+    if !cfg!(debug_assertions) {
+        assert!(median < FRAME, "median {median:?} misses {FRAME:?}");
+    }
+}

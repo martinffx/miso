@@ -7,3 +7,9 @@ What the unattended run decided where `plan.json` or `design.md` left a gap or w
 - **Answer:** T2 also edits `crates/ui/components/src/projection.rs`, to drop the test-only condition on the `Wrap` re-export.
 - **Why:** `plan.json` does not list the file, but `markdown/` builds wrapping lines and cannot name `Wrap` without it (`projection.rs:18`).
 - **Source:** Loop batch 1
+
+## T3: two selection tests typed spaces that Markdown drops
+
+- **Answer:** `soft_wraps_are_not_copied_and_hard_breaks_are` and `the_gutter_and_the_cells_past_a_line_are_its_ends` in `transcript/tests/selection.rs`, a file T3 does not list, spell one space as `&#32;`. Every expected value stays.
+- **Why:** CommonMark strips a typed indent and trailing spaces, but not an entity's space, so the drawn text is what it was. Moving the tests to code or a user message would lose the word wrap they check.
+- **Source:** Loop batch 1

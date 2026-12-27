@@ -158,7 +158,9 @@ fn joined_blocks_copy_on_lines_of_their_own() {
 fn soft_wraps_are_not_copied_and_hard_breaks_are() {
     // A zero-width word after a full row, and spaces dropped where rows wrap.
     let source = "one two     three four\n\n    five ab \u{200b} six";
-    let mut view = Selecting::new(vec![answer(source)]);
+    // Markdown drops a typed indent; an entity draws the space.
+    let typed = source.replace("\n    five", "\n&#32;   five");
+    let mut view = Selecting::new(vec![answer(&typed)]);
     for width in [8, 9, 12, 60] {
         view.view.width = width;
         let rows = view.rows();
@@ -203,7 +205,8 @@ fn a_press_alone_selects_nothing() {
 
 #[test]
 fn the_gutter_and_the_cells_past_a_line_are_its_ends() {
-    let mut view = Selecting::new(vec![answer("first   \nsecond")]);
+    // Markdown drops trailing spaces; an entity ends them.
+    let mut view = Selecting::new(vec![answer("first  &#32;\nsecond")]);
     view.view.width = 9;
     let rows = view.rows();
     assert_eq!(rows.len(), 2, "{rows:?}");

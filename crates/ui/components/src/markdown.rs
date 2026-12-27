@@ -9,7 +9,6 @@ use pulldown_cmark::{Options, Parser, TextMergeStream};
 use writer::Writer;
 
 /// The lines that draw `source`, the answer gutter on the first. `source` is untrusted.
-#[cfg_attr(not(test), expect(dead_code, reason = "the Transcript draws it next"))]
 pub(crate) fn render(source: &str, theme: &UiTheme) -> Vec<LogicalLine> {
     let source = sanitize_terminal_text(source);
     let parser = Parser::new_ext(&source, Options::ENABLE_STRIKETHROUGH);

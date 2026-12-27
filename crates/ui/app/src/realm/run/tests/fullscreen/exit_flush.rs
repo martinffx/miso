@@ -131,6 +131,22 @@ fn the_root_prints_while_a_subagent_is_viewed() {
 }
 
 #[test]
+fn the_printed_transcript_is_formatted() {
+    let mut harness = fullscreen(20);
+    harness.root(Session::new());
+    publish_flush(&mut harness, true);
+    says(&mut harness, "## Done\n\n**bold** and `code`");
+
+    let rows = printed(&mut harness);
+
+    assert_eq!(
+        rows[rows.len() - 3..],
+        ["⏺ ## Done", "", "  bold and code"],
+        "{rows:#?}"
+    );
+}
+
+#[test]
 fn a_session_with_no_turns_prints_nothing() {
     let mut harness = fullscreen(20);
     harness.root(Session::new());
