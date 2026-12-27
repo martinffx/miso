@@ -499,7 +499,7 @@ impl Session {
 
     /// The Session's durable fields as a JSON value, for comparing Sessions by value (a replayed
     /// Session shares no pointers with the live one).
-    #[cfg(any(debug_assertions, test))]
+    #[cfg(any(debug_assertions, test, feature = "test-support"))]
     pub fn durable_value(&self) -> Result<serde_json::Value, serde_json::Error> {
         serde_json::to_value(self.logged_snapshot())
     }

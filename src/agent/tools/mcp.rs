@@ -351,7 +351,7 @@ impl Tool for McpTool {
             gate.approval = Some(self.approval(&arguments));
         }
         context.permission(gate).await?;
-        let cancel = context.cancellation.token();
+        let cancel = context.cancellation().token();
         match self.caller.call(&self.tool, arguments, &cancel).await {
             Ok(result) => self.output(result),
             Err(failure) => Err(self.failure(failure)),

@@ -179,7 +179,7 @@ impl crate::tool::Tool for CommitTool {
         context
             .permission(crate::tool::GateRequest::new(args))
             .await?;
-        context.cancellation.begin_commit()?;
+        context.cancellation().begin_commit()?;
         self.entered.notify_one();
         self.release.notified().await;
         Ok("committed".into())

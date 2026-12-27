@@ -92,7 +92,7 @@ impl Tool for ReadTool {
         let canonical = serde_json::to_value(&arguments)
             .map_err(|error| ToolError::failure("invalid_arguments", error.to_string()))?;
         context.permission(GateRequest::new(canonical)).await?;
-        let cancellation = context.cancellation.clone();
+        let cancellation = context.cancellation().clone();
         let limits = self.limits.clone();
         let output = tokio::task::spawn_blocking(move || {
             cancellation.check()?;

@@ -57,7 +57,6 @@ uuid = { version = "1.15", features = ["v4", "serde"] }
 
 # UI / tracing
 dirs = "7"
-ignore = "0.4"
 nucleo-matcher = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }

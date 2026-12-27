@@ -32,3 +32,4 @@ Miso was one crate. It grew from about 112k lines (5 December) to 240k, and an e
 - An edit in core rebuilds everything, so core must stay stable.
 - A full `miso` build after an edit still rebuilds the crates above it.
 - `pub(crate)` no longer spans the codebase, so some items become `pub`.
+- Log targets of moved code start with the crate's name (`miso_core::...`). A `miso=` filter still matches them, by prefix.

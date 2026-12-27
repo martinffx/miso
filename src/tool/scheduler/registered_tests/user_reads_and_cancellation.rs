@@ -238,7 +238,7 @@ async fn cancellation_drains_committing_registered_tools_and_keeps_success() {
         ) -> Result<ToolOutput, ToolError> {
             context.permission(GateRequest::new(args)).await?;
             if self.committing {
-                context.cancellation.begin_commit()?;
+                context.cancellation().begin_commit()?;
             }
             self.entered.notify_one();
             self.release.notified().await;

@@ -376,7 +376,7 @@ async fn child_cancellation_drains_committing_tool_before_terminal_outcome() {
             context
                 .permission(crate::tool::GateRequest::new(args))
                 .await?;
-            context.cancellation.begin_commit()?;
+            context.cancellation().begin_commit()?;
             self.entered.notify_one();
             self.release.notified().await;
             Ok("durably committed".into())

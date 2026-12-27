@@ -235,7 +235,7 @@ async fn dropped_scheduler_keeps_blocking_commit_reserved_until_cleanup() {
             let mut gate = GateRequest::new(args);
             gate.exclusive_resource = Some(PathBuf::from("same"));
             context.permission(gate).await?;
-            let cancellation = context.cancellation.clone();
+            let cancellation = context.cancellation().clone();
             let entered = self.entered.clone();
             let release = self.release.clone();
             tokio::task::spawn_blocking(move || {

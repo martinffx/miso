@@ -224,7 +224,7 @@ pub enum ToolOrigin {
 pub struct ToolContext {
     origin: ToolOrigin,
     pub item_id: Uuid,
-    pub cancellation: ToolCancellation,
+    cancellation: ToolCancellation,
     requests: mpsc::Sender<GateMessage>,
     progress: mpsc::Sender<ToolProgress>,
     requested: bool,
@@ -235,17 +235,22 @@ pub struct ToolContext {
 impl ToolContext {
     #[cfg(any(test, feature = "test-support"))]
     pub fn channel(item_id: Uuid) -> (Self, ToolRuntime) {
-        Self::channel_with_limits(item_id, &ToolLimits::default(), ToolOrigin::Model)
+        Self::channel_with_limits(
+            item_id,
+            &ToolLimits::default(),
+            ToolOrigin::Model,
+            ToolCancellation::new(),
+        )
     }
 
     pub fn channel_with_limits(
         item_id: Uuid,
         limits: &ToolLimits,
         origin: ToolOrigin,
+        cancellation: ToolCancellation,
     ) -> (Self, ToolRuntime) {
         let (requests, receiver) = mpsc::channel(1);
         let (progress, progress_receiver) = mpsc::channel(limits.progress_queue_capacity.get());
-        let cancellation = ToolCancellation::new();
         (
             Self {
                 origin,
@@ -267,6 +272,11 @@ impl ToolContext {
 
     pub fn origin(&self) -> ToolOrigin {
         self.origin
+    }
+
+    /// The cancellation the tool shares with its scheduler.
+    pub fn cancellation(&self) -> &ToolCancellation {
+        &self.cancellation
     }
 
     pub fn check_cancelled(&self) -> Result<(), ToolError> {
@@ -342,8 +352,12 @@ mod tests {
             progress_data_bytes: NonZeroUsize::new(4).unwrap(),
             ..Default::default()
         };
-        let (context, mut runtime) =
-            ToolContext::channel_with_limits(uuid::Uuid::new_v4(), &limits, ToolOrigin::Model);
+        let (context, mut runtime) = ToolContext::channel_with_limits(
+            uuid::Uuid::new_v4(),
+            &limits,
+            ToolOrigin::Model,
+            ToolCancellation::new(),
+        );
         context.report_progress_with_data("ignored".into(), Some(json!("long")));
         assert!(runtime.progress.try_recv().is_err());
         context.report_progress_with_data("éé".into(), Some(json!(1)));

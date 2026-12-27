@@ -641,9 +641,8 @@ async fn run_invocation(
         SchedulerWork::ProviderTool => ToolOrigin::Model,
         SchedulerWork::UserMaterialization => ToolOrigin::User,
     };
-    let (mut context, mut runtime) = ToolContext::channel_with_limits(item_id, &limits, origin);
-    context.cancellation = invocation.cancellation.clone();
-    runtime.cancellation = invocation.cancellation.clone();
+    let (context, mut runtime) =
+        ToolContext::channel_with_limits(item_id, &limits, origin, invocation.cancellation.clone());
     let cancellation = invocation.cancellation.token();
     let run = invocation.tool.execute(invocation.arguments, context);
     let future = AssertUnwindSafe(run).catch_unwind();
