@@ -439,6 +439,7 @@ fn run_daemon(
                 model_names,
                 models,
                 version,
+                reload_log_filter: miso::logging::reload_filter,
             },
         )
         .await

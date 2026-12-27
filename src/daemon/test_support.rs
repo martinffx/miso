@@ -501,6 +501,7 @@ impl Fixture {
             config_state,
             model_names: crate::config::ModelNames::default(),
             models: ModelCatalog::empty(),
+            reload_log_filter: |_| {},
         })
         .keeping(&tmp);
         let registry = SessionRegistry::new(
