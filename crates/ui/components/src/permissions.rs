@@ -205,7 +205,7 @@ pub fn lines(props: &PermissionsProps) -> (Vec<Line<'static>>, Option<usize>) {
     let sources = &data.sources;
     let shows_mcp = !data.session.mcp.is_empty() || !sources.config_mcp.is_empty();
     let mut lines = vec![Line::styled(
-        "Permission rules apply to this session and its Subagent Runs.",
+        "Permission rules apply to this session and its Subagents.",
         theme.secondary,
     )];
     if props.yolo {

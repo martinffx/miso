@@ -259,7 +259,7 @@ fn the_rules_are_in_the_option_description_not_the_body() {
     );
     assert!(!shows(&screen, "Always allow also allows"), "{screen:#?}");
     assert!(!shows(&screen, "tabs display"), "{screen:#?}");
-    assert!(shows(&screen, "here and in Subagent Runs"), "{screen:#?}");
+    assert!(shows(&screen, "here and in Subagents"), "{screen:#?}");
 }
 
 #[test]

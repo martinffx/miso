@@ -42,8 +42,8 @@ export const LongCommand: Story = {
     ],
   },
 };
-/** A Subagent Run's call, with a second session waiting behind it. */
-export const Subagent: Story = { name: 'Subagent Run', args: { owner: 'reviewer', waiting: 2 } };
+/** A Subagent's call, with a second session waiting behind it. */
+export const Subagent: Story = { name: 'Subagent', args: { owner: 'reviewer', waiting: 2 } };
 /** A literal tab in the command: the note says it is drawn as spaces. */
 export const TabInCommand: Story = {
   name: 'Tab in command',

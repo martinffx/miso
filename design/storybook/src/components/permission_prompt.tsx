@@ -24,7 +24,7 @@ const optionOf = (call: ApprovalCall) => (choice: Choice) =>
     : choice === 'AlwaysAllow'
       ? {
           label: 'Run and always allow',
-          description: `Also allows ${call.offered_rules.map(sanitizeTerminalText).join(', ')}, here and in Subagent Runs`,
+          description: `Also allows ${call.offered_rules.map(sanitizeTerminalText).join(', ')}, here and in Subagents`,
         }
       : { label: 'Deny' };
 
@@ -58,7 +58,7 @@ export type PermissionPromptProps = {
   /** Whether the prompt has the keyboard. */
   active: boolean;
   onMsg: (msg: UiMsg) => void;
-  /** The Subagent Run named in the chip; undefined for the main session. And how many sessions wait. */
+  /** The Subagent named in the chip; undefined for the main session. And how many sessions wait. */
   owner?: string;
   waiting?: number;
   /** Seeds an open note on an option (stories); the note is local state afterwards. */
