@@ -16,7 +16,7 @@ pub(crate) use inline::inline;
 use crate::projection::LogicalLine;
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TextMergeWithOffset};
+use pulldown_cmark::{Event, Options, Parser, Tag, TextMergeWithOffset};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use writer::Writer;
@@ -43,39 +43,37 @@ pub(crate) fn render(
 }
 
 /// `source` with the `[` of each link definition that no link or image uses escaped, so that it
-/// draws as typed instead of vanishing. The parser knows only the first definition of a label, so a
-/// repeat shows up in the next pass; repeats left after the last pass stay hidden.
+/// draws as typed instead of vanishing. What is used is read from the source as typed, since
+/// escaping can make a repeat read as a link. The parser knows only the first definition of a
+/// label, so a repeat shows up in the next pass; after the last pass, the repeats left stay hidden
+/// and a line that refers to one draws as a link.
 fn show_unused_definitions(mut source: Cow<'_, str>, options: Options) -> Cow<'_, str> {
+    if !source.contains("]:") {
+        return source;
+    }
+    let used: HashSet<String> = Parser::new_ext(&source, options)
+        .filter_map(|event| match event {
+            Event::Start(Tag::Link { id, .. } | Tag::Image { id, .. }) => Some(id.into_string()),
+            _ => None,
+        })
+        .collect();
     for _ in 0..DEFINITION_PASSES {
-        if !source.contains("]:") {
-            break;
-        }
-        let mut events = Parser::new_ext(&source, options).into_offset_iter();
-        if events.reference_definitions().iter().next().is_none() {
-            break;
-        }
+        let parser = Parser::new_ext(&source, options);
+        let definitions = parser.reference_definitions();
         // Where the used definitions start.
-        let mut used = HashSet::new();
-        while let Some((event, _)) = events.next() {
-            if let Event::Start(Tag::Link { link_type, id, .. } | Tag::Image { link_type, id, .. }) =
-                event
-                && matches!(
-                    link_type,
-                    LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
-                )
-                && let Some(definition) = events.reference_definitions().get(&id)
-            {
-                used.insert(definition.span.start);
-            }
-        }
-        let definitions = events.reference_definitions().iter();
+        let used_starts: HashSet<usize> = used
+            .iter()
+            .filter_map(|label| definitions.get(label))
+            .map(|definition| definition.span.start)
+            .collect();
+        let definitions = definitions.iter();
         let starts: Vec<usize> = definitions.map(|(_, def)| def.span.start).collect();
-        if starts.len() == used.len() {
+        if starts.len() == used_starts.len() {
             break;
         }
         let mut edits: Vec<(usize, String)> = Vec::with_capacity(starts.len());
         for start in starts {
-            if !used.contains(&start) {
+            if !used_starts.contains(&start) {
                 edits.push((start, "\\".to_string()));
                 continue;
             }
