@@ -25,10 +25,10 @@ use miso_ui_views::Measure;
 use miso_ui_views::PermissionPrompt;
 use miso_ui_views::Picker;
 use miso_ui_views::ProjectServersPrompt;
-use miso_ui_views::QuestionPrompt;
 use miso_ui_views::TrustPrompt;
 use miso_ui_views::WhichKey;
 use miso_ui_views::{Id, RealmApp};
+use miso_ui_views::{PlanReviewView, QuestionPrompt};
 
 /// What takes the Status Bar's place: the open picker, else the Which-key popup.
 #[derive(Clone, Copy)]
@@ -53,6 +53,7 @@ pub(super) struct Measured {
 pub(super) fn prompt_id(kind: PromptKind) -> Id {
     match kind {
         PromptKind::Question => Id::Question,
+        PromptKind::PlanReview => Id::PlanReview,
         PromptKind::Approval => Id::Approval,
         PromptKind::Config => Id::Config,
         PromptKind::Trust => Id::Trust,
@@ -87,6 +88,7 @@ pub(super) fn prompt_rows(
 ) -> Option<u16> {
     Some(match prompt? {
         PromptKind::Approval => rows_of::<PermissionPrompt>(app, Id::Approval, width),
+        PromptKind::PlanReview => rows_of::<PlanReviewView>(app, Id::PlanReview, width),
         PromptKind::Question => rows_of::<QuestionPrompt>(app, Id::Question, width),
         PromptKind::Config => rows_of::<ConfigPrompt>(app, Id::Config, width),
         PromptKind::Trust => rows_of::<TrustPrompt>(app, Id::Trust, width),

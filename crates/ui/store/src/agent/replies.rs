@@ -34,6 +34,7 @@ enum Watched {
     Cancel,
     /// The reply to the decision on call `tool_item_id`.
     Decision(ItemId),
+    PlanReview(Uuid),
     /// The reply to the answer to a question.
     Answer(QuestionId),
     /// The reply to a `SetAutoApproval` request to the root.
@@ -50,7 +51,14 @@ pub enum PromptFailure {
         reason: Rejection,
     },
     /// The answer to question `id` was not applied.
-    Answer { id: QuestionId, reason: Rejection },
+    Answer {
+        id: QuestionId,
+        reason: Rejection,
+    },
+    PlanReview {
+        review_id: Uuid,
+        reason: Rejection,
+    },
 }
 
 /// What settled in one drain.
@@ -125,6 +133,13 @@ impl PendingReplies {
                                 });
                             }
                         }
+                        Watched::PlanReview(review_id) => {
+                            if let Reply::Rejected { reason } = reply {
+                                settled
+                                    .prompt_failures
+                                    .push(PromptFailure::PlanReview { review_id, reason });
+                            }
+                        }
                         Watched::Answer(id) => {
                             if let Reply::Rejected { reason } = reply {
                                 settled
@@ -179,6 +194,7 @@ impl AgentStore {
             Action::Cancel { .. } if to_root => Watched::Cancel,
             Action::ToolApproval { tool_item_id, .. } => Watched::Decision(*tool_item_id),
             Action::QuestionResponse(response) => Watched::Answer(response.id),
+            Action::PlanDecision { review_id, .. } => Watched::PlanReview(*review_id),
             Action::SetAutoApproval(_) => Watched::AutoApproval,
             _ => Watched::Nothing,
         };

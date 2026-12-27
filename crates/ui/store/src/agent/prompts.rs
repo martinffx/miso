@@ -10,8 +10,16 @@ use super::prompt_queue::{
 use super::{AgentState, AgentStore, PromptFailure, agent_gone};
 use miso_core::protocol::{Action, Decision, QuestionId, QuestionResponse};
 use miso_core::question::QuestionReply;
-use miso_core::types::ItemId;
+use miso_core::types::{ItemId, PlanDecision};
 use std::collections::HashMap;
+use uuid::Uuid;
+
+/// The precise draft displayed in a terminal frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ReviewKey {
+    pub session_id: Uuid,
+    pub review_id: Uuid,
+}
 
 /// What the Agent Store knows of the prompts.
 #[derive(Debug, Clone, Default)]
@@ -88,6 +96,43 @@ pub fn question_failure(state: &AgentState, id: ItemId) -> Option<&str> {
 }
 
 impl AgentStore {
+    /// Identify the version in the queue without scanning the turn or copying Markdown.
+    pub fn shown_plan_review(&self) -> Option<(ReviewKey, ItemState)> {
+        let (review_id, state) = self.state.prompts.shown()?.review()?;
+        Some((
+            ReviewKey {
+                session_id: self.root()?.id(),
+                review_id,
+            },
+            state,
+        ))
+    }
+
+    /// Reject a key for a superseded frame or a decision already in flight.
+    pub fn decide_plan(&mut self, key: ReviewKey, decision: PlanDecision) {
+        if self.shown_plan_review() != Some((key, ItemState::Open)) {
+            return;
+        }
+        if agent_gone(&self.state) && matches!(decision, PlanDecision::Dismiss) {
+            self.state.prompts.silenced = true;
+            return;
+        }
+        let ReviewKey {
+            session_id,
+            review_id,
+        } = key;
+        if self.dispatch_to(
+            session_id,
+            Action::PlanDecision {
+                session_id,
+                review_id,
+                decision,
+            },
+        ) {
+            self.state.prompts.queue.mark_sent(review_id);
+        }
+    }
+
     /// Reads what waits from the pinned root and its children. Idempotent.
     pub fn observe_prompts(&mut self) {
         let AgentState { root, prompts, .. } = &mut self.state;
@@ -114,6 +159,7 @@ impl AgentStore {
         for failure in failures {
             match failure {
                 PromptFailure::Decision { tool_item_id, .. } => prompts.queue.reject(*tool_item_id),
+                PromptFailure::PlanReview { review_id, .. } => prompts.queue.reject(*review_id),
                 PromptFailure::Answer { id, reason } => {
                     prompts.queue.reject(id.tool_item_id);
                     prompts.failures.insert(id.tool_item_id, reason.to_string());

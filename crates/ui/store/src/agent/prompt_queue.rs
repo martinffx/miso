@@ -40,15 +40,18 @@ pub(crate) struct WaitingSession {
     pub owner: Owner,
     pub calls: WaitingCalls,
     pub questions: Vec<WaitingQuestion>,
+    review: Option<uuid::Uuid>,
 }
 
 impl WaitingSession {
     /// What the session shows first: its calls come before its questions.
     fn kind(&self) -> WaitingKind {
-        if self.calls.is_empty() {
+        if !self.calls.is_empty() {
+            WaitingKind::Approval
+        } else if !self.questions.is_empty() {
             WaitingKind::Question
         } else {
-            WaitingKind::Approval
+            WaitingKind::PlanReview
         }
     }
 
@@ -58,7 +61,7 @@ impl WaitingSession {
             .questions
             .iter()
             .map(|question| question.id.tool_item_id);
-        calls.chain(questions)
+        calls.chain(questions).chain(self.review)
     }
 }
 
@@ -89,7 +92,12 @@ fn waiting_session(owner: Owner, session: &Session) -> Option<WaitingSession> {
             request,
         })
         .collect();
-    (!calls.is_empty() || !questions.is_empty()).then_some(WaitingSession {
+    let review = match owner {
+        Owner::Root(_) => session.plan_review().map(|plan| plan.review_id),
+        Owner::Child(_) => None,
+    };
+    (!calls.is_empty() || !questions.is_empty() || review.is_some()).then_some(WaitingSession {
+        review,
         owner,
         calls,
         questions,
@@ -123,6 +131,7 @@ pub enum ItemState {
 pub enum WaitingKind {
     Approval,
     Question,
+    PlanReview,
 }
 
 /// The session to prompt for, with each item marked [`ItemState::Sent`] or `Open`.
@@ -221,6 +230,23 @@ impl PromptQueue {
             .iter()
             .flat_map(WaitingSession::item_ids)
             .any(|id| !self.sent.contains(&id))
+    }
+
+    /// The queued review version and whether it has a decision in flight.
+    pub(crate) fn review(&self) -> Option<(uuid::Uuid, ItemState)> {
+        let session = self.waiting.first()?;
+        if session.kind() != WaitingKind::PlanReview {
+            return None;
+        }
+        let id = session.review?;
+        Some((
+            id,
+            if self.sent.contains(&id) {
+                ItemState::Sent
+            } else {
+                ItemState::Open
+            },
+        ))
     }
 
     /// The session to prompt for, or `None` when nothing waits.

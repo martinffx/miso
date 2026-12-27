@@ -25,7 +25,8 @@ pub use children::{
 };
 pub use prompt_queue::{ApprovalCall, ItemState, Owner, PromptHead, WaitingKind, WaitingQuestion};
 pub use prompts::{
-    ReplyOutcome, prompt_head, question_failure, sessions_waiting, waiting_kind, waits_on_user,
+    ReplyOutcome, ReviewKey, prompt_head, question_failure, sessions_waiting, waiting_kind,
+    waits_on_user,
 };
 pub use replies::{PromptFailure, Settled, replies_settled};
 pub use submission::{AwaitingSubmission, SubmissionSource};

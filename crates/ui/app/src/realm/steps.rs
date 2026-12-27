@@ -376,7 +376,12 @@ pub(super) fn agent_closed(
         .borrow()
         .unsent()
         .all(miso_core::command::registry::is_quit);
-    if nothing_to_send && waiting_prompt_kind(agent) != Some(WaitingKind::Question) {
+    if nothing_to_send
+        && !matches!(
+            waiting_prompt_kind(agent),
+            Some(WaitingKind::Question | WaitingKind::PlanReview)
+        )
+    {
         ui.borrow_mut().dispatch(UiAction::Quit(true));
     } else if !matches!(
         selected_turn(agent, ui, session_turn).summary,
@@ -568,7 +573,7 @@ fn apply_prompt_failures(
     agent.borrow_mut().reopen_prompts(failures);
     for failure in failures {
         match failure {
-            PromptFailure::Decision { reason, .. } => {
+            PromptFailure::Decision { reason, .. } | PromptFailure::PlanReview { reason, .. } => {
                 show_failure(agent, ui, rejection_wording(reason));
             }
             PromptFailure::Answer { id, reason } => {

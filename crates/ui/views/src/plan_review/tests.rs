@@ -1,0 +1,194 @@
+use super::*;
+use crate::prompt::test_support::{self, shows};
+use miso_core::protocol::Action;
+use miso_core::types::{
+    PlanReview, Session, apply_certain_decider, apply_decider, apply_start_assistant_turn,
+};
+use miso_ui_store::test_support::LiveFixture;
+use tuirealm::event::{Key, KeyEvent, KeyModifiers};
+use uuid::Uuid;
+
+fn pending() -> Session {
+    let mut session = Session::default();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fp", "call_p", "plan", r#"{"action":"request_approval"}"#)
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.request_plan_review(PlanReview {
+            tool_item_id: id,
+            review_id: Uuid::new_v4(),
+            path: "/tmp/plan.md".into(),
+            markdown: format!("# First\n{}Last", "some words on a long line\n".repeat(80)),
+        })
+    })
+    .unwrap();
+    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
+    session
+}
+
+fn publish(live: &mut LiveFixture, agent: &Shared<AgentStore>, session: &Session) {
+    live.seat_on(session);
+    let mut store = agent.borrow_mut();
+    store.drain_inbound();
+    store.pin_root();
+    store.observe_prompts();
+    assert_eq!(
+        miso_ui_store::agent::waiting_kind(store.state()),
+        Some(miso_ui_store::agent::WaitingKind::PlanReview)
+    );
+}
+
+fn draw(view: &mut PlanReviewView, width: u16) -> Vec<String> {
+    test_support::rows(width, 20, |f| view.view(f, f.area()))
+}
+
+fn press(view: &mut PlanReviewView, code: Key) {
+    view.on_key(&KeyEvent {
+        code,
+        modifiers: KeyModifiers::NONE,
+    });
+}
+
+#[test]
+fn plan_review_routes_each_choice_once_to_the_displayed_version() {
+    for (keys, expected) in [
+        (vec![Key::Enter], PlanDecision::BuildHere),
+        (vec![Key::Down, Key::Enter], PlanDecision::BuildFresh),
+        (vec![Key::Esc], PlanDecision::Dismiss),
+        (
+            vec![Key::Down, Key::Down, Key::Enter, Key::Char('x'), Key::Enter],
+            PlanDecision::Feedback("x".into()),
+        ),
+    ] {
+        let mut live = LiveFixture::new();
+        let mut commands = live.receiver();
+        let agent = Shared::new(live.store());
+        let session = pending();
+        publish(&mut live, &agent, &session);
+        let mut view = PlanReviewView::new(
+            agent,
+            Shared::<UiStore>::default(),
+            crate::prompt::system_clock(),
+        );
+        view.panel.set_dwell(std::time::Duration::ZERO);
+        let screen = draw(&mut view, 80);
+        for text in [
+            "/tmp/plan.md",
+            "# First",
+            "Build here",
+            "Build with clean context",
+            "Send feedback",
+        ] {
+            assert!(shows(&screen, text), "{screen:?}");
+        }
+        press(&mut view, Key::End);
+        assert!(shows(&draw(&mut view, 80), "Last"));
+        assert!(shows(&draw(&mut view, 44), "# First"));
+        for key in keys {
+            press(&mut view, key);
+            draw(&mut view, 80);
+        }
+        press(&mut view, Key::Enter);
+        let Action::PlanDecision {
+            session_id,
+            review_id,
+            decision,
+        } = commands.try_recv().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(session_id, session.id());
+        assert_eq!(review_id, session.plan_review().unwrap().review_id);
+        assert_eq!(decision, expected);
+        assert!(commands.try_recv().is_err());
+    }
+}
+
+#[test]
+fn plan_review_refresh_resets_selection_and_scroll_and_requires_a_new_frame() {
+    let mut live = LiveFixture::new();
+    let mut commands = live.receiver();
+    let agent = Shared::new(live.store());
+    let mut session = pending();
+    publish(&mut live, &agent, &session);
+    let mut view = PlanReviewView::new(
+        agent.clone(),
+        Shared::<UiStore>::default(),
+        crate::prompt::system_clock(),
+    );
+    view.panel.set_dwell(std::time::Duration::ZERO);
+    draw(&mut view, 80);
+    press(&mut view, Key::Down);
+    press(&mut view, Key::End);
+    assert!(shows(&draw(&mut view, 80), "Last"));
+    let stale = agent.borrow().shown_plan_review().unwrap().0;
+    let mut updated = session.plan_review().unwrap().clone();
+    updated.review_id = Uuid::new_v4();
+    updated.markdown.insert_str(0, "Updated\n");
+    apply_decider(&mut session, |s| s.request_plan_review(updated.clone())).unwrap();
+    publish(&mut live, &agent, &session);
+    agent
+        .borrow_mut()
+        .decide_plan(stale, PlanDecision::BuildFresh);
+    press(&mut view, Key::Enter);
+    assert!(commands.try_recv().is_err());
+    assert!(shows(&draw(&mut view, 80), "Updated"));
+    press(&mut view, Key::Enter);
+    assert!(
+        matches!(commands.try_recv().unwrap(), Action::PlanDecision{review_id,decision:PlanDecision::BuildHere,..} if review_id==updated.review_id)
+    );
+}
+
+#[test]
+fn plan_review_reopens_on_rejection_and_preserves_a_safe_retry() {
+    use miso_core::protocol::Reply;
+    use miso_core::types::event::Rejection;
+
+    let mut live = LiveFixture::new();
+    let mut commands = live.receiver();
+    let agent = Shared::new(live.store());
+    let session = pending();
+    publish(&mut live, &agent, &session);
+    let mut view = PlanReviewView::new(
+        agent.clone(),
+        Shared::<UiStore>::default(),
+        crate::prompt::system_clock(),
+    );
+    view.panel.set_dwell(std::time::Duration::ZERO);
+    draw(&mut view, 80);
+    press(&mut view, Key::Down);
+    press(&mut view, Key::Enter);
+    assert!(matches!(
+        commands.try_recv().unwrap(),
+        Action::PlanDecision {
+            decision: PlanDecision::BuildFresh,
+            ..
+        }
+    ));
+    draw(&mut view, 80);
+    press(&mut view, Key::Enter);
+    assert!(commands.try_recv().is_err());
+    commands.reply_to(
+        commands.last_request_id().unwrap(),
+        Reply::Rejected {
+            reason: Rejection::NotWaiting,
+        },
+    );
+    {
+        let mut store = agent.borrow_mut();
+        store.drain_inbound();
+        let failures = store.drain_replies().prompt_failures;
+        store.reopen_prompts(&failures);
+    }
+    draw(&mut view, 80);
+    press(&mut view, Key::Enter);
+    assert!(matches!(
+        commands.try_recv().unwrap(),
+        Action::PlanDecision {
+            decision: PlanDecision::BuildFresh,
+            ..
+        }
+    ));
+}

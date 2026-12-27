@@ -18,6 +18,7 @@ use miso_core::types::Session;
 pub enum PromptKind {
     Approval,
     Question,
+    PlanReview,
     Config,
     Trust,
     ProjectServers,
@@ -28,6 +29,7 @@ impl From<WaitingKind> for PromptKind {
         match kind {
             WaitingKind::Approval => Self::Approval,
             WaitingKind::Question => Self::Question,
+            WaitingKind::PlanReview => Self::PlanReview,
         }
     }
 }
