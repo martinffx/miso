@@ -1,6 +1,7 @@
+use crate::agent::command::Command;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::projection::prompt_projection_with_limits;
-use crate::agent::protocol::{Action, AgentError, Command, Outcome};
+use crate::agent::protocol::{Action, AgentError, Outcome};
 mod active_choice;
 mod assistant_turns;
 mod child_run;
@@ -729,7 +730,12 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
         state.choice.mode(),
         &env.instruction_set,
         live.session(),
-        state.mcp.registry(),
+        state
+            .mcp
+            .registry()
+            .eligible_definitions(state.choice.mode().id())
+            .cloned()
+            .collect(),
         &env.tool_limits,
     );
     let tool_names = startup_prompt.tool_names();

@@ -6,7 +6,6 @@ use crate::agent::types::{
 };
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptModeRegistry;
-use crate::tool::ToolRegistry;
 
 #[tokio::test]
 async fn an_idle_process_gets_only_the_new_user_text() {
@@ -465,7 +464,7 @@ pub(super) fn project(session: &Session) -> PromptProjection {
         PromptModeRegistry::built_in().get("code").unwrap(),
         &InstructionSet::default(),
         session,
-        &ToolRegistry::default(),
+        Vec::new(),
         &ToolLimits::default(),
     )
 }

@@ -109,7 +109,7 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
         };
         let (_cmd, rx) = mpsc::unbounded_channel();
         let mode = PromptModeRegistry::built_in().get("code").unwrap().clone();
-        let settings = crate::agent::definitions::ChildSettings {
+        let settings = crate::agent::child_settings::ChildSettings {
             call_settings: CallSettings::default(),
             mode,
             instructions: InstructionSet::default(),
@@ -169,8 +169,8 @@ async fn child_assignment_runs_once_without_human_input_and_persists_outcome() {
         );
     }
 }
-fn child_settings(tools: ToolRegistry) -> crate::agent::definitions::ChildSettings {
-    crate::agent::definitions::ChildSettings {
+fn child_settings(tools: ToolRegistry) -> crate::agent::child_settings::ChildSettings {
+    crate::agent::child_settings::ChildSettings {
         call_settings: CallSettings::default(),
         mode: PromptModeRegistry::built_in().get("code").unwrap().clone(),
         instructions: InstructionSet::default(),

@@ -3,7 +3,9 @@
 
 pub mod credentials;
 pub mod file_path;
+pub mod protected_paths;
 pub mod provider;
 pub mod session_log;
 pub mod shell;
 pub mod tool;
+pub mod workspace;

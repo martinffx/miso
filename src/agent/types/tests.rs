@@ -169,7 +169,7 @@ fn session_events_commands_and_settings_stay_within_their_size_class() {
         "SessionEvent grew past its size class"
     );
     assert!(
-        std::mem::size_of::<crate::agent::protocol::Command>() <= 128,
+        std::mem::size_of::<crate::agent::command::Command>() <= 128,
         "Command grew past its size class"
     );
     assert!(

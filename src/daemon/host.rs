@@ -16,10 +16,11 @@ use crate::agent::agent_loop::RootClose;
 use crate::agent::agent_loop::{
     LoopConfig, LoopWiring, RootServers, agent_task_with_subagents, initial_auto_approval,
 };
+use crate::agent::command::Command;
 use crate::agent::config_owner::{ConfigFollow, ConfigOwner};
 use crate::agent::live_session::{LiveSession, StartupSession};
 use crate::agent::mcp_permissions::McpRules;
-use crate::agent::protocol::{AgentError, Command};
+use crate::agent::protocol::AgentError;
 use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use crate::agent::tools::sandbox::launch::ShellSandbox;
 use crate::agent::tools::sandbox::plan::Backend;

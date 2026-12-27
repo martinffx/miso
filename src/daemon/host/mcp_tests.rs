@@ -3,9 +3,10 @@
 //! MCP; the model is the scripted one of `test_support`.
 
 use crate::agent::agent_loop::{LoopConfig, LoopWiring, McpServers, run_agent_loop};
+use crate::agent::command::Command;
 use crate::agent::live_session::attach::Start;
 use crate::agent::live_session::{LiveSession, StartupSessionMode};
-use crate::agent::protocol::{Action, Command, Reply, ReplySender};
+use crate::agent::protocol::{Action, Reply, ReplySender};
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::{Item, McpState, McpStatus, Session};
 use crate::config::{Config, McpConfig};

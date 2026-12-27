@@ -7,8 +7,9 @@ use super::mcp_follow_tests::{
     Repo, SANDBOX_OFF, enabled, listed, published, saved_off, set, until_listed,
 };
 use super::mcp_tests::{ECHO, Pids, gone, offered, open, request, submit};
+use crate::agent::command::Command;
 use crate::agent::live_session::attach::SessionUpdate;
-use crate::agent::protocol::{Action, Command, Decision, Outcome, Reply, ReplySender};
+use crate::agent::protocol::{Action, Decision, Outcome, Reply, ReplySender};
 use crate::agent::types::{LiveChange, McpStatus, Session};
 use crate::config::{Config, ServerAnswer, Setting, SettingKey};
 use crate::daemon::sessions::Attached;

@@ -5,10 +5,11 @@ use super::ChildFlushers;
 use super::delivery::{End, HeldMessages, Restart};
 use super::{ChildEvent, ChildHandoff, CoordinatorConfig, Reply, SpawnReceipt};
 use crate::agent::agent_loop::{accept_message, queue_message};
+use crate::agent::command::Command;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::LiveSession;
 use crate::agent::live_session::attach::{Attachment, ChildFeeds, FeedHandle, Lagged, Start};
-use crate::agent::protocol::{AgentError, Command, Message, ReplySender, Sender};
+use crate::agent::protocol::{AgentError, Message, ReplySender, Sender};
 use crate::agent::replica::Replica;
 use crate::agent::types::Session;
 use crate::agent::types::event::Rejection;
@@ -33,7 +34,7 @@ pub(super) struct LaunchWiring<F> {
 pub(super) async fn launch<P, F, Fut>(
     session: Session,
     receipt: SpawnReceipt,
-    settings: crate::agent::definitions::ChildSettings,
+    settings: crate::agent::child_settings::ChildSettings,
     mut commands: mpsc::UnboundedReceiver<Command>,
     mut reply: Reply<SpawnReceipt>,
     handoff: ChildHandoff,
@@ -257,7 +258,7 @@ async fn run_loop<P, F, Fut>(
     live: LiveSession,
     feed: FeedHandle,
     provider: Arc<P>,
-    settings: crate::agent::definitions::ChildSettings,
+    settings: crate::agent::child_settings::ChildSettings,
     commands: mpsc::UnboundedReceiver<Command>,
     handoff: ChildHandoff,
     wiring: &LaunchWiring<F>,

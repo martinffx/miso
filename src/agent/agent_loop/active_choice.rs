@@ -5,9 +5,10 @@
 use super::prompt_decisions::refuse_reply;
 use super::root_subagents::{RootSubagents, Routed, route_command};
 use super::{TurnActivity, refuse, send_error};
+use crate::agent::command::Command;
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{Action, AgentError, Builtin, Command, Outcome, ProviderStatus};
+use crate::agent::protocol::{Action, AgentError, Builtin, Outcome, ProviderStatus};
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::auth::CredentialStatus;

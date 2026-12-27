@@ -1,8 +1,9 @@
 use super::delegated_messages::{Sending, UserInput, record_stop, stopped_child};
 use super::provider_call::ProviderCall;
 use super::{LoopEnv, LoopRole, SessionRuleChange, apply_session_rule_change, send_error};
+use crate::agent::command::Command;
 use crate::agent::live_session::{FlushHandle, LiveSession};
-use crate::agent::protocol::{Action, AgentError, Command, Message, Reply};
+use crate::agent::protocol::{Action, AgentError, Message, Reply};
 use crate::agent::shell_permissions::{LoopRules, RememberedRules};
 use crate::agent::subagents::{
     ChildCommand, ChildEvent, ChildHandoff, Confirmation, CoordinatorUpdate, LaunchContext,

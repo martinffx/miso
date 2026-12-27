@@ -1,7 +1,8 @@
 use super::common::*;
+use crate::agent::command::Command;
 use crate::agent::live_session::StartupSessionMode;
 use crate::agent::projection::PromptTurn;
-use crate::agent::protocol::{Action, Command, Decision, Rejection};
+use crate::agent::protocol::{Action, Decision, Rejection};
 use crate::agent::types::{ToolItemStatus, Turn, TurnStatus};
 use crate::config::ToolLimits;
 use crate::provider::types::{ProviderEvent, StopReason};

@@ -215,7 +215,10 @@ fn oversized_child_response_is_truncated_and_points_to_the_child_session() {
         &mode,
         &InstructionSet::default(),
         &session,
-        &test_registry(),
+        test_registry()
+            .eligible_definitions(mode.id())
+            .cloned()
+            .collect(),
         &limits,
     );
     let projected = projection.turns();

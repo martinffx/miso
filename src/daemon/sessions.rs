@@ -22,9 +22,10 @@ use uuid::Uuid;
 
 use super::host::{self, Host, LoadedReload};
 use crate::agent::agent_loop::RootClose;
+use crate::agent::command::Command;
 use crate::agent::live_session::attach::FeedHandle;
 use crate::agent::live_session::{LiveSessionError, StartupSessionMode, resolve_stored_model};
-use crate::agent::protocol::{AgentError, Command};
+use crate::agent::protocol::AgentError;
 use crate::agent::reload::RootReload;
 use crate::agent::shell_permissions::ShellRules;
 use crate::agent::tools::sandbox::launch::ShellSandbox;

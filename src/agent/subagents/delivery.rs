@@ -10,10 +10,12 @@ use super::{
     ChildEvent, CoordinatorConfig, LaunchContext, Reply, Request, StopStatus, SubagentHandle,
     closed,
 };
-use crate::agent::definitions::ChildSettings;
+use crate::agent::child_settings::ChildSettings;
+use crate::agent::child_settings::ResolveDefinition;
+use crate::agent::command::Command;
 use crate::agent::live_session::SharedReplies;
 use crate::agent::protocol::AgentError;
-use crate::agent::protocol::{Command, Message, RequestId};
+use crate::agent::protocol::{Message, RequestId};
 use crate::agent::types::Session;
 use crate::agent::types::event::Rejection;
 use crate::session_store::SessionStore;

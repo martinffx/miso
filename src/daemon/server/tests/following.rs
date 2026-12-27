@@ -476,7 +476,7 @@ async fn a_root_that_stops_while_followed_sends_closed() {
 
     // Both seats are held, so only the stop ends the root.
     probe
-        .send(crate::agent::protocol::Command::Shutdown)
+        .send(crate::agent::command::Command::Shutdown)
         .unwrap();
 
     // Whatever the root sent before it stopped, the stream ends with `Closed`.

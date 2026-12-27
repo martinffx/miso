@@ -1,5 +1,5 @@
-use crate::agent::tools::sandbox::policy::ProtectedPaths;
-use crate::tool::{ToolError, ToolFailure};
+use crate::miso_core::protected_paths::ProtectedPaths;
+use crate::miso_core::tool::{ToolError, ToolFailure};
 use std::ffi::OsString;
 use std::fs;
 use std::io::ErrorKind;
@@ -174,7 +174,7 @@ fn nearest_existing_ancestor(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tool::ToolFailure;
+    use crate::miso_core::tool::ToolFailure;
     use std::fs;
     use tempfile::tempdir;
 
