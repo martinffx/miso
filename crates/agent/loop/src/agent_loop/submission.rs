@@ -57,9 +57,12 @@ pub(super) async fn handle_submission<P>(
                 Err(rejection) => live.record_rejection(rejection),
             }
         }
-        // The Client opens the pure-UI built-ins itself, and the Daemon answers `/clear` by
-        // opening a fresh root; a submission that reaches the Agent changes nothing.
-        Ok(ResolvedSubmission::Builtin(Builtin::ClientOnly | Builtin::NewSession)) => {}
+        // The Client opens the pure-UI built-ins itself; one that reaches the Agent changes nothing.
+        Ok(ResolvedSubmission::Builtin(Builtin::ClientOnly)) => {}
+        // The Daemon answers `/clear` by opening a fresh root.
+        Ok(ResolvedSubmission::Builtin(Builtin::NewSession)) => {
+            live.record_rejection(Rejection::NeedsDaemon("clear".into()));
+        }
         Ok(ResolvedSubmission::Builtin(Builtin::Exit)) => live.record_outcome(Outcome::Exit),
     }
     Ok(())

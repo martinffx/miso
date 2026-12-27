@@ -214,14 +214,26 @@ async fn client_only_builtins_change_nothing_when_they_reach_the_agent() {
         "/mode",
         "/agents",
         "/permissions",
-        // The Daemon answers `/clear` itself, so the loop never acts on it.
-        "/clear",
     ] {
         let id = submit(&harness, text);
         assert!(accepted_without_outcome(id).await, "{text}");
         harness.flush().await;
         assert!(harness.store.read(harness.id).is_err(), "{text} wrote");
     }
+}
+
+/// The Daemon answers `/clear` with a fresh root, so one that reaches the loop is refused rather
+/// than accepted and ignored.
+#[tokio::test]
+async fn a_clear_that_reaches_the_agent_is_refused() {
+    let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let id = submit(&harness, "/clear");
+    assert_eq!(
+        answer(id).await,
+        Err(Rejection::NeedsDaemon("clear".into()))
+    );
+    harness.flush().await;
+    assert!(harness.store.read(harness.id).is_err(), "/clear wrote");
 }
 
 #[tokio::test]

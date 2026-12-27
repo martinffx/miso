@@ -56,6 +56,9 @@ pub enum Rejection {
     /// A message the Subagent could not take up: it could not be restarted, or it was stopped.
     #[error("{0}")]
     DeliveryFailed(String),
+    /// A built-in the Daemon answers reached the Agent.
+    #[error("/{0} is answered by the Daemon, not the Agent")]
+    NeedsDaemon(String),
 }
 
 impl From<crate::protocol::SubmissionError> for Rejection {
