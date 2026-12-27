@@ -5,10 +5,13 @@
 //! are wrapped later, with list markers in their source and indents and quote bars in prefixes.
 
 use super::Writer;
-use crate::markdown::copy::{CopyLine, LineCopy};
+use crate::markdown::copy::{CopyLine, Fragment, LineCopy, TableLine};
+use crate::markdown::table::DrawnLine;
 use crate::projection::{ANSWER_GUTTER, Content, Fill, LogicalLine, Wrap};
+use pulldown_cmark::Alignment;
 use ratatui::style::Style;
 use ratatui::text::Span;
+use std::sync::Arc;
 use unicode_width::UnicodeWidthStr;
 
 /// A block that every line inside it is drawn in.
@@ -97,6 +100,7 @@ impl Writer<'_> {
             match container {
                 Container::Quote => {
                     line.copy.prefix.push_str("> ");
+                    line.copy.continuation.push_str("> ");
                     line.copy.item_prefix.push_str("> ");
                 }
                 Container::Item {
@@ -109,6 +113,7 @@ impl Writer<'_> {
                     let marked = marked && innermost && marker.is_some();
                     let own = if marked { &*copy_marker } else { &indent };
                     line.copy.prefix.push_str(own);
+                    line.copy.continuation.push_str(&indent);
                     let item = if innermost { &*copy_marker } else { &indent };
                     line.copy.item_prefix.push_str(item);
                 }
@@ -165,17 +170,21 @@ impl Writer<'_> {
         self.next_number - 1
     }
 
-    /// Adds a line of a table row that is already laid out for the width, so it is never wrapped.
-    pub(super) fn push_unwrapped(&mut self, spans: Vec<Span<'static>>, row: usize) {
+    /// Adds a line of a table that is already laid out for the width, so it is never wrapped.
+    pub(super) fn push_unwrapped(
+        &mut self,
+        drawn: DrawnLine,
+        alignments: &Arc<[Alignment]>,
+        row: usize,
+    ) {
         let mut line = self.new_line(Wrap::Word, true);
-        line.text.extend(spans);
+        line.text.extend(drawn.spans);
         let content = Content::Spans {
             prefix: line.first,
             text: line.text,
         };
-        let line = LogicalLine::new(content, Fill::None);
-        self.lines.push(line.of_table_row(row));
-        self.ends_blank = false;
+        let (line, prefixes) = (LogicalLine::new(content, Fill::None), line.copy);
+        self.push_table_line(line, prefixes, alignments, drawn.fragments, row);
     }
 
     pub(super) fn flush(&mut self) {
@@ -184,12 +193,34 @@ impl Writer<'_> {
         }
     }
 
-    /// [`Self::flush`], for a wrapping line of a table row, which copies as it is drawn.
-    pub(super) fn flush_table_row(&mut self, row: usize) {
-        if let Some((content, _)) = self.close_line() {
+    /// [`Self::flush`], for a wrapping line of a table row.
+    pub(super) fn flush_table_row(
+        &mut self,
+        alignments: &Arc<[Alignment]>,
+        fragments: Vec<Fragment>,
+        row: usize,
+    ) {
+        if let Some((content, copy)) = self.close_line() {
             let line = LogicalLine::new(content, Fill::After(Style::default()));
-            self.lines.push(line.of_table_row(row));
+            self.push_table_line(line, copy, alignments, fragments, row);
         }
+    }
+
+    fn push_table_line(
+        &mut self,
+        mut line: LogicalLine,
+        prefixes: LineCopy,
+        alignments: &Arc<[Alignment]>,
+        fragments: Vec<Fragment>,
+        row: usize,
+    ) {
+        line.copy = Some(CopyLine::Table(TableLine {
+            prefixes,
+            alignments: Arc::clone(alignments),
+            fragments,
+        }));
+        self.lines.push(line.of_table_row(row));
+        self.ends_blank = false;
     }
 
     fn close_line(&mut self) -> Option<(Content, LineCopy)> {

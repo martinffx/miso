@@ -408,22 +408,23 @@ impl<'t> Writer<'t> {
         let drawn = table.draw(self.room(), self.theme);
         // A rule takes the number of the row above it.
         let mut row = 0;
+        let alignments = drawn.alignments;
         for part in drawn.parts {
             match part {
                 Part::Row(lines) => {
                     row = self.take_number();
                     for line in lines {
-                        self.push_unwrapped(line, row);
+                        self.push_unwrapped(line, &alignments, row);
                     }
                 }
                 Part::Typed(lines) => {
                     row = self.take_number();
                     for line in lines {
-                        self.open_line(Wrap::Word).text.extend(line);
-                        self.flush_table_row(row);
+                        self.open_line(Wrap::Word).text.extend(line.spans);
+                        self.flush_table_row(&alignments, line.fragments, row);
                     }
                 }
-                Part::Rule(line) => self.push_unwrapped(line, row),
+                Part::Rule(line) => self.push_unwrapped(line, &alignments, row),
             }
         }
         for line in drawn.prose {
@@ -435,7 +436,7 @@ impl<'t> Writer<'t> {
 
     fn inline_code(&mut self, code: &str) {
         let style = self.style().patch(self.theme.markdown.code);
-        // A table's cells copy as they are drawn.
+        // A table's cells copy as their text.
         if self.table.is_some() {
             return self.text(code, style);
         }
