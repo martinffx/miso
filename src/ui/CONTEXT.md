@@ -52,7 +52,7 @@ One named part of a Frame that applies one slice of the Replica, or of the repli
 _Avoid_: Effect, reconcile, sync.
 
 **Runtime**:
-What owns the terminal, the Views' application, the Store handles, the Stream Section, the clock and the Frame loop. Each Frame it reads the terminal size and what the Daemon sent since the last Frame, has the Agent Store pin the root Session, runs the Frame Steps, derives the Screen and sets focus, in Scrollback Mode commits the Stream Section to scrollback, and draws through the App View. It holds no UI state: that lives in the Stores and the Views.
+What owns the terminal, the Views' application, the Store handles, the Stream Section, the clock and the Frame loop. Each Frame it reads the terminal size and what the Daemon sent since the last Frame, has the Agent Store pin the root Session, runs the Frame Steps, derives the Screen and sets focus, in Scrollback Mode commits the Stream Section to scrollback, and draws through the App View. Apart from the Stream Section it holds no UI state: that lives in the Stores and the Views.
 _Avoid_: Model, App, controller.
 
 **App View**:
