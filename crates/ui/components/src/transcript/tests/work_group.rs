@@ -327,6 +327,20 @@ fn an_answered_question_splits_work_and_a_waiting_one_stays_in_the_prompt() {
             "⏺ 1 tool called"
         ]
     );
+    for mut view in [quiet(), View::new(8)] {
+        let closed = view.all(&session);
+        let question = view.open(&session, 2);
+        let opened = view.all(&session);
+        assert!(opened.starts_with(&closed[..3]));
+        assert!(
+            opened.iter().any(|row| row.contains("Answer: Rust")),
+            "{opened:?}"
+        );
+        assert!(opened.ends_with(&closed[3..]));
+        assert_eq!(view.target(&session, 2), Some(question));
+        Arc::make_mut(&mut view.opened).remove(&question);
+        assert_eq!(view.all(&session), closed);
+    }
 }
 
 #[test]

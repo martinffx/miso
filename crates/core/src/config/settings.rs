@@ -350,7 +350,7 @@ impl SavedDefaults {
             fullscreen,
             verbosity: table
                 .get("verbosity")
-                .and_then(|value| value.clone().try_into().ok())
+                .and_then(|value| super::read_verbosity(value.clone()).ok())
                 .unwrap_or_default(),
             flush_on_exit,
             sandbox_mode,
