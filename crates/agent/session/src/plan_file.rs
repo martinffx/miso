@@ -20,8 +20,17 @@ pub struct PlanFile {
 }
 
 impl PlanFile {
-    /// A larger draft cannot fit even by itself on the daemon connection.
-    pub const MAX_BYTES: usize = 64 * 1024 * 1024;
+    /// Inclusive UTF-8 byte limit for one Markdown draft.
+    pub const MAX_BYTES: usize = 1024 * 1024;
+
+    fn check_size(bytes: u64) -> io::Result<()> {
+        if bytes > Self::MAX_BYTES as u64 {
+            return Err(io::Error::other(
+                "Plan exceeds 1 MiB. Shorten it on disk or start a new draft.",
+            ));
+        }
+        Ok(())
+    }
 
     pub fn new(home: &Path, project: &ProjectKey) -> io::Result<Self> {
         if !home.is_absolute() {
@@ -55,6 +64,7 @@ impl PlanFile {
     }
 
     pub fn start(&self, topic: &str, markdown: &str) -> io::Result<String> {
+        Self::check_size(markdown.len() as u64)?;
         let dir = self.directory(true)?;
         let topic = safe_topic(topic);
         let seed = Uuid::new_v4().as_u128() as usize;
@@ -122,22 +132,20 @@ impl PlanFile {
             ));
         }
         repair_open_file(&file)?;
-        let too_large = || io::Error::other("Shorten the plan before reading or reviewing it.");
-        if metadata.len() >= Self::MAX_BYTES as u64 {
-            return Err(too_large());
-        }
-        // The file can grow after the metadata check. Refuse a partial draft.
-        let mut text = String::new();
-        file.take(Self::MAX_BYTES as u64)
-            .read_to_string(&mut text)?;
-        if text.len() >= Self::MAX_BYTES {
-            return Err(too_large());
-        }
-        Ok(text)
+        Self::check_size(metadata.len())?;
+        // The extra byte detects growth since opening, including a split UTF-8 character.
+        let mut bytes = Vec::new();
+        file.take(Self::MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Self::check_size(bytes.len() as u64)?;
+        String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
 
     pub fn update(&self, name: &str, markdown: &str) -> io::Result<()> {
-        replace_private_file(&self.path(name)?, markdown.as_bytes())
+        Self::check_size(markdown.len() as u64)?;
+        let path = self.path(name)?;
+        Self::check_size(fs::symlink_metadata(&path)?.len())?;
+        replace_private_file(&path, markdown.as_bytes())
     }
 }
 

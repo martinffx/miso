@@ -49,8 +49,8 @@ async fn plan_drafts_resume_with_latest_text_and_keep_old_files() {
 }
 
 #[test]
-fn plan_transport_counts_escaped_text_and_reserves_framing() {
-    assert_eq!(PlanFile::MAX_BYTES, miso_client::MAX_LINE_BYTES);
-    assert!(fits_transport("hello", 1024 + 8));
-    assert!(!fits_transport("\0\0", 1024 + 8));
+fn plan_limit_leaves_room_for_worst_case_json_escaping_and_framing() {
+    assert_eq!(PlanFile::MAX_BYTES, 1024 * 1024);
+    let escaped = serde_json::to_string(&"\0".repeat(PlanFile::MAX_BYTES)).unwrap();
+    assert!(escaped.len() + 1024 < miso_client::MAX_LINE_BYTES);
 }

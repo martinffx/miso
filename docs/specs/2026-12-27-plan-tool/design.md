@@ -213,13 +213,15 @@ Tool descriptions own argument syntax, preconditions, side effects and recovery 
 
 Files live at `~/.miso/plans/{project}/{plan}.md`. Miso uses the existing Project Key, picks a playful adjective and food, and appends a filename-safe topic. Creation retries with a new name on collision and never overwrites an existing plan. Updating keeps the name.
 
+Drafts accept up to 1 MiB (1,048,576 bytes) of UTF-8 Markdown. Check size before creating or replacing a draft. If an external edit exceeds the limit, refuse to read, replace or review it. The user can shorten it on disk or the model can start a new draft. Session history and child Sessions do not count toward the draft limit. Reconnecting follows the daemon’s existing Snapshot size policy.
+
 **Plan Review** means a pending request to decide on a particular version. It records the tool call, review ID, path and displayed Markdown. The Client addresses its reply to the Session and review. The Agent accepts only the matching pending decision. Stale or duplicate replies cannot start a second build.
 
 - `Feedback(text)` returns the user’s comments to the model in Plan Mode.
 - `Dismiss` ends the turn and retains the draft.
-- `BuildHere` and `BuildFresh` first reread the file. A read failure blocks the build. Changed text creates a fresh review ID and requires another decision.
+- `BuildHere` and `BuildFresh` first reread the file. A missing, unreadable or oversized draft closes review, preserves the active reference and returns a recoverable tool failure in Plan Mode. Changed text creates a fresh review ID and requires another decision.
 - For `BuildHere`, the Agent clears active status and continues in Code Mode with the approved text and path.
-- For `BuildFresh`, the daemon starts a Code Session at the same workspace with the approved text and path and moves only the approving Client. The original Agent waits for startup confirmation before clearing active status and ending its turn. Failure returns to review with the draft intact.
+- For `BuildFresh`, the daemon starts a Code Session at the same workspace with the approved text and path and moves only the approving Client. The destination accepts the literal task through an internal submission path that bypasses Composer parsing and the 32,000-character user input limit. Until acceptance, startup failure returns to review with the draft intact. Acceptance ends the original turn and clears active status. Later provider errors, including context length failures, appear in the new Code Session.
 
 ## Trade-offs
 

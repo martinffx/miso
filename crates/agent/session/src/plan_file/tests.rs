@@ -124,6 +124,30 @@ fn sparse_plan_larger_than_transport_is_refused_before_reading() {
         .set_len(64 * 1024 * 1024)
         .unwrap();
     assert!(plans.read(&name).is_err());
+    assert!(plans.update(&name, "short").is_err());
+    assert_eq!(fs::metadata(&path).unwrap().len(), 64 * 1024 * 1024);
+    fs::write(&path, "repaired").unwrap();
     plans.update(&name, "short").unwrap();
     assert_eq!(plans.read(&name).unwrap(), "short");
+}
+
+#[test]
+fn plans_allow_one_mib_of_utf8_and_preserve_oversized_external_edits() {
+    let home = tempdir().unwrap();
+    let project = Project::from_cwd(home.path()).unwrap();
+    let plans = PlanFile::new(home.path(), project.key()).unwrap();
+    let exact = "é".repeat(512 * 1024);
+    let over = format!("{exact}a");
+    assert!(plans.start("topic", &over).is_err());
+    assert!(!home.path().join(".miso").exists());
+    let name = plans.start("topic", &exact).unwrap();
+    assert_eq!(plans.read(&name).unwrap(), exact);
+    assert!(plans.update(&name, &over).is_err());
+    assert_eq!(plans.read(&name).unwrap(), exact);
+    plans.update(&name, &exact).unwrap();
+    let path = plans.path(&name).unwrap();
+    fs::write(&path, &over).unwrap();
+    assert!(plans.read(&name).is_err());
+    assert!(plans.update(&name, "short").is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), over);
 }

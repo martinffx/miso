@@ -36,8 +36,10 @@ impl PlanTool {
                 "In Code, enter switches the next call to Plan Mode. In Plan, start creates a ",
                 "new draft from topic and markdown, read returns its latest text and path, ",
                 "update replaces the full markdown, and request_approval shows it for human ",
-                "review. Only start creates a file. If the active file is missing, start another draft."
-            ).into(),
+                "review. Markdown is limited to 1 MiB of UTF-8. If the draft is missing or ",
+                "over the limit, use start to create another file."
+            )
+            .into(),
             eligibility: ToolEligibility::AllModes,
             scope: ToolScope::RootOnly,
             parameters: json!({

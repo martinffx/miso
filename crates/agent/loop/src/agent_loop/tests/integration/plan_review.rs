@@ -14,6 +14,10 @@ struct Run {
 }
 
 fn plan_review_run(connected: bool, streaming: bool) -> Run {
+    plan_review_with_history(connected, streaming, "")
+}
+
+fn plan_review_with_history(connected: bool, streaming: bool, history: &str) -> Run {
     use crate::config_owner::ConfigOwner;
     use miso_core::config::ToolLimits;
     use miso_core::config::{ConfigState, ModelNames, ProviderTable};
@@ -39,6 +43,9 @@ fn plan_review_run(connected: bool, streaming: bool) -> Run {
         draft.apply_decider(|s| s.set_auto_approval(true)).unwrap();
         draft.apply_decider(|s| s.set_yolo(true)).unwrap();
     });
+    if !history.is_empty() {
+        live.change(|draft| miso_session::add_turn(draft, history));
+    }
     let id = live.session().id();
     let (commands, rx) = root_channel(id);
     let terminal = std::sync::Arc::new(());
@@ -111,6 +118,32 @@ fn plan_review_run(connected: bool, streaming: bool) -> Run {
         observations,
         handle,
     }
+}
+
+#[tokio::test]
+async fn plan_review_does_not_depend_on_the_size_of_the_reconnect_snapshot() {
+    // Each control character expands to six bytes in the Session Log.
+    let history = "\u{1}".repeat(miso_client::MAX_LINE_BYTES / 6 + 1);
+    let Run {
+        _dir,
+        _terminal,
+        commands,
+        observations,
+        handle,
+    } = plan_review_with_history(true, false, &history);
+    let session = wait_for_snapshot(10_000, |s| s.plan_review().is_some()).await;
+    let review = session.plan_review().unwrap();
+    assert_eq!(review.markdown, "second");
+    assert_eq!(observations.prompts.lock().unwrap().len(), 1);
+    commands
+        .send(Action::PlanDecision {
+            session_id: session.id(),
+            review_id: review.review_id,
+            decision: PlanDecision::Dismiss,
+        })
+        .unwrap();
+    drop(commands);
+    handle.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -258,6 +291,58 @@ async fn plan_review_stops_on_dismiss_or_manual_exit_even_while_streaming() {
 }
 
 #[tokio::test]
+async fn plan_build_read_failure_returns_to_planning_and_invalidates_the_review() {
+    for decision in [PlanDecision::BuildHere, PlanDecision::BuildFresh] {
+        for oversized in [true, false] {
+            let Run {
+                _dir,
+                _terminal,
+                commands,
+                observations,
+                handle,
+            } = plan_review_run(true, false);
+            let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
+            let review = session.plan_review().unwrap();
+            let build = Action::PlanDecision {
+                session_id: session.id(),
+                review_id: review.review_id,
+                decision: decision.clone(),
+            };
+            let size = miso_session::PlanFile::MAX_BYTES + 1;
+            if oversized {
+                std::fs::write(&review.path, "a".repeat(size)).unwrap();
+            } else {
+                std::fs::remove_file(&review.path).unwrap();
+            }
+            assert!(matches!(
+                commands.request(build.clone()).await.unwrap(),
+                Reply::Accepted { .. }
+            ));
+            let after = wait_for_snapshot(5000, |s| !s.is_in_flight()).await;
+            assert_eq!(after.live().mode(), "plan");
+            assert_eq!(after.active_plan(), session.active_plan());
+            assert!(after.plan_review().is_none());
+            let item = after.provider_tool_item(review.tool_item_id).unwrap();
+            assert_eq!(item.status(), miso_core::types::ToolItemStatus::Failed);
+            if oversized {
+                assert!(item.model_output().unwrap().contains("1 MiB"));
+                assert_eq!(std::fs::metadata(&review.path).unwrap().len(), size as u64);
+            } else {
+                assert!(!std::path::Path::new(&review.path).exists());
+            }
+            std::fs::write(&review.path, &review.markdown).unwrap();
+            assert!(matches!(
+                commands.request(build).await.unwrap(),
+                Reply::Rejected { .. }
+            ));
+            assert_eq!(observations.prompts.lock().unwrap().len(), 2);
+            drop(commands);
+            handle.await.unwrap().unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn plan_build_rechecks_both_destinations_and_continues_here_once_with_literal_text() {
     for decision in [PlanDecision::BuildHere, PlanDecision::BuildFresh] {
         let Run {
@@ -275,18 +360,6 @@ async fn plan_build_rechecks_both_destinations_and_continues_here_once_with_lite
             decision,
         };
         let markdown = format!("/clear\n@missing.rs\n{}\nend\n", "a".repeat(33_000));
-        let oversized = std::fs::File::create(&original.path).unwrap();
-        oversized
-            .set_len(miso_client::MAX_LINE_BYTES as u64)
-            .unwrap();
-        drop(oversized);
-        assert!(matches!(
-            commands
-                .request(reply(original.review_id, decision.clone()))
-                .await
-                .unwrap(),
-            Reply::Rejected { .. }
-        ));
         std::fs::write(&original.path, &markdown).unwrap();
         let result = commands
             .request(reply(original.review_id, decision.clone()))
@@ -312,16 +385,6 @@ async fn plan_build_rechecks_both_destinations_and_continues_here_once_with_lite
                 Reply::Rejected { .. }
             ));
         }
-        std::fs::remove_file(&review.path).unwrap();
-        assert!(matches!(
-            commands
-                .request(reply(review.review_id, decision))
-                .await
-                .unwrap(),
-            Reply::Rejected { .. }
-        ));
-        assert_eq!(observations.prompts.lock().unwrap().len(), 1);
-        std::fs::write(&review.path, &markdown).unwrap();
         let build = reply(review.review_id, PlanDecision::BuildHere);
         assert!(matches!(
             commands.request(build.clone()).await.unwrap(),

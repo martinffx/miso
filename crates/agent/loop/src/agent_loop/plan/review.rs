@@ -22,29 +22,12 @@ pub(super) fn snapshot(
         .active_plan()
         .ok_or_else(|| ToolError::failure("plan_file", "Start a draft first"))?
         .filename();
-    let review = PlanReview {
+    Ok(PlanReview {
         tool_item_id: id,
         review_id: Uuid::new_v4(),
         path: files.path(name).map_err(file_error)?.display().to_string(),
         markdown: files.read(name).map_err(file_error)?,
-    };
-    // A reconnect sends the entire Session. Account for escaped text, earlier tool
-    // arguments and the JSON-RPC envelope before publishing the review.
-    let mut draft = live.draft();
-    draft
-        .apply_decider(|s| s.request_plan_review(review.clone()))
-        .map_err(|error| ToolError::failure("plan_review", AgentError::from(error).to_string()))?;
-    if !fits_transport(draft.session(), PlanFile::MAX_BYTES) {
-        return Err(too_large());
-    }
-    Ok(review)
-}
-
-fn too_large() -> ToolError {
-    ToolError::failure(
-        "plan_too_large",
-        "Shorten the plan before requesting review.",
-    )
+    })
 }
 
 pub(in crate::agent_loop) enum Response {
@@ -80,9 +63,11 @@ pub(in crate::agent_loop) fn answer<P>(
             let current = match snapshot(live, id, env, choice.supports_review()) {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
-                    super::super::send_error(live, AgentError::Other(error.to_string()));
-                    live.record_rejection(miso_core::types::event::Rejection::NotWaiting);
-                    return Ok(Response::Rejected);
+                    let result = ToolResult::from_execution(Err(error), false);
+                    live.change(|draft| {
+                        draft.apply_decider(|s| s.settle_provider_tool(id, result))
+                    })?;
+                    return Ok(Response::Resume);
                 }
             };
             let approved = match super::build::ApprovedPlan::verified(current, review) {

@@ -298,3 +298,22 @@ fn withdrawing_asked_questions_cancels_only_the_waiting_questions() {
     );
     assert!(session.asked_questions().is_empty());
 }
+
+#[test]
+fn an_ordinary_question_cannot_fail_while_waiting_for_an_answer() {
+    let (call, session, _) = decide(&streaming(), |s| {
+        s.append_provider_tool_call("fc_q", "call_q", "question", QUESTION_INPUT)
+    })
+    .unwrap();
+    let (_, mut waiting, _) = decide(&session, |s| s.ask_provider_question(call)).unwrap();
+    apply_certain_decider(&mut waiting, |s| s.await_tool_response());
+    let failed = crate::tool::ToolResult::from_execution(
+        Err(crate::tool::ToolError::failure(
+            "plan_file",
+            "Draft removed",
+        )),
+        false,
+    );
+    assert!(decide(&waiting, |s| s.settle_provider_tool(call, failed)).is_err());
+    assert_eq!(waiting.asked_questions().len(), 1);
+}

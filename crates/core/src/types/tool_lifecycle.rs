@@ -182,6 +182,12 @@ impl ToolLifecycle {
     pub fn settled(&self, result: crate::tool::ToolResult) -> Result<Self, String> {
         match self {
             Self::Exec(lifecycle) => lifecycle.settled(result).map(Self::Exec),
+            // The plan tool can fail while rereading a draft after a build decision.
+            Self::Question(QuestionLifecycle::PlanReview(_))
+                if result.status() == crate::tool::ToolStatus::Failed =>
+            {
+                ToolItemLifecycle::pending().settled(result).map(Self::Exec)
+            }
             Self::Question(lifecycle) => lifecycle.settled(result).map(Self::Question),
         }
     }
