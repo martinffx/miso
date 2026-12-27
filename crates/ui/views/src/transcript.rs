@@ -22,7 +22,7 @@ use miso_core::types::Session;
 use miso_ui_components::agent_header::{TickReprojectionMemo, session_needs_tick_reprojection};
 use miso_ui_components::banner;
 use miso_ui_components::logo::{self, Pose};
-use miso_ui_components::projection::Verbosity;
+use miso_ui_components::projection::{Opened, Verbosity};
 use miso_ui_components::transcript::cache::{TranscriptCache, TranscriptProps};
 use miso_ui_components::transcript::follow_control::FollowControl;
 use miso_ui_components::transcript::position::Position;
@@ -36,6 +36,7 @@ use miso_ui_store::ui::{
 use miso_ui_store::{AgentStore, Shared, UiStore};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 use tuirealm::command::{Cmd, CmdResult};
@@ -124,6 +125,7 @@ impl Panes {
 #[derive(Default)]
 struct Pane {
     cache: TranscriptCache,
+    opened: Arc<HashSet<Opened>>,
     /// Whether a reasoning item is running, scanned once per turns vector.
     needs_tick: TickReprojectionMemo,
     /// What the view showed when it was held: more than that is new activity.
@@ -195,7 +197,7 @@ impl Transcript {
     /// force, whatever the view shows: what `flush_on_exit` prints.
     pub fn exit_rows(&mut self) -> Vec<Line<'static>> {
         let root = &mut self.panes.root;
-        transcript_props(&self.agent, &self.ui, None, &mut root.needs_tick)
+        transcript_props(&self.agent, &self.ui, None, root)
             .map(|props| root.cache.every_row(props))
             .unwrap_or_default()
     }
@@ -285,7 +287,7 @@ fn transcript_props(
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
     viewed: Option<Uuid>,
-    needs_tick: &mut TickReprojectionMemo,
+    pane: &mut Pane,
 ) -> Option<TranscriptProps> {
     let agent = agent.borrow();
     let ui = ui.borrow();
@@ -307,7 +309,7 @@ fn transcript_props(
         }
     };
     let animates = !settled
-        && *needs_tick.get(SessionTurns::of(session), |_| {
+        && *pane.needs_tick.get(SessionTurns::of(session), |_| {
             session_needs_tick_reprojection(session)
         });
     Some(TranscriptProps {
@@ -316,6 +318,7 @@ fn transcript_props(
         width,
         thinking_tick: if animates { phase } else { 0 },
         verbosity,
+        opened: pane.opened.clone(),
         clock_secs,
         thinking_clock_secs: (animates && verbosity == Verbosity::Quiet)
             .then(|| ui.select(|ui| ui.now.timestamp())),
@@ -352,8 +355,7 @@ impl Component for Transcript {
         let takes_pointer = fullscreen && !modal;
         let mode = self.ui.borrow().select(transcript_mode);
         let pane = self.panes.of(viewed);
-        let Some(live) = transcript_props(&self.agent, &self.ui, viewed, &mut pane.needs_tick)
-        else {
+        let Some(live) = transcript_props(&self.agent, &self.ui, viewed, pane) else {
             return;
         };
         self.doing = match std::mem::take(&mut self.doing) {

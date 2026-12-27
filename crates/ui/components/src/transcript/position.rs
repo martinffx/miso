@@ -6,7 +6,7 @@
 //! offset into all of it. History pages, snapshots, find and disclosure are left out.
 
 use super::text::TextLayout;
-use crate::projection::separator_rows;
+use crate::projection::{Opened, separator_rows};
 use miso_core::types::ItemId;
 use ratatui::text::Line;
 use std::ops::Range;
@@ -17,6 +17,7 @@ pub use miso_core::view_state::{Anchor, EntryKey, Place, Position};
 /// One block of the transcript, laid out.
 pub(super) struct Entry {
     pub(super) key: EntryKey,
+    pub(super) target: Option<Opened>,
     /// The Items hidden by a quiet summary.
     pub(super) covered: Option<Arc<[ItemId]>>,
     /// The index of the entry's turn; the number of turns for what follows them all.
@@ -83,6 +84,24 @@ impl TranscriptLayout {
         let index = self.index_at(row);
         let Placed { top, gap, .. } = self.entries[index];
         (index, (row - top).checked_sub(gap))
+    }
+
+    /// The detail toggled by a row in the viewport. A card's header occupies one
+    /// fitted row, while every wrapped row of a Work Group belongs to its summary.
+    pub fn target(&self, position: Position, height: u16, row: u16) -> Option<Opened> {
+        if row >= height {
+            return None;
+        }
+        let row = self.top(position, height) + usize::from(row);
+        if row >= self.height {
+            return None;
+        }
+        let (index, within) = self.locate(row);
+        match (self.entries[index].entry.target, within?) {
+            (Some(group @ Opened::Group(_)), _) => Some(group),
+            (Some(call @ Opened::Call(_)), 0) => Some(call),
+            _ => None,
+        }
     }
 
     /// The rows a view `height` tall shows at `position`.

@@ -17,7 +17,7 @@ use miso_core::types::{
     AssistantTurn, Item, ItemId, ReasoningItemStatus, Session, Turn, TurnStatus,
 };
 use ratatui::style::Style;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// What a render of the session depends on besides the session itself.
@@ -241,17 +241,39 @@ impl TurnRenderCache {
     }
 }
 
+/// Detail opened locally in one Transcript pane. The last call names a repeated run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Opened {
+    Group(ItemId),
+    Call(ItemId),
+}
+
 /// What a Transcript block stands for. A Work Group has its own identity even if its first
 /// Item also has a card of its own.
 #[derive(Clone)]
 pub(crate) enum BlockItems {
     Turn,
     Item(ItemId),
+    Call {
+        item: ItemId,
+        /// The header that would be drawn with this call closed.
+        owner: ItemId,
+    },
     WorkGroup {
         first: ItemId,
         /// Members with a card in Normal or Verbose, including folded repeats.
         cards: Arc<[ItemId]>,
     },
+}
+
+impl BlockItems {
+    pub(crate) fn target(&self) -> Option<Opened> {
+        match self {
+            Self::WorkGroup { first, cards } if !cards.is_empty() => Some(Opened::Group(*first)),
+            Self::Call { owner, .. } => Some(Opened::Call(*owner)),
+            _ => None,
+        }
+    }
 }
 
 /// One block of a turn before the wrap.
@@ -275,10 +297,18 @@ pub(crate) fn turn_blocks(
     live_shell_output: &HashMap<ItemId, LiveOutput>,
     thinking_clock_secs: Option<i64>,
     code: &mut HighlightCache,
+    opened: &HashSet<Opened>,
 ) -> Vec<TurnBlock> {
     match turn {
-        Turn::Assistant(assistant) if ctx.verbosity == Verbosity::Quiet => {
-            super::work_group::quiet_blocks(assistant, ctx, live_shell_output, thinking_clock_secs, code)
+        Turn::Assistant(assistant) if ctx.verbosity != Verbosity::Verbose => {
+            super::work_group::transcript_blocks(
+                assistant,
+                ctx,
+                live_shell_output,
+                thinking_clock_secs,
+                opened,
+                code,
+            )
         }
         Turn::Assistant(assistant) => {
             let markup = Markup::Markdown(code);

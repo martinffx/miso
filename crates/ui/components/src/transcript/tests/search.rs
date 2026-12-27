@@ -88,6 +88,35 @@ fn lit(matches: &[(&str, bool)]) -> Vec<(String, bool)> {
 }
 
 #[test]
+fn find_counts_only_drawn_parts_of_a_work_group_and_its_calls() {
+    let mut finding = Finding::new(
+        "needle",
+        vec![assistant(
+            TurnStatus::Finalized,
+            vec![call(
+                "read",
+                "needle.rs",
+                ToolItemStatus::Completed,
+                "needle output",
+            )],
+        )],
+    );
+    finding.view.verbosity = Verbosity::Quiet;
+    finding.finish();
+    assert_eq!(finding.count(), (None, 0));
+    let group = finding.view.open(&finding.session, 0);
+    finding.finish();
+    assert_eq!(finding.count(), (Some(1), 1));
+    finding.view.open(&finding.session, 2);
+    finding.finish();
+    // The path is in the header and the full input, then the output matches too.
+    assert_eq!(finding.search.total(), 3);
+    Arc::make_mut(&mut finding.view.opened).remove(&group);
+    finding.finish();
+    assert_eq!(finding.count(), (None, 0));
+}
+
+#[test]
 fn a_match_crosses_a_soft_wrap_but_no_hard_break_or_entry_or_gutter() {
     let turns = || vec![answer("alpha beta\ngamma"), answer("delta")];
     let mut finding = Finding::new("ALPHA BETA", turns());

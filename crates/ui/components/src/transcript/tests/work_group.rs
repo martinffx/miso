@@ -7,6 +7,161 @@ fn quiet() -> View {
     view
 }
 
+#[test]
+fn a_group_and_its_first_call_open_independently_and_only_the_header_toggles_the_call() {
+    let session = session_of(vec![assistant(
+        TurnStatus::Finalized,
+        vec![
+            call("read", "a.rs", ToolItemStatus::Completed, "inner output"),
+            thought("more work", Some(3)),
+            read("broken", ToolItemStatus::Failed),
+            says("done"),
+        ],
+    )]);
+    let mut view = quiet();
+    let rows = view.all(&session);
+    let group = view.open(&session, 0);
+    assert!(matches!(group, Opened::Group(_)));
+    assert_eq!(view.target(&session, 1), Some(group));
+    assert_eq!(view.target(&session, 2), Some(group));
+    assert_eq!(view.target(&session, 3), None);
+    let normal = view.all(&session);
+    assert!(normal.starts_with(&rows[..3]));
+    assert!(normal.iter().any(|row| row.contains("more work")));
+    assert!(!normal.iter().any(|row| row.contains("inner output")));
+    let call = view.open(&session, 4);
+    assert!(matches!(call, Opened::Call(_)));
+    let expanded = view.all(&session);
+    assert!(
+        expanded.iter().any(|row| row.contains("inner output")),
+        "{expanded:?}"
+    );
+    assert_eq!(view.target(&session, 4), Some(call));
+    assert_eq!(view.target(&session, 5), None);
+    assert_eq!(view.target(&session, expanded.len() - 1), None);
+    assert_eq!(view.target(&session, expanded.len()), None);
+    let cached = layouts(&mut view, &session);
+    assert!(all_same(&cached, &layouts(&mut view, &session)));
+    Arc::make_mut(&mut view.opened).remove(&call);
+    assert_eq!(view.all(&session), normal);
+    Arc::make_mut(&mut view.opened).remove(&group);
+    assert_eq!(view.all(&session), rows);
+}
+
+#[test]
+fn an_open_run_shows_every_result_and_all_its_headers_fold_it() {
+    let session = session_of(vec![assistant(
+        TurnStatus::Finalized,
+        vec![
+            call("read", "a.rs", ToolItemStatus::Completed, "first result"),
+            call("read", "a.rs", ToolItemStatus::Completed, "next result"),
+            call("read", "b.rs", ToolItemStatus::Completed, "other result"),
+        ],
+    )]);
+    let mut view = View::new(8);
+    let folded = view.all(&session);
+    assert!(folded[0].contains("×2"));
+    let run = view.open(&session, 0);
+    let opened = view.all(&session);
+    for output in ["first result", "next result"] {
+        assert!(opened.iter().any(|row| row.contains(output)), "{opened:?}");
+    }
+    assert!(!opened.iter().any(|row| row.contains("other result")));
+    let headers: Vec<_> = opened
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| row.contains("read(a.rs)"))
+        .collect();
+    assert_eq!(headers.len(), 2);
+    for (row, _) in headers {
+        assert_eq!(view.target(&session, row), Some(run));
+        assert_eq!(view.target(&session, row + 1), None);
+    }
+    assert_ne!(view.target(&session, opened.len() - 1), Some(run));
+    view.verbosity = Verbosity::Verbose;
+    for row in 0..view.all(&session).len() {
+        assert_eq!(view.target(&session, row), None);
+    }
+    view.verbosity = Verbosity::Normal;
+    view.opened = Arc::default();
+    assert_eq!(view.all(&session), folded);
+}
+
+#[test]
+fn a_card_with_nothing_more_to_draw_is_inert() {
+    let session = session_of(vec![assistant(
+        TurnStatus::Finalized,
+        vec![call("todo", "a", ToolItemStatus::Completed, "done")],
+    )]);
+    let mut view = View::new(5);
+    assert_eq!(view.all(&session).len(), 1);
+    assert_eq!(view.target(&session, 0), None);
+    view.verbosity = Verbosity::Verbose;
+    assert_eq!(view.all(&session).len(), 1);
+}
+
+#[test]
+fn a_run_hides_members_even_when_their_bodies_are_empty() {
+    let todo = || call("todo", "a", ToolItemStatus::Completed, "done");
+    let session = session_of(vec![assistant(TurnStatus::Finalized, vec![todo(), todo()])]);
+    let mut view = View::new(5);
+    assert!(view.all(&session)[0].contains("×2"));
+    let run = view.open(&session, 0);
+    assert_eq!(view.all(&session).len(), 3);
+    assert_eq!(view.target(&session, 0), Some(run));
+    assert_eq!(view.target(&session, 2), Some(run));
+}
+
+#[test]
+fn opening_a_group_draws_the_same_runs_as_normal_across_a_silent_thought() {
+    let session = session_of(vec![assistant(
+        TurnStatus::Finalized,
+        vec![
+            read("same", ToolItemStatus::Completed),
+            thought("", Some(1)),
+            read("same", ToolItemStatus::Completed),
+        ],
+    )]);
+    let mut view = quiet();
+    view.open(&session, 0);
+    let rows = view.all(&session);
+    let mut normal = View::new(8);
+    assert_eq!(&rows[3..], normal.all(&session));
+    assert!(matches!(view.target(&session, 3), Some(Opened::Call(_))));
+}
+
+#[test]
+fn opening_in_one_pane_keeps_the_other_panes_rows_and_reuses_unaffected_turns() {
+    let session = session_of(vec![
+        answer("initial"),
+        assistant(
+            TurnStatus::Finalized,
+            vec![read("one", ToolItemStatus::Completed)],
+        ),
+        answer("after"),
+    ]);
+    let mut root = quiet();
+    let mut child = quiet();
+    let closed = child.all(&session);
+    let original = layouts(&mut root, &session);
+    root.open(&session, 2);
+    let expanded = layouts(&mut root, &session);
+    assert!(Arc::ptr_eq(&original[0], &expanded[0]));
+    assert!(Arc::ptr_eq(
+        original.last().unwrap(),
+        expanded.last().unwrap()
+    ));
+    assert!(
+        root.all(&session)
+            .iter()
+            .any(|row| row.contains("read(one)"))
+    );
+    assert_eq!(child.all(&session), closed);
+    assert!(all_same(&expanded, &layouts(&mut root, &session)));
+    root.opened = Arc::new((*root.opened).clone());
+    assert!(all_same(&expanded, &layouts(&mut root, &session)));
+}
+
 fn thought(text: &str, seconds: Option<u64>) -> Item {
     let thought = ReasoningItem::new(text, ReasoningItemStatus::Completed);
     let mut saved = serde_json::to_value(thought).unwrap();
