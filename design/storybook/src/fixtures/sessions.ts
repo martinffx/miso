@@ -1,5 +1,6 @@
 // Fixture Session: a flattened view (projection blocks plus the facts the selectors need), not a port of agent::Session.
 import type { ItemId } from '../agent/protocol';
+import { header } from '../views/exit_summary';
 import type { RenderBlock } from '../views/projection/block';
 
 export type TurnSummary = 'Idle' | 'Streaming' | 'AwaitingToolResponse' | 'Interrupted' | { Error: string };
@@ -20,14 +21,14 @@ const base = { id: '00000000-0000-4000-8000-000000000001', model: 'gpt-5', mode:
 /** `views/banner.rs`: the startup banner, the first rows of main's Transcript. */
 export const banner = [
   '',
-  ' ▄▄       ▄▄                          │  version: 0.1.0',
-  ' █ ▀▄▄▄▄▄▀ █    ▄   ▄ ▄▄▄  ▄▄▄  ▄▄    │  provider: openai',
-  '▄▀         ▀▄   █▀▄▀█  █  █    █  █   │  model: gpt-5',
-  '█ ▄▄▄   ▄▄▄ █   █   █  █   ▀▀▄ █  █   │  cwd: ~/code/miso',
-  '▀▄    ▀    ▄▀   █   █ ▄█▄ ▄▄▄▀ ▀▄▄▀   │  theme: default',
-  '  ▀▄▄   ▄▄▀                           │',
-  '     ▀▀▀                              │',
-  'sandbox: seatbelt (on)',
+  ...header({
+    version: '0.1.0',
+    provider: 'openai',
+    model: 'gpt-5',
+    cwd: '~/code/miso',
+    theme: 'default',
+    sandbox: 'sandbox: seatbelt (on)',
+  }),
   '',
 ];
 

@@ -29,7 +29,7 @@ use miso_ui_store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_turn,
 #[cfg(test)]
 use miso_ui_store::turn::{TurnSummary, write_turn};
 use miso_ui_store::ui::{
-    DisplayMode, UiAction, display_mode, inspected, list_focus, quit, terminal_size,
+    DisplayMode, UiAction, active_theme, display_mode, inspected, list_focus, quit, terminal_size,
 };
 use miso_ui_store::{AgentStore, ComposerStore, Shared, UiStore};
 use miso_ui_views::Composer;
@@ -497,6 +497,32 @@ impl<T: MisoTerminal> Runtime<T> {
         let mut agent = self.agent.borrow_mut();
         agent.pin_root();
         agent.root().and_then(ResumableSession::of)
+    }
+
+    /// The banner's header with the selection in force at quit, for the exit summary.
+    pub(crate) fn exit_header(&mut self) -> Vec<ratatui::text::Line<'static>> {
+        self.agent.borrow_mut().pin_root();
+        let metadata = &self.selection_metadata;
+        let (provider, model) = match self.root() {
+            Some(root) => {
+                let model = &root.settings().model;
+                let name = miso_ui_views::picker_model_name(model);
+                (model.provider().to_string(), name)
+            }
+            None => (
+                metadata.provider_profile.clone(),
+                metadata.current_model.clone(),
+            ),
+        };
+        let ui = self.ui.borrow();
+        banner::header(
+            &provider,
+            &model,
+            &metadata.current_working_directory,
+            ui.select(active_theme).as_str(),
+            &sandbox_notice(&metadata.sandbox),
+            &ui.select(miso_ui_views::theme),
+        )
     }
 
     /// What quitting prints ahead of the exit summary: with `flush_on_exit` on, main's whole

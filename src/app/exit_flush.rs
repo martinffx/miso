@@ -10,21 +10,21 @@ use ratatui::style::{Color, Style};
 use ratatui::text::Line;
 
 /// Writes `transcript` to `out`, then `reason` to `err`, then `summary` to `out`, with a blank
-/// line after a transcript that something follows. The transcript
-/// keeps its styles only when `styled`, for a terminal. A write that fails, as to a closed pipe,
-/// loses that text and nothing else.
+/// line after a transcript that something follows. The transcript and the summary keep their
+/// styles only when `styled`, for a terminal. A write that fails, as to a closed pipe, loses that
+/// text and nothing else.
 pub(super) fn print(
     out: &mut impl Write,
     err: &mut impl Write,
     styled: bool,
     transcript: &[Line<'static>],
     reason: Option<String>,
-    summary: Option<String>,
+    summary: &[Line<'static>],
 ) {
     if let Err(error) = write_rows(out, styled, transcript) {
         tracing::warn!(%error, "failed to print the transcript");
     }
-    if !transcript.is_empty() && (reason.is_some() || summary.is_some()) {
+    if !transcript.is_empty() && (reason.is_some() || !summary.is_empty()) {
         // A failure here shows again, and is logged, at the summary.
         let _ = writeln!(out);
     }
@@ -32,9 +32,7 @@ pub(super) fn print(
         // There is nowhere left to say that stderr is gone.
         let _ = writeln!(err, "{reason}");
     }
-    if let Some(summary) = summary
-        && let Err(error) = writeln!(out, "{summary}")
-    {
+    if let Err(error) = write_rows(out, styled, summary) {
         tracing::warn!(%error, "failed to print the exit summary");
     }
 }
@@ -97,12 +95,14 @@ fn trim_padding(spans: &mut Vec<(String, Style)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use miso_core::types::{ModelUsage, SessionUsage};
+    use miso_ui::exit_summary::{self, ResumableSession};
     use ratatui::style::{Color, Modifier, Style};
     use ratatui::text::Span;
 
     fn printed(styled: bool, rows: &[Line<'static>]) -> String {
         let mut out = Vec::new();
-        print(&mut out, &mut Vec::new(), styled, rows, None, None);
+        print(&mut out, &mut Vec::new(), styled, rows, None, &[]);
         String::from_utf8(out).unwrap()
     }
 
@@ -185,7 +185,7 @@ mod tests {
             true,
             &[styled_row()],
             Some("lost".to_owned()),
-            Some("resume".to_owned()),
+            &[Line::from("resume")],
         );
         print(
             &mut Vec::new(),
@@ -193,7 +193,7 @@ mod tests {
             false,
             &[],
             Some("lost".to_owned()),
-            None,
+            &[],
         );
 
         assert_eq!(err, b"lost\n");
@@ -224,7 +224,7 @@ mod tests {
             false,
             &[Line::from("one"), Line::from("two")],
             Some("lost".to_owned()),
-            Some("summary".to_owned()),
+            &[Line::from("summary")],
         );
 
         assert_eq!(*log.0.borrow(), b"one\ntwo\n\nlost\nsummary\n");
@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn a_blank_line_sets_the_transcript_apart_only_from_what_follows_it() {
-        let shell = |rows: &[Line<'static>], reason: Option<&str>, summary: Option<&str>| {
+        let shell = |rows: &[Line<'static>], reason: Option<&str>, summary: &[Line<'static>]| {
             let log = Log::default();
             print(
                 &mut log.clone(),
@@ -240,15 +240,52 @@ mod tests {
                 false,
                 rows,
                 reason.map(str::to_owned),
-                summary.map(str::to_owned),
+                summary,
             );
             String::from_utf8(log.0.take()).unwrap()
         };
         let rows = [Line::from("one")];
+        let summary = [Line::from("summary")];
 
-        assert_eq!(shell(&rows, None, Some("summary")), "one\n\nsummary\n");
-        assert_eq!(shell(&rows, Some("lost"), None), "one\n\nlost\n");
-        assert_eq!(shell(&rows, None, None), "one\n");
-        assert_eq!(shell(&[], Some("lost"), Some("summary")), "lost\nsummary\n");
+        assert_eq!(shell(&rows, None, &summary), "one\n\nsummary\n");
+        assert_eq!(shell(&rows, Some("lost"), &[]), "one\n\nlost\n");
+        assert_eq!(shell(&rows, None, &[]), "one\n");
+        assert_eq!(shell(&[], Some("lost"), &summary), "lost\nsummary\n");
+    }
+
+    #[test]
+    fn the_summary_is_coloured_for_a_terminal_and_free_of_escape_bytes_elsewhere() {
+        let header = Line::from(vec![
+            Span::styled("cat", Style::new().fg(Color::Red)),
+            Span::raw("  cwd: /tmp/\u{1b}[2Jx"),
+        ]);
+        let mut usage = SessionUsage::default();
+        usage.by_model.push_back(ModelUsage {
+            model: "openai/a\u{1b}]0;t\u{7}".parse().unwrap(),
+            tokens: Default::default(),
+            cost: Default::default(),
+            cost_incomplete: false,
+        });
+        let summary = exit_summary::lines(
+            vec![header],
+            &ResumableSession {
+                id: Default::default(),
+                usage,
+            },
+        );
+        let shell = |styled| {
+            let mut out = Vec::new();
+            print(&mut out, &mut Vec::new(), styled, &[], None, &summary);
+            String::from_utf8(out).unwrap()
+        };
+
+        let plain = shell(false);
+        assert!(!plain.contains('\u{1b}'), "{plain:?}");
+        assert!(plain.starts_with("cat  cwd: /tmp/[2Jx\n"), "{plain:?}");
+        assert!(plain.contains("openai/a]0;t"), "{plain:?}");
+        let styled = shell(true);
+        assert!(styled.contains("\u{1b}[38;5;1mcat"), "{styled:?}");
+        assert!(!styled.contains("\u{1b}[2J"), "{styled:?}");
+        assert!(!styled.contains("\u{1b}]"), "{styled:?}");
     }
 }
