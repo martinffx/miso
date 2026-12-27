@@ -34,7 +34,7 @@ impl EditArguments {
     }
 }
 
-pub struct EditTool {
+pub(crate) struct EditTool {
     definition: ToolDefinition,
     resolver: WorkspaceResolver,
     source_bytes: usize,
@@ -42,7 +42,7 @@ pub struct EditTool {
 }
 
 impl EditTool {
-    pub fn new(
+    pub(crate) fn new(
         root: impl AsRef<Path>,
         limits: &miso_core::config::ToolLimits,
     ) -> Result<Self, ToolError> {

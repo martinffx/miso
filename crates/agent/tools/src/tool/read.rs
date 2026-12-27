@@ -8,7 +8,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 
-pub struct ReadTool {
+pub(crate) struct ReadTool {
     definition: ToolDefinition,
     resolver: WorkspaceResolver,
     limits: ToolLimits,
@@ -16,16 +16,19 @@ pub struct ReadTool {
 
 impl ReadTool {
     #[cfg(test)]
-    pub fn new(root: impl AsRef<Path>) -> Result<Self, ToolError> {
+    pub(crate) fn new(root: impl AsRef<Path>) -> Result<Self, ToolError> {
         Self::with_limits(root, &ToolLimits::default())
     }
 
     #[cfg(test)]
-    pub fn with_limits(root: impl AsRef<Path>, limits: &ToolLimits) -> Result<Self, ToolError> {
+    pub(crate) fn with_limits(
+        root: impl AsRef<Path>,
+        limits: &ToolLimits,
+    ) -> Result<Self, ToolError> {
         Self::with_read_roots(root, limits, &[])
     }
 
-    pub fn with_read_roots(
+    pub(crate) fn with_read_roots(
         root: impl AsRef<Path>,
         limits: &ToolLimits,
         roots: &[std::path::PathBuf],

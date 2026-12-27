@@ -27,14 +27,17 @@ impl WriteArguments {
     }
 }
 
-pub struct WriteTool {
+pub(crate) struct WriteTool {
     definition: ToolDefinition,
     resolver: WorkspaceResolver,
     content_bytes: usize,
 }
 
 impl WriteTool {
-    pub fn with_limits(root: impl AsRef<Path>, limits: &ToolLimits) -> Result<Self, ToolError> {
+    pub(crate) fn with_limits(
+        root: impl AsRef<Path>,
+        limits: &ToolLimits,
+    ) -> Result<Self, ToolError> {
         Ok(Self {
             definition: write_definition(limits),
             content_bytes: limits.write_content_bytes.get(),
