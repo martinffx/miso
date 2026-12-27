@@ -223,26 +223,22 @@ mod tests {
     use ratatui::text::Span;
 
     fn line(gutter: &'static str, shows_gutter: bool, text: &str, wrap: Wrap) -> LogicalLine {
-        LogicalLine {
-            content: Content::Text {
-                gutter,
-                shows_gutter,
-                text: text.to_string(),
-                style: Style::default(),
-                wrap,
-            },
-            fill: Fill::After(Style::default()),
-        }
+        let content = Content::Text {
+            gutter,
+            shows_gutter,
+            text: text.to_string(),
+            style: Style::default(),
+            wrap,
+        };
+        LogicalLine::new(content, Fill::After(Style::default()))
     }
 
     fn spans(prefix: &'static str, text: &[&'static str]) -> LogicalLine {
-        LogicalLine {
-            content: Content::Spans {
-                prefix: vec![Span::raw(prefix)],
-                text: text.iter().copied().map(Span::raw).collect(),
-            },
-            fill: Fill::After(Style::default()),
-        }
+        let content = Content::Spans {
+            prefix: vec![Span::raw(prefix)],
+            text: text.iter().copied().map(Span::raw).collect(),
+        };
+        LogicalLine::new(content, Fill::After(Style::default()))
     }
 
     fn drawn(layout: &TextLayout) -> Vec<String> {

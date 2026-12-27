@@ -25,6 +25,16 @@ pub enum Content {
         style: Style,
         wrap: Wrap,
     },
+    /// Source text in several styles, wrapped, behind a prefix that may change width after the
+    /// first row.
+    Styled {
+        /// What the first row carries.
+        first: Vec<Span<'static>>,
+        /// What every other row carries.
+        rest: Vec<Span<'static>>,
+        text: Vec<Span<'static>>,
+        wrap: Wrap,
+    },
     /// One row, never wrapped: what does not fit was already cut, or is left for the terminal to
     /// clip.
     Spans {
@@ -60,11 +70,15 @@ pub(crate) struct Row {
 }
 
 impl LogicalLine {
+    pub(crate) fn new(content: Content, fill: Fill) -> Self {
+        Self { content, fill }
+    }
+
     /// The text this line draws, without its gutter or padding.
     pub(crate) fn source(&self) -> Cow<'_, str> {
         match &self.content {
             Content::Text { text, .. } => Cow::Borrowed(text),
-            Content::Spans { text, .. } => Cow::Owned(joined(text)),
+            Content::Styled { text, .. } | Content::Spans { text, .. } => Cow::Owned(joined(text)),
         }
     }
 
@@ -87,42 +101,114 @@ impl LogicalLine {
                 style,
                 wrap,
             } => {
-                let (shows_gutter, style) = (*shows_gutter, *style);
-                let gutter_width = display_width(gutter);
-                let room = content_width(usize::from(width), gutter_width);
-                let indent = " ".repeat(gutter_width);
-                let chunks = match wrap {
-                    Wrap::Word => wrap_words(text, room),
-                    Wrap::Character => wrap_logical_line(text, room),
+                let indent = Span::styled(" ".repeat(display_width(gutter)), *style);
+                let first = if *shows_gutter {
+                    Span::styled(*gutter, *style)
+                } else {
+                    indent.clone()
                 };
-                chunks
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, chunk)| {
-                        let prefix = if index == 0 && shows_gutter {
-                            *gutter
-                        } else {
-                            &indent
-                        };
-                        let span = Span::styled(format!("{prefix}{}", chunk.text), style);
-                        Row {
-                            line: filled(Line::from(span), width, fill),
-                            gutter_width,
-                            source: chunk.source,
-                        }
-                    })
-                    .collect()
+                let text = Span::styled(text.as_str(), *style);
+                wrapped_rows(&[first], &[indent], &[text], *wrap, width, fill)
             }
+            Content::Styled {
+                first,
+                rest,
+                text,
+                wrap,
+            } => wrapped_rows(first, rest, text, *wrap, width, fill),
             Content::Spans { prefix, text } => {
                 let spans: Vec<_> = prefix.iter().chain(text).cloned().collect();
                 vec![Row {
                     line: filled(Line::from(spans), width, fill),
-                    gutter_width: prefix.iter().map(|span| display_width(&span.content)).sum(),
+                    gutter_width: prefix_width(prefix),
                     source: 0..text.iter().map(|span| span.content.len()).sum(),
                 }]
             }
         }
     }
+}
+
+/// `text` wrapped behind `first` on its first row and `rest` on the others.
+fn wrapped_rows(
+    first: &[Span<'_>],
+    rest: &[Span<'_>],
+    text: &[Span<'_>],
+    wrap: Wrap,
+    width: u16,
+    fill: Fill,
+) -> Vec<Row> {
+    let source = joined(text);
+    let wrapped = |part: &str, prefix_width: usize| {
+        let room = content_width(usize::from(width), prefix_width);
+        match wrap {
+            Wrap::Word => wrap_words(part, room),
+            Wrap::Character => wrap_logical_line(part, room),
+        }
+    };
+    let (first_width, rest_width) = (prefix_width(first), prefix_width(rest));
+    let mut chunks = wrapped(&source, first_width);
+    // The wraps are greedy, so what follows the first row wraps again on its own, at its own room.
+    if first_width != rest_width
+        && let Some(at) = chunks.get(1).map(|next| next.source.start)
+    {
+        chunks.truncate(1);
+        chunks.extend(
+            wrapped(&source[at..], rest_width)
+                .into_iter()
+                .map(|mut chunk| {
+                    chunk.source = at + chunk.source.start..at + chunk.source.end;
+                    chunk
+                }),
+        );
+    }
+
+    // A wrap drops only spaces, and only after those it keeps, so each character of a row is the
+    // next equal one of the source.
+    let mut styled = text
+        .iter()
+        .flat_map(|span| span.content.chars().map(|ch| (ch, span.style)));
+    chunks
+        .into_iter()
+        .enumerate()
+        .map(|(index, chunk)| {
+            let (prefix, gutter_width) = if index == 0 {
+                (first, first_width)
+            } else {
+                (rest, rest_width)
+            };
+            let mut spans = Vec::new();
+            for span in prefix.iter().filter(|span| !span.content.is_empty()) {
+                push_merged(&mut spans, &span.content, span.style);
+            }
+            for ch in chunk.text.chars() {
+                if let Some((_, style)) = styled.by_ref().find(|(of, _)| *of == ch) {
+                    push_merged(&mut spans, ch.encode_utf8(&mut [0; 4]), style);
+                }
+            }
+            // A row keeps a span, for its fill to join.
+            if spans.is_empty() {
+                let style = text.first().map_or_else(Style::default, |span| span.style);
+                spans.push(Span::styled(String::new(), style));
+            }
+            Row {
+                line: filled(Line::from(spans), width, fill),
+                gutter_width,
+                source: chunk.source,
+            }
+        })
+        .collect()
+}
+
+/// Adds `text` to the last span when that has the same style.
+fn push_merged(spans: &mut Vec<Span<'static>>, text: &str, style: Style) {
+    match spans.last_mut() {
+        Some(last) if last.style == style => last.content.to_mut().push_str(text),
+        _ => spans.push(Span::styled(text.to_string(), style)),
+    }
+}
+
+fn prefix_width(prefix: &[Span<'_>]) -> usize {
+    prefix.iter().map(|span| display_width(&span.content)).sum()
 }
 
 fn joined(spans: &[Span<'_>]) -> String {
@@ -152,3 +238,6 @@ fn filled(mut line: RenderedLine, width: u16, fill: Fill) -> RenderedLine {
     }
     line
 }
+
+#[cfg(test)]
+mod tests;

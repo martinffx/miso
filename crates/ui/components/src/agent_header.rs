@@ -201,10 +201,7 @@ pub(crate) fn final_line(
         theme,
         width,
     );
-    LogicalLine {
-        content: Content::Spans { prefix, text },
-        fill: Fill::None,
-    }
+    LogicalLine::new(Content::Spans { prefix, text }, Fill::None)
 }
 
 #[cfg(test)]
