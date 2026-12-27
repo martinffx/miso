@@ -205,3 +205,96 @@ fn styled(view: &mut View, session: &Session) -> Vec<Line<'static>> {
     let props = view.props(session);
     view.cache.lay_out(props).rows(Position::Latest, u16::MAX)
 }
+
+#[test]
+fn a_childs_long_error_wraps_to_the_view() {
+    let error = "request failed: the upstream provider closed the connection before the \
+                 response finished streaming\nretry-after-a-very-long-unbroken-token-of-text 日本語";
+    let mut session = child(Vec::new());
+    session
+        .live_mut()
+        .set_error(AgentError::Other(error.into()));
+    for width in [20, 33, 80] {
+        let mut view = View::new(u16::MAX);
+        view.width = width;
+        let rows = styled(&mut view, &session);
+
+        assert_fits(&rows, width);
+        let drawn = squash(&text(&rows).concat());
+        assert!(drawn.ends_with(&squash(error)), "width {width}: {drawn}");
+    }
+
+    session
+        .live_mut()
+        .set_error(AgentError::Other(String::new()));
+    View::new(u16::MAX).all(&session);
+}
+
+const LONG_CELL: &str = "a-cell-with-an-unbroken-run-of-text then plenty of ordinary words 日本語 🎉 \
+                         that cannot all fit on one row of a narrow view";
+
+/// Every construct that could run past the edge. It has no `>` of its own, as a quote's bar is
+/// drawn on every row it wraps to.
+fn wide_answer() -> String {
+    let word = "abcdefghij".repeat(15);
+    let prose = "plain words that go on and on ".repeat(8);
+    format!(
+        "# A heading that is much longer than any of the narrow views it is drawn in {word}\n\n\
+         {word}\n\n\
+         {prose}\n\n\
+         Before `an inline code span that is long {word}` after.\n\n\
+         [a link with a long label](https://example.com/{word}/{word}?query={word})\n\n\
+         - outer item {prose}\n  - nested item {word}\n    1. deeper still {prose}\n\n\
+         > quoted {prose}\n> > twice quoted {word}\n> - quoted item {prose}\n\n\
+         ```rust\nfn main() {{ let {word} = \"{prose}\"; }} // 日本語 {word}\n```\n\n\
+         ```nosuchlanguage\n    indented {word} {prose}\n```\n\n\
+         日本語の長い文章は空白なしで続きます{jp}\n\n\
+         🎉🚀✨ {emoji} 👨‍👩‍👧 family",
+        jp = "日本語".repeat(30),
+        emoji = "🎉".repeat(60),
+    )
+}
+
+#[test]
+fn a_wide_answer_wraps_at_every_width_and_loses_no_text() {
+    let prose = session_of(vec![answer(&wide_answer())]);
+    let table = format!("| Key | Notes |\n|---|---|\n| one | {LONG_CELL} |");
+    let with_table = session_of(vec![answer(&format!("{}\n\n{table}", wide_answer()))]);
+    let drawn = |session: &Session, width: u16| {
+        let mut view = View::new(u16::MAX);
+        view.width = width;
+        let rows = styled(&mut view, session);
+        assert_fits(&rows, width);
+        squash(&text(&rows).concat()).replace('>', "")
+    };
+
+    let unwrapped = drawn(&prose, 2000);
+    let word = "abcdefghij".repeat(15);
+    assert_eq!(unwrapped.matches(&word).count(), 11, "{unwrapped}");
+
+    for width in [20, 33, 80, 120] {
+        assert_eq!(drawn(&prose, width), unwrapped, "width {width}");
+
+        // A table's columns interleave, so its cell is looked for in order.
+        let all = drawn(&with_table, width);
+        let after = all.strip_prefix(&unwrapped).expect("the prose comes first");
+        let mut rest = after.chars();
+        for wanted in squash(LONG_CELL).chars() {
+            assert!(
+                rest.any(|ch| ch == wanted),
+                "width {width}: {wanted:?} is missing from the table in {all}"
+            );
+        }
+    }
+}
+
+fn assert_fits(rows: &[Line<'static>], width: u16) {
+    for row in rows {
+        assert!(row.width() <= usize::from(width), "width {width}: {row}");
+    }
+}
+
+/// `text` without its white space, which wrapping moves.
+fn squash(text: &str) -> String {
+    text.split_whitespace().collect()
+}
