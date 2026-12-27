@@ -8,8 +8,8 @@ use crate::config::{
     ProjectServersSummary, ServerAnswer, ServerTarget, Setting, TrustKey,
 };
 use crate::protocol::{SandboxBackend, SandboxStatus};
-use crate::ui::realm::components::prompt::HELD_KEY_DWELL;
 use crate::ui::store::screen::PromptKind;
+use crate::ui::views::prompt::HELD_KEY_DWELL;
 use std::path::Path;
 
 const ROOT: &str = "/work";

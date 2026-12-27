@@ -1,17 +1,16 @@
-mod agents;
+pub(in crate::ui) mod agents;
 mod app;
-mod clipboard;
-mod components;
+pub(in crate::ui) mod clipboard;
 mod crash;
-mod file_reference;
+pub(in crate::ui) mod file_reference;
 mod git_probe;
 mod herdr_status;
-mod interrupt;
-mod layout;
+pub(in crate::ui) mod interrupt;
+pub(in crate::ui) mod layout;
 mod run;
 pub(crate) mod slash;
 mod steps;
-mod submit;
+pub(in crate::ui) mod submit;
 mod terminal;
 pub(crate) mod types;
 
