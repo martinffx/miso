@@ -1,4 +1,5 @@
 use super::*;
+use miso_core::prompt::{PromptMode, PromptModeRegistry};
 
 #[tokio::test]
 async fn initial_settings_are_passed_to_provider() {
@@ -110,6 +111,27 @@ async fn set_model_updates_session_settings_model() {
 
 #[tokio::test]
 async fn startup_mode_controls_future_request_projection() {
+    assert_startup_tools(
+        "plan",
+        "plan system\n",
+        &["read", "skill", "todo", "question", "plan"],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn custom_mode_omits_the_plan_tool() {
+    assert_startup_tools(
+        "debug",
+        "debug system\n",
+        &[
+            "read", "write", "edit", "shell", "skill", "todo", "question",
+        ],
+    )
+    .await;
+}
+
+async fn assert_startup_tools(mode: &str, system: &str, tools: &[&str]) {
     let observations = ProviderObservations::default();
     let provider = ScriptedProvider::new(
         vec![StreamScript::Finite(vec![ProviderEvent::Done {
@@ -126,8 +148,11 @@ async fn startup_mode_controls_future_request_projection() {
 
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        prompt_modes: mode_registry(),
-        mode_id: "plan".to_string(),
+        prompt_modes: PromptModeRegistry::with_configured(vec![
+            PromptMode::new("plan", "Plan", "plan system").unwrap(),
+            PromptMode::new("debug", "Debug", "debug system").unwrap(),
+        ]),
+        mode_id: mode.to_string(),
         ..workspace_config(
             cmd_rx,
             provider,
@@ -150,18 +175,9 @@ async fn startup_mode_controls_future_request_projection() {
 
     assert_eq!(
         observations.system_contexts.lock().unwrap().as_slice(),
-        &["plan system\n".to_string()]
+        &[system]
     );
-    assert_eq!(
-        observations.tool_names.lock().unwrap().as_slice(),
-        &[vec![
-            "read".to_string(),
-            "skill".to_string(),
-            "todo".to_string(),
-            "question".to_string(),
-            "plan".to_string()
-        ]]
-    );
+    assert_eq!(observations.tool_names.lock().unwrap().as_slice(), &[tools]);
 }
 
 #[tokio::test]

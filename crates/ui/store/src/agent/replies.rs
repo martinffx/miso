@@ -67,6 +67,8 @@ pub struct Settled {
     pub cancel_refused: bool,
     /// The decisions and answers the Agent refused, in the order their replies settled.
     pub prompt_failures: Vec<PromptFailure>,
+    /// Accepted review decisions can retire a failed handoff even before the next publish.
+    pub accepted_reviews: Vec<Uuid>,
     /// Reasons `SetAutoApproval` requests were refused with `AutoApprovalUnavailable`.
     pub auto_approval_unavailable: Vec<String>,
 }
@@ -130,7 +132,10 @@ impl PendingReplies {
                         }
                         Watched::PlanReview(review_id) => {
                             let reason = match reply {
-                                Reply::Accepted { .. } => None,
+                                Reply::Accepted { .. } => {
+                                    settled.accepted_reviews.push(review_id);
+                                    None
+                                }
                                 Reply::Rejected { reason } => Some(reason.to_string()),
                                 Reply::Failed { message } => Some(message),
                             };

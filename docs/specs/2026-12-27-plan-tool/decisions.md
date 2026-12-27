@@ -51,3 +51,33 @@
 - **Answer:** Compare two 80×20 terminal buffers with the clock frozen before testing dismissal.
 - **Why:** The View testing rule requires identical repeated draws. Text rows omit styles and trailing cells.
 - **Source:** Finish review round 2
+
+## T1: Offer the plan tool in Code and Plan
+
+- **Answer:** Offer the tool in Code and Plan, including configured replacements for those Modes.
+- **Why:** The Agent accepts plan actions only in those two Modes. Advertising the tool in a custom Mode invites a call that always fails.
+- **Source:** Finish follow-up pass
+
+## T7: Clear the matching review error on retry
+
+- **Answer:** Clear the review’s failure notice when the Agent accepts feedback or a retry to build here. Keep unrelated errors visible.
+- **Why:** A stale notice obscures progress in the same Session after a successful retry.
+- **Source:** Finish follow-up pass
+
+## T6: Retry the handoff through the daemon command
+
+- **Answer:** Send a second BuildFresh command for the same review with a new request ID and destination channel. Check that the Agent rejects it and the destination receives no instruction.
+- **Why:** An ordinary plan decision lacks a destination. Its rejection alone cannot prove that the Agent prevents a second build after a source log failure.
+- **Source:** Finish follow-up pass
+
+## T2: Keep the existing path checks
+
+- **Answer:** Leave the repeated path checks in place when returning the draft path and reading or updating its contents.
+- **Why:** The extra metadata lookup is cheap. Changing the storage interface to remove it would still allow a concurrent external write.
+- **Source:** Finish follow-up pass
+
+## T6: Keep separate tests for log failure and Client movement
+
+- **Answer:** Keep the Agent test for a source log failure and the two-Client daemon test for moving the requester.
+- **Why:** The Agent fixture captures the writer fault handle before startup. Combining these cases would require extra daemon test plumbing to expose that handle.
+- **Source:** Finish follow-up pass

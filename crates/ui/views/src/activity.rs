@@ -77,7 +77,7 @@ fn viewed_activity_props(
     };
     let session = view.session();
     let own = memo.of(session);
-    let notice = ui.borrow().select(|state| state.turn.notice.clone());
+    let notice = ui.borrow().select(|state| state.turn.notice());
     let turn = match (notice, agent_error(state), own.summary) {
         (Some(notice), _, _) => notice,
         (None, Some(error), summary) if !matches!(summary, TurnSummary::Error(_)) => {

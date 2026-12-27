@@ -96,12 +96,17 @@ pub fn write_turn(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, summary: Tur
         })));
 }
 
+#[derive(Debug, Clone)]
+enum Notice {
+    UntilSubmit(TurnSummary),
+    PlanReview { review_id: Uuid, reason: String },
+}
+
 /// The History-dependent state of the turn summary.
 #[derive(Debug, Clone, Default)]
 pub struct TurnState {
     pub turn_override: Option<TurnOverride>,
-    /// The error or info notice on show, kept across Session versions until the next submit.
-    pub notice: Option<TurnSummary>,
+    notice: Option<Notice>,
     /// The Interrupted hold: the ordinal, among assistant turns, of the cancelled turn. Held
     /// until that turn settles; `None` when no interruption is being held, and for good once
     /// released.
@@ -131,6 +136,11 @@ pub enum TurnAction {
     Override(TurnOverride),
     /// An error or info notice to keep on show until the next submit, or none.
     Notice(Option<TurnSummary>),
+    ReviewFailed {
+        review_id: Uuid,
+        reason: String,
+    },
+    ReviewAccepted(Uuid),
     /// An interruption to hold, or none.
     Hold(Option<usize>),
     /// This Agent error was acted on.
@@ -188,10 +198,27 @@ impl TurnState {
         open.unwrap_or(count)
     }
 
+    /// A review error lasts until that review succeeds or another notice replaces it.
+    pub fn notice(&self) -> Option<TurnSummary> {
+        match self.notice.as_ref()? {
+            Notice::UntilSubmit(summary) => Some(summary.clone()),
+            Notice::PlanReview { reason, .. } => Some(TurnSummary::Error(reason.clone())),
+        }
+    }
+
     pub(crate) fn reduce(mut self, action: TurnAction) -> Self {
         match action {
             TurnAction::Override(turn_override) => self.turn_override = Some(turn_override),
-            TurnAction::Notice(notice) => self.notice = notice,
+            TurnAction::Notice(notice) => self.notice = notice.map(Notice::UntilSubmit),
+            TurnAction::ReviewFailed { review_id, reason } => {
+                self.notice = Some(Notice::PlanReview { review_id, reason });
+            }
+            TurnAction::ReviewAccepted(id) => {
+                if matches!(self.notice, Some(Notice::PlanReview { review_id, .. }) if review_id == id)
+                {
+                    self.notice = None;
+                }
+            }
             TurnAction::Hold(hold) => self.hold = hold,
             TurnAction::ErrorHandled(error) => self.handled_error = Some(error),
             TurnAction::ErrorDismissed(error) => self.dismissed_error = Some(error),
@@ -298,8 +325,8 @@ fn shown_summary(
     {
         return TurnSummary::Error(error.to_string());
     }
-    if let Some(notice) = &state.notice {
-        return notice.clone();
+    if let Some(notice) = state.notice() {
+        return notice;
     }
     if state.hold.is_some() && from_session.is_active() {
         return TurnSummary::Interrupted;

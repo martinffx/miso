@@ -40,7 +40,7 @@ impl PlanTool {
                 "over the limit, use start to create another file."
             )
             .into(),
-            eligibility: ToolEligibility::AllModes,
+            eligibility: ToolEligibility::CodeAndPlan,
             scope: ToolScope::RootOnly,
             parameters: json!({
                 "type":"object","additionalProperties":false,"required":["action"],
