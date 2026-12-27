@@ -82,13 +82,13 @@ mod tests {
         TurnStatus,
     };
     use crate::tool::context::ToolProgress;
-    use crate::ui::components::projection::{RenderedSession, Verbosity};
+    use crate::ui::components::projection::{
+        RenderContext, RenderedSession, TurnRenderCache, Verbosity, render_session_cached,
+    };
     use crate::ui::components::theme::UiTheme;
     use crate::ui::components::transcript::cache::{TranscriptCache, TranscriptProps};
     use crate::ui::components::transcript::position::Position;
-    use crate::ui::components::{
-        AgentRow, AgentRowsProps, AgentRowsView, StreamSection, stream_section::SyncInputs,
-    };
+    use crate::ui::components::{AgentRow, AgentRowsProps, AgentRowsView};
     use uuid::Uuid;
 
     fn timestamp() -> chrono::DateTime<chrono::Utc> {
@@ -153,21 +153,25 @@ mod tests {
             .collect()
     }
 
-    fn root_text(session: &Session) -> Vec<String> {
-        let mut section = StreamSection::default();
+    /// The root's lines as the Stream Section plans them.
+    fn planned(session: &Session, verbosity: Verbosity, clock_secs: Option<i64>) -> Vec<String> {
         let theme = UiTheme::default();
-        section.sync(
-            &SyncInputs {
-                session,
+        rendered_text(&render_session_cached(
+            session,
+            RenderContext {
                 theme: &theme,
                 width: 60,
                 thinking_tick: 0,
-                verbosity: Verbosity::Verbose,
-                clock_secs: None,
+                verbosity,
             },
-            |_| Ok(()),
-        );
-        rendered_text(section.rendered())
+            &tool_progress_output(session, clock_secs),
+            true,
+            &mut TurnRenderCache::default(),
+        ))
+    }
+
+    fn root_text(session: &Session) -> Vec<String> {
+        planned(session, Verbosity::Verbose, None)
     }
 
     fn row_text(child: &Session) -> Vec<String> {
@@ -305,20 +309,7 @@ mod tests {
     }
 
     fn root_text_at(session: &Session, clock_secs: Option<i64>) -> Vec<String> {
-        let mut section = StreamSection::default();
-        let theme = UiTheme::default();
-        section.sync(
-            &SyncInputs {
-                session,
-                theme: &theme,
-                width: 60,
-                thinking_tick: 0,
-                verbosity: Verbosity::Quiet,
-                clock_secs,
-            },
-            |_| Ok(()),
-        );
-        rendered_text(section.rendered())
+        planned(session, Verbosity::Quiet, clock_secs)
             .into_iter()
             .map(|line| line.trim_end().to_string())
             .collect()
