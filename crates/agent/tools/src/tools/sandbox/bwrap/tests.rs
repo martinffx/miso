@@ -426,3 +426,29 @@ fn a_call_without_a_scratch_dir_binds_nothing_but_the_policys_roots() {
 
     assert_eq!(args.iter().filter(|arg| *arg == "--bind").count(), 0);
 }
+
+#[test]
+fn an_anchor_and_its_ancestors_are_self_bound_and_stay_writable() {
+    let mut protected = ProtectedPaths::for_test(&["/r/.githooks"], &[]);
+    protected.add_anchor("/r/a/scripts".into());
+    protected.add_anchor("/r/a/other".into());
+    protected.add_anchor("/outside".into());
+    let policy =
+        SandboxPolicy::for_test("/r", &["/r"], &[], &[], None).with_protected_for_test(protected);
+
+    let args = strings(&argv(
+        &policy,
+        None,
+        "/usr/bin/bwrap".as_ref(),
+        "sh".as_ref(),
+        "true".as_ref(),
+    ));
+
+    let parent = position(&args, &["--bind-try", "/r/a", "/r/a"]);
+    let anchor = position(&args, &["--bind-try", "/r/a/scripts", "/r/a/scripts"]);
+    let hooks = position(&args, &["--ro-bind-try", "/r/.githooks", "/r/.githooks"]);
+    assert!(parent < anchor && anchor < hooks);
+    for (path, times) in [("/r/a", 2), ("/r/a/scripts", 2), ("/outside", 0)] {
+        assert_eq!(args.iter().filter(|arg| *arg == path).count(), times);
+    }
+}

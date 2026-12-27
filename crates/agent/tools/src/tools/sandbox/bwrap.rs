@@ -101,15 +101,17 @@ pub(crate) fn argv(
     }
 }
 
-/// The root and the ancestors of it and of every Protected Path that lie strictly under a write
-/// root (a write root is a mount already), outermost first and once each.
+/// The root, the anchors of the Protected Paths, and the ancestors of all of them and of every
+/// Protected Path, that lie strictly under a write root (a write root is a mount already),
+/// outermost first and once each.
 fn anchors(policy: &SandboxPolicy) -> Vec<&Path> {
     let protected = policy.protected();
     let below = protected
         .present()
         .iter()
         .chain(protected.absent_dirs())
-        .flat_map(|path| path.ancestors().skip(1));
+        .flat_map(|path| path.ancestors().skip(1))
+        .chain(protected.anchors().iter().flat_map(|path| path.ancestors()));
     let mut out: Vec<&Path> = Vec::new();
     for path in policy.root().ancestors().chain(below) {
         if below_write_root(policy, path) && !out.contains(&path) {

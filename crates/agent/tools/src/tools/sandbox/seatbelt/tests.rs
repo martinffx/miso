@@ -315,3 +315,21 @@ fn a_trusted_profile_keeps_the_localhost_rules() {
 
     assert!(profile.contains(r#"(allow network-outbound (remote ip "localhost:*"))"#));
 }
+
+#[test]
+fn an_anchor_and_its_ancestors_cannot_be_unlinked_and_stay_writable() {
+    let mut protected = ProtectedPaths::for_test(&["/r/.githooks"], &[]);
+    protected.add_anchor("/r/a/scripts".into());
+    let policy =
+        SandboxPolicy::for_test("/r", &["/r"], &[], &[], None).with_protected_for_test(protected);
+
+    let profile = profile(&policy);
+
+    for path in ["/r/a/scripts", "/r/a"] {
+        let deny = format!(
+            r#"(deny file-write-unlink (require-all (literal "{path}") (vnode-type DIRECTORY)))"#
+        );
+        assert_eq!(profile.matches(&deny).count(), 1, "{path}");
+    }
+    assert!(!profile.contains(r#"(regex "^/r/a"#));
+}
