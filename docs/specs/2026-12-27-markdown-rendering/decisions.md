@@ -55,3 +55,16 @@ What the unattended run decided where `plan.json` or `design.md` left a gap or w
 - **Answer:** They call `metrics` and `column_widths` only, so `Kind`, `Metrics`' fields, `preferred_floor` and `shrink_columns` are private.
 - **Why:** The user chose it. The restated tests caught 12 of 13 mutations of the algorithm, the ported ones 9.
 - **Source:** the user, 2026-12-27
+
+## f1: long code lines are coloured in pieces of 120 bytes
+
+- **Answer:** A line over 120 bytes goes to the highlighter in pieces, and an update recolours only the last one. The 4 KB line limit is gone, and a block may hold 64 KB instead of 512 KB. Text always wraps to the screen.
+- **Why:** The user chose it. Some grammars take the square of a line's length, so one update took up to 328 ms. In pieces, a string growing to 4,000 bytes has a p95 of 1.5 ms in TypeScript, the slowest of four languages timed.
+- **Known costs:** The rest of a long line can get a wrong colour after a cut. A C# name followed by dozens of spaces still takes about 35 ms, and a run of backslashes in a Markdown fence about 14 ms, whatever the size of the pieces.
+- **Source:** the user, 2026-12-27
+
+## f1: a line comment stays one across a cut
+
+- **Answer:** When the end of a piece closes a line comment, the rest of the line is drawn in its colour without being parsed.
+- **Why:** The grammar takes the end of a piece for the end of the line. A quote in the tail of a long comment then coloured the lines below as a string.
+- **Source:** Finish review round 1

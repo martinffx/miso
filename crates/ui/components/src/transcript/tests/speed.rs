@@ -15,8 +15,10 @@ const OPEN_CODE_LINES: usize = 500;
 const LONG_ANSWERS: usize = 40;
 const BLOCKS_PER_ANSWER: usize = 5;
 const BLOCK_LINES: usize = 40;
-/// The most lines the highlighter colours.
-const LARGE_BLOCK_LINES: usize = 10_000;
+/// A block of the rust line just within the 64 KB the highlighter colours.
+const LARGE_BLOCK_LINES: usize = 1_450;
+/// The line that the long-line benchmark grows to.
+const LONG_LINE_BYTES: usize = 4_000;
 
 /// At least `lines` source lines of prose, lists, emphasis, inline code, tables and fenced code.
 fn markdown(lines: usize) -> String {
@@ -113,9 +115,7 @@ fn one_streaming_update_fits_a_frame() {
     std::hint::black_box(view.cache.lay_out(props));
     let resize = start.elapsed();
 
-    times.sort();
-    let (median, worst) = (times[UPDATES / 2], times[UPDATES - 1]);
-    let p95 = times[UPDATES * 95 / 100 - 1];
+    let (median, p95, worst) = summary(&mut times);
     println!(
         "{UPDATES} updates, {} rows: median {median:?}, p95 {p95:?}, max {worst:?}, \
          first use {load:?}, width change {resize:?}",
@@ -124,6 +124,59 @@ fn one_streaming_update_fits_a_frame() {
     if !cfg!(debug_assertions) {
         assert!(median < FRAME, "median {median:?} misses {FRAME:?}");
         assert!(p95 < FRAME, "p95 {p95:?} misses {FRAME:?}");
+    }
+}
+
+/// The median, 95th percentile and worst of `times`.
+fn summary(times: &mut [Duration]) -> (Duration, Duration, Duration) {
+    times.sort();
+    let count = times.len();
+    (
+        times[count / 2],
+        times[count * 95 / 100 - 1],
+        times[count - 1],
+    )
+}
+
+/// Each language with the start of a line that holds a long string.
+const STRINGS: [(&str, &str); 4] = [
+    ("js", "const data = \""),
+    ("ts", "const data: string = \""),
+    ("cs", "var data = \""),
+    ("rust", "let data = \""),
+];
+
+#[test]
+#[ignore = "benchmark: cargo test --release --locked -p miso-ui-components \
+            a_long_code_line_fits_a_frame -- --ignored --nocapture"]
+fn a_long_code_line_fits_a_frame() {
+    // As base64 reads: no space to cut at.
+    let chunk = "Zm9vYmFy+/";
+    for (language, opening) in STRINGS {
+        let open = says(&format!("```{language}\n{opening}"));
+        let mut session = session_of(vec![assistant(TurnStatus::Streaming, vec![open])]);
+        let mut view = View::new(HEIGHT);
+        view.width = WIDTH;
+        view.all(&session);
+
+        let updates = (LONG_LINE_BYTES - opening.len()).div_ceil(chunk.len());
+        let mut times: Vec<Duration> = (0..updates)
+            .map(|_| {
+                append_text(&mut session, 0, 0, chunk);
+                let props = view.props(&session);
+                let start = Instant::now();
+                std::hint::black_box(view.cache.lay_out(props));
+                start.elapsed()
+            })
+            .collect();
+        let rows = view.rows(&session, Position::Latest);
+        assert!(rows.iter().any(|row| row.contains(chunk)), "{rows:?}");
+
+        let (median, p95, worst) = summary(&mut times);
+        println!("{language}: {updates} updates: median {median:?}, p95 {p95:?}, max {worst:?}");
+        if !cfg!(debug_assertions) {
+            assert!(p95 < FRAME, "{language}: p95 {p95:?} misses {FRAME:?}");
+        }
     }
 }
 
