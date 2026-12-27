@@ -244,18 +244,28 @@ impl ProviderCall {
         self.phase.tools()
     }
 
-    /// Apply one event (`None` is the stream ending) to the Session. A
-    /// terminal event ends the stream, keeping the assembly for tools still
-    /// settling and remembering how many calls the turn has seen.
+    #[cfg(test)]
     pub(super) fn apply(
         &mut self,
         live: &mut LiveSession,
         event: Option<ProviderEvent>,
     ) -> Result<CallOutcome, AgentError> {
+        self.apply_with_plan(live, event, |_, _| Ok(()))
+    }
+
+    /// Apply one event (`None` is the stream ending) to the Session. A
+    /// terminal event ends the stream, keeping the assembly for tools still
+    /// settling and remembering how many calls the turn has seen.
+    pub(super) fn apply_with_plan(
+        &mut self,
+        live: &mut LiveSession,
+        event: Option<ProviderEvent>,
+        handle_plan: impl FnOnce(&mut LiveSession, &mut ToolCallAssembly) -> Result<(), AgentError>,
+    ) -> Result<CallOutcome, AgentError> {
         let CallPhase::Streaming { tools, model, .. } = &mut self.phase else {
             return Ok(CallOutcome::default());
         };
-        let (outcome, ended) = apply_event(live, event, tools, &self.models, model)?;
+        let (outcome, ended) = apply_event(live, event, tools, &self.models, model, handle_plan)?;
         if ended {
             self.phase = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
                 CallPhase::Streaming { tools, .. } => {
@@ -282,6 +292,7 @@ fn apply_event(
     tool_calls: &mut ToolCallAssembly,
     models: &ModelCatalog,
     model: &ModelId,
+    drain_plans: impl FnOnce(&mut LiveSession, &mut ToolCallAssembly) -> Result<(), AgentError>,
 ) -> Result<(CallOutcome, bool), AgentError> {
     if live.session().has_submitting_child_results()
         && matches!(
@@ -350,6 +361,7 @@ fn apply_event(
             if let Err(error) = assembled {
                 send_error(live, AgentError::Other(error));
             }
+            drain_plans(live, tool_calls)?;
             outcome.admit = tool_calls.take_admissible();
             false
         }
@@ -361,6 +373,7 @@ fn apply_event(
             if let Err(error) = assembled {
                 send_error(live, AgentError::Other(error));
             }
+            drain_plans(live, tool_calls)?;
             outcome.admit = tool_calls.take_admissible();
             false
         }
@@ -377,6 +390,8 @@ fn apply_event(
                 tool_calls.fail_incomplete(draft);
                 Ok::<(), AgentError>(())
             })?;
+            drain_plans(live, tool_calls)?;
+
             outcome.admit = tool_calls.take_admissible();
             outcome.after = if overflowed {
                 let _ = live.change(assistant_turns::await_tools);
@@ -406,16 +421,19 @@ fn apply_event(
         Some(ProviderEvent::Error(err)) => {
             outcome.failure = Some(err.to_string());
             live.change(|draft| tool_calls.fail_incomplete(draft));
+            drain_plans(live, tool_calls)?;
             outcome.after = stream_failed(live, rejected_children, Some(err))?;
             true
         }
         None => {
             outcome.failure = Some("provider stream ended without a terminal event".into());
             live.change(|draft| tool_calls.fail_incomplete(draft));
+            drain_plans(live, tool_calls)?;
             outcome.after = stream_failed(live, rejected_children, None)?;
             true
         }
     };
+
     if tool_calls.overflowed() && outcome.failure.is_none() {
         outcome.failure = Some(TOOL_CALL_LIMIT_ERROR.into());
     }
