@@ -792,7 +792,7 @@ fn send_error(live: &mut LiveSession, err: AgentError) {
 }
 
 #[cfg(test)]
-mod harness;
+pub(crate) mod harness;
 
 #[cfg(test)]
 pub(crate) mod feed_driver;

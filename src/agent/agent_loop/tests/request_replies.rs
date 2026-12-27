@@ -2,6 +2,7 @@
 //! same reply for a retry, also after the Session is reopened.
 use super::super::harness::seed;
 use super::*;
+pub(super) use crate::agent::agent_loop::harness::turns::reply_of;
 use crate::agent::protocol::Decision;
 use crate::agent::protocol::{Reply, ReplySender, RequestId};
 use crate::agent::types::event::{Rejection, SessionEvent};
@@ -25,13 +26,6 @@ pub(super) fn send_request(
         action,
     });
     receiver
-}
-
-pub(super) async fn reply_of(receiver: oneshot::Receiver<Reply>) -> Reply {
-    tokio::time::timeout(std::time::Duration::from_secs(3), receiver)
-        .await
-        .expect("a reply arrives")
-        .expect("the reply is sent")
 }
 
 pub(super) fn submit(text: &str) -> Action {

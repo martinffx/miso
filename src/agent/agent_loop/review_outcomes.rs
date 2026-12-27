@@ -62,18 +62,11 @@ pub(crate) fn initial_auto_approval(
     resolve_initial_auto_approval(saved, |provider| providers.credential_status(&provider))
 }
 
+/// What a provider with no credential reports: its variable to set.
 #[cfg(test)]
 fn missing_credential_status(provider: &ProviderId) -> CredentialStatus {
-    let table = crate::config::ProviderTable::built_in();
-    match crate::config::ProviderKind::resolve(provider, &table) {
-        Some(kind) => {
-            crate::provider::factory::credential_status(&kind, &table, &Default::default(), |_| {
-                None
-            })
-        }
-        None => CredentialStatus::Missing {
-            hint: format!("unknown provider '{provider}'"),
-        },
+    CredentialStatus::Missing {
+        hint: format!("set {}_API_KEY", provider.as_str().to_uppercase()),
     }
 }
 
