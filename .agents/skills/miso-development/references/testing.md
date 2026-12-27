@@ -6,11 +6,11 @@ Rules (ADR-0003): test at the edges, test behaviour, fake only external dependen
 
 | Layer | How | Where |
 | --- | --- | --- |
-| Component | Inject stores (`test_support::detached` (a `Remote` over a `FakeConnection`), `Shared<UiStore>`) and a frozen clock, draw into a ratatui test buffer, assert on text; keys in, store state and commands out | Inline tests in `src/ui/realm/components/*.rs` and `src/ui/views/*.rs` |
-| Store, Memo | its actions reach or fail to reach the Daemon connection (`FakeConnection`, `ActionReceiver`); `pin_root` and `select`; `Memo` recomputes on changed deps only | `src/ui/store/agent.rs`, `src/ui/component/memo.rs` |
+| View, Component | Inject stores (`test_support::detached` (a `Remote` over a `FakeConnection`), `Shared<UiStore>`) and a frozen clock, draw into a ratatui test buffer, assert on text; keys in, store state and commands out | Inline tests in `src/ui/views/*.rs` and `src/ui/components/*.rs` |
+| Store, Memo | its actions reach or fail to reach the Daemon connection (`FakeConnection`, `ActionReceiver`); `pin_root` and `select`; `Memo` recomputes on changed deps only | `src/ui/store/agent.rs`, `src/ui/components/memo.rs` |
 | Frame step | The steps `Rig` (`src/ui/realm/steps/apply_tests.rs`, `hold_tests.rs`): UI tests run over a `Remote` and a `FakeConnection`: a test publish arrives as one Snapshot (it rebuilds the slices), while `live_change` and `stream` deliver incremental updates that keep the identity of untouched slices; assert through selectors and commands sent | `src/ui/realm/steps/` |
-| Key, prompt | Component tests over their stores (see Component) | `src/ui/realm/components/` |
-| Cross-component wiring | `UiHarness` (`new`, `with_terminal`, `with_clock`, `send`, `key`, `key_with_modifiers`, `root`, `frame`); assert on `FakeTerminal.inserted`, the Composer, focus and commands sent. Test a step, a component or a store at its own level, not here | `src/ui/realm/run/tests/harness.rs` |
+| Key, prompt | View tests over their stores (see View) | `src/ui/views/` |
+| Cross-component wiring | `UiHarness` (`new`, `with_terminal`, `with_clock`, `send`, `key`, `key_with_modifiers`, `root`, `frame`); assert on `FakeTerminal.inserted`, the Composer, focus and commands sent. Test a step, a View or a store at its own level, not here | `src/ui/realm/run/tests/harness.rs` |
 | Agent loop (in crate) | `LoopHarness` with scripted providers and tools | `src/agent/agent_loop/harness.rs`; `*_tests.rs` beside `agent_loop.rs` |
 | Agent loop (integration, in crate) | Scripted-provider harness: `ScriptedProvider` fed a `StreamScript` queue, `agent_task`, `wait_for_published` (waits on a Replica folded from the loop's Feed), `flush_store` | `src/agent/agent_loop/tests/integration.rs` and `src/agent/agent_loop/tests/integration/` (`common.rs` holds helpers; one file per behaviour such as `approvals.rs`, `steering.rs`, `persistence.rs`) |
 | Provider | Wire events against a mock HTTP server (wiremock style, see `OpenAiProvider::for_api_key_at` in `src/app.rs` tests) | `src/provider/openai/tests.rs`, `src/provider/responses_client/tests.rs` |

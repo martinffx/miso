@@ -1,6 +1,6 @@
 ---
 name: miso-development
-description: Build or change code in the Miso repo (a terminal coding agent in Rust). Use before adding any feature or editing src/, tests/ or docs/adr in this repo, including UI views and components, Agent loop, providers, tools, shell permissions, session storage, prompts and tests. Routes to the layer rules, ADR index, UI component convention, effects, testing, anti-pattern, agent, provider, tool, storage and workflow references.
+description: Build or change code in the Miso repo (a terminal coding agent in Rust). Use before adding any feature or editing src/, tests/ or docs/adr in this repo, including UI Views and Components, Agent loop, providers, tools, shell permissions, session storage, prompts and tests. Routes to the layer rules, ADR index, UI View convention, effects, testing, anti-pattern, agent, provider, tool, storage and workflow references.
 ---
 
 # Miso development
@@ -10,7 +10,7 @@ Miso is a minimal, terminal-only, plugin-free coding agent (ADR-0007). Binding d
 ## Repo map
 
 1. Agent (`src/agent/`): owns the Session through `LiveSession`, runs the loop (`agent_loop.rs`), receives `Command`s, publishes Sessions.
-2. UI (`src/ui/`): a 16 ms frame tick over tuirealm components. `component/` miso-free kit (`Memo`, `ScrollList`), `store/` Agent Store, UI Store, Screen, `views/` typed props, `realm/` Runtime, App view, steps and components.
+2. UI (`src/ui/`): a 16 ms frame tick over Views on tuirealm. `components/` typed Props, drawing, themes and the miso-free kit (`Memo`, `ScrollList`), `store/` Agent Store, UI Store, Screen, `views/` the Views, `realm/` Runtime, App view and steps.
 3. Provider and Auth (`src/provider/`, `src/auth/`): models behind `trait Provider`; credentials and OAuth.
 4. Tools and storage (`src/tool/`, `src/agent/tools/`, `src/session_store.rs`): `trait Tool`, scheduler, Session Logs.
    MCP servers: `src/config/mcp.rs` parses definitions, `src/mcp/` is the only code that imports `rmcp` (connections), `src/agent/tools/mcp.rs` is the tool adapter, `src/agent/mcp_permissions.rs` the MCP Rules, `src/agent/agent_loop/mcp_servers.rs` owns a root's servers and its Tool Registry, and starts them.
@@ -34,7 +34,7 @@ Before any code change, read [testing](references/testing.md) and [anti-patterns
 | If you are... | Read |
 | --- | --- |
 | Deciding where code goes, touching a layer boundary, naming a term, writing an ADR | [layers-and-adrs](references/layers-and-adrs.md) |
-| Adding or changing a component, key handler, prompt or any UI state | [ui-components](references/ui-components.md) |
+| Adding or changing a View, Component, key handler, prompt or any UI state | [ui-components](references/ui-components.md) |
 | Translating a React idea (state, memo, effect, context) into this UI | [react-mapping](references/react-mapping.md) |
 | Reacting to a Session change, adding a frame step, or touching `Same` and the step predicates | [effects-and-session](references/effects-and-session.md) |
 | Touching `LiveSession`, the loop, `Command`, cancel or steering, subagents, projection or materialization | [agent](references/agent.md) |

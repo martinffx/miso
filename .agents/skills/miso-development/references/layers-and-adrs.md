@@ -5,7 +5,7 @@
 - UI sends the Agent `Command`s (`src/agent/protocol.rs`) and reads the Session through the Agent Store's `Remote`, which folds the Daemon's Feed (`src/ui/store/agent/remote.rs`). It never writes the Session.
 - The Agent reaches models only through `trait Provider` (`src/provider/trait_def.rs`) and the UI only through the Feed.
 - The UI never imports providers; nothing below the UI imports it. `Same` lives in `src/identity.rs` so Agent and UI share it without the Agent importing the UI.
-- `src/ui/component` imports only `crate::identity`.
+- `src/ui/components/memo.rs` and `scroll_list.rs` import only `crate::identity`.
 - Composition root is `src/app.rs`; wire new cross-layer pieces there.
 
 Check before merging: `grep -rn "crate::ui" src/agent src/provider src/tool src/auth` and `grep -rn "crate::provider" src/ui` should find nothing new.
@@ -29,7 +29,7 @@ Read the ADR itself before changing the area. One line each:
 | 0011-session-as-persistent-shared-state | Session is persistent immutable data; it changes only by Session Events, saved in an append-only Session Log (amended). |
 | 0012-change-detection-by-structural-sharing | Copy-on-write plus `Same` by pointer; no-ops publish nothing. |
 | 0013-lazy-typed-views-over-the-published-session | Typed props from O(1) selectors, `Same`-gated; the frame tick replaces the wake (amended). |
-| 0014-react-style-components-stores-and-a-frame-tick | tuirealm components with local state, Agent and UI Stores, a 16 ms frame tick with named steps. |
+| 0014-react-style-components-stores-and-a-frame-tick | tuirealm Views with local state, Agent and UI Stores, a 16 ms frame tick with named steps. |
 | 0015-agent-daemon-and-client-protocol | One Agent daemon serves many Clients over an ACP-shaped protocol. |
 | 0016-auto-approval-by-a-decision-model | Opt-in Decision Model reviews waiting calls (approve, deny, escalate); not a security boundary. |
 | 0017-yolo-mode | Opt-in Yolo Mode: shell calls skip prompts; readable in-workspace calls run and the rest are refused, except a program at an outside path, which follows the Permission Rules. |

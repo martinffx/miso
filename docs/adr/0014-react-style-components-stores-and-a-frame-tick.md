@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Refines [ADR-0008](0008-event-driven-layered-architecture.md) and amends [ADR-0013](0013-lazy-typed-views-over-the-published-session.md) (the blocking wake and `WatchPort` go; typed access and `Same`-gated change detection stand). Amended 2026-11-28 (leaf stores, no root Model) and 2026-12-23 (the scroll position is a UI Store fact). Builds on [ADR-0003](0003-type-driven-simplification-and-file-size.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). An earlier draft of this ADR, "Elm Architecture for UI Components", was never merged and is replaced by this text.
+Accepted. Refines [ADR-0008](0008-event-driven-layered-architecture.md) and amends [ADR-0013](0013-lazy-typed-views-over-the-published-session.md) (the blocking wake and `WatchPort` go; typed access and `Same`-gated change detection stand). Amended 2026-11-28 (leaf stores, no root Model), 2026-12-23 (the scroll position is a UI Store fact) and 2026-12-27 (Component and View). Builds on [ADR-0003](0003-type-driven-simplification-and-file-size.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). An earlier draft of this ADR, "Elm Architecture for UI Components", was never merged and is replaced by this text.
 
 ## Context
 
@@ -49,3 +49,7 @@ Refines the Decision; the spec is [`docs/specs/2026-11-27-model-god-object/desig
 ## Amendment 2026-12-23: the scroll position moved to the UI Store
 
 The Transcript replaced the Agent Inspector, and its scroll, named above as component-local, is now the Position in the UI Store's transcript slice. The store-or-local rule is unchanged: a new Session and a change of Viewed Agent reset it. The Composer reads it too: in Fullscreen Mode its Esc follows a held view before anything else.
+
+## Amendment 2026-12-27: Component and View
+
+What this ADR calls a component is now a View: state ownership, Selectors, `Memo`, stores and the frame tick apply to Views unchanged. Component now means the reusable part that draws Props, as in tuirealm.

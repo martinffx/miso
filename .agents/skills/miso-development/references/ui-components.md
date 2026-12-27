@@ -1,44 +1,44 @@
-# UI components
+# UI Views and Components
 
-Convention (ADR-0014): a component is a tuirealm component that owns its local state, selects what it shows from the stores in `view`, keeps expensive derived values in a `Memo`, and handles its own events in `on`. Shared state lives in the Agent Store and the UI Store. Full how-to: `docs/ui-architecture.md`.
+Convention (ADR-0014): a View is a tuirealm `AppComponent` that owns its local state, selects what it shows from the stores in `view`, keeps expensive derived values in a `Memo`, draws with Components, and handles its own events in `on`. A Component draws its Props, reads no Store and sends no Command. Shared state lives in the Agent Store and the UI Store. Full how-to: `docs/ui-architecture.md`.
 
 ## Where pieces live
 
 | Piece | Path |
 | --- | --- |
-| `Memo`, `ScrollList` (miso-free kit) | `src/ui/component/memo.rs`, `src/ui/component/scroll_list.rs` |
+| `Memo`, `ScrollList` (miso-free kit) | `src/ui/components/memo.rs`, `src/ui/components/scroll_list.rs` |
 | `AgentStore` (pinned root, named actions that send each `Command`, Agent-gone error; slices: `prompts.rs`, `children.rs`, `submission.rs`) | `src/ui/store/agent.rs`, `src/ui/store/agent/` |
 | `UiStore` (reducer: `UiState`, `UiAction`, selectors) | `src/ui/store/ui.rs` (picker slice: `ui/picker.rs`; transcript slice: `ui/transcript.rs`) |
 | `Shared<S>` handle | `src/ui/store.rs` |
 | `Screen { base, prompt, keys, agent_list, modal_picker }` | `src/ui/store/screen.rs` |
 | Derived turn summary (`shown_turn`, `TurnState`) | `src/ui/store/turn.rs` |
 | Frame steps (free functions gated on their slice; `steps::apply`) | `src/ui/realm/steps.rs`, `steps/` |
-| Props and row-building over the Session, and the pure helpers they use (`projection/`, `text.rs`, `footer.rs`, `agent_header.rs`, `thinking_indicator.rs`, `mcp_status.rs`); `views` imports nothing from `realm` | `src/ui/views/` (`checklist.rs` has the `Memo` example) |
-| Components and their selectors (`checklist_props`, `activity_props`, `status_bar_props`, `mode_line_props`, `agent_rows`) | `src/ui/realm/components/` (`todos.rs`, `activity.rs`, `status_bar.rs`, `mode_line.rs`, `stream_section.rs`, `agent_rows.rs`, `mcp_status.rs`, `transcript.rs`, `config_prompt.rs`, `permissions.rs`, `permission_prompt.rs`, `question_prompt.rs`, `global_events.rs`, `composer.rs`, `picker.rs`); `viewed_agent.rs` holds what the Composer does with the Viewed Agent |
+| Props and row-building over the Session, and the pure helpers they use (`projection/`, `text.rs`, `footer.rs`, `agent_header.rs`, `thinking_indicator.rs`, `mcp_status.rs`) | `src/ui/components/` (`checklist.rs` has the `Memo` example) |
+| Views and their selectors (`checklist_props`, `activity_props`, `status_bar_props`, `mode_line_props`, `agent_rows`) | `src/ui/views/` (`todos.rs`, `activity.rs`, `status_bar.rs`, `mode_line.rs`, `stream_section.rs`, `agent_rows.rs`, `mcp_status.rs`, `transcript.rs`, `config_prompt.rs`, `permissions.rs`, `permission_prompt.rs`, `question_prompt.rs`, `global_events.rs`, `composer.rs`, `picker.rs`); `viewed_agent.rs` holds what the Composer does with the Viewed Agent |
 | Runtime: terminal, Application, store handles, clock, the 16 ms frame loop (`begin_frame`, `observe_agent`, `observe_session`, `prepare_frame`, `sync_focus`, `view`); startup metadata; mounting | `src/ui/realm/run.rs`, `run/build.rs`, `run/startup.rs` |
 | App view (`Measure`, `measure`, `view`) and the root layout (`Layout`) | `src/ui/realm/app.rs`, `src/ui/realm/layout.rs` |
 | Interrupt order (`interrupt_action`, `Interrupter`) | `src/ui/realm/interrupt.rs` |
-| Picker: Composer Pickers (`/`, `@`) and Modals (help, agents, models, modes, themes, providers; take the keys from the Screen) | `src/ui/realm/components/picker.rs`, `picker/composer_picker.rs`, `picker/modal.rs` |
+| Picker: Composer Pickers (`/`, `@`) and Modals (help, agents, models, modes, themes, providers; take the keys from the Screen) | `src/ui/views/picker.rs`, `picker/composer_picker.rs`, `picker/modal.rs` |
 | `UiMsg` (only `Tick`), `Id`, `RealmApp` (`NoUserEvent`: no custom user event) | `src/ui/realm/types.rs` |
 | Prompt queue and ownership types (`PromptQueue`, `PromptHead`, `Owner`, `WaitingKind`; held by the Agent Store's prompts slice) | `src/ui/store/agent/prompt_queue.rs`; the interrupt a prompt takes is `prompt_interrupt` in `src/ui/realm/interrupt.rs` |
-| Child sessions and the Transcript | the children are the Agent Store's (`src/ui/store/agent/children.rs`); the inspected child and the Transcript's Position are UI Store facts; `src/ui/realm/agents.rs` holds the pure picker rows and Agent Row order; the layout and Position types are in `src/ui/views/transcript/` |
-| Theme | `src/ui/theme.rs`; the active theme is a UI Store fact (`ActiveTheme`) that components read in their draw and the Composer selects it too |
+| Child sessions and the Transcript | the children are the Agent Store's (`src/ui/store/agent/children.rs`); the inspected child and the Transcript's Position are UI Store facts; `src/ui/realm/agents.rs` holds the pure picker rows and Agent Row order; the layout and Position types are in `src/ui/components/transcript/` |
+| Theme | `src/ui/components/theme.rs`; the active theme is a UI Store fact (`ActiveTheme`) that Views read in their draw and the Composer selects it too |
 | Composer Store: each agent's draft (text, cursor, kind and argument hint) and Composer History, which is main's alone; every writer of a draft goes through it | `src/ui/store/composer.rs` (`history.rs`) |
-| TextEditor: the plain editing core the Composer, the prompt notes and find's query share | `src/ui/realm/components/text_editor.rs` |
+| TextEditor: the plain editing core the Composer, the prompt notes and find's query share | `src/ui/views/text_editor.rs` |
 
 ## The Runtime holds no UI state
 
 The root `Model` is gone (`docs/specs/2026-11-27-model-god-object/`). Add no `Runtime` fields for UI
-state and no `UiMsg` variants. State lives in the component that reads it, or in a store (the Agent
-Store, the Composer Store, the UI Store) when the layout, the Screen, a step or another component
+state and no `UiMsg` variants. State lives in the View that reads it, or in a store (the Agent
+Store, the Composer Store, the UI Store) when the layout, the Screen, a step or another View
 reads it too. The Runtime gets mount and frame wiring only.
 
-## Checklist: add a component
+## Checklist: add a View
 
 1. Write the Selector: an O(1) `fn foo_props(agent, ui, ..) -> FooProps` that clones `imbl` vectors and `Arc`s and never walks the transcript; a scan goes through a `Memo` it is handed (as `activity_props` does with `SessionTurnMemo`). Implement `Same` for `FooProps` (`src/identity.rs` has `same_vec`, `same_vec_by`, `same_map`).
-2. Put derived rows in a `Memo` keyed by the props (and the width). Model it on `src/ui/views/checklist.rs`; `src/ui/realm/components/mode_line.rs` is the smallest component.
-3. Write the tuirealm `Component`: it holds `Shared<AgentStore>` / `Shared<UiStore>` handles, selects in `view`, and writes nothing in a draw except its own clamped state.
-4. Lift a fact into the UI Store (a `UiState` field and a `UiAction`) only when the root layout or another component needs it. Otherwise keep it local.
+2. Put derived rows in a `Memo` keyed by the props (and the width). Model it on `src/ui/components/checklist.rs`; `src/ui/views/mode_line.rs` is the smallest View.
+3. Write the View (tuirealm `Component` and `AppComponent`): it holds `Shared<AgentStore>` / `Shared<UiStore>` handles, selects in `view`, and writes nothing in a draw except its own clamped state.
+4. Lift a fact into the UI Store (a `UiState` field and a `UiAction`) only when the root layout or another View needs it. Otherwise keep it local.
 5. Register its `Id` in `src/ui/realm/types.rs`, mount it, and draw it from the App view (`src/ui/realm/app.rs`): wiring only, no new Runtime field.
 6. Test with injected stores, a frozen clock and a ratatui buffer (see testing.md), plus "equal props do no rebuild".
 7. Add any new term to `src/ui/CONTEXT.md`.
@@ -51,18 +51,18 @@ reads it too. The Runtime gets mount and frame wiring only.
 
 ## Checklist: add a key handler
 
-1. The component whose Screen `keys` match handles the key in its `on`: it changes its own state or dispatches to the store it holds. Do not add a `UiMsg` variant: `UiMsg` is only `Tick`.
-2. If the effect needs state another component owns, lift that state into a store both can reach instead of routing through the Runtime.
+1. The View whose Screen `keys` match handles the key in its `on`: it changes its own state or dispatches to the store it holds. Do not add a `UiMsg` variant: `UiMsg` is only `Tick`.
+2. If the effect needs state another View owns, lift that state into a store both can reach instead of routing through the Runtime.
 3. If the Agent must act, call the named Agent Store action (`submit`, `decide`, `set_setting`, ...); read the returned state's error where a draft must be kept. Never touch the Session.
-4. Test the component through its stores and assert on commands sent and frames.
+4. Test the View through its stores and assert on commands sent and frames.
 
 ## Checklist: add or change a prompt
 
 UI prompt (a question or approval panel):
 
-1. Panels are components in `src/ui/realm/components/` (`prompt.rs` has `PromptPanel`, `PromptTab` and `Arming`; `permission_prompt.rs` and `question_prompt.rs` are the concrete prompts, mounted directly; `config_prompt.rs` is the Config Prompt (`ConfigPrompt`, also mounted directly): five `PromptTab`s: four forms that send `Command::SetSetting`, and the MCP tab (`config_prompt/mcp.rs`), which reads the Agent Store and sends a reconnect, a setting or an answer; `permissions.rs` is the `/permissions` panel). Ownership is in `src/ui/store/agent/prompt_queue.rs` (`Owner`, `PromptQueue`); hot selectors use `waiting_kind`, not `prompt_head`, which copies the head.
+1. Panels are Views in `src/ui/views/` (`prompt.rs` has `PromptPanel`, `PromptTab` and `Arming`; `permission_prompt.rs` and `question_prompt.rs` are the concrete prompts, mounted directly; `config_prompt.rs` is the Config Prompt (`ConfigPrompt`, also mounted directly): five `PromptTab`s: four forms that send `Command::SetSetting`, and the MCP tab (`config_prompt/mcp.rs`), which reads the Agent Store and sends a reconnect, a setting or an answer; `permissions.rs` is the `/permissions` panel). Ownership is in `src/ui/store/agent/prompt_queue.rs` (`Owner`, `PromptQueue`); hot selectors use `waiting_kind`, not `prompt_head`, which copies the head.
 2. The prompt's arming and dwell are the prompt's own state, against the `Clock`.
 3. Who has the keys is `Screen::keys`, derived in `src/ui/store/screen.rs` (a prompt band, once shown, has the keys and replaces the Composer; there is no Ctrl-O handoff).
-4. Outcomes leave as `Command`s; test the component through its stores with a scripted Session.
+4. Outcomes leave as `Command`s; test the View through its stores with a scripted Session.
 
 System prompt (model-facing text): modes are `src/prompts/code.md` and `src/prompts/plan.md`, loaded by `src/prompt.rs` through `include_str!`; instruction files go through `src/instructions.rs`. Prompts are glossary-bound (see `src/agent/CONTEXT.md`); update tests in `src/prompt.rs` when wording is asserted.
