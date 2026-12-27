@@ -2,6 +2,7 @@
 //! composition that opens both. Among Miso crates it depends only on `miso-core`.
 
 mod live_session;
+mod plan_file;
 mod session_store;
 mod startup;
 
@@ -10,6 +11,7 @@ pub use live_session::{
     FlushHandle, LiveSession, LiveSessionError, SharedReplies, StartupSession, StartupSessionMode,
     StartupTarget, SuspendedRequest, resolve_stored_model,
 };
+pub use plan_file::PlanFile;
 pub use session_store::log::{LogError, read_log};
 pub use session_store::{SessionStore, SessionStoreError, StoredSession};
 pub use startup::{Startup, StartupError, map_live_session_error, resolve_startup};
