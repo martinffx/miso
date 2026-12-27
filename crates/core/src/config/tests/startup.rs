@@ -15,6 +15,7 @@ fn env_values_override_file_values_for_supported_scalar_settings() {
         spinner_verbs: SpinnerVerbs::default(),
         claude_code_prompt: true,
         fullscreen: settings::default_fullscreen(),
+        verbosity: Verbosity::Normal,
         keymap: crate::keymap::Keymap::default(),
         providers: ProviderTable::built_in(),
         mcp: McpConfig::default(),

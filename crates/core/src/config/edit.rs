@@ -290,6 +290,7 @@ pub(super) fn set(doc: &str, setting: &Setting) -> Result<String, ConfigError> {
         Setting::DecisionModel(None) => remove_keeping_comments(&mut parsed, "decision_model"),
         Setting::AutoApproval(enabled) => assign(root, "auto_approval", *enabled),
         Setting::Fullscreen(enabled) => assign(root, "fullscreen", *enabled),
+        Setting::Verbosity(level) => assign(root, "verbosity", level.as_str()),
         Setting::FlushOnExit(enabled) => assign(root, "flush_on_exit", *enabled),
         Setting::SandboxMode(mode) => assign_in(root, &["sandbox"], "mode", mode.as_str())?,
         Setting::ProjectTrust(key, trust) => {

@@ -2,6 +2,7 @@ use crate::prompt::{
     CODE_MODE_ID, PromptDiagnostic, PromptMode, PromptModeRegistry, label_from_prompt_body,
 };
 use crate::types::Effort;
+use crate::view_state::Verbosity;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::num::NonZeroUsize;
@@ -313,6 +314,8 @@ pub struct Config {
     /// Whether the UI draws the fullscreen transcript. Read at launch: the mode never changes
     /// mid-run.
     pub fullscreen: bool,
+    /// The starting level before any command-line override.
+    pub verbosity: Verbosity,
     /// From the `[keybinds]` table, which `RawConfig` ignores: see `load_with_state_from_env`.
     pub keymap: crate::keymap::Keymap,
     /// The built-in and configured Provider Profiles.
@@ -352,6 +355,8 @@ struct RawConfig {
     _auto_approval: bool,
     #[serde(default = "default_fullscreen")]
     fullscreen: bool,
+    #[serde(default, deserialize_with = "read_verbosity")]
+    verbosity: Verbosity,
     /// Accepted and type-checked here; read through Saved Defaults.
     #[serde(default, rename = "flush_on_exit")]
     _flush_on_exit: bool,
@@ -368,6 +373,13 @@ struct RawConfig {
     openrouter: Option<toml::Table>,
     #[serde(default)]
     openai: Option<toml::Table>,
+}
+
+/// TOML also accepts tables for enum variants. This setting takes only a string.
+fn read_verbosity<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Verbosity, D::Error> {
+    let name = String::deserialize(input)
+        .map_err(|_| serde::de::Error::custom("verbosity must be quiet, normal or verbose"))?;
+    Verbosity::deserialize(serde::de::value::StringDeserializer::new(name))
 }
 
 impl Config {
@@ -408,6 +420,7 @@ impl Config {
             spinner_verbs: raw.spinner_verbs.into(),
             claude_code_prompt: raw.claude_code_prompt,
             fullscreen: raw.fullscreen,
+            verbosity: raw.verbosity,
             keymap: crate::keymap::Keymap::default(),
             providers,
             mcp: McpConfig::default(),
@@ -509,6 +522,7 @@ impl Default for Config {
             spinner_verbs: SpinnerVerbs::default(),
             claude_code_prompt: default_claude_code_prompt(),
             fullscreen: default_fullscreen(),
+            verbosity: Verbosity::default(),
             keymap: crate::keymap::Keymap::default(),
             providers: ProviderTable::built_in(),
             mcp: McpConfig::default(),

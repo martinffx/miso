@@ -746,6 +746,33 @@ fn fullscreen_is_read_from_the_file() {
 }
 
 #[test]
+fn verbosity_is_read_from_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    for (name, level) in [
+        ("quiet", Verbosity::Quiet),
+        ("normal", Verbosity::Normal),
+        ("verbose", Verbosity::Verbose),
+    ] {
+        std::fs::write(&path, format!("verbosity = \"{name}\"\n")).unwrap();
+        let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
+        assert_eq!(loaded.config.verbosity, level);
+        assert_eq!(loaded.saved.verbosity, level);
+    }
+}
+
+#[test]
+fn verbosity_rejects_unknown_names_and_wrong_types() {
+    for raw in ["\"loud\"", "true", "3", "{ quiet = {} }"] {
+        let err = toml::from_str::<Config>(&format!("verbosity = {raw}")).unwrap_err();
+        assert!(err.to_string().contains("verbosity"), "{err}");
+        for name in ["quiet", "normal", "verbose"] {
+            assert!(err.to_string().contains(name), "{err}");
+        }
+    }
+}
+
+#[test]
 fn fullscreen_must_be_a_boolean() {
     assert!(toml::from_str::<Config>(r#"fullscreen = "yes""#).is_err());
 }

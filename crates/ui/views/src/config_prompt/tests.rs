@@ -12,6 +12,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tuirealm::event::KeyModifiers;
 
+mod verbosity;
+
 pub(super) struct Rig {
     pub(super) fixture: LiveFixture,
     pub(super) prompt: ConfigPrompt,

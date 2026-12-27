@@ -97,6 +97,7 @@ fn saved_defaults_ignore_env_overrides() {
             decision_model: None,
             auto_approval: false,
             fullscreen: settings::default_fullscreen(),
+            verbosity: Verbosity::Normal,
             flush_on_exit: false,
             sandbox_mode: SandboxMode::On,
             projects: Projects::new(),
@@ -184,7 +185,7 @@ fn env_provider_rescuing_an_unsupported_file_provider_still_loads() {
 }
 
 #[test]
-fn only_log_level_and_max_concurrent_apply_on_restart() {
+fn settings_report_when_they_apply() {
     use SettingKey::*;
     for key in [
         Theme,
@@ -204,6 +205,7 @@ fn only_log_level_and_max_concurrent_apply_on_restart() {
         ShellRules,
         ReadRoots,
         Fullscreen,
+        Verbosity,
     ] {
         assert!(key.applies_on_restart(), "{key:?}");
     }

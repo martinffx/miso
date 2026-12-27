@@ -27,6 +27,7 @@ use miso_core::config::{
 use miso_core::keymap::Keymap;
 use miso_core::protocol::ProviderStatus;
 use miso_core::types::Effort;
+use miso_core::view_state::Verbosity;
 use miso_ui_store::ui::{
     ConfigTab as TabKey, UiAction, active_theme, config_opening, keymap, model_names,
     provider_table,
@@ -80,6 +81,7 @@ impl Tabbed for TabKey {
             | SettingKey::MaxConcurrentAgents
             | SettingKey::GitTimeout
             | SettingKey::Fullscreen
+            | SettingKey::Verbosity
             | SettingKey::FlushOnExit => Self::General,
             SettingKey::Model | SettingKey::Mode | SettingKey::ReasoningEffort => Self::Model,
             SettingKey::ShellRules
@@ -427,6 +429,12 @@ impl ConfigPrompt {
                             on_off_name(saved.flush_on_exit).to_owned(),
                             Some("Applies at quit, in fullscreen."),
                         ),
+                        setting(
+                            SettingKey::Verbosity,
+                            "verbosity",
+                            saved.verbosity.as_str().to_owned(),
+                            Some(RESTART),
+                        ),
                     ],
                     Vec::new(),
                 )
@@ -595,6 +603,14 @@ impl ConfigPrompt {
                 "flush on exit".into(),
                 on_off(Setting::FlushOnExit),
                 on_off_name(saved.flush_on_exit).to_owned(),
+            ),
+            Field::Setting(SettingKey::Verbosity) => (
+                "verbosity".into(),
+                Verbosity::ALL
+                    .into_iter()
+                    .map(|level| save(level.as_str().to_owned(), Setting::Verbosity(level), None))
+                    .collect(),
+                saved.verbosity.as_str().to_owned(),
             ),
             Field::Setting(SettingKey::SandboxMode) => (
                 "sandbox".into(),
