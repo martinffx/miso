@@ -17,8 +17,8 @@ use miso_core::protocol::AgentError;
 use miso_core::protocol::{Message, RequestId};
 use miso_core::types::Session;
 use miso_core::types::event::Rejection;
-use miso_session::SessionStore;
 use miso_session::SharedReplies;
+use miso_session::{SessionStore, SessionStoreError};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -561,25 +561,37 @@ pub(super) fn take_handed_back(handed_back: &HandedBack) -> Vec<Message> {
     )
 }
 
-/// What a store lookup for an id the coordinator did not know found.
+/// What the store holds for an id the coordinator did not know: the settled Subagent, `None` when
+/// there is no such Subagent, or why its record could not be read.
+type Found = Result<Option<Settled>, String>;
+
 pub(super) enum Lookup {
-    Stop(Uuid, Reply<StopStatus>, Option<Settled>),
-    Deliver(Uuid, Message, Answer, Option<Settled>),
+    Stop(Uuid, Reply<StopStatus>, Found),
+    Deliver(Uuid, Message, Answer, Found),
 }
 
 /// The settled Subagent `id` of root `parent` as its log says, if it is one.
-pub(super) async fn read_settled(store: SessionStore, parent: Uuid, id: Uuid) -> Option<Settled> {
-    let record = tokio::task::spawn_blocking(move || store.read_child(parent, id))
-        .await
-        .ok()?
-        .ok()?;
-    let metadata = record.session.delegation()?;
-    (metadata.delegating_session_id == parent).then_some(())?;
-    Some(Settled {
-        outcome: metadata.outcome().cloned()?,
-        replies: SharedReplies::default(),
-        definition: metadata.definition.clone(),
-    })
+pub(super) async fn read_settled(store: SessionStore, parent: Uuid, id: Uuid) -> Found {
+    let record = match tokio::task::spawn_blocking(move || store.read_child(parent, id)).await {
+        Ok(Ok(record)) => record,
+        Ok(Err(SessionStoreError::NotFound { .. })) => return Ok(None),
+        Ok(Err(error)) => return Err(error.to_string()),
+        // The coordinator logs a panic; its text is not for the caller.
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let settled = record
+        .session
+        .delegation()
+        .filter(|metadata| metadata.delegating_session_id == parent)
+        .and_then(|metadata| {
+            Some(Settled {
+                outcome: metadata.outcome().cloned()?,
+                replies: SharedReplies::default(),
+                definition: metadata.definition.clone(),
+            })
+        });
+    Ok(settled)
 }
 
 /// Carries out what delivery decided: read the store, or queue a restart for after this turn of

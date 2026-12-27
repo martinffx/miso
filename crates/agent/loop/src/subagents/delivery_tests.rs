@@ -729,3 +729,29 @@ async fn turning_yolo_mode_on_or_off_while_a_subagent_is_idle_applies_to_its_nex
     drop(waiting);
     rig.finish().await;
 }
+
+/// A record that cannot be read is not a Subagent that does not exist.
+#[tokio::test]
+async fn a_subagent_whose_log_cannot_be_read_is_reported_as_such() {
+    let rig = rig(4, vec![]);
+    let id = Uuid::new_v4();
+    let log = rig
+        .store
+        .child_log_path(rig.owner.delegating_session_id, id);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "not a session log\n").unwrap();
+    let read_error = rig
+        .store
+        .read_child(rig.owner.delegating_session_id, id)
+        .unwrap_err()
+        .to_string();
+
+    let stopped = rig.handle.stop(id).await.unwrap_err();
+    let delivered = deliver(&rig.handle, id, message("hello")).await;
+
+    assert!(stopped.to_string().contains(&read_error), "{stopped}");
+    assert_eq!(
+        delivered,
+        Delivery::Refused(Rejection::DeliveryFailed(read_error))
+    );
+}
