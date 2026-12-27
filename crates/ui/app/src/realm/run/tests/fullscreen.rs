@@ -14,6 +14,7 @@ mod exit_flush;
 mod find;
 mod mouse;
 mod selection;
+mod verbosity;
 
 const BACK: &str = "↓ Back to bottom";
 const NEW: &str = "New activity";

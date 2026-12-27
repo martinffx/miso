@@ -41,6 +41,8 @@ miso auth openai       # sign in with your OpenAI account (or: miso auth openrou
 miso auth logout openai # remove a saved credential
 claude auth login      # or use a Claude plan through Claude Code, with model claude-agent/claude-opus-5-5
 miso                   # start a new session in the current project
+miso --quiet           # summarise thoughts and tool calls in fullscreen
+miso --verbose         # show tool inputs and outputs
 miso --continue        # reopen the latest session of this workspace root
 miso --resume <uuid>   # reopen one exact session, from any worktree of the project (miso prints the command on exit)
 miso --yolo            # shell and MCP calls skip prompts (also works with --continue / --resume)
@@ -52,6 +54,7 @@ Configuration lives in `~/.config/miso/miso.toml` (or under `$XDG_CONFIG_HOME`):
 ```toml
 model = "openai/gpt-6.2-sol"   # or e.g. openrouter/moonshotai/kimi-k3, claude-agent/claude-opus-5-5
 theme = "catppuccin"
+# verbosity = "normal"                  # quiet | normal (default) | verbose
 # decision_model = "openai/gpt-6-luna"  # optional Model ID for automated approval review
 # auto_approval = false                 # default for new sessions; requires decision_model
 
@@ -104,6 +107,11 @@ the Status Bar to the agent list. The Status Bar shows cached input tokens and
 their share of all input tokens, for example `⟳99.2M (97.7%)`.
 To keep the conversation in your terminal's own scrollback instead, set
 `fullscreen = false` in `miso.toml`.
+
+Press Ctrl+O to cycle through [quiet, normal and verbose](docs/usage.md#how-much-detail-to-show).
+In fullscreen, click a summary to see the calls, then click a call to see its
+output. Scrollback uses normal detail for quiet. Choose a starting level in
+`/config` under General. A launch flag overrides it for that run.
 
 Type `/` for commands (including `/auto` to toggle automated approval review and `/trust` to trust or distrust the folder for the shell sandbox), `@` to
 attach a file, and `?` for help.

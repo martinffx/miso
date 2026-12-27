@@ -1,4 +1,31 @@
 use super::*;
+use tuirealm::event::{Key, KeyModifiers};
+
+#[test]
+fn quiet_commits_the_same_rows_as_normal_in_scrollback() {
+    let mut root = session_with_tool(&Session::new(), "shell", uuid::Uuid::new_v4(), false);
+    root.turns_mut_for_test()
+        .push(assistant_turn("finished", TurnStatus::Finalized));
+    let render = |level| {
+        let mut harness =
+            UiHarness::build_with(FakeTerminal::default(), frozen_clock(), |mut opts| {
+                opts.selection_metadata.display_mode = miso_ui_store::ui::DisplayMode::Scrollback;
+                opts.selection_metadata.verbosity = level;
+                opts
+            });
+        harness.root(root.clone());
+        harness.model.draw();
+        let history = inserted_text(&harness.model);
+        harness.key_with_modifiers(Key::Char('o'), KeyModifiers::CONTROL);
+        harness.model.draw();
+        assert_eq!(inserted_text(&harness.model), history);
+        history
+    };
+    let normal = render(Verbosity::Normal);
+    assert!(normal.contains("shell(printf hello)"), "{normal}");
+    assert!(!normal.contains("final"), "{normal}");
+    assert_eq!(render(Verbosity::Quiet), normal);
+}
 
 #[test]
 fn a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged() {

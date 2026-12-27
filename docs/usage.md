@@ -4,12 +4,13 @@ A major release may change configuration keys, keybindings, or the session forma
 see the [release notes](https://github.com/martinffx/miso/releases).
 
 - [Using Miso](#using-miso)
-  - [The fullscreen transcript](#the-fullscreen-transcript)
   - [Keys and commands](#keys-and-commands)
   - [The Composer](#the-composer)
   - [Sessions](#sessions)
   - [Using Miso from an editor (ACP)](#using-miso-from-an-editor-acp)
   - [Tools](#tools)
+  - [How much detail to show](#how-much-detail-to-show)
+  - [The fullscreen transcript](#the-fullscreen-transcript)
   - [Approval prompts](#approval-prompts)
   - [Watching children](#watching-children)
   - [Results and cancellation](#results-and-cancellation)
@@ -86,7 +87,7 @@ appear in the picker; see [Skills](#skills).
 | Alt+D | Delete next word |
 | Ctrl+D, Delete | Delete the character under the cursor |
 | Ctrl+T | Show or hide the full [checklist](#checklist) |
-| Ctrl+O | Show or hide tool detail: each tool call is one line by default (repeated identical calls fold into one line with a count), and Ctrl+O shows its output for the rest of the run. A delegated result is always one line |
+| Ctrl+O | Cycle through [quiet, normal and verbose](#how-much-detail-to-show) for this run |
 | `@` | Open the [file picker](#file-references) |
 | Ctrl+Space | [Select text with the keyboard](#the-fullscreen-transcript) in the fullscreen transcript |
 | F3 | [Find text](#the-fullscreen-transcript) in the fullscreen transcript |
@@ -297,9 +298,11 @@ forced exit (a second SIGHUP or SIGTERM) prints nothing either.
 
 With `flush_on_exit = true` in [`miso.toml`](#misotoml), quitting the fullscreen
 transcript first prints it: the startup banner and the whole conversation with
-Miso's own agent, also while a Subagent is viewed, at the width and detail (Ctrl+O)
-you quit with. The summary follows. Text still streaming prints as it stands. Output
-that is not a terminal gets plain text. It does nothing with `fullscreen = false`.
+Miso's own agent, even while you view a Subagent. It uses the current width and
+[detail level](#how-much-detail-to-show), including any groups and calls you left
+open in the main transcript. The summary follows. Text still streaming prints as
+it stands. Output that is not a terminal gets plain text. The setting does
+nothing with `fullscreen = false`.
 
 Every root Session records its Model ID, and resuming
 restores it, so the next message goes to that provider. Other settings come from
@@ -515,6 +518,40 @@ The banner is printed once, at startup, and shows the mode the session runs unde
 saved in `/config` applies after `/clear`, `/reload` or a restart, which print no new banner in a
 running Miso. Limits and design: [ADR-0018](adr/0018-os-native-shell-sandbox.md).
 
+## How much detail to show
+
+Press Ctrl+O to move from quiet to normal to verbose and back to quiet. Miso
+keeps your place in the conversation. The choice lasts for this run.
+
+| Level | What you see |
+| --- | --- |
+| `quiet` | Miso groups the work between answers and shows the thinking time and tool count for each group. Failed, denied, cancelled and interrupted calls get a line each. |
+| `normal` (default) | Thinking text and a line per tool call. Identical calls in a row fold into one line with a count. |
+| `verbose` | Thinking text and each call with its input and output. |
+
+In [fullscreen](#the-fullscreen-transcript), click any line of a quiet summary
+to see the work below it at normal detail. Click a call's header to show its
+input and output. A header such as `read(a.rs) ×4` opens all four calls.
+Click any of their headers to fold them again. Click the summary again to
+close the group. Ctrl+O closes everything you opened in both the main and
+Subagent transcripts. In verbose, all calls already show their detail.
+
+Opening detail holds the clicked row in place. Press Esc to follow new output
+again. Dragging selects and copies text. Double-clicking a header toggles it
+once and copies a word.
+
+Use `miso --quiet` or `miso --verbose` to override the saved level for one
+launch. Pick one flag. Either works with `--continue`, `--resume <session-id>`
+and `--yolo`. The flags work only when you start or resume a conversation.
+To set the default, choose **verbosity** on the General tab of
+[`/config`](#the-config-prompt) or set `verbosity = "quiet"`, `"normal"` or
+`"verbose"` in [`miso.toml`](#misotoml). The saved level applies the next time
+Miso starts. `/reload` keeps the current level.
+
+In [Scrollback Mode](#going-back-to-scrollback), quiet displays normal detail
+and Ctrl+O alternates between normal and verbose. Lines already in the
+terminal's scrollback keep the detail they had when Miso printed them.
+
 ## The fullscreen transcript
 
 Miso fills the terminal's alternate screen and scrolls the conversation itself,
@@ -624,21 +661,21 @@ and selects with the mouse instead. Some systems keep Ctrl+Space for themselves
 (on macOS, switching input sources); bind `transcript.select` to another key
 then. Scrollback Mode has no keyboard selection.
 
-To find text, press F3 and type in the row under the transcript. Find ignores
-case and searches the text as it is drawn at the current tool detail, matches
-that wrap onto the next row included, though not ones that cross a line break.
-Text cut off at the window's right edge is not found, nor is Markdown markup
-that the drawn answer does not show. All matches in view are highlighted, the
-current one in the accent colour, and the count at the right reads which one
-that is, such as `3/12`, the oldest being 1. A trailing `…` or `searching…`
-means a long conversation is still being searched. Until then Ctrl+N and Ctrl+P
-do not move past the part already searched. Ctrl+N moves to the next, newer
-match and Ctrl+P to the previous, older one. Enter closes find and stays at the
-match, and the view holds there until you follow again (a following view with
-no match keeps following); Esc closes it and returns to where you were,
-following included. PageUp, PageDown, the wheel and Ctrl+O still work, a paste
-goes into the query, and a mouse press on the text closes find where it stands.
-Ctrl+C acts as usual. Scrollback Mode has no find.
+To find text, press F3 and type in the row under the transcript. Find ignores case
+and searches the text as drawn, including [opened calls](#how-much-detail-to-show).
+Open a group or call before searching for text inside it. A match can wrap
+onto the next row. A line break ends it. Find skips text cut off at the
+window's right edge and Markdown markup hidden by rendering. Miso highlights all matches in view and marks the current
+one in the accent colour. The count at the right shows its place among the
+matches, such as `3/12`, the oldest being 1.
+A trailing `…` or `searching…` means a long conversation is still being searched.
+Until then Ctrl+N and Ctrl+P do not move past the part already searched.
+Ctrl+N moves to the next, newer match and Ctrl+P to the previous, older one.
+Enter closes find and stays at the match, and the view holds there until you
+follow again (a following view with no match keeps following); Esc closes it and
+returns to where you were, following included. PageUp, PageDown, the wheel and
+Ctrl+O still work, a paste goes into the query, and a mouse press on the text
+closes find where it stands. Ctrl+C acts as usual. Scrollback Mode has no find.
 
 A child's view works the same way and opens at its latest output; main keeps its
 place while you visit it. Here Esc on a scrolled-up child returns to its latest
@@ -865,6 +902,7 @@ decision_model = "openai/gpt-6-luna" # optional Model ID for automated approval 
 auto_approval = false            # default for new sessions; requires decision_model
 spinner_verbs = ["Cooking", "Hyperspacing"]  # see below
 fullscreen = true                # false writes to the terminal's scrollback; applies the next time miso starts
+verbosity = "normal"             # quiet | normal | verbose
 flush_on_exit = false            # quitting fullscreen prints the transcript to the shell
 
 [permissions]
@@ -947,6 +985,9 @@ the error "auto_approval disabled: set decision_model".
 `false` [writes to the terminal's scrollback](#going-back-to-scrollback). It applies
 the next time miso starts.
 
+[`verbosity`](#how-much-detail-to-show) sets the starting level. It defaults to
+`normal`. In Scrollback Mode, `quiet` displays normal detail.
+
 `flush_on_exit` (default `false`) makes quitting the fullscreen transcript print it
 to the shell, ahead of the [exit summary](#sessions). It is read at quit, so a
 value saved in `/config` during the run counts.
@@ -1026,7 +1067,7 @@ your [MCP servers](#the-mcp-tab); `/mcp` opens the prompt on it.
 
 | Tab | Fields |
 | --- | --- |
-| General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms`, `fullscreen`, `flush_on_exit` |
+| General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms`, `fullscreen`, `flush_on_exit`, [`verbosity`](#how-much-detail-to-show) |
 | Model | provider (with its credential status), `model`, `reasoning_effort`, `mode` |
 | Permissions | `[permissions]` `shell` rules and `read_roots` (each with `+ Add` and `Remove`), `auto_approval`, `decision_model`, `[sandbox]` `mode` |
 | Tools | the 24 `[tools.limits]` values |
@@ -1046,7 +1087,7 @@ The form shows the saved defaults in `miso.toml`, which can differ from this run
 after `/model`, `/provider`, `/theme` or `/mode`, and from a resumed session. Theme,
 model, mode and reasoning effort apply at once. Max agents, log level, git timeout,
 the permission lists and the tool limits apply on restart; the sandbox mode also applies on
-`/clear` or `/reload`, fullscreen the next time miso starts, and `flush_on_exit` at quit. A field
+`/clear` or `/reload`, fullscreen and verbosity the next time miso starts, and `flush_on_exit` at quit. A field
 whose environment variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
 and read-only: its row says `set by VAR` and the tab shows a banner.
 `/theme`, `/model`, `/provider` and `/mode` save their pick as the Saved Default. If an env var locks the key (mode has no env lock) or no config is loaded, the pick applies for the session only and nothing is saved or reported. Shift-Tab mode cycling stays session-only.
