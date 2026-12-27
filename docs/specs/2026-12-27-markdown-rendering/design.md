@@ -14,8 +14,8 @@ Miso draws answers and Thoughts as raw text, so `**bold**`, lists, tables, fence
 
 ## User stories
 
-1. **Formatted answers (must).** Markdown draws styled in the current theme. A link shows its label and URL. HTML comments are hidden; every other tag shows literally, so `Vec<String>` survives.
-2. **Code blocks (must).** Coloured by fence language, fences not shown. An unknown language or an oversized block draws plain.
+1. **Formatted answers (must).** Markdown draws styled in the current theme. A link shows its label and URL. HTML comments are hidden; every other tag shows literally, so `Vec<String>` survives. A link definition that no link uses, such as `[INFO]: started`, shows as typed. Text always wraps to the width of the screen.
+2. **Code blocks (must).** Coloured by fence language, fences not shown. An unknown language or an oversized block draws plain. A long line keeps its colour.
 3. **Tables (must).** Columns align and fit the width; when they can't, each row becomes key/value records. A table inside a `markdown` fence is still a table.
 4. **Streaming (must).** Text formats as it arrives and nothing is held back. A finished answer looks the same as one reloaded from disk.
 5. **Copying (must).** Plain text keeps the words as drawn, list and quote markers, and pipe tables. Unselected header cells stay empty. Omit Markdown formatting delimiters and terminal escapes. Preserve literal asterisks and backslashes, including `value ** 2` in code. HTML keeps the formatting. Code alone copies as plain text only. Over SSH and tmux only the text travels. User messages and tool cards copy as they do today and carry no HTML on their own.
@@ -51,7 +51,7 @@ answer text -> sanitize -> markdown::render -> Vec<LogicalLine> -> TextLayout ->
 |---|---|
 | `writer` | Parser events to `LogicalLine`s: blocks, nesting, inline styles, comments |
 | `table`, `table_width` | Column widths, grid or records; unwrapping `markdown` fences |
-| `highlight` | Code to coloured spans, with Codex's limits (512 KB, 10,000 lines, 4 KB per line) |
+| `highlight` | Code to coloured spans, 120 bytes at a time, for blocks of up to 64 KB and 10,000 lines |
 | `copy`, `copy/table` | `CopyLine` annotations, and rebuilding text and Markdown from a selection |
 | `html` | Rebuilt Markdown to HTML; raw HTML escaped, images reduced to alt text |
 
@@ -71,7 +71,9 @@ No new store state, `UiMsg` or Runtime field.
 
 **Resizing.** At a fixed width, each drawn line of a table record stays distinct for selection and navigation. Only when translating positions between widths do those lines share a source row number. A held view stays on the same table row. Outside tables, positions keep their exact place. On resize, drop a mouse selection with either end in a table. Keep Select Mode active, move a cursor in a table to the start of its row, and clear the mark if either end was in a table.
 
-**Streaming cost.** Each update parses the whole answer again; unchanged turns stay cached. Colouring is the expensive part, so the cache keeps finished code blocks, and for the open one keeps the parser state and colours only new complete lines. If parsing alone misses the budget below, add Codex's reuse of finished blocks.
+**Streaming cost.** Each update parses the whole answer again; unchanged turns stay cached. Colouring is the expensive part, so the cache keeps finished code blocks, and for the open one keeps the parser state and colours only what is new. If parsing alone misses the budget below, add Codex's reuse of finished blocks.
+
+**Long code lines.** Some grammars take the square of a line's length: a 4,000-byte TypeScript line took about 300 ms on every update. So a line is coloured in pieces of at most 120 bytes, each ending after a space if it can, and an update recolours only the last piece. Where the pieces meet depends on the text alone, so a finished answer looks the same as a reloaded one. Rules that look ahead to the end of a line, or match only at its start, can give a wrong colour near a join. Lines of 120 bytes or less are not split.
 
 **Colours.** Syntax themes bundled with `two-face`: Catppuccin Mocha, Dracula, Gruvbox Dark, Solarized Dark, and `Ansi` for `default`, so it follows the terminal's palette.
 
