@@ -21,6 +21,39 @@ use std::rc::Rc;
 use std::time::Duration;
 
 pub(crate) mod fake_claude;
+/// A `PATH` holding an executable `claude`, or an empty one.
+fn path_with_claude(installed: bool) -> (tempfile::TempDir, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    if installed {
+        let claude = dir.path().join("claude");
+        std::fs::write(&claude, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = dir.path().display().to_string();
+    (dir, path)
+}
+
+#[test]
+fn claude_agent_status_follows_the_injected_path() {
+    let status = |path: &str| {
+        let path = path.to_owned();
+        credential_status(move |key| (key == "PATH").then(|| path.clone()))
+    };
+    let (_found, with_claude) = path_with_claude(true);
+    let (_empty, without) = path_with_claude(false);
+
+    assert_eq!(status(&with_claude), CredentialStatus::Available);
+    assert_eq!(
+        status(&without),
+        CredentialStatus::Missing {
+            hint: "`claude` not found on the Daemon's PATH; install Claude Code".into()
+        }
+    );
+    let unset = credential_status(|_| None);
+    assert!(matches!(unset, CredentialStatus::Missing { .. }));
+}
+
 mod lifetime;
 
 /// One Session on a provider, as the Agent loop calls it.

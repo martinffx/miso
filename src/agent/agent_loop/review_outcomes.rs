@@ -66,7 +66,11 @@ pub(crate) fn initial_auto_approval(
 fn missing_credential_status(provider: &ProviderId) -> CredentialStatus {
     let table = crate::config::ProviderTable::built_in();
     match crate::config::ProviderKind::resolve(provider, &table) {
-        Some(kind) => crate::auth::credential_status(&kind, &table, &Default::default(), |_| None),
+        Some(kind) => {
+            crate::provider::factory::credential_status(&kind, &table, &Default::default(), |_| {
+                None
+            })
+        }
         None => CredentialStatus::Missing {
             hint: format!("unknown provider '{provider}'"),
         },

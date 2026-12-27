@@ -443,27 +443,19 @@ where
     }
 }
 
-/// Pure over the injected store and env: no network call and no OAuth refresh. For `claude-agent`
-/// only a best guess, from the `PATH` of `get_env`: the lookup at launch uses the Session's.
+/// An HTTP Provider Profile's status. Pure over the injected store and env: no network call and
+/// no OAuth refresh.
 pub fn credential_status<F>(
-    kind: &ProviderKind,
+    provider: &ProviderId,
     table: &ProviderTable,
     store: &AuthStore,
-    mut get_env: F,
+    get_env: F,
 ) -> CredentialStatus
 where
     F: FnMut(&str) -> Option<String>,
 {
-    if *kind == ProviderKind::ClaudeAgent {
-        let path = get_env("PATH").map(|path| vec![("PATH".into(), path.into())]);
-        return match claude_agent::find_claude(&path.unwrap_or_default()) {
-            Some(_) => CredentialStatus::Available,
-            None => CredentialStatus::Missing {
-                hint: "`claude` not found on the Daemon's PATH; install Claude Code".into(),
-            },
-        };
-    }
-    match resolve_credentials_for_kind(kind, table, store, get_env) {
+    let kind = ProviderKind::Http(provider.clone());
+    match resolve_credentials_for_kind(&kind, table, store, get_env) {
         Ok(_) => CredentialStatus::Available,
         Err(err) => CredentialStatus::Missing {
             hint: err.to_string(),
