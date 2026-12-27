@@ -2398,7 +2398,6 @@ name = "miso"
 version = "1.0.0"
 dependencies = [
  "agent-client-protocol",
- "arboard",
  "async-stream",
  "async-trait",
  "base64 0.23.1",
@@ -2415,10 +2414,8 @@ dependencies = [
  "miso-client",
  "miso-core",
  "miso-session",
- "miso-ui-components",
+ "miso-ui",
  "miso-ui-store",
- "miso-ui-views",
- "nucleo-matcher",
  "process-wrap",
  "ratatui",
  "reqwest",
@@ -2439,12 +2436,8 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
- "tui-textarea-2",
- "tuirealm",
- "unicode-width",
  "url",
  "uuid",
- "vt100",
  "wiremock",
 ]
 
@@ -2517,6 +2510,32 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "miso-ui"
+version = "1.0.0"
+dependencies = [
+ "arboard",
+ "base64 0.23.1",
+ "chrono",
+ "imbl",
+ "miso-client",
+ "miso-core",
+ "miso-ui-components",
+ "miso-ui-store",
+ "miso-ui-views",
+ "ratatui",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+ "tuirealm",
+ "unicode-width",
+ "uuid",
+ "vt100",
 ]
 
 [[package]]

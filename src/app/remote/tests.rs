@@ -18,7 +18,7 @@ use crate::protocol::{
     Catalogs, HelloResult, Incoming, Opened, RpcError, ServerError, ServerMessage, ServerResult,
     Snapshot, Update,
 };
-use crate::ui::store::agent::mode;
+use miso_ui_store::agent::mode;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -705,7 +705,7 @@ fn quitting_fullscreen_prints_the_exit_summary() {
 
     assert_eq!(
         exit_text(DisplayMode::Fullscreen, &session),
-        crate::ui::components::exit_summary::lines(&session).join("\n")
+        miso_ui::exit_summary::lines(&session).join("\n")
     );
     assert!(
         exit_text(DisplayMode::Fullscreen, &session)

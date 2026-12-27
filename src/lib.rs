@@ -65,4 +65,3 @@ pub mod startup {
     pub use miso_session::{Startup, StartupError, map_live_session_error, resolve_startup};
 }
 pub mod tool;
-pub mod ui;

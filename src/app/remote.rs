@@ -23,12 +23,12 @@ use crate::client::{Client, DetachedDaemon, Inbound, Seated};
 use crate::config::{Config, ModelNames, home_of};
 use crate::project::ClientEnv;
 use crate::protocol::{Catalogs, ClientMessage, OpenParams, OpenStart, Snapshot};
-use crate::ui::components::exit_summary::{self, ResumableSession};
-use crate::ui::realm::{CrashReports, LoadWarning};
-use crate::ui::store::AgentStore;
-use crate::ui::store::agent::remote::DaemonConnection;
-use crate::ui::store::ui::DisplayMode;
 use miso_core::config::ThemeName;
+use miso_ui::exit_summary::{self, ResumableSession};
+use miso_ui::{CrashReports, LoadWarning};
+use miso_ui_store::AgentStore;
+use miso_ui_store::agent::remote::DaemonConnection;
+use miso_ui_store::ui::DisplayMode;
 use uuid::Uuid;
 
 /// What the daemon-build startup is given.
