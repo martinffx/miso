@@ -219,12 +219,22 @@ pub(super) struct AutoFixture {
     seats_tx: Option<watch::Sender<usize>>,
 }
 
+/// The Permission Rules of a root in `workspace` that has none yet, and what a tool reads of them.
+pub(super) fn root_rules(workspace: &std::path::Path) -> (ShellPermissions, LoopRules) {
+    let (reader, writer) = ShellPermissions::new(
+        miso_core::shell_permissions::ShellRules::default(),
+        Default::default(),
+        WorkspaceScope::new(workspace.to_path_buf()),
+    );
+    (reader.clone(), LoopRules::Root { reader, writer })
+}
+
 pub(super) struct FixtureOptions {
     pub(super) initial_auto: bool,
     pub(super) saved_auto: bool,
     pub(super) decision_model: Option<ModelId>,
     pub(super) has_credentials: bool,
-    pub(super) with_rules: bool,
+    pub(super) rules: LoopRules,
     pub(super) initial_seats: Option<usize>,
 }
 
@@ -235,7 +245,7 @@ impl Default for FixtureOptions {
             saved_auto: true,
             decision_model: Some(model_id("openai/gpt-6-luna")),
             has_credentials: true,
-            with_rules: false,
+            rules: LoopRules::None,
             initial_seats: None,
         }
     }
@@ -291,16 +301,6 @@ impl AutoFixture {
             },
             move |_| has_creds,
         );
-        let rules = if opts.with_rules {
-            let (reader, writer) = ShellPermissions::new(
-                miso_core::shell_permissions::ShellRules::default(),
-                live.session().shell_rules().clone(),
-                WorkspaceScope::new(dir.path().to_path_buf()),
-            );
-            LoopRules::Root { reader, writer }
-        } else {
-            LoopRules::None
-        };
         let (main_tx, main_calls) = mpsc::unbounded_channel();
         let main_provider = ScriptedCallProvider::channel(main_tx);
         let mut registry = ToolRegistry::default();
@@ -320,7 +320,7 @@ impl AutoFixture {
 
         let wiring = LoopWiring {
             config: Some(config_follow),
-            rules,
+            rules: opts.rules,
             auto_approval: Some(auto_handle.clone()),
             auto_approval_toggle: Some(toggle_tx),
             close,
@@ -657,7 +657,7 @@ async fn session_rule_added_during_review_clears_reviewing_call_as_auto() {
     let (decision_provider, mut rev_calls) = channel_decision();
     let mut fx = AutoFixture::start(
         FixtureOptions {
-            with_rules: true,
+            rules: root_rules(std::path::Path::new("/tmp")).1,
             ..FixtureOptions::default()
         },
         decision_provider,
