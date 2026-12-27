@@ -401,7 +401,7 @@ pub(crate) fn test_config_state() -> Arc<crate::config::ConfigState> {
 mod tests {
     use super::*;
     use crate::types::Session;
-    use crate::types::apply_decider;
+    use crate::types::{apply_certain_decider, apply_decider};
 
     #[test]
     fn setting_a_same_config_changes_nothing() {
@@ -583,6 +583,23 @@ mod tests {
         let session = session.stream(&started(next)).unwrap();
         assert_eq!(tokens(&session, next), Some(0));
         assert_eq!(tokens(&session, turn_id), None);
+    }
+
+    #[test]
+    fn the_turn_output_tally_spans_the_calls_of_a_turn_that_ran_a_tool() {
+        let turn_id = Uuid::new_v4();
+        let mut session = Session::default().stream(&started(turn_id)).unwrap();
+        session = session.stream(&text("12345")).unwrap();
+        apply_decider(&mut session, |s| {
+            s.append_provider_tool_call("fc_1", "call_1", "read", "{}")
+        })
+        .unwrap();
+        assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
+        session = session.update(&usage_of(10)).unwrap();
+        assert!(apply_certain_decider(&mut session, |s| s.resume_assistant_continuation()));
+        session = session.stream(&text("12345")).unwrap();
+
+        assert_eq!(session.live().turn_output().tokens_for(turn_id), Some(12));
     }
 
     #[test]
