@@ -1,15 +1,15 @@
 //! The Viewed Agent as the Composer deals with it: stepping the view along the Agent List, the
 //! keys while the list has them, and what the Composer shows of a Viewed Subagent.
 
+use crate::ui::components::agent_header::identity_color;
+use crate::ui::components::projection::truncate_to_display_width;
+use crate::ui::components::text::one_line;
+use crate::ui::components::theme::UiTheme;
 use crate::ui::realm::agents::agent_rows;
 use crate::ui::store::agent::{AgentState, child};
 use crate::ui::store::screen::{Keys, current};
 use crate::ui::store::ui::{UiAction, inspected};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::theme::UiTheme;
-use crate::ui::views::agent_header::identity_color;
-use crate::ui::views::projection::truncate_to_display_width;
-use crate::ui::views::text::one_line;
 use tuirealm::event::Event;
 use tuirealm::event::Key;
 use tuirealm::event::NoUserEvent;

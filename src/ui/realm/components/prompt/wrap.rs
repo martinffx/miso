@@ -1,4 +1,4 @@
-use crate::ui::views::text::{sanitize_terminal_text, wrap_words};
+use crate::ui::components::text::{sanitize_terminal_text, wrap_words};
 use ratatui::buffer::CellWidth;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};

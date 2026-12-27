@@ -1,12 +1,12 @@
 //! The MCP Status Rows Component: what the root's MCP servers are doing while they start, and
 //! each one that failed.
 
+use crate::ui::components::McpStatusView;
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::mcp_state;
 use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::McpStatusView;
 use ratatui::widgets::Paragraph;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};

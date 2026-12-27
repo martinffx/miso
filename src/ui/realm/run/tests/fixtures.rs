@@ -149,7 +149,7 @@ pub(super) fn observe_agent_rows<T: MisoTerminal>(model: &mut Runtime<T>, width:
 /// The Agent Rows' projection cache, as the last measure left it.
 pub(super) fn agent_rows_view<T: MisoTerminal>(
     model: &mut Runtime<T>,
-) -> &crate::ui::views::AgentRowsView {
+) -> &crate::ui::components::AgentRowsView {
     model
         .component_mut::<AgentRows>(Id::AgentRows)
         .unwrap()
@@ -158,11 +158,13 @@ pub(super) fn agent_rows_view<T: MisoTerminal>(
 
 pub(super) fn todo_model() -> Runtime<FakeTerminal> {
     Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
-            width: 40,
-            screen_height: Some(16),
-            ..Default::default()
-        }),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(
+            FakeTerminal {
+                width: 40,
+                screen_height: Some(16),
+                ..Default::default()
+            },
+        ),
     )
     .unwrap()
 }
@@ -172,10 +174,12 @@ pub(super) fn sink_model() -> (
     crate::ui::store::test_support::ActionReceiver,
 ) {
     let model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
-            screen_height: Some(24),
-            ..Default::default()
-        }),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(
+            FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            },
+        ),
     )
     .unwrap();
     let rx = model.receiver();
@@ -216,10 +220,12 @@ pub(super) fn accept(
 
 pub(super) fn test_model() -> Runtime<FakeTerminal> {
     Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
-            screen_height: Some(24),
-            ..Default::default()
-        }),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(
+            FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            },
+        ),
     )
     .unwrap()
 }
@@ -240,8 +246,10 @@ pub(super) fn scrollback_model(width: u16) -> Runtime<FakeTerminal> {
         screen_height: Some(24),
         ..FakeTerminal::default()
     };
-    Runtime::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal))
-        .unwrap()
+    Runtime::new_test(
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
+    )
+    .unwrap()
 }
 
 pub(super) fn assert_once_in_order(history: &str, needles: &[&str]) {
@@ -272,8 +280,8 @@ pub(super) fn submit_and_accept(
 pub(super) fn git_snapshot(
     branch: Option<&str>,
     diff: Option<(u32, u32)>,
-) -> crate::ui::views::footer::GitSnapshot {
-    use crate::ui::views::footer::GitSnapshot;
+) -> crate::ui::components::footer::GitSnapshot {
+    use crate::ui::components::footer::GitSnapshot;
     match branch {
         Some(name) => GitSnapshot::branch(name, diff),
         None => {
@@ -302,7 +310,7 @@ pub(super) fn git_probes<T: MisoTerminal>(
 /// arrives at the next drain.
 pub(super) fn git_answers<T: MisoTerminal>(
     model: &Runtime<T>,
-    snapshot: Option<crate::ui::views::footer::GitSnapshot>,
+    snapshot: Option<crate::ui::components::footer::GitSnapshot>,
 ) {
     let call = git_probes(model).pop().expect("a probe was asked for");
     model
@@ -321,7 +329,7 @@ pub(super) fn git_answers<T: MisoTerminal>(
 /// The Agent answers the latest probe with `snapshot`, and the Runtime takes the answer in.
 pub(super) fn answer_git<T: MisoTerminal>(
     model: &mut Runtime<T>,
-    snapshot: Option<crate::ui::views::footer::GitSnapshot>,
+    snapshot: Option<crate::ui::components::footer::GitSnapshot>,
 ) {
     git_answers(model, snapshot);
     model.agent.borrow_mut().drain_inbound();
@@ -329,8 +337,10 @@ pub(super) fn answer_git<T: MisoTerminal>(
 }
 
 pub(super) fn idle_model() -> Runtime<RealmTerminal> {
-    Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-        .unwrap()
+    Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
+        crate::ui::components::theme::default_theme(),
+    ))
+    .unwrap()
 }
 
 /// Puts the model mid-turn through public input: a snapshot with a pending user turn.

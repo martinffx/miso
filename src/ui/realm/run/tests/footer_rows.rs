@@ -112,7 +112,7 @@ fn a_child_only_publish_does_not_rebuild_the_footer_rows() {
 fn each_footer_row_rebuilds_only_for_its_own_change() {
     let clock = FakeClock::new();
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme())
+        RuntimeOpts::test(crate::ui::components::theme::default_theme())
             .with_clock(clock.clock())
             .with_terminal(FakeTerminal {
                 screen_height: Some(24),

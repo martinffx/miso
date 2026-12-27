@@ -490,13 +490,13 @@ fn the_default_checklist_toggle_needs_todos() {
     assert!(!checklist_expanded(&composer));
 }
 
-fn verbosity(composer: &Composer) -> crate::ui::views::Verbosity {
+fn verbosity(composer: &Composer) -> crate::ui::components::Verbosity {
     composer.ui.borrow().select(crate::ui::store::ui::verbosity)
 }
 
 #[test]
 fn the_default_verbose_toggle_flips_verbosity_whatever_the_draft() {
-    use crate::ui::views::Verbosity;
+    use crate::ui::components::Verbosity;
     let mut composer = Composer::detached();
     type_text(&mut composer, "hi");
 
@@ -510,7 +510,7 @@ fn the_default_verbose_toggle_flips_verbosity_whatever_the_draft() {
 
 #[test]
 fn a_rebound_verbose_toggle_moves_to_the_new_key() {
-    use crate::ui::views::Verbosity;
+    use crate::ui::components::Verbosity;
     let mut composer = Composer::detached();
     rebind(&composer, &[("verbose.toggle", "ctrl+g")]);
 

@@ -17,12 +17,12 @@ use super::trust_prompt;
 use crate::config::{
     FileHash, ProjectServerDecision, ProjectServersSummary, ServerAnswer, Setting, SettingKey,
 };
+use crate::ui::components::mcp_servers::{quoted, server_lines};
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::project_servers;
 use crate::ui::store::ui::{UiAction, active_theme, project_servers_opens};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::mcp_servers::{quoted, server_lines};
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};

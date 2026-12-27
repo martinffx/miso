@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use super::startup::StartupSelectionMetadata;
 use super::{FRAME_INTERVAL, Runtime};
+use crate::ui::components::PermissionsSources;
+use crate::ui::components::theme::{UiTheme, name_for};
 use crate::ui::realm::clipboard::{ClipboardWorker, Native, Route};
 use crate::ui::realm::components::activity::ActivityRow;
 use crate::ui::realm::components::agent_rows::AgentRows;
@@ -32,8 +34,6 @@ use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, RealmApp};
 use crate::ui::store::ui::{ActiveTheme, DisplayMode, UiAction};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
-use crate::ui::theme::{UiTheme, name_for};
-use crate::ui::views::PermissionsSources;
 use tuirealm::application::{Application, ApplicationResult};
 use tuirealm::event::NoUserEvent;
 use tuirealm::listener::EventListenerCfg;

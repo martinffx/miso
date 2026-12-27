@@ -175,9 +175,10 @@ fn a_prompt_in_a_published_session_is_shown_without_any_event() {
 
 #[test]
 fn published_mode_drives_the_mode_line_and_a_blank_mode_changes_nothing() {
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
+        crate::ui::components::theme::default_theme(),
+    ))
+    .unwrap();
     assert_eq!(
         mode_line_text(&model),
         "  ⏵⏵ code mode (shift+tab to cycle)"
@@ -204,9 +205,10 @@ fn an_identical_failure_after_a_resubmit_is_shown_again_even_if_a_version_was_sk
             reason: crate::agent::protocol::PreparationFailureReason::MissingFile,
         }]
     };
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
+        crate::ui::components::theme::default_theme(),
+    ))
+    .unwrap();
     model.update_published(|session| {
         session
             .live_mut()

@@ -1,6 +1,6 @@
 use super::wrap::{wrap_to_width, wrapped_lines};
 use super::{Arming, DETAIL_INDENT, PromptPanel, TabState, Tone};
-use crate::ui::views::text::sanitize_terminal_text;
+use crate::ui::components::text::sanitize_terminal_text;
 use ratatui::style::Style;
 use ratatui::{
     Frame,

@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use crate::command::registry::{SkillLookup, skill_named_by};
 use crate::skills::SkillCatalog;
-use crate::ui::views::text::one_line;
+use crate::ui::components::text::one_line;
 use history::ComposerHistory;
 
 mod history;

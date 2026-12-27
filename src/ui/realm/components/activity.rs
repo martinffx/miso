@@ -1,7 +1,10 @@
 //! The Activity Row Component: one line saying what the UI is busy with, or why it stopped.
 
 use crate::agent::types::Session;
-use crate::ui::component::Memo;
+use crate::ui::components::ActivityProps;
+use crate::ui::components::Memo;
+use crate::ui::components::text::SafeText;
+use crate::ui::components::thinking_indicator::{TurnProgress, Working};
 use crate::ui::realm::layout::{ACTIVITY_HEIGHT, Measure};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{agent_error, agent_gone, awaiting, child, waits_on_user};
@@ -10,9 +13,6 @@ use crate::ui::store::turn::{SessionTurnMemo, selected_turn};
 use crate::ui::store::ui::inspected;
 use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::ActivityProps;
-use crate::ui::views::text::SafeText;
-use crate::ui::views::thinking_indicator::{TurnProgress, Working};
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
@@ -251,7 +251,7 @@ mod tests {
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
         let text = (0..20).map(|x| buffer[(x, 0)].symbol()).collect::<String>();
-        let theme = crate::ui::theme::default_theme();
+        let theme = crate::ui::components::theme::default_theme();
         assert_eq!(text.trim_end(), "error: boom");
         assert_eq!(buffer[(0, 0)].fg, theme.error_accent.fg.unwrap());
     }

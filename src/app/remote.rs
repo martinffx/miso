@@ -23,12 +23,12 @@ use crate::client::{Client, DetachedDaemon, Inbound, Seated};
 use crate::config::{Config, ModelNames, home_of};
 use crate::project::ClientEnv;
 use crate::protocol::{Catalogs, ClientMessage, OpenParams, OpenStart, Snapshot};
+use crate::ui::components::exit_summary::{self, ResumableSession};
+use crate::ui::components::theme::UiTheme;
 use crate::ui::realm::{CrashReports, LoadWarning};
 use crate::ui::store::AgentStore;
 use crate::ui::store::agent::remote::DaemonConnection;
 use crate::ui::store::ui::DisplayMode;
-use crate::ui::theme::UiTheme;
-use crate::ui::views::exit_summary::{self, ResumableSession};
 use uuid::Uuid;
 
 /// What the daemon-build startup is given.

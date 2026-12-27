@@ -7,10 +7,10 @@
 //! handed back to the Runtime to write, and HTML, images, paste, PRIMARY, WSL, GNU screen and the
 //! setup timeout are left out.
 
+use crate::ui::components::footer::CopyOutcome;
 use crate::ui::realm::terminal::MisoTerminal;
 use crate::ui::store::ui::{CopyId, CopyNotice, CopyResult, UiAction};
 use crate::ui::store::{Shared, UiStore};
-use crate::ui::views::footer::CopyOutcome;
 use base64::Engine;
 use std::ffi::OsString;
 use std::io::{self, Write};

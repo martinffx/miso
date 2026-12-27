@@ -9,13 +9,13 @@
 //! scroll as local state; its draw clamps the selection and follows it with the scroll.
 
 use crate::agent::shell_permissions::PermissionRule;
+use crate::ui::components::{
+    PermissionsData, PermissionsProps, PermissionsSources, PermissionsView, SessionRules,
+};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::yolo;
 use crate::ui::store::ui::{UiAction, permissions_opens, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::{
-    PermissionsData, PermissionsProps, PermissionsSources, PermissionsView, SessionRules,
-};
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -233,7 +233,7 @@ mod tests {
     use crate::agent::mcp_permissions::{McpRule, McpRules};
     use crate::agent::protocol::Action;
     use crate::agent::shell_permissions::ShellRules;
-    use crate::ui::views::PermissionsSources;
+    use crate::ui::components::PermissionsSources;
     use std::sync::Arc;
 
     fn key(code: Key) -> Event<NoUserEvent> {
@@ -359,7 +359,7 @@ mod tests {
     }
 
     fn rendered(panel: &mut Fixture) -> String {
-        crate::ui::views::permissions_lines(&panel.props())
+        crate::ui::components::permissions_lines(&panel.props())
             .0
             .iter()
             .map(ToString::to_string)
@@ -500,7 +500,7 @@ mod tests {
         panel.set_config_mcp(&["docs/c\nd"]);
 
         let props = panel.props();
-        let (lines, _) = crate::ui::views::permissions_lines(&props);
+        let (lines, _) = crate::ui::components::permissions_lines(&props);
         let texts: Vec<String> = lines.iter().map(ToString::to_string).collect();
 
         assert!(

@@ -2,11 +2,11 @@
 
 use super::child_inspector::key_in_view;
 use super::*;
+use crate::ui::components::transcript::position::Position;
 use crate::ui::store::agent::awaiting;
 use crate::ui::store::composer::DraftKind;
 use crate::ui::store::screen::Keys;
 use crate::ui::store::ui::{DisplayMode, picker_open, transcript_position};
-use crate::ui::views::transcript::position::Position;
 use tuirealm::event::{Key, KeyModifiers};
 
 mod exit_flush;

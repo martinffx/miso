@@ -213,7 +213,7 @@ fn connect_yolo(
     ClientApp::connect(
         daemon.target(),
         ClientInputs {
-            theme: crate::ui::theme::default_theme(),
+            theme: crate::ui::components::theme::default_theme(),
             config: &config,
             model_names,
             start,
@@ -705,7 +705,7 @@ fn quitting_fullscreen_prints_the_exit_summary() {
 
     assert_eq!(
         exit_text(DisplayMode::Fullscreen, &session),
-        crate::ui::views::exit_summary::lines(&session).join("\n")
+        crate::ui::components::exit_summary::lines(&session).join("\n")
     );
     assert!(
         exit_text(DisplayMode::Fullscreen, &session)

@@ -10,7 +10,7 @@ fn resize_between_commits_never_duplicates_or_drops_scrollback() {
         ..FakeTerminal::default()
     };
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
     let long =
@@ -120,7 +120,7 @@ fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_or
         ..FakeTerminal::default()
     };
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
     show_verbose(&mut model);
@@ -202,7 +202,7 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
         ..FakeTerminal::default()
     };
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
     show_verbose(&mut model);

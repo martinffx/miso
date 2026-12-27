@@ -1,7 +1,10 @@
 //! The Agent Rows Component draws the Agent List under the Mode Line: `main`, one line per
 //! running child, and the Viewed Agent, with a cursor on the Viewed Agent while the list has the keys.
 
-use crate::ui::component::Memo;
+use crate::ui::components::Memo;
+use crate::ui::components::agent_header::OutcomeKind;
+use crate::ui::components::thinking_indicator::TurnProgress;
+use crate::ui::components::{AgentRow, AgentRowsProps, AgentRowsView};
 use crate::ui::realm::agents::agent_rows;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{AgentState, ChildrenSlice, child, children_slice};
@@ -9,9 +12,6 @@ use crate::ui::store::screen::{Keys, current};
 use crate::ui::store::turn::{CurrentRun, SessionTurnMemo};
 use crate::ui::store::ui::{inspected, terminal_size, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::agent_header::OutcomeKind;
-use crate::ui::views::thinking_indicator::TurnProgress;
-use crate::ui::views::{AgentRow, AgentRowsProps, AgentRowsView};
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
@@ -160,9 +160,9 @@ mod tests {
     use crate::agent::types::{
         AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, ResponseItem, Turn, TurnStatus,
     };
+    use crate::ui::components::theme::UiTheme;
     use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
     use crate::ui::store::ui::UiAction;
-    use crate::ui::theme::UiTheme;
 
     #[test]
     fn with_no_children_it_wants_no_rows() {

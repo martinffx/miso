@@ -4,10 +4,10 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
+use crate::ui::components::text::sanitize_terminal_text;
+use crate::ui::components::theme::UiTheme;
 use crate::ui::realm::slash::{PickerItem, PickerState};
 use crate::ui::store::ui::PickerKind;
-use crate::ui::theme::UiTheme;
-use crate::ui::views::text::sanitize_terminal_text;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickerRow {
@@ -98,11 +98,11 @@ pub fn render_list(frame: &mut Frame<'_>, area: Rect, picker: &PickerState, them
             ];
             if let Some((name, color)) = &item.agent_badge {
                 if picker.kind() == PickerKind::Files {
-                    spans[0] = crate::ui::views::agent_header::badge(name, *color, theme);
+                    spans[0] = crate::ui::components::agent_header::badge(name, *color, theme);
                 } else {
                     spans.insert(
                         0,
-                        crate::ui::views::agent_header::badge(name, *color, theme),
+                        crate::ui::components::agent_header::badge(name, *color, theme),
                     );
                     spans.insert(1, Span::raw(" "));
                 }

@@ -14,6 +14,7 @@ use crate::agent::protocol::{QuestionId, QuestionResponse};
 use crate::agent::question::{QuestionReply, QuestionSelection, ValidatedQuestionRequest};
 use crate::agent::types::Session;
 use crate::agent::types::normalize_note;
+use crate::ui::components::text::sanitize_terminal_text;
 use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{
@@ -23,7 +24,6 @@ use crate::ui::store::agent::{ItemState, WaitingQuestion};
 use crate::ui::store::turn::{TurnSummary, write_turn};
 use crate::ui::store::ui::{active_theme, keymap};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::text::sanitize_terminal_text;
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};

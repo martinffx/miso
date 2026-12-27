@@ -15,6 +15,10 @@ use super::app;
 use super::clipboard::{self, SharedClipboard};
 use super::steps;
 use crate::agent::types::Session;
+#[cfg(test)]
+use crate::ui::components::ActivityProps;
+use crate::ui::components::banner;
+use crate::ui::components::exit_summary::ResumableSession;
 use crate::ui::realm::components::Composer;
 #[cfg(test)]
 use crate::ui::realm::components::activity::activity_props;
@@ -39,10 +43,6 @@ use crate::ui::store::ui::{
     ActiveTheme, DisplayMode, UiAction, display_mode, inspected, list_focus, quit, terminal_size,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
-#[cfg(test)]
-use crate::ui::views::ActivityProps;
-use crate::ui::views::banner;
-use crate::ui::views::exit_summary::ResumableSession;
 use tuirealm::application::PollStrategy;
 
 /// The frame clock: the Tick that draws.

@@ -1,6 +1,6 @@
 use super::*;
+use crate::ui::components::theme::default_theme;
 use crate::ui::realm::components::prompt::test_support::keymap_binding;
-use crate::ui::theme::default_theme;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
 fn key(code: Key) -> KeyEvent {

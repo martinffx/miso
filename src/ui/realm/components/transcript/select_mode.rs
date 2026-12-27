@@ -8,8 +8,8 @@
 
 use super::mouse_selection::{ActiveSelection, Gesture};
 use super::{Doing, Transcript};
+use crate::ui::components::transcript::select_mode::{Motion, SelectMode};
 use crate::ui::store::ui::{TranscriptMode, UiAction};
-use crate::ui::views::transcript::select_mode::{Motion, SelectMode};
 use tuirealm::event::{Key, KeyEvent};
 
 /// What a key does in select mode.

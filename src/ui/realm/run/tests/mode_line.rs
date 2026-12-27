@@ -3,7 +3,7 @@ use super::*;
 fn idle_model_with_clock() -> (Runtime<RealmTerminal>, FakeClock) {
     let clock = FakeClock::new();
     let model = Runtime::<RealmTerminal>::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_clock(clock.clock()),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_clock(clock.clock()),
     )
     .unwrap();
     (model, clock)
@@ -59,9 +59,10 @@ fn a_press_after_the_window_arms_again_instead_of_quitting() {
 
 #[test]
 fn running_a_built_in_from_the_command_picker_disarms_the_exit_prompt() {
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
+        crate::ui::components::theme::default_theme(),
+    ))
+    .unwrap();
     ctrl_c(&mut model);
     assert_eq!(mode_line_text(&model), "  Press ctrl+c again to exit");
 
@@ -105,9 +106,10 @@ fn a_mode_change_while_armed_shows_once_the_window_ends() {
 
 #[test]
 fn input_limit_error_reaches_the_activity_row_without_waiting_for_a_tick() {
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
+        crate::ui::components::theme::default_theme(),
+    ))
+    .unwrap();
     let mut rx = model.receiver();
 
     // The Composer refuses over-long text itself; the Agent owns what it is sent otherwise, and

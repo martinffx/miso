@@ -3,7 +3,7 @@
 
 use crate::identity::Same;
 use crate::keymap::{Chord, Keymap};
-use crate::ui::component::Memo;
+use crate::ui::components::Memo;
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::{keymap, pending, theme};

@@ -9,11 +9,11 @@
 use super::{Doing, Transcript};
 use crate::agent::types::Session;
 use crate::keymap::Keymap;
+use crate::ui::components::theme::UiTheme;
+use crate::ui::components::transcript::position::{Position, TranscriptLayout};
+use crate::ui::components::transcript::search::Search;
 use crate::ui::realm::components::text_editor::{EditAction, TextEditor};
 use crate::ui::store::ui::{TranscriptMode, keymap, theme};
-use crate::ui::theme::UiTheme;
-use crate::ui::views::transcript::position::{Position, TranscriptLayout};
-use crate::ui::views::transcript::search::Search;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;

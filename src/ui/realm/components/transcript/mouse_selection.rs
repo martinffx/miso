@@ -10,14 +10,14 @@
 
 use super::{Doing, Transcript};
 use crate::agent::types::Session;
+use crate::ui::components::footer::CopyOutcome;
+use crate::ui::components::transcript::cache::TranscriptCache;
+use crate::ui::components::transcript::position::Position;
+use crate::ui::components::transcript::select_mode::SelectMode;
+use crate::ui::components::transcript::selection::{Selection, SelectionUnit};
 use crate::ui::store::ui::{
     CopyId, TranscriptMode, UiAction, inspected, last_copy, transcript_mode,
 };
-use crate::ui::views::footer::CopyOutcome;
-use crate::ui::views::transcript::cache::TranscriptCache;
-use crate::ui::views::transcript::position::Position;
-use crate::ui::views::transcript::select_mode::SelectMode;
-use crate::ui::views::transcript::selection::{Selection, SelectionUnit};
 use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
 use tuirealm::event::{MouseButton, MouseEvent, MouseEventKind};

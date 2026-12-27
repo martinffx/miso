@@ -8,9 +8,10 @@ fn streaming_snapshot_updates_live_projection_without_committed_history() {
     session
         .turns_mut_for_test()
         .push(assistant_turn("partial", TurnStatus::Streaming));
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
+        crate::ui::components::theme::default_theme(),
+    ))
+    .unwrap();
 
     model.publish(session);
 
@@ -29,7 +30,7 @@ fn finalized_snapshot_commits_history_through_terminal() {
         .turns_mut_for_test()
         .push(assistant_turn("hi\nthere", TurnStatus::Finalized));
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
 
@@ -51,9 +52,10 @@ fn new_session_snapshot_resets_stale_committed_cursor_state() {
     session
         .turns_mut_for_test()
         .push(assistant_turn("fresh", TurnStatus::Finalized));
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
+        crate::ui::components::theme::default_theme(),
+    ))
+    .unwrap();
 
     model.publish(old_session);
     model.ui.borrow_mut().set_committed_line_cursor_for_test(5);
@@ -71,9 +73,10 @@ fn empty_new_session_clears_previous_stream_content() {
         .turns_mut_for_test()
         .push(assistant_turn("old", TurnStatus::Finalized));
     let new_session = Session::default();
-    let mut model =
-        Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(crate::ui::theme::default_theme()))
-            .unwrap();
+    let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
+        crate::ui::components::theme::default_theme(),
+    ))
+    .unwrap();
 
     model.publish(old_session);
     model.publish(new_session);
@@ -89,7 +92,7 @@ fn waiting_input_grows_scrolls_and_shrinks_the_rendered_viewport() {
         ..FakeTerminal::default()
     };
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
     let mut session = Session::default();
@@ -194,7 +197,7 @@ fn waiting_viewport_reflows_on_resize_and_reserves_controls_until_rejection() {
         ..FakeTerminal::default()
     };
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
     let mut session = Session::default();
