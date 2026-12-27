@@ -2413,6 +2413,7 @@ dependencies = [
  "jsonwebtoken",
  "libc",
  "miso-core",
+ "miso-session",
  "nucleo-matcher",
  "process-wrap",
  "ratatui",
@@ -2473,6 +2474,25 @@ dependencies = [
  "url",
  "uuid",
  "wiremock",
+]
+
+[[package]]
+name = "miso-session"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "imbl",
+ "libc",
+ "miso-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
