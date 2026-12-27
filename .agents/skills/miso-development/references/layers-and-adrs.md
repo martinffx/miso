@@ -4,13 +4,13 @@
 
 Crate boundaries enforce the layers as crates are extracted; `miso-core` (`crates/core`) holds data types and pure rules, with no orchestration.
 
-- UI sends the Agent `Command`s (`src/agent/command.rs`, carrying an `Action` from `crates/core/src/protocol.rs`) and reads the Session through the Agent Store's `Remote`, which folds the Daemon's Feed (`crates/ui/store/src/agent/remote.rs`). It never writes the Session.
+- UI sends the Agent `Command`s (`crates/agent/loop/src/command.rs`, carrying an `Action` from `crates/core/src/protocol.rs`) and reads the Session through the Agent Store's `Remote`, which folds the Daemon's Feed (`crates/ui/store/src/agent/remote.rs`). It never writes the Session.
 - The Agent reaches models only through `trait Provider` (`crates/core/src/provider/trait_def.rs`) and the UI only through the Feed.
 - The UI never imports providers; nothing below the UI imports it. `Same` lives in `crates/core/src/identity.rs` so Agent and UI share it without the Agent importing the UI.
 - `crates/ui/components/src/memo.rs` and `scroll_list.rs` import only `miso_core::identity`.
 - Composition root is `src/app.rs`; wire new cross-layer pieces there.
 
-Check before merging: `grep -rn "miso_ui" src/agent src/provider src/tool crates/provider` should find nothing new. The UI crates cannot import a provider or the agent: their `Cargo.toml` does not list them, so keep it that way.
+The crates enforce the layers: the agent lists no provider or UI crate in its `[dependencies]`, and the UI crates list neither the agent nor a provider. Check before merging: `cargo tree -p <crate> -e normal --depth 1`. A dev-dependency may point further up only if it makes no cycle.
 
 ## ADR index
 

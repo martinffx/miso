@@ -11,11 +11,11 @@ Miso is a minimal, terminal-only, plugin-free coding agent (ADR-0007). Binding d
 
 Miso is a Cargo workspace (ADR-0025). `crates/core` (`miso-core`) holds shared types and pure rules: the Session types, `Action`, projection, permission rules, config, prompts, skills, keymap, `Replica`, and `trait Provider`, `trait Tool` and `WorkspaceResolver`. `crates/claude-agent` runs Claude Code. `src/` is the `miso` crate with everything else.
 
-1. Agent (`src/agent/`): owns the Session through `LiveSession`, runs the loop (`agent_loop.rs`), receives `Command`s (`command.rs`), publishes Sessions.
+1. Agent (`crates/agent/loop/`): owns the Session through `LiveSession`, runs the loop (`agent_loop.rs`), receives `Command`s (`command.rs`), publishes Sessions.
 2. UI (`crates/ui/`, four crates): a 16 ms frame tick over Views on tuirealm. `components/` typed Props, drawing, themes and the miso-free kit (`Memo`, `ScrollList`), `store/` Agent Store, UI Store, Screen, `views/` the Views, `app/` Runtime, App view, steps and terminal. `src/app/remote.rs` runs it.
 3. Provider and Auth (`crates/provider/http`, `crates/provider/claude`; `src/provider/factory.rs` picks one): provider clients behind `trait Provider` (`crates/core/src/provider/trait_def.rs`); credentials and OAuth.
 4. Tools and storage (`crates/agent/tools/src/tool/`, `crates/agent/tools/src/tools/`, `crates/agent/session/src/session_store.rs`): `trait Tool` (`crates/core/src/tool/protocol.rs`), scheduler, Session Logs.
-   MCP servers: `crates/core/src/config/mcp.rs` parses definitions, `crates/agent/tools/src/mcp/` is the only code that imports `rmcp` (connections), `crates/agent/tools/src/tools/mcp.rs` is the tool adapter, `crates/core/src/mcp_permissions.rs` the MCP Rules, `src/agent/agent_loop/mcp_servers.rs` owns a root's servers and its Tool Registry, and starts them.
+   MCP servers: `crates/core/src/config/mcp.rs` parses definitions, `crates/agent/tools/src/mcp/` is the only code that imports `rmcp` (connections), `crates/agent/tools/src/tools/mcp.rs` is the tool adapter, `crates/core/src/mcp_permissions.rs` the MCP Rules, `crates/agent/loop/src/agent_loop/mcp_servers.rs` owns a root's servers and its Tool Registry, and starts them.
 5. `src/main.rs` and `src/cli.rs` are the entry points: `miso daemon` runs the Agent daemon (`src/daemon/`), `miso acp` serves an editor over ACP v1 as another Client (`src/acp/`, design in `docs/specs/2026-12-16-miso-acp/`; imports neither `ui` nor `provider`, SDK types stay inside it), every other launch runs the UI as its Client (`src/app/remote.rs`, `src/app.rs`).
 
 ## Commands

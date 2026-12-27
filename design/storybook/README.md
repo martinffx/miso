@@ -18,7 +18,7 @@ Each mirrored TS file maps to a Rust file under `crates/ui/` (type and variant n
 - `realm/` → `crates/ui/app/src/realm/`
 - `views/`, `store/` → `crates/ui/components/src/`, `crates/ui/store/src/`
 - `theme.ts` → `crates/ui/components/src/theme.rs`
-- `agent/` → `src/agent/`
+- `agent/` → `crates/agent/loop/`
 - `components/root.tsx` → `src/ui/realm/model.rs` (the Model; there is no root.rs)
 - `tui/` → ratatui primitives (no Rust file)
 - `fixtures/` and the fake Agent → none
