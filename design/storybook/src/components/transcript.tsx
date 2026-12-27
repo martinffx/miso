@@ -1,5 +1,5 @@
-// src/ui/views/transcript.rs: main's Transcript in Fullscreen Mode, the startup banner first,
-// with the follow control (src/ui/components/transcript/follow_control.rs) on the row under it, the
+// crates/ui/views/src/transcript.rs: main's Transcript in Fullscreen Mode, the startup banner first,
+// with the follow control (crates/ui/components/src/transcript/follow_control.rs) on the row under it, the
 // Mouse Selection (transcript/mouse_selection.rs), select mode (transcript/select_mode.rs) and find
 // (transcript/find.rs), whose query takes the control's row.
 import { useMemo, useRef } from 'react';

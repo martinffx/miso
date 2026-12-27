@@ -1,4 +1,4 @@
-// src/ui/views/composer.rs
+// crates/ui/views/src/composer.rs
 import { useState } from 'react';
 import { useKeys } from '../tui/keys';
 import { Line, Span } from '../tui/text';

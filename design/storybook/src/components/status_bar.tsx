@@ -1,4 +1,4 @@
-// src/ui/views/status_bar.rs
+// crates/ui/views/src/status_bar.rs
 import { useMemo } from 'react';
 import { useAgentStore } from '../store/agent';
 import { useUiStore } from '../store/ui';

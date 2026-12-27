@@ -1,4 +1,4 @@
-// Mirrors UiTheme field names in src/ui/components/theme.rs. Theme colour classes live here; tui/ adds layout and terminal-chrome classes.
+// Mirrors UiTheme field names in crates/ui/components/src/theme.rs. Theme colour classes live here; tui/ adds layout and terminal-chrome classes.
 // Tokens are declared in index.css @theme.
 export type StyleName =
   | 'accent_bold'

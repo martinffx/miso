@@ -1,4 +1,4 @@
-// Subset of src/ui/realm/types.rs.
+// Subset of crates/ui/views/src/types.rs.
 import type { Decision, ItemId } from '../agent/protocol';
 
 export type InterruptSource = 'CtrlC' | 'Esc';

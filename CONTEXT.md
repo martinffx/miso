@@ -165,7 +165,7 @@ A setting's value in `miso.toml`, used when a new session starts. The theme, mod
 _Avoid_: Current setting, preference.
 
 **Env Lock**:
-An environment variable that overrides a Saved Default, which makes that setting read-only in the Config Prompt (see `src/ui/CONTEXT.md`).
+An environment variable that overrides a Saved Default, which makes that setting read-only in the Config Prompt (see `crates/ui/CONTEXT.md`).
 _Avoid_: Disabled setting.
 
 **Theme**:

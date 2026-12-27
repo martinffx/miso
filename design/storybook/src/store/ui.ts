@@ -1,4 +1,4 @@
-// src/ui/store/ui.rs, subset: phase, awaiting, git, exit, display_mode, transcript.
+// crates/ui/store/src/ui.rs, subset: phase, awaiting, git, exit, display_mode, transcript.
 import { createContext, createElement, useContext, useReducer, type Dispatch, type ReactNode } from 'react';
 import { arm, type ExitConfirmation, type GitSnapshot } from '../views/footer';
 

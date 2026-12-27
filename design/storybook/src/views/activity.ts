@@ -1,4 +1,4 @@
-// src/ui/components/activity.rs
+// crates/ui/components/src/activity.rs
 import type { TurnSummary } from '../fixtures/sessions';
 import { sanitizeTerminalText } from './text';
 import { liveActivityStatus } from './thinking_indicator';

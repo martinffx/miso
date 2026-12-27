@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Viewport } from '../tui/viewport';
 import { PromptPanel, type PromptTab } from './prompt';
 
-// Static drawings of the shared panel as the Question Prompt fills it (src/ui/views/question_prompt.rs);
+// Static drawings of the shared panel as the Question Prompt fills it (crates/ui/views/src/question_prompt.rs);
 // the mock has no Question Prompt adapter, so keys are not modelled here.
 
 const consent: PromptTab<string> = {

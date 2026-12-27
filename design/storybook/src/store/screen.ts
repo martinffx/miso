@@ -1,4 +1,4 @@
-// src/ui/store/screen.rs: what the UI shows and who receives keys, derived, never stored.
+// crates/ui/store/src/screen.rs: what the UI shows and who receives keys, derived, never stored.
 import type { Session } from '../fixtures/sessions';
 
 export type PromptKind = 'Approval' | 'Question';
