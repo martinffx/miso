@@ -3,7 +3,7 @@ use miso_core::config::{
     LEGACY_OPENAI_PROVIDER, ModelId, ModelNames, ProviderId, ProviderKind, ProviderTable,
 };
 
-pub use miso_core::prompt::ModeCatalogEntry;
+pub(crate) use miso_core::prompt::ModeCatalogEntry;
 
 /// The slash picker's rows. Built-in rows are recorded as they are built, so the picker
 /// decides "run or insert" from its own catalog and not by re-parsing the row text.

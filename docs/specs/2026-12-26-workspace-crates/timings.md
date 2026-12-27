@@ -12,3 +12,18 @@ Core after P4 is `cargo test -p miso-core`, the whole crate; the baseline ran on
 An empty commit recompiles only the `miso` package. `miso-core` and `miso-session` stay fresh.
 
 P3 has no row of its own.
+
+## After P6: the UI crates (`8d31eb3d`)
+
+An edit in one UI crate, then `cargo test -p <crate>` for that whole crate. The baseline UI row above built the single crate and ran only the UI tests.
+
+| Edit in | Build / test |
+|---|---|
+| `miso-ui-views` | 2.4 / 2.4 |
+| `miso-ui-components` | 2.8 / 1.1 |
+| `miso-ui-store` | 1.8 / 0.9 |
+| `miso-ui` | 5.0 / 3.4 |
+
+These cover the edited crate only; building the `miso` binary as well was not timed. The agent's builds took 38.1, 44.8 and 12.0, too uneven to give a median, with tests at 19.9. The agent is still in the `miso` package, so P6 was not expected to speed it up.
+
+An empty commit still recompiles only the `miso` package.

@@ -18,7 +18,7 @@ pub(crate) struct PickerRow {
 /// The symbol `render_list` prefixes the selected row with. Shared
 /// with tests so frame-based assertions identify a picker's selected row
 /// without hard-coding the literal in two places.
-pub const PICKER_HIGHLIGHT_SYMBOL: &str = "> ";
+pub(crate) const PICKER_HIGHLIGHT_SYMBOL: &str = "> ";
 
 pub(crate) fn picker_title(kind: PickerKind) -> &'static str {
     match kind {
