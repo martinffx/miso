@@ -1,7 +1,7 @@
 use super::*;
 
 impl<T> RuntimeOpts<T> {
-    pub(super) fn test(theme: UiTheme) -> Self {
+    pub(super) fn test(theme: miso_core::config::ThemeName) -> Self {
         Self {
             // `new_test` replaces it with a Client over the Runtime's fixture.
             agent: crate::ui::store::test_support::detached_over(

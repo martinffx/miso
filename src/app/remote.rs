@@ -24,16 +24,16 @@ use crate::config::{Config, ModelNames, home_of};
 use crate::project::ClientEnv;
 use crate::protocol::{Catalogs, ClientMessage, OpenParams, OpenStart, Snapshot};
 use crate::ui::components::exit_summary::{self, ResumableSession};
-use crate::ui::components::theme::UiTheme;
 use crate::ui::realm::{CrashReports, LoadWarning};
 use crate::ui::store::AgentStore;
 use crate::ui::store::agent::remote::DaemonConnection;
 use crate::ui::store::ui::DisplayMode;
+use miso_core::config::ThemeName;
 use uuid::Uuid;
 
 /// What the daemon-build startup is given.
 pub struct ClientInputs<'a> {
-    pub theme: UiTheme,
+    pub theme: ThemeName,
     pub config: &'a Config,
     /// The models.dev model names read at startup.
     pub model_names: &'a ModelNames,

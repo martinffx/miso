@@ -1,4 +1,4 @@
-/// A built-in theme, parsed once from its configured name.
+/// A built-in theme, parsed from its configured name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemeName {
     #[default]

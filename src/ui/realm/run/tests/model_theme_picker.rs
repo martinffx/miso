@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn theme_selection_updates_live_component_styles() {
     let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
-        crate::ui::components::theme::default_theme(),
+        miso_core::config::ThemeName::Default,
     ))
     .unwrap();
 

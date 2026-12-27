@@ -51,10 +51,11 @@ fn started(
         project_servers: None,
         sandbox: None,
     };
-    let mut opts = RuntimeOpts::test(UiTheme::default()).with_terminal(FakeTerminal {
-        screen_height: Some(24),
-        ..Default::default()
-    });
+    let mut opts =
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        });
     opts.agent = AgentStore::remote(Box::new(FakeConnection::default()), open, snapshot);
     opts.selection_metadata.sandbox = sandbox;
     opts.selection_metadata.workspace_root = PathBuf::from(root);

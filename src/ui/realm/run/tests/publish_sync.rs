@@ -176,7 +176,7 @@ fn a_prompt_in_a_published_session_is_shown_without_any_event() {
 #[test]
 fn published_mode_drives_the_mode_line_and_a_blank_mode_changes_nothing() {
     let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
-        crate::ui::components::theme::default_theme(),
+        miso_core::config::ThemeName::Default,
     ))
     .unwrap();
     assert_eq!(
@@ -206,7 +206,7 @@ fn an_identical_failure_after_a_resubmit_is_shown_again_even_if_a_version_was_sk
         }]
     };
     let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
-        crate::ui::components::theme::default_theme(),
+        miso_core::config::ThemeName::Default,
     ))
     .unwrap();
     model.update_published(|session| {

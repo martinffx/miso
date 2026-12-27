@@ -37,10 +37,11 @@ fn a_frame_folds_what_the_daemon_sent_into_the_session_it_shows() {
         project_servers: None,
         sandbox: None,
     };
-    let mut opts = RuntimeOpts::test(UiTheme::default()).with_terminal(FakeTerminal {
-        screen_height: Some(24),
-        ..Default::default()
-    });
+    let mut opts =
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        });
     opts.agent = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
     let mut runtime = Runtime::new_test_over(opts).unwrap();
 
@@ -76,10 +77,11 @@ fn runtime_over(root: Session) -> (Runtime<FakeTerminal>, FakeConnection) {
         project_servers: None,
         sandbox: None,
     };
-    let mut opts = RuntimeOpts::test(UiTheme::default()).with_terminal(FakeTerminal {
-        screen_height: Some(24),
-        ..Default::default()
-    });
+    let mut opts =
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        });
     opts.agent = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
     opts.selection_metadata.workspace_root = PathBuf::from("/work");
     opts.selection_metadata.home = Some(PathBuf::from("/home/me"));

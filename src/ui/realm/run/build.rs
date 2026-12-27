@@ -8,7 +8,6 @@ use std::time::Duration;
 use super::startup::StartupSelectionMetadata;
 use super::{FRAME_INTERVAL, Runtime};
 use crate::ui::components::PermissionsSources;
-use crate::ui::components::theme::{UiTheme, name_for};
 use crate::ui::realm::clipboard::{ClipboardWorker, Native, Route};
 use crate::ui::realm::git_probe::ProbeSchedule;
 use crate::ui::realm::interrupt::Interrupter;
@@ -35,6 +34,7 @@ use crate::ui::views::transcript::Transcript;
 use crate::ui::views::trust_prompt::{self, TrustPrompt};
 use crate::ui::views::which_key::WhichKey;
 use crate::ui::views::{Composer, GlobalEvents};
+use miso_core::config::ThemeName;
 use tuirealm::application::{Application, ApplicationResult};
 use tuirealm::event::NoUserEvent;
 use tuirealm::listener::EventListenerCfg;
@@ -50,7 +50,7 @@ pub(super) struct RuntimeParts {
 pub(super) struct RuntimeOpts<T = RealmTerminal> {
     pub(super) agent: AgentStore,
     pub(super) terminal: Option<T>,
-    pub(super) theme: UiTheme,
+    pub(super) theme: ThemeName,
     pub(super) selection_metadata: StartupSelectionMetadata,
     /// The time source of the Runtime and its prompts; tests move it by hand.
     pub(super) clock: Clock,
@@ -61,7 +61,7 @@ pub(super) struct RuntimeOpts<T = RealmTerminal> {
 impl RuntimeOpts<RealmTerminal> {
     fn runtime(
         agent: AgentStore,
-        theme: UiTheme,
+        theme: ThemeName,
         selection_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
         Ok(Self {
@@ -78,7 +78,7 @@ impl RuntimeOpts<RealmTerminal> {
 impl Runtime<RealmTerminal> {
     pub fn new_with_io(
         agent: AgentStore,
-        theme: UiTheme,
+        theme: ThemeName,
         selection_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
         let display_mode = selection_metadata.display_mode;
@@ -105,12 +105,10 @@ impl<T: MisoTerminal> Runtime<T> {
 
     /// The one place a Runtime is put together; `new` and `new_test` differ only in `parts`.
     pub(super) fn build(opts: RuntimeOpts<T>, parts: RuntimeParts) -> ApplicationResult<Self> {
-        let configured = &opts.selection_metadata.current_theme;
-        let theme_name = name_for(&opts.theme, configured);
         let ui = Shared::<UiStore>::default();
         ui.borrow_mut()
             .dispatch(UiAction::DisplayMode(opts.selection_metadata.display_mode));
-        ui.borrow_mut().dispatch(UiAction::Theme(theme_name));
+        ui.borrow_mut().dispatch(UiAction::Theme(opts.theme));
         ui.borrow_mut().dispatch(UiAction::SpinnerVerbs(
             opts.selection_metadata.spinner_verbs.clone(),
         ));

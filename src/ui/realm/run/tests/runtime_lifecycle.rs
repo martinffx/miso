@@ -16,7 +16,7 @@ fn run_restores_terminal_when_initial_view_fails() {
         ..FakeTerminal::default()
     };
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(terminal),
     )
     .unwrap();
 
@@ -33,7 +33,7 @@ fn restore_terminal_restores_even_when_leaving_inspection_fails() {
         ..FakeTerminal::default()
     };
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(terminal),
     )
     .unwrap();
 
@@ -50,7 +50,7 @@ fn startup_banner_is_inserted_once_before_first_view() {
         ..FakeTerminal::default()
     };
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(terminal),
     )
     .unwrap();
 
@@ -82,7 +82,7 @@ fn current_theme_name_tracks_configured_theme() {
             current_theme: "dracula".to_string(),
             ..StartupSelectionMetadata::default()
         },
-        ..RuntimeOpts::test(crate::ui::components::theme::dracula_theme())
+        ..RuntimeOpts::test(miso_core::config::ThemeName::Dracula)
     })
     .unwrap();
 
@@ -92,7 +92,7 @@ fn current_theme_name_tracks_configured_theme() {
 #[test]
 fn status_changes_on_submit_snapshot_interrupt_and_error() {
     let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
-        crate::ui::components::theme::default_theme(),
+        miso_core::config::ThemeName::Default,
     ))
     .unwrap();
 
@@ -128,7 +128,7 @@ fn status_changes_on_submit_snapshot_interrupt_and_error() {
 #[test]
 fn activity_row_hides_after_the_next_submit() {
     let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
-        crate::ui::components::theme::default_theme(),
+        miso_core::config::ThemeName::Default,
     ))
     .unwrap();
     model.update_published(|session| {
@@ -150,7 +150,7 @@ fn activity_row_hides_after_the_next_submit() {
 fn activity_text_spins_while_streaming() {
     let clock = FakeClock::new();
     let mut model = Runtime::<RealmTerminal>::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_clock(clock.clock()),
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_clock(clock.clock()),
     )
     .unwrap();
     model.submit_composer("hello".to_string());
@@ -197,7 +197,7 @@ fn startup_keymap_reaches_the_ui_store() {
             keymap: custom.clone(),
             ..StartupSelectionMetadata::default()
         },
-        ..RuntimeOpts::test(crate::ui::components::theme::default_theme())
+        ..RuntimeOpts::test(miso_core::config::ThemeName::Default)
     })
     .unwrap();
 

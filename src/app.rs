@@ -11,10 +11,10 @@ use crate::prompt::ModeCatalogEntry;
 use crate::protocol::SandboxStatus;
 use crate::skills::SkillCatalog;
 use crate::ui::components::exit_summary::ResumableSession;
-use crate::ui::components::theme::UiTheme;
 use crate::ui::realm::{LoadWarning, PermissionsOverview, Runtime, StartupSelectionMetadata};
 use crate::ui::store::AgentStore;
 use crate::ui::store::ui::DisplayMode;
+use miso_core::config::ThemeName;
 
 /// What there is to print once the terminal is restored, in this order.
 pub(crate) struct AtQuit {
@@ -27,7 +27,7 @@ pub(crate) struct AtQuit {
 /// The UI for a run: the theme, the Agent Catalog the Picker lists and what the banner and panels
 /// show.
 pub struct MisoUi {
-    theme: UiTheme,
+    theme: ThemeName,
     catalog: Arc<AgentCatalog>,
     selection_metadata: StartupSelectionMetadata,
 }

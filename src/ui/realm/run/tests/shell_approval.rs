@@ -22,12 +22,10 @@ fn shell_approval_replaces_composer_and_sends_only_approval_commands() {
         ],
     );
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(
-            FakeTerminal {
-                screen_height: Some(24),
-                ..Default::default()
-            },
-        ),
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
     )
     .unwrap();
     let mut rx = model.receiver();

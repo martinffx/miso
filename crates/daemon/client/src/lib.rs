@@ -11,11 +11,11 @@ pub use client::{
 };
 pub use protocol::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, Fault, FilesParams,
-    GitParams, HelloParams, HelloResult, Incoming, MAX_LINE_BYTES, MAX_TITLE_CHARS, MIN_SUPPORTED,
-    OpenParams, OpenStart, Opened, Reader, ReloadParams, RequestParams, RpcError, SandboxBackend,
+    GitParams, HelloParams, HelloResult, Incoming, MAX_LINE_BYTES, MAX_TITLE_CHARS, OpenParams,
+    OpenStart, Opened, Reader, ReloadParams, RequestParams, RpcError, SandboxBackend,
     SandboxStatus, SendError, ServerError, ServerMessage, ServerResult, SessionEntry,
     SessionsParams, ShutdownParams, Snapshot, Unfollowable, Update, Writer, progress,
 };
 
 #[cfg(any(test, feature = "test-support"))]
-pub use protocol::{TEST_BUILD_ID, test_build_id};
+pub use protocol::test_build_id;

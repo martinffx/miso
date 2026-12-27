@@ -25,7 +25,7 @@ mod message;
 /// A build id for tests. The real one is the binary's (`main.rs`), so that no library code
 /// depends on the git commit.
 #[cfg(any(test, feature = "test-support"))]
-pub const TEST_BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+test");
+pub(crate) const TEST_BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+test");
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn test_build_id() -> semver::Version {
@@ -73,7 +73,7 @@ pub fn test_build_id() -> semver::Version {
 /// `Setting::FlushOnExit` in the same three ways: the setting, `SettingKey::FlushOnExit` and
 /// `SavedDefaults::flush_on_exit`.
 /// It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
-pub const MIN_SUPPORTED: &str = "0.1.0";
+pub(crate) const MIN_SUPPORTED: &str = "0.1.0";
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, SendError, Writer};
 pub use encode::{Unfollowable, progress};

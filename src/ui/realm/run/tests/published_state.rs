@@ -5,12 +5,10 @@ use crate::agent::types::apply_decider;
 #[test]
 fn the_terminal_size_is_read_once_per_draw_and_stays_until_the_next() {
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(
-            FakeTerminal {
-                width: 40,
-                ..FakeTerminal::default()
-            },
-        ),
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(FakeTerminal {
+            width: 40,
+            ..FakeTerminal::default()
+        }),
     )
     .unwrap();
     model.draw();
@@ -84,7 +82,7 @@ fn sink_realm_model() -> (
     crate::ui::store::test_support::ActionReceiver,
 ) {
     let model = Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
-        crate::ui::components::theme::default_theme(),
+        miso_core::config::ThemeName::Default,
     ))
     .unwrap();
     let rx = model.receiver();
