@@ -88,6 +88,7 @@ mod auto_approval_actions;
 mod auto_approval_child;
 mod auto_approval_mcp;
 mod auto_approval_unsandboxed;
+mod auto_approval_yolo;
 mod child_messages;
 mod child_requests;
 mod child_user_shell;
