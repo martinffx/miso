@@ -104,6 +104,8 @@ pub enum EntryKey {
         /// The block's first Item; `None` for a block that stands for its whole turn.
         item: Option<ItemId>,
     },
+    /// A quiet summary, distinct from the first Item it covers.
+    WorkGroup { turn: TurnId, first: ItemId },
     /// A Subagent's error.
     Error,
 }
