@@ -8,6 +8,7 @@ use miso_core::types::ItemId;
 use miso_session::{LiveSession, PlanFile};
 use miso_tools::PlanAction;
 use std::io;
+mod build;
 pub(super) mod review;
 
 /// Apply the actions in provider start order, checking the live Mode after every change.
