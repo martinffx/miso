@@ -88,8 +88,7 @@ fn startup_recovery_records_a_running_shell_call_and_restores_only_other_materia
         Some(UserTurnStatus::Recorded)
     );
     let tool = &recovered.user_turn(shell_turn).unwrap().tool_items()[0];
-    assert_eq!(tool.status(), ToolItemStatus::Failed);
-    assert!(format!("{:?}", tool.result()).contains("interrupted by restart"));
+    assert_eq!(tool.status(), ToolItemStatus::Interrupted);
     assert_eq!(
         recovered
             .pending_restorations()

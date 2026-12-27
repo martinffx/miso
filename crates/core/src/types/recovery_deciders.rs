@@ -32,7 +32,7 @@ impl Session {
         }
     }
 
-    /// Settles every User Shell Call a crash left Running as Failed ("interrupted by restart")
+    /// Settles every User Shell Call a crash left Running as Interrupted, as a Cancel does,
     /// and records its turn, so `recover_materializing_user_turns` never restores its `!command`
     /// text to the Composer.
     pub fn recover_running_user_shell_calls(&self) -> Decided<()> {
@@ -46,10 +46,7 @@ impl Session {
                     .is_some_and(|tool| tool.status() == ToolItemStatus::Running)
             })
             .filter_map(|user| {
-                let interrupted = ToolResult::Failed {
-                    code: "interrupted".to_string(),
-                    message: "interrupted by restart".to_string(),
-                };
+                let interrupted = ToolResult::Interrupted { output: None };
                 self.settle_user_shell_call(user.id, interrupted).ok()
             })
             .flat_map(|settled| settled.events)

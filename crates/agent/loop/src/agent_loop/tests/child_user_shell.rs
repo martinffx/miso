@@ -570,7 +570,7 @@ async fn texts_and_commands_held_together_are_not_kept_in_arrival_order() {
 }
 
 #[tokio::test]
-async fn a_crash_while_a_command_runs_records_it_failed_and_the_next_message_carries_it_without_rerunning()
+async fn a_crash_while_a_command_runs_records_it_interrupted_and_the_next_message_carries_it_without_rerunning()
  {
     use miso_core::types::{
         AssignmentProvenance, DelegatedAssignment, DelegationMetadata, apply_certain_decider,
@@ -607,9 +607,12 @@ async fn a_crash_while_a_command_runs_records_it_failed_and_the_next_message_car
 
     let rig = stopped.resume(setup());
 
-    // Reopening settled it: failed, recorded for the next call, and its Assignment interrupted.
+    // Reopening settled it: interrupted, recorded for the next call, and its Assignment interrupted.
     let on_disk = rig.store.read_child(rig.root, child).unwrap().session;
-    assert_eq!(shell_items(&on_disk)[0].status(), ToolItemStatus::Failed);
+    assert_eq!(
+        shell_items(&on_disk)[0].status(),
+        ToolItemStatus::Interrupted
+    );
     assert!(matches!(
         on_disk.delegation().unwrap().outcome(),
         Some(RunOutcome::Interrupted { .. })
