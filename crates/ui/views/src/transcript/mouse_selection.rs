@@ -1,4 +1,4 @@
-//! What the mouse does in the Transcript: the wheel, the follow control, and the Mouse Selection
+//! What the mouse does in the Transcript: the wheel, the follow control, opening detail and the Mouse Selection
 //! from its press to the end of its copy. What is selected, with the mouse or in select mode, is
 //! read from the Session as it was when it began, which the view shows meanwhile; the UI Store
 //! holds only which of the two there is.
@@ -15,8 +15,11 @@ use miso_ui_components::transcript::cache::TranscriptCache;
 use miso_ui_components::transcript::position::Position;
 use miso_ui_components::transcript::select_mode::SelectMode;
 use miso_ui_components::transcript::selection::{Selection, SelectionUnit};
-use miso_ui_store::ui::{CopyId, TranscriptMode, UiAction, inspected, last_copy, transcript_mode};
+use miso_ui_store::ui::{
+    CopyId, TranscriptMode, UiAction, inspected, last_copy, transcript_mode, verbosity,
+};
 use ratatui::layout::Rect;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tuirealm::event::{MouseButton, MouseEvent, MouseEventKind};
 use uuid::Uuid;
@@ -123,7 +126,7 @@ fn in_view(area: Rect, (row, column): (u16, u16)) -> (u16, u16) {
 
 impl Transcript {
     /// The wheel over the view scrolls it, a left press on the follow control follows, and a left
-    /// press, drag and release over the transcript selects and copies.
+    /// click toggles detail where a drag would select and copy.
     pub(super) fn point(&mut self, mouse: MouseEvent) {
         let Some(drawn) = self.drawn_view() else {
             return;
@@ -140,7 +143,12 @@ impl Transcript {
                 self.leave_transcript_mode();
                 self.read_from(Position::Latest);
             }
-            MouseEventKind::Down(MouseButton::Left) if on_text => self.press(cell),
+            MouseEventKind::Down(MouseButton::Left) if on_text => {
+                self.press(cell);
+                if !mouse.modifiers.is_empty() {
+                    self.last_click = None;
+                }
+            }
             // A missed release must not let a drag in the footer copy twice.
             MouseEventKind::Down(MouseButton::Left)
                 if self
@@ -151,7 +159,9 @@ impl Transcript {
                 self.leave_transcript_mode();
             }
             MouseEventKind::Drag(MouseButton::Left) => self.drag(cell),
-            MouseEventKind::Up(MouseButton::Left) => self.release(cell),
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.release(cell, on_text && mouse.modifiers.is_empty());
+            }
             _ => {}
         }
     }
@@ -159,6 +169,7 @@ impl Transcript {
     /// The wheel moves the text under a still pointer, which then scrolls no more until it is
     /// dragged again.
     fn wheel(&mut self, rows: isize) {
+        self.last_click = None;
         if let Doing::Selecting(ActiveSelection {
             gesture: Gesture::Dragging(drag),
             ..
@@ -178,14 +189,14 @@ impl Transcript {
             2 => SelectionUnit::Word,
             _ => SelectionUnit::Line,
         };
-        let position = self.position();
         let Some(drawn) = self.drawn_view().cloned() else {
             return;
         };
         let cache = &mut self.panes.of(drawn.viewed).cache;
         let cell = in_view(drawn.pointer, (row, column));
         let pinned = drawn.props.clone();
-        let Some(selection) = Selection::start(cache, pinned, position, drawn.height, cell, unit)
+        let Some(selection) =
+            Selection::start(cache, pinned, drawn.position, drawn.height, cell, unit)
         else {
             return;
         };
@@ -276,11 +287,18 @@ impl Transcript {
         }
     }
 
-    fn release(&mut self, (row, column): (u16, u16)) {
+    fn release(&mut self, (row, column): (u16, u16), plain: bool) {
         let drag = match self.doing.selection().map(|selecting| selecting.gesture) {
-            // A click.
+            // Only a single press and release on the same cell can open a row.
             Some(Gesture::Pressed { .. }) => {
                 self.doing = Doing::Reading;
+                if plain
+                    && self
+                        .last_click
+                        .is_some_and(|click| click.count == 1 && click.cell == (row, column))
+                {
+                    self.toggle_detail(row);
+                }
                 return;
             }
             Some(Gesture::Dragging(drag)) => drag,
@@ -291,6 +309,35 @@ impl Transcript {
             self.extend((row, column));
         }
         self.copy_selection();
+    }
+
+    fn toggle_detail(&mut self, row: u16) {
+        let Some(drawn) = self.drawn_view().cloned() else {
+            return;
+        };
+        if drawn.props.verbosity != self.ui.borrow().select(verbosity)
+            || drawn.viewed.is_none()
+                && self.agent.borrow().root().map(Session::id) != Some(drawn.props.session.id())
+        {
+            return;
+        }
+        let position = drawn.position;
+        let pane = self.panes.of(drawn.viewed);
+        let Some(layout) = pane.cache.laid_out() else {
+            return;
+        };
+        let Some(target) = layout.target(position, drawn.height, row - drawn.pointer.y) else {
+            return;
+        };
+        let opened = Arc::make_mut(&mut pane.opened);
+        if opened.remove(&target) {
+            pane.stayed = None;
+        } else {
+            opened.insert(target);
+            let held = layout.hold_for_open(position, drawn.height);
+            pane.stayed = Some(held);
+            self.move_to(held);
+        }
     }
 
     /// Copies what is selected, and keeps it until the copy ends; with nothing to copy it goes

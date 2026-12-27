@@ -891,3 +891,4 @@ fn a_resize_keeps_select_mode_on_with_its_cursor_at_the_rows_start() {
 }
 
 mod logo;
+mod verbosity;
