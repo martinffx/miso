@@ -4,9 +4,9 @@
 //! 52baeae2e1 (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: it builds logical lines, which
 //! are wrapped later, with list markers in their source and indents and quote bars in prefixes; it
 //! runs on pulldown-cmark 0.13, hides HTML comments and sanitizes decoded text. Tables, math,
-//! images, task lists, file links, highlighting and copy annotations are left out.
+//! images, task lists, file links and copy annotations are left out.
 
-use super::without_comments;
+use super::{HighlightCache, without_comments};
 use crate::projection::{Content, Fill, LogicalLine, Wrap};
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
@@ -65,6 +65,9 @@ pub(super) struct Writer<'t> {
     link: Option<Link>,
     /// The text of the code or HTML block being read.
     block: Option<String>,
+    /// What the fence of that code block says.
+    fence: String,
+    code: &'t mut HighlightCache,
     /// A block ended: the next one stands a blank line apart.
     needs_blank: bool,
     /// The last line is such a blank one.
@@ -72,7 +75,7 @@ pub(super) struct Writer<'t> {
 }
 
 impl<'t> Writer<'t> {
-    pub(super) fn new(theme: &'t UiTheme) -> Self {
+    pub(super) fn new(theme: &'t UiTheme, code: &'t mut HighlightCache) -> Self {
         Self {
             theme,
             lines: Vec::new(),
@@ -82,6 +85,8 @@ impl<'t> Writer<'t> {
             styles: Vec::new(),
             link: None,
             block: None,
+            fence: String::new(),
+            code,
             needs_blank: false,
             ends_blank: false,
         }
@@ -142,8 +147,12 @@ impl<'t> Writer<'t> {
                 self.flush();
                 self.blank();
                 self.needs_blank = false;
-                if matches!(kind, CodeBlockKind::Indented) {
-                    self.containers.push(Container::IndentedCode);
+                match kind {
+                    CodeBlockKind::Indented => {
+                        self.containers.push(Container::IndentedCode);
+                        self.fence.clear();
+                    }
+                    CodeBlockKind::Fenced(info) => self.fence = info.into_string(),
                 }
                 self.block = Some(String::new());
             }
@@ -316,10 +325,17 @@ impl<'t> Writer<'t> {
     fn end_code_block(&mut self) {
         let code = self.block.take().unwrap_or_default();
         let style = self.style().patch(self.theme.pre_text);
-        for line in code.lines() {
+        let theme = self.theme.markdown.code_theme;
+        let lines = self.code.highlight(&code, &self.fence, theme);
+        let plain = || {
+            let span = |line: &str| vec![Span::raw(line.to_string())];
+            code.lines().map(span).collect()
+        };
+        for spans in lines.unwrap_or_else(plain) {
+            let spans = spans.into_iter();
             self.open_line(Wrap::Character)
                 .text
-                .push(Span::styled(line.to_string(), style));
+                .extend(spans.map(|span| Span::styled(span.content, style.patch(span.style))));
             self.flush();
         }
         if matches!(self.containers.last(), Some(Container::IndentedCode)) {

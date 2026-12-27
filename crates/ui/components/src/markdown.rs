@@ -1,8 +1,10 @@
 //! Markdown answers as logical lines. Pure: no IO.
 
+pub(crate) mod highlight;
 mod inline;
 mod writer;
 
+pub(crate) use highlight::HighlightCache;
 pub(crate) use inline::inline;
 
 use crate::projection::LogicalLine;
@@ -11,12 +13,13 @@ use crate::theme::UiTheme;
 use pulldown_cmark::{Options, Parser, TextMergeStream};
 use writer::Writer;
 
-/// The lines that draw `source`, the answer gutter on the first. `source` is untrusted.
-pub(crate) fn render(source: &str, theme: &UiTheme) -> Vec<LogicalLine> {
+/// The lines that draw `source`, the answer gutter on the first. `source` is untrusted. `code` keeps
+/// the colours of its code blocks.
+pub(crate) fn render(source: &str, theme: &UiTheme, code: &mut HighlightCache) -> Vec<LogicalLine> {
     let source = sanitize_terminal_text(source);
     let parser = Parser::new_ext(&source, Options::ENABLE_STRIKETHROUGH);
     // Decoded pieces join, so that an escape sequence an entity spells is stripped whole.
-    Writer::new(theme).run(TextMergeStream::new(parser))
+    Writer::new(theme, code).run(TextMergeStream::new(parser))
 }
 
 /// `html` without its comments, an unfinished one included, or the lines that held nothing else.

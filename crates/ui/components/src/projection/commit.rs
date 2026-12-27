@@ -10,7 +10,7 @@ use super::logical::LogicalLine;
 use super::render::{
     ANSWER_GUTTER, block_lines, content_width, display_width, prepend_blank_lines,
 };
-use crate::markdown;
+use crate::markdown::{self, HighlightCache};
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
 use miso_core::types::{
@@ -257,15 +257,17 @@ pub fn separator_rows(joined: bool, drawn_above: bool, rows: usize) -> usize {
     usize::from(!joined && drawn_above && rows > 0)
 }
 
-/// The blocks of `turn` in drawn order.
-pub fn turn_blocks(
+/// The blocks of `turn` in drawn order, its code coloured through `code`.
+pub(crate) fn turn_blocks(
     turn: &Turn,
     ctx: RenderContext<'_>,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
+    code: &mut HighlightCache,
 ) -> Vec<TurnBlock> {
     match turn {
         Turn::Assistant(assistant) => {
-            assistant_blocks(assistant, ctx, live_shell_output, Markup::Markdown)
+            let markup = Markup::Markdown(code);
+            assistant_blocks(assistant, ctx, live_shell_output, markup)
                 .map(|assistant| assistant.block)
                 .collect()
         }
@@ -345,24 +347,23 @@ struct AssistantBlock {
 
 /// How an Assistant Turn's answers and Thoughts are drawn: as Markdown in the Transcript, as typed
 /// in scrollback, which is frozen (ADR-0024).
-#[derive(Clone, Copy)]
-enum Markup {
+enum Markup<'c> {
     Plain,
-    Markdown,
+    Markdown(&'c mut HighlightCache),
 }
 
-fn assistant_blocks<'a>(
+fn assistant_blocks<'a, 'c>(
     assistant: &AssistantTurn,
     ctx: RenderContext<'a>,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
-    markup: Markup,
-) -> impl Iterator<Item = AssistantBlock> + use<'a> {
+    mut markup: Markup<'c>,
+) -> impl Iterator<Item = AssistantBlock> + use<'a, 'c> {
     let (items, tick) = (assistant.items(), ctx.thinking_tick);
     let blocks = match markup {
         Markup::Plain => {
             project_assistant_blocks_with_live_shell_output(items, tick, live_shell_output)
         }
-        Markup::Markdown => {
+        Markup::Markdown(_) => {
             project_assistant_blocks(items, tick, live_shell_output, markdown::inline)
         }
     };
@@ -373,11 +374,11 @@ fn assistant_blocks<'a>(
                   streaming,
               }| AssistantBlock {
             folded: matches!(&block, RenderBlock::ItemCard(card) if card.repeat == Repeat::Folded),
-            block: match (markup, &streaming) {
-                (Markup::Markdown, AssistantBlockStreaming::Answer { response_text }) => {
+            block: match (&mut markup, &streaming) {
+                (Markup::Markdown(code), AssistantBlockStreaming::Answer { response_text }) => {
                     TurnBlock {
                         item: Some(item),
-                        lines: markdown::render(response_text, ctx.theme),
+                        lines: markdown::render(response_text, ctx.theme, code),
                         joined: false,
                     }
                 }

@@ -1,6 +1,7 @@
 //! How long one streaming update takes to lay out. Ignored by default.
 
 use super::*;
+use crate::markdown::HighlightCache;
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
@@ -69,6 +70,11 @@ fn one_streaming_update_fits_a_frame() {
     let open = FINISHED_ANSWERS * 2;
     let mut view = View::new(HEIGHT);
     view.width = WIDTH;
+    // The first use loads the grammars and the theme; run alone, nothing has loaded them yet.
+    let start = Instant::now();
+    let theme = view.theme.markdown.code_theme;
+    HighlightCache::default().highlight("fn a() {}\n", "rust", theme);
+    let load = start.elapsed();
     view.all(&session);
 
     let mut times: Vec<Duration> = (0..UPDATES)
@@ -89,10 +95,17 @@ fn one_streaming_update_fits_a_frame() {
     let rows = view.rows(&session, Position::Latest);
     assert!(rows.iter().any(|row| row.contains(&last)), "{rows:?}");
 
+    view.width = WIDTH - 20;
+    let props = view.props(&session);
+    let start = Instant::now();
+    std::hint::black_box(view.cache.lay_out(props));
+    let resize = start.elapsed();
+
     times.sort();
     let (median, worst) = (times[UPDATES / 2], times[UPDATES - 1]);
     println!(
-        "{UPDATES} updates, {} rows: median {median:?}, max {worst:?}",
+        "{UPDATES} updates, {} rows: median {median:?}, max {worst:?}, \
+         first use {load:?}, width change {resize:?}",
         view.all(&session).len()
     );
     if !cfg!(debug_assertions) {

@@ -8,6 +8,7 @@
 use super::position::{Entry, EntryKey, TranscriptLayout};
 use super::text::TextLayout;
 use crate::Memo;
+use crate::markdown::HighlightCache;
 use crate::projection::{
     Content, Fill, LiveOutput, LogicalLine, RenderContext, TurnBlock, Verbosity, assignment_block,
     turn_blocks, turn_reads_shell_output, turn_tick,
@@ -17,10 +18,11 @@ use crate::theme::UiTheme;
 use crate::tool_progress::tool_progress_output;
 use miso_core::identity::Same;
 use miso_core::protocol::AgentError;
-use miso_core::types::{DelegationMetadata, ItemId, ResultDeliveryState, Session, Turn};
+use miso_core::types::{DelegationMetadata, ItemId, ResultDeliveryState, Session, Turn, TurnId};
 use ratatui::text::{Line, Span};
 use std::collections::HashMap;
 use std::sync::Arc;
+use two_face::theme::EmbeddedThemeName;
 
 /// What the transcript's layout depends on.
 #[derive(Clone)]
@@ -50,6 +52,15 @@ impl Same for TranscriptProps {
 pub struct TranscriptCache {
     laid: Memo<TranscriptProps, TranscriptLayout>,
     blocks: Blocks,
+    code: Highlighted,
+}
+
+/// The highlighted code of each turn as last laid out. It outlives the layouts: only the syntax
+/// theme decides its colours.
+#[derive(Default)]
+struct Highlighted {
+    theme: Option<EmbeddedThemeName>,
+    turns: HashMap<TurnId, HighlightCache>,
 }
 
 impl TranscriptCache {
@@ -66,7 +77,8 @@ impl TranscriptCache {
     }
 
     pub fn lay_out(&mut self, props: TranscriptProps) -> &TranscriptLayout {
-        self.laid.get(props, |props| self.blocks.lay_out(props))
+        self.laid
+            .get(props, |props| self.blocks.lay_out(props, &mut self.code))
     }
 
     /// Every row, the banner first, however far that is past what a view can hold.
@@ -138,21 +150,31 @@ impl CachedTurn {
         turn: &Arc<Turn>,
         ctx: RenderContext<'_>,
         live_shell_output: &HashMap<ItemId, LiveOutput>,
+        code: &mut HighlightCache,
     ) -> Self {
         let reads_shell_output = turn_reads_shell_output(turn, live_shell_output);
+        let blocks = turn_blocks(turn, ctx, live_shell_output, code)
+            .into_iter()
+            .map(|block| Block::new(block, ctx.width))
+            .collect();
+        code.sweep();
         Self {
             turn: (!reads_shell_output).then(|| Arc::clone(turn)),
             tick: ctx.thinking_tick,
-            blocks: turn_blocks(turn, ctx, live_shell_output)
-                .into_iter()
-                .map(|block| Block::new(block, ctx.width))
-                .collect(),
+            blocks,
         }
     }
 }
 
 impl Blocks {
-    fn lay_out(&mut self, props: &TranscriptProps) -> TranscriptLayout {
+    fn lay_out(&mut self, props: &TranscriptProps, code: &mut Highlighted) -> TranscriptLayout {
+        let theme = Some(props.theme.markdown.code_theme);
+        if code.theme != theme {
+            *code = Highlighted {
+                theme,
+                turns: HashMap::new(),
+            };
+        }
         let drawn_with = (props.width, props.theme.clone(), props.verbosity);
         if self.drawn_with.as_ref() != Some(&drawn_with) {
             *self = Self {
@@ -169,7 +191,7 @@ impl Blocks {
             verbosity: props.verbosity,
         };
         self.lay_out_assignment(session, ctx);
-        self.lay_out_turns(session, ctx, props.clock_secs);
+        self.lay_out_turns(session, ctx, props.clock_secs, &mut code.turns);
         self.lay_out_error(session, ctx.width);
         self.entries(session)
     }
@@ -185,9 +207,17 @@ impl Blocks {
             .map(|(of, block)| (of, Block::new(block, ctx.width)));
     }
 
-    fn lay_out_turns(&mut self, session: &Session, ctx: RenderContext<'_>, clock: Option<i64>) {
+    fn lay_out_turns(
+        &mut self,
+        session: &Session,
+        ctx: RenderContext<'_>,
+        clock: Option<i64>,
+        code: &mut HashMap<TurnId, HighlightCache>,
+    ) {
         let live_shell_output = tool_progress_output(session, clock);
         let mut cached = std::mem::take(&mut self.turns).into_iter();
+        // Only the turns the Session still holds keep their code.
+        let mut earlier = std::mem::take(code);
         self.turns = session
             .turns()
             .iter()
@@ -196,14 +226,19 @@ impl Blocks {
                     thinking_tick: turn_tick(turn, ctx.thinking_tick),
                     ..ctx
                 };
-                cached
+                let mut highlighted = earlier.remove(&turn.id()).unwrap_or_default();
+                let laid = cached
                     .next()
                     .filter(|cached| {
                         cached.turn.as_ref().is_some_and(|of| Arc::ptr_eq(of, turn))
                             && cached.tick == ctx.thinking_tick
                             && !turn_reads_shell_output(turn, &live_shell_output)
                     })
-                    .unwrap_or_else(|| CachedTurn::new(turn, ctx, &live_shell_output))
+                    .unwrap_or_else(|| {
+                        CachedTurn::new(turn, ctx, &live_shell_output, &mut highlighted)
+                    });
+                code.insert(turn.id(), highlighted);
+                laid
             })
             .collect();
     }
