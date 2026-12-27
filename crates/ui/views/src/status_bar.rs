@@ -267,7 +267,10 @@ mod tests {
 
         assert_eq!(
             wide(&mut bar),
-            format!("  gpt-5{}520 (52%) · ↑500 ↓20 · ⟳0 · $0.42", " ".repeat(39)),
+            format!(
+                "  gpt-5{}520 (52%) · ↑500 ↓20 · ⟳0 (0.0%) · $0.42",
+                " ".repeat(32)
+            ),
             "the usage ends one cell from the right edge"
         );
         assert_eq!(wide(&mut bar), wide(&mut bar), "a second draw is the same");
