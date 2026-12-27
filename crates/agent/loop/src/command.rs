@@ -29,6 +29,8 @@ pub enum Command {
     Deliver(Message),
     /// Persist state and shut the agent down gracefully.
     Shutdown,
+    /// A terminal follow owns the strong reference until it disconnects.
+    PlanReviews(std::sync::Weak<()>),
 }
 
 impl Command {

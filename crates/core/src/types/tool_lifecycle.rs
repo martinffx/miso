@@ -15,6 +15,7 @@ use super::tool_item::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum QuestionLifecycle {
     Asked,
+    PlanReview(super::PlanReview),
     Answered(crate::tool::ToolResult),
     Withdrawn(crate::tool::ToolResult),
 }
@@ -23,7 +24,7 @@ impl QuestionLifecycle {
     fn status(&self) -> ToolItemStatus {
         match self {
             // A waiting question is in progress as far as the rest of the system can tell.
-            Self::Asked => ToolItemStatus::Running,
+            Self::Asked | Self::PlanReview(_) => ToolItemStatus::Running,
             Self::Answered(_) => ToolItemStatus::Completed,
             Self::Withdrawn(result) => ToolItemLifecycle::settled_status(result),
         }
@@ -34,7 +35,7 @@ impl QuestionLifecycle {
     fn result_agrees(&self) -> bool {
         use crate::tool::ToolStatus;
         match self {
-            Self::Asked => true,
+            Self::Asked | Self::PlanReview(_) => true,
             Self::Answered(result) => result.status() == ToolStatus::Completed,
             Self::Withdrawn(result) => {
                 matches!(
@@ -47,7 +48,7 @@ impl QuestionLifecycle {
 
     fn result(&self) -> Option<&crate::tool::ToolResult> {
         match self {
-            Self::Asked => None,
+            Self::Asked | Self::PlanReview(_) => None,
             Self::Answered(result) | Self::Withdrawn(result) => Some(result),
         }
     }
@@ -57,10 +58,13 @@ impl QuestionLifecycle {
     fn settled(&self, result: crate::tool::ToolResult) -> Result<Self, String> {
         use crate::tool::ToolStatus;
         match (self, result.status()) {
-            (Self::Asked, ToolStatus::Completed) => Ok(Self::Answered(result)),
-            (Self::Asked, ToolStatus::Cancelled | ToolStatus::Interrupted) => {
-                Ok(Self::Withdrawn(result))
+            (Self::Asked | Self::PlanReview(_), ToolStatus::Completed) => {
+                Ok(Self::Answered(result))
             }
+            (
+                Self::Asked | Self::PlanReview(_),
+                ToolStatus::Cancelled | ToolStatus::Interrupted,
+            ) => Ok(Self::Withdrawn(result)),
             _ => Err("a question can only be answered or withdrawn while it is asked".into()),
         }
     }
@@ -97,7 +101,18 @@ impl ToolLifecycle {
     }
 
     pub(super) fn is_asked(&self) -> bool {
-        matches!(self, Self::Question(QuestionLifecycle::Asked))
+        matches!(
+            self,
+            Self::Question(QuestionLifecycle::Asked | QuestionLifecycle::PlanReview(_))
+        )
+    }
+
+    pub(super) fn plan_review(&self) -> Option<&super::PlanReview> {
+        if let Self::Question(QuestionLifecycle::PlanReview(review)) = self {
+            Some(review)
+        } else {
+            None
+        }
     }
 
     pub(super) fn status(&self) -> ToolItemStatus {
@@ -160,7 +175,7 @@ impl ToolLifecycle {
     pub(super) fn is_open(&self) -> bool {
         match self {
             Self::Exec(lifecycle) => lifecycle.is_open(),
-            Self::Question(lifecycle) => matches!(lifecycle, QuestionLifecycle::Asked),
+            Self::Question(_) => self.is_asked(),
         }
     }
 
@@ -174,7 +189,9 @@ impl ToolLifecycle {
     fn exec(&self) -> Result<&ToolItemLifecycle, ToolItemUpdateError> {
         match self {
             Self::Exec(lifecycle) => Ok(lifecycle),
-            Self::Question(QuestionLifecycle::Asked) => Err(ToolItemUpdateError::RunningToolItem),
+            Self::Question(QuestionLifecycle::Asked | QuestionLifecycle::PlanReview(_)) => {
+                Err(ToolItemUpdateError::RunningToolItem)
+            }
             Self::Question(_) => Err(ToolItemUpdateError::TerminalToolItem),
         }
     }

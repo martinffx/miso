@@ -182,6 +182,32 @@ impl Session {
         })
     }
 
+    pub fn request_plan_review(
+        &self,
+        review: super::PlanReview,
+    ) -> Result<Decided<()>, ToolItemUpdateError> {
+        if self
+            .pending_plan_review()
+            .is_some_and(|r| r.tool_item_id != review.tool_item_id)
+        {
+            return Err(ToolItemUpdateError::InvalidToolStatus);
+        }
+        self.change_provider_tool(review.tool_item_id, |tool| {
+            if tool.name() != "plan" {
+                return Err(ToolItemUpdateError::InvalidToolStatus);
+            }
+            if tool.lifecycle.plan_review().is_none() {
+                tool.lifecycle.asked()?;
+            }
+            Ok(with_lifecycle(
+                tool,
+                ToolLifecycle::Question(super::tool_lifecycle::QuestionLifecycle::PlanReview(
+                    review,
+                )),
+            ))
+        })
+    }
+
     /// Records a completed `question` call as waiting for the user. A question never runs.
     pub fn ask_provider_question(&self, id: ItemId) -> Result<Decided<()>, ToolItemUpdateError> {
         self.change_provider_tool(id, |tool| {

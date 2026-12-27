@@ -89,7 +89,7 @@ impl ClientApp {
             daemon_version: _,
             opened,
             mut snapshot,
-        } = Client::open_session(&target, &open).map_err(io::Error::other)?;
+        } = Client::open_with_plan_reviews(&target, &open, true).map_err(io::Error::other)?;
         if let Standing::Other(version) = standing {
             // A notice, shown where the Agent's other one-line errors are.
             let off = if yolo {
@@ -264,7 +264,7 @@ impl DaemonConnection for Link {
 
     /// Blocks the frame while it connects, starting a Daemon if none is listening.
     fn reconnect(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
-        match Client::open_session(&self.target, open) {
+        match Client::open_with_plan_reviews(&self.target, open, true) {
             Ok(seated) => {
                 *self.client() = seated.client;
                 Ok((*seated.snapshot, Some(seated.daemon_version)))

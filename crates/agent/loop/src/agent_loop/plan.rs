@@ -8,6 +8,7 @@ use miso_core::types::ItemId;
 use miso_session::{LiveSession, PlanFile};
 use miso_tools::PlanAction;
 use std::io;
+pub(super) mod review;
 
 /// Apply the actions in provider start order, checking the live Mode after every change.
 pub(super) fn drain<P>(
@@ -34,6 +35,34 @@ fn handle<P>(
     action: Result<PlanAction, ToolError>,
     env: &ClientEnv,
 ) -> Result<(), AgentError> {
+    let action = if choice.mode().id() == "plan" && live.session().pending_plan_review().is_some() {
+        Err(ToolError::failure(
+            "review_pending",
+            "A plan review is already waiting",
+        ))
+    } else {
+        action
+    };
+    if choice.mode().id() == "plan" && matches!(action, Ok(PlanAction::RequestApproval {})) {
+        match review::snapshot(live, id, env, choice.supports_review()) {
+            Ok(review) => {
+                live.change(|draft| draft.apply_decider(|s| s.request_plan_review(review)))?;
+                return Ok(());
+            }
+            Err(error) => {
+                return live
+                    .change(|draft| {
+                        draft.apply_decider(|s| {
+                            s.settle_provider_tool(
+                                id,
+                                ToolResult::from_execution(Err(error), false),
+                            )
+                        })
+                    })
+                    .map_err(Into::into);
+            }
+        }
+    }
     let started = action.is_ok();
     if let Ok(action) = &action {
         let request =

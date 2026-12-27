@@ -314,7 +314,12 @@ impl<'a> Serving<'a> {
         };
         // A failed attach leaves the Client with no follow, not a stale one.
         self.follow = None;
-        let (result, follow) = attach::attach(attached).await?;
+        let (result, mut follow) = attach::attach(attached).await?;
+        if params.plan_reviews {
+            let seat = std::sync::Arc::new(());
+            let _ = attached.send(Command::PlanReviews(std::sync::Arc::downgrade(&seat)));
+            follow.plan_reviews = Some(seat);
+        }
         self.follow = Some(follow);
         Ok(result)
     }
@@ -405,6 +410,16 @@ impl<'a> Serving<'a> {
         };
         if let Some(reply) = self.answered.get(&id) {
             return Some(reply_message(id, reply.clone()));
+        }
+        if matches!(action, Action::PlanDecision { .. })
+            && (session_id != attached.session_id()
+                || self
+                    .follow
+                    .as_ref()
+                    .and_then(|f| f.plan_reviews.as_ref())
+                    .is_none())
+        {
+            return Some(not_live(id));
         }
         if session_id == attached.session_id() && is_clear(&action, attached) {
             let reply = start_new(attached).await;

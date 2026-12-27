@@ -769,6 +769,7 @@ async fn a_session_resumed_after_the_trust_answer_on_the_same_connection_is_trus
     let temporary = client.open(OpenStart::New).await;
     let attached = client
         .call(ClientCall::Attach(AttachParams {
+            plan_reviews: false,
             session_id: temporary,
         }))
         .await;

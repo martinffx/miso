@@ -24,6 +24,7 @@ impl Session {
             .asked_questions()
             .into_iter()
             .map(|(id, _)| id)
+            .chain(self.plan_review().map(|r| r.tool_item_id))
             .collect();
         self.turns.iter().any(|turn| match &**turn {
             Turn::User(user) => matches!(

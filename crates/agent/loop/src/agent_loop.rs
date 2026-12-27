@@ -595,6 +595,10 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 Next::Continue
             }
             cmd = command_rx.recv() => match cmd {
+                Some(Command::PlanReviews(seat)) => {
+                    state.choice.attach_terminal(seat);
+                    Next::Continue
+                }
                 Some(Command::Reload(root_reload)) => {
                     reload::apply(role, live, state, *root_reload, stage, command_rx).await?
                 }

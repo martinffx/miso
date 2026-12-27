@@ -312,6 +312,7 @@ fn lagged_attaches_again_and_the_snapshot_replaces_the_copy() {
     assert_eq!(
         attach.call,
         ClientCall::Attach(AttachParams {
+            plan_reviews: true,
             session_id: rig.root
         })
     );

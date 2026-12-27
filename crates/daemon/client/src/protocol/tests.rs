@@ -77,7 +77,10 @@ async fn every_client_message_round_trips_through_the_codec() {
             cwd: "/work".into(),
             env: BTreeMap::new(),
         })),
-        message(ClientCall::Attach(AttachParams { session_id })),
+        message(ClientCall::Attach(AttachParams {
+            plan_reviews: false,
+            session_id,
+        })),
         message(ClientCall::Request(RequestParams {
             session_id,
             action: Action::Cancel {
@@ -570,7 +573,10 @@ fn the_method_list_matches_the_calls() {
             cwd: "/".into(),
             env: BTreeMap::new(),
         }),
-        ClientCall::Attach(AttachParams { session_id: id }),
+        ClientCall::Attach(AttachParams {
+            plan_reviews: false,
+            session_id: id,
+        }),
         ClientCall::Request(RequestParams {
             session_id: id,
             action: Action::SetMode(String::new()),
@@ -900,4 +906,26 @@ fn a_snapshot_without_a_sandbox_status_omits_the_field_and_reads_back_without_on
     assert!(line.get("sandbox").is_none(), "{line}");
     let read: Snapshot = serde_json::from_value(line).unwrap();
     assert_eq!(read.sandbox, None);
+}
+
+#[test]
+fn plan_decisions_round_trip() {
+    use miso_core::types::PlanDecision;
+    for decision in [
+        PlanDecision::Dismiss,
+        PlanDecision::Feedback("edit".into()),
+        PlanDecision::BuildHere,
+        PlanDecision::BuildFresh,
+    ] {
+        let call = message(ClientCall::Request(RequestParams {
+            session_id: Uuid::new_v4(),
+            action: Action::PlanDecision {
+                session_id: Uuid::new_v4(),
+                review_id: Uuid::new_v4(),
+                decision,
+            },
+        }));
+        let line = serde_json::to_string(&call).unwrap();
+        assert_eq!(ClientMessage::parse(&line).unwrap(), call);
+    }
 }

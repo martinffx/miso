@@ -414,6 +414,7 @@ impl Conn {
         assert_eq!(
             call,
             ClientCall::Attach(AttachParams {
+                plan_reviews: false,
                 session_id: self.session.id()
             })
         );
