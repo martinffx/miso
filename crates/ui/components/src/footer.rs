@@ -20,8 +20,8 @@ use miso_core::view_state::{EXIT_CONFIRMATION_WINDOW, ExitConfirmation};
 
 /// The Status Bar for a row `width` cells wide: the model's own name (the Model ID's last `/`
 /// segment) and git on the left, the usage right-aligned. When both don't fit, the least useful
-/// parts go first (input/output totals, diff stat, cached tokens, cost, branch), then the model
-/// is shortened with `…`; the Context Fill stays.
+/// parts go first (cache hit ratio, input/output totals, diff stat, cached tokens, cost, branch),
+/// then the model is shortened with `…`; the Context Fill stays.
 pub fn status_bar_line(
     model: &str,
     git: Option<&GitSnapshot>,
@@ -30,8 +30,9 @@ pub fn status_bar_line(
     width: u16,
 ) -> Line<'static> {
     let mut parts = StatusParts::new(model, git, usage, theme);
-    parts.fit(usize::from(width));
-    parts.into_line(usize::from(width), theme)
+    let width = usize::from(width);
+    parts.fit(width, usage.tokens);
+    parts.into_line(width, theme)
 }
 
 /// Spaces kept between the left and right sides, and after the right side.
@@ -113,7 +114,21 @@ impl StatusParts {
     }
 
     /// Drops parts in order until the row fits, then cuts the model name.
-    fn fit(&mut self, width: usize) {
+    fn fit(&mut self, width: usize, tokens: TokenCounts) {
+        // The hit ratio gets only the space left over when every part fits.
+        let spare = width.saturating_sub(self.left_width() + self.right_width());
+        if spare > 0
+            && tokens.input > 0
+            && let Some(cached) = &mut self.cached
+        {
+            let input = u128::from(tokens.input);
+            let tenths = (u128::from(tokens.cached) * 1_000 + input / 2) / input;
+            let suffix = format!(" ({}.{}%)", tenths / 10, tenths % 10);
+            if suffix.len() <= spare {
+                cached.content.to_mut().push_str(&suffix);
+            }
+            return;
+        }
         let steps: [fn(&mut Self); 5] = [
             |parts| parts.totals = None,
             |parts| parts.diff = None,
@@ -506,8 +521,8 @@ mod tests {
         assert_eq!(
             row,
             format!(
-                "  gpt-5   ⎇ main  (+3,-1){}72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42 ",
-                " ".repeat(12)
+                "  gpt-5   ⎇ main  (+3,-1){}72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k (65.0%) · $0.42 ",
+                " ".repeat(4)
             )
         );
         assert_eq!(
@@ -520,7 +535,22 @@ mod tests {
     #[test]
     fn status_bar_shows_used_tokens_without_a_window() {
         let usage = with_window(usage(12_300, 8_000, 4_100, 420_000), 72_400, None);
-        assert!(bar(&usage, 80).ends_with("  72.4k · ↑12.3k ↓4.1k · ⟳8.0k · $0.42 "));
+        assert!(bar(&usage, 80).ends_with("  72.4k · ↑12.3k ↓4.1k · ⟳8.0k (65.0%) · $0.42 "));
+    }
+
+    #[test]
+    fn the_cache_hit_ratio_uses_unabridged_input_and_rounds_to_one_decimal() {
+        for (input, cached, expected) in [
+            (101_500_000, 99_200_000, "⟳99.2M (97.7%)"),
+            (1_999, 1_000, "⟳1.0k (50.0%)"),
+            (3, 2, "⟳2 (66.7%)"),
+            (100, 0, "⟳0 (0.0%)"),
+            (u64::MAX, u64::MAX, "⟳18446744073709.5M (100.0%)"),
+            (0, 0, "⟳0"),
+        ] {
+            let row = bar(&usage(input, cached, 20, 0), 120);
+            assert!(row.ends_with(&format!(" · {expected} · $0.00 ")), "{row}");
+        }
     }
 
     #[test]
@@ -534,7 +564,7 @@ mod tests {
             &UiTheme::default(),
             30,
         ));
-        assert_eq!(row, "  gpt-5         ↑100 ↓20 · ⟳0 ");
+        assert_eq!(row, "  gpt-5  ↑100 ↓20 · ⟳0 (0.0%) ");
     }
 
     #[test]
