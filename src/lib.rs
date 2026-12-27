@@ -7,8 +7,7 @@ pub mod app;
 pub mod auth {
     #[cfg(test)]
     pub(crate) use miso_core::config::{OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
-    pub(crate) use miso_core::credentials::{CredentialStatus, Readiness};
-    pub(crate) use miso_provider_http::credential_status;
+    pub(crate) use miso_core::credentials::CredentialStatus;
     pub use miso_provider_http::{
         AuthError, AuthRecord, AuthStore, OAuthCredentials, ResolvedAuth, SecretValue,
         auth_store_path, load_auth_store, load_auth_store_for, remove_auth_records,
@@ -24,7 +23,7 @@ pub(crate) mod client {
     #[cfg(test)]
     pub(crate) use miso_client::Launcher;
     pub(crate) use miso_client::{
-        Client, ConnectError, DetachedDaemon, Inbound, Receiving, Seated, Sending, shutdown_daemon,
+        Client, ConnectError, DetachedDaemon, Inbound, Receiving, Seated, Sending,
     };
     pub(crate) mod hello {
         pub(crate) use miso_client::{Standing, Target};
@@ -32,10 +31,6 @@ pub(crate) mod client {
 }
 pub(crate) use miso_core::command;
 pub use miso_core::config;
-pub mod daemon;
-pub(crate) use miso_core::file_search;
-pub(crate) use miso_core::fs_private;
-pub(crate) use miso_core::git_snapshot;
 pub use miso_core::identity;
 pub(crate) use miso_core::input_limits;
 pub use miso_core::instructions;
@@ -47,27 +42,21 @@ pub use miso_core::project;
 pub use miso_core::prompt;
 pub(crate) mod protocol {
     pub(crate) use miso_client::{
-        AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, HelloResult,
-        MAX_LINE_BYTES, MAX_TITLE_CHARS, OpenParams, OpenStart, Opened, Reader, ReloadParams,
-        RequestParams, RpcError, SandboxBackend, SandboxStatus, SendError, ServerError,
-        ServerMessage, ServerResult, SessionEntry, SessionsParams, Snapshot, Unfollowable, Update,
-        Writer, progress,
+        AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, MAX_TITLE_CHARS,
+        OpenParams, OpenStart, RequestParams, RpcError, SandboxStatus, ServerError, ServerMessage,
+        ServerResult, SessionEntry, Snapshot, Unfollowable, Update,
     };
     #[cfg(test)]
-    pub(crate) use miso_client::{
-        FilesParams, GitParams, HelloParams, Incoming, ShutdownParams, test_build_id,
-    };
+    pub(crate) use miso_client::{HelloResult, Opened, SandboxBackend, SessionsParams};
+    #[cfg(test)]
+    pub(crate) use miso_client::{Incoming, test_build_id};
 }
-pub mod provider;
 pub mod session_store {
     #[cfg(test)]
     pub(crate) use miso_session::test_origin;
     pub use miso_session::{SessionStore, SessionStoreError};
     pub(crate) mod log {
         pub(crate) use miso_core::session_log::{LogLine, Seq};
-        #[cfg(test)]
-        pub(crate) use miso_session::seed_log;
-        pub(crate) use miso_session::{LogError, read_log};
     }
 }
 pub use miso_core::skills;

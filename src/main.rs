@@ -57,7 +57,7 @@ enum Launch {
         yolo: bool,
     },
     /// The Daemon, holding its instance lock.
-    Daemon(miso::daemon::InstanceLock),
+    Daemon(miso_daemon::InstanceLock),
     /// An ACP agent on stdio, for an editor.
     Acp,
 }
@@ -157,7 +157,7 @@ fn init_tracing(config: &miso::config::Config, command: &miso::cli::Command) {
 
     let layer = fmt::layer().with_writer(non_blocking).with_ansi(false);
     let layer = layer
-        .event_format(miso::daemon::log_tag::Tagged::new(match command {
+        .event_format(miso_daemon::Tagged::new(match command {
             miso::cli::Command::Daemon => "daemon",
             miso::cli::Command::Acp => "acp",
             _ => "tui",
@@ -226,7 +226,7 @@ fn run() -> std::io::Result<()> {
             yolo: *yolo,
         }),
         miso::cli::Command::Daemon => Plan::Launch(Launch::Daemon(
-            miso::daemon::acquire_lock().inspect_err(|e| {
+            miso_daemon::acquire_lock().inspect_err(|e| {
                 init_tracing(&miso::config::Config::default(), &command);
                 tracing::error!(error = %e, "could not take the daemon instance lock");
             })?,
@@ -412,7 +412,7 @@ fn run_acp(
 
 /// Runs `miso daemon`: the Agent daemon in the foreground, until it idles out or is signalled.
 fn run_daemon(
-    lock: miso::daemon::InstanceLock,
+    lock: miso_daemon::InstanceLock,
     config: miso::config::Config,
     prompt_modes: miso::prompt::PromptModeRegistry,
     config_path: std::path::PathBuf,
@@ -428,9 +428,9 @@ fn run_daemon(
     let stopped = runtime.block_on(async {
         let models = build_model_catalog(&config);
         miso::model_catalog::fetch::spawn_refresh(models.clone());
-        miso::daemon::run_foreground(
+        miso_daemon::run_foreground(
             &lock,
-            miso::daemon::DaemonInputs {
+            miso_daemon::DaemonInputs {
                 config,
                 prompt_modes,
                 auth_path,
@@ -450,7 +450,7 @@ fn run_daemon(
     // and does not wait for it.
     miso::mcp::stop_all_servers();
     let stopped = stopped.inspect_err(|e| tracing::error!(error = %e, "daemon failed"));
-    if let Ok(miso::daemon::Stop::Signal(signal)) = stopped {
+    if let Ok(miso_daemon::Stop::Signal(signal)) = stopped {
         // A crash-only stop: no drain, no waiting for the runtime's tasks. `lock` stays held
         // until the process is gone.
         flush_tracing();
@@ -459,7 +459,7 @@ fn run_daemon(
     // Idle exit or failure: the Daemon no longer serves, so free the lock now for the next one
     // rather than after the runtime ends.
     drop(lock);
-    miso::daemon::end_runtime(runtime);
+    miso_daemon::end_runtime(runtime);
     stopped.map(drop)
 }
 
