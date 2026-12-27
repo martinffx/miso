@@ -3,9 +3,10 @@
 
 use super::event::SessionEvent;
 use super::*;
+use crate::config::ModelId;
 use crate::identity::Same;
 use crate::provider::types::{MicroUsd, TokenCounts};
-use crate::types::apply_certain_decider;
+use crate::types::{apply_certain_decider, apply_decider};
 
 fn call(input: u64, output: u64, cost: CallCost) -> CallUsage {
     CallUsage {
@@ -22,8 +23,16 @@ fn call(input: u64, output: u64, cost: CallCost) -> CallUsage {
     }
 }
 
+fn model(id: &str) -> ModelId {
+    id.parse().unwrap()
+}
+
 fn recorded(session: &mut Session, usage: CallUsage) -> Vec<SessionEvent> {
-    let decided = session.record_usage(usage);
+    recorded_on(session, "openai/gpt-a", usage)
+}
+
+fn recorded_on(session: &mut Session, id: &str, usage: CallUsage) -> Vec<SessionEvent> {
+    let decided = session.record_usage(&model(id), usage);
     let events = decided.events.clone();
     *session = events
         .iter()
@@ -38,7 +47,14 @@ fn record_usage_emits_usage_recorded_and_the_fold_updates_the_totals() {
 
     let events = recorded(&mut session, usage);
 
-    assert_eq!(events, [SessionEvent::UsageRecorded { usage }]);
+    assert_eq!(
+        events,
+        [SessionEvent::UsageRecorded {
+            usage,
+            model: Some(model("openai/gpt-a")),
+        }]
+    );
+    assert_eq!(session.usage().by_model[0].tokens, usage.tokens);
     assert_eq!(session.usage().tokens, usage.tokens);
     assert_eq!(session.usage().cost, MicroUsd(300));
     assert_eq!(session.usage().context_percent(), Some(12));
@@ -53,7 +69,7 @@ fn usage_absorbed_adds_totals_and_leaves_last_call_unchanged() {
     );
     let last_call = session.usage().last_call;
     let mut child = SessionUsage::default();
-    child.record(call(5_000, 900, CallCost::Unknown));
+    child.record(call(5_000, 900, CallCost::Unknown), None);
 
     let next = session
         .update(&SessionEvent::UsageAbsorbed { usage: child })
@@ -82,7 +98,7 @@ fn a_session_with_usage_round_trips_through_raw_session() {
     let mut session = Session::default();
     recorded(&mut session, call(100, 20, CallCost::Billed(MicroUsd(300))));
     let mut child = SessionUsage::default();
-    child.record(call(5, 5, CallCost::Unknown));
+    child.record(call(5, 5, CallCost::Unknown), Some(&model("openai/gpt-b")));
     session = session
         .update(&SessionEvent::UsageAbsorbed { usage: child })
         .unwrap();
@@ -119,14 +135,17 @@ fn the_usage_events_keep_their_logged_shape() {
         },
     };
     let mut child = SessionUsage::default();
-    child.record(usage);
-    child.record(CallUsage {
-        cost: CallCost::Unknown,
-        ..usage
-    });
+    child.record(usage, None);
+    child.record(
+        CallUsage {
+            cost: CallCost::Unknown,
+            ..usage
+        },
+        None,
+    );
 
     assert_eq!(
-        serde_json::to_value(SessionEvent::UsageRecorded { usage }).unwrap(),
+        serde_json::to_value(SessionEvent::UsageRecorded { usage, model: None }).unwrap(),
         serde_json::json!({
             "type": "UsageRecorded",
             "usage": {
@@ -155,7 +174,7 @@ fn a_decider_result_applies_through_the_draft() {
     let mut session = Session::default();
 
     apply_certain_decider(&mut session, |s| {
-        s.record_usage(call(1, 1, CallCost::Unknown))
+        s.record_usage(&model("openai/gpt-a"), call(1, 1, CallCost::Unknown))
     });
 
     assert!(session.usage().cost_incomplete);
@@ -230,4 +249,80 @@ fn importing_the_same_child_twice_absorbs_once() {
 
     assert!(second.events.is_empty());
     assert_eq!(parent.usage().tokens.input, 5_000);
+}
+
+#[test]
+fn a_recorded_model_is_logged_and_an_old_line_without_one_still_loads() {
+    let usage = call(1, 2, CallCost::Billed(MicroUsd(3)));
+    let event = SessionEvent::UsageRecorded {
+        usage,
+        model: Some(model("openai/gpt-a")),
+    };
+    let mut json = serde_json::to_value(&event).unwrap();
+    assert_eq!(json["model"], "openai/gpt-a");
+
+    json.as_object_mut().unwrap().remove("model");
+    assert_eq!(
+        serde_json::from_value::<SessionEvent>(json).unwrap(),
+        SessionEvent::UsageRecorded { usage, model: None }
+    );
+}
+
+/// `(model, input tokens, cost)` for each row.
+fn rows(usage: &SessionUsage) -> Vec<(String, u64, u64)> {
+    usage
+        .by_model
+        .iter()
+        .map(|row| (row.model.to_string(), row.tokens.input, row.cost.0))
+        .collect()
+}
+
+#[test]
+fn a_second_assignment_adds_only_what_each_model_gained_in_it() {
+    let billed = |input| call(input, 1, CallCost::Billed(MicroUsd(input * 10)));
+    let mut parent = Session::default();
+    let mut child = settled_child(&parent, &[]);
+    child = child
+        .update(&SessionEvent::UsageRecorded {
+            usage: billed(100),
+            model: Some(model("openai/gpt-a")),
+        })
+        .unwrap();
+    recorded_on(&mut child, "openai/gpt-b", billed(7));
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&child));
+
+    apply_decider(&mut child, |s| s.open_assignment()).unwrap();
+    recorded_on(&mut child, "openai/gpt-b", billed(20));
+    recorded_on(&mut child, "openai/gpt-c", billed(30));
+    apply_decider(&mut child, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "again".into(),
+        })
+    })
+    .unwrap();
+    let decided = parent.import_child_result(&child);
+    let gained = decided
+        .events
+        .iter()
+        .find_map(|event| match event {
+            SessionEvent::UsageAbsorbed { usage } => Some(rows(usage)),
+            _ => None,
+        })
+        .unwrap();
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&child));
+
+    let row = |id: &str, input, cost| (id.to_string(), input, cost);
+    assert_eq!(
+        gained,
+        [row("openai/gpt-b", 20, 200), row("openai/gpt-c", 30, 300)]
+    );
+    assert_eq!(
+        rows(parent.usage()),
+        [
+            row("openai/gpt-a", 100, 1_000),
+            row("openai/gpt-b", 27, 270),
+            row("openai/gpt-c", 30, 300)
+        ]
+    );
+    assert_eq!(parent.usage().unattributed(), None);
 }

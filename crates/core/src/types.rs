@@ -56,7 +56,9 @@ pub use live::LiveChange;
 pub use live::{LiveState, McpServerState, McpState, McpStatus};
 pub use settings::{CallSettings, Effort};
 pub use text::Text;
-pub use usage::{CallCost, CallUsage, ContextFill, SessionUsage, TurnOutput};
+pub use usage::{
+    CallCost, CallUsage, ContextFill, ModelUsage, SessionUsage, TurnOutput, UnattributedUsage,
+};
 pub use user_turn::Accumulation;
 pub use user_turn::{
     RestoredUserTurn, SkillRequest, UserItem, UserMessage, UserTurn, UserTurnStatus,

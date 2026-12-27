@@ -61,7 +61,7 @@ struct DurableParts<'a> {
     kind: &'a SessionKind,
     id: Uuid,
     todos: &'a imbl::Vector<crate::todo::TodoItem>,
-    usage: SessionUsage,
+    usage: &'a SessionUsage,
     turns: &'a imbl::Vector<Arc<Turn>>,
     streaming: Option<(usize, &'a AssistantTurn)>,
 }
@@ -106,7 +106,7 @@ impl Session {
             kind: parts.kind.clone(),
             id: parts.id,
             todos: parts.todos.clone(),
-            usage: parts.usage,
+            usage: parts.usage.clone(),
             turns,
             intake: self.intake.clone(),
             settings: self.settings.clone(),
@@ -136,7 +136,7 @@ impl Session {
             kind,
             id: *id,
             todos,
-            usage: *usage,
+            usage,
             turns,
             streaming,
         }

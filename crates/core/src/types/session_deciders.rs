@@ -15,7 +15,7 @@ use super::decider::Decided;
 use super::delegation::AlreadySettled;
 use super::event::{ApplyError, SessionDraft, SessionEvent, SessionField, is_logged};
 use super::{
-    CallSettings, CallUsage, DelegatedResultTurn, Effort, OpenError, ResultAttribution,
+    CallSettings, CallUsage, DelegatedResultTurn, Effort, ModelUsage, OpenError, ResultAttribution,
     ResultDeliveryState, RunOutcome, Session, SessionKind, SessionUsage, SessionValidationError,
     SettleError, Turn, TurnHeader, TurnId,
 };
@@ -58,25 +58,43 @@ pub(super) fn open_kind(
 
 /// What `total` gained since `baseline`, both cumulative totals of one Session. `last_call` is
 /// dropped: the delta has none. A cost flagged incomplete before the baseline was absorbed
-/// already, so only a flag raised since counts.
+/// already, so only a flag raised since counts. Each model's row follows the same rules, and one
+/// that gained nothing is dropped.
 fn usage_since(total: &SessionUsage, baseline: &SessionUsage) -> SessionUsage {
     SessionUsage {
-        tokens: TokenCounts {
-            input: total.tokens.input.saturating_sub(baseline.tokens.input),
-            cached: total.tokens.cached.saturating_sub(baseline.tokens.cached),
-            output: total.tokens.output.saturating_sub(baseline.tokens.output),
-        },
+        tokens: total.tokens.saturating_sub(baseline.tokens),
         cost: MicroUsd(total.cost.0.saturating_sub(baseline.cost.0)),
         cost_incomplete: total.cost_incomplete && !baseline.cost_incomplete,
         last_call: None,
+        by_model: total
+            .by_model
+            .iter()
+            .filter_map(|row| row_since(row, &baseline.by_model))
+            .collect(),
     }
+}
+
+fn row_since(total: &ModelUsage, baseline: &imbl::Vector<ModelUsage>) -> Option<ModelUsage> {
+    let Some(before) = baseline.iter().find(|row| row.model == total.model) else {
+        return Some(total.clone());
+    };
+    let gained = ModelUsage {
+        model: total.model.clone(),
+        tokens: total.tokens.saturating_sub(before.tokens),
+        cost: MicroUsd(total.cost.0.saturating_sub(before.cost.0)),
+        cost_incomplete: total.cost_incomplete && !before.cost_incomplete,
+    };
+    (gained.tokens != TokenCounts::default()
+        || gained.cost != MicroUsd::default()
+        || gained.cost_incomplete)
+        .then_some(gained)
 }
 
 impl Session {
     /// Session Usage plus what each running Subagent has spent in its open Assignment so far. A
     /// settled Assignment is already absorbed, so it adds nothing here.
     pub fn usage_with_running_subagents(&self) -> SessionUsage {
-        let mut total = self.usage;
+        let mut total = self.usage.clone();
         for (_, child) in self.live().children() {
             if let Some(open) = child.delegation().filter(|d| !d.is_settled()) {
                 total.absorb(usage_since(child.usage(), &open.start().usage));
@@ -116,7 +134,7 @@ impl Session {
         // Opening on a copy of the kind is the check; the event applies the same change.
         open_kind(
             &mut self.kind.clone(),
-            self.usage,
+            self.usage.clone(),
             self.assistant_turn_count(),
         )?;
         Ok(Decided::new(
@@ -319,8 +337,9 @@ impl Session {
 
     /// Records one Provider Call's usage in the Session's totals. Every call that reports usage
     /// is recorded, so this never decides nothing.
-    pub fn record_usage(&self, usage: CallUsage) -> Decided<()> {
-        Decided::new((), vec![SessionEvent::UsageRecorded { usage }])
+    pub fn record_usage(&self, model: &ModelId, usage: CallUsage) -> Decided<()> {
+        let model = Some(model.clone());
+        Decided::new((), vec![SessionEvent::UsageRecorded { usage, model }])
     }
 
     /// Adds shell rules, skipping ones already present. Refused on a Delegated Session, and when

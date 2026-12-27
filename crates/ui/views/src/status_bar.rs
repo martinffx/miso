@@ -173,7 +173,9 @@ mod tests {
             billed.0 = micro_usd;
             call.cost = CallCost::Billed(billed);
             let mut session = self._fixture.live.session().clone();
-            apply_certain_decider(&mut session, |session| session.record_usage(call));
+            apply_certain_decider(&mut session, |session| {
+                session.record_usage(&"openai/gpt-a".parse::<ModelId>().unwrap(), call)
+            });
             self._fixture.publish(&session);
             let mut store = self.store.borrow_mut();
             store.drain_inbound();
@@ -286,19 +288,22 @@ mod tests {
 
         let mut child = child_with_outcome(agent._fixture.live.session(), "general", None);
         apply_certain_decider(&mut child, |s| {
-            s.record_usage(CallUsage {
-                tokens: {
-                    let mut tokens = SessionUsage::default().tokens;
-                    tokens.input = 1_000;
-                    tokens.output = 100;
-                    tokens
+            s.record_usage(
+                &"openai/gpt-a".parse::<ModelId>().unwrap(),
+                CallUsage {
+                    tokens: {
+                        let mut tokens = SessionUsage::default().tokens;
+                        tokens.input = 1_000;
+                        tokens.output = 100;
+                        tokens
+                    },
+                    cost: CallCost::Billed(miso_core::provider::types::MicroUsd(2_000_000)),
+                    context: ContextFill {
+                        used: 1_100,
+                        window: None,
+                    },
                 },
-                cost: CallCost::Billed(miso_core::provider::types::MicroUsd(2_000_000)),
-                context: ContextFill {
-                    used: 1_100,
-                    window: None,
-                },
-            })
+            )
         });
         {
             let mut store = agent.store.borrow_mut();
