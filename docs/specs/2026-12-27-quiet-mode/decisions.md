@@ -35,3 +35,9 @@
 - **Answer** — Check for level changes on Transcript events as well as draw and exit. Document when opening detail holds a view at the bottom.
 - **Why** — The Runtime batches input. Three Ctrl+O presses before a draw return to the original level and can leave both panes open.
 - **Source** — `feat/verbose-quite`, batch 2 review.
+
+## Review — Documentation search blocked by screening
+
+- **Answer** — Discard the interrupted review and restart from the full branch diff. Trace changed symbols and callers with screened commands.
+- **Why** — The scanner stopped a broad documentation search. The interrupted review cannot provide evidence for publication.
+- **Source** — `feat/verbose-quite`, review restart.
