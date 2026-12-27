@@ -1,4 +1,4 @@
-use crate::config::{DirectoryTrust, ToolLimits};
+use miso_core::config::{DirectoryTrust, ToolLimits};
 use miso_core::shell::JUSTIFICATION_MAX_CHARS;
 pub use miso_core::shell::{
     Justification, JustificationError, ShellErrorCode, ShellOutputChunk, ShellResult,

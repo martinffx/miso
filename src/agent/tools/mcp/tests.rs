@@ -1,9 +1,9 @@
 use super::*;
-use crate::agent::mcp_permissions::McpRules;
-use crate::agent::workspace_scope::WorkspaceScope;
 use crate::mcp::{BinaryKind, CallFailure, CallResult, ListedTool, McpContent};
 use crate::tool::context::ToolRuntime;
 use crate::tool::{ToolRegistry, ToolResult};
+use miso_core::mcp_permissions::McpRules;
+use miso_core::workspace_scope::WorkspaceScope;
 use serde_json::json;
 use std::collections::VecDeque;
 use std::sync::Mutex;

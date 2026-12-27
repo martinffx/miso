@@ -1,7 +1,7 @@
 //! Connections against an `sh` script that speaks just enough MCP and echoes request ids.
 
 use super::*;
-use crate::agent::mcp_permissions::ServerName;
+use miso_core::mcp_permissions::ServerName;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};

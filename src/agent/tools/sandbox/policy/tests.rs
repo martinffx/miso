@@ -1,5 +1,5 @@
 use super::*;
-use crate::config::DirectoryTrust;
+use miso_core::config::DirectoryTrust;
 use tempfile::TempDir;
 
 /// A canonical dir outside the system temp dirs, so expected paths match the policy's output.
@@ -91,7 +91,7 @@ fn an_existing_miso_dir_is_present_not_absent() {
 
 #[test]
 fn a_worktree_protects_its_git_file_gitdir_target_and_common_dir() {
-    let (_tmp, repo, other) = crate::project::test_git::repo_with_worktree();
+    let (_tmp, repo, other) = miso_core::project::test_git::repo_with_worktree();
     let (repo, other) = (repo.canonicalize().unwrap(), other.canonicalize().unwrap());
     let (_guard, base) = canonical_dir();
 

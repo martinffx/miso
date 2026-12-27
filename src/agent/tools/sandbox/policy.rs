@@ -1,8 +1,8 @@
 //! The sandbox policy: the paths a sandboxed Shell Call may write or must not touch.
 
 use super::repo::{Repo, protect_hooks};
-use crate::config::DirectoryTrust;
-use crate::project::ClientEnv;
+use miso_core::config::DirectoryTrust;
+use miso_core::project::ClientEnv;
 pub(crate) use miso_core::protected_paths::ProtectedPaths;
 pub(super) use miso_core::protected_paths::{MAX_LINKS, common_dir, gitdir_target};
 use std::io;

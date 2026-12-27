@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::agent::tools::sandbox::probe;
-use crate::config::{DirectoryTrust, SandboxMode};
-use crate::project::{ClientEnv, test_git};
+use miso_core::config::{DirectoryTrust, SandboxMode};
+use miso_core::project::{ClientEnv, test_git};
 
 fn enabled() -> bool {
     let enabled = std::env::var_os(probe::REQUIRE_SANDBOX_VAR).is_some_and(|value| value == "1");

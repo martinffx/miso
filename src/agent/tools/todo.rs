@@ -1,8 +1,8 @@
-use crate::agent::todo::{MAX_TODO_CONTENT_CHARS, MAX_TODOS, TodoUpdate};
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
     ToolScope,
 };
+use miso_core::todo::{MAX_TODO_CONTENT_CHARS, MAX_TODOS, TodoUpdate};
 use serde_json::{Value, json};
 
 pub struct TodoTool {

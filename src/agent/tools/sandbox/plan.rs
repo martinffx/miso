@@ -1,7 +1,7 @@
 //! The call plan: where a Shell Call runs, decided from whether a Sandbox is active and the
 //! call's containment. Whether it may run is the permissions' question, not this one. Pure.
 
-use crate::agent::shell::{Containment, ShellErrorCode, ShellParseError};
+use crate::agent::tools::shell_input::{Containment, ShellErrorCode, ShellParseError};
 use std::path::PathBuf;
 
 /// A backend that works here.

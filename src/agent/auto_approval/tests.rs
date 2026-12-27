@@ -1,13 +1,13 @@
 use super::*;
-use crate::agent::shell_permissions::{PermissionRule, ShellPermissions, ShellRules};
-use crate::agent::types::{
+use crate::tool::{ApprovalRequest, ApprovalSubject, ShellApproval};
+use chrono::Utc;
+use miso_core::shell_permissions::{PermissionRule, ShellPermissions, ShellRules};
+use miso_core::types::{
     AssignmentProvenance, AssistantTurn, CallSettings, DelegatedAssignment, DelegationMetadata,
     Item, ReasoningItem, ReasoningItemStatus, ResponseItem, ToolItem, ToolItemOrigin,
     ToolItemStatus, Turn, TurnStatus, UserTurn, fixture_tool_result,
 };
-use crate::agent::workspace_scope::WorkspaceScope;
-use crate::tool::{ApprovalRequest, ApprovalSubject, ShellApproval};
-use chrono::Utc;
+use miso_core::workspace_scope::WorkspaceScope;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -252,7 +252,7 @@ fn from_session_includes_prior_manual_overrides_and_excludes_model_rulings() {
             ],
         )),
     ]);
-    let mut draft = crate::agent::types::event::SessionDraft::new(session);
+    let mut draft = miso_core::types::event::SessionDraft::new(session);
     draft
         .apply_decider(|s| {
             s.approve_provider_tool(manual_approved_id, Approver::Manual { note: None })
@@ -263,7 +263,7 @@ fn from_session_includes_prior_manual_overrides_and_excludes_model_rulings() {
             s.approve_provider_tool(
                 manual_noted_id,
                 Approver::Manual {
-                    note: Some(crate::agent::types::ApprovalNote::parse("looks good").unwrap()),
+                    note: Some(miso_core::types::ApprovalNote::parse("looks good").unwrap()),
                 },
             )
         })
@@ -677,8 +677,8 @@ fn ruling_parse_escalates_on_unreadable_inputs() {
 
 #[test]
 fn review_request_includes_session_shell_permissions() {
-    use crate::agent::shell_permissions::PermissionRule;
-    use crate::agent::types::apply_decider;
+    use miso_core::shell_permissions::PermissionRule;
+    use miso_core::types::apply_decider;
 
     let now = Utc::now();
     let gated = awaiting_shell_tool("cargo clippy", "/bin/zsh", "/repo/work");

@@ -55,7 +55,7 @@ async fn shared_schedulers_apply_configured_progress_and_signal_limits() {
 
 #[tokio::test]
 async fn configured_single_slot_signals_settle_every_invocation() {
-    let limits = crate::config::ToolLimits {
+    let limits = miso_core::config::ToolLimits {
         scheduler_signal_capacity: NonZeroUsize::new(1).unwrap(),
         progress_queue_capacity: NonZeroUsize::new(1).unwrap(),
         ..Default::default()

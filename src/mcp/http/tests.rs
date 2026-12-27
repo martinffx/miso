@@ -1,13 +1,13 @@
 //! Connections to a Streamable HTTP server played by a wiremock server.
 
-use crate::agent::mcp_permissions::ServerName;
-use crate::config::{ResolvedMcpServer, ResolvedTransport};
 use crate::mcp::{
     CallFailure, CallResult, McpConnection, McpContent, McpFailure, ProcessSlot,
     without_library_logs,
 };
-use crate::project::ClientEnv;
 use http::{HeaderName, HeaderValue};
+use miso_core::config::{ResolvedMcpServer, ResolvedTransport};
+use miso_core::mcp_permissions::ServerName;
+use miso_core::project::ClientEnv;
 use serde_json::{Map, Value, json};
 use std::io;
 use std::sync::{Arc, Mutex};

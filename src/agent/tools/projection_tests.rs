@@ -1,17 +1,17 @@
 //! Prompt Projection tests that need real tools: the registry's definitions and a Shell Call's
 //! result.
 
-use crate::agent::projection::*;
 use crate::agent::tools::{prompt_projection_for_pending_call_with_instructions, test_registry};
-use crate::agent::types::{
+use chrono::{DateTime, Utc};
+use miso_core::config::ToolLimits;
+use miso_core::instructions::InstructionSet;
+use miso_core::projection::*;
+use miso_core::prompt::PromptMode;
+use miso_core::types::{
     AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, ResponseItem, Session, SummaryTurn,
     ToolItem, ToolItemOrigin, ToolItemStatus, Turn, TurnStatus, UserTurn, UserTurnStatus,
     apply_certain_decider, apply_decider, apply_start_assistant_turn,
 };
-use crate::config::ToolLimits;
-use crate::instructions::InstructionSet;
-use crate::prompt::PromptMode;
-use chrono::{DateTime, Utc};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -24,7 +24,7 @@ fn skill_snapshot(name: &str, directory: &str, body: &str, args: &str, assistant
     let tool = Arc::make_mut(&mut user.tool_items_mut_for_test()[0]);
     tool.name = "skill".into();
     tool.input = serde_json::json!({"name":name,"arguments":args}).to_string();
-    tool.source_sha256 = Some(crate::hash::sha256_hex(body));
+    tool.source_sha256 = Some(miso_core::hash::sha256_hex(body));
     tool.lifecycle = tool
         .lifecycle
         .settled(miso_core::tool::ToolResult::from_execution(
@@ -87,7 +87,7 @@ fn snapshot_turn(path: &str, hash: Option<&str>, output: &str, status: UserTurnS
         "read",
         serde_json::to_string(&miso_core::tool::ReadArguments::new(path)).unwrap(),
         ToolItemStatus::Completed,
-        Some(crate::agent::types::fixture_tool_result(
+        Some(miso_core::types::fixture_tool_result(
             ToolItemStatus::Completed,
             output.to_string(),
         )),

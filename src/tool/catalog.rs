@@ -426,7 +426,7 @@ mod tests {
         let mut registry = ToolRegistry::default();
         registry
             .register_all(
-                crate::tool::file_tools(root.path(), &crate::config::ToolLimits::default())
+                crate::tool::file_tools(root.path(), &miso_core::config::ToolLimits::default())
                     .unwrap(),
             )
             .unwrap();

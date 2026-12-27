@@ -1,22 +1,22 @@
+use crate::agent::tools::sandbox::launch::ShellSandbox;
+use crate::agent::tools::sandbox::plan::Run;
 #[cfg(test)]
-use crate::agent::shell::DEFAULT_TIMEOUT_MS;
-use crate::agent::shell::{
+use crate::agent::tools::shell_input::DEFAULT_TIMEOUT_MS;
+use crate::agent::tools::shell_input::{
     Containment, ShellErrorCode, ShellInput, ShellOutputChunk, ShellParseError, ShellResult,
 };
-use crate::agent::shell::{
+use crate::agent::tools::shell_input::{
     authority_path_display, parse_shell_input_with_limits, shell_tool_definition_with_limits,
 };
 #[cfg(test)]
-use crate::agent::shell::{parse_shell_input, shell_tool_definition};
-use crate::agent::shell_permissions::{DefaultRules, ShellPermissions, Verdict};
-use crate::agent::tools::sandbox::launch::ShellSandbox;
-use crate::agent::tools::sandbox::plan::Run;
-use crate::config::ToolLimits;
+use crate::agent::tools::shell_input::{parse_shell_input, shell_tool_definition};
 use crate::tool::context::ToolOrigin;
 use crate::tool::{
     ApprovalRequest, ApprovalSubject, GateRequest, ShellApproval, Tool, ToolContext,
     ToolDefinition, ToolEligibility, ToolError, ToolOutput, ToolScope,
 };
+use miso_core::config::ToolLimits;
+use miso_core::shell_permissions::{DefaultRules, ShellPermissions, Verdict};
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -32,7 +32,7 @@ pub struct ShellTool {
     definition: ToolDefinition,
     workspace_root: PathBuf,
     shell: PathBuf,
-    env: crate::project::ClientEnv,
+    env: miso_core::project::ClientEnv,
     limits: ToolLimits,
     permissions: ShellPermissions,
     sandbox: Arc<ShellSandbox>,
@@ -44,7 +44,7 @@ impl ShellTool {
     pub(crate) fn with_permissions(
         workspace_root: PathBuf,
         shell: PathBuf,
-        env: crate::project::ClientEnv,
+        env: miso_core::project::ClientEnv,
         limits: &ToolLimits,
         permissions: ShellPermissions,
     ) -> Self {
@@ -61,7 +61,7 @@ impl ShellTool {
     pub(crate) fn with_sandbox(
         workspace_root: PathBuf,
         shell: PathBuf,
-        env: crate::project::ClientEnv,
+        env: miso_core::project::ClientEnv,
         limits: &ToolLimits,
         permissions: ShellPermissions,
         sandbox: Arc<ShellSandbox>,
@@ -118,7 +118,7 @@ impl ShellTool {
     fn approval(
         &self,
         input: &ShellInput,
-        offer: Vec<crate::agent::shell_permissions::PermissionRule>,
+        offer: Vec<miso_core::shell_permissions::PermissionRule>,
     ) -> ApprovalRequest {
         let justification = match &input.containment {
             Containment::Sandboxed => None,
@@ -316,7 +316,7 @@ pub async fn execute_shell_with_cancellation(
         .command(
             &ShellSandbox::Off,
             shell,
-            &crate::project::ClientEnv::capture(),
+            &miso_core::project::ClientEnv::capture(),
             &input.command,
         )
         .expect("an unsandboxed command always builds");

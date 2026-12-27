@@ -132,7 +132,7 @@ async fn registered_write_and_edit_aliases_share_exclusion() {
     std::fs::write(root.path().join("target"), "old").unwrap();
     std::os::unix::fs::symlink("target", root.path().join("alias")).unwrap();
     let tools =
-        crate::tool::file_tools(root.path(), &crate::config::ToolLimits::default()).unwrap();
+        crate::tool::file_tools(root.path(), &miso_core::config::ToolLimits::default()).unwrap();
     let mut s = Scheduler::with_max_concurrency(NonZeroUsize::new(2).unwrap());
     let first = Uuid::new_v4();
     let second = Uuid::new_v4();

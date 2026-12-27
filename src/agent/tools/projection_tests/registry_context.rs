@@ -3,7 +3,7 @@ use crate::tool::ToolRegistry;
 
 #[test]
 fn todo_runtime_context_uses_current_state_even_when_history_differs() {
-    use crate::agent::todo::TodoUpdate;
+    use miso_core::todo::TodoUpdate;
     use miso_core::tool::{ToolOutput, ToolResult};
     let mut session = Session::default();
     apply_start_assistant_turn(&mut session).unwrap();
@@ -85,7 +85,7 @@ fn todo_runtime_context_uses_current_state_even_when_history_differs() {
 
 #[test]
 fn oversized_child_response_is_truncated_and_points_to_the_child_session() {
-    use crate::agent::types::{
+    use miso_core::types::{
         DelegatedResultTurn, ResultAttribution, ResultDeliveryState, RunOutcome,
     };
     let huge_answer = "a".repeat(50);
@@ -106,7 +106,7 @@ fn oversized_child_response_is_truncated_and_points_to_the_child_session() {
         },
     ));
     let session = Session::with_turns_for_test(vec![result]);
-    let limits = crate::config::ToolLimits {
+    let limits = miso_core::config::ToolLimits {
         projection_tool_output_chars: NonZeroUsize::new(10).unwrap(),
         ..Default::default()
     };

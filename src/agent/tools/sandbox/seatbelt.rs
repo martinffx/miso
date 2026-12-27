@@ -5,7 +5,7 @@
 
 use super::Argv;
 use super::policy::{SandboxPolicy, SecretKind};
-use crate::config::DirectoryTrust;
+use miso_core::config::DirectoryTrust;
 use std::ffi::OsStr;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};

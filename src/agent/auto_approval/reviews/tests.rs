@@ -1,16 +1,16 @@
 use super::*;
-use crate::agent::projection::PromptProjection;
-use crate::agent::types::{
-    AssistantTurn, Item, ResponseItem, ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurn,
-    UserTurnStatus, apply_decider,
-};
-use crate::project::ClientEnv;
-use crate::provider::types::{
-    CallPurpose, CallScope, DecisionAnswers, DecisionRequest, ProviderError, StopReason,
-};
 use crate::tool::{ApprovalRequest, ShellApproval};
 use chrono::Utc;
 use futures::stream;
+use miso_core::project::ClientEnv;
+use miso_core::projection::PromptProjection;
+use miso_core::provider::types::{
+    CallPurpose, CallScope, DecisionAnswers, DecisionRequest, ProviderError, StopReason,
+};
+use miso_core::types::{
+    AssistantTurn, Item, ResponseItem, ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurn,
+    UserTurnStatus, apply_decider,
+};
 use serde_json::json;
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -517,7 +517,7 @@ async fn next_pends_when_empty_and_after_aborts_drain() {
         .expect("entered");
 
     apply_decider(&mut session, |s| {
-        s.approve_provider_tool(ids[0], crate::agent::types::Approver::Auto)
+        s.approve_provider_tool(ids[0], miso_core::types::Approver::Auto)
     })
     .expect("approve_provider_tool");
     reviews.sync_with_permissions(&session, None, &resolver);

@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use super::{ReviewRequest, Ruling, render_review_prompt, unreadable_ruling_reason};
-use crate::agent::types::ReviewReason;
-use crate::provider::types::{Answer, ChoiceQuestion, DecisionAnswers, DecisionRequest};
+use miso_core::provider::types::{Answer, ChoiceQuestion, DecisionAnswers, DecisionRequest};
+use miso_core::types::ReviewReason;
 
 /// Question key the review is asked under.
 pub(crate) const RULING_QUESTION: &str = "ruling";
