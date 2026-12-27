@@ -7,6 +7,7 @@
 
 use super::text::TextLayout;
 use crate::projection::separator_rows;
+use miso_core::types::ItemId;
 use ratatui::text::Line;
 use std::ops::Range;
 use std::sync::Arc;
@@ -16,6 +17,8 @@ pub use miso_core::view_state::{Anchor, EntryKey, Place, Position};
 /// One block of the transcript, laid out.
 pub(super) struct Entry {
     pub(super) key: EntryKey,
+    /// The Items hidden by a quiet summary.
+    pub(super) covered: Option<Arc<[ItemId]>>,
     /// The index of the entry's turn; the number of turns for what follows them all.
     pub(super) turn_index: usize,
     pub(super) movable: bool,
@@ -194,10 +197,20 @@ impl TranscriptLayout {
                 }
             }
         };
-        let next = self.entries[index + 1..]
-            .iter()
-            .find(|placed| !placed.entry.movable && placed.height() > 0)
-            .map(|placed| placed.entry.key);
+        // A completed thought with no text contributes time but has no card in Normal.
+        // If it starts a group, its first drawn member is the next place to try.
+        let next = match (entry.key, entry.covered.as_deref()) {
+            (EntryKey::WorkGroup { turn, first }, Some([card, ..])) if *card != first => {
+                Some(EntryKey::Turn {
+                    turn,
+                    item: Some(*card),
+                })
+            }
+            _ => self.entries[index + 1..]
+                .iter()
+                .find(|placed| !placed.entry.movable && placed.height() > 0)
+                .map(|placed| placed.entry.key),
+        };
         Anchor {
             entry: entry.key,
             turn_index: entry.turn_index,
@@ -218,11 +231,19 @@ impl TranscriptLayout {
         let stayed = find(anchor.entry).filter(|&index| {
             !(anchor.movable && self.entries[index].entry.turn_index > anchor.turn_index)
         });
-        let from = stayed.or_else(|| anchor.next.and_then(find)).or_else(|| {
-            self.entries.iter().position(|placed| {
-                placed.entry.key != EntryKey::Banner && placed.entry.turn_index >= anchor.turn_index
+        let from = stayed
+            .or_else(|| self.across_levels(anchor.entry))
+            .or_else(|| {
+                anchor
+                    .next
+                    .and_then(|key| find(key).or_else(|| self.across_levels(key)))
             })
-        })?;
+            .or_else(|| {
+                self.entries.iter().position(|placed| {
+                    placed.entry.key != EntryKey::Banner
+                        && placed.entry.turn_index >= anchor.turn_index
+                })
+            })?;
         // A folded repeat draws nothing, so what follows it is held.
         let index = from
             + self.entries[from..]
@@ -247,5 +268,31 @@ impl TranscriptLayout {
             Place::Text { .. } | Place::TableRow { .. } => *gap,
         };
         Some(top + within)
+    }
+
+    /// Exact matches win when both a summary and its members are drawn. A line of a
+    /// hidden member maps to the start of the summary and vice versa.
+    fn across_levels(&self, key: EntryKey) -> Option<usize> {
+        match key {
+            EntryKey::Turn {
+                turn,
+                item: Some(item),
+            } => self.entries.iter().position(|placed| {
+                matches!(placed.entry.key, EntryKey::WorkGroup { turn: of, .. } if of == turn)
+                    && placed
+                        .entry
+                        .covered
+                        .as_ref()
+                        .is_some_and(|items| items.contains(&item))
+            }),
+            EntryKey::WorkGroup { turn, first } => self.entries.iter().position(|placed| {
+                placed.entry.key
+                    == EntryKey::Turn {
+                        turn,
+                        item: Some(first),
+                    }
+            }),
+            _ => None,
+        }
     }
 }

@@ -241,11 +241,22 @@ impl TurnRenderCache {
     }
 }
 
-/// One block of a turn before the wrap. Scrollback and the transcript both draw these, in this
-/// order.
+/// What a Transcript block stands for. A Work Group has its own identity even if its first
+/// Item also has a card of its own.
+#[derive(Clone)]
+pub(crate) enum BlockItems {
+    Turn,
+    Item(ItemId),
+    WorkGroup {
+        first: ItemId,
+        /// Members with a card in Normal or Verbose, including folded repeats.
+        cards: Arc<[ItemId]>,
+    },
+}
+
+/// One block of a turn before the wrap.
 pub struct TurnBlock {
-    /// The Item the block starts with; `None` for a block that stands for its whole turn.
-    pub(crate) item: Option<ItemId>,
+    pub(crate) items: BlockItems,
     pub(crate) lines: Vec<LogicalLine>,
     /// Drawn right under the block before it, with no blank row between.
     pub(crate) joined: bool,
@@ -265,6 +276,9 @@ pub(crate) fn turn_blocks(
     code: &mut HighlightCache,
 ) -> Vec<TurnBlock> {
     match turn {
+        Turn::Assistant(assistant) if ctx.verbosity == Verbosity::Quiet => {
+            super::work_group::quiet_blocks(assistant, ctx, live_shell_output, code)
+        }
         Turn::Assistant(assistant) => {
             let markup = Markup::Markdown(code);
             assistant_blocks(assistant, ctx, live_shell_output, markup)
@@ -294,14 +308,14 @@ pub fn assignment_block(session: &Session, ctx: RenderContext<'_>) -> Option<Tur
     Some(turn_block(None, &block, ctx, false))
 }
 
-fn turn_block(
+pub(super) fn turn_block(
     item: Option<ItemId>,
     block: &RenderBlock,
     ctx: RenderContext<'_>,
     joined: bool,
 ) -> TurnBlock {
     TurnBlock {
-        item,
+        items: item.map_or(BlockItems::Turn, BlockItems::Item),
         lines: block_lines(block, ctx.theme, ctx.width, ctx.verbosity),
         joined,
     }
@@ -321,7 +335,7 @@ fn unstreamed_blocks(
             .map(|(index, (item, block))| turn_block(*item, block, ctx, index > 0))
             .collect(),
         Turn::DelegatedResult(result) => vec![TurnBlock {
-            item: None,
+            items: BlockItems::Turn,
             lines: vec![crate::agent_header::final_line(
                 result.attribution(),
                 ctx.theme,
@@ -364,7 +378,7 @@ fn assistant_blocks<'a, 'c>(
             project_assistant_blocks_with_live_shell_output(items, tick, live_shell_output)
         }
         Markup::Markdown(_) => {
-            project_assistant_blocks(items, tick, live_shell_output, markdown::inline)
+            project_assistant_blocks(items, tick, live_shell_output, markdown::inline, false)
         }
     };
     blocks.into_iter().map(
@@ -372,12 +386,13 @@ fn assistant_blocks<'a, 'c>(
                   item,
                   block,
                   streaming,
+                  ..
               }| AssistantBlock {
             folded: matches!(&block, RenderBlock::ItemCard(card) if card.repeat == Repeat::Folded),
             block: match (&mut markup, &streaming) {
                 (Markup::Markdown(code), AssistantBlockStreaming::Answer { response_text }) => {
                     TurnBlock {
-                        item: Some(item),
+                        items: BlockItems::Item(item),
                         lines: markdown::render(response_text, ctx.theme, ctx.width, code),
                         joined: false,
                     }

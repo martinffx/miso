@@ -10,7 +10,7 @@ use super::text::TextLayout;
 use crate::Memo;
 use crate::markdown::HighlightCache;
 use crate::projection::{
-    Content, Fill, LiveOutput, LogicalLine, RenderContext, TurnBlock, Verbosity, Wrap,
+    BlockItems, Content, Fill, LiveOutput, LogicalLine, RenderContext, TurnBlock, Verbosity, Wrap,
     assignment_block, text_lines, turn_blocks, turn_reads_shell_output, turn_tick,
 };
 use crate::text::sanitize_terminal_text;
@@ -69,7 +69,7 @@ impl TranscriptCache {
     pub fn set_banner(&mut self, lines: Vec<Line<'static>>) {
         // A banner row is one unwrapped row at any width, so it is laid out here, once.
         let block = TurnBlock {
-            item: None,
+            items: BlockItems::Turn,
             lines: lines.into_iter().map(|line| clipped(line.spans)).collect(),
             joined: false,
         };
@@ -113,7 +113,7 @@ struct Blocks {
 
 #[derive(Clone)]
 struct Block {
-    item: Option<ItemId>,
+    items: BlockItems,
     joined: bool,
     layout: Arc<TextLayout>,
 }
@@ -121,7 +121,7 @@ struct Block {
 impl Block {
     fn new(block: TurnBlock, width: u16) -> Self {
         Self {
-            item: block.item,
+            items: block.items,
             joined: block.joined,
             layout: Arc::new(TextLayout::new(block.lines, width)),
         }
@@ -130,6 +130,10 @@ impl Block {
     fn entry(&self, key: EntryKey, turn_index: usize, movable: bool) -> Entry {
         Entry {
             key,
+            covered: match &self.items {
+                BlockItems::WorkGroup { cards, .. } => Some(Arc::clone(cards)),
+                _ => None,
+            },
             turn_index,
             movable,
             joined: self.joined,
@@ -263,7 +267,7 @@ impl Blocks {
                 .map(|line| (line.to_string(), Style::default()));
             let lines = text_lines(lines, "", Wrap::Word, Fill::None);
             let block = TurnBlock {
-                item: None,
+                items: BlockItems::Turn,
                 lines,
                 joined: true,
             };
@@ -293,9 +297,17 @@ impl Blocks {
                         if result.attribution().delivery != ResultDeliveryState::Accepted
                 );
                 cached.blocks.iter().map(move |block| {
-                    let key = EntryKey::Turn {
-                        turn: turn.id(),
-                        item: block.item,
+                    let turn = turn.id();
+                    let key = match &block.items {
+                        BlockItems::Turn => EntryKey::Turn { turn, item: None },
+                        BlockItems::Item(item) => EntryKey::Turn {
+                            turn,
+                            item: Some(*item),
+                        },
+                        BlockItems::WorkGroup { first, .. } => EntryKey::WorkGroup {
+                            turn,
+                            first: *first,
+                        },
                     };
                     block.entry(key, index, movable)
                 })

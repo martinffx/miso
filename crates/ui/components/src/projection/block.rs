@@ -3,6 +3,7 @@ use miso_core::types::{ItemId, ToolItemStatus};
 use ratatui::text::Line;
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 pub(crate) type RenderedLine = Line<'static>;
 
@@ -259,8 +260,22 @@ pub(crate) struct RenderedPreLine {
 pub(super) struct ProjectedAssistantBlock {
     /// The first Item it draws.
     pub(super) item: ItemId,
+    /// What this block contributes to a quiet Work Group, before repeats are folded.
+    pub(super) work: Option<Work>,
     pub(super) block: RenderBlock,
     pub(super) streaming: AssistantBlockStreaming,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Work {
+    Thinking {
+        since: Option<SystemTime>,
+    },
+    Thought {
+        elapsed: Option<Duration>,
+        empty: bool,
+    },
+    Call(ToolItemStatus),
 }
 
 /// How a projected assistant block behaves while its turn is still

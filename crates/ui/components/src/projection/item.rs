@@ -1,7 +1,7 @@
 use super::block::{
     AnswerBlock, AssistantBlockStreaming, BadgeRender, CardMarker, ItemCard, ItemKind, LiveOutput,
     ParagraphBlock, PreBlock, ProjectedAssistantBlock, RenderBlock, RenderedContentBlock,
-    RenderedPreLine, RenderedPreLineKind, Repeat, ShellTail, UserBlock,
+    RenderedPreLine, RenderedPreLineKind, Repeat, ShellTail, UserBlock, Work,
 };
 use super::render::summarize_tool_input;
 use super::runs::{SKILL_TITLE_PREFIX, mark_runs};
@@ -131,7 +131,7 @@ pub(super) fn project_assistant_blocks_with_live_shell_output(
     thinking_tick: usize,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
 ) -> Vec<ProjectedAssistantBlock> {
-    project_assistant_blocks(items, thinking_tick, live_shell_output, str::to_owned)
+    project_assistant_blocks(items, thinking_tick, live_shell_output, str::to_owned, false)
 }
 
 /// As above, with `thought` making the text a Thought's title shows out of what the model wrote.
@@ -140,6 +140,7 @@ pub(super) fn project_assistant_blocks(
     thinking_tick: usize,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
     thought: fn(&str) -> String,
+    include_empty_thoughts: bool,
 ) -> Vec<ProjectedAssistantBlock> {
     let mut blocks = Vec::new();
     let mut response_start = None;
@@ -164,6 +165,7 @@ pub(super) fn project_assistant_blocks(
             thinking_tick,
             live_shell_output,
             thought,
+            include_empty_thoughts,
         ));
     }
 
@@ -185,6 +187,7 @@ fn flush_response(
 
     blocks.push(ProjectedAssistantBlock {
         item,
+        work: None,
         block: RenderBlock::AnswerBlock(AnswerBlock {
             blocks: vec![RenderedContentBlock::Paragraph(ParagraphBlock {
                 text: response_text.clone(),
@@ -200,13 +203,14 @@ fn project_assistant_item_block(
     thinking_tick: usize,
     live_shell_output: &HashMap<miso_core::types::ItemId, LiveOutput>,
     thought: fn(&str) -> String,
+    include_empty_thoughts: bool,
 ) -> Option<ProjectedAssistantBlock> {
     match item {
         Item::Response(_) => None,
         Item::Reasoning(thinking) => {
             // What shows decides emptiness: a Thought may be nothing but a comment.
             let text = thought(&thinking.text());
-            if text.is_empty() && thinking.status() == ReasoningItemStatus::Completed {
+            if !include_empty_thoughts && text.is_empty() && thinking.status() == ReasoningItemStatus::Completed {
                 return None;
             }
             let title = match thinking.status() {
@@ -226,6 +230,18 @@ fn project_assistant_item_block(
             };
             Some(ProjectedAssistantBlock {
                 item: thinking.id(),
+                work: Some(match thinking.status() {
+                    ReasoningItemStatus::Running => Work::Thinking {
+                        since: thinking.started_at(),
+                    },
+                    ReasoningItemStatus::Completed => Work::Thought {
+                        elapsed: thinking
+                            .started_at()
+                            .zip(thinking.ended_at())
+                            .and_then(|(start, end)| end.duration_since(start).ok()),
+                        empty: text.is_empty(),
+                    },
+                }),
                 block: RenderBlock::ItemCard(ItemCard {
                     marker: CardMarker::Item,
                     kind: ItemKind::Thinking,
@@ -257,6 +273,7 @@ fn tool_card_block(
     if tool_kind == ToolKind::Skill {
         return Some(ProjectedAssistantBlock {
             item: tool.id(),
+            work: Some(Work::Call(tool.status())),
             block: RenderBlock::ItemCard(skill_receipt(tool)),
             streaming: AssistantBlockStreaming::ItemCard {
                 stable_while_streaming: !state.empty_response_before
@@ -340,6 +357,8 @@ fn tool_card_block(
 
     Some(ProjectedAssistantBlock {
         item: tool.id(),
+        work: (!(specialized_question && tool.status() == ToolItemStatus::Completed))
+            .then(|| Work::Call(tool.status())),
         block: RenderBlock::ItemCard(ItemCard {
             marker,
             kind,

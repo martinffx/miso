@@ -25,6 +25,7 @@ mod search;
 mod select_mode;
 mod selection;
 mod speed;
+mod work_group;
 
 fn at() -> DateTime<Utc> {
     DateTime::from_timestamp(1_700_000_000, 0).unwrap()
