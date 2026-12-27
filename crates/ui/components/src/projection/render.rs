@@ -11,7 +11,7 @@ use unicode_width::UnicodeWidthChar;
 
 const SESSION_WRAP_RIGHT_MARGIN: usize = 1;
 /// The gutter of an answer's first row.
-pub(super) const ANSWER_GUTTER: &str = "⏺ ";
+pub(crate) const ANSWER_GUTTER: &str = "⏺ ";
 
 pub fn truncate_to_display_width(text: &str, max_width: usize) -> String {
     if max_width == 0 {

@@ -150,6 +150,26 @@ fn scrollback_draws_the_thought_as_typed() {
 }
 
 #[test]
+fn a_thought_that_is_only_a_comment_draws_as_an_empty_one() {
+    for text in ["<!-- x -->", "<!-- still open"] {
+        let thought = |turn, status| {
+            let item = Item::Reasoning(ReasoningItem::new(text, status));
+            session_of(vec![user("go"), assistant(turn, vec![item])])
+        };
+        let running = thought(TurnStatus::Streaming, ReasoningItemStatus::Running);
+        let completed = thought(TurnStatus::Finalized, ReasoningItemStatus::Completed);
+        let mut view = View::new(u16::MAX);
+
+        assert_eq!(
+            view.all(&running),
+            ["> go", "", "⏺ thinking..."],
+            "{text:?}"
+        );
+        assert_eq!(view.all(&completed), ["> go"], "{text:?}");
+    }
+}
+
+#[test]
 fn a_streaming_answer_draws_as_a_fresh_one_at_every_prefix() {
     let answer = "Some **prose** first.\n\n```rust\nfn a() {\n    \"one\" /* two\n */\n}\n```\n\n\
                   - then `more`\n\n```python\ndef b():\n    return 2\n```\nDone.";

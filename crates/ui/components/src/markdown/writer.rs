@@ -6,33 +6,17 @@
 //! runs on pulldown-cmark 0.13, hides HTML comments and sanitizes decoded text. Tables, math,
 //! images, task lists, file links and copy annotations are left out.
 
+mod lines;
+
 use super::{HighlightCache, without_comments};
-use crate::projection::{Content, Fill, LogicalLine, Wrap};
+use crate::projection::{LogicalLine, Wrap};
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
+use lines::{Container, OpenLine};
 use miso_core::text::one_line;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 use ratatui::style::Style;
 use ratatui::text::Span;
-
-/// As a plain answer's (`ANSWER_GUTTER` in the projection).
-const GUTTER: &str = "⏺ ";
-const GUTTER_INDENT: &str = "  ";
-
-/// A block that every line inside it is drawn in.
-enum Container {
-    Quote,
-    Item {
-        /// Cells in front of the marker.
-        pad: usize,
-        marker_width: usize,
-        /// Until the item's first line takes it.
-        marker: Option<Span<'static>>,
-        /// How many lines there were before the item.
-        start: usize,
-    },
-    IndentedCode,
-}
 
 struct List {
     /// The next number of an ordered list.
@@ -46,12 +30,22 @@ struct Link {
     label: String,
 }
 
-/// The line being written.
-struct OpenLine {
-    first: Vec<Span<'static>>,
-    rest: Vec<Span<'static>>,
-    text: Vec<Span<'static>>,
-    wrap: Wrap,
+/// The code or HTML block being read, with its text so far.
+enum Block {
+    Code {
+        /// What the fence says; `None` for an indented block.
+        info: Option<String>,
+        text: String,
+    },
+    Html(String),
+}
+
+impl Block {
+    fn text_mut(&mut self) -> &mut String {
+        match self {
+            Self::Code { text, .. } | Self::Html(text) => text,
+        }
+    }
 }
 
 pub(super) struct Writer<'t> {
@@ -62,11 +56,9 @@ pub(super) struct Writer<'t> {
     lists: Vec<List>,
     /// Each includes those before it.
     styles: Vec<Style>,
-    link: Option<Link>,
-    /// The text of the code or HTML block being read.
-    block: Option<String>,
-    /// What the fence of that code block says.
-    fence: String,
+    /// The open links, outermost first: a label can hold an autolink.
+    links: Vec<Link>,
+    block: Option<Block>,
     code: &'t mut HighlightCache,
     /// A block ended: the next one stands a blank line apart.
     needs_blank: bool,
@@ -83,9 +75,8 @@ impl<'t> Writer<'t> {
             containers: Vec::new(),
             lists: Vec::new(),
             styles: Vec::new(),
-            link: None,
+            links: Vec::new(),
             block: None,
-            fence: String::new(),
             code,
             needs_blank: false,
             ends_blank: false,
@@ -98,7 +89,7 @@ impl<'t> Writer<'t> {
                 Event::Start(tag) => self.start(tag),
                 Event::End(tag) => self.end(tag),
                 Event::Text(text) => match &mut self.block {
-                    Some(block) => block.push_str(&text),
+                    Some(block) => block.text_mut().push_str(&text),
                     None => self.text(&text, self.style()),
                 },
                 Event::Code(code) => {
@@ -106,7 +97,7 @@ impl<'t> Writer<'t> {
                 }
                 Event::Html(html) => {
                     if let Some(block) = &mut self.block {
-                        block.push_str(&html);
+                        block.text_mut().push_str(&html);
                     }
                 }
                 Event::InlineHtml(html) => {
@@ -147,18 +138,21 @@ impl<'t> Writer<'t> {
                 self.flush();
                 self.blank();
                 self.needs_blank = false;
-                match kind {
+                let info = match kind {
                     CodeBlockKind::Indented => {
                         self.containers.push(Container::IndentedCode);
-                        self.fence.clear();
+                        None
                     }
-                    CodeBlockKind::Fenced(info) => self.fence = info.into_string(),
-                }
-                self.block = Some(String::new());
+                    CodeBlockKind::Fenced(info) => Some(info.into_string()),
+                };
+                self.block = Some(Block::Code {
+                    info,
+                    text: String::new(),
+                });
             }
             Tag::HtmlBlock => {
                 self.flush();
-                self.block = Some(String::new());
+                self.block = Some(Block::Html(String::new()));
             }
             Tag::List(next) => {
                 if self.lists.is_empty() {
@@ -177,7 +171,7 @@ impl<'t> Writer<'t> {
             Tag::Strikethrough => self.push_style(markdown.strikethrough),
             Tag::Link { dest_url, .. } => {
                 self.push_style(markdown.link);
-                self.link = Some(Link {
+                self.links.push(Link {
                     url: one_line(&dest_url),
                     label: String::new(),
                 });
@@ -199,8 +193,11 @@ impl<'t> Writer<'t> {
                 self.styles.pop();
                 self.containers.pop();
             }
-            TagEnd::CodeBlock => self.end_code_block(),
-            TagEnd::HtmlBlock => self.end_html_block(),
+            TagEnd::CodeBlock | TagEnd::HtmlBlock => match self.block.take() {
+                Some(Block::Code { info, text }) => self.end_code_block(info.as_deref(), &text),
+                Some(Block::Html(html)) => self.end_html_block(&html),
+                None => {}
+            },
             TagEnd::List(_) => {
                 self.lists.pop();
                 self.end_block();
@@ -307,7 +304,7 @@ impl<'t> Writer<'t> {
     fn end_link(&mut self) {
         let style = self.style();
         self.styles.pop();
-        let Some(Link { url, label }) = self.link.take() else {
+        let Some(Link { url, label }) = self.links.pop() else {
             return;
         };
         if url.is_empty() || url == label {
@@ -322,11 +319,10 @@ impl<'t> Writer<'t> {
         }
     }
 
-    fn end_code_block(&mut self) {
-        let code = self.block.take().unwrap_or_default();
+    fn end_code_block(&mut self, info: Option<&str>, code: &str) {
         let style = self.style().patch(self.theme.pre_text);
         let theme = self.theme.markdown.code_theme;
-        let lines = self.code.highlight(&code, &self.fence, theme);
+        let lines = self.code.highlight(code, info.unwrap_or_default(), theme);
         let plain = || {
             let span = |line: &str| vec![Span::raw(line.to_string())];
             code.lines().map(span).collect()
@@ -338,14 +334,14 @@ impl<'t> Writer<'t> {
                 .extend(spans.map(|span| Span::styled(span.content, style.patch(span.style))));
             self.flush();
         }
-        if matches!(self.containers.last(), Some(Container::IndentedCode)) {
+        if info.is_none() {
             self.containers.pop();
         }
         self.needs_blank = true;
     }
 
-    fn end_html_block(&mut self) {
-        let html = without_comments(&self.block.take().unwrap_or_default());
+    fn end_html_block(&mut self, html: &str) {
+        let html = without_comments(html);
         if html.trim().is_empty() {
             return;
         }
@@ -363,7 +359,7 @@ impl<'t> Writer<'t> {
     /// Adds `text`, which may hold decoded entities, to the open line.
     fn text(&mut self, text: &str, style: Style) {
         let text = sanitize_terminal_text(text);
-        if let Some(link) = &mut self.link {
+        for link in &mut self.links {
             link.label.push_str(&text);
         }
         for (index, part) in text.split('\n').enumerate() {
@@ -377,123 +373,5 @@ impl<'t> Writer<'t> {
                 self.needs_blank = false;
             }
         }
-    }
-
-    /// The open line, started if there is none.
-    fn open_line(&mut self, wrap: Wrap) -> &mut OpenLine {
-        let line = match self.open.take() {
-            Some(line) => line,
-            None => self.new_line(wrap, true),
-        };
-        self.open.insert(line)
-    }
-
-    /// An empty line behind the containers' prefixes, with the marker that is due if `marked`.
-    fn new_line(&mut self, wrap: Wrap, marked: bool) -> OpenLine {
-        let body = self.theme.item_card_body;
-        let quote = body.patch(self.theme.markdown.quote);
-        let gutter = if self.lines.is_empty() {
-            GUTTER
-        } else {
-            GUTTER_INDENT
-        };
-        let mut line = OpenLine {
-            first: vec![Span::styled(gutter, body)],
-            rest: vec![Span::styled(GUTTER_INDENT, body)],
-            text: Vec::new(),
-            wrap,
-        };
-        // Of the items, only the innermost indents.
-        let innermost = self
-            .containers
-            .iter()
-            .rposition(|container| matches!(container, Container::Item { .. }));
-        for (index, container) in self.containers.iter_mut().enumerate() {
-            let prefix = match container {
-                Container::Quote => Span::styled("> ", quote),
-                Container::IndentedCode => Span::styled("    ", body),
-                Container::Item {
-                    pad,
-                    marker_width,
-                    marker,
-                    ..
-                } if Some(index) == innermost => {
-                    let indent = Span::styled(" ".repeat(*pad + *marker_width), body);
-                    if let Some(marker) = marker.take_if(|_| marked) {
-                        line.first.push(Span::styled(" ".repeat(*pad), body));
-                        line.rest.push(indent);
-                        line.text.push(marker);
-                        continue;
-                    }
-                    indent
-                }
-                Container::Item { .. } => continue,
-            };
-            // What follows a marker is drawn after it, so it is part of the text.
-            if line.text.is_empty() {
-                line.first.push(prefix.clone());
-            } else {
-                line.text.push(prefix.clone());
-            }
-            line.rest.push(prefix);
-        }
-        line
-    }
-
-    fn flush(&mut self) {
-        if let Some(OpenLine {
-            first,
-            rest,
-            text,
-            wrap,
-        }) = self.open.take()
-        {
-            let content = Content::Styled {
-                first,
-                rest,
-                text,
-                wrap,
-            };
-            self.push(content);
-            self.ends_blank = false;
-        }
-    }
-
-    /// A blank line between blocks: never the first, and never two together.
-    fn blank(&mut self) {
-        if self.lines.is_empty() || self.ends_blank {
-            return;
-        }
-        let quoted = self
-            .containers
-            .iter()
-            .any(|container| matches!(container, Container::Quote));
-        let content = if quoted {
-            // The marker stays for the line it belongs to.
-            let OpenLine {
-                first,
-                rest,
-                text,
-                wrap,
-            } = self.new_line(Wrap::Word, false);
-            Content::Styled {
-                first,
-                rest,
-                text,
-                wrap,
-            }
-        } else {
-            Content::Spans {
-                prefix: Vec::new(),
-                text: Vec::new(),
-            }
-        };
-        self.push(content);
-        self.ends_blank = true;
-    }
-
-    fn push(&mut self, content: Content) {
-        self.lines
-            .push(LogicalLine::new(content, Fill::After(Style::default())));
     }
 }

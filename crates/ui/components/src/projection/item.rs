@@ -204,20 +204,21 @@ fn project_assistant_item_block(
     match item {
         Item::Response(_) => None,
         Item::Reasoning(thinking) => {
-            if thinking.is_empty() && thinking.status() == ReasoningItemStatus::Completed {
+            // What shows decides emptiness: a Thought may be nothing but a comment.
+            let text = thought(&thinking.text());
+            if text.is_empty() && thinking.status() == ReasoningItemStatus::Completed {
                 return None;
             }
             let title = match thinking.status() {
-                ReasoningItemStatus::Running if thinking.is_empty() => {
+                ReasoningItemStatus::Running if text.is_empty() => {
                     crate::thinking_indicator::running_thinking_placeholder_title(thinking_tick)
                 }
-                ReasoningItemStatus::Running => crate::thinking_indicator::running_thinking_title(
-                    &thought(&thinking.text()),
-                    thinking_tick,
-                ),
+                ReasoningItemStatus::Running => {
+                    crate::thinking_indicator::running_thinking_title(&text, thinking_tick)
+                }
                 ReasoningItemStatus::Completed => {
                     crate::thinking_indicator::completed_thinking_title(
-                        &thought(&thinking.text()),
+                        &text,
                         thinking.started_at(),
                         thinking.ended_at(),
                     )

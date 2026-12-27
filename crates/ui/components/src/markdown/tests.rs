@@ -196,6 +196,14 @@ fn links_show_their_url_once() {
 }
 
 #[test]
+fn a_link_in_a_link_label_keeps_both_addresses() {
+    assert_eq!(
+        drawn("[see <https://a.dev>](https://b.dev)"),
+        ["⏺ see https://a.dev (https://b.dev)"]
+    );
+}
+
+#[test]
 fn an_image_shows_its_alt_text() {
     assert_eq!(drawn("![a cat](cat.png)"), ["⏺ a cat"]);
 }
@@ -323,6 +331,9 @@ fn inline_drops_emphasis_code_and_comments() {
         ("**a**\n\n<!-- -->", "a"),
         ("<!-- -->\n\n  b", "  b"),
         ("done <!-- -->", "done"),
+        ("> <!-- x -->\n> more", "> more"),
+        ("- <!-- x -->\n- b", "- b"),
+        ("> - <!--\n>   x\n>   -->\n> - b", "> - b"),
     ];
     for (source, expected) in cases {
         assert_eq!(inline(source), expected, "{source:?}");
