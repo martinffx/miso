@@ -158,6 +158,7 @@ mod tests {
             "default",
             &SandboxNotice::On("seatbelt"),
             &UiTheme::default(),
+            80,
         );
         let mut usage = SessionUsage::default();
         used(

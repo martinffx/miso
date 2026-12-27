@@ -499,8 +499,10 @@ impl<T: MisoTerminal> Runtime<T> {
         agent.root().and_then(ResumableSession::of)
     }
 
-    /// The banner's header with the selection in force at quit, for the exit summary.
+    /// The banner's header with the selection in force at quit, for the exit summary, fitted to the
+    /// terminal as it is then.
     pub(crate) fn exit_header(&mut self) -> Vec<ratatui::text::Line<'static>> {
+        self.read_terminal_size();
         self.agent.borrow_mut().pin_root();
         let metadata = &self.selection_metadata;
         let (provider, model) = match self.root() {
@@ -522,6 +524,7 @@ impl<T: MisoTerminal> Runtime<T> {
             ui.select(active_theme).as_str(),
             &sandbox_notice(&metadata.sandbox),
             &ui.select(miso_ui_views::theme),
+            ui.select(terminal_size).0,
         )
     }
 
@@ -614,6 +617,12 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     fn startup_banner(&self) -> Vec<ratatui::text::Line<'static>> {
+        // Fullscreen Mode clips the rows to the width of each draw.
+        let width = if self.writes_scrollback() {
+            self.ui.borrow().select(terminal_size).0
+        } else {
+            u16::MAX
+        };
         let metadata = &self.selection_metadata;
         let warnings: Vec<BannerWarning<'_>> = metadata
             .load_warnings
@@ -634,6 +643,7 @@ impl<T: MisoTerminal> Runtime<T> {
                 warnings: &warnings,
                 sandbox: sandbox_notice(&metadata.sandbox),
                 untrustable: metadata.root_is_untrustable(),
+                width,
             },
             &self.ui.borrow().select(miso_ui_views::theme),
         )

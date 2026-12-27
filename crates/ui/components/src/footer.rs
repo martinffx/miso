@@ -175,7 +175,7 @@ fn context_span(usage: &SessionUsage, theme: &UiTheme) -> Option<Span<'static>> 
 }
 
 /// `text` cut to `room` cells, ending in `…` when cut; empty when there is no room.
-fn shorten(text: &str, room: usize) -> String {
+pub(super) fn shorten(text: &str, room: usize) -> String {
     if Span::raw(text).width() <= room {
         return text.to_string();
     }
