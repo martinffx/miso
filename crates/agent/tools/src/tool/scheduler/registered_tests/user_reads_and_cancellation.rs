@@ -315,3 +315,40 @@ async fn cancellation_drains_committing_registered_tools_and_keeps_success() {
         );
     }
 }
+
+#[tokio::test]
+async fn queued_progress_of_user_work_is_not_provider_work() {
+    let mut s = Scheduler::with_max_concurrency(NonZeroUsize::new(2).unwrap());
+    s.admit_user_materialization(invocation(0, json!({"hold":true})));
+    s.admit_user_materialization(invocation(1, json!({"hold":true})));
+    let mut started = Vec::new();
+    while started.len() < 2 {
+        if let SchedulerEvent::Started { item_id, .. } = event(&mut s).await {
+            started.push(item_id);
+        }
+    }
+    for item_id in started {
+        assert!(s.acknowledge_started(item_id));
+    }
+    // Both have reported before the scheduler looks, so taking one report leaves the other queued.
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while s.signals.len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("both tools report");
+    assert!(matches!(
+        event(&mut s).await,
+        SchedulerEvent::Progress { .. }
+    ));
+
+    assert!(!s.has_provider_work());
+
+    assert!(matches!(
+        event(&mut s).await,
+        SchedulerEvent::Progress { .. }
+    ));
+    s.cancel();
+    while s.next_event().await.is_some() {}
+}

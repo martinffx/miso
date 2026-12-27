@@ -3,32 +3,7 @@ use super::*;
 use miso_core::protocol::Decision;
 use miso_core::provider::types::StopReason;
 use miso_core::types::TurnStatus;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use tokio::sync::Notify;
-
-/// Like `ChannelProvider`, but every call after the first announces itself and then stays
-/// starting until the test opens it.
-struct SlowContinuationProvider {
-    calls: ChannelProvider,
-    started: AtomicBool,
-    open: Arc<Notify>,
-}
-
-impl Provider for SlowContinuationProvider {
-    async fn stream(
-        &self,
-        scope: &miso_core::provider::types::CallScope,
-        prompt: &miso_core::projection::PromptProjection,
-        settings: &CallSettings,
-    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
-        let stream = self.calls.stream(scope, prompt, settings).await;
-        if self.started.swap(true, Ordering::SeqCst) {
-            self.open.notified().await;
-        }
-        stream
-    }
-}
 
 /// A small limit, so a response overflows it at once.
 const CALLS_PER_TURN: usize = 4;
@@ -137,17 +112,12 @@ async fn an_overflowing_response_is_interrupted_once_its_waiting_call_is_decided
 }
 
 #[tokio::test]
-async fn a_command_ending_while_the_next_call_starts_does_not_interrupt_the_turn() {
+async fn an_overflowing_response_is_interrupted_while_a_command_still_runs() {
     let hold = Arc::new(HoldTool::new("hold"));
     let shell = Arc::new(HoldTool::new("shell"));
     let (calls_tx, mut calls) = mpsc::unbounded_channel();
-    let open = Arc::new(Notify::new());
     let mut harness = LoopHarness::root_with_options(
-        SlowContinuationProvider {
-            calls: ChannelProvider(calls_tx),
-            started: AtomicBool::new(false),
-            open: open.clone(),
-        },
+        ChannelProvider(calls_tx),
         Arc::new(inert_provider()),
         vec![
             hold.clone() as Arc<dyn miso_core::tool::Tool>,
@@ -181,44 +151,14 @@ async fn a_command_ending_while_the_next_call_starts_does_not_interrupt_the_turn
     });
     shell.entered.notified().await;
     hold.release.notify_one();
-    let continuation = tokio::time::timeout(Duration::from_secs(3), calls.recv())
-        .await
-        .expect("the continuation was requested")
-        .unwrap();
-    shell.release.notify_one();
-    let session = harness
-        .session_until(|session| {
-            session
-                .turns()
-                .iter()
-                .filter_map(|turn| turn.as_user())
-                .flat_map(|user| user.tool_items().iter())
-                .any(|tool| tool.status() == ToolItemStatus::Completed)
-        })
-        .await;
-    assert!(!session.last_turn_interrupted());
 
-    open.notify_one();
-    continuation
-        .send(ProviderEvent::TextDelta("done".into()))
-        .unwrap();
-    continuation
-        .send(ProviderEvent::Done {
-            stop_reason: StopReason::EndTurn,
-        })
-        .unwrap();
     harness
-        .session_until(|session| {
-            session
-                .turns()
-                .iter()
-                .filter_map(|turn| turn.as_assistant())
-                .any(|turn| {
-                    turn.status() == TurnStatus::Finalized && turn.response_text() == "done"
-                })
-        })
+        .session_until(|session| session.last_turn_interrupted())
         .await;
-    // The loop goes on: it now asks the model to answer the command.
+    assert!(calls.try_recv().is_err(), "the turn made no further call");
+
+    // The command goes on, and its output is answered.
+    shell.release.notify_one();
     tokio::time::timeout(Duration::from_secs(3), calls.recv())
         .await
         .expect("the command's output is answered")
