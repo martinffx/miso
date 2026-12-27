@@ -157,6 +157,15 @@ impl Rig {
         std::iter::from_fn(|| self.rx.try_recv().ok()).collect()
     }
 
+    /// The Daemon publishes `config` and the prompt takes the frame.
+    pub(super) fn publish(&mut self, config: ConfigState) {
+        self.fixture
+            .live_change(miso_core::types::LiveChange::Config(Arc::new(config)));
+        let mut agent = self.prompt.agent.borrow_mut();
+        agent.drain_inbound();
+        agent.pin_root();
+    }
+
     pub(super) fn sent(&mut self) -> Vec<Setting> {
         self.actions()
             .into_iter()
@@ -538,6 +547,48 @@ fn removing_a_shell_rule_saves_the_list_without_it() {
         rig.sent(),
         vec![Setting::ShellRules(vec!["make lint".into()])]
     );
+}
+
+/// The setting choosing Remove sends for the rule at `at` of `rules`, once another Client has
+/// published `published` while that rule's Values view was open.
+fn removed_after(rules: &[&str], at: usize, published: &[&str]) -> Vec<Setting> {
+    let shown: Vec<String> = rules.iter().map(|rule| (*rule).to_owned()).collect();
+    let later: Vec<String> = published.iter().map(|rule| (*rule).to_owned()).collect();
+    let mut harness = rig(Some(state(|state| {
+        saved(state, |saved| saved.shell_rules = shown)
+    })));
+    go_to(&mut harness, 2);
+    down(&mut harness, at);
+    harness.tap(Key::Enter);
+    harness.publish(state(|state| {
+        saved(state, |saved| saved.shell_rules = later)
+    }));
+    harness.tap(Key::Enter);
+    harness.sent()
+}
+
+#[test]
+fn a_removal_after_the_list_moved_removes_the_entry_named() {
+    // Reordered: `git status` is no longer at the index the open view was built from.
+    assert_eq!(
+        removed_after(
+            &["git status", "make lint"],
+            0,
+            &["make lint", "git status"]
+        ),
+        vec![Setting::ShellRules(vec!["make lint".into()])]
+    );
+    // Shrank: `cargo test *` moved up from the index the open view was built from.
+    assert_eq!(
+        removed_after(
+            &["git status", "make lint", "cargo test *"],
+            2,
+            &["make lint", "cargo test *"]
+        ),
+        vec![Setting::ShellRules(vec!["make lint".into()])]
+    );
+    // Already gone: there is nothing to save.
+    assert_eq!(removed_after(&["git status"], 0, &["make lint"]), vec![]);
 }
 
 #[test]
