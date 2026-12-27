@@ -75,8 +75,9 @@ pub fn runtime_tools(
     Ok(registry)
 }
 
-/// The registry for a workspace with every Shell call prompting, for callers outside the crate
-/// that have no permission rules to carry.
+/// The registry for a workspace with every Shell call prompting, for tests that have no
+/// permission rules to carry.
+#[cfg(any(test, feature = "test-support"))]
 pub fn workspace_tools(
     workspace_root: PathBuf,
     shell: PathBuf,

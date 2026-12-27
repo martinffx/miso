@@ -16,8 +16,8 @@ pub use mcp::{
     ProcessSlot, stop_all_servers, without_library_logs,
 };
 pub use tool::{
-    EditTool, ReadTool, Scheduler, SchedulerEvent, SharedAdmission, SkillTool, ToolInvocation,
-    ToolRegistry, ToolRegistryError, WriteTool,
+    Scheduler, SchedulerEvent, SharedAdmission, SkillTool, ToolInvocation, ToolRegistry,
+    ToolRegistryError,
 };
 pub use tools::mcp::{AdaptedTools, McpCaller, McpTool, ServerTools, adapt_tools};
 pub use tools::question::QuestionTool;
@@ -27,11 +27,11 @@ pub use tools::sandbox::policy::{SandboxPolicy, SecretKind};
 pub use tools::sandbox::probe::{availability, shell_sandbox};
 pub use tools::shell::ShellTool;
 pub use tools::todo::TodoTool;
-pub use tools::{ShellGate, runtime_tools, workspace_tools};
+pub use tools::{ShellGate, runtime_tools};
 
 #[cfg(any(test, feature = "test-support"))]
 pub use tool::{SchedulerWork, file_tools};
 #[cfg(any(test, feature = "test-support"))]
 pub use tools::shell_input::shell_tool_definition;
 #[cfg(any(test, feature = "test-support"))]
-pub use tools::{shell_tools, test_registry, test_registry_at};
+pub use tools::{shell_tools, test_registry, test_registry_at, workspace_tools};

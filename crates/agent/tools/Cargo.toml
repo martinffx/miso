@@ -12,7 +12,6 @@ test-support = ["miso-core/test-support"]
 
 [dependencies]
 async-trait = "0.1"
-chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
 http = "1"
 jsonschema = { version = "0.66", default-features = false }
@@ -31,11 +30,12 @@ tokio-util = { version = "0.7", features = ["codec"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 url = "2.5"
-uuid = { version = "1.15", features = ["v4", "serde"] }
 
 [dev-dependencies]
+chrono = { version = "0.4", features = ["serde"] }
 miso-core = { path = "../../core", features = ["test-support"] }
 tokio = { version = "1.44", features = ["net", "rt-multi-thread", "test-util"] }
+uuid = { version = "1.15", features = ["v4", "serde"] }
 wiremock = "0.6"
 
 [lints]

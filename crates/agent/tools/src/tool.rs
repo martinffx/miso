@@ -7,7 +7,7 @@ mod skill;
 mod write;
 
 pub use catalog::{ToolRegistry, ToolRegistryError};
-pub use edit::EditTool;
+pub(crate) use edit::EditTool;
 use miso_core::protected_paths::ProtectedPaths;
 #[cfg(test)]
 pub(crate) use miso_core::tool::ToolResult;
@@ -18,10 +18,10 @@ pub(crate) use miso_core::tool::{
 };
 pub(crate) use miso_core::tool::{ReadArguments, ToolFailure};
 pub(crate) use miso_core::workspace::{ResolvedPath, WorkspaceResolver};
-pub use read::ReadTool;
+pub(crate) use read::ReadTool;
 pub use scheduler::{Scheduler, SchedulerEvent, SharedAdmission, ToolInvocation};
 pub use skill::SkillTool;
-pub use write::WriteTool;
+pub(crate) use write::WriteTool;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use scheduler::SchedulerWork;
