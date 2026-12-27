@@ -175,6 +175,10 @@ fn trim_oldest_bytes(chunks: &mut Vec<ShellOutputChunk>, bytes: usize) -> usize 
         boundary += 1;
     }
     text.drain(..boundary);
+    // Rounding up to a whole character can take the last one.
+    if text.is_empty() {
+        chunks.remove(0);
+    }
     boundary
 }
 
