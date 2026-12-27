@@ -140,7 +140,9 @@ enum Field {
 enum Action {
     Save(Setting),
     ShowModels(ProviderId),
-    Remove(List, usize),
+    /// Removes the entry named, so a list another Client changed meanwhile still loses the one the
+    /// user was shown.
+    Remove(List, String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -632,7 +634,7 @@ impl ConfigPrompt {
                     vec![Choice {
                         label: "Remove".into(),
                         description: None,
-                        action: Action::Remove(list, at),
+                        action: Action::Remove(list, item.clone()),
                     }],
                     String::new(),
                 )
@@ -785,11 +787,13 @@ impl ConfigPrompt {
                 return;
             }
             Action::Save(setting) => setting.clone(),
-            Action::Remove(list, at) => {
+            Action::Remove(list, item) => {
                 let mut items = list.items(config).to_vec();
-                if *at < items.len() {
-                    items.remove(*at);
-                }
+                let Some(at) = items.iter().position(|entry| entry == item) else {
+                    // Another Client removed it already.
+                    return self.return_to_form(tab, values.back);
+                };
+                items.remove(at);
                 list.setting(items)
             }
         };
