@@ -32,4 +32,4 @@ Model: the todo tool, commit `2971e7e` (`crates/agent/tools/src/tools/todo.rs`, 
 3. If the result changes Session state, add the Session field and mutator (copy-on-write, `Same`-aware), persist it in `crates/agent/session/src/session_store.rs` (bump or extend the format with a golden fixture in `crates/agent/session/src/session_store/golden_tests.rs`), and surface it in the projection if the model must see it.
 4. Check ADR-0007 first and record the exception in the PR if you widen the set; update the list in that ADR only through a new ADR.
 5. Tests: unit tests in the tool file (see `todo.rs`), plus `crates/agent/loop/src/agent_loop/tests/integration/<name>.rs` registered in `crates/agent/loop/src/agent_loop/tests/integration.rs` as `todo.rs` is.
-6. Update `src/agent/CONTEXT.md`, `README.md` and `docs/usage.md`.
+6. Update `crates/agent/CONTEXT.md`, `README.md` and `docs/usage.md`.

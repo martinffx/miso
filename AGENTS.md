@@ -104,7 +104,7 @@ bd close <id>         # Complete work
 make lint   # fmt check, file sizes, plain cargo check --workspace, clippy -D warnings (what CI runs)
 make test   # blaze test locally (cargo test --locked --workspace in CI)
 cargo test --locked -p miso-core <path>   # focused tests in one crate
-cargo test --locked --lib <module::path>  # focused tests in the miso binary crate (src/)
+cargo test --locked -p miso   # the binary crate (src/) and tests/daemon.rs
 make fmt    # fix formatting
 ```
 
@@ -154,14 +154,14 @@ Miso is one bounded context; its glossary is split across the files below by own
 
 - `README.md` - human-facing project overview, commands, and configuration
 - `docs/adr/` - binding design decisions: type-driven modelling and testing (0003), shell permissions (0004, 0005), scope (0007), architecture (0008), Scrollback Mode's inline viewport (0009), stateless provider calls (0010), session as shared state (0011), change detection by structural sharing (0012), typed views over the published Session (0013), React-style components, stores and a frame tick (0014), Agent daemon, client protocol and `miso acp` (0015), auto approval by a decision model (0016), yolo mode (0017), OS-native shell sandbox (0018), Claude process as a cache (0019), lasting Subagents with one loop per Assignment (0020), providers are configuration (0021), MCP servers from `miso.toml` (0022), permissions decide and the sandbox contains (0023), Fullscreen Mode by default and the removal of Scrollback Mode (0024), workspace crates (0025)
-- `crates/` - workspace crates: `core` (`miso-core`, shared types and pure rules), `agent/session` (`miso-session`, the live Session and its log), `agent/tools` (`miso-tools`: tools, sandbox, MCP and auto approval), `agent/loop` (`miso-agent`: the loop and Subagents), `daemon/client` (`miso-client`, the wire protocol and socket client), `ui/{components,store,views,app}` (`miso-ui-components`, `miso-ui-store`, `miso-ui-views` and the application, `miso-ui`), `provider/{http,claude}` (`miso-provider-http` with credentials and OAuth, `miso-provider-claude`) and `claude-agent`; `src/` is the `miso` binary crate (ADR-0025)
+- `crates/` - workspace crates: `core` (`miso-core`, shared types and pure rules), `agent/session` (`miso-session`, the live Session and its log), `agent/tools` (`miso-tools`: tools, sandbox, MCP and auto approval), `agent/loop` (`miso-agent`: the loop and Subagents), `daemon/client` (`miso-client`, the wire protocol and socket client), `daemon/server` (`miso-daemon`: hosts Sessions, serves Clients and builds providers), `daemon/acp` (`miso-acp`), `ui/{components,store,views,app}` (`miso-ui-components`, `miso-ui-store`, `miso-ui-views` and the application, `miso-ui`), `provider/{http,claude}` (`miso-provider-http` with credentials and OAuth, `miso-provider-claude`) and `claude-agent`; `src/` is the `miso` binary: wiring, CLI and `main` (ADR-0025)
 - `docs/ui-architecture.md` - UI architecture guide: layers and data flow, component anatomy, the React mapping, rules and testing
 - `CONTEXT.md` - canonical product language and session model
-- `src/agent/CONTEXT.md` - session, turn, item, and event language
-- `src/auth/CONTEXT.md` - credential source and auth storage language
-- `src/provider/CONTEXT.md` - provider, backend, endpoint, and stream language
+- `crates/agent/CONTEXT.md` - session, turn, item, and event language
+- `crates/provider/http/CONTEXT.md` - credential source and auth storage language
+- `crates/provider/CONTEXT.md` - provider, backend, endpoint, and stream language
 - `crates/ui/CONTEXT.md` - terminal rendering and scrollback language
-- `docs/specs/2026-12-16-miso-acp/design.md` - `miso acp` (`src/acp/`): Miso as an ACP v1 agent for editors such as Zed; a Client of the Daemon that never imports `ui` or `provider`, with SDK types kept inside `src/acp`
+- `docs/specs/2026-12-16-miso-acp/design.md` - `miso acp` (`crates/daemon/acp`): Miso as an ACP v1 agent for editors such as Zed; a Client of the Daemon that never imports `ui` or `provider`, with SDK types kept inside `crates/daemon/acp`
 
 ## Scope
 

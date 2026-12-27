@@ -65,4 +65,4 @@ UI prompt (a question or approval panel):
 3. Who has the keys is `Screen::keys`, derived in `crates/ui/store/src/screen.rs` (a prompt band, once shown, has the keys and replaces the Composer; there is no Ctrl-O handoff).
 4. Outcomes leave as `Command`s; test the View through its stores with a scripted Session.
 
-System prompt (model-facing text): modes are `crates/core/src/prompts/code.md` and `crates/core/src/prompts/plan.md`, loaded by `crates/core/src/prompt.rs` through `include_str!`; instruction files go through `crates/core/src/instructions.rs`. Prompts are glossary-bound (see `src/agent/CONTEXT.md`); update tests in `crates/core/src/prompt.rs` when wording is asserted.
+System prompt (model-facing text): modes are `crates/core/src/prompts/code.md` and `crates/core/src/prompts/plan.md`, loaded by `crates/core/src/prompt.rs` through `include_str!`; instruction files go through `crates/core/src/instructions.rs`. Prompts are glossary-bound (see `crates/agent/CONTEXT.md`); update tests in `crates/core/src/prompt.rs` when wording is asserted.

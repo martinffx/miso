@@ -14,7 +14,7 @@
 //! Reading `HTTPS_PROXY` is core reqwest 0.13 behaviour (`auto_sys_proxy` is on by default),
 //! not the `system-proxy` feature, which Miso leaves off (Cargo.toml `default-features =
 //! false`). It stops working only if someone adds `.no_proxy()` to the provider's client
-//! builder (src/provider/openai.rs, `build_client`) or a reqwest upgrade changes the default;
+//! builder (crates/provider/http/src/openai.rs, `build_client`) or a reqwest upgrade changes the default;
 //! the tests then fail waiting for the proxy, and the daemon would have sent one request to
 //! api.openai.com with the fake key.
 
