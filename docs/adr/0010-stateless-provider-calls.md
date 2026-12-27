@@ -12,7 +12,7 @@ Some provider APIs can keep conversation state on the server. The OpenAI Respons
 
 Every provider request is self-contained. A Provider builds it from the whole Prompt Projection, assembled from System Context and the Session's Turns, on every call, and never relies on server-held conversation state.
 
-The Responses client meets this with `store: false` (`src/provider/responses_client/request.rs`). An API that is stateless by design meets it as is.
+The Responses client meets this with `store: false` (`crates/provider/http/src/responses_client/request.rs`). An API that is stateless by design meets it as is.
 
 Continuity data the model needs to see again is stored in the Session as provider-native Items and replayed through the projection. Today that is Responses Reasoning Items, requested with `reasoning.encrypted_content` so they can be replayed without server storage. A new provider stores its own equivalent the same way, instead of keeping it in provider-side state.
 
