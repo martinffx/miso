@@ -43,9 +43,9 @@ fn ctrl_o_in_the_composer_toggles_the_live_stream_between_header_and_body() {
     let mut model = test_model();
     model.publish(session_with_running_read());
 
-    let quiet = live_text(&mut model);
-    assert!(quiet.contains(HEADER), "{quiet}");
-    assert!(!quiet.contains(BODY), "Quiet is the default: {quiet}");
+    let normal = live_text(&mut model);
+    assert!(normal.contains(HEADER), "{normal}");
+    assert!(!normal.contains(BODY), "Normal is the default: {normal}");
 
     ctrl_o(&mut model);
     let verbose = live_text(&mut model);
@@ -79,9 +79,9 @@ fn a_toggle_between_commits_never_duplicates_or_drops_scrollback() {
         ],
     ));
     model.publish(root.clone());
-    let quiet_history = inserted_text(&model);
-    assert!(quiet_history.contains(HEADER), "{quiet_history}");
-    assert!(!quiet_history.contains(BODY), "{quiet_history}");
+    let normal_history = inserted_text(&model);
+    assert!(normal_history.contains(HEADER), "{normal_history}");
+    assert!(!normal_history.contains(BODY), "{normal_history}");
 
     ctrl_o(&mut model);
     root.turns_mut_for_test().push(user_turn("second ask"));
@@ -169,9 +169,9 @@ fn the_inspector_shows_the_mode_in_force_when_it_is_reopened() {
         harness.frame()
     };
 
-    let quiet = open_inspector(&mut harness);
-    assert!(quiet.contains(HEADER), "{quiet}");
-    assert!(!quiet.contains(BODY), "{quiet}");
+    let normal = open_inspector(&mut harness);
+    assert!(normal.contains(HEADER), "{normal}");
+    assert!(!normal.contains(BODY), "{normal}");
     harness.key(Key::Esc);
 
     harness.key_with_modifiers(Key::Char('o'), KeyModifiers::CONTROL);

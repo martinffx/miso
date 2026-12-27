@@ -230,7 +230,7 @@ mod tests {
             Some(chunked("progress text")),
         );
 
-        // A running child's row is Quiet: it shows the call's header, not its progress.
+        // A running child's row is Normal: it shows the call's header, not its progress.
         assert!(!contains(&row_text(&child), "progress text"));
         for rows in [root_text(&root), transcript_text(&child)] {
             assert!(contains(&rows, "progress text"), "{rows:?}");
@@ -255,7 +255,7 @@ mod tests {
             Some(chunked("ignored")),
         );
 
-        // A running child's row is Quiet: it shows the call's header, not its output.
+        // A running child's row is Normal: it shows the call's header, not its output.
         assert!(!contains(&row_text(&child), "out line"));
         for rows in [root_text(&root), transcript_text(&child)] {
             assert!(contains(&rows, "out line"), "{rows:?}");
@@ -309,7 +309,7 @@ mod tests {
     }
 
     fn root_text_at(session: &Session, clock_secs: Option<i64>) -> Vec<String> {
-        planned(session, Verbosity::Quiet, clock_secs)
+        planned(session, Verbosity::Normal, clock_secs)
             .into_iter()
             .map(|line| line.trim_end().to_string())
             .collect()

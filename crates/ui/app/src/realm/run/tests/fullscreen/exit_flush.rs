@@ -105,8 +105,8 @@ fn the_root_prints_at_the_width_and_verbosity_of_the_quit() {
         ));
     });
     harness.frame();
-    let quiet = printed(&mut harness).join("\n");
-    assert!(!quiet.contains("the tool detail"), "{quiet}");
+    let normal = printed(&mut harness).join("\n");
+    assert!(!normal.contains("the tool detail"), "{normal}");
     harness.key_with_modifiers(Key::Char('o'), KeyModifiers::CONTROL);
     let wide = printed(&mut harness);
     assert!(wide.join("\n").contains("the tool detail"), "{wide:#?}");

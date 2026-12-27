@@ -341,7 +341,7 @@ fn unstreamed_blocks(
 struct AssistantBlock {
     block: TurnBlock,
     streaming: AssistantBlockStreaming,
-    /// A Quiet Mode card a later identical call draws for.
+    /// A Normal Mode card a later identical call draws for.
     folded: bool,
 }
 
@@ -612,7 +612,7 @@ fn draft_turn(
                 };
 
                 let lines = wrapped(&block.lines, width);
-                // A Quiet Folded card draws nothing but keeps its boundary, so both modes
+                // A folded card in normal keeps its boundary, so normal and verbose
                 // name the same blocks.
                 if lines.is_empty() && !folded {
                     continue;

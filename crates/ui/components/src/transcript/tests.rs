@@ -160,7 +160,7 @@ impl View {
             theme: default_theme(),
             width: 60,
             height,
-            verbosity: Verbosity::Quiet,
+            verbosity: Verbosity::Normal,
             clock_secs: None,
             thinking_tick: 0,
         }
@@ -291,7 +291,7 @@ fn draws_the_rows_scrollback_draws() {
 
     let mut view = View::new(u16::MAX);
     view.clock_secs = Some(1_014);
-    for verbosity in [Verbosity::Quiet, Verbosity::Verbose] {
+    for verbosity in [Verbosity::Normal, Verbosity::Verbose] {
         for width in WIDTHS {
             view.width = width;
             view.verbosity = verbosity;
@@ -638,9 +638,9 @@ fn resize_and_verbosity_keep_the_text_at_the_top() {
     view.verbosity = Verbosity::Verbose;
     view.assert_top(&session, held, "paragraph 5");
 
-    // A row of a card body that Quiet Mode does not draw falls back to what is left of the card.
+    // A row of a card body that Normal Mode does not draw falls back to what is left of the card.
     let held = view.hold(&session, "output 3");
-    view.verbosity = Verbosity::Quiet;
+    view.verbosity = Verbosity::Normal;
     view.assert_top(&session, held, "read(a.rs)");
 }
 
@@ -915,7 +915,7 @@ fn every_row_is_the_whole_transcript_however_far_past_a_view_it_goes() {
         theme: default_theme(),
         width: 80,
         thinking_tick: 0,
-        verbosity: Verbosity::Quiet,
+        verbosity: Verbosity::Normal,
         clock_secs: None,
     });
 

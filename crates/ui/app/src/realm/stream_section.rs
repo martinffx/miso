@@ -7,7 +7,7 @@ use miso_ui_components::agent_header::TickReprojectionMemo;
 use miso_ui_components::projection::render_session_lines_with_style_and_tick;
 use miso_ui_components::theme::colors;
 use miso_ui_store::turn::SessionTurns;
-use miso_ui_store::ui::active_theme;
+use miso_ui_store::ui::{active_theme, verbosity};
 use miso_ui_store::{Shared, UiStore};
 use ratatui::text::Line;
 use section::{StreamSection, SyncInputs};
@@ -59,7 +59,7 @@ impl StreamPlanner {
             theme: colors(ui.theme),
             width: ui.size.0,
             thinking_tick,
-            verbosity: ui.verbosity,
+            verbosity: verbosity(ui),
             clock_secs: ui.shell_clock_secs(session),
         });
         self.section.sync(&inputs, insert);
@@ -78,7 +78,7 @@ impl StreamPlanner {
             theme: colors(ui.theme),
             width: ui.size.0,
             thinking_tick: ui.phase,
-            verbosity: ui.verbosity,
+            verbosity: verbosity(ui),
             clock_secs: None,
         });
         let rendered = render_session_lines_with_style_and_tick(
@@ -439,9 +439,9 @@ mod tests {
         let mut store = StreamPlanner::default();
         store.dispatch(UiAction::Resized(60, 24));
         let first = with_read_and_answer(user_session("hello"), "BODY-A", "ANSWER-A");
-        let quiet = commit(&mut store, &first);
-        assert_eq!(count(&quiet, "read(a.rs)"), 1, "{quiet:?}");
-        assert_eq!(count(&quiet, "BODY-A"), 0, "{quiet:?}");
+        let normal = commit(&mut store, &first);
+        assert_eq!(count(&normal, "read(a.rs)"), 1, "{normal:?}");
+        assert_eq!(count(&normal, "BODY-A"), 0, "{normal:?}");
 
         store.dispatch(UiAction::ToggleVerbosity);
         let second = with_read_and_answer(first, "BODY-B", "ANSWER-B");
@@ -513,6 +513,6 @@ mod tests {
         assert_eq!(count(&inserted, "ANSWER-B"), 1, "{inserted:?}");
         assert_eq!(count(&inserted, "ANSWER-A"), 0, "{inserted:?}");
         assert_eq!(count(&inserted, "read(a.rs)"), 1, "{inserted:?}");
-        assert_eq!(count(&inserted, "BODY-B"), 0, "Quiet again: {inserted:?}");
+        assert_eq!(count(&inserted, "BODY-B"), 0, "Normal again: {inserted:?}");
     }
 }

@@ -28,20 +28,20 @@ fn render(session: &Session, verbosity: Verbosity) -> RenderedSession {
     render_session_lines_with_verbosity(session, &default_theme(), 80, verbosity)
 }
 
-fn quiet(items: Vec<Item>) -> Vec<String> {
-    let rendered = render(&session_of(TurnStatus::Finalized, items), Verbosity::Quiet);
+fn normal(items: Vec<Item>) -> Vec<String> {
+    let rendered = render(&session_of(TurnStatus::Finalized, items), Verbosity::Normal);
     trimmed_line_texts(&rendered.to_vec())
 }
 
 #[test]
-fn quiet_folds_identical_calls_into_one_line_with_a_count() {
-    let lines = quiet(vec![edit(PATH), edit(PATH), edit(PATH), edit(PATH)]);
+fn normal_folds_identical_calls_into_one_line_with_a_count() {
+    let lines = normal(vec![edit(PATH), edit(PATH), edit(PATH), edit(PATH)]);
     assert_eq!(lines, vec![format!("⏺ edit({PATH}) ×4")]);
 }
 
 #[test]
-fn quiet_keeps_calls_with_different_arguments_apart() {
-    let lines = quiet(vec![edit("a.rs"), edit("b.rs"), edit("b.rs")]);
+fn normal_keeps_calls_with_different_arguments_apart() {
+    let lines = normal(vec![edit("a.rs"), edit("b.rs"), edit("b.rs")]);
     assert_eq!(
         lines,
         vec![
@@ -55,12 +55,12 @@ fn quiet_keeps_calls_with_different_arguments_apart() {
 #[test]
 fn a_thinking_block_a_skill_or_an_answer_breaks_a_run() {
     let done = thinking_item("hmm", ReasoningItemStatus::Completed);
-    let lines = quiet(vec![edit(PATH), done, edit(PATH)]);
+    let lines = normal(vec![edit(PATH), done, edit(PATH)]);
     assert_eq!(lines.iter().filter(|l| l.starts_with("⏺ edit")).count(), 2);
     assert!(lines.iter().all(|l| !l.contains('×')), "{lines:?}");
 
     let answer = Item::Response(ResponseItem::for_test("between"));
-    let lines = quiet(vec![edit(PATH), answer, edit(PATH)]);
+    let lines = normal(vec![edit(PATH), answer, edit(PATH)]);
     assert!(lines.iter().all(|l| !l.contains('×')), "{lines:?}");
 
     let skill = Item::Tool(ToolItem::fixture(
@@ -72,7 +72,7 @@ fn a_thinking_block_a_skill_or_an_answer_breaks_a_run() {
             String::new(),
         )),
     ));
-    let lines = quiet(vec![edit(PATH), skill.clone(), skill, edit(PATH)]);
+    let lines = normal(vec![edit(PATH), skill.clone(), skill, edit(PATH)]);
     assert!(lines.iter().all(|l| !l.contains('×')), "{lines:?}");
 }
 
@@ -90,7 +90,7 @@ fn a_run_without_a_summary_puts_the_count_after_the_title() {
         ))
     };
     assert_eq!(
-        quiet(vec![item(), item()]),
+        normal(vec![item(), item()]),
         vec!["⏺ mystery ×2".to_string()]
     );
 }
@@ -98,7 +98,7 @@ fn a_run_without_a_summary_puts_the_count_after_the_title() {
 #[test]
 fn the_run_marker_takes_the_worst_status_in_the_run() {
     let marker = |items| {
-        let rendered = render(&session_of(TurnStatus::Finalized, items), Verbosity::Quiet);
+        let rendered = render(&session_of(TurnStatus::Finalized, items), Verbosity::Normal);
         first_span_style(&rendered.to_vec()[0])
     };
     let ok = marker(vec![edit(PATH), edit(PATH)]);
@@ -145,12 +145,12 @@ fn both_modes_name_the_same_boundary_for_a_session_with_a_run() {
             Item::Response(ResponseItem::for_test("done")),
         ],
     ));
-    let quiet = render(&session, Verbosity::Quiet);
+    let normal = render(&session, Verbosity::Normal);
     let verbose = render(&session, Verbosity::Verbose);
-    assert_eq!(quiet.boundary, verbose.boundary);
-    assert_eq!(quiet.stable_line_count, quiet.len());
+    assert_eq!(normal.boundary, verbose.boundary);
+    assert_eq!(normal.stable_line_count, normal.len());
     assert_eq!(verbose.stable_line_count, verbose.len());
-    assert!(quiet.len() < verbose.len());
+    assert!(normal.len() < verbose.len());
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn the_committed_prefix_of_a_run_is_measured_in_both_modes() {
         vec![edit(PATH), edit(PATH), edit(PATH)],
     );
     let theme = default_theme();
-    for verbosity in [Verbosity::Quiet, Verbosity::Verbose] {
+    for verbosity in [Verbosity::Normal, Verbosity::Verbose] {
         let rendered = render_session_lines_with_verbosity(&session, &theme, 80, verbosity);
         let count = committed_prefix_line_count(
             &session,
@@ -182,17 +182,17 @@ fn a_streaming_turn_keeps_its_trailing_call_live_until_the_run_cannot_grow() {
         TurnStatus::Streaming,
         vec![edit("a.rs"), edit("b.rs"), edit("b.rs")],
     );
-    for verbosity in [Verbosity::Quiet, Verbosity::Verbose] {
+    for verbosity in [Verbosity::Normal, Verbosity::Verbose] {
         let one = render_session_lines_with_verbosity(&before, &theme, 80, verbosity);
         let two = render_session_lines_with_verbosity(&after, &theme, 80, verbosity);
         assert!(one.stable_line_count < one.len(), "{verbosity:?}");
-        // Appending the identical call never changes what was already stable; in Quiet the
+        // Appending the identical call never changes what was already stable; in Normal the
         // earlier call folds into the new one and adds no stable lines.
         assert!(
             one.stable_line_count <= two.stable_line_count,
             "{verbosity:?}"
         );
-        if verbosity == Verbosity::Quiet {
+        if verbosity == Verbosity::Normal {
             assert_eq!(one.stable_line_count, two.stable_line_count);
         }
         assert_eq!(
@@ -200,7 +200,7 @@ fn a_streaming_turn_keeps_its_trailing_call_live_until_the_run_cannot_grow() {
             two.range(0..one.stable_line_count)
         );
     }
-    let live = render_session_lines_with_verbosity(&after, &theme, 80, Verbosity::Quiet);
+    let live = render_session_lines_with_verbosity(&after, &theme, 80, Verbosity::Normal);
     let tail = trimmed_line_texts(&live.range(live.stable_line_count..live.len()));
     assert!(tail.iter().any(|l| l == "⏺ edit(b.rs) ×2"), "{tail:?}");
 }
@@ -215,7 +215,7 @@ fn a_trailing_call_is_stable_once_a_later_block_closes_its_run() {
         ],
     );
     // The call, a separator and the answer's one complete line.
-    for verbosity in [Verbosity::Quiet, Verbosity::Verbose] {
+    for verbosity in [Verbosity::Normal, Verbosity::Verbose] {
         let rendered = render(&session, verbosity);
         let call_lines = trimmed_line_texts(&rendered.to_vec())
             .iter()
@@ -240,9 +240,9 @@ fn a_run_is_stable_only_when_its_last_call_is_in_both_modes() {
             )),
         ],
     );
-    let quiet = render_session_lines_with_verbosity(&session, &theme, 80, Verbosity::Quiet);
+    let normal = render_session_lines_with_verbosity(&session, &theme, 80, Verbosity::Normal);
     let verbose = render_session_lines_with_verbosity(&session, &theme, 80, Verbosity::Verbose);
-    assert_eq!(quiet.stable_line_count, 0);
+    assert_eq!(normal.stable_line_count, 0);
     assert_eq!(verbose.stable_line_count, 0);
-    assert_eq!(quiet.boundary, verbose.boundary);
+    assert_eq!(normal.boundary, verbose.boundary);
 }

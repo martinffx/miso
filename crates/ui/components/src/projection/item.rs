@@ -88,7 +88,7 @@ pub(super) fn project_delegated_message_blocks(message: &DelegatedMessageTurn) -
         badge: None,
         body,
         tail: None,
-        body_in_quiet: true,
+        body_in_normal: true,
         repeat: Repeat::Single,
     };
     vec![RenderBlock::ItemCard(card)]
@@ -121,7 +121,7 @@ fn skill_receipt(tool: &miso_core::types::ToolItem) -> ItemCard {
             ))]
         },
         tail: None,
-        body_in_quiet: false,
+        body_in_normal: false,
         repeat: Repeat::Single,
     }
 }
@@ -234,7 +234,7 @@ fn project_assistant_item_block(
                     badge: None,
                     body: Vec::new(),
                     tail: None,
-                    body_in_quiet: false,
+                    body_in_normal: false,
                     repeat: Repeat::Single,
                 }),
                 streaming: AssistantBlockStreaming::ItemCard {
@@ -372,8 +372,8 @@ fn tool_card_block(
             badge: Some(BadgeRender::from_tool(tool)),
             body,
             tail,
-            // A failed shell call keeps its error line in Quiet mode.
-            body_in_quiet: tool_kind == ToolKind::Shell && tool.status() == ToolItemStatus::Failed,
+            // A failed shell call keeps its error line in Normal mode.
+            body_in_normal: tool_kind == ToolKind::Shell && tool.status() == ToolItemStatus::Failed,
             repeat: Repeat::Single,
         }),
         streaming: AssistantBlockStreaming::ItemCard {

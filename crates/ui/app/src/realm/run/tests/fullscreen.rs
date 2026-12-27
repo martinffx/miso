@@ -605,7 +605,7 @@ fn verbosity_that_shows_the_end_follows_again() {
     harness.key_with_modifiers(Key::Char('o'), KeyModifiers::CONTROL);
     let mut harness = held(harness);
 
-    // Quiet Mode shortens the transcript until the held row is in the last view.
+    // Cycling from verbose to quiet puts the held row in the last view.
     harness.key_with_modifiers(Key::Char('o'), KeyModifiers::CONTROL);
     settle(&mut harness);
 

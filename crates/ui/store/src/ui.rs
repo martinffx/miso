@@ -122,7 +122,7 @@ pub struct UiState {
     /// The Checklist shows every todo instead of the compact few. The root layout needs it to
     /// size the Checklist, so it lives here.
     pub checklist_expanded: bool,
-    /// Whether ItemCards and Delegated Results show their bodies; Quiet until toggled.
+    /// The level chosen at startup or with Ctrl-O.
     pub verbosity: Verbosity,
     /// The animation phase of the current frame, written once at the start of each frame; 0
     /// before the first.
@@ -243,7 +243,9 @@ pub enum UiAction {
     Resized(u16, u16),
     /// Ctrl-T: expand a compact Checklist or collapse an expanded one.
     ToggleChecklist,
-    /// Ctrl-O: Verbose Mode on if it was off, off if it was on.
+    /// The starting level for this launch.
+    Verbosity(Verbosity),
+    /// Ctrl-O: cycle through the levels this display mode supports.
     ToggleVerbosity,
     /// The Checklist goes back to compact (a new Session, no todos, or a permission prompt).
     CollapseChecklist,
@@ -344,9 +346,11 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             checklist_expanded: !state.checklist_expanded,
             ..state
         },
+        UiAction::Verbosity(verbosity) => UiState { verbosity, ..state },
         UiAction::ToggleVerbosity => UiState {
-            verbosity: match state.verbosity {
-                Verbosity::Quiet => Verbosity::Verbose,
+            verbosity: match verbosity(&state) {
+                Verbosity::Quiet => Verbosity::Normal,
+                Verbosity::Normal => Verbosity::Verbose,
                 Verbosity::Verbose => Verbosity::Quiet,
             },
             ..state
@@ -568,9 +572,12 @@ pub fn checklist_expanded(state: &UiState) -> bool {
     state.checklist_expanded
 }
 
-/// Selector: whether ItemCards and Delegated Results show their bodies.
+/// Selector: Scrollback Mode shows normal detail when quiet is selected.
 pub fn verbosity(state: &UiState) -> Verbosity {
-    state.verbosity
+    match (state.display_mode, state.verbosity) {
+        (DisplayMode::Scrollback, Verbosity::Quiet) => Verbosity::Normal,
+        _ => state.verbosity,
+    }
 }
 
 /// Selector: the active theme.

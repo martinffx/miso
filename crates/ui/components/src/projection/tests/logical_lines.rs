@@ -122,7 +122,7 @@ fn card(kind: ItemKind, title: &str, body: Vec<RenderedContentBlock>) -> ItemCar
         badge: None,
         body,
         tail: None,
-        body_in_quiet: false,
+        body_in_normal: false,
         repeat: Repeat::Single,
     }
 }
@@ -265,7 +265,7 @@ _:T[long thoughts, wrapped by character]T[·45]
 }
 
 #[test]
-fn quiet_runs_draw_their_last_header() {
+fn normal_runs_draw_their_last_header() {
     let repeated = |repeat| {
         RenderBlock::ItemCard(ItemCard {
             marker: CardMarker::User,
@@ -281,7 +281,7 @@ fn quiet_runs_draw_their_last_header() {
                 tone: BadgeTone::Bad,
             }),
         ],
-        Verbosity::Quiet,
+        Verbosity::Normal,
         r#"
 == 0
 _:X[>]_[ ]r[read]C[ ×2]

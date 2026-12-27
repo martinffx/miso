@@ -224,13 +224,15 @@ pub(super) fn test_model() -> Runtime<FakeTerminal> {
     .unwrap()
 }
 
-/// Switches the Runtime to Verbose Mode (as Ctrl+O does), so tests that read card bodies and
+/// Starts the Runtime in Verbose Mode so tests that read card bodies and
 /// Delegated Result tails see them.
 pub(super) fn show_verbose(model: &mut Runtime<FakeTerminal>) {
     model
         .ui
         .borrow_mut()
-        .dispatch(miso_ui_store::ui::UiAction::ToggleVerbosity);
+        .dispatch(miso_ui_store::ui::UiAction::Verbosity(
+            miso_core::view_state::Verbosity::Verbose,
+        ));
 }
 
 pub(super) fn scrollback_model(width: u16) -> Runtime<FakeTerminal> {

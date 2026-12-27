@@ -389,6 +389,23 @@ fn verbosity_toggles_while_finding() {
 }
 
 #[test]
+fn a_remapped_verbose_toggle_cycles_while_finding() {
+    use miso_core::view_state::Verbosity::{Normal, Quiet, Verbose};
+    use miso_ui_store::ui::verbosity;
+
+    let mut harness = searchable();
+    bind(&mut harness, "verbose.toggle", "ctrl+g");
+    open(&mut harness);
+    ctrl(&mut harness, 'o');
+    assert_eq!(harness.model.ui.borrow().select(verbosity), Normal);
+    for level in [Verbose, Quiet, Normal] {
+        ctrl(&mut harness, 'g');
+        assert_eq!(harness.model.ui.borrow().select(verbosity), level);
+    }
+    assert!(finding(&harness));
+}
+
+#[test]
 fn the_count_says_so_while_the_search_goes_on_and_no_match_when_there_is_none() {
     let text = format!("needle\n{}", "filler line\n".repeat(4000));
     let mut harness = with_answer(DisplayMode::Fullscreen, 20, &text);
@@ -858,7 +875,7 @@ fn find_keys_do_nothing_in_select_mode() {
             .ui
             .borrow()
             .select(miso_ui_store::ui::verbosity),
-        miso_core::view_state::Verbosity::Quiet
+        miso_core::view_state::Verbosity::Normal
     );
 }
 

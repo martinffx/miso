@@ -154,7 +154,7 @@ impl AgentRowsView {
                     width,
                     thinking_tick: 0,
                     // The latest call header, not a body or a running shell's output.
-                    verbosity: Verbosity::Quiet,
+                    verbosity: Verbosity::Normal,
                 },
                 &std::collections::HashMap::new(),
                 false,

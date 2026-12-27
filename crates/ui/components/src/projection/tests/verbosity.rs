@@ -26,7 +26,7 @@ fn texts(session: &Session, verbosity: Verbosity) -> Vec<String> {
 }
 
 #[test]
-fn quiet_renders_each_tool_card_as_its_header_line_only() {
+fn normal_renders_each_tool_card_as_its_header_line_only() {
     let cases = [
         tool(
             "read",
@@ -50,15 +50,15 @@ fn quiet_renders_each_tool_card_as_its_header_line_only() {
     for item in cases {
         let session = session_with(vec![item]);
         let verbose = texts(&session, Verbosity::Verbose);
-        let quiet = texts(&session, Verbosity::Quiet);
+        let normal = texts(&session, Verbosity::Normal);
         assert!(verbose.len() > 1, "premise: a body exists: {verbose:?}");
-        assert_eq!(quiet.len(), 1, "{quiet:?}");
-        assert_eq!(quiet[0], verbose[0]);
+        assert_eq!(normal.len(), 1, "{normal:?}");
+        assert_eq!(normal[0], verbose[0]);
     }
 }
 
 #[test]
-fn quiet_answered_question_is_one_header_and_unanswered_is_no_card_in_either_mode() {
+fn normal_answered_question_is_one_header_and_unanswered_is_no_card_in_either_mode() {
     let input = serde_json::json!({"questions": [
         {"id":"a", "question":"Which language?", "options":[{"label":"Rust"}]}
     ]})
@@ -79,16 +79,16 @@ fn quiet_answered_question_is_one_header_and_unanswered_is_no_card_in_either_mod
             .with_result(result),
     )]);
     assert!(texts(&answered, Verbosity::Verbose).len() > 1);
-    assert_eq!(texts(&answered, Verbosity::Quiet).len(), 1);
+    assert_eq!(texts(&answered, Verbosity::Normal).len(), 1);
 
     let unanswered = session_with(vec![Item::Tool(ToolItem::fixture_asked(input))]);
-    for verbosity in [Verbosity::Quiet, Verbosity::Verbose] {
+    for verbosity in [Verbosity::Normal, Verbosity::Verbose] {
         assert!(texts(&unanswered, verbosity).is_empty(), "{verbosity:?}");
     }
 }
 
 #[test]
-fn quiet_skill_receipt_in_a_user_turn_is_one_line() {
+fn normal_skill_receipt_in_a_user_turn_is_one_line() {
     let mut user = user_turn(Uuid::new_v4(), "/review focus");
     let Turn::User(turn) = &mut user else {
         unreachable!()
@@ -115,18 +115,18 @@ fn quiet_skill_receipt_in_a_user_turn_is_one_line() {
     session.turns_mut_for_test().push(user);
 
     let verbose = texts(&session, Verbosity::Verbose);
-    let quiet = texts(&session, Verbosity::Quiet);
+    let normal = texts(&session, Verbosity::Normal);
     assert!(
         verbose
             .iter()
             .any(|l| l.contains("source: /deleted/review"))
     );
-    assert!(!quiet.iter().any(|l| l.contains("source:")), "{quiet:?}");
+    assert!(!normal.iter().any(|l| l.contains("source:")), "{normal:?}");
     assert_eq!(
-        quiet.iter().filter(|l| l.contains("Skill review")).count(),
+        normal.iter().filter(|l| l.contains("Skill review")).count(),
         1
     );
-    assert_eq!(quiet.len(), verbose.len() - 1);
+    assert_eq!(normal.len(), verbose.len() - 1);
 }
 
 fn session_with_child_result(outcome: RunOutcome) -> Session {
@@ -155,10 +155,10 @@ fn a_delegated_result_is_one_line_in_both_modes() {
     let root = session_with_child_result(RunOutcome::Completed {
         response: "the child findings".into(),
     });
-    let quiet = texts(&root, Verbosity::Quiet);
-    assert_eq!(quiet.len(), 1, "{quiet:?}");
-    assert!(quiet[0].contains("general"));
-    assert_eq!(texts(&root, Verbosity::Verbose), quiet);
+    let normal = texts(&root, Verbosity::Normal);
+    assert_eq!(normal.len(), 1, "{normal:?}");
+    assert!(normal[0].contains("general"));
+    assert_eq!(texts(&root, Verbosity::Verbose), normal);
 }
 
 #[test]
@@ -167,9 +167,9 @@ fn a_failed_delegated_result_is_one_line_in_both_modes() {
         error: "network down".into(),
         incomplete_response: "partial findings".into(),
     });
-    let quiet = texts(&root, Verbosity::Quiet);
-    assert_eq!(quiet.len(), 1, "{quiet:?}");
-    assert_eq!(texts(&root, Verbosity::Verbose), quiet);
+    let normal = texts(&root, Verbosity::Normal);
+    assert_eq!(normal.len(), 1, "{normal:?}");
+    assert_eq!(texts(&root, Verbosity::Verbose), normal);
 }
 
 #[test]
@@ -191,13 +191,13 @@ fn both_modes_name_the_same_boundary_and_differ_only_in_line_counts() {
         ],
     ));
     let theme = default_theme();
-    let quiet = render_session_lines_with_verbosity(&session, &theme, 60, Verbosity::Quiet);
+    let normal = render_session_lines_with_verbosity(&session, &theme, 60, Verbosity::Normal);
     let verbose = render_session_lines_with_verbosity(&session, &theme, 60, Verbosity::Verbose);
-    assert!(quiet.boundary.is_some());
-    assert_eq!(quiet.boundary, verbose.boundary);
-    assert!(quiet.len() < verbose.len());
-    assert!(quiet.stable_line_count < verbose.stable_line_count);
-    assert_eq!(quiet.stable_line_count, quiet.len());
+    assert!(normal.boundary.is_some());
+    assert_eq!(normal.boundary, verbose.boundary);
+    assert!(normal.len() < verbose.len());
+    assert!(normal.stable_line_count < verbose.stable_line_count);
+    assert_eq!(normal.stable_line_count, normal.len());
     assert_eq!(verbose.stable_line_count, verbose.len());
 }
 
@@ -210,13 +210,13 @@ fn committed_prefix_is_measured_per_verbosity() {
         "a\nb\nc",
     )]);
     let theme = default_theme();
-    let boundary = render_session_lines_with_verbosity(&session, &theme, 60, Verbosity::Quiet)
+    let boundary = render_session_lines_with_verbosity(&session, &theme, 60, Verbosity::Normal)
         .boundary
         .unwrap();
     let count = |verbosity| {
         committed_prefix_line_count(&session, Some(&boundary), &theme, 60, 0, verbosity).unwrap()
     };
-    assert_eq!(count(Verbosity::Quiet), 1);
+    assert_eq!(count(Verbosity::Normal), 1);
     assert!(count(Verbosity::Verbose) > 1);
 }
 
@@ -245,23 +245,23 @@ fn the_turn_cache_resets_when_verbosity_changes() {
         )
     };
     let verbose = render(Verbosity::Verbose);
-    let quiet = render(Verbosity::Quiet);
-    assert_eq!(quiet.len(), 1);
+    let normal = render(Verbosity::Normal);
+    assert_eq!(normal.len(), 1);
     assert!(verbose.len() > 1);
     assert_eq!(render(Verbosity::Verbose), verbose);
 }
 
 #[test]
-fn quiet_failed_shell_card_keeps_its_error_line_and_successful_stays_quiet() {
+fn normal_shows_a_shell_error_and_only_the_header_on_success() {
     let failed = session_with(vec![tool(
         "shell",
         r#"{"command":"false"}"#,
         ToolItemStatus::Failed,
         "boom",
     )]);
-    let quiet = texts(&failed, Verbosity::Quiet);
-    assert_eq!(quiet.len(), 2, "{quiet:?}");
-    assert!(quiet[1].contains("boom"), "{quiet:?}");
+    let normal = texts(&failed, Verbosity::Normal);
+    assert_eq!(normal.len(), 2, "{normal:?}");
+    assert!(normal[1].contains("boom"), "{normal:?}");
 
     let done = session_with(vec![tool(
         "shell",
@@ -269,5 +269,5 @@ fn quiet_failed_shell_card_keeps_its_error_line_and_successful_stays_quiet() {
         ToolItemStatus::Completed,
         "out",
     )]);
-    assert_eq!(texts(&done, Verbosity::Quiet).len(), 1);
+    assert_eq!(texts(&done, Verbosity::Normal).len(), 1);
 }
