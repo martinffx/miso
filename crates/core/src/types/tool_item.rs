@@ -523,7 +523,8 @@ pub struct ToolItem {
     pub origin: ToolItemOrigin,
     pub name: String,
     pub lifecycle: ToolLifecycle,
-    pub input: String,
+    /// Private so that a change always goes through `set_input`, which resets `question`.
+    input: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_sha256: Option<String>,
     /// The `question` request parsed from `input`, filled on first use. Never stored; reset

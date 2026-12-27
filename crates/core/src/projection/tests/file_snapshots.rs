@@ -43,14 +43,14 @@ fn snapshots_require_matching_options_output_and_whole_file_hash() {
     let Turn::User(user) = &mut offset else {
         unreachable!()
     };
-    Arc::make_mut(&mut user.tool_items_mut_for_test()[0]).input =
-        r#"{"path":"file","offset":2,"limit":2000}"#.to_string();
+    Arc::make_mut(&mut user.tool_items_mut_for_test()[0])
+        .set_input_for_test(r#"{"path":"file","offset":2,"limit":2000}"#);
     let mut limit = snapshot_turn("file", Some("b"), "A", UserTurnStatus::Done);
     let Turn::User(user) = &mut limit else {
         unreachable!()
     };
-    Arc::make_mut(&mut user.tool_items_mut_for_test()[0]).input =
-        r#"{"path":"file","offset":2,"limit":100}"#.to_string();
+    Arc::make_mut(&mut user.tool_items_mut_for_test()[0])
+        .set_input_for_test(r#"{"path":"file","offset":2,"limit":100}"#);
     assert_eq!(
         projected_outputs(vec![
             snapshot_turn("file", Some("a"), "A", UserTurnStatus::Done),

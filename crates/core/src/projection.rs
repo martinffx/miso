@@ -230,7 +230,7 @@ fn project_turns(session: &Session, limits: &ToolLimits) -> (Vec<PromptTurn>, Ha
                         prompt.push(PromptTurn::ToolCall {
                             call_id: call_id.to_string(),
                             name: tool.name.clone(),
-                            arguments: tool.input.clone(),
+                            arguments: tool.input().to_string(),
                         });
                         prompt.push(PromptTurn::ToolOutput {
                             call_id: call_id.to_string(),
@@ -331,7 +331,7 @@ fn is_submitting(turn: &Turn) -> bool {
 /// A read call's arguments, parsed once from its input instead of inline at
 /// the snapshot-dedup check.
 fn read_arguments(tool: &ToolItem) -> Option<ReadArguments> {
-    serde_json::from_str(&tool.input).ok()
+    serde_json::from_str(tool.input()).ok()
 }
 
 /// A write/edit call's target path, parsed once from its input instead of
@@ -344,7 +344,7 @@ fn mutation_path(tool: &ToolItem) -> Option<String> {
     struct PathArgument {
         path: String,
     }
-    let arguments: PathArgument = serde_json::from_str(&tool.input).ok()?;
+    let arguments: PathArgument = serde_json::from_str(tool.input()).ok()?;
     normalize_path(&arguments.path).ok()
 }
 
@@ -431,7 +431,7 @@ fn stopped_calls(assistant: &AssistantTurn) -> Vec<StoppedCall> {
             {
                 Some(StoppedCall {
                     name: tool.name.clone(),
-                    arguments: tool.input.clone(),
+                    arguments: tool.input().to_string(),
                     output: tool.model_output()?,
                 })
             }
@@ -451,7 +451,7 @@ fn prompt_tool_item_call_and_result(
             PromptTurn::ToolCall {
                 call_id: call_id.to_string(),
                 name: tool.name.clone(),
-                arguments: tool.input.clone(),
+                arguments: tool.input().to_string(),
             },
             PromptTurn::ToolOutput {
                 call_id: call_id.to_string(),

@@ -55,10 +55,10 @@ fn legacy_question_history_keeps_text_above_new_limits() {
     let Item::Tool(tool) = std::sync::Arc::make_mut(&mut turn.items_mut_for_test()[0]) else {
         panic!()
     };
-    let mut input: serde_json::Value = serde_json::from_str(&tool.input).unwrap();
+    let mut input: serde_json::Value = serde_json::from_str(tool.input()).unwrap();
     input["questions"][0]["question"] =
         serde_json::json!(format!("{} legacy tail", "x".repeat(2_001)));
-    tool.input = input.to_string();
+    tool.set_input_for_test(input.to_string());
     let body = question_body(tool, &QuestionPayload::from_tool(tool).unwrap()).unwrap();
     let RenderedContentBlock::Paragraph(block) = &body[0] else {
         panic!()

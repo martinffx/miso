@@ -184,7 +184,7 @@ fn mixed_skill_preparation_preserves_order_and_repeated_invocations() {
         items.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(),
         ["skill", "read", "skill"]
     );
-    assert_eq!(items[0].input, r#"{"arguments":"@file","name":"review"}"#);
+    assert_eq!(items[0].input(), r#"{"arguments":"@file","name":"review"}"#);
     assert!(items[0].call_id().starts_with("call_miso_skill_"));
 }
 

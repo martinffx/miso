@@ -38,7 +38,7 @@ fn calls(session: &Session, action: &str) -> Vec<(TurnId, TurnStatus, ToolItem)>
         for item in assistant.items() {
             if let Item::Tool(tool) = &**item
                 && tool.name() == "subagent"
-                && tool.input.contains(&format!("\"action\":\"{action}\""))
+                && tool.input().contains(&format!("\"action\":\"{action}\""))
             {
                 found.push((turn.id(), assistant.status(), tool.clone()));
             }

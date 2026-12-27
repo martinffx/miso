@@ -102,6 +102,10 @@ impl ToolItem {
         self
     }
 
+    pub fn set_input_for_test(&mut self, input: impl Into<String>) {
+        self.set_input(input.into());
+    }
+
     pub fn with_origin(mut self, origin: ToolItemOrigin) -> Self {
         self.origin = origin;
         self

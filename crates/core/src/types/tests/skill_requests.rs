@@ -21,7 +21,7 @@ fn user_skill_results_attach_and_replay_without_catalog() {
     apply_decider(&mut session, |s| s.start_user_turn_materialization(turn)).unwrap();
     let mut skill = user_read_tool_item("skill_1");
     skill.name = "skill".into();
-    skill.input = r#"{"name":"review","arguments":"@src"}"#.into();
+    skill.set_input_for_test(r#"{"name":"review","arguments":"@src"}"#);
     apply_decider(&mut session, |s| {
         s.attach_user_turn_snapshots(turn, vec![skill])
     })

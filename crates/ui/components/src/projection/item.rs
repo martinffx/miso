@@ -283,9 +283,9 @@ fn tool_card_block(
         if marker == CardMarker::Item {
             body = shell_body(tool);
         }
-    } else if tool_kind != ToolKind::Todo && !tool.input.is_empty() {
+    } else if tool_kind != ToolKind::Todo && !tool.input().is_empty() {
         body.push(RenderedContentBlock::Pre(pre_block(
-            &tool.input,
+            tool.input(),
             classify_diff_lines,
         )));
     }
@@ -349,11 +349,11 @@ fn tool_card_block(
                         }
                     }),
                     // Read the command unvalidated: a call that failed validation still shows it.
-                    ToolKind::Shell => serde_json::from_str::<serde_json::Value>(&tool.input)
+                    ToolKind::Shell => serde_json::from_str::<serde_json::Value>(tool.input())
                         .ok()
                         .and_then(|input| input.get("command")?.as_str().map(str::to_string))
-                        .or_else(|| summarize_tool_input(&tool.input)),
-                    _ => summarize_tool_input(&tool.input),
+                        .or_else(|| summarize_tool_input(tool.input())),
+                    _ => summarize_tool_input(tool.input()),
                 }
             },
             badge: Some(BadgeRender::from_tool(tool)),
