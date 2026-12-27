@@ -108,7 +108,7 @@ const ROWS: &[Row] = &[
     row(
         "verbose.toggle",
         KeyAction::VerboseToggle,
-        "Show or hide tool card bodies (Verbose Mode)",
+        "Cycle through quiet, normal and verbose",
         &["ctrl+o"],
     ),
     row(

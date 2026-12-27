@@ -92,7 +92,7 @@ fn a_running_user_shell_call_shows_its_last_three_lines_the_earlier_count_and_th
     let id = Uuid::new_v4();
     let session = user_shell(id, ToolItemStatus::Running, None);
 
-    for verbosity in [Verbosity::Quiet, Verbosity::Verbose] {
+    for verbosity in [Verbosity::Normal, Verbosity::Verbose] {
         assert_eq!(
             render(&session, id, hundred_lines(), verbosity),
             [
@@ -112,7 +112,7 @@ fn a_running_model_shell_call_looks_the_same_under_the_circle() {
     let id = Uuid::new_v4();
     let session = model_shell(id, ToolItemStatus::Running);
 
-    for verbosity in [Verbosity::Quiet, Verbosity::Verbose] {
+    for verbosity in [Verbosity::Normal, Verbosity::Verbose] {
         assert_eq!(
             render(&session, id, hundred_lines(), verbosity),
             [
@@ -136,7 +136,7 @@ fn a_running_shell_call_with_no_output_yet_shows_only_its_timer() {
         ..LiveOutput::default()
     };
 
-    for verbosity in [Verbosity::Quiet, Verbosity::Verbose] {
+    for verbosity in [Verbosity::Normal, Verbosity::Verbose] {
         assert_eq!(
             render(&session, id, silent.clone(), verbosity),
             ["> shell(bd ready)", "  ⎿  (14s)"],
@@ -151,7 +151,12 @@ fn three_lines_or_fewer_have_no_earlier_lines_row() {
     let session = user_shell(id, ToolItemStatus::Running, None);
 
     assert_eq!(
-        render(&session, id, output("a\nb\n", 2, Some(3)), Verbosity::Quiet),
+        render(
+            &session,
+            id,
+            output("a\nb\n", 2, Some(3)),
+            Verbosity::Normal
+        ),
         ["> shell(bd ready)", "  ⎿  a", "     b  (3s)"]
     );
     assert_eq!(
@@ -159,7 +164,7 @@ fn three_lines_or_fewer_have_no_earlier_lines_row() {
             &session,
             id,
             output("a\nb\nc\n", 3, Some(3)),
-            Verbosity::Quiet
+            Verbosity::Normal
         ),
         ["> shell(bd ready)", "  ⎿  a", "     b", "     c  (3s)"]
     );
@@ -175,7 +180,7 @@ fn a_single_earlier_line_is_not_plural_and_a_line_being_written_counts() {
             &session,
             id,
             output("a\nb\nc\nd", 4, None),
-            Verbosity::Quiet
+            Verbosity::Normal
         ),
         [
             "> shell(bd ready)",
@@ -193,7 +198,7 @@ fn a_running_shell_call_without_a_clock_shows_no_timer() {
     let session = model_shell(id, ToolItemStatus::Running);
 
     assert_eq!(
-        render(&session, id, output("a\n", 1, None), Verbosity::Quiet),
+        render(&session, id, output("a\n", 1, None), Verbosity::Normal),
         ["⏺ shell(bd ready)", "  ⎿  a"]
     );
 }
@@ -208,7 +213,7 @@ fn long_lines_are_cut_to_the_width_and_keep_the_timer() {
         &session,
         id,
         output(&format!("{long}\n{long}\n"), 2, Some(7)),
-        Verbosity::Quiet,
+        Verbosity::Normal,
         30,
     );
 
@@ -233,7 +238,7 @@ fn output_is_sanitized_before_it_is_drawn() {
             &session,
             id,
             output("\u{1b}[31mred\u{1b}[0m\n", 1, None),
-            Verbosity::Quiet
+            Verbosity::Normal
         ),
         ["> shell(bd ready)", "  ⎿  red"]
     );
@@ -252,7 +257,7 @@ fn a_line_one_stream_leaves_unfinished_does_not_run_into_the_other() {
     };
 
     assert_eq!(
-        render(&session, id, live, Verbosity::Quiet),
+        render(&session, id, live, Verbosity::Normal),
         ["> shell(bd ready)", "  ⎿  out", "     err"]
     );
 }
@@ -304,7 +309,7 @@ fn a_successful_or_stopped_user_shell_call_is_one_line_in_both_modes() {
 
     for (status, result, marker_style) in cases {
         let session = finished_user_shell(status, result);
-        for verbosity in [Verbosity::Quiet, Verbosity::Verbose] {
+        for verbosity in [Verbosity::Normal, Verbosity::Verbose] {
             let rendered =
                 render_session_lines_with_verbosity(&session, &default_theme(), 60, verbosity);
             let lines = rendered.to_vec();
@@ -322,13 +327,13 @@ fn a_successful_or_stopped_user_shell_call_is_one_line_in_both_modes() {
 /// The rows of a settled User Shell Call, checked to be the same in both Verbosity modes.
 fn settled_rows(status: ToolItemStatus, result: miso_core::tool::ToolResult) -> Vec<String> {
     let session = finished_user_shell(status, result);
-    let [quiet, verbose] = [Verbosity::Quiet, Verbosity::Verbose].map(|verbosity| {
+    let [normal, verbose] = [Verbosity::Normal, Verbosity::Verbose].map(|verbosity| {
         let rendered =
             render_session_lines_with_verbosity(&session, &default_theme(), 60, verbosity);
         trimmed_line_texts(&rendered.to_vec())
     });
-    assert_eq!(quiet, verbose);
-    quiet
+    assert_eq!(normal, verbose);
+    normal
 }
 
 fn exited(stdout: &str, stderr: &str, exit_code: i32) -> miso_core::tool::ToolResult {
@@ -456,7 +461,7 @@ fn a_blank_output_line_keeps_its_row_and_the_bracket() {
             &session,
             id,
             output("\nfirst\n", 2, Some(14)),
-            Verbosity::Quiet
+            Verbosity::Normal
         ),
         ["> shell(bd ready)", "  ⎿", "     first  (14s)"],
     );

@@ -1,19 +1,34 @@
 //! Plain values the UI's stores and drawing code both read.
 
 use crate::types::{ItemId, TurnId};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How much of each tool card and delegated result is drawn. Applied at draw time only:
-/// projection yields the same blocks in both modes, so a `CommitBoundary` names the same block
-/// whichever is chosen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// How much of the Agent's work the Transcript shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Verbosity {
+    /// Fullscreen Mode summarises thoughts and tool calls.
+    Quiet,
     /// Tool cards and delegated results show their header line only.
     #[default]
-    Quiet,
+    Normal,
     /// Tool cards and delegated results also show their body.
     Verbose,
+}
+
+impl Verbosity {
+    pub const ALL: [Self; 3] = [Self::Quiet, Self::Normal, Self::Verbose];
+
+    /// The `verbosity` value in `miso.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Quiet => "quiet",
+            Self::Normal => "normal",
+            Self::Verbose => "verbose",
+        }
+    }
 }
 
 pub const EXIT_CONFIRMATION_WINDOW: Duration = Duration::from_millis(1500);

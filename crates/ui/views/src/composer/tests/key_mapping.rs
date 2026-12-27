@@ -505,7 +505,7 @@ fn the_default_verbose_toggle_flips_verbosity_whatever_the_draft() {
     assert_eq!(draft(&composer), "hi");
 
     composer.on(&ctrl_key(Key::Char('o')));
-    assert_eq!(verbosity(&composer), Verbosity::Quiet);
+    assert_eq!(verbosity(&composer), Verbosity::Normal);
 }
 
 #[test]
@@ -517,7 +517,7 @@ fn a_rebound_verbose_toggle_moves_to_the_new_key() {
     composer.on(&ctrl_key(Key::Char('o')));
     assert_eq!(
         verbosity(&composer),
-        Verbosity::Quiet,
+        Verbosity::Normal,
         "ctrl+o no longer toggles"
     );
 

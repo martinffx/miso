@@ -88,7 +88,7 @@ fn resize_between_commits_never_duplicates_or_drops_scrollback() {
 }
 
 /// This file characterises scrollback with the longest output, so its models run in Verbose
-/// Mode; `verbose_mode.rs` covers Quiet and a toggle in the middle of a run.
+/// Mode; `verbose_mode.rs` covers Normal and a toggle in the middle of a run.
 fn scrollback_model(width: u16) -> Runtime<FakeTerminal> {
     let mut model = super::fixtures::scrollback_model(width);
     show_verbose(&mut model);

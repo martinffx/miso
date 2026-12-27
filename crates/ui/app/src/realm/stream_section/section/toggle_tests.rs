@@ -171,8 +171,8 @@ fn toggling_never_inserts_a_line_twice_or_skips_one_and_the_live_tail_follows_th
     let mut section = StreamSection::default();
     let mut inserted: Vec<String> = Vec::new();
 
-    // Quiet: every kind of card is its header, and its body is nowhere.
-    let (batch, live) = frame(&mut section, &with_live_read(&root), Verbosity::Quiet);
+    // Normal: every kind of card is its header, and its body is nowhere.
+    let (batch, live) = frame(&mut section, &with_live_read(&root), Verbosity::Normal);
     inserted.extend(batch);
     for header in ["Skill review", "read(one.rs)", "question(", "general"] {
         assert_eq!(count(&inserted, header), 1, "{header}: {inserted:?}");
@@ -182,7 +182,7 @@ fn toggling_never_inserts_a_line_twice_or_skips_one_and_the_live_tail_follows_th
     }
     assert_eq!(count(&live, "read(live.rs)"), 1, "{live:?}");
     assert_eq!(count(&live, "LIVE-BODY"), 0, "{live:?}");
-    let after_quiet = inserted.clone();
+    let after_normal = inserted.clone();
 
     // Toggle to Verbose: nothing new is stable, so nothing is inserted; the live tail shows bodies.
     let (batch, live) = frame(&mut section, &with_live_read(&root), Verbosity::Verbose);
@@ -206,8 +206,8 @@ fn toggling_never_inserts_a_line_twice_or_skips_one_and_the_live_tail_follows_th
     }
     inserted.extend(batch);
 
-    // Back to Quiet: the same holds in the other direction.
-    let (batch, live) = frame(&mut section, &with_live_read(&root), Verbosity::Quiet);
+    // Back to Normal: the same holds in the other direction.
+    let (batch, live) = frame(&mut section, &with_live_read(&root), Verbosity::Normal);
     assert!(batch.is_empty(), "inserted again: {batch:?}");
     assert_eq!(count(&live, "LIVE-BODY"), 0, "{live:?}");
     root.turns_mut_for_test().push(assistant(
@@ -217,7 +217,7 @@ fn toggling_never_inserts_a_line_twice_or_skips_one_and_the_live_tail_follows_th
             Item::Response(ResponseItem::for_test("ANSWER-THREE")),
         ],
     ));
-    let (batch, _) = frame(&mut section, &with_live_read(&root), Verbosity::Quiet);
+    let (batch, _) = frame(&mut section, &with_live_read(&root), Verbosity::Normal);
     assert_eq!(count(&batch, "read(three.rs)"), 1, "{batch:?}");
     assert_eq!(count(&batch, "ANSWER-THREE"), 1, "{batch:?}");
     assert_eq!(count(&batch, "BODY-THREE"), 0, "{batch:?}");
@@ -231,7 +231,7 @@ fn toggling_never_inserts_a_line_twice_or_skips_one_and_the_live_tail_follows_th
     }
     assert_eq!(count(&inserted, "BODY-ONE"), 0);
     assert_eq!(count(&inserted, "BODY-THREE"), 0);
-    assert!(inserted.starts_with(&after_quiet));
+    assert!(inserted.starts_with(&after_normal));
 }
 
 #[test]
@@ -243,12 +243,12 @@ fn a_toggle_alone_replans_even_when_the_session_and_width_did_not_change() {
     ));
     let session = with_live_read(&root);
     let mut section = StreamSection::default();
-    frame(&mut section, &session, Verbosity::Quiet);
-    let quiet = Arc::clone(section.rendered());
-    frame(&mut section, &session, Verbosity::Quiet);
-    assert!(Arc::ptr_eq(&quiet, section.rendered()), "same inputs");
+    frame(&mut section, &session, Verbosity::Normal);
+    let normal = Arc::clone(section.rendered());
+    frame(&mut section, &session, Verbosity::Normal);
+    assert!(Arc::ptr_eq(&normal, section.rendered()), "same inputs");
     frame(&mut section, &session, Verbosity::Verbose);
-    assert!(!Arc::ptr_eq(&quiet, section.rendered()));
+    assert!(!Arc::ptr_eq(&normal, section.rendered()));
 }
 
 fn edit_call(path: &str) -> Item {
@@ -264,7 +264,7 @@ fn edit_call(path: &str) -> Item {
 }
 
 #[test]
-fn a_run_committed_as_one_quiet_line_is_never_inserted_again_across_toggles() {
+fn a_run_committed_as_one_normal_line_is_never_inserted_again_across_toggles() {
     let mut root = Session::new();
     root.turns_mut_for_test().push(assistant(
         TurnStatus::Finalized,
@@ -277,7 +277,7 @@ fn a_run_committed_as_one_quiet_line_is_never_inserted_again_across_toggles() {
     ));
     let mut section = StreamSection::default();
 
-    let (batch, _) = frame(&mut section, &with_live_read(&root), Verbosity::Quiet);
+    let (batch, _) = frame(&mut section, &with_live_read(&root), Verbosity::Normal);
     assert_eq!(count(&batch, "edit(one.rs) ×3"), 1, "{batch:?}");
     assert_eq!(count(&batch, "edit(one.rs)"), 1, "{batch:?}");
     assert_eq!(count(&batch, "EDIT-BODY"), 0, "{batch:?}");
@@ -286,7 +286,7 @@ fn a_run_committed_as_one_quiet_line_is_never_inserted_again_across_toggles() {
     assert!(batch.is_empty(), "inserted again: {batch:?}");
     assert_eq!(count(&live, "edit(one.rs)"), 0, "{live:?}");
 
-    let (batch, _) = frame(&mut section, &with_live_read(&root), Verbosity::Quiet);
+    let (batch, _) = frame(&mut section, &with_live_read(&root), Verbosity::Normal);
     assert!(batch.is_empty(), "inserted again: {batch:?}");
 
     // The next turn commits once, in Verbose, with nothing earlier repeated.
@@ -304,7 +304,7 @@ fn a_run_committed_as_one_quiet_line_is_never_inserted_again_across_toggles() {
     for earlier in ["ANSWER-ONE", "one.rs"] {
         assert_eq!(count(&batch, earlier), 0, "{earlier} repeated: {batch:?}");
     }
-    let (batch, _) = frame(&mut section, &with_live_read(&root), Verbosity::Quiet);
+    let (batch, _) = frame(&mut section, &with_live_read(&root), Verbosity::Normal);
     assert!(batch.is_empty(), "inserted again: {batch:?}");
 }
 
@@ -345,7 +345,7 @@ fn toggle_mid_run(modes: [Verbosity; 3], leading: Vec<Item>) {
         .push(assistant(TurnStatus::Finalized, items));
     let (batch, _) = frame(&mut section, &session, modes[2]);
     inserted.extend(batch);
-    if modes[2] == Verbosity::Quiet {
+    if modes[2] == Verbosity::Normal {
         assert_eq!(count(&inserted, "edit(mid.rs) ×2"), 1, "{inserted:?}");
         assert_eq!(count(&inserted, "edit(mid.rs)"), 1, "{inserted:?}");
         assert_eq!(count(&inserted, "EDIT-BODY"), 0, "{inserted:?}");
@@ -365,10 +365,10 @@ fn toggling_mid_run_neither_drops_nor_repeats_the_first_call() {
         ))]
     };
     for modes in [
-        [Verbosity::Quiet, Verbosity::Verbose, Verbosity::Quiet],
-        [Verbosity::Quiet, Verbosity::Verbose, Verbosity::Verbose],
-        [Verbosity::Verbose, Verbosity::Quiet, Verbosity::Quiet],
-        [Verbosity::Verbose, Verbosity::Quiet, Verbosity::Verbose],
+        [Verbosity::Normal, Verbosity::Verbose, Verbosity::Normal],
+        [Verbosity::Normal, Verbosity::Verbose, Verbosity::Verbose],
+        [Verbosity::Verbose, Verbosity::Normal, Verbosity::Normal],
+        [Verbosity::Verbose, Verbosity::Normal, Verbosity::Verbose],
     ] {
         toggle_mid_run(modes, thinking());
         toggle_mid_run(modes, Vec::new());

@@ -112,10 +112,11 @@ fn item_card_lines(
         return thinking_card_lines(card, theme);
     }
 
-    // Quiet Mode draws a run of identical calls as its last card alone.
-    let (tone, run_count) = match (&card.repeat, verbosity) {
-        (Repeat::Folded, Verbosity::Quiet) => return Vec::new(),
-        (Repeat::Last { count, tone }, Verbosity::Quiet) => (Some(*tone), Some(*count)),
+    // Only verbose draws every card of a run.
+    let verbose = verbosity == Verbosity::Verbose;
+    let (tone, run_count) = match (&card.repeat, verbose) {
+        (Repeat::Folded, false) => return Vec::new(),
+        (Repeat::Last { count, tone }, false) => (Some(*tone), Some(*count)),
         _ => (card.badge.as_ref().map(|badge| badge.tone), None),
     };
     let mut lines = Vec::new();
@@ -151,7 +152,7 @@ fn item_card_lines(
         lines.extend(shell_tail_lines(tail, theme, width));
     }
 
-    if verbosity == Verbosity::Quiet && !card.body_in_quiet {
+    if !verbose && !card.body_in_normal {
         return lines;
     }
 
@@ -171,7 +172,7 @@ fn item_card_lines(
     lines
 }
 
-/// A running shell call's output under its header, in either Verbosity mode:
+/// A running shell call's output under its header in normal and verbose:
 ///
 /// ```text
 ///   ⎿  ... 97 earlier lines

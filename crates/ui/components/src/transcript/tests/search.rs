@@ -334,7 +334,7 @@ fn verbosity_theme_and_width_update_the_matches() {
     finding.finish();
     assert_eq!(finding.count(), (Some(1), 2));
 
-    finding.view.verbosity = Verbosity::Quiet;
+    finding.view.verbosity = Verbosity::Normal;
     finding.finish();
     assert_eq!(finding.count(), (Some(1), 1));
 }

@@ -127,10 +127,10 @@ pub(crate) struct ItemCard {
     pub(crate) summary: Option<String>,
     pub(crate) badge: Option<BadgeRender>,
     pub(crate) body: Vec<RenderedContentBlock>,
-    /// The output of a running shell call, drawn under its header in both Verbosity modes.
+    /// The output of a running shell call, drawn under its header in normal and verbose.
     pub(crate) tail: Option<ShellTail>,
-    /// Whether `body` is drawn in `Verbosity::Quiet` too: the user's own delegated message.
-    pub(crate) body_in_quiet: bool,
+    /// Whether `body` is drawn in `Verbosity::Normal` too: the user's own delegated message.
+    pub(crate) body_in_normal: bool,
     pub(crate) repeat: Repeat,
 }
 
@@ -172,7 +172,7 @@ impl From<Vec<ShellOutputChunk>> for LiveOutput {
     }
 }
 
-/// Where a card sits in a run of identical consecutive calls. Quiet Mode draws the run as one
+/// Where a card sits in a run of identical consecutive calls. Normal Mode draws the run as one
 /// line; Verbose Mode ignores it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum Repeat {

@@ -269,7 +269,7 @@ fn representative_session_history_matches_previously_streamed_stable_lines() {
 
     model.publish(session.clone());
     let streamed_stable_lines = line_texts(
-        &render_session_lines_with_verbosity(&session, &theme, 60, Verbosity::Quiet).to_vec(),
+        &render_session_lines_with_verbosity(&session, &theme, 60, Verbosity::Normal).to_vec(),
     );
 
     model.terminal.as_mut().unwrap().fail_insert = false;

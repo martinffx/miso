@@ -126,7 +126,7 @@ fn sync(
             theme: &theme,
             width: 60,
             thinking_tick: 0,
-            verbosity: Verbosity::Quiet,
+            verbosity: Verbosity::Normal,
             clock_secs,
         },
         |lines| {

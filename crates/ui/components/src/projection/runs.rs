@@ -56,7 +56,7 @@ fn is_stable(block: &ProjectedAssistantBlock) -> bool {
 /// Marks each run of two or more identical calls: every card but the last is `Folded`, the last
 /// carries the count and the worst tone. A trailing tool card is never stable while its turn
 /// streams, because an identical call can still extend its run, and a run is stable only when
-/// its last card is: Quiet draws the run at that card, so no earlier card may commit alone.
+/// its last card is: Normal draws the run at that card, so no earlier card may commit alone.
 pub(super) fn mark_runs(blocks: &mut [ProjectedAssistantBlock]) {
     if let Some(last) = blocks.last_mut().filter(|block| call_key(block).is_some()) {
         set_stable(last, false);

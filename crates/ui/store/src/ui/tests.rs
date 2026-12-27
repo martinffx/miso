@@ -76,15 +76,39 @@ fn the_checklist_toggles_and_collapses() {
 }
 
 #[test]
-fn verbosity_is_quiet_until_toggled_and_toggles_back() {
+fn fullscreen_cycles_through_all_three_levels_from_normal() {
+    use Verbosity::{Normal, Quiet, Verbose};
+
     let mut store = UiStore::default();
-    assert_eq!(store.select(verbosity), Verbosity::Quiet);
-    store.dispatch(UiAction::ToggleVerbosity);
-    assert_eq!(store.select(verbosity), Verbosity::Verbose);
-    store.dispatch(UiAction::Resized(10, 10));
-    assert_eq!(store.select(verbosity), Verbosity::Verbose);
-    store.dispatch(UiAction::ToggleVerbosity);
-    assert_eq!(store.select(verbosity), Verbosity::Quiet);
+    store.dispatch(UiAction::DisplayMode(DisplayMode::Fullscreen));
+    assert_eq!(store.select(verbosity), Normal);
+    for (start, next) in [(Normal, Verbose), (Verbose, Quiet), (Quiet, Normal)] {
+        store.dispatch(UiAction::Verbosity(start));
+        assert_eq!(store.select(verbosity), start);
+        store.dispatch(UiAction::ToggleVerbosity);
+        store.dispatch(UiAction::Resized(10, 10));
+        assert_eq!(store.select(verbosity), next);
+    }
+}
+
+#[test]
+fn scrollback_cycles_from_the_level_it_draws() {
+    use Verbosity::{Normal, Quiet, Verbose};
+
+    let mut store = UiStore::default();
+    store.dispatch(UiAction::DisplayMode(DisplayMode::Scrollback));
+    for (start, drawn, next) in [
+        (Quiet, Normal, Verbose),
+        (Normal, Normal, Verbose),
+        (Verbose, Verbose, Normal),
+    ] {
+        store.dispatch(UiAction::Verbosity(start));
+        assert_eq!(store.select(verbosity), drawn);
+        store.dispatch(UiAction::ToggleVerbosity);
+        assert_eq!(store.select(verbosity), next);
+        store.dispatch(UiAction::ToggleVerbosity);
+        assert_eq!(store.select(verbosity), drawn);
+    }
 }
 
 #[test]
