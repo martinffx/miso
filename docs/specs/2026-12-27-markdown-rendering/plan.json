@@ -1,0 +1,658 @@
+{
+  "feature": "markdown-rendering",
+  "spec": "docs/specs/2026-12-27-markdown-rendering/design.md",
+  "goal": "Draw answers and Thoughts as formatted Markdown in Fullscreen Mode, and copy them as text plus HTML",
+  "preserved_behavior": [
+    "Scrollback Mode's main view, user messages and tool cards draw exactly as now; existing projection/tests pass unmodified",
+    "Find, selection and Position keep working on drawn text, and an unchanged turn is not laid out again",
+    "Model text can never emit a terminal control sequence",
+    "A copy never blocks a frame; over SSH and in tmux it sends text only, at most 100 kB"
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Formatted text",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Styled lines that wrap",
+          "depends_on": [],
+          "inputs": [
+            "design.md, Architecture",
+            "LogicalLine, Content and mapped_rows in projection/logical.rs",
+            "How wrap_words and wrap_logical_line report source ranges and drop spaces at a break"
+          ],
+          "description": "Let a LogicalLine hold several styles and still wrap by word or character, with first and continuation prefixes that may differ in width. Source ranges stay exact. Give LogicalLine a constructor, so later fields do not touch every place that builds one.",
+          "files": {
+            "reuse": [
+              "crates/ui/components/src/text.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/ui/components/src/projection/logical.rs",
+              "crates/ui/components/src/projection/render.rs",
+              "crates/ui/components/src/transcript/cache.rs",
+              "crates/ui/components/src/transcript/text.rs",
+              "crates/ui/components/src/agent_header.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/ui/components/src/projection/logical.rs",
+              "gains": "Styled text that wraps",
+              "why_here": "It is the one line type that the wrap, find and selection read"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Styles survive a wrap in mid-span",
+              "Wide and zero-width characters keep their offsets",
+              "Widths 0 to 80 give the same rows and offsets as Content::Text for the same single-style text"
+            ],
+            "acceptance": [
+              "Existing projection and transcript tests pass unmodified, apart from helpers that build a LogicalLine",
+              "No second wrapping algorithm"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Markdown to lines",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "design.md, User stories 1 and 2, Untrusted input",
+            "Codex at 52baeae2e1, ~/code/codex/codex-rs/tui/src/: markdown_render.rs, markdown_text_merge.rs",
+            "pulldown-cmark 0.13 docs: Codex uses 0.10, so tags and options differ"
+          ],
+          "description": "Add markdown::render for headings, emphasis, inline code, nested lists, quotes, rules, links with their URL, and plain code blocks. HTML comments are hidden; every other tag shows literally. Text is sanitized before parsing and again after entity decoding. Unfinished constructs draw. List markers are part of the line's source, so find still matches '2. Restart'; indents, quote bars and the answer gutter are prefixes.",
+          "files": {
+            "reuse": [
+              "crates/ui/components/src/text.rs",
+              "crates/ui/components/src/projection/logical.rs"
+            ],
+            "create": [
+              "crates/ui/components/src/markdown.rs",
+              "crates/ui/components/src/markdown/writer.rs",
+              "crates/ui/components/src/markdown/tests.rs"
+            ],
+            "modify": [
+              "crates/ui/components/src/theme.rs",
+              "crates/ui/components/src/lib.rs",
+              "crates/ui/components/Cargo.toml",
+              "Cargo.lock"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "markdown::render",
+              "requirement": "Formatted answers",
+              "consumers": [
+                "projection/commit.rs (T3)"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/ui/components/src/theme.rs",
+              "gains": "Markdown styles from the existing palette",
+              "why_here": "Colours live only there"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "One test per construct, in the theme's styles",
+              "Lists, quotes and code nested in each other",
+              "Vec<String> survives and <!-- --> disappears",
+              "&#27;[31m draws no control character",
+              "Every prefix of a sample answer renders without a panic at widths 0 to 80"
+            ],
+            "acceptance": [
+              "Ported files carry the Codex header",
+              "The module does no IO"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Answers in the Transcript",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "assistant_blocks, turn_blocks and draft_turn in projection/commit.rs",
+            "ADR-0024: Scrollback Mode is frozen",
+            "The benchmark in crates/agent/session/src/session_store/baseline_tests.rs"
+          ],
+          "description": "assistant_blocks takes a choice, Plain or Markdown: turn_blocks passes Markdown and draft_turn passes Plain. It branches there, so block_lines and RenderContext do not change. Add an ignored benchmark: one turn holding several finished answers and an open 2,000-line one.",
+          "files": {
+            "reuse": [
+              "crates/ui/components/src/transcript/cache.rs",
+              "crates/ui/components/src/projection/render.rs"
+            ],
+            "create": [
+              "crates/ui/components/src/transcript/tests/markdown.rs",
+              "crates/ui/components/src/transcript/tests/speed.rs"
+            ],
+            "modify": [
+              "crates/ui/components/src/projection/commit.rs",
+              "crates/ui/components/src/transcript/tests.rs",
+              "crates/ui/app/src/realm/run/tests/fullscreen.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Plain or Markdown choice",
+              "requirement": "Scrollback stays plain while the Transcript is formatted",
+              "consumers": [
+                "turn_blocks",
+                "draft_turn"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/ui/components/src/projection/commit.rs",
+              "gains": "The plain or Markdown choice",
+              "why_here": "It is the only place where Transcript and Scrollback part ways"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Fullscreen Mode and a Subagent's Transcript draw formatted answers under the answer gutter",
+              "Scrollback Mode draws plain answers",
+              "flush_on_exit prints the formatted transcript",
+              "Find matches a list number",
+              "An unchanged turn is not laid out again"
+            ],
+            "acceptance": [
+              "Existing projection/tests pass unmodified",
+              "Release build: one update fits the 16 ms frame. If it misses, stop and return to spec-plan to add the reuse of finished blocks"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Thoughts",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "design.md, User story 7",
+            "project_assistant_item_block in projection/item.rs",
+            "The example in bd miso-3vf5"
+          ],
+          "description": "markdown::inline strips emphasis and code markers, link syntax and comments from the thinking text before the '+ Thought: ...' title is built; afterwards the '+' would parse as a list. Transcript only, through T3's choice.",
+          "files": {
+            "reuse": [
+              "crates/ui/components/src/thinking_indicator.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/ui/components/src/markdown.rs",
+              "crates/ui/components/src/markdown/writer.rs",
+              "crates/ui/components/src/markdown/tests.rs",
+              "crates/ui/components/src/projection/item.rs",
+              "crates/ui/components/src/projection/commit.rs",
+              "crates/ui/components/src/transcript/tests/markdown.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "markdown::inline",
+              "requirement": "Thoughts without markers",
+              "consumers": [
+                "projection/item.rs"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "The miso-3vf5 example shows no ** or <!-- -->",
+              "Running and completed Thoughts",
+              "Line breaks and the Thought colour are kept",
+              "Scrollback Mode is unchanged"
+            ],
+            "acceptance": [
+              "project_assistant_blocks_with_live_shell_output keeps its signature",
+              "Existing projection/tests pass unmodified"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Code and tables",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Syntax highlighting",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "design.md, Streaming cost and Colours",
+            "Codex at 52baeae2e1, ~/code/codex/codex-rs/tui/src/: render/highlight.rs, render/highlight_streaming.rs",
+            "syntect 5.3 and two-face 0.5 docs, syntect-fancy feature"
+          ],
+          "description": "Port language lookup, size limits, colour conversion and the append-only highlighter. A cache keeps finished blocks and extends an open one by its new complete lines. It travels inside T3's Markdown choice and sits beside Blocks in TranscriptCache: a theme change clears it, a width or verbosity change does not. Syntax themes: Catppuccin Mocha, Dracula, Gruvbox Dark, Solarized Dark, and Ansi for default.",
+          "files": {
+            "reuse": [
+              "crates/ui/components/src/transcript/tests/speed.rs"
+            ],
+            "create": [
+              "crates/ui/components/src/markdown/highlight.rs",
+              "crates/ui/components/src/markdown/highlight/tests.rs"
+            ],
+            "modify": [
+              "crates/ui/components/src/markdown.rs",
+              "crates/ui/components/src/markdown/writer.rs",
+              "crates/ui/components/src/projection/commit.rs",
+              "crates/ui/components/src/transcript/cache.rs",
+              "crates/ui/components/src/transcript/tests/speed.rs",
+              "crates/ui/components/src/theme.rs",
+              "crates/ui/components/Cargo.toml",
+              "Cargo.lock"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Highlight cache",
+              "requirement": "Colouring a streaming code block within a frame",
+              "consumers": [
+                "markdown::render",
+                "transcript/cache.rs, which holds it"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/ui/components/src/transcript/cache.rs",
+              "gains": "Holds the highlight cache",
+              "why_here": "It already owns what lives between layouts"
+            },
+            {
+              "module": "crates/ui/components/src/projection/commit.rs",
+              "gains": "Its Markdown choice carries the highlight cache",
+              "why_here": "It is the only place where Transcript and Scrollback part ways"
+            },
+            {
+              "module": "crates/ui/components/src/theme.rs",
+              "gains": "A syntax theme name per theme",
+              "why_here": "Colours live only there"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Known, unknown and oversized code",
+              "All five themes",
+              "Every prefix of a streamed code block renders the same cached as fresh",
+              "A theme change recolours"
+            ],
+            "acceptance": [
+              "Release build: one update fits the 16 ms frame. If it misses, stop and return to spec-plan to add the reuse of finished blocks; the answer ends in an open 500-line code block",
+              "The time of a width change is reported",
+              "No C library is added to the build"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Tables",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "design.md, User story 3",
+            "Codex at 52baeae2e1, ~/code/codex/codex-rs/tui/src/: markdown_render.rs (table functions), markdown_render/table_key_value.rs, table_detect.rs, markdown.rs (fence unwrapping)"
+          ],
+          "description": "Port column measuring and shrinking, the grid, key/value records, spilled rows, and unwrapping of markdown fences that hold a table. Measure and wrap cells by grapheme, as rows are drawn: display_width counts characters and would misalign an emoji such as U+26A0 U+FE0F.",
+          "files": {
+            "reuse": [
+              "crates/ui/components/src/projection/logical.rs"
+            ],
+            "create": [
+              "crates/ui/components/src/markdown/table.rs",
+              "crates/ui/components/src/markdown/table/tests.rs",
+              "crates/ui/components/src/markdown/table_width.rs"
+            ],
+            "modify": [
+              "crates/ui/components/src/markdown.rs",
+              "crates/ui/components/src/markdown/writer.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Codex's width and spillover tests, ported",
+              "Columns align with CJK text, U+26A0 U+FE0F and a joined emoji",
+              "A grid turns into records as the width falls",
+              "A table inside a list, a quote and a markdown fence"
+            ],
+            "acceptance": [
+              "No row is wider than the view when the width allows records",
+              "Each file stays under 1000 lines"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Positions that survive a table's reflow",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "design.md, Resizing",
+            "line_of and offset_of in transcript/text.rs and all their callers",
+            "settle_mode in views transcript/mouse_selection.rs: dropping a selection in select mode restarts the mode"
+          ],
+          "description": "Each line carries a number taken from the source, not the layout: a table's header, each body row and each spilled row have one, shared by all rows drawn for it; a rule takes the number of the row above. The number only converts a position between widths, and looking one up finds the first line at or after it. Home, End and triple-click keep using the drawn line. On a width change, a mouse selection with an end in a table is dropped; select mode stays on, a cursor in a table moves to the start of its table row, and the mark clears if either end was in a table.",
+          "files": {
+            "reuse": [
+              "crates/core/src/view_state.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/ui/components/src/projection/logical.rs",
+              "crates/ui/components/src/markdown/writer.rs",
+              "crates/ui/components/src/markdown/table.rs",
+              "crates/ui/components/src/transcript/text.rs",
+              "crates/ui/components/src/transcript/position.rs",
+              "crates/ui/components/src/transcript/selection.rs",
+              "crates/ui/components/src/transcript/select_mode.rs",
+              "crates/ui/components/src/transcript/tests.rs",
+              "crates/ui/components/src/transcript/tests/selection.rs",
+              "crates/ui/components/src/transcript/tests/select_mode.rs",
+              "crates/ui/views/src/transcript.rs",
+              "crates/ui/views/src/transcript/select_mode.rs",
+              "crates/ui/views/src/transcript/mouse_selection.rs",
+              "crates/ui/views/src/transcript/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/ui/components/src/projection/logical.rs",
+              "gains": "A line number that does not depend on the width",
+              "why_here": "It is the one line type that the wrap, find and selection read"
+            },
+            {
+              "module": "crates/ui/components/src/transcript/selection.rs",
+              "gains": "What a width change does to an end in a table",
+              "why_here": "It owns the ends"
+            },
+            {
+              "module": "crates/ui/components/src/transcript/select_mode.rs",
+              "gains": "What a width change does to a cursor or mark in a table",
+              "why_here": "It owns the cursor and mark"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Resizing with a table above, around and below a selection",
+              "A view held on the header, on a row and on text below, as the grid becomes records",
+              "The select mode cursor and mark, in and out of a table",
+              "Home, End and triple-click in a table"
+            ],
+            "acceptance": [
+              "A resize never leaves a selection on other text",
+              "Existing resize tests pass unmodified"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Copying",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Copied text",
+          "depends_on": [
+            "T7"
+          ],
+          "inputs": [
+            "design.md, User story 5",
+            "Codex at 52baeae2e1, ~/code/codex/codex-rs/tui/src/: markdown_copy.rs (literal_selection), markdown_copy/block.rs, transcript_view/markdown_copy_tests.rs"
+          ],
+          "description": "Lines carry copy annotations, so Selection::text restores quote markers and nesting. Its signature stays. Unannotated lines copy as today. Differs from Codex: a selection inside a quote keeps its > markers.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/ui/components/src/markdown/copy.rs",
+              "crates/ui/components/src/markdown/copy/tests.rs"
+            ],
+            "modify": [
+              "crates/ui/components/src/markdown.rs",
+              "crates/ui/components/src/markdown/writer.rs",
+              "crates/ui/components/src/projection/logical.rs",
+              "crates/ui/components/src/transcript/text.rs",
+              "crates/ui/components/src/transcript/selection.rs",
+              "crates/ui/components/src/transcript/tests/selection.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Copy annotation on a line",
+              "requirement": "Quote markers, pipe tables and HTML",
+              "consumers": [
+                "Selection::text",
+                "Selection::copied (T10)"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/ui/components/src/projection/logical.rs",
+              "gains": "An optional copy annotation",
+              "why_here": "It is the one line type that the wrap, find and selection read"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Codex's list, code and partial-word cases, ported",
+              "A selection inside a quote keeps its markers",
+              "A selection across an answer and a tool card",
+              "Code alone copies as plain code"
+            ],
+            "acceptance": [
+              "Copied text has no ** and no escapes",
+              "User messages and tool cards copy as before"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Copied tables",
+          "depends_on": [
+            "T8"
+          ],
+          "inputs": [
+            "Codex at 52baeae2e1, ~/code/codex/codex-rs/tui/src/: markdown_copy/table.rs, transcript_view/table_copy_tests.rs",
+            "Rectangular table selection is out of scope"
+          ],
+          "description": "Selected cells become a pipe table with its header, in grid and record layouts. One cell copies as its text.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/ui/components/src/markdown/copy/table.rs",
+              "crates/ui/components/src/markdown/copy/table/tests.rs"
+            ],
+            "modify": [
+              "crates/ui/components/src/markdown/copy.rs",
+              "crates/ui/components/src/markdown/table.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "A whole table, part of a row and one cell",
+              "Wrapped cells and records",
+              "A | in a cell"
+            ],
+            "acceptance": [
+              "The same cells copy the same at every width"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "HTML from a selection",
+          "depends_on": [
+            "T9"
+          ],
+          "inputs": [
+            "Codex at 52baeae2e1, ~/code/codex/codex-rs/tui/src/: markdown_copy.rs (render, append_inline, escape), clipboard_html.rs, markdown_copy_tests.rs"
+          ],
+          "description": "Selection::copied returns Copied { text, html }: rebuild escaped Markdown from the annotations, then HTML from that. No HTML for code alone or unannotated lines. Selection::text stays until T11.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/ui/components/src/markdown/copy/rebuild.rs",
+              "crates/ui/components/src/markdown/copy/rebuild/tests.rs",
+              "crates/ui/components/src/markdown/html.rs",
+              "crates/ui/components/src/markdown/html/tests.rs"
+            ],
+            "modify": [
+              "crates/ui/components/src/markdown.rs",
+              "crates/ui/components/src/markdown/copy.rs",
+              "crates/ui/components/src/markdown/copy/table.rs",
+              "crates/ui/components/src/transcript/selection.rs",
+              "crates/ui/components/src/transcript/tests/selection.rs",
+              "crates/ui/components/Cargo.toml",
+              "Cargo.lock"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Copied",
+              "requirement": "Text plus HTML on the clipboard",
+              "consumers": [
+                "Selection::copied",
+                "Clipboard (T11)",
+                "ClipboardWorker (T11)"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Codex's inline, link and escaping cases, ported",
+              "Raw HTML is escaped and images become alt text",
+              "Only web links become links",
+              "A quote gives a blockquote and a table a table"
+            ],
+            "acceptance": [
+              "The HTML holds only what was selected"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "HTML on the clipboard",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "System, Route::forward and ClipboardWorker in realm/clipboard.rs",
+            "arboard 3 docs: setting HTML with a text alternative"
+          ],
+          "description": "Clipboard::copy takes Copied. The worker sets HTML with a text alternative on the native clipboard and forwards text only. Remove the Selection::text method.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "crates/ui/views/src/clipboard.rs",
+              "crates/ui/views/src/transcript/mouse_selection.rs",
+              "crates/ui/views/src/transcript/tests.rs",
+              "crates/ui/components/src/transcript/selection.rs",
+              "crates/ui/components/src/transcript/tests/selection.rs",
+              "crates/ui/components/src/transcript/tests/select_mode.rs",
+              "crates/ui/app/src/realm/clipboard.rs",
+              "crates/ui/app/src/realm/clipboard/tests.rs",
+              "crates/ui/app/src/realm/run/tests/clipboard.rs",
+              "crates/ui/app/src/realm/run/tests/fullscreen/selection.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "HTML and its text alternative reach System",
+              "Over SSH and in tmux only the text is sent, at most 100 kB",
+              "A mouse copy and a keyboard copy both carry HTML"
+            ],
+            "acceptance": [
+              "A copy still runs off the UI thread"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Finish",
+      "tasks": [
+        {
+          "id": "T12",
+          "name": "Size, docs, checks",
+          "depends_on": [
+            "T11"
+          ],
+          "inputs": [
+            "docs/usage.md, the sections on selecting and finding",
+            "crates/ui/CONTEXT.md: Mouse Selection, Select Mode, Find",
+            "The licence notices two-face ships for its grammars and themes"
+          ],
+          "description": "Rerun both speed gates. Report the release binary size before and after. Update the docs and NOTICE (second Codex commit, bundled grammar and theme licences), and check the header on every ported file.",
+          "files": {
+            "reuse": [
+              "LICENSE-CODEX",
+              "crates/ui/components/src/transcript/tests/speed.rs"
+            ],
+            "create": [],
+            "modify": [
+              "docs/usage.md",
+              "crates/ui/CONTEXT.md",
+              "NOTICE"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "make lint",
+              "make test",
+              "By hand: all five themes in Fullscreen Mode",
+              "By hand: paste into a terminal and a rich-text app, then again inside tmux"
+            ],
+            "acceptance": [
+              "Release build: one update fits the 16 ms frame. If it misses, stop and return to spec-plan to add the reuse of finished blocks",
+              "Binary size before and after is reported",
+              "Every check that was not run is named"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
