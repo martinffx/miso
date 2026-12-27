@@ -1,5 +1,4 @@
 use super::*;
-use crate::provider::responses_client::{ResponsesBackendPolicy, build_request};
 
 #[tokio::test]
 async fn the_first_message_is_only_the_users_text() {
@@ -131,22 +130,10 @@ async fn the_checklist_reads_as_it_does_for_the_other_providers() {
 
     let text = chat.exchange("go", "ok").await.rebuilt();
 
-    let policy = ResponsesBackendPolicy {
-        provider_label: String::new(),
-        backend_label: String::new(),
-        responses_url: String::new(),
-        normalize_model: str::to_owned,
-        default_instructions: || None,
-        request_headers: |_| Ok(Default::default()),
-        auto_reasoning_continuity: false,
-        model_not_found: None,
-    };
-    let request = build_request(
+    let request = miso_provider_http::test_support::responses_body(
         chat.projection.as_ref().unwrap(),
         &CallSettings::default(),
-        &policy,
     );
-    let request = serde_json::to_value(request).unwrap();
     let checklist = request["input"].as_array().unwrap().last().unwrap()["content"][0]["text"]
         .as_str()
         .unwrap();
