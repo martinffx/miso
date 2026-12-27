@@ -8,6 +8,7 @@
 use super::text::TextLayout;
 use crate::projection::separator_rows;
 use ratatui::text::Line;
+use std::ops::Range;
 use std::sync::Arc;
 
 pub use miso_core::view_state::{Anchor, EntryKey, Place, Position};
@@ -96,6 +97,18 @@ impl TranscriptLayout {
             .take(usize::from(height))
             .cloned()
             .collect()
+    }
+
+    /// The rows of the banner that a view `height` tall shows at `position`. The banner comes
+    /// first, so the first of them is the view's top row.
+    pub fn banner_rows(&self, position: Position, height: u16) -> Range<usize> {
+        let banner = self
+            .entries
+            .first()
+            .filter(|placed| placed.entry.key == EntryKey::Banner)
+            .map_or(0, |placed| placed.height());
+        let top = self.top(position, height);
+        top.min(banner)..banner.min(top + usize::from(height))
     }
 
     /// The Position `rows` rows down from `position`, up when negative. Reaching the end follows

@@ -16,6 +16,7 @@ pub mod banner;
 mod checklist;
 pub mod exit_summary;
 pub mod footer;
+pub mod logo;
 pub mod mcp_servers;
 mod mcp_status;
 mod memo;

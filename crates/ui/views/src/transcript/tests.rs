@@ -709,3 +709,5 @@ fn a_held_row_of_a_running_thought_stays_as_it_pulses() {
         assert_eq!(at(&mut viewer, phase)[0], top, "phase {phase}");
     }
 }
+
+mod logo;

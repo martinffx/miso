@@ -1,20 +1,18 @@
 //! The startup banner: the Miso logo beside the selection details, the sandbox state or warning
 //! and any skipped Skill, Mode prompt or agent definition, as lines for terminal history.
 
+use crate::logo::{self, Pose};
 use crate::text::SafeText;
+use crate::theme::UiTheme;
 use miso_core::skills::SkillCatalog;
-use ratatui::text::Line;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
+use std::ops::Range;
 use std::path::Path;
 
-/// The Miso logo, drawn by the startup banner and the exit summary.
-pub(super) const LOGO: [&str; 6] = [
-    "███╗   ███╗██╗███████╗ ██████╗",
-    "████╗ ████║██║██╔════╝██╔═══██╗",
-    "██╔████╔██║██║███████╗██║   ██║",
-    "██║╚██╔╝██║██║╚════██║██║   ██║",
-    "██║ ╚═╝ ██║██║███████║╚██████╔╝",
-    "╚═╝     ╚═╝╚═╝╚══════╝ ╚═════╝",
-];
+/// The banner's row the logo starts on, under a blank one. It starts at the first column.
+const LOGO_ROW: usize = 1;
 
 /// Shown once in the startup banner: approved shell commands are not sandboxed (ADR-0001).
 const UNSANDBOXED_WARNING: &str = "Approved commands run unsandboxed with full OS authority.";
@@ -65,36 +63,66 @@ fn sandbox_line(sandbox: &SandboxNotice<'_>) -> Line<'static> {
     }
 }
 
-pub fn lines(
+/// The logo at rest beside the selection details, with the sandbox state under them: what the
+/// banner shows of the Session's selection. `theme_name` is told, `theme` colours the logo.
+pub fn header(
     provider: &str,
     model: &str,
     cwd: &str,
-    theme: &str,
-    skills: &SkillCatalog,
-    props: &BannerProps<'_>,
+    theme_name: &str,
+    sandbox: &SandboxNotice<'_>,
+    theme: &UiTheme,
 ) -> Vec<Line<'static>> {
     let details = [
         format!("version: {}", env!("CARGO_PKG_VERSION")),
         format!("provider: {provider}"),
         format!("model: {model}"),
         format!("cwd: {cwd}"),
-        format!("theme: {theme}"),
-        String::new(),
+        format!("theme: {theme_name}"),
     ];
+    let mut details = details.into_iter();
+    let mut lines = logo::lines(Pose::REST, theme);
+    for line in &mut lines {
+        line.spans.push(Span::raw(match details.next() {
+            Some(detail) => format!("   \u{2502}  {detail}"),
+            None => "   \u{2502}".to_string(),
+        }));
+    }
+    lines.push(sandbox_line(sandbox));
+    lines
+}
 
-    let mut lines = LOGO
-        .into_iter()
-        .zip(details)
-        .map(|(art, detail)| {
-            let text = if detail.is_empty() {
-                format!("{art:<31}  │")
-            } else {
-                format!("{art:<31}  │  {detail}")
-            };
-            Line::from(text)
-        })
-        .collect::<Vec<_>>();
-    lines.push(sandbox_line(&props.sandbox));
+/// Paints the logo in `pose` over the banner's `shown` rows, the first of which is `area`'s top row.
+pub fn paint_logo(
+    buffer: &mut Buffer,
+    area: Rect,
+    shown: Range<usize>,
+    pose: Pose,
+    theme: &UiTheme,
+) {
+    for (row, line) in (LOGO_ROW..).zip(logo::lines(pose, theme)) {
+        if !shown.contains(&row) {
+            continue;
+        }
+        let y = area.y + (row - shown.start) as u16;
+        for (x, span) in (area.left()..area.right()).zip(&line.spans) {
+            let cell = &mut buffer[(x, y)];
+            cell.reset();
+            cell.set_symbol(&span.content).set_style(span.style);
+        }
+    }
+}
+
+pub fn lines(
+    provider: &str,
+    model: &str,
+    cwd: &str,
+    theme_name: &str,
+    skills: &SkillCatalog,
+    props: &BannerProps<'_>,
+    theme: &UiTheme,
+) -> Vec<Line<'static>> {
+    let mut lines = header(provider, model, cwd, theme_name, &props.sandbox, theme);
     if props.untrustable {
         lines.push(Line::from(UNTRUSTABLE_NOTE));
     }
@@ -133,22 +161,48 @@ mod tests {
     #[test]
     fn the_logo_is_drawn_beside_the_selection_details() {
         let text = banner_text(SandboxNotice::Off);
+        let logo: Vec<String> = logo::lines(Pose::REST, &UiTheme::default())
+            .iter()
+            .map(Line::to_string)
+            .collect();
+        let details = [
+            format!("  version: {}", env!("CARGO_PKG_VERSION")),
+            "  provider: openai".to_string(),
+            "  model: gpt".to_string(),
+            "  cwd: .".to_string(),
+            "  theme: default".to_string(),
+            String::new(),
+            String::new(),
+        ];
 
-        let version = format!(
-            "███╗   ███╗██╗███████╗ ██████╗   │  version: {}",
-            env!("CARGO_PKG_VERSION")
-        );
-        assert_eq!(
-            text[1..7],
-            [
-                version.as_str(),
-                "████╗ ████║██║██╔════╝██╔═══██╗  │  provider: openai",
-                "██╔████╔██║██║███████╗██║   ██║  │  model: gpt",
-                "██║╚██╔╝██║██║╚════██║██║   ██║  │  cwd: .",
-                "██║ ╚═╝ ██║██║███████║╚██████╔╝  │  theme: default",
-                "╚═╝     ╚═╝╚═╝╚══════╝ ╚═════╝   │",
-            ]
-        );
+        let expected: Vec<String> = logo
+            .iter()
+            .zip(details)
+            .map(|(logo, detail)| format!("{logo}   \u{2502}{detail}"))
+            .collect();
+        assert_eq!(text[LOGO_ROW..LOGO_ROW + 7], expected);
+        assert_eq!(text[0], "");
+    }
+
+    #[test]
+    fn painting_the_logo_covers_only_the_rows_shown() {
+        let theme = UiTheme::default();
+        let area = Rect::new(2, 1, 20, 3);
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 40, 6));
+
+        // Banner rows 6 and 7 show, the last two of the logo, above a row of something else.
+        paint_logo(&mut buffer, area, 6..8, Pose::REST, &theme);
+
+        let rows = logo::lines(Pose::REST, &theme);
+        let mut expected = Buffer::empty(buffer.area);
+        for (y, row) in [(1, &rows[5]), (2, &rows[6])] {
+            for (x, span) in (2..22).zip(&row.spans) {
+                expected[(x, y)]
+                    .set_symbol(&span.content)
+                    .set_style(span.style);
+            }
+        }
+        assert_eq!(buffer, expected);
     }
 
     #[test]
@@ -168,6 +222,7 @@ mod tests {
                 sandbox: SandboxNotice::Off,
                 untrustable: false,
             },
+            &UiTheme::default(),
         )
         .iter()
         .map(|line| {
@@ -211,6 +266,7 @@ mod tests {
                 sandbox: SandboxNotice::Off,
                 untrustable: false,
             },
+            &UiTheme::default(),
         )
         .iter()
         .map(|line| {
@@ -249,6 +305,7 @@ mod tests {
                 sandbox,
                 untrustable,
             },
+            &UiTheme::default(),
         )
         .iter()
         .map(|line| {
