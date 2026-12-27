@@ -150,7 +150,7 @@ impl<T: MisoTerminal> Runtime<T> {
 
     /// Sends `text` to the Agent as a built-in run from a picker would, with no draft involved.
     pub(super) fn submit(&mut self, text: String, source: SubmissionSource) {
-        crate::ui::realm::submit::send_submission(
+        miso_ui_views::send_submission(
             &self.agent,
             &self.ui,
             &self.session_turn,
@@ -162,25 +162,17 @@ impl<T: MisoTerminal> Runtime<T> {
 
     /// Gives both prompts a real dwell; a test Runtime starts with none.
     pub(super) fn set_prompt_dwell(&mut self, dwell: std::time::Duration) {
-        if let Some(prompt) = self
-            .component_mut::<crate::ui::views::permission_prompt::PermissionPrompt>(Id::Approval)
-        {
+        if let Some(prompt) = self.component_mut::<miso_ui_views::PermissionPrompt>(Id::Approval) {
+            prompt.set_dwell(dwell);
+        }
+        if let Some(prompt) = self.component_mut::<miso_ui_views::QuestionPrompt>(Id::Question) {
+            prompt.set_dwell(dwell);
+        }
+        if let Some(prompt) = self.component_mut::<miso_ui_views::TrustPrompt>(Id::Trust) {
             prompt.set_dwell(dwell);
         }
         if let Some(prompt) =
-            self.component_mut::<crate::ui::views::question_prompt::QuestionPrompt>(Id::Question)
-        {
-            prompt.set_dwell(dwell);
-        }
-        if let Some(prompt) =
-            self.component_mut::<crate::ui::views::trust_prompt::TrustPrompt>(Id::Trust)
-        {
-            prompt.set_dwell(dwell);
-        }
-        if let Some(prompt) = self
-            .component_mut::<crate::ui::views::project_servers_prompt::ProjectServersPrompt>(
-                Id::ProjectServers,
-            )
+            self.component_mut::<miso_ui_views::ProjectServersPrompt>(Id::ProjectServers)
         {
             prompt.set_dwell(dwell);
         }
@@ -380,7 +372,7 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     pub(super) fn theme(&self) -> UiTheme {
-        self.ui.borrow().select(crate::ui::views::theme)
+        self.ui.borrow().select(miso_ui_views::theme)
     }
 
     /// The animation phase of the current frame, read once in `begin_frame`: whole `PHASE_PERIOD`s

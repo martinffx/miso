@@ -1,0 +1,581 @@
+//! Sending a submission to the Agent, shared by the Composer and the Picker. Built-ins that only
+//! open UI resolve here and send nothing.
+
+use crate::activity::activity_props;
+use miso_core::command::registry::{RecognizedSlash, SlashCommandId, recognize};
+use miso_ui_components::Activity;
+use miso_ui_store::agent::{SubmissionSource, agent_gone, auto_approval, composer_free, yolo};
+use miso_ui_store::composer::DraftKind;
+use miso_ui_store::turn::{SessionTurnMemo, TurnAction, TurnSummary, write_notice, write_turn};
+use miso_ui_store::ui::{ConfigTab, PickerRequest, UiAction, permissions_open};
+use miso_ui_store::{AgentStore, ComposerStore, Shared, UiStore};
+
+/// What a built-in that only opens UI opens.
+enum LocalBuiltin {
+    Picker(PickerRequest),
+    Permissions,
+    /// The Config Prompt on its MCP tab, without asking the Agent.
+    Mcp,
+    Trust,
+    Auto,
+    /// Flips Yolo Mode on the root Session.
+    Yolo,
+    /// Re-reads config and project inputs for the Client and the Daemon's live roots.
+    Reload,
+    /// Stops the Daemon, so the Client starts one from its own binary.
+    Restart,
+    /// Stops the Daemon and quits.
+    Exit,
+}
+
+/// The UI a pure-UI built-in opens, or `None` for anything the Agent acts on, including a
+/// built-in with arguments, which the Agent refuses.
+fn local_builtin(text: &str) -> Option<LocalBuiltin> {
+    use LocalBuiltin::{Permissions, Picker, Yolo};
+    match recognize(text) {
+        RecognizedSlash::Empty => Some(Picker(PickerRequest::Commands)),
+        RecognizedSlash::Command(resolved) if resolved.args.trim().is_empty() => {
+            match resolved.command.id {
+                SlashCommandId::Help => Some(Picker(PickerRequest::Help)),
+                SlashCommandId::Model => Some(Picker(PickerRequest::Models)),
+                SlashCommandId::Theme => Some(Picker(PickerRequest::Themes)),
+                SlashCommandId::Mode => Some(Picker(PickerRequest::Modes)),
+                SlashCommandId::Agents => Some(Picker(PickerRequest::Agents)),
+                SlashCommandId::Permissions => Some(Permissions),
+                SlashCommandId::Mcp => Some(LocalBuiltin::Mcp),
+                SlashCommandId::Trust => Some(LocalBuiltin::Trust),
+                SlashCommandId::Auto => Some(LocalBuiltin::Auto),
+                SlashCommandId::Yolo => Some(Yolo),
+                SlashCommandId::Reload => Some(LocalBuiltin::Reload),
+                SlashCommandId::Restart => Some(LocalBuiltin::Restart),
+                SlashCommandId::Exit => Some(LocalBuiltin::Exit),
+                SlashCommandId::Provider
+                | SlashCommandId::Config
+                | SlashCommandId::Clear
+                | SlashCommandId::Quit => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Sends `text` to the Agent unchanged and records the submission as awaiting its answer. The
+/// Agent owns what the text means and whether it is acceptable (blank, oversized, blocked
+/// Skill). A pure-UI built-in opens its picker or panel at once and sends nothing: the draft
+/// settles as an accepted one would. A submission already awaiting, or an approval or question
+/// on screen, does neither; a new one supersedes an earlier interruption or error and the
+/// notice (a pure-UI built-in dismisses an Agent error until a new one arrives); with the Agent gone, `/quit` is the one built-in that needs no Agent. True when it
+/// was sent or opened.
+pub fn send_submission(
+    agent: &Shared<AgentStore>,
+    ui: &Shared<UiStore>,
+    turn: &Shared<SessionTurnMemo>,
+    composer: &Shared<ComposerStore>,
+    text: String,
+    source: SubmissionSource,
+) -> bool {
+    if !composer_free(agent.borrow().state()) {
+        return false;
+    }
+    ui.borrow_mut().dispatch(UiAction::DisarmExit);
+    if matches!(
+        activity_props(agent, ui, turn).activity(),
+        Activity::Interrupted | Activity::Error
+    ) {
+        ui.borrow_mut()
+            .dispatch(UiAction::Turn(TurnAction::Hold(None)));
+        write_turn(agent, ui, TurnSummary::Idle);
+    }
+    // A Shell Draft is a command, never a built-in or `/quit`: the text is the Agent's to run.
+    if let SubmissionSource::Composer {
+        kind: DraftKind::Shell,
+        agent: written_for,
+        ..
+    } = &source
+    {
+        let sent = agent
+            .borrow_mut()
+            .submit_shell(text, *written_for)
+            .is_some();
+        if sent {
+            ui.borrow_mut()
+                .dispatch(UiAction::Turn(TurnAction::Notice(None)));
+            ui.borrow_mut().dispatch(UiAction::MessageSent);
+        }
+        return sent;
+    }
+    if let Some(local) = local_builtin(&text) {
+        // The error the Agent left on its Session was dismissed with the rest of the display: it
+        // is not shown again while the Session carries it.
+        let error = agent
+            .borrow()
+            .select(|session| session.live().error().cloned());
+        if let Some(error) = error.flatten() {
+            ui.borrow_mut()
+                .dispatch(UiAction::Turn(TurnAction::ErrorDismissed(error)));
+        }
+        ui.borrow_mut()
+            .dispatch(UiAction::Turn(TurnAction::Notice(None)));
+        if let SubmissionSource::Composer {
+            draft,
+            kind,
+            agent: written_for,
+        } = &source
+        {
+            composer.borrow_mut().settle(*written_for, draft, *kind);
+        }
+        open_local(agent, ui, local);
+        return true;
+    }
+    let is_quit = miso_core::command::registry::is_quit(&text);
+    let gone = agent_gone(agent.borrow().state());
+    if (gone && is_quit) || agent.borrow_mut().submit(text, source).is_none() {
+        if is_quit {
+            ui.borrow_mut().dispatch(UiAction::Quit(true));
+        }
+        return false;
+    }
+    ui.borrow_mut()
+        .dispatch(UiAction::Turn(TurnAction::Notice(None)));
+    ui.borrow_mut().dispatch(UiAction::MessageSent);
+    true
+}
+
+/// Shows a failure a local built-in hit before it could send anything.
+fn show_local_error(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, message: &str) {
+    write_notice(agent, ui, TurnSummary::Error(message.to_owned()));
+}
+
+/// Applies what `local` names. `/auto` (`set_auto_approval`), `/yolo` (`set_yolo`), `/restart`
+/// and `/exit` call the Agent Store; the others only update UI state.
+fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuiltin) {
+    match local {
+        LocalBuiltin::Reload => {
+            let _ = agent.borrow_mut().reload();
+        }
+        LocalBuiltin::Restart => {
+            if agent.borrow_mut().restart() {
+                write_notice(agent, ui, TurnSummary::Notice("Restarting daemon…".into()));
+            } else {
+                show_local_error(agent, ui, "could not ask the daemon to restart");
+            }
+        }
+        LocalBuiltin::Exit => {
+            let _ = agent.borrow_mut().restart();
+            ui.borrow_mut().dispatch(UiAction::Quit(true));
+        }
+        LocalBuiltin::Yolo => {
+            let on = !yolo(&agent.borrow());
+            agent.borrow_mut().set_yolo(on);
+        }
+        LocalBuiltin::Picker(request) => ui.borrow_mut().dispatch(UiAction::OpenPicker(request)),
+        LocalBuiltin::Permissions => {
+            if !ui.borrow().select(permissions_open) {
+                ui.borrow_mut().dispatch(UiAction::ClosePicker);
+                ui.borrow_mut().dispatch(UiAction::OpenPermissions);
+            }
+        }
+        LocalBuiltin::Mcp => {
+            // No provider list is fetched, so the Model tab only lacks its signed-in hints. An
+            // open prompt keeps the list it has.
+            let providers = ui.borrow().select(|state| state.config.clone());
+            ui.borrow_mut().dispatch(UiAction::ClosePicker);
+            ui.borrow_mut().dispatch(UiAction::OpenConfig(
+                providers.unwrap_or_default(),
+                Some(ConfigTab::Mcp),
+            ));
+        }
+        LocalBuiltin::Trust => {
+            ui.borrow_mut().dispatch(UiAction::ClosePicker);
+            ui.borrow_mut().dispatch(UiAction::OpenTrust);
+        }
+        LocalBuiltin::Auto => {
+            let next = !auto_approval(&agent.borrow());
+            agent.borrow_mut().set_auto_approval(next);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use miso_core::protocol::Action;
+    use miso_ui_store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, awaiting};
+    use miso_ui_store::ui::{PickerKind, picker_open, quit};
+
+    struct Stores {
+        agent: Shared<AgentStore>,
+        ui: Shared<UiStore>,
+        turn: Shared<SessionTurnMemo>,
+        composer: Shared<ComposerStore>,
+        wire: miso_ui_store::agent::remote::fake::FakeConnection,
+    }
+
+    impl Stores {
+        /// The connection to the Agent drops and cannot be made again.
+        fn disconnect(&self) {
+            miso_ui_store::test_support::disconnect(&self.wire, &mut self.agent.borrow_mut());
+        }
+    }
+
+    fn stores() -> (Stores, miso_ui_store::test_support::ActionReceiver) {
+        let wire = miso_ui_store::agent::remote::fake::FakeConnection::default();
+        let stores = Stores {
+            agent: Shared::new(miso_ui_store::test_support::detached_over(&wire)),
+            ui: Shared::default(),
+            turn: Shared::default(),
+            composer: Shared::new(ComposerStore::new(std::sync::Arc::default())),
+            wire: wire.clone(),
+        };
+        (
+            stores,
+            miso_ui_store::test_support::ActionReceiver::over(wire),
+        )
+    }
+
+    fn send(stores: &Stores, text: &str) -> bool {
+        send_submission(
+            &stores.agent,
+            &stores.ui,
+            &stores.turn,
+            &stores.composer,
+            text.to_string(),
+            SubmissionSource::Composer {
+                draft: text.into(),
+                kind: miso_ui_store::composer::DraftKind::Prompt,
+                agent: None,
+            },
+        )
+    }
+
+    #[test]
+    fn the_text_is_sent_unchanged_and_awaits_the_answer() {
+        let (stores, mut rx) = stores();
+
+        assert!(send(&stores, "/unknown"));
+
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Action::SubmitComposer { text, .. } if text == "/unknown"
+        ));
+        assert!(awaiting(stores.agent.borrow().state()).is_some());
+        assert!(!stores.ui.borrow().select(quit));
+    }
+
+    fn send_shell(stores: &Stores, command: &str) -> bool {
+        send_submission(
+            &stores.agent,
+            &stores.ui,
+            &stores.turn,
+            &stores.composer,
+            command.to_string(),
+            SubmissionSource::Composer {
+                draft: command.into(),
+                kind: miso_ui_store::composer::DraftKind::Shell,
+                agent: None,
+            },
+        )
+    }
+
+    #[test]
+    fn a_shell_draft_is_not_sent_while_a_submission_awaits_or_the_agent_is_gone() {
+        let (stores, mut rx) = stores();
+        assert!(send_shell(&stores, "ls"));
+        rx.try_recv().unwrap();
+
+        assert!(!send_shell(&stores, "pwd"));
+        assert!(rx.try_recv().is_err());
+
+        let (gone, _rx) = self::stores();
+        gone.disconnect();
+        assert!(!send_shell(&gone, "ls"));
+        assert!(awaiting(gone.agent.borrow().state()).is_none());
+    }
+
+    #[test]
+    fn a_closed_channel_sends_nothing_awaits_nothing_and_says_so() {
+        let (stores, _rx) = stores();
+        stores.disconnect();
+
+        assert!(!send(&stores, "hello"));
+
+        assert!(awaiting(stores.agent.borrow().state()).is_none());
+        assert!(!stores.ui.borrow().select(quit));
+        let props = activity_props(&stores.agent, &stores.ui, &stores.turn);
+        assert_eq!(
+            props.text(),
+            format!("error: {AGENT_COMMAND_CHANNEL_CLOSED_ERROR}")
+        );
+    }
+
+    #[test]
+    fn quit_quits_locally_when_the_channel_is_closed_or_the_agent_is_gone() {
+        let (closed, _rx) = stores();
+        closed.disconnect();
+        assert!(!send(&closed, "/quit"));
+        assert!(closed.ui.borrow().select(quit));
+
+        let (gone, mut rx) = stores();
+        gone.disconnect();
+        gone.agent.borrow_mut().mark_closed();
+        assert!(!send(&gone, "/quit"));
+        assert!(gone.ui.borrow().select(quit));
+        assert!(rx.try_recv().is_err(), "there is no Agent to ask");
+
+        let (gone, _rx) = stores();
+        gone.disconnect();
+        gone.agent.borrow_mut().mark_closed();
+        assert!(!send(&gone, "hello"));
+        assert!(!gone.ui.borrow().select(quit), "only /quit is honoured");
+    }
+
+    #[test]
+    fn quit_is_the_agents_to_accept_while_it_is_connected() {
+        let (stores, mut rx) = stores();
+
+        assert!(send(&stores, "/quit"));
+
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Action::SubmitComposer { .. }
+        ));
+        assert!(
+            !stores.ui.borrow().select(quit),
+            "not before the Agent shuts down"
+        );
+    }
+
+    #[test]
+    fn a_pure_ui_built_in_opens_its_picker_at_once_sends_nothing_and_settles_the_draft() {
+        for (text, kind) in [
+            ("/help", PickerKind::Help),
+            ("/model", PickerKind::Models),
+            ("/theme", PickerKind::Themes),
+            ("/mode", PickerKind::Modes),
+            ("/agents", PickerKind::Agents),
+        ] {
+            let (stores, mut rx) = stores();
+            stores.composer.borrow_mut().edit(text, text.len());
+
+            assert!(send(&stores, text), "{text}");
+
+            assert!(rx.try_recv().is_err(), "{text}: no request is sent");
+            assert_eq!(stores.ui.borrow().select(picker_open), Some(kind), "{text}");
+            assert!(awaiting(stores.agent.borrow().state()).is_none(), "{text}");
+            assert_eq!(
+                stores.composer.borrow().draft().to_string(),
+                "",
+                "{text}: the draft settled"
+            );
+        }
+    }
+
+    #[test]
+    fn trust_opens_the_trust_prompt_closes_any_picker_and_sends_nothing() {
+        use miso_ui_store::ui::trust_open;
+        let (stores, mut rx) = stores();
+        stores
+            .ui
+            .borrow_mut()
+            .dispatch(UiAction::OpenPicker(PickerRequest::Commands));
+        stores.composer.borrow_mut().edit("/trust", 6);
+
+        assert!(send(&stores, "/trust"));
+
+        assert!(rx.try_recv().is_err(), "no request is sent");
+        assert!(stores.ui.borrow().select(trust_open));
+        assert_eq!(stores.ui.borrow().select(picker_open), None);
+        assert!(awaiting(stores.agent.borrow().state()).is_none());
+        assert_eq!(stores.composer.borrow().draft().to_string(), "");
+    }
+
+    #[test]
+    fn built_ins_the_agent_acts_on_and_built_ins_with_arguments_are_sent() {
+        for text in ["/provider", "/config", "/clear", "/quit", "/help me"] {
+            let (stores, mut rx) = stores();
+            stores.composer.borrow_mut().edit(text, text.len());
+
+            assert!(send(&stores, text), "{text}");
+
+            assert!(
+                matches!(
+                    rx.try_recv().unwrap(),
+                    Action::SubmitComposer { text: sent, .. } if sent == text
+                ),
+                "{text}"
+            );
+            assert!(awaiting(stores.agent.borrow().state()).is_some(), "{text}");
+            assert_eq!(
+                stores.composer.borrow().draft().to_string(),
+                text,
+                "{text}: not settled"
+            );
+            assert_eq!(stores.ui.borrow().select(picker_open), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn yolo_flips_yolo_on_the_session_creates_no_turn_and_settles_the_draft() {
+        use miso_core::types::{Session, apply_decider};
+        for (was_on, expected) in [(false, true), (true, false)] {
+            let wire = miso_ui_store::agent::remote::fake::FakeConnection::default();
+            let mut session = Session::default();
+            if was_on {
+                apply_decider(&mut session, |s| s.set_yolo(true)).unwrap();
+            }
+            let snapshot = miso_client::Snapshot::of(0, session, Vec::new());
+            let (stores, _rx) = stores();
+            *stores.agent.borrow_mut() = AgentStore::remote(
+                Box::new(wire.clone()),
+                miso_ui_store::test_support::open_params(),
+                snapshot,
+            );
+            let mut rx = miso_ui_store::test_support::ActionReceiver::over(wire);
+            stores.composer.borrow_mut().edit("/yolo", 5);
+
+            assert!(send(&stores, "/yolo"));
+
+            assert!(
+                matches!(rx.try_recv().unwrap(), Action::SetYolo(on) if on == expected),
+                "was_on={was_on}"
+            );
+            assert!(rx.try_recv().is_err(), "nothing else is sent");
+            assert!(awaiting(stores.agent.borrow().state()).is_none());
+            assert_eq!(stores.composer.borrow().draft().to_string(), "");
+            assert_eq!(stores.ui.borrow().select(picker_open), None);
+        }
+    }
+
+    #[test]
+    fn yolo_with_arguments_is_sent_to_the_agent_to_refuse() {
+        let (stores, mut rx) = stores();
+
+        assert!(send(&stores, "/yolo x"));
+
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Action::SubmitComposer { text, .. } if text == "/yolo x"
+        ));
+    }
+
+    #[test]
+    fn restart_asks_the_daemon_to_shut_down_sends_no_submission_and_settles_the_draft() {
+        use miso_client::{ClientCall, OpenParams, OpenStart, Snapshot};
+        use miso_ui_store::agent::remote::fake::FakeConnection;
+        let wire = FakeConnection::default();
+        let snapshot = Snapshot {
+            seq: 0,
+            session: miso_core::types::Session::default(),
+            live: Vec::new(),
+            children: Vec::new(),
+            mcp: None,
+            project_servers: None,
+            sandbox: None,
+        };
+        let open = OpenParams {
+            start: OpenStart::New,
+            cwd: "/work".into(),
+            env: Default::default(),
+        };
+        let (stores, _rx) = stores();
+        *stores.agent.borrow_mut() = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
+        stores.composer.borrow_mut().edit("/restart", 8);
+
+        assert!(send(&stores, "/restart"));
+
+        let calls: Vec<_> = wire
+            .sent()
+            .into_iter()
+            .map(|message| message.call)
+            .collect();
+        assert!(
+            matches!(calls.as_slice(), [ClientCall::Shutdown(_)]),
+            "{calls:?}"
+        );
+        assert!(awaiting(stores.agent.borrow().state()).is_none());
+        assert_eq!(stores.composer.borrow().draft().to_string(), "");
+        assert_eq!(stores.ui.borrow().select(picker_open), None);
+    }
+
+    #[test]
+    fn exit_asks_the_daemon_to_shut_down_sends_no_submission_and_quits() {
+        use miso_client::{ClientCall, OpenParams, OpenStart, Snapshot};
+        use miso_ui_store::agent::remote::fake::FakeConnection;
+        let wire = FakeConnection::default();
+        let snapshot = Snapshot {
+            seq: 0,
+            session: miso_core::types::Session::default(),
+            live: Vec::new(),
+            children: Vec::new(),
+            mcp: None,
+            project_servers: None,
+            sandbox: None,
+        };
+        let open = OpenParams {
+            start: OpenStart::New,
+            cwd: "/work".into(),
+            env: Default::default(),
+        };
+        let (stores, _rx) = stores();
+        *stores.agent.borrow_mut() = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
+        stores.composer.borrow_mut().edit("/exit", 5);
+
+        assert!(send(&stores, "/exit"));
+
+        let calls: Vec<_> = wire
+            .sent()
+            .into_iter()
+            .map(|message| message.call)
+            .collect();
+        assert!(
+            matches!(calls.as_slice(), [ClientCall::Shutdown(_)]),
+            "{calls:?}"
+        );
+        assert!(stores.ui.borrow().select(quit));
+        assert_eq!(stores.composer.borrow().draft().to_string(), "");
+    }
+
+    #[test]
+    fn auto_sends_negated_set_auto_approval_and_settles_the_draft() {
+        let mut fixture = miso_ui_store::test_support::LiveFixture::new();
+        let mut rx = fixture.receiver();
+        let stores = Stores {
+            agent: Shared::new(fixture.store()),
+            ui: Shared::default(),
+            turn: Shared::default(),
+            composer: Shared::new(ComposerStore::new(std::sync::Arc::default())),
+            wire: fixture.wire.clone(),
+        };
+        stores.composer.borrow_mut().edit("/auto", 5);
+
+        assert!(send(&stores, "/auto"));
+        assert_eq!(rx.try_recv().unwrap(), Action::SetAutoApproval(true));
+        assert!(awaiting(stores.agent.borrow().state()).is_none());
+        assert_eq!(stores.composer.borrow().draft().to_string(), "");
+
+        fixture.edit(|session| {
+            miso_core::types::apply_decider(session, |s| s.set_auto_approval(true)).unwrap();
+        });
+        stores.agent.borrow_mut().drain_inbound();
+        stores.agent.borrow_mut().pin_root();
+        stores.composer.borrow_mut().edit("/auto", 5);
+
+        assert!(send(&stores, "/auto"));
+        assert_eq!(rx.try_recv().unwrap(), Action::SetAutoApproval(false));
+        assert_eq!(stores.composer.borrow().draft().to_string(), "");
+    }
+
+    #[test]
+    fn auto_with_arguments_is_submitted_to_the_agent() {
+        let (stores, mut rx) = stores();
+        stores.composer.borrow_mut().edit("/auto on", 8);
+
+        assert!(send(&stores, "/auto on"));
+
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Action::SubmitComposer { text, .. } if text == "/auto on"
+        ));
+        assert!(awaiting(stores.agent.borrow().state()).is_some());
+    }
+}

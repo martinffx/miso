@@ -12,6 +12,8 @@ use crate::ui::realm::terminal::MisoTerminal;
 use crate::ui::store::ui::{CopyId, CopyNotice, CopyResult, UiAction};
 use crate::ui::store::{Shared, UiStore};
 use base64::Engine;
+use miso_ui_views::SharedClipboard;
+pub(crate) use miso_ui_views::{Clipboard, Delivery, TerminalCopy};
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
@@ -23,40 +25,12 @@ const TERMINAL_LIMIT: usize = 100_000;
 /// The longest quit waits for the system to take a finished copy over.
 const HANDOVER_WAIT: Duration = Duration::from_millis(250);
 
-pub(crate) trait Clipboard {
-    /// Starts copying `text` and returns at once; `finished` answers under the returned id.
-    fn copy(&mut self, text: String) -> CopyId;
-
-    /// The copies that ended since the last call.
-    fn finished(&mut self) -> Vec<Delivery>;
+/// Settling a [`Delivery`] is the Runtime's side of a copy: it holds the terminal.
+trait Settle {
+    fn settle(self, write: impl FnOnce(&str) -> io::Result<()>) -> CopyResult;
 }
 
-/// The clipboard the Runtime drains and the Transcript copies to; `None` outside Fullscreen Mode.
-pub(crate) type SharedClipboard = Shared<Option<Box<dyn Clipboard>>>;
-
-/// A copy the clipboard is done with. The terminal may still have to be written.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Delivery {
-    pub id: CopyId,
-    /// Whether the system's clipboard took the text, else why not.
-    pub native: Result<(), String>,
-    pub terminal: TerminalCopy,
-}
-
-/// The second way a copy goes, towards the terminal the user sits at.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum TerminalCopy {
-    /// Miso runs on the user's own machine, or nothing was copied.
-    NotAsked,
-    /// tmux took the text.
-    Taken,
-    /// This sequence is for the terminal.
-    Write(String),
-    /// The text cannot go this way, for this reason.
-    Refused(String),
-}
-
-impl Delivery {
+impl Settle for Delivery {
     /// Writes what is still to be written, and says how the copy ended.
     fn settle(self, write: impl FnOnce(&str) -> io::Result<()>) -> CopyResult {
         let terminal = match self.terminal {

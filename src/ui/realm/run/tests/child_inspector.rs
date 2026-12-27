@@ -1,7 +1,7 @@
 use super::*;
 use crate::ui::components::transcript::position::Position;
 use crate::ui::store::ui::{inspected, transcript_position};
-use crate::ui::views::transcript::Transcript;
+use miso_ui_views::Transcript;
 use tuirealm::component::AppComponent;
 use tuirealm::event::{Event, Key, KeyEvent};
 

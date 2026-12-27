@@ -5,36 +5,36 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::startup::StartupSelectionMetadata;
 use super::{FRAME_INTERVAL, Runtime};
 use crate::ui::components::PermissionsSources;
 use crate::ui::realm::clipboard::{ClipboardWorker, Native, Route};
 use crate::ui::realm::git_probe::ProbeSchedule;
-use crate::ui::realm::interrupt::Interrupter;
+use crate::ui::realm::stream_section::Stream;
 use crate::ui::realm::stream_section::StreamPlanner;
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
-use crate::ui::realm::types::{Id, RealmApp};
 use crate::ui::store::ui::{DisplayMode, UiAction};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
-use crate::ui::views::activity::ActivityRow;
-use crate::ui::views::agent_rows::AgentRows;
-use crate::ui::views::config_prompt::ConfigPrompt;
-use crate::ui::views::mcp_status::McpStatusRows;
-use crate::ui::views::mode_line::ModeLine;
-use crate::ui::views::permission_prompt::PermissionPrompt;
-use crate::ui::views::permissions::PermissionsPanel;
-use crate::ui::views::picker::Picker;
-use crate::ui::views::project_servers_prompt::ProjectServersPrompt;
-use crate::ui::views::prompt::{Clock, WallClock, system_clock, system_wall_clock};
-use crate::ui::views::question_prompt::QuestionPrompt;
-use crate::ui::views::status_bar::StatusBar;
-use crate::ui::views::stream_section::Stream;
-use crate::ui::views::todos::Checklist;
-use crate::ui::views::transcript::Transcript;
-use crate::ui::views::trust_prompt::{self, TrustPrompt};
-use crate::ui::views::which_key::WhichKey;
-use crate::ui::views::{Composer, GlobalEvents};
 use miso_core::config::ThemeName;
+use miso_ui_views::ActivityRow;
+use miso_ui_views::AgentRows;
+use miso_ui_views::Checklist;
+use miso_ui_views::ConfigPrompt;
+use miso_ui_views::Interrupter;
+use miso_ui_views::McpStatusRows;
+use miso_ui_views::ModeLine;
+use miso_ui_views::PermissionPrompt;
+use miso_ui_views::PermissionsPanel;
+use miso_ui_views::Picker;
+use miso_ui_views::ProjectServersPrompt;
+use miso_ui_views::QuestionPrompt;
+use miso_ui_views::StartupSelectionMetadata;
+use miso_ui_views::StatusBar;
+use miso_ui_views::Transcript;
+use miso_ui_views::WhichKey;
+use miso_ui_views::{Clock, WallClock, system_clock, system_wall_clock};
+use miso_ui_views::{Composer, GlobalEvents};
+use miso_ui_views::{Id, RealmApp};
+use miso_ui_views::{TrustPrompt, asks_at_startup, trust_standing};
 use tuirealm::application::{Application, ApplicationResult};
 use tuirealm::event::NoUserEvent;
 use tuirealm::listener::EventListenerCfg;
@@ -189,12 +189,12 @@ impl<T: MisoTerminal> Runtime<T> {
         )?;
         // A folder nobody has decided on is asked about before the first turn.
         let metadata = &opts.selection_metadata;
-        let standing = trust_prompt::standing(
+        let standing = trust_standing(
             &agent.borrow(),
             &metadata.workspace_root,
             metadata.home.as_deref(),
         );
-        if trust_prompt::asks_at_startup(&standing, &metadata.sandbox) {
+        if asks_at_startup(&standing, &metadata.sandbox) {
             ui.borrow_mut().dispatch(UiAction::OpenTrust);
         }
         let mut runtime = Self {

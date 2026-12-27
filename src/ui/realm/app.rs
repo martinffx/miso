@@ -10,24 +10,25 @@ use std::io;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
-use super::layout::{self, Layout, LayoutInputs, Measure, PickerFooter};
+use super::layout::{self, Layout, LayoutInputs, PickerFooter};
 use super::terminal::MisoTerminal;
-use super::types::{Id, RealmApp};
+use crate::ui::realm::stream_section::Stream;
 use crate::ui::store::screen::{Base, PromptKind, Screen};
 use crate::ui::store::ui::DisplayMode;
-use crate::ui::views::Composer;
-use crate::ui::views::activity::ActivityRow;
-use crate::ui::views::agent_rows::AgentRows;
-use crate::ui::views::config_prompt::ConfigPrompt;
-use crate::ui::views::mcp_status::McpStatusRows;
-use crate::ui::views::permission_prompt::PermissionPrompt;
-use crate::ui::views::picker::Picker;
-use crate::ui::views::project_servers_prompt::ProjectServersPrompt;
-use crate::ui::views::question_prompt::QuestionPrompt;
-use crate::ui::views::stream_section::Stream;
-use crate::ui::views::todos::Checklist;
-use crate::ui::views::trust_prompt::TrustPrompt;
-use crate::ui::views::which_key::WhichKey;
+use miso_ui_views::ActivityRow;
+use miso_ui_views::AgentRows;
+use miso_ui_views::Checklist;
+use miso_ui_views::Composer;
+use miso_ui_views::ConfigPrompt;
+use miso_ui_views::McpStatusRows;
+use miso_ui_views::Measure;
+use miso_ui_views::PermissionPrompt;
+use miso_ui_views::Picker;
+use miso_ui_views::ProjectServersPrompt;
+use miso_ui_views::QuestionPrompt;
+use miso_ui_views::TrustPrompt;
+use miso_ui_views::WhichKey;
+use miso_ui_views::{Id, RealmApp};
 
 /// What takes the Status Bar's place: the open picker, else the Which-key popup.
 #[derive(Clone, Copy)]
