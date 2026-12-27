@@ -3,8 +3,8 @@ use super::block::{
     RenderBlock, RenderedLine, RenderedSession, Repeat, UserBlock, Verbosity,
 };
 use super::item::{
-    project_assistant_blocks_with_live_shell_output, project_delegated_message_blocks,
-    project_user_blocks,
+    project_assistant_blocks, project_assistant_blocks_with_live_shell_output,
+    project_delegated_message_blocks, project_user_blocks,
 };
 use super::logical::LogicalLine;
 use super::render::{
@@ -343,8 +343,8 @@ struct AssistantBlock {
     folded: bool,
 }
 
-/// How an Assistant Turn's text is drawn: as Markdown in the Transcript, as typed in scrollback,
-/// which is frozen (ADR-0024).
+/// How an Assistant Turn's answers and Thoughts are drawn: as Markdown in the Transcript, as typed
+/// in scrollback, which is frozen (ADR-0024).
 #[derive(Clone, Copy)]
 enum Markup {
     Plain,
@@ -357,13 +357,16 @@ fn assistant_blocks<'a>(
     live_shell_output: &HashMap<ItemId, LiveOutput>,
     markup: Markup,
 ) -> impl Iterator<Item = AssistantBlock> + use<'a> {
-    project_assistant_blocks_with_live_shell_output(
-        assistant.items(),
-        ctx.thinking_tick,
-        live_shell_output,
-    )
-    .into_iter()
-    .map(
+    let (items, tick) = (assistant.items(), ctx.thinking_tick);
+    let blocks = match markup {
+        Markup::Plain => {
+            project_assistant_blocks_with_live_shell_output(items, tick, live_shell_output)
+        }
+        Markup::Markdown => {
+            project_assistant_blocks(items, tick, live_shell_output, markdown::inline)
+        }
+    };
+    blocks.into_iter().map(
         move |ProjectedAssistantBlock {
                   item,
                   block,

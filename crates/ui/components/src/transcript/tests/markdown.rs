@@ -86,3 +86,65 @@ fn an_unchanged_answer_is_not_laid_out_again() {
     assert!(!Arc::ptr_eq(&first[1], &second[1]));
     assert_eq!(view.all(&session)[2..], ["⏺ • open", "  • more"]);
 }
+
+const THOUGHT: &str = "**Planning the response.** <!-- --> ...\n- `read` it";
+
+fn thought(status: ReasoningItemStatus) -> Session {
+    let turn = match status {
+        ReasoningItemStatus::Running => TurnStatus::Streaming,
+        _ => TurnStatus::Finalized,
+    };
+    session_of(vec![assistant(
+        turn,
+        vec![Item::Reasoning(ReasoningItem::new(THOUGHT, status))],
+    )])
+}
+
+#[test]
+fn a_thought_draws_without_inline_markers_in_its_own_colour() {
+    for (status, marker) in [
+        (ReasoningItemStatus::Running, "⏺"),
+        (ReasoningItemStatus::Completed, "+"),
+    ] {
+        let session = thought(status);
+        let mut view = View::new(u16::MAX);
+        let props = view.props(&session);
+        let rows = view.cache.lay_out(props).rows(Position::Latest, u16::MAX);
+
+        assert_eq!(
+            text(&rows),
+            [
+                format!("{marker} Thought: Planning the response.  ..."),
+                "- read it".to_string()
+            ]
+        );
+        for span in rows.iter().flat_map(|row| &row.spans) {
+            assert_eq!(span.style, view.theme.thinking_accent, "{span:?}");
+        }
+    }
+}
+
+#[test]
+fn scrollback_draws_the_thought_as_typed() {
+    let session = thought(ReasoningItemStatus::Completed);
+    let scrollback = render_session_cached(
+        &session,
+        RenderContext {
+            theme: &default_theme(),
+            width: 60,
+            thinking_tick: 0,
+            verbosity: Verbosity::Quiet,
+        },
+        &tool_progress_output(&session, None),
+        true,
+        &mut TurnRenderCache::default(),
+    );
+
+    assert_eq!(
+        text(&scrollback.range(0..scrollback.len())),
+        [
+            "+ Thought: **Planning the response.** <!-- --> ...",
+            "- `read` it"
+        ]
+    );
+}

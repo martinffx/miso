@@ -1,4 +1,4 @@
-use super::render;
+use super::{inline, render};
 use crate::projection::{Content, Fill, LogicalLine, Wrap};
 use crate::theme::{UiTheme, colors, default_theme};
 use miso_core::config::ThemeName;
@@ -296,5 +296,72 @@ fn every_prefix_of_an_answer_draws_at_every_width() {
                 line.rows(width);
             }
         }
+    }
+}
+
+#[test]
+fn inline_drops_emphasis_code_and_comments() {
+    let cases = [
+        (
+            "**Planning the response.** <!-- --> Next",
+            "Planning the response.  Next",
+        ),
+        ("*a* _b_ __c__ ***d*** ~~e~~ ~f~", "a b c d e f"),
+        ("`x` ``a ` b`` `` ` ``", "x a ` b `"),
+        ("**bold `code`** end", "bold code end"),
+        ("**two\nlines**", "two\nlines"),
+        ("a <!-- one\ntwo --> b", "a  b"),
+        ("<!-- --> **after**", " after"),
+        ("**a**\n\n<!-- -->", "a"),
+        ("<!-- -->\n\n  b", "  b"),
+        ("done <!-- -->", "done"),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(inline(source), expected, "{source:?}");
+    }
+}
+
+#[test]
+fn inline_drops_link_syntax_and_keeps_the_address() {
+    let cases = [
+        (
+            "[**the** docs](https://a.b \"t\")",
+            "the docs (https://a.b)",
+        ),
+        ("<https://a.b>", "https://a.b"),
+        ("[](https://a.b)", "https://a.b"),
+        ("![a *chart*](c.png)", "a chart"),
+        (
+            "[x][r]\n\n[r]: https://a.b",
+            "x (https://a.b)\n\n[r]: https://a.b",
+        ),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(inline(source), expected, "{source:?}");
+    }
+}
+
+#[test]
+fn inline_keeps_block_markers_indents_and_literal_characters() {
+    for source in [
+        "# Title\n- item\n  - nested\n1. x\n> quoted\n\n---",
+        "```\n**kept** <!-- in code -->\n```",
+        "    indented **code**",
+        "  lead\n      and continuation",
+        "snake_case_name and 2 * 3 * 4 and Vec<String>",
+        "a ** b and `open",
+    ] {
+        assert_eq!(inline(source), source);
+    }
+    assert_eq!(
+        inline("- **one**\n> `two`\n## *three*"),
+        "- one\n> two\n## three"
+    );
+}
+
+#[test]
+fn inline_leaves_no_terminal_escape() {
+    for source in ["a\u{1b}[31mred", "**a&#27;[31m** [b](&#27;c) `&#x1b;`"] {
+        assert!(!inline(source).contains('\u{1b}'), "{source:?}");
     }
 }
