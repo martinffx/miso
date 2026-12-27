@@ -1,0 +1,211 @@
+//! Following the Daemon again. After a gap in the root's feed (a lag, a close, an update that does
+//! not fold) the thread asks for a Snapshot: `attach`, or `open` and then `attach` when the Daemon
+//! closed the root. When the connection drops it connects once more and resumes the same Session.
+//! Either way the Snapshot replaces the Replicas and is compared with what the editor was sent.
+//!
+//! A Session with no turns has no log to resume, so the Daemon cannot bring it back, and it is not
+//! opened again under a new id: the thread ends and says to start a new thread.
+
+use std::io;
+use std::sync::Arc;
+use std::sync::mpsc as std_mpsc;
+use std::thread;
+
+use tokio::sync::mpsc;
+
+use super::options::Read;
+use super::{Input, Owner, Stop};
+use crate::replicas::{Failure, Gap};
+use crate::threads::off_thread;
+use miso_client::Target;
+use miso_client::{
+    AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, ServerResult, Snapshot,
+};
+use miso_client::{Client as Daemon, Receiving};
+use miso_core::protocol::RequestId;
+
+/// How to connect to the Daemon and open the thread's Session again.
+pub(crate) struct Reach {
+    pub(crate) target: Arc<Target>,
+    /// The open that made the Session live; its start is replaced by a resume.
+    pub(crate) open: OpenParams,
+}
+
+/// A Daemon connection, and how to make another.
+pub(crate) struct Link {
+    pub(crate) client: Daemon,
+    pub(crate) reach: Reach,
+}
+
+/// Whether the root's feed is followed. Updates that arrive while a Snapshot is awaited are older
+/// than it, so they are dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Recovery {
+    Following,
+    /// `open` is out under this id; the `attach` follows its answer.
+    Opening(RequestId),
+    Attaching(RequestId),
+}
+
+impl Owner {
+    /// The root's feed cannot be followed: ask for a Snapshot.
+    pub(super) fn gap(&mut self, gap: Gap) -> Result<(), Stop> {
+        tracing::warn!(%gap, session = %self.id, "asking the daemon for a snapshot");
+        match gap {
+            Gap::Lagged | Gap::Fold(_) => {
+                self.attach();
+                Ok(())
+            }
+            Gap::Closed => self.reopen(),
+        }
+    }
+
+    /// Whether call `id` is one that recovery waits on.
+    pub(super) fn recovering(&self, id: RequestId) -> bool {
+        matches!(self.recovery, Recovery::Opening(asked) | Recovery::Attaching(asked) if asked == id)
+    }
+
+    /// The Daemon refused call `id`: if recovery waited on it, the thread cannot recover.
+    pub(super) fn recovery_refused(&self, id: RequestId, why: &str) -> Result<(), Stop> {
+        if self.recovering(id) {
+            return Err(Failure::Reopen(why.to_owned()).into());
+        }
+        Ok(())
+    }
+
+    /// The Daemon answered the call recovery waited on.
+    pub(super) fn recovered(&mut self, result: ServerResult) -> Result<(), Stop> {
+        match (self.recovery, result) {
+            (Recovery::Opening(_), ServerResult::Opened(_)) => {
+                self.attach();
+                Ok(())
+            }
+            (Recovery::Attaching(_), ServerResult::Snapshot(snapshot)) => {
+                self.resnapshot(*snapshot)
+            }
+            (_, other) => {
+                Err(Failure::Reopen(format!("it answered with {other:?} instead")).into())
+            }
+        }
+    }
+
+    fn attach(&mut self) {
+        let id = RequestId::new_v4();
+        let call = ClientCall::Attach(AttachParams {
+            session_id: self.session(),
+        });
+        // A write that fails is followed by the drop, which reconnects.
+        self.recovery = if self.send_call(id, call) {
+            Recovery::Attaching(id)
+        } else {
+            Recovery::Following
+        };
+    }
+
+    fn reopen(&mut self) -> Result<(), Stop> {
+        self.resumable()?;
+        let id = RequestId::new_v4();
+        self.recovery = if self.send_call(id, ClientCall::Open(self.resume())) {
+            Recovery::Opening(id)
+        } else {
+            Recovery::Following
+        };
+        Ok(())
+    }
+
+    /// The open that resumes this thread's Session.
+    fn resume(&self) -> OpenParams {
+        OpenParams {
+            start: OpenStart::Resume { id: self.session() },
+            ..self.reach.open.clone()
+        }
+    }
+
+    /// A root with no turns and no restorations has no log, so it cannot be resumed.
+    fn resumable(&self) -> Result<(), Stop> {
+        let root = self.replicas.root();
+        if root.is_root_without_turns() && root.pending_restorations().is_empty() {
+            return Err(Failure::NoTurns.into());
+        }
+        Ok(())
+    }
+
+    /// The connection dropped: connects again, once, and resumes the Session on it. The changes of
+    /// an option in flight are failed, for their replies are lost. A prompt stays open: the new
+    /// Daemon continues its turn, and it ends with it, unless the Snapshot has no item of it. Nothing is
+    /// sent again.
+    pub(super) async fn reconnect(&mut self) -> Result<(), Stop> {
+        let lost = Failure::Lost.to_string();
+        self.fail_changes(&lost);
+        self.recovery = Recovery::Following;
+        if matches!(self.providers, Read::Asked(_)) {
+            self.providers = Read::Wanted;
+        }
+        self.resumable()?;
+        let (target, open) = (self.reach.target.clone(), self.resume());
+        let seated = off_thread(move || miso_client::Client::open_session(&target, &open))
+            .await
+            .map_err(|error| Failure::Reconnect(error.message))?
+            .map_err(|error| Failure::Reconnect(error.to_string()))?;
+        let feed = self.feed.upgrade().ok_or(Stop::Quiet)?;
+        let (sending, receiving) = seated.client.split();
+        read_daemon(receiving, feed).map_err(|error| Failure::Reconnect(error.to_string()))?;
+        // Dropping the old outbox closes the old connection.
+        self.outbox =
+            write_daemon(sending).map_err(|error| Failure::Reconnect(error.to_string()))?;
+        self.resnapshot(*seated.snapshot)?;
+        self.prompts.unreached(&lost);
+        Ok(())
+    }
+
+    /// Follows `snapshot` instead, and sends the editor what it lacks.
+    fn resnapshot(&mut self, snapshot: Snapshot) -> Result<(), Stop> {
+        let before = self.replicas.root().clone();
+        self.replicas.reattach(snapshot);
+        self.prompts
+            .snapshotted(&before, self.replicas.root(), self.replicas.seq());
+        self.recovery = Recovery::Following;
+        self.send_updates()?;
+        self.acknowledge();
+        self.sync_requests();
+        self.read_providers();
+        Ok(())
+    }
+}
+
+/// Feeds what the Daemon sends to `feed` from a thread of its own. It ends with the connection,
+/// or when the owner is gone.
+pub(super) fn read_daemon(
+    mut receiving: Receiving,
+    feed: mpsc::UnboundedSender<Input>,
+) -> io::Result<()> {
+    thread::Builder::new()
+        .name("miso-acp-reader".into())
+        .spawn(move || {
+            while let Some(inbound) = receiving.recv() {
+                if feed.send(Input::Daemon(inbound)).is_err() {
+                    break;
+                }
+            }
+        })
+        .map(drop)
+}
+
+/// Writes what the owner sends to the Daemon, in order, from a thread of its own. It ends when
+/// the owner drops its end or a write fails, and the connection closes with it.
+pub(super) fn write_daemon(
+    sending: miso_client::Sending,
+) -> io::Result<std_mpsc::Sender<ClientMessage>> {
+    let (outbox, calls) = std_mpsc::channel::<ClientMessage>();
+    thread::Builder::new()
+        .name("miso-acp-writer".into())
+        .spawn(move || {
+            while let Ok(call) = calls.recv() {
+                if let Err(error) = sending.send(&call) {
+                    tracing::warn!(%error, "could not write to the daemon");
+                    break;
+                }
+            }
+        })
+        .map(|_| outbox)
+}

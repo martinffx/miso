@@ -27,7 +27,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1.15", features = ["v4", "serde"] }
 
 [dev-dependencies]
-chrono = { version = "0.4", features = ["serde"] }
 miso-agent = { path = "../../agent/loop", features = ["test-support"] }
 miso-client = { path = "../client", features = ["test-support"] }
 miso-core = { path = "../../core", features = ["test-support"] }

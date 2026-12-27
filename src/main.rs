@@ -406,7 +406,7 @@ fn run_acp(
         startup_error(std::io::ErrorKind::Other, e)
     })?;
     runtime
-        .block_on(miso::acp::run_stdio(providers, model_names, version))
+        .block_on(miso_acp::run_stdio(providers, model_names, version))
         .inspect_err(|e| tracing::error!(error = %e, "acp exited with error"))
 }
 

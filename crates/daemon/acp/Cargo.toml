@@ -1,0 +1,34 @@
+[package]
+name = "miso-acp"
+version.workspace = true
+edition.workspace = true
+description = "Miso as an ACP agent for editors: a Client of the Daemon."
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+agent-client-protocol = { version = "=5.9.0", features = ["stdio"] }
+imbl = { version = "7", features = ["serde"] }
+miso-client = { path = "../client" }
+miso-core = { path = "../../core" }
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+thiserror = "2.0"
+tokio = { version = "1.44", features = ["io-util", "macros", "rt", "sync", "time"] }
+tracing = "0.1"
+url = "2.5"
+uuid = { version = "1.15", features = ["v4", "serde"] }
+
+[dev-dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+miso-agent = { path = "../../agent/loop", features = ["test-support"] }
+miso-client = { path = "../client", features = ["test-support"] }
+miso-core = { path = "../../core", features = ["test-support"] }
+miso-session = { path = "../../agent/session", features = ["test-support"] }
+tempfile = "3.14"
+tokio = { version = "1.44", features = ["net", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true
