@@ -893,7 +893,7 @@ streamed text until each model call ends, then exact; it is left out when it is
 0. `spinner_verbs` sets the verb:
 
 ```toml
-spinner_verbs = true                         # default: a built-in list of 20 verbs
+spinner_verbs = true                         # default: a built-in list of 100 verbs
 spinner_verbs = false                        # no verb: ⠋ working... (16s)
 spinner_verbs = ["Cooking", "Hyperspacing"]  # your own words
 ```
