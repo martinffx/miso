@@ -11,54 +11,12 @@ use crate::agent::live_session::LiveSession;
 use crate::agent::protocol::{Action, AgentError, Builtin, Outcome, ProviderStatus};
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{CallSettings, LiveChange};
-use crate::auth::CredentialStatus;
 use crate::config::{ConfigState, ModelId, ProviderId, Setting};
 use crate::prompt::{PromptMode, PromptModeRegistry};
-use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
-use std::path::PathBuf;
-use std::pin::Pin;
+use miso_core::providers::SharedProviders;
 use std::sync::Arc;
 use tokio::sync::mpsc;
-
-/// How the root swaps providers at runtime: builds the provider for a provider name, and
-/// reports each Provider Profile's local Credential status. Closures follow the seam of
-/// `SubagentCoordinator::start_with`; `None` in the loop means "unavailable".
-pub(crate) struct ProviderSwitch<P> {
-    resolve: Box<dyn Fn(ProviderId) -> ProviderFuture<P> + Send + Sync>,
-    statuses: Box<ProviderStatuses>,
-}
-
-type ProviderStatuses = dyn Fn() -> Vec<(ProviderId, CredentialStatus)> + Send + Sync;
-
-type ProviderFuture<P> = Pin<Box<dyn std::future::Future<Output = Result<P, AgentError>> + Send>>;
-
-impl<P> ProviderSwitch<P> {
-    pub(crate) fn new(
-        resolve: impl Fn(ProviderId) -> ProviderFuture<P> + Send + Sync + 'static,
-        statuses: impl Fn() -> Vec<(ProviderId, CredentialStatus)> + Send + Sync + 'static,
-    ) -> Self {
-        Self {
-            resolve: Box::new(resolve),
-            statuses: Box::new(statuses),
-        }
-    }
-}
-
-impl ProviderSwitch<Arc<ActiveProvider>> {
-    /// The production switch: providers and statuses both come from `providers`.
-    // auth_path is unused since statuses moved to ProviderPool; removal tracked in bd miso-48b.
-    pub(crate) fn from_pool(providers: ProviderPool, _auth_path: PathBuf) -> Self {
-        let statuses = providers.clone();
-        Self::new(
-            move |provider| {
-                let providers = providers.clone();
-                Box::pin(async move { providers.get(&provider).await.map_err(AgentError::from) })
-            },
-            move || statuses.statuses(),
-        )
-    }
-}
 
 /// What a change to the Active Choice did.
 #[derive(Debug, PartialEq, Eq)]
@@ -98,7 +56,7 @@ pub(super) struct ActiveChoice<P> {
     modes: PromptModeRegistry,
     mode: PromptMode,
     provider: Arc<P>,
-    switch: Option<ProviderSwitch<P>>,
+    switch: Option<SharedProviders<P>>,
     /// The provider's definition changed in a `/reload` that could not rebuild it (a turn was
     /// running, or the rebuild failed). The choice keeps asking until the provider is replaced,
     /// so a later idle `/reload` still picks up the new definition.
@@ -112,7 +70,7 @@ impl<P> ActiveChoice<P> {
         settings: CallSettings,
         modes: PromptModeRegistry,
         mode_id: &str,
-        switch: Option<ProviderSwitch<P>>,
+        switch: Option<SharedProviders<P>>,
     ) -> Result<Self, AgentError> {
         let mode = modes
             .get(mode_id)
@@ -155,7 +113,8 @@ impl<P> ActiveChoice<P> {
     pub(super) fn provider_statuses(&self, current: ProviderId) -> Option<Vec<ProviderStatus>> {
         let switch = self.switch.as_ref()?;
         Some(
-            (switch.statuses)()
+            switch
+                .statuses()
                 .into_iter()
                 .map(|(kind, status)| ProviderStatus {
                     current: kind == current,
@@ -305,7 +264,8 @@ impl<P> ActiveChoice<P> {
             refuse(live, Rejection::ProviderUnavailable);
             return Change::Unchanged;
         };
-        let mut resolving = (switch.resolve)(provider.clone());
+        let providers = Arc::clone(switch);
+        let mut resolving = providers.get(provider.clone());
         let resolved = loop {
             tokio::select! {
                 biased;
@@ -337,7 +297,7 @@ impl<P> ActiveChoice<P> {
                         return change;
                     }
                 }
-                resolved = &mut resolving => break resolved,
+                resolved = &mut resolving => break resolved.map_err(AgentError::from),
             }
         };
         match resolved {

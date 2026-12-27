@@ -6,6 +6,7 @@ use super::harness::follower::Follower;
 use super::harness::{ChannelProvider, RootCommands, cancel_latest, root_channel};
 use super::*;
 use crate::agent::definitions::AgentCatalog;
+use crate::agent::fake_providers::FakeProviders;
 use crate::agent::live_session::StartupSessionMode;
 use crate::agent::live_session::attach::ChildFeeds;
 use crate::agent::protocol::{Message, Reply, ReplySender};
@@ -453,7 +454,7 @@ impl Rig {
         let switch = Arc::new(Notify::new());
         let provider_switch = setup.switch.then(|| {
             let (tx, release) = (streams_tx.clone(), switch.clone());
-            ProviderSwitch::new(
+            FakeProviders::switch(
                 move |_| {
                     let (tx, release) = (tx.clone(), release.clone());
                     Box::pin(async move {

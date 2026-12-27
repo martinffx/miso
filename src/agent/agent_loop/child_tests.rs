@@ -224,7 +224,7 @@ async fn child_tools_require_approval_then_continue_assignment() {
     registry
         .register_all(crate::agent::tools::shell_tools(
             dir.path().to_path_buf(),
-            PathBuf::from("/bin/sh"),
+            std::path::PathBuf::from("/bin/sh"),
         ))
         .unwrap();
     let (commands, rx) = root_channel(runtime.session().id());
@@ -321,7 +321,7 @@ async fn denying_the_childs_last_waiting_call_continues_the_assignment() {
     registry
         .register_all(crate::agent::tools::shell_tools(
             dir.path().to_path_buf(),
-            PathBuf::from("/bin/sh"),
+            std::path::PathBuf::from("/bin/sh"),
         ))
         .unwrap();
     let (commands, rx) = root_channel(runtime.session().id());

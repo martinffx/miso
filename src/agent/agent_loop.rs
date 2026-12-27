@@ -34,11 +34,10 @@ use crate::instructions::InstructionSet;
 use crate::model_catalog::ModelCatalog;
 use crate::project::ClientEnv;
 use crate::prompt::PromptModeRegistry;
-use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{CallPurpose, CallScope};
 use crate::tool::{Scheduler, ToolRegistry};
-use active_choice::{ActiveChoice, Change, ProviderSwitch, SwitchWait};
+use active_choice::{ActiveChoice, Change, SwitchWait};
 #[cfg(test)]
 pub(crate) use child_run::child_task;
 use child_run::{ChildRun, child_action_allowed};
@@ -46,6 +45,7 @@ pub(crate) use child_run::{accept_message, child_task_with_handoff, queue_messag
 use command::dispatch_command;
 use config_saves::SaveQueue;
 pub(crate) use mcp_servers::{McpServers, RootServers};
+use miso_core::providers::SharedProviders;
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
 use provider_call::{CallEvent, CallStage, ProviderCall};
 pub(crate) use review_outcomes::{AutoApproval, ChildAutoApproval, initial_auto_approval};
@@ -58,7 +58,6 @@ use root_subagents::{
 };
 use rule_changes::{SessionRuleChange, activate_session_rules, apply_session_rule_change};
 use rule_watch::RuleWatch;
-use std::path::PathBuf;
 use std::sync::Arc;
 use submission::{handle_submission, prepare_activated_session};
 use tokio::sync::{mpsc, watch};
@@ -91,7 +90,7 @@ pub struct LoopWiring<P> {
     subagents: Option<RootSubagents>,
     /// Read access for every loop, write access for the root only.
     rules: LoopRules,
-    provider_switch: Option<ProviderSwitch<P>>,
+    provider_switch: Option<SharedProviders<P>>,
     /// A child loop's handoff to its coordinator: the servicing flag it clears and the reply
     /// index it shares. None for a root loop or a bare loop.
     handoff: Option<ChildHandoff>,
@@ -159,10 +158,9 @@ impl<P> LoopConfig<P> {
 }
 
 /// Production root runtime.
-pub(crate) async fn agent_task_with_subagents(
-    config: LoopConfig<Arc<ActiveProvider>>,
-    providers: ProviderPool,
-    auth_path: PathBuf,
+pub(crate) async fn agent_task_with_subagents<P: Provider + Send + Sync + 'static>(
+    config: LoopConfig<P>,
+    providers: SharedProviders<P>,
     catalog: Arc<AgentCatalog>,
     max_children: usize,
     shell_permissions: ShellPermissions,
@@ -173,13 +171,14 @@ pub(crate) async fn agent_task_with_subagents(
     let store = config.live.store().clone();
     let child_feeds = config.live.feed_handle().children();
     let child_admission = admission.clone();
-    let child_providers = providers.clone();
+    let child_providers = Arc::clone(&providers);
     let child_models = config.wiring.models.clone();
     let child_env = config.wiring.env.clone();
     // Without a config there is no Decision Model, so the root has no Auto Approval to toggle.
     let (auto_approval, auto_approval_toggle) = match config.wiring.config.as_ref() {
         Some(follow) => {
-            let (auto, toggle) = AutoApproval::from_pool(providers.clone(), &follow.owner());
+            let (auto, toggle) =
+                AutoApproval::from_providers(Arc::clone(&providers), &follow.owner());
             (Some(auto), Some(toggle))
         }
         None => (None, None),
@@ -201,7 +200,6 @@ pub(crate) async fn agent_task_with_subagents(
         child_providers,
         child_feeds,
     );
-    let switch = ProviderSwitch::from_pool(providers, auth_path);
     let subagents = RootSubagents::new(coordinator);
     let mut registry = (*config.registry).clone();
     registry
@@ -217,7 +215,7 @@ pub(crate) async fn agent_task_with_subagents(
                 reader: shell_permissions,
                 writer: rule_writer,
             },
-            provider_switch: Some(switch),
+            provider_switch: Some(providers),
             handoff: None,
             auto_approval,
             auto_approval_toggle,

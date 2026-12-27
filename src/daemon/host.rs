@@ -325,7 +325,6 @@ impl Host {
             shell_sandbox,
             read_roots,
             rule_writer,
-            auth_path: self.auth_path.clone(),
             max_children: saved.max_concurrent_agents.get(),
             config,
             models: self.models.clone(),
@@ -354,7 +353,6 @@ pub(crate) struct Root {
     pub(crate) read_roots: Vec<ReadRoot>,
     /// The only write access to the Session rules; held by the root loop.
     rule_writer: SessionRuleWriter,
-    auth_path: PathBuf,
     max_children: usize,
     config: ConfigFollow,
     models: ModelCatalog,
@@ -415,8 +413,7 @@ impl Root {
             };
             agent_task_with_subagents(
                 config,
-                self.providers,
-                self.auth_path,
+                Arc::new(self.providers),
                 self.context.agents.clone(),
                 self.max_children,
                 self.shell_permissions,

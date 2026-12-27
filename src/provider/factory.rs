@@ -14,6 +14,7 @@ use crate::provider::types::{
     CallScope, DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent,
 };
 use futures::Stream;
+use miso_core::providers::{ProviderFuture, Providers};
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest_middleware::{ClientBuilder, ClientWithMiddleware};
 use reqwest_tracing::TracingMiddleware;
@@ -339,6 +340,22 @@ impl ProviderPool {
         })
         .await
         .cloned()
+    }
+}
+
+impl Providers for ProviderPool {
+    type Provider = Arc<ActiveProvider>;
+
+    fn get(&self, provider: ProviderId) -> ProviderFuture<'_, Self::Provider> {
+        Box::pin(async move { ProviderPool::get(self, &provider).await })
+    }
+
+    fn credential_status(&self, provider: &ProviderId) -> CredentialStatus {
+        ProviderPool::credential_status(self, provider)
+    }
+
+    fn statuses(&self) -> Vec<(ProviderId, CredentialStatus)> {
+        ProviderPool::statuses(self)
     }
 }
 
