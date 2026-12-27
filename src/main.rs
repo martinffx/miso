@@ -185,7 +185,7 @@ fn main() -> std::process::ExitCode {
 
 /// What `hello` carries as `version`: the package version, `+`, the git commit the build was
 /// made from (`unknown` outside a repository). It is for information: only the package version is
-/// compared. Only the binary reads the commit, so no library code is rebuilt when it changes.
+/// compared. Only the binary reads the commit, so library code does not depend on it.
 fn build_id() -> semver::Version {
     concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BUILD_COMMIT"))
         .parse()
