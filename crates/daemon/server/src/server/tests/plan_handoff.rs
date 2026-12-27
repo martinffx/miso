@@ -168,7 +168,11 @@ async fn plan_handoff_failed_start_keeps_the_only_terminal_and_allows_retry() {
     let moved = launch.with_file_name("offline");
     std::fs::rename(&launch, &moved).unwrap();
     let failure = client.request(id, action.clone()).await;
+    std::os::unix::fs::symlink(&moved, &launch).unwrap();
+    let redirected = client.request(id, action.clone()).await;
+    std::fs::remove_file(&launch).unwrap();
     std::fs::rename(moved, launch).unwrap();
+    assert!(matches!(redirected, Reply::Failed { .. }), "{redirected:?}");
     assert!(matches!(failure, Reply::Failed { .. }), "{failure:?}");
     let old = f.probe(id).await;
     let retained = crate::test_support::snapshot(&old).await;

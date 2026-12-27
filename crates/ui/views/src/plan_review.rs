@@ -2,7 +2,6 @@ use super::prompt::{BodyLine, PanelOutcome, PromptOption, PromptPanel, PromptTab
 use crate::layout::Measure;
 use crate::types::UiMsg;
 use miso_core::types::PlanDecision;
-use miso_ui_components::text::escaped_line;
 use miso_ui_store::agent::{ItemState, ReviewKey};
 use miso_ui_store::ui::{active_theme, keymap};
 use miso_ui_store::{AgentStore, Shared, UiStore};
@@ -12,6 +11,21 @@ use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, KeyEvent, NoUserEvent};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::state::State;
+
+// Display untrusted controls literally. An unterminated OSC would otherwise
+// make the terminal sanitizer drop the rest of the approved instruction.
+fn visible(text: &str, multiline: bool) -> String {
+    let mut rendered = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '\n' if multiline => rendered.push(c),
+            '\\' => rendered.push_str("\\\\"),
+            c if c.is_control() => rendered.extend(c.escape_unicode()),
+            _ => rendered.push(c),
+        }
+    }
+    rendered
+}
 
 /// Review the published draft and decide where to implement it or return feedback.
 pub struct PlanReviewView {
@@ -78,8 +92,8 @@ impl PlanReviewView {
                 label: "Plan".into(),
                 banner: None,
                 body: vec![
-                    BodyLine::strong(escaped_line(&plan.path)),
-                    BodyLine::muted(plan.markdown.clone()),
+                    BodyLine::strong(visible(&plan.path, false)),
+                    BodyLine::muted(visible(&plan.markdown, true)),
                 ],
                 required_lines: 2,
                 options,
@@ -92,10 +106,22 @@ impl PlanReviewView {
     }
 
     fn on_key(&mut self, key: &KeyEvent) {
+        let previous = self.shown;
         self.sync();
-        let Some((address, _)) = self.shown else {
+        let Some((address, state)) = self.shown else {
             return;
         };
+        // Sent tabs have no selectable option. Esc can still hide the last
+        // displayed review locally when its Agent has gone away.
+        if state == ItemState::Sent
+            && previous == self.shown
+            && key.code == tuirealm::event::Key::Esc
+        {
+            self.agent
+                .borrow_mut()
+                .decide_plan(address, PlanDecision::Dismiss);
+            return;
+        }
         if !self.panel.is_drawn() {
             return;
         }

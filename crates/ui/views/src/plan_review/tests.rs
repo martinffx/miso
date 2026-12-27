@@ -45,10 +45,10 @@ fn draw(view: &mut PlanReviewView, width: u16) -> Vec<String> {
 }
 
 fn press(view: &mut PlanReviewView, code: Key) {
-    view.on_key(&KeyEvent {
+    view.on(&Event::Keyboard(KeyEvent {
         code,
         modifiers: KeyModifiers::NONE,
-    });
+    }));
 }
 
 #[test]
@@ -67,13 +67,10 @@ fn plan_review_routes_each_choice_once_to_the_displayed_version() {
         let agent = Shared::new(live.store());
         let session = pending();
         publish(&mut live, &agent, &session);
-        let mut view = PlanReviewView::new(
-            agent,
-            Shared::<UiStore>::default(),
-            crate::prompt::system_clock(),
-        );
-        view.panel.set_dwell(std::time::Duration::ZERO);
+        let (clock, now) = test_support::test_clock();
+        let mut view = PlanReviewView::new(agent, Shared::<UiStore>::default(), clock);
         let screen = draw(&mut view, 80);
+        test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
         for text in [
             "/tmp/plan.md",
             "# First",
@@ -85,10 +82,13 @@ fn plan_review_routes_each_choice_once_to_the_displayed_version() {
         }
         press(&mut view, Key::End);
         assert!(shows(&draw(&mut view, 80), "Last"));
+        test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
         assert!(shows(&draw(&mut view, 44), "# First"));
+        test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
         for key in keys {
             press(&mut view, key);
             draw(&mut view, 80);
+            test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
         }
         press(&mut view, Key::Enter);
         let Action::PlanDecision {
@@ -113,16 +113,14 @@ fn plan_review_refresh_resets_selection_and_scroll_and_requires_a_new_frame() {
     let agent = Shared::new(live.store());
     let mut session = pending();
     publish(&mut live, &agent, &session);
-    let mut view = PlanReviewView::new(
-        agent.clone(),
-        Shared::<UiStore>::default(),
-        crate::prompt::system_clock(),
-    );
-    view.panel.set_dwell(std::time::Duration::ZERO);
+    let (clock, now) = test_support::test_clock();
+    let mut view = PlanReviewView::new(agent.clone(), Shared::<UiStore>::default(), clock);
     draw(&mut view, 80);
+    test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
     press(&mut view, Key::Down);
     press(&mut view, Key::End);
     assert!(shows(&draw(&mut view, 80), "Last"));
+    test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
     let stale = agent.borrow().shown_plan_review().unwrap().0;
     let mut updated = session.plan_review().unwrap().clone();
     updated.review_id = Uuid::new_v4();
@@ -135,6 +133,7 @@ fn plan_review_refresh_resets_selection_and_scroll_and_requires_a_new_frame() {
     press(&mut view, Key::Enter);
     assert!(commands.try_recv().is_err());
     assert!(shows(&draw(&mut view, 80), "Updated"));
+    test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
     press(&mut view, Key::Enter);
     assert!(
         matches!(commands.try_recv().unwrap(), Action::PlanDecision{review_id,decision:PlanDecision::BuildHere,..} if review_id==updated.review_id)
@@ -165,13 +164,10 @@ fn plan_review_retries_the_same_draft_after_rejection_or_failed_startup() {
         let agent = Shared::new(live.store());
         let session = pending();
         publish(&mut live, &agent, &session);
-        let mut view = PlanReviewView::new(
-            agent.clone(),
-            Shared::<UiStore>::default(),
-            crate::prompt::system_clock(),
-        );
-        view.panel.set_dwell(std::time::Duration::ZERO);
+        let (clock, now) = test_support::test_clock();
+        let mut view = PlanReviewView::new(agent.clone(), Shared::<UiStore>::default(), clock);
         draw(&mut view, 80);
+        test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
         press(&mut view, Key::Down);
         press(&mut view, Key::Enter);
         assert!(matches!(
@@ -182,6 +178,7 @@ fn plan_review_retries_the_same_draft_after_rejection_or_failed_startup() {
             }
         ));
         draw(&mut view, 80);
+        test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
         press(&mut view, Key::Enter);
         assert!(commands.try_recv().is_err());
         commands.reply_to(commands.last_request_id().unwrap(), reply);
@@ -199,6 +196,7 @@ fn plan_review_retries_the_same_draft_after_rejection_or_failed_startup() {
             store.reopen_prompts(&failures);
         }
         draw(&mut view, 80);
+        test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
         press(&mut view, Key::Enter);
         assert!(matches!(
             commands.try_recv().unwrap(),
@@ -208,4 +206,43 @@ fn plan_review_retries_the_same_draft_after_rejection_or_failed_startup() {
             } if review_id==session.plan_review().unwrap().review_id
         ));
     }
+}
+
+#[test]
+fn plan_review_shows_controls_and_can_be_closed_after_loss() {
+    let mut live = LiveFixture::new();
+    let mut commands = live.receiver();
+    let agent = Shared::new(live.store());
+    let mut session = pending();
+    let mut plan = session.plan_review().unwrap().clone();
+    plan.review_id = Uuid::new_v4();
+    plan.path = "/tmp/\x1b]path.md".into();
+    plan.markdown = "literal \\u{1b}\n\x1b]hidden task".into();
+    apply_decider(&mut session, |s| s.request_plan_review(plan.clone())).unwrap();
+    publish(&mut live, &agent, &session);
+    let (clock, now) = test_support::test_clock();
+    let mut view = PlanReviewView::new(agent.clone(), Shared::<UiStore>::default(), clock);
+    let rows = draw(&mut view, 80);
+    test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
+    for text in [
+        r"/tmp/\u{1b}]path.md",
+        r"literal \\u{1b}",
+        r"\u{1b}]hidden task",
+    ] {
+        assert!(shows(&rows, text), "{rows:?}");
+    }
+    press(&mut view, Key::Enter);
+    assert!(matches!(
+        commands.try_recv().unwrap(),
+        Action::PlanDecision { .. }
+    ));
+    draw(&mut view, 80);
+    test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
+    press(&mut view, Key::Esc);
+    assert!(agent.borrow().shown_plan_review().is_some());
+    assert!(commands.try_recv().is_err());
+    miso_ui_store::test_support::disconnect(&live.wire, &mut agent.borrow_mut());
+    press(&mut view, Key::Esc);
+    assert!(agent.borrow().shown_plan_review().is_none());
+    assert!(commands.try_recv().is_err());
 }

@@ -62,8 +62,21 @@ pub(super) async fn dispatch_command<P: Provider>(
             }
         }
         Some(Command::StartPlan { instruction, reply }) => {
-            if live.begin_request(uuid::Uuid::new_v4(), reply) {
-                plan::build::start(live, state, env, instruction)?;
+            let id = uuid::Uuid::new_v4();
+            if live.begin_request(id, reply) {
+                if let Err(error) = plan::build::start(live, state, env, instruction) {
+                    live.fail_request(error.to_string());
+                    return Ok(Next::Shutdown);
+                }
+                // Preparing the first turn can arm the next provider call before
+                // the log accepts it. A refused destination must never run.
+                live.finish_request();
+                if matches!(
+                    live.settled_reply(id),
+                    Some(miso_core::protocol::Reply::Failed { .. })
+                ) {
+                    return Ok(Next::Shutdown);
+                }
             }
             return Ok(Next::Continue);
         }
@@ -186,13 +199,7 @@ pub(super) async fn dispatch_command<P: Provider>(
                 applied.settle(live, work);
             }
         }
-        Action::Cancel { .. } => {
-            let point = StopPoint::Cancel(stage);
-            call.stop();
-            let before = live.session().pending_restorations().len();
-            work.stop(live, point).await?;
-            record_restored(live, before);
-        }
+        Action::Cancel { .. } => cancel(live, work, call, stage).await?,
         Action::AddSessionShellRules(added) => {
             apply_session_rule_change(env.rules.as_ref(), live, SessionRuleChange::Add(added));
         }
@@ -265,25 +272,24 @@ pub(super) async fn dispatch_command<P: Provider>(
             }
         }
     }
-    if dismiss || (leaving_plan && choice.mode().id() == "code") {
-        stop_planning(live, work, call, stage).await?;
+    if dismiss || (leaving_plan && choice.mode().id() != "plan") {
+        cancel(live, work, call, stage).await?;
     }
     Ok(Next::Continue)
 }
 
-/// A manual exit keeps the draft and stops the turn before Code can continue it.
-pub(super) async fn stop_planning(
+/// Manual Plan exits cancel through the same path as an explicit user stop.
+/// Work handles held starts, an opening stream and an idle loop.
+pub(super) async fn cancel(
     live: &mut LiveSession,
     work: &mut Work,
     call: &mut ProviderCall,
     stage: CallStage,
 ) -> Result<(), AgentError> {
-    if TurnActivity::of(live.session(), work, call) == TurnActivity::Running {
-        call.stop();
-        let before = live.session().pending_restorations().len();
-        work.stop(live, StopPoint::Cancel(stage)).await?;
-        record_restored(live, before);
-    }
+    call.stop();
+    let before = live.session().pending_restorations().len();
+    work.stop(live, StopPoint::Cancel(stage)).await?;
+    record_restored(live, before);
     Ok(())
 }
 

@@ -22,7 +22,13 @@ pub(super) async fn build(attached: &mut Attached, id: RequestId, review_id: Uui
         return settled.await.unwrap_or_else(|_| failed());
     };
     let fresh = match attached.fresh().await {
-        Ok(fresh) => fresh,
+        Ok(fresh) if fresh.store().origin() == attached.store().origin() => fresh,
+        Ok(_) => {
+            confirm.send(Reply::Failed {
+                message: "The workspace changed during plan approval.".into(),
+            });
+            return settled.await.unwrap_or_else(|_| failed());
+        }
         Err(error) => {
             confirm.send(Reply::Failed {
                 message: error.to_string(),
@@ -31,12 +37,15 @@ pub(super) async fn build(attached: &mut Attached, id: RequestId, review_id: Uui
         }
     };
     // A dropped StartPlan drops its reply, waking the original Agent to fail the request.
-    let _ = fresh.send(Command::StartPlan {
-        instruction,
-        reply: confirm,
-    });
+    let (reply, result) = ReplySender::channel();
+    let _ = fresh.send(Command::StartPlan { instruction, reply });
+    // Destination acceptance commits the move. A later source log failure
+    // remains visible on the planning Session and must not invite a second build.
+    let outcome = result.await.unwrap_or_else(|_| failed());
+    let accepted = matches!(outcome, Reply::Accepted { .. });
+    confirm.send(outcome);
     let reply = settled.await.unwrap_or_else(|_| failed());
-    if let Reply::Accepted { .. } = reply {
+    if accepted {
         attached.move_to(fresh);
         return super::moved(attached);
     }

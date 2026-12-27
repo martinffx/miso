@@ -105,8 +105,8 @@ pub(super) async fn apply<P: Provider + Send + Sync + 'static>(
         &reload.changed_providers,
         live,
     );
-    if was_planning && choice.mode().id() == "code" {
-        super::command::stop_planning(live, work, call, stage).await?;
+    if was_planning && choice.mode().id() != "plan" {
+        super::command::cancel(live, work, call, stage).await?;
     }
     if let Some(model) = pending_model {
         let wait = super::command::switch_wait(

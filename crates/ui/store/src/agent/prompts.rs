@@ -110,11 +110,17 @@ impl AgentStore {
 
     /// Reject a key for a superseded frame or a decision already in flight.
     pub fn decide_plan(&mut self, key: ReviewKey, decision: PlanDecision) {
-        if self.shown_plan_review() != Some((key, ItemState::Open)) {
+        let Some((shown, state)) = self.shown_plan_review() else {
+            return;
+        };
+        if shown != key {
             return;
         }
-        if agent_gone(&self.state) && matches!(decision, PlanDecision::Dismiss) {
+        if self.is_closed() && matches!(decision, PlanDecision::Dismiss) {
             self.state.prompts.silenced = true;
+            return;
+        }
+        if state != ItemState::Open {
             return;
         }
         let ReviewKey {

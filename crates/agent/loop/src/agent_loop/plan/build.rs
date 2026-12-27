@@ -80,6 +80,5 @@ pub(in crate::agent_loop) fn start<P>(
         .work
         .prepare_user_turn(env, state.mcp.registry(), live, turn, false)?;
     live.record_outcome(Outcome::UserTurn);
-    live.finish_request();
     Ok(())
 }
