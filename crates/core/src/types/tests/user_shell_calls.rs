@@ -301,7 +301,7 @@ fn a_recorded_turn_replays_from_its_logged_events() {
 }
 
 #[test]
-fn recovery_settles_a_running_shell_call_as_failed_and_records_its_turn() {
+fn recovery_settles_a_running_shell_call_as_interrupted_and_records_its_turn() {
     let mut session = Session::default();
     let (turn_id, _) = begin(&mut session, "make");
 
@@ -309,8 +309,7 @@ fn recovery_settles_a_running_shell_call_as_failed_and_records_its_turn() {
 
     let user = session.user_turn(turn_id).unwrap();
     assert_eq!(user.status(), UserTurnStatus::Recorded);
-    assert_eq!(user.tool_items()[0].status(), ToolItemStatus::Failed);
-    assert!(format!("{:?}", user.tool_items()[0].result()).contains("interrupted by restart"));
+    assert_eq!(user.tool_items()[0].status(), ToolItemStatus::Interrupted);
     // Nothing was removed, so nothing is restored to the Composer.
     assert!(
         apply_certain_decider(&mut session, |s| s.recover_materializing_user_turns()).is_empty()

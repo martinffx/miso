@@ -22,7 +22,8 @@ fn shell_status(session: &Session) -> Option<ToolItemStatus> {
 }
 
 #[tokio::test]
-async fn a_command_a_crash_left_running_is_failed_its_turn_recorded_and_its_text_not_restored() {
+async fn a_command_a_crash_left_running_is_interrupted_its_turn_recorded_and_its_text_not_restored()
+{
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), project());
     let root = Session::default();
@@ -35,7 +36,7 @@ async fn a_command_a_crash_left_running_is_failed_its_turn_recorded_and_its_text
 
     assert_eq!(settled.len(), 1, "the Subagent's Assignment is settled");
     let recovered = store.read_child(root.id(), child.id()).unwrap().session;
-    assert_eq!(shell_status(&recovered), Some(ToolItemStatus::Failed));
+    assert_eq!(shell_status(&recovered), Some(ToolItemStatus::Interrupted));
     let statuses: Vec<_> = recovered
         .turns()
         .iter()
