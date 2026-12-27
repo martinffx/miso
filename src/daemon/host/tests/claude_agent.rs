@@ -3,10 +3,10 @@ use super::*;
 #[tokio::test]
 async fn the_host_gives_claude_agent_the_configured_claude_code_prompt() {
     use crate::agent::projection::{PromptProjection, PromptTurn};
-    use crate::provider::claude_agent::tests::fake_claude::{FakeClaude, says};
     use crate::provider::trait_def::Provider;
     use crate::provider::types::{CallPurpose, CallScope, ProviderEvent};
     use futures::StreamExt;
+    use miso_provider_claude::{FakeClaude, says};
 
     let f = Fixture::new();
     let (host, _) = f.host(&Config {
@@ -59,7 +59,7 @@ async fn the_host_gives_claude_agent_the_configured_claude_code_prompt() {
 #[tokio::test]
 async fn a_root_and_its_subagent_run_claude_in_the_sessions_environment() {
     use crate::agent::types::{ResultDeliveryState, Turn};
-    use crate::provider::claude_agent::tests::fake_claude::{FakeClaude, calls, says};
+    use miso_provider_claude::{FakeClaude, calls, says};
     use serde_json::json;
 
     let claude = FakeClaude::new();

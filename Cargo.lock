@@ -2402,7 +2402,6 @@ dependencies = [
  "async-trait",
  "chrono",
  "clap",
- "claude-agent",
  "futures",
  "http",
  "imbl",
@@ -2410,6 +2409,7 @@ dependencies = [
  "libc",
  "miso-client",
  "miso-core",
+ "miso-provider-claude",
  "miso-provider-http",
  "miso-session",
  "miso-ui",
@@ -2486,6 +2486,21 @@ dependencies = [
  "url",
  "uuid",
  "wiremock",
+]
+
+[[package]]
+name = "miso-provider-claude"
+version = "1.0.0"
+dependencies = [
+ "async-stream",
+ "claude-agent",
+ "futures",
+ "miso-core",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

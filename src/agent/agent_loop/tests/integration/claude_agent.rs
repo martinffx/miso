@@ -8,8 +8,8 @@ use crate::agent::types::{ToolItemStatus, TurnStatus};
 use crate::config::ToolLimits;
 use crate::project::SessionOrigin;
 use crate::provider::claude_agent::ClaudeAgentProvider;
-use crate::provider::claude_agent::tests::fake_claude::{FakeClaude, Given, calls, refused, says};
 use crate::session_store::SessionStore;
+use miso_provider_claude::{FakeClaude, Given, calls, refused, says};
 use std::sync::Arc;
 use uuid::Uuid;
 

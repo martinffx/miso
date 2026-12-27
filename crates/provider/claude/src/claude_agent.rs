@@ -7,24 +7,28 @@
 //! dropped before that drops the process with it, which kills it. A process parked idle is closed
 //! after `IDLE_CLOSE`; one waiting on tools is not closed by time.
 
-use crate::agent::projection::PromptProjection;
-use crate::agent::types::{CallSettings, Effort};
-use crate::provider::trait_def::Provider;
-use crate::provider::types::{CallPurpose, CallScope, ProviderEvent};
 use async_stream::stream;
 use claude_agent::{ClaudeProcess, Error, StartOptions, SystemPrompt, ToolDef};
 use events::{EventMapper, provider_error};
 use futures::Stream;
 use history::{Next, Seen, replay};
 use miso_core::credentials::CredentialStatus;
+use miso_core::projection::PromptProjection;
+use miso_core::provider::trait_def::Provider;
+use miso_core::provider::types::{CallPurpose, CallScope, ProviderEvent};
+use miso_core::types::{CallSettings, Effort};
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 use uuid::Uuid;
 
-pub mod events;
-pub mod history;
+mod events;
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod fake_claude;
+// Exported only for tests that drive the real loop.
+#[cfg_attr(not(any(test, feature = "test-support")), allow(unreachable_pub))]
+pub(crate) mod history;
 
 /// The in-process MCP server that offers Miso's tools.
 const MCP_SERVER: &str = "miso";
@@ -321,4 +325,4 @@ pub fn credential_status(mut get_env: impl FnMut(&str) -> Option<String>) -> Cre
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
