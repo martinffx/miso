@@ -3,3 +3,21 @@
 - **Answer:** Wire the tool through the crate roots. Queue eligible plan calls in start order and let the Agent apply them through Active Choice before turn settlement. Place the handler under agent_loop/plan.rs.
 - **Why:** Tool assembly sees only the draft (tool_call_assembly.rs:193–201). The loop owns Active Choice (agent_loop.rs:619–623, active_choice.rs:141–155) and the Provider Call settles turns (provider_call.rs:356–398).
 - **Source:** Loop batch 1
+
+## T5: Bound each draft independently of reconnect
+
+- **Answer:** Accept UTF-8 Markdown through 1 MiB inclusive. Preserve externally enlarged files. Close review on reread failure, keep the draft active and resume planning with the tool error. Refresh valid changes for a new decision.
+- **Why:** The live review travels in an update. Reconnect also includes history, configuration and child Sessions. The daemon already handles oversized Snapshots.
+- **Source:** User agreement after batch 1 review
+
+## T6: Complete handoff on task acceptance
+
+- **Answer:** Submit the path and approved Markdown literally through an internal path. Switch the requester when the new Code Session accepts the task. Show later provider errors in that Session.
+- **Why:** Ordinary user submissions parse references and cap input at 32,000 characters. Provider context capacity depends on the selected model.
+- **Source:** User agreement after batch 1 review
+
+## T5: Settle failed review reads as tool failures
+
+- **Answer:** Settle the waiting plan call as an ungated failed tool when its draft cannot be reread. Ordinary questions still require an answer or withdrawal.
+- **Why:** The tool decider accepts failures on open items (tool_deciders.rs:150–174). Question settlement allows only answers and withdrawals (tool_lifecycle.rs:58–68). The existing failed execution result records the file error without a new log variant.
+- **Source:** Loop batch 1, resumed T5

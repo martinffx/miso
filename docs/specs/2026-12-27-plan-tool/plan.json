@@ -302,7 +302,7 @@
             "US-3 and US-4",
             "Completed workspace crates migration (ADR-0025). Locate existing src paths by their moved equivalents. New paths use destination crates."
           ],
-          "description": "For either build decision reread the active file. Block errors and refresh changed text with a new review ID. Accept the first valid decision only. BuildHere clears active status and continues in Code with conversation, literal reviewed text and path. Keep file. Avoid Composer parsing and truncation. Reject content that cannot fit transport before offering review.",
+          "description": "For either build decision reread the active file. Block errors and refresh changed text with a new review ID. Accept the first valid decision only. BuildHere clears active status and continues in Code with conversation, literal reviewed text and path. Keep file. Avoid Composer parsing and truncation. Limit each draft to 1 MiB of UTF-8, inclusive. Bound reads and reject oversized starts or updates before writing. Protect oversized external files from replacement. A failed approval reread settles the review with a tool failure and resumes planning with the active reference. Keep live review independent of reconnect Snapshot size.",
           "files": {
             "reuse": [
               "src/agent/agent_loop/submission.rs",
@@ -337,7 +337,8 @@
           ],
           "validation": {
             "tests": [
-              "Change and delete file during review, replay stale feedback and approval",
+              "Test 1 MiB and one extra byte with multibyte text, external growth, preserved contents and large conversation history",
+              "Change, delete or enlarge file during review, verify return to planning on errors, replay stale feedback and approval",
               "Inspect provider input with over 32000 characters, commands and file references"
             ],
             "acceptance": [
@@ -355,7 +356,7 @@
             "US-4 and daemon attachment semantics",
             "Completed workspace crates migration (ADR-0025). Locate existing src paths by their moved equivalents. New paths use destination crates."
           ],
-          "description": "Stage a new seat at the same workspace. Hold the original seat while submitting only the verified task and path with normal Code instructions. Confirm acceptance to original Agent before clearing active status and ending turn. Switch requester alone and reset follow state. Retain original attachment and review on failure. Reuse request deduplication. No cross-crash recovery.",
+          "description": "Stage a new seat at the same workspace. Hold the original seat while submitting only the verified task and path with normal Code instructions. Use an internal literal submission that bypasses Composer parsing and its 32,000-character limit. Confirm task acceptance to original Agent before clearing active status and ending turn. Switch requester alone and reset follow state. Retain original attachment and review on failure. Reuse request deduplication. Provider errors after acceptance stay in the destination Code Session. No cross-crash recovery.",
           "files": {
             "reuse": [
               "src/daemon/host.rs",
@@ -402,7 +403,7 @@
             "tests": [
               "Race approvals from two clients",
               "Fail single-client startup then retry",
-              "Inspect initial task and original Session after success"
+              "Inspect literal initial task above 32,000 characters with commands and references, original Session after success and provider context failure after acceptance"
             ],
             "acceptance": [
               "One destination starts, only requester moves and no conversation transfers. /clear remains unchanged."
