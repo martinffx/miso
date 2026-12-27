@@ -1,3 +1,4 @@
+pub(super) use super::harness::turns::ChildProvider;
 use super::harness::{
     HoldTool, LoopHarness, RootCommands, RootOptions, cancel_latest, root_channel, seed,
 };
@@ -11,7 +12,6 @@ use crate::project::Project;
 use crate::provider::types::ProviderEvent;
 use crate::provider::types::StopReason;
 use crate::session_store::SessionStore;
-use futures::StreamExt;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -57,26 +57,6 @@ impl Provider for RootProvider {
         Box::pin(futures::stream::iter(events))
     }
 }
-pub(super) struct ChildProvider(
-    pub(super) mpsc::UnboundedSender<(uuid::Uuid, CallSettings, PromptProjection)>,
-);
-impl Provider for ChildProvider {
-    async fn stream(
-        &self,
-        scope: &crate::provider::types::CallScope,
-        prompt: &PromptProjection,
-        settings: &CallSettings,
-    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
-        self.0
-            .send((scope.session_id, settings.clone(), prompt.clone()))
-            .unwrap();
-        Box::pin(
-            futures::stream::iter(vec![ProviderEvent::TextDelta("child partial".into())])
-                .chain(futures::stream::pending()),
-        )
-    }
-}
-
 /// A child provider whose single response completes at once.
 pub(super) struct CompletingChild;
 impl Provider for CompletingChild {

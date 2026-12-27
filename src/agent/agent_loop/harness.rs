@@ -22,7 +22,8 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
-pub(in crate::agent::agent_loop) mod follower;
+pub(crate) mod follower;
+pub(crate) mod turns;
 use follower::Follower;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -96,7 +97,7 @@ pub(super) fn root_channel(root: uuid::Uuid) -> (RootCommands, mpsc::UnboundedRe
 /// Drives one `run_agent_loop` (`root`) or `child_task` (`child`) instance
 /// against a private store, without repeating their setup boilerplate at
 /// every call site.
-pub(super) struct LoopHarness {
+pub(crate) struct LoopHarness {
     dir: Arc<tempfile::TempDir>,
     pub(super) store: SessionStore,
     /// For `root`, the loop's own session id (same as `root`). For `child`,
@@ -292,7 +293,7 @@ impl LoopHarness {
     }
 
     /// A fresh root loop that swaps providers through `switch`.
-    pub(super) fn root_with_switch<P, C>(
+    pub(crate) fn root_with_switch<P, C>(
         switch: SharedProviders<P>,
         provider: P,
         child_provider: Arc<C>,
@@ -868,17 +869,17 @@ impl Provider for CountingProvider {
 /// observed while still waiting to be released). It always finishes `Ok`,
 /// cancelled or not, so a cancelled-but-cooperative tool settles as `Completed`
 /// rather than `Interrupted` — matching a real commit-style tool.
-pub(super) struct HoldTool {
+pub(crate) struct HoldTool {
     definition: ToolDefinition,
-    pub(super) entered: Arc<Notify>,
+    pub(crate) entered: Arc<Notify>,
     pub(super) signalled: Arc<Notify>,
-    pub(super) release: Arc<Notify>,
+    pub(crate) release: Arc<Notify>,
     executions: Arc<AtomicUsize>,
     approval: Option<ApprovalRequest>,
     output: ToolOutput,
 }
 impl HoldTool {
-    pub(super) fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         Self {
             definition: ToolDefinition {
                 name: name.into(),
@@ -905,7 +906,7 @@ impl HoldTool {
     }
 
     /// The output returned once released (default: the text `"held"`).
-    pub(super) fn output(mut self, output: impl Into<ToolOutput>) -> Self {
+    pub(crate) fn output(mut self, output: impl Into<ToolOutput>) -> Self {
         self.output = output.into();
         self
     }

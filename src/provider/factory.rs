@@ -540,6 +540,10 @@ mod claude_tests;
 #[cfg(test)]
 mod credential_tests;
 #[cfg(test)]
+mod loop_publishing_tests;
+#[cfg(test)]
+mod loop_switch_tests;
+#[cfg(test)]
 mod reload_tests;
 #[cfg(test)]
 mod tests;

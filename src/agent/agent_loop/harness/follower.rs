@@ -24,7 +24,7 @@ enum Link {
     Ended,
 }
 
-pub(in crate::agent::agent_loop) struct Follower {
+pub(crate) struct Follower {
     feed: FeedHandle,
     updates: Attachment,
     replica: Replica,
@@ -39,7 +39,7 @@ pub(in crate::agent::agent_loop) struct Follower {
 
 impl Follower {
     /// Attaches now, so nothing the loop publishes after this is missed.
-    pub(in crate::agent::agent_loop) fn attach(feed: FeedHandle) -> Self {
+    pub(crate) fn attach(feed: FeedHandle) -> Self {
         let (updates, replica) = start(&feed);
         Self {
             feed,
@@ -52,21 +52,18 @@ impl Follower {
     }
 
     /// The Session folded from everything the Feed has broadcast so far.
-    pub(in crate::agent::agent_loop) fn session(&mut self) -> Session {
+    pub(crate) fn session(&mut self) -> Session {
         self.drain();
         self.replica.session().clone()
     }
 
     /// Waits until the folded Session satisfies `pred` and returns it.
-    pub(in crate::agent::agent_loop) async fn session_until(
-        &mut self,
-        pred: impl FnMut(&Session) -> bool,
-    ) -> Session {
+    pub(crate) async fn session_until(&mut self, pred: impl FnMut(&Session) -> bool) -> Session {
         self.session_until_within(TIMEOUT, pred).await
     }
 
     /// Like `session_until`, giving up `patience` from now.
-    pub(in crate::agent::agent_loop) async fn session_until_within(
+    pub(crate) async fn session_until_within(
         &mut self,
         patience: std::time::Duration,
         mut pred: impl FnMut(&Session) -> bool,
@@ -96,7 +93,7 @@ impl Follower {
     }
 
     /// Waits until the root has announced `count` children and returns the id of the last one.
-    pub(in crate::agent::agent_loop) async fn child_started(&mut self, count: usize) -> Uuid {
+    pub(crate) async fn child_started(&mut self, count: usize) -> Uuid {
         loop {
             self.drain();
             if let Some(id) = self.started.get(count - 1) {
@@ -116,7 +113,7 @@ impl Follower {
     /// Attaches to child `id`'s own Feed now, waiting for the child to have one. The attachment
     /// outlives the child's removal from the root's `ChildFeeds`, so attach before the cause of
     /// the child finishing and wait on the result.
-    pub(in crate::agent::agent_loop) async fn attach_child(&mut self, id: Uuid) -> Follower {
+    pub(crate) async fn attach_child(&mut self, id: Uuid) -> Follower {
         let feed = match self.child_feeds.get(&id) {
             Some(feed) => feed.clone(),
             None => {
@@ -138,7 +135,7 @@ impl Follower {
     }
 
     /// Waits until child `id`'s own Feed shows a Session that satisfies `pred` and returns it.
-    pub(in crate::agent::agent_loop) async fn child_until(
+    pub(crate) async fn child_until(
         &mut self,
         id: Uuid,
         pred: impl FnMut(&Session) -> bool,

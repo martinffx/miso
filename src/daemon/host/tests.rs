@@ -986,4 +986,5 @@ fn a_trusted_child_of_home_is_trusted() {
     assert!(text.contains(TRUSTED_TEXT), "{text}");
 }
 
+mod auto_approval;
 mod claude_agent;
