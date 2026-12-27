@@ -546,3 +546,22 @@ fn a_user_message_and_a_tool_card_copy_their_asterisks_and_backslashes() {
 
     assert_eq!(copied, some(&format!("{typed}\n\n{header}")));
 }
+
+#[test]
+fn a_drag_over_a_table_copies_a_pipe_table_whatever_its_layout() {
+    let table = "| Name | State |\n|---|---:|\n| parser | done |\n| writer | open |";
+    let source = format!("Before\n\n{table}\n\nAfter");
+    for width in [12, 60] {
+        let mut view = Selecting::new(vec![answer(&source)]);
+        view.view.width = width;
+        let (from, to) = (view.cell("Before"), view.after("After"));
+
+        assert_eq!(
+            view.copied(from, to, Character),
+            some(&source),
+            "width {width}"
+        );
+        let (from, to) = (view.cell("parser"), view.after("parser"));
+        assert_eq!(view.copied(from, to, Character), some("parser"));
+    }
+}
