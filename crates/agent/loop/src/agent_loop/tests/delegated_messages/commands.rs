@@ -200,3 +200,19 @@ async fn ctrl_c_while_mains_log_flush_is_held_refuses_the_command_and_starts_not
     until_ran(&ran, 1).await;
     rig.finish().await;
 }
+
+#[tokio::test]
+async fn a_blank_command_to_a_subagent_is_refused_and_not_recorded() {
+    let mut rig = Rig::start(Setup::default());
+    let child = rig.spawn("general").await;
+    let (_, answer) = rig.request(
+        child,
+        Action::SubmitShell {
+            submission_id: Uuid::new_v4(),
+            command: "  ".into(),
+        },
+    );
+    assert_eq!(rejected(&reply(answer).await), Some(Rejection::Blank));
+    assert!(rig.recorded().is_empty());
+    rig.finish().await;
+}

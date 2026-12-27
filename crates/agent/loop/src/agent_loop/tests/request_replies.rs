@@ -750,3 +750,21 @@ mod provider_switch {
         );
     }
 }
+
+#[tokio::test]
+async fn a_blank_or_too_large_command_is_refused_and_records_no_turn() {
+    let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
+    let too_large = "x".repeat(miso_core::input_limits::MAX_USER_INPUT_CHARS + 1);
+    for (command, reason) in [
+        (" \n".to_string(), Rejection::Blank),
+        (too_large, Rejection::TooLarge),
+    ] {
+        let action = Action::SubmitShell {
+            submission_id: uuid::Uuid::new_v4(),
+            command,
+        };
+        let reply = reply_of(send_request(&harness, uuid::Uuid::new_v4(), action)).await;
+        assert_eq!(reply, Reply::Rejected { reason });
+    }
+    assert!(harness.session().turns().is_empty());
+}

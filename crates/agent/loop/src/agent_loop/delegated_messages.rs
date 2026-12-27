@@ -10,7 +10,7 @@
 //! start a Subagent after the drain; one the coordinator already has is answered by the drain.
 
 use super::root_subagents::names_active_work;
-use crate::command::submission::{ResolvedSubmission, resolve_submission};
+use crate::command::submission::{ResolvedSubmission, check_input, resolve_submission};
 use crate::subagents::{ChildEvent, SubagentHandle};
 use miso_core::protocol::{Action, Message, Outcome, RequestId, Sender};
 use miso_core::types::event::Rejection;
@@ -107,14 +107,19 @@ impl Sending {
     ) {
         let (message, content) = match input {
             // A command is never parsed: no built-in, Skill or `@file`.
-            UserInput::Command(command) => (
-                Message {
-                    id: request_id,
-                    text: command.to_owned(),
-                    from: Sender::UserShellCall,
-                },
-                MessageContent::UserShellCall(command.to_owned()),
-            ),
+            UserInput::Command(command) => {
+                if let Err(error) = check_input(command) {
+                    return live.record_rejection(error);
+                }
+                (
+                    Message {
+                        id: request_id,
+                        text: command.to_owned(),
+                        from: Sender::UserShellCall,
+                    },
+                    MessageContent::UserShellCall(command.to_owned()),
+                )
+            }
             UserInput::Text(text) => match resolve_submission(text, skills) {
                 Ok(ResolvedSubmission::UserInput(text)) => (
                     Message {

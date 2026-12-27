@@ -1,4 +1,5 @@
 use super::parser::{ParsedSlash, SlashInvocation, parse};
+use crate::protocol::Builtin;
 
 const BUILTIN_COMMANDS: &[SlashCommand] = &[
     SlashCommand {
@@ -129,6 +130,30 @@ pub enum SlashCommandId {
     Restart,
     /// Daemon build only: the Client quits and stops the Daemon.
     Exit,
+}
+
+impl SlashCommandId {
+    /// What the command asks of the Agent; `ClientOnly` when the Client carries it out itself.
+    pub fn builtin(self) -> Builtin {
+        match self {
+            SlashCommandId::Help
+            | SlashCommandId::Model
+            | SlashCommandId::Theme
+            | SlashCommandId::Mode
+            | SlashCommandId::Agents
+            | SlashCommandId::Permissions
+            | SlashCommandId::Auto
+            | SlashCommandId::Yolo
+            | SlashCommandId::Mcp
+            | SlashCommandId::Trust
+            | SlashCommandId::Reload => Builtin::ClientOnly,
+            SlashCommandId::Restart | SlashCommandId::Exit => Builtin::ClientOnly,
+            SlashCommandId::Provider => Builtin::ChooseProvider,
+            SlashCommandId::Config => Builtin::OpenConfig,
+            SlashCommandId::Clear => Builtin::NewSession,
+            SlashCommandId::Quit => Builtin::Exit,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
