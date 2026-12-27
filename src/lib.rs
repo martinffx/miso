@@ -35,14 +35,16 @@ pub use miso_core::project;
 pub use miso_core::prompt;
 pub(crate) mod protocol {
     pub(crate) use miso_client::{
-        AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, FilesParams, GitParams,
-        HelloResult, MAX_LINE_BYTES, MAX_TITLE_CHARS, OpenParams, OpenStart, Opened, Reader,
-        ReloadParams, RequestParams, RpcError, SandboxBackend, SandboxStatus, SendError,
-        ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams,
-        Snapshot, Unfollowable, Update, Writer, progress,
+        AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, HelloResult,
+        MAX_LINE_BYTES, MAX_TITLE_CHARS, OpenParams, OpenStart, Opened, Reader, ReloadParams,
+        RequestParams, RpcError, SandboxBackend, SandboxStatus, SendError, ServerError,
+        ServerMessage, ServerResult, SessionEntry, SessionsParams, Snapshot, Unfollowable, Update,
+        Writer, progress,
     };
     #[cfg(test)]
-    pub(crate) use miso_client::{HelloParams, Incoming, test_build_id};
+    pub(crate) use miso_client::{
+        FilesParams, GitParams, HelloParams, Incoming, ShutdownParams, test_build_id,
+    };
 }
 pub mod provider;
 pub mod session_store {

@@ -55,7 +55,13 @@ const TABS: [TabKey; 5] = [
     TabKey::Mcp,
 ];
 
-impl TabKey {
+/// What the Config Prompt knows about each tab the UI Store names.
+trait Tabbed {
+    fn label(self) -> &'static str;
+    fn of(key: SettingKey) -> Self;
+}
+
+impl Tabbed for TabKey {
     fn label(self) -> &'static str {
         match self {
             Self::General => "General",
