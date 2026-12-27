@@ -1,0 +1,545 @@
+{
+  "feature": "plan-tool",
+  "spec": "docs/specs/2026-12-27-plan-tool/design.md",
+  "goal": "Maintain a session plan and begin implementation on explicit approval here or in a fresh Code Session.",
+  "preserved_behavior": [
+    "Older logs load without an active plan.",
+    "General Plan Mode write restrictions remain.",
+    "Existing questions, permissions, Auto Approval and Yolo remain unchanged.",
+    "Custom prompts and manual switching remain available.",
+    "/clear and other attached clients retain existing behaviour."
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Enter planning and maintain a draft",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Enter planning on request",
+          "depends_on": [],
+          "inputs": [
+            "US-1 and Tool API",
+            "Completed workspace crates migration (ADR-0025). Locate existing src paths by their moved equivalents. New paths use destination crates."
+          ],
+          "description": "Register root-only plan in miso-tools. Parse enter, start(topic, markdown), read, update(markdown), request_approval once, refusing extra fields. In miso-agent handle actions in call order, checking live Mode and advertised eligibility. Only enter runs in Code. Use ActiveChoice for next-call transition without editing saved defaults. Reject unimplemented actions until their tasks land.",
+          "files": {
+            "reuse": [
+              "src/agent/tools/question.rs",
+              "src/agent/agent_loop/active_choice.rs",
+              "src/tool/catalog.rs"
+            ],
+            "modify": [
+              "src/agent/tools.rs",
+              "src/agent/agent_loop/tool_call_assembly.rs",
+              "src/agent/agent_loop/tests/integration.rs"
+            ],
+            "create": [
+              "crates/agent/tools/src/plan.rs",
+              "crates/agent/loop/src/plan.rs",
+              "crates/agent/loop/src/plan/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "PlanAction",
+              "requirement": "Decode the five permitted calls",
+              "consumers": [
+                "Agent plan handler"
+              ]
+            },
+            {
+              "name": "PlanTool",
+              "requirement": "Expose the root schema",
+              "consumers": [
+                "ToolRegistry"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "runtime_tools",
+              "gains": "Register plan",
+              "why_here": "Owns root tool assembly"
+            },
+            {
+              "module": "ToolCallAssembly",
+              "gains": "Route plan calls to Agent",
+              "why_here": "Only assembly knows call order and eligibility"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Reject malformed, extra, wrong-mode and child calls",
+              "Drive enter with a fake provider and inspect next prompt and tools"
+            ],
+            "acceptance": [
+              "Entry preserves drafts, creates no file and removes general write tools on the next call."
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Manage project plan files",
+          "depends_on": [],
+          "inputs": [
+            "US-2 and Project Key",
+            "Completed workspace crates migration (ADR-0025). Locate existing src paths by their moved equivalents. New paths use destination crates."
+          ],
+          "description": "Use a concrete miso-session file module rooted at ~/.miso/plans/{project-key}. Create unique adjective-food-safe-topic.md names with collision retries. Confine operations including symlinks. Read latest text and replace the entire existing file without recreating missing files. Keep old drafts.",
+          "files": {
+            "reuse": [
+              "src/project.rs",
+              "src/session_store.rs"
+            ],
+            "modify": [
+              "crates/agent/session/src/lib.rs"
+            ],
+            "create": [
+              "crates/agent/session/src/plan_file.rs",
+              "crates/agent/session/src/plan_file/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "PlanFile",
+              "requirement": "Confine draft access and generate names",
+              "consumers": [
+                "Agent draft handler",
+                "Agent review handler"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "miso-session library",
+              "gains": "Expose file operations",
+              "why_here": "Crate controls the public storage surface"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Temporary directories cover shared worktree keys, collisions, traversal and symlinks",
+              "Exercise external edits, failed writes and missing files"
+            ],
+            "acceptance": [
+              "No outside access or collision overwrite. Updates retain the filename."
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Restore and revise the active draft",
+          "depends_on": [
+            "T1",
+            "T2"
+          ],
+          "inputs": [
+            "US-2 and Session Log compatibility",
+            "Completed workspace crates migration (ADR-0025). Locate existing src paths by their moved equivalents. New paths use destination crates."
+          ],
+          "description": "Extend core Session, Same, decoding and event folding with an optional generated filename. Validate persisted names at load. Only commit the reference via LiveSession after start succeeds. Return paths on start/update and path plus latest text on read. Require an active file for read/update.",
+          "files": {
+            "reuse": [
+              "src/agent/live_session.rs",
+              "src/session_store/golden_tests.rs"
+            ],
+            "modify": [
+              "src/agent/types.rs",
+              "src/agent/types/durable.rs",
+              "src/agent/types/event.rs",
+              "src/agent/types/session_deciders.rs",
+              "src/session_store/log_tests.rs",
+              "crates/agent/loop/src/plan.rs",
+              "crates/agent/loop/src/plan/tests.rs"
+            ],
+            "create": [
+              "crates/core/src/types/active_plan.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ActivePlan",
+              "requirement": "Identify the optional current file without accepting a path",
+              "consumers": [
+                "Session",
+                "PlanFile"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "Session and RawSession",
+              "gains": "Active reference and replay",
+              "why_here": "Canonical shared state must survive resume"
+            },
+            {
+              "module": "SessionField and deciders",
+              "gains": "Set and clear events",
+              "why_here": "Only logged changes reach replicas"
+            },
+            {
+              "module": "Agent plan handler",
+              "gains": "Coordinate file operations and commits",
+              "why_here": "Only Agent sees both tools and live Session"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Replay old and new logs and reject invalid filenames",
+              "Start twice then resume, read and update",
+              "Failed start retains the prior reference"
+            ],
+            "acceptance": [
+              "One optional active reference persists. Missing files produce failures."
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Review and approve",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Request review, give feedback and exit planning",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "US-3 and typed review decisions",
+            "Completed workspace crates migration (ADR-0025). Locate existing src paths by their moved equivalents. New paths use destination crates."
+          ],
+          "description": "Reuse waiting questions with a distinct PlanReview snapshot of call, fresh review ID, path and text. Accept only matching Session/review replies. Serialize updates before review and refuse duplicate pending reviews. Route Feedback(text) back to planning. Dismiss and manual Plan-to-Code via SetMode or saved Mode stop active work and wait. Preserve draft. Exclude generic approvals. Return recoverable failure if no terminal supports review, using attached client capability. Carry typed actions through client wire, keeping internal commands in Agent.",
+          "files": {
+            "reuse": [
+              "src/agent/question.rs",
+              "src/agent/agent_loop/tests/integration/questions.rs",
+              "src/agent/agent_loop/active_choice.rs"
+            ],
+            "modify": [
+              "src/agent/types/tool_lifecycle.rs",
+              "src/agent/types/tool_deciders.rs",
+              "src/agent/protocol.rs",
+              "src/agent/agent_loop/command.rs",
+              "src/agent/agent_loop/prompt_decisions.rs",
+              "src/protocol/message.rs",
+              "src/protocol/tests.rs",
+              "src/app/remote.rs",
+              "src/daemon/sessions.rs",
+              "src/daemon/server.rs",
+              "crates/agent/loop/src/plan.rs"
+            ],
+            "create": [
+              "crates/core/src/types/plan_review.rs",
+              "crates/agent/loop/src/plan/review.rs",
+              "crates/agent/loop/src/plan/review/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "PlanReview",
+              "requirement": "Bind review to exact displayed content",
+              "consumers": [
+                "Session",
+                "Review View"
+              ]
+            },
+            {
+              "name": "PlanDecision",
+              "requirement": "Separate Feedback Dismiss BuildHere BuildFresh from permissions",
+              "consumers": [
+                "Client",
+                "Agent"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "Tool lifecycle and deciders",
+              "gains": "Waiting review",
+              "why_here": "Own cancellation and settlement"
+            },
+            {
+              "module": "Action and client messages",
+              "gains": "Typed replies and capability",
+              "why_here": "Shared wire contract"
+            },
+            {
+              "module": "Terminal connection and daemon attachments",
+              "gains": "Report review support",
+              "why_here": "Only attached clients determine availability"
+            },
+            {
+              "module": "Agent command and prompt dispatch",
+              "gains": "Review routing and manual exit",
+              "why_here": "Own live turn transitions"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Round-trip replies, reject stale or duplicate requests and unsupported clients",
+              "Check update then review, feedback, Esc, streaming and paused manual exit",
+              "Verify Auto Approval and Yolo cannot settle review"
+            ],
+            "acceptance": [
+              "Only current human decisions settle reviews. Ordinary questions retain their behaviour."
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Build here from verified Markdown",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "US-3 and US-4",
+            "Completed workspace crates migration (ADR-0025). Locate existing src paths by their moved equivalents. New paths use destination crates."
+          ],
+          "description": "For either build decision reread the active file. Block errors and refresh changed text with a new review ID. Accept the first valid decision only. BuildHere clears active status and continues in Code with conversation, literal reviewed text and path. Keep file. Avoid Composer parsing and truncation. Reject content that cannot fit transport before offering review.",
+          "files": {
+            "reuse": [
+              "src/agent/agent_loop/submission.rs",
+              "src/protocol/codec.rs",
+              "src/agent/projection.rs"
+            ],
+            "modify": [
+              "crates/agent/loop/src/plan/review.rs",
+              "crates/agent/loop/src/plan/review/tests.rs"
+            ],
+            "create": [
+              "crates/agent/loop/src/plan/build.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ApprovedPlan",
+              "requirement": "Carry verified text and path together",
+              "consumers": [
+                "BuildHere",
+                "BuildFresh"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "Review handler",
+              "gains": "Verify before handoff",
+              "why_here": "Owns the waiting review identity"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Change and delete file during review, replay stale feedback and approval",
+              "Inspect provider input with over 32000 characters, commands and file references"
+            ],
+            "acceptance": [
+              "Exactly one build receives complete approved content and existing context."
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Start a clean Code Session",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "US-4 and daemon attachment semantics",
+            "Completed workspace crates migration (ADR-0025). Locate existing src paths by their moved equivalents. New paths use destination crates."
+          ],
+          "description": "Stage a new seat at the same workspace. Hold the original seat while submitting only the verified task and path with normal Code instructions. Confirm acceptance to original Agent before clearing active status and ending turn. Switch requester alone and reset follow state. Retain original attachment and review on failure. Reuse request deduplication. No cross-crash recovery.",
+          "files": {
+            "reuse": [
+              "src/daemon/host.rs",
+              "src/agent/agent_loop/root_close.rs"
+            ],
+            "modify": [
+              "src/daemon/server.rs",
+              "src/daemon/sessions.rs",
+              "src/daemon/server/tests.rs",
+              "crates/agent/loop/src/plan/build.rs"
+            ],
+            "create": [
+              "crates/daemon/server/src/plan_handoff.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Plan handoff",
+              "requirement": "Coordinate confirmed startup with client movement",
+              "consumers": [
+                "Daemon request handler"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "Daemon server",
+              "gains": "Route requester-specific fresh builds",
+              "why_here": "Owns connection and retries"
+            },
+            {
+              "module": "Attached",
+              "gains": "Stage seat and switch after success",
+              "why_here": "Owns seat lifetime"
+            },
+            {
+              "module": "Agent build handler",
+              "gains": "Confirm or retry handoff",
+              "why_here": "Only original Agent settles review"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Race approvals from two clients",
+              "Fail single-client startup then retry",
+              "Inspect initial task and original Session after success"
+            ],
+            "acceptance": [
+              "One destination starts, only requester moves and no conversation transfers. /clear remains unchanged."
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Present the workflow",
+      "tasks": [
+        {
+          "id": "T7",
+          "name": "Review the full plan in the terminal",
+          "depends_on": [
+            "T4",
+            "T5",
+            "T6"
+          ],
+          "inputs": [
+            "US-3 and US-4",
+            "Completed workspace crates migration (ADR-0025). Locate existing src paths by their moved equivalents. New paths use destination crates."
+          ],
+          "description": "Route pending review through prompt queue, Screen keys and named Agent Store decisions. Mount a scrollable Markdown View showing path, Build here, Build with clean context and Send feedback. Esc dismisses. Reset local selection and scroll on review ID change. Use typed props and published Session only.",
+          "files": {
+            "reuse": [
+              "src/ui/views/prompt.rs",
+              "src/ui/views/question_prompt.rs"
+            ],
+            "modify": [
+              "src/ui/store/agent/prompt_queue.rs",
+              "src/ui/store/agent/prompts.rs",
+              "src/ui/store/screen.rs",
+              "src/ui/views.rs",
+              "src/ui/realm/run/build.rs",
+              "src/ui/realm/app.rs"
+            ],
+            "create": [
+              "crates/ui/app/src/views/plan_review.rs",
+              "crates/ui/app/src/views/plan_review/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "PlanReview View",
+              "requirement": "Show full draft and collect decisions",
+              "consumers": [
+                "Terminal prompt panel"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "Prompt queue and Screen",
+              "gains": "Route focus",
+              "why_here": "Own prompt ordering and keys"
+            },
+            {
+              "module": "Agent Store",
+              "gains": "Send addressed decisions",
+              "why_here": "Owns Client connection"
+            },
+            {
+              "module": "View registry and App",
+              "gains": "Mount and size review",
+              "why_here": "Own layout and registration"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Script keys for scrolling, resize, feedback, Esc and both destinations",
+              "Refresh and reject replies, assert frames and outgoing decisions"
+            ],
+            "acceptance": [
+              "Every decision targets the displayed review and long plans remain readable."
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Integrate prompts and verify both workflows",
+          "depends_on": [
+            "T7"
+          ],
+          "inputs": [
+            "All four stories and ADR-0007",
+            "Completed workspace crates migration (ADR-0025). Locate existing src paths by their moved equivalents. New paths use destination crates."
+          ],
+          "description": "Update default Code guidance for explicit requests only and Plan guidance for drafting and mandatory review, replacing chat-only saving instructions. Preserve overrides. Document tool, paths and approval semantics. Amend ADR-0007 through a new ADR covering built-in necessity and downgrade costs. Record log and wire compatibility at MIN_SUPPORTED. Run full gates.",
+          "files": {
+            "reuse": [
+              "docs/adr/0007-minimal-terminal-only-scope.md",
+              "src/agent/agent_loop/tests/integration/settings/mode_switching.rs"
+            ],
+            "modify": [
+              "src/prompts/code.md",
+              "src/prompts/plan.md",
+              "src/prompt.rs",
+              "src/protocol.rs",
+              "src/agent/CONTEXT.md",
+              "src/ui/CONTEXT.md",
+              "README.md",
+              "docs/usage.md",
+              "crates/agent/loop/src/plan/tests.rs",
+              "src/daemon/server/tests.rs"
+            ],
+            "create": [
+              "docs/adr/0026-plan-tool.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "Built-in prompts",
+              "gains": "Planning guidance",
+              "why_here": "Default modes own model instructions"
+            },
+            {
+              "module": "Protocol compatibility notes",
+              "gains": "Document unsupported older readers",
+              "why_here": "MIN_SUPPORTED tracks release requirements"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Script entry through review to each build destination and verify custom overrides",
+              "Run make lint and make test including file-size checks"
+            ],
+            "acceptance": [
+              "Both paths pass and all quality gates succeed."
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
