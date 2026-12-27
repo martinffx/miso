@@ -1,6 +1,6 @@
 //! JSON-RPC errors: the standard parse and request errors, and the daemon's own.
 
-use crate::agent::protocol::RequestId;
+use miso_core::protocol::RequestId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

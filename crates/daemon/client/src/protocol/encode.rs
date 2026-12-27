@@ -3,10 +3,10 @@
 //! from a Session. Pure, so the Server and anything that stands in for it share them.
 
 use super::message::{ChildSnapshot, Snapshot, Update};
-use crate::agent::live_session::attach::SessionUpdate;
-use crate::agent::types::event::LiveDelta;
-use crate::agent::types::{LiveChange, LiveState, Session, TurnOutput};
-use crate::session_store::log::Seq;
+use miso_core::session_log::Seq;
+use miso_core::session_log::SessionUpdate;
+use miso_core::types::event::LiveDelta;
+use miso_core::types::{LiveChange, LiveState, Session, TurnOutput};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -46,7 +46,7 @@ impl TryFrom<Update> for SessionUpdate {
 
 impl Snapshot {
     /// `session` as of `seq` with its live state as Live Changes, and the `children` it lists.
-    pub(crate) fn of(seq: Seq, session: Session, children: Vec<ChildSnapshot>) -> Self {
+    pub fn of(seq: Seq, session: Session, children: Vec<ChildSnapshot>) -> Self {
         Self {
             seq,
             live: live_changes(session.live(), true),
@@ -62,7 +62,7 @@ impl Snapshot {
 impl ChildSnapshot {
     /// A child `session` as of `seq`, with the Live Changes of `live`: its own, or for a finished
     /// child the root copy's. Config is the root's alone, so none is carried.
-    pub(crate) fn of(session_id: Uuid, seq: Seq, session: Session, live: &LiveState) -> Self {
+    pub fn of(session_id: Uuid, seq: Seq, session: Session, live: &LiveState) -> Self {
         Self {
             session_id,
             seq,
@@ -99,7 +99,7 @@ fn live_changes(live: &LiveState, root: bool) -> Vec<LiveChange> {
 }
 
 /// Each running tool's latest progress, as the deltas that follow the snapshot at `seq`.
-pub(crate) fn progress(session: &Session, seq: Seq) -> Vec<Update> {
+pub fn progress(session: &Session, seq: Seq) -> Vec<Update> {
     session
         .live()
         .tool_progress()
@@ -117,9 +117,9 @@ pub(crate) fn progress(session: &Session, seq: Seq) -> Vec<Update> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::types::event::{SessionEvent, SessionField};
-    use crate::session_store::log::LogLine;
     use chrono::Utc;
+    use miso_core::session_log::LogLine;
+    use miso_core::types::event::{SessionEvent, SessionField};
     use uuid::Uuid;
 
     fn updates() -> Vec<SessionUpdate> {
@@ -179,9 +179,9 @@ mod tests {
         assert!(matches!(snapshot.live.as_slice(), [LiveChange::Mode(mode)] if mode == "plan"));
     }
 
-    fn mcp_state() -> Arc<crate::agent::types::McpState> {
-        use crate::agent::types::{McpServerState, McpState, McpStatus};
-        use crate::config::McpProblem;
+    fn mcp_state() -> Arc<miso_core::types::McpState> {
+        use miso_core::config::McpProblem;
+        use miso_core::types::{McpServerState, McpState, McpStatus};
         Arc::new(McpState {
             servers: vec![McpServerState::new(
                 "docs",
@@ -260,9 +260,9 @@ mod tests {
 
     #[test]
     fn a_snapshot_carries_a_tally_that_has_no_turn() {
-        use crate::agent::types::event::SessionEvent;
-        use crate::agent::types::{CallCost, CallUsage, ContextFill};
-        use crate::provider::types::TokenCounts;
+        use miso_core::provider::types::TokenCounts;
+        use miso_core::types::event::SessionEvent;
+        use miso_core::types::{CallCost, CallUsage, ContextFill};
         let usage = CallUsage {
             tokens: TokenCounts {
                 output: 7,

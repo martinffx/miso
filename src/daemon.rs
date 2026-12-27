@@ -5,8 +5,8 @@ pub mod log_tag;
 mod process;
 pub(crate) mod server;
 pub(crate) mod sessions;
+pub(crate) use process::LOCK_FILE;
 pub use process::{DaemonInputs, InstanceLock, Stop, acquire_lock, end_runtime, run_foreground};
-pub(crate) use process::{LOCK_FILE, SOCKET_FILE};
 #[cfg(test)]
 mod test_support;
 

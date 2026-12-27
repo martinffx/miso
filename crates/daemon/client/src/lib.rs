@@ -1,0 +1,21 @@
+//! The one contract the Daemon and every Client share: the Protocol's messages and the Client's
+//! side of the socket. Among Miso crates it depends only on `miso-core`.
+
+mod client;
+mod protocol;
+
+pub use client::hello::{Standing, Target};
+pub use client::{
+    Client, ConnectError, DetachedDaemon, Inbound, Launcher, Receiving, SOCKET_FILE, Seated,
+    Sending, shutdown_daemon,
+};
+pub use protocol::{
+    AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, Fault, FilesParams,
+    GitParams, HelloParams, HelloResult, Incoming, MAX_LINE_BYTES, MAX_TITLE_CHARS, MIN_SUPPORTED,
+    OpenParams, OpenStart, Opened, Reader, ReloadParams, RequestParams, RpcError, SandboxBackend,
+    SandboxStatus, SendError, ServerError, ServerMessage, ServerResult, SessionEntry,
+    SessionsParams, ShutdownParams, Snapshot, Unfollowable, Update, Writer, progress,
+};
+
+#[cfg(any(test, feature = "test-support"))]
+pub use protocol::{TEST_BUILD_ID, test_build_id};

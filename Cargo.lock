@@ -2412,6 +2412,7 @@ dependencies = [
  "jsonschema",
  "jsonwebtoken",
  "libc",
+ "miso-client",
  "miso-core",
  "miso-session",
  "nucleo-matcher",
@@ -2443,6 +2444,26 @@ dependencies = [
  "uuid",
  "vt100",
  "wiremock",
+]
+
+[[package]]
+name = "miso-client"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "futures",
+ "libc",
+ "miso-core",
+ "miso-session",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

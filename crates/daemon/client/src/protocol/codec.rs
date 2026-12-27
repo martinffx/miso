@@ -67,12 +67,12 @@ pub struct Writer<W> {
 
 impl<W: AsyncWrite + Unpin> Writer<W> {
     /// The Server's limit is its own, so only tests write with the default.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn new(io: W) -> Self {
         Self::with_max_line(io, MAX_LINE_BYTES)
     }
 
-    pub(crate) fn with_max_line(io: W, max: usize) -> Self {
+    pub fn with_max_line(io: W, max: usize) -> Self {
         Self { io, max }
     }
 

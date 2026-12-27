@@ -24,11 +24,11 @@ mod message;
 
 /// A build id for tests. The real one is the binary's (`main.rs`), so that no library code
 /// depends on the git commit.
-#[cfg(test)]
-pub(crate) const TEST_BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+test");
+#[cfg(any(test, feature = "test-support"))]
+pub const TEST_BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+test");
 
-#[cfg(test)]
-pub(crate) fn test_build_id() -> semver::Version {
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_build_id() -> semver::Version {
     TEST_BUILD_ID.parse().expect("the test build id is semver")
 }
 
@@ -76,9 +76,9 @@ pub(crate) fn test_build_id() -> semver::Version {
 pub const MIN_SUPPORTED: &str = "0.1.0";
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, SendError, Writer};
-pub(crate) use encode::{Unfollowable, progress};
+pub use encode::{Unfollowable, progress};
 pub use error::{Fault, RpcError, ServerError};
-pub(crate) use message::MAX_TITLE_CHARS;
+pub use message::MAX_TITLE_CHARS;
 pub use message::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, FilesParams, GitParams,
     HelloParams, HelloResult, OpenParams, OpenStart, Opened, ReloadParams, RequestParams,

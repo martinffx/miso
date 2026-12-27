@@ -45,7 +45,7 @@ const LOCK_RETRY: Duration = Duration::from_millis(20);
 /// The instance lock's file name in the runtime directory; the running Daemon holds it, so a second one cannot start.
 pub(crate) const LOCK_FILE: &str = "daemon.lock";
 /// The socket's file name in the runtime directory; Clients connect to it.
-pub(crate) const SOCKET_FILE: &str = "daemon.sock";
+pub(crate) use miso_client::SOCKET_FILE;
 
 /// Why `run` returned. A stop by signal is a crash: the caller exits the process at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
