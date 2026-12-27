@@ -165,7 +165,7 @@ impl PermissionPrompt {
         self.pushed = Some(pushed);
     }
 
-    /// Shows `calls` of the Subagent Run named `owner` (none for the main session), the first of
+    /// Shows `calls` of the Subagent named `owner` (none for the main session), the first of
     /// `waiting` sessions waiting. Drafts of calls that are still listed are kept.
     fn set_calls(
         &mut self,
@@ -249,7 +249,7 @@ impl PermissionPrompt {
                 Choice::AlwaysAllow => PromptOption {
                     label: "Always allow".into(),
                     description: Some(format!(
-                        "Also allows {}, here and in Subagent Runs",
+                        "Also allows {}, here and in Subagents",
                         Self::offered_rules(call).join(", ")
                     )),
                 },
