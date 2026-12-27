@@ -18,7 +18,7 @@ Miso draws answers and Thoughts as raw text, so `**bold**`, lists, tables, fence
 2. **Code blocks (must).** Coloured by fence language, fences not shown. An unknown language or an oversized block draws plain.
 3. **Tables (must).** Columns align and fit the width; when they can't, each row becomes key/value records. A table inside a `markdown` fence is still a table.
 4. **Streaming (must).** Text formats as it arrives and nothing is held back. A finished answer looks the same as one reloaded from disk.
-5. **Copying (must).** The clipboard gets the words as drawn, with list and quote markers and pipe tables, but no `**` or escapes; plus HTML that keeps the formatting. A selection wholly inside code is plain text only. Over SSH and tmux only the text travels. User messages and tool cards copy as they do today; selected on their own they carry no HTML.
+5. **Copying (must).** Plain text keeps the words as drawn, list and quote markers, and pipe tables. Unselected header cells stay empty. Omit Markdown formatting delimiters and terminal escapes. Preserve literal asterisks and backslashes, including `value ** 2` in code. HTML keeps the formatting. Code alone copies as plain text only. Over SSH and tmux only the text travels. User messages and tool cards copy as they do today and carry no HTML on their own.
 6. **Selection, find and position (must).** They work on the text as drawn. A resize never moves a selection onto other text.
 7. **Thoughts (should).** Inline markers and comments go; the `+ Thought: …` line and its colour stay.
 8. **Unchanged (must).** User messages, tool cards and Scrollback Mode's main view. `flush_on_exit` prints the formatted transcript.
@@ -31,7 +31,7 @@ Miso draws answers and Thoughts as raw text, so `**bold**`, lists, tables, fence
 | Styled, wrapped text | `projection/logical.rs`: `Text` has one style, `Spans` never wraps | modify | 1 |
 | Offsets, find | `transcript/text.rs`, `search.rs` | reuse | 6 |
 | Copied text | `Selection::text`, `transcript/selection.rs` | modify | 5 |
-| Clipboard | `Clipboard` in `views/src/clipboard.rs`; worker in `app/src/realm/clipboard.rs` | modify: carry HTML | 5 |
+| Clipboard | `Clipboard` in `views/src/clipboard.rs`, worker in `app/src/realm/clipboard.rs` | modify: carry text and optional Markdown, render HTML in the worker | 5 |
 | Tables, copy, highlighting, HTML | Codex `markdown_render.rs`, `markdown_copy/`, `render/highlight*.rs`, `clipboard_html.rs` | new (ported) | 2, 3, 5 |
 | Colours | `theme.rs` | modify | 1, 2 |
 | Scrollback rows | `projection/commit.rs` counts plain wrapped rows | reuse | 8 |
@@ -42,7 +42,7 @@ Port Codex's algorithms into Miso's line model, as ADR-0024 did for the transcri
 
 ```text
 answer text -> sanitize -> markdown::render -> Vec<LogicalLine> -> TextLayout -> draw, find, select
-                                                 (+ CopyLine) ------------------> Selection::copied -> text + HTML
+                                                 (+ CopyLine) ------------------> Selection::copied -> text + optional Markdown -> worker -> text + optional HTML
 ```
 
 **New, in `crates/ui/components/src/markdown/`.** Pure, no IO, each file under 500 lines where possible:
@@ -61,7 +61,7 @@ answer text -> sanitize -> markdown::render -> Vec<LogicalLine> -> TextLayout ->
 |---|---|
 | `projection/logical.rs` (~165) | A styled, wrapping `Content`; a line number; an optional `CopyLine` |
 | `projection/commit.rs` (768) | Only a choice of plain or Markdown answers: `turn_blocks` (Transcript) asks for Markdown, `draft_turn` (Scrollback) for plain |
-| `transcript/text.rs` (523) | `line_of` and `offset_of` use the line numbers |
+| `transcript/text.rs` (523) | Translate positions between widths by source line number. At a fixed width, `line_of` and `offset_of` remain exact inverses. |
 | `transcript/cache.rs` | Owns the highlight cache |
 | `theme.rs` (419) | Markdown styles from the existing palette, and a syntax theme name |
 
@@ -69,7 +69,7 @@ No new store state, `UiMsg` or Runtime field.
 
 **Untrusted input.** `sanitize_terminal_text` runs before parsing, as now, and again on parsed text, because an entity such as `&#27;` decodes to an escape character.
 
-**Resizing.** Selection ends and the Transcript's Position name a line and character, and assume the same lines at every width; a table breaks that. So each line carries a number that doesn't depend on width, and every drawn row of one table row shares its number. Text outside tables keeps its exact place, and a held view stays on the same table row. A selection with an end inside a table is dropped on resize.
+**Resizing.** At a fixed width, each drawn line of a table record stays distinct for selection and navigation. Only when translating positions between widths do those lines share a source row number. A held view stays on the same table row. Outside tables, positions keep their exact place. On resize, drop a mouse selection with either end in a table. Keep Select Mode active, move a cursor in a table to the start of its row, and clear the mark if either end was in a table.
 
 **Streaming cost.** Each update parses the whole answer again; unchanged turns stay cached. Colouring is the expensive part, so the cache keeps finished code blocks, and for the open one keeps the parser state and colours only new complete lines. If parsing alone misses the budget below, add Codex's reuse of finished blocks.
 
@@ -83,14 +83,14 @@ pub(crate) fn render(source: &str, theme: &UiTheme, width: u16, code: &mut Highl
 pub(crate) fn inline(source: &str, base: Style) -> Vec<Span<'static>>;   // Thoughts
 
 // components: transcript::selection, replacing Selection::text
-pub struct Copied { pub text: String, pub html: Option<String> }
+pub struct Copied { pub text: String, pub markdown: Option<String> }
 pub fn copied(&self, cache: &mut TranscriptCache) -> Option<Copied>;
 
 // views: Clipboard
 fn copy(&mut self, copied: Copied) -> CopyId;
 ```
 
-In the worker, `System::set_text` takes the optional HTML and uses `arboard`'s HTML call; `Route::forward` still sends text only.
+`Selection::copied` rebuilds escaped Markdown from the selected annotations. Selections containing only code or only unannotated lines carry plain text only. The clipboard worker renders any Markdown to HTML before calling `System::set_text` with the text and optional HTML. The native clipboard uses `arboard`'s HTML call with a text alternative. `Route::forward` sends text only.
 
 **Dependencies:** `pulldown-cmark` 0.13 (`html`), `syntect` 5.3 and `two-face` 0.5 with `syntect-fancy`. That is the pure-Rust regex engine; Codex uses Oniguruma, a C library our musl builds would have to compile. Codex is on `pulldown-cmark` 0.10, so the port adjusts for API changes.
 
@@ -102,7 +102,7 @@ In the worker, `System::set_text` takes the optional HTML and uses `arboard`'s H
 
 - **Copying by source range** was rejected: less code, but partial tables and nested lists need special cases Codex has already solved.
 - **Bringing Codex's files over whole** was rejected: it adds a second line model, and `markdown_render.rs` is 3,730 lines against our limit of 1,000.
-- `**`, `#` and link syntax can no longer be found or copied as text.
+- Markdown syntax consumed by the parser can no longer be found or copied as text. Literal characters remain searchable and copyable.
 - A table's columns can shift while it streams.
 - The binary grows; by how much is not measured. The compressed `two-face` crate is 3.7 MB. Report the release size before and after.
 - Later Codex fixes do not arrive by themselves.
@@ -111,8 +111,8 @@ In the worker, `System::set_text` takes the optional HTML and uses `arboard`'s H
 
 - **Rendering:** frame tests for each construct, nested lists and quotes, `Vec<String>`, comments, entity-encoded escapes, wide characters, and every width from 0 to 80.
 - **Tables:** grid, shrunk and record layouts; port Codex's width tests.
-- **Streaming:** for every prefix of a sample answer, a cached render equals a fresh one.
-- **Copying:** port Codex's list, table, code and quote cases; assert text and HTML through a fake `Clipboard` and `System`.
+- **Streaming:** for every prefix of an answer containing prose and two code fences, compare cached and fresh Transcript rows and styles.
+- **Copying:** port Codex's list, table, code and quote cases. Assert text and optional Markdown through a fake `Clipboard`, then text and optional HTML through a fake `System`.
 - **Resizing:** existing selection and Position tests, plus a table above, around and below the selection.
 - **Scrollback:** existing `projection/tests` pass unchanged.
 - **Speed:** release build, 2,000-line answer ending in an open 500-line code block; one update must fit the 16 ms frame.

@@ -295,7 +295,7 @@
             "tests": [
               "Known, unknown and oversized code",
               "All five themes",
-              "Every prefix of a streamed code block renders the same cached as fresh",
+              "At every prefix of an answer with prose and two fenced code blocks, cached and fresh Transcript rows and styles match",
               "A theme change recolours"
             ],
             "acceptance": [
@@ -404,7 +404,8 @@
               "Resizing with a table above, around and below a selection",
               "A view held on the header, on a row and on text below, as the grid becomes records",
               "The select mode cursor and mark, in and out of a table",
-              "Home, End and triple-click in a table"
+              "Home, End and triple-click target the second drawn line of a table record at a fixed width",
+              "line_of and offset_of round-trip each drawn line of the same record at a fixed width"
             ],
             "acceptance": [
               "A resize never leaves a selection on other text",
@@ -467,10 +468,11 @@
               "Codex's list, code and partial-word cases, ported",
               "A selection inside a quote keeps its markers",
               "A selection across an answer and a tool card",
-              "Code alone copies as plain code"
+              "Code alone copies as plain code, preserving value ** 2 and literal backslashes",
+              "Literal asterisks and backslashes survive in user messages and tool cards"
             ],
             "acceptance": [
-              "Copied text has no ** and no escapes",
+              "Plain text omits Markdown formatting delimiters and terminal escapes while preserving literal characters",
               "User messages and tool cards copy as before"
             ]
           }
@@ -485,7 +487,7 @@
             "Codex at 52baeae2e1, ~/code/codex/codex-rs/tui/src/: markdown_copy/table.rs, transcript_view/table_copy_tests.rs",
             "Rectangular table selection is out of scope"
           ],
-          "description": "Selected cells become a pipe table with its header, in grid and record layouts. One cell copies as its text.",
+          "description": "Selected cells become a pipe table in grid and record layouts. Leave unselected header cells empty. One cell copies as its text.",
           "files": {
             "reuse": [],
             "create": [
@@ -503,6 +505,7 @@
           "validation": {
             "tests": [
               "A whole table, part of a row and one cell",
+              "Selecting only body cells leaves the header cells empty",
               "Wrapped cells and records",
               "A | in a cell"
             ],
@@ -513,14 +516,14 @@
         },
         {
           "id": "T10",
-          "name": "HTML from a selection",
+          "name": "Reconstruct Markdown and provide HTML rendering for the worker",
           "depends_on": [
             "T9"
           ],
           "inputs": [
             "Codex at 52baeae2e1, ~/code/codex/codex-rs/tui/src/: markdown_copy.rs (render, append_inline, escape), clipboard_html.rs, markdown_copy_tests.rs"
           ],
-          "description": "Selection::copied returns Copied { text, html }: rebuild escaped Markdown from the annotations, then HTML from that. No HTML for code alone or unannotated lines. Selection::text stays until T11.",
+          "description": "Selection::copied returns Copied { text: String, markdown: Option<String> }. Rebuild escaped Markdown from the selected annotations. Use None for code alone or unannotated lines alone. Provide a pure HTML renderer for the clipboard worker to call in T11. Selection::text stays until T11.",
           "files": {
             "reuse": [],
             "create": [
@@ -560,7 +563,8 @@
               "A quote gives a blockquote and a table a table"
             ],
             "acceptance": [
-              "The HTML holds only what was selected"
+              "The rebuilt Markdown and rendered HTML contain only selected content",
+              "Selection::copied performs no HTML rendering"
             ]
           }
         },
@@ -574,7 +578,7 @@
             "System, Route::forward and ClipboardWorker in realm/clipboard.rs",
             "arboard 3 docs: setting HTML with a text alternative"
           ],
-          "description": "Clipboard::copy takes Copied. The worker sets HTML with a text alternative on the native clipboard and forwards text only. Remove the Selection::text method.",
+          "description": "Clipboard::copy sends Copied to the existing worker. The worker renders optional Markdown to HTML before calling System::set_text with the plain text and optional HTML. Route::forward receives only plain text. Remove Selection::text.",
           "files": {
             "reuse": [],
             "create": [],
@@ -596,12 +600,12 @@
           "grown_modules": [],
           "validation": {
             "tests": [
-              "HTML and its text alternative reach System",
+              "A fake System receives rendered HTML and its text alternative, with no HTML for plain text alone",
               "Over SSH and in tmux only the text is sent, at most 100 kB",
-              "A mouse copy and a keyboard copy both carry HTML"
+              "Mouse and keyboard copies of formatted prose deliver text and reconstructed Markdown to a fake Clipboard"
             ],
             "acceptance": [
-              "A copy still runs off the UI thread"
+              "HTML rendering and native clipboard writes run on the clipboard worker"
             ]
           }
         }
