@@ -30,23 +30,15 @@ pub(super) fn snapshot(
     };
     // A reconnect sends the entire Session. Account for escaped text, earlier tool
     // arguments and the JSON-RPC envelope before publishing the review.
-    if review.markdown.len() >= LINE_BYTES {
-        return Err(too_large());
-    }
     let mut draft = live.draft();
     draft
         .apply_decider(|s| s.request_plan_review(review.clone()))
         .map_err(|error| ToolError::failure("plan_review", AgentError::from(error).to_string()))?;
-    if !serde_json::to_vec(draft.session()).is_ok_and(|bytes| bytes.len() < LINE_BYTES - 1024) {
+    if !fits_transport(draft.session(), PlanFile::MAX_BYTES) {
         return Err(too_large());
     }
     Ok(review)
 }
-
-// miso-client owns the wire limit and is a dev dependency of the Agent.
-const LINE_BYTES: usize = 64 * 1024 * 1024;
-#[cfg(test)]
-const _: () = assert!(LINE_BYTES == miso_client::MAX_LINE_BYTES);
 
 fn too_large() -> ToolError {
     ToolError::failure(

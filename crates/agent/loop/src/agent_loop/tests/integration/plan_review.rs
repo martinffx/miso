@@ -22,7 +22,12 @@ fn plan_review_run(connected: bool, streaming: bool) -> Run {
     use miso_session::StartupSessionMode;
     use std::sync::Arc;
     let dir = tempfile::tempdir().unwrap();
-    let (mut live, _) = start_runtime(session_store(dir.path()), StartupSessionMode::New);
+    let session_origin =
+        miso_core::project::SessionOrigin::new(dir.path().to_owned(), dir.path().to_owned())
+            .unwrap();
+    let workspace = miso_core::project::Project::from_cwd(dir.path()).unwrap();
+    let store = miso_session::SessionStore::new(dir.path().to_owned(), workspace, session_origin);
+    let (mut live, _) = start_runtime(store, StartupSessionMode::New);
     let state = ConfigState::for_test(Default::default(), &dir.path().join("miso.toml"));
     let owner = ConfigOwner::new(
         state.clone(),
@@ -340,4 +345,56 @@ async fn plan_build_rechecks_both_destinations_and_continues_here_once_with_lite
         drop(commands);
         handle.await.unwrap().unwrap();
     }
+}
+
+#[tokio::test]
+async fn plan_review_reload_applies_saved_code_and_waits_with_the_draft() {
+    use crate::RootReload;
+    use crate::command::Command;
+    use miso_core::project::ProjectContext;
+    let Run {
+        _dir,
+        _terminal,
+        commands,
+        observations,
+        handle,
+    } = plan_review_run(true, false);
+    let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
+    let config = session.live().config().unwrap().clone();
+    assert_eq!(config.saved.mode, "code");
+    let context = ProjectContext {
+        origin: miso_core::project::SessionOrigin::new(
+            _dir.path().to_owned(),
+            _dir.path().to_owned(),
+        )
+        .unwrap(),
+        project: miso_core::project::Project::from_cwd(_dir.path()).unwrap(),
+        env: miso_core::project::ClientEnv::from_vars([("HOME", _dir.path())]),
+        instructions: Default::default(),
+        skills: Default::default(),
+        agents: Default::default(),
+    };
+    commands
+        .send_command(Command::Reload(Box::new(RootReload {
+            config,
+            prompt_modes: mode_registry(),
+            context: std::sync::Arc::new(context),
+            tool_limits: Default::default(),
+            shell_rules: Default::default(),
+            config_mcp_rules: Default::default(),
+            read_roots: Vec::new(),
+            sandbox: std::sync::Arc::new(miso_tools::ShellSandbox::Off),
+            max_children: 1,
+            changed_providers: Vec::new(),
+        })))
+        .unwrap();
+    let after = wait_for_snapshot(5000, |s| {
+        s.live().mode() == "code" && !s.has_active_assistant_turn()
+    })
+    .await;
+    assert_eq!(after.active_plan(), session.active_plan());
+    assert!(after.pending_plan_review().is_none());
+    assert_eq!(observations.prompts.lock().unwrap().len(), 1);
+    drop(commands);
+    handle.await.unwrap().unwrap();
 }

@@ -111,3 +111,19 @@ fn refuse_links_at_every_directory_even_after_start() {
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
 }
+
+#[test]
+fn sparse_plan_larger_than_transport_is_refused_before_reading() {
+    let home = tempdir().unwrap();
+    let project = Project::from_cwd(home.path()).unwrap();
+    let plans = PlanFile::new(home.path(), project.key()).unwrap();
+    let name = plans.start("large", "draft").unwrap();
+    let path = plans.path(&name).unwrap();
+    File::create(&path)
+        .unwrap()
+        .set_len(64 * 1024 * 1024)
+        .unwrap();
+    assert!(plans.read(&name).is_err());
+    plans.update(&name, "short").unwrap();
+    assert_eq!(plans.read(&name).unwrap(), "short");
+}

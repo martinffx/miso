@@ -104,10 +104,10 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
         observations.tool_names.lock().unwrap().as_slice(),
         &[
             vec![
-                "read", "write", "edit", "shell", "skill", "todo", "question"
+                "read", "write", "edit", "shell", "skill", "todo", "question", "plan"
             ],
             vec![
-                "read", "write", "edit", "shell", "skill", "todo", "question"
+                "read", "write", "edit", "shell", "skill", "todo", "question", "plan"
             ],
         ]
     );
