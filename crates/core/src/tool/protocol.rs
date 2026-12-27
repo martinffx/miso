@@ -31,11 +31,17 @@ pub struct ToolDefinition {
 pub enum ToolEligibility {
     AllModes,
     NonPlanModes,
+    CodeAndPlan,
 }
 
 impl ToolEligibility {
     pub fn allows(self, mode: &str) -> bool {
-        self == Self::AllModes || mode != "plan"
+        use crate::prompt::{CODE_MODE_ID, PLAN_MODE_ID};
+        match self {
+            Self::AllModes => true,
+            Self::NonPlanModes => mode != PLAN_MODE_ID,
+            Self::CodeAndPlan => matches!(mode, CODE_MODE_ID | PLAN_MODE_ID),
+        }
     }
 }
 

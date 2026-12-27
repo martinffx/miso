@@ -124,6 +124,19 @@ async fn plan_fresh_acceptance_ends_review_even_when_source_logging_fails() {
     assert!(!after.has_active_assistant_turn());
     assert!(after.live().error().is_some());
     assert!(after.pending_plan_review().is_none());
+    let (reply, result) = ReplySender::channel();
+    let (destination, mut retry) = tokio::sync::mpsc::channel(1);
+    run.commands
+        .send_command(crate::command::Command::BuildFresh {
+            request_id: Uuid::new_v4(),
+            session_id: session.id(),
+            review_id,
+            reply,
+            destination,
+        })
+        .unwrap();
+    assert!(retry.recv().await.is_none());
+    assert!(matches!(result.await.unwrap(), Reply::Rejected { .. }));
     assert!(matches!(
         run.commands
             .request(Action::PlanDecision {

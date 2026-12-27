@@ -16,6 +16,8 @@ use miso_ui_store::turn::{TurnAction, TurnSummary};
 use miso_ui_store::ui::{PickerRequest, UiAction, config_open, pending, picker_open, quit};
 use miso_ui_views::send_submission;
 
+mod plan_retry;
+
 pub(super) struct Rig {
     fixture: LiveFixture,
     pub(super) agent: Shared<AgentStore>,
@@ -86,7 +88,7 @@ impl Rig {
     }
 
     fn notice(&self) -> Option<String> {
-        match self.ui.borrow().select(|state| state.turn.notice.clone()) {
+        match self.ui.borrow().select(|state| state.turn.notice()) {
             Some(TurnSummary::Error(message) | TurnSummary::Notice(message)) => Some(message),
             _ => None,
         }
