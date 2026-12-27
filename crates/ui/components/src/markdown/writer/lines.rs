@@ -5,6 +5,7 @@
 //! are wrapped later, with list markers in their source and indents and quote bars in prefixes.
 
 use super::Writer;
+use crate::markdown::copy::{CopyLine, LineCopy};
 use crate::projection::{ANSWER_GUTTER, Content, Fill, LogicalLine, Wrap};
 use ratatui::style::Style;
 use ratatui::text::Span;
@@ -16,7 +17,8 @@ pub(super) enum Container {
     Item {
         /// Cells in front of the marker.
         pad: usize,
-        marker_width: usize,
+        /// The marker as it is copied, as wide as the drawn one.
+        copy_marker: String,
         /// Until the item's first line takes it.
         marker: Option<Span<'static>>,
         /// How many lines there were before the item.
@@ -31,6 +33,32 @@ pub(super) struct OpenLine {
     rest: Vec<Span<'static>>,
     pub(super) text: Vec<Span<'static>>,
     wrap: Wrap,
+    pub(super) copy: LineCopy,
+}
+
+impl OpenLine {
+    /// Adds a span of inline code.
+    pub(super) fn push_code(&mut self, span: Span<'static>) {
+        let start = self
+            .text
+            .iter()
+            .map(|span| span.content.len())
+            .sum::<usize>();
+        self.copy
+            .inline_code
+            .push(start..start + span.content.len());
+        self.text.push(span);
+    }
+
+    fn into_parts(self) -> (Content, LineCopy) {
+        let content = Content::Styled {
+            first: self.first,
+            rest: self.rest,
+            text: self.text,
+            wrap: self.wrap,
+        };
+        (content, self.copy)
+    }
 }
 
 impl Writer<'_> {
@@ -58,6 +86,7 @@ impl Writer<'_> {
             rest: vec![Span::styled(indent, body)],
             text: Vec::new(),
             wrap,
+            copy: LineCopy::default(),
         };
         // Of the items, only the innermost indents.
         let innermost = self
@@ -65,16 +94,36 @@ impl Writer<'_> {
             .iter()
             .rposition(|container| matches!(container, Container::Item { .. }));
         for (index, container) in self.containers.iter_mut().enumerate() {
+            match container {
+                Container::Quote => {
+                    line.copy.prefix.push_str("> ");
+                    line.copy.item_prefix.push_str("> ");
+                }
+                Container::Item {
+                    copy_marker,
+                    marker,
+                    ..
+                } => {
+                    let indent = " ".repeat(copy_marker.len());
+                    let innermost = Some(index) == innermost;
+                    let marked = marked && innermost && marker.is_some();
+                    let own = if marked { &*copy_marker } else { &indent };
+                    line.copy.prefix.push_str(own);
+                    let item = if innermost { &*copy_marker } else { &indent };
+                    line.copy.item_prefix.push_str(item);
+                }
+                Container::IndentedCode => {}
+            }
             let prefix = match container {
                 Container::Quote => Span::styled("> ", quote),
                 Container::IndentedCode => Span::styled("    ", body),
                 Container::Item {
                     pad,
-                    marker_width,
+                    copy_marker,
                     marker,
                     ..
                 } if Some(index) == innermost => {
-                    let indent = Span::styled(" ".repeat(*pad + *marker_width), body);
+                    let indent = Span::styled(" ".repeat(*pad + copy_marker.len()), body);
                     if let Some(marker) = marker.take_if(|_| marked) {
                         line.first.push(Span::styled(" ".repeat(*pad), body));
                         line.rest.push(indent);
@@ -93,6 +142,7 @@ impl Writer<'_> {
             }
             line.rest.push(prefix);
         }
+        line.copy.marker = line.text.iter().map(|span| span.content.len()).sum();
         line
     }
 
@@ -129,33 +179,23 @@ impl Writer<'_> {
     }
 
     pub(super) fn flush(&mut self) {
-        if let Some(content) = self.close_line() {
-            self.push(content);
+        if let Some((content, copy)) = self.close_line() {
+            self.push(content, Some(CopyLine::Text(copy)));
         }
     }
 
-    /// [`Self::flush`], for a wrapping line of a table row.
+    /// [`Self::flush`], for a wrapping line of a table row, which copies as it is drawn.
     pub(super) fn flush_table_row(&mut self, row: usize) {
-        if let Some(content) = self.close_line() {
+        if let Some((content, _)) = self.close_line() {
             let line = LogicalLine::new(content, Fill::After(Style::default()));
             self.lines.push(line.of_table_row(row));
         }
     }
 
-    fn close_line(&mut self) -> Option<Content> {
-        let OpenLine {
-            first,
-            rest,
-            text,
-            wrap,
-        } = self.open.take()?;
+    fn close_line(&mut self) -> Option<(Content, LineCopy)> {
+        let line = self.open.take()?;
         self.ends_blank = false;
-        Some(Content::Styled {
-            first,
-            rest,
-            text,
-            wrap,
-        })
+        Some(line.into_parts())
     }
 
     /// A blank line between blocks: never the first, and never two together.
@@ -167,33 +207,34 @@ impl Writer<'_> {
             .containers
             .iter()
             .any(|container| matches!(container, Container::Quote));
-        let content = if quoted {
+        let (content, copy) = if quoted {
             // The marker stays for the line it belongs to.
-            let OpenLine {
-                first,
-                rest,
-                text,
-                wrap,
-            } = self.new_line(Wrap::Word, false);
-            Content::Styled {
-                first,
-                rest,
-                text,
-                wrap,
-            }
+            let (content, copy) = self.new_line(Wrap::Word, false).into_parts();
+            (content, Some(CopyLine::Text(copy)))
         } else {
-            Content::Spans {
+            let content = Content::Spans {
                 prefix: Vec::new(),
                 text: Vec::new(),
-            }
+            };
+            (content, None)
         };
-        self.push(content);
+        self.push(content, copy);
         self.ends_blank = true;
     }
 
-    fn push(&mut self, content: Content) {
+    /// The blank line between two items of a list, which the source need not have.
+    pub(super) fn spacer(&mut self) {
+        let before = self.lines.len();
+        self.blank();
+        if let Some(line) = self.lines.get_mut(before) {
+            line.copy = Some(CopyLine::Spacer);
+        }
+    }
+
+    fn push(&mut self, content: Content, copy: Option<CopyLine>) {
         let number = self.take_number();
-        let line = LogicalLine::new(content, Fill::After(Style::default()));
+        let mut line = LogicalLine::new(content, Fill::After(Style::default()));
+        line.copy = copy;
         self.lines.push(line.with_number(number));
     }
 }

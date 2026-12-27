@@ -4,7 +4,8 @@
 //! 52baeae2e1 (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: it builds logical lines, which
 //! are wrapped later, with list markers in their source and indents and quote bars in prefixes; it
 //! runs on pulldown-cmark 0.13, hides HTML comments and sanitizes decoded text. Tables are drawn by
-//! `table`. Math, images, task lists, file links and copy annotations are left out.
+//! `table`. Its copy annotations say what `copy` needs, so math, images, task lists and file
+//! links are left out.
 
 mod lines;
 
@@ -117,9 +118,7 @@ impl<'t> Writer<'t> {
                     Some(block) => block.text_mut().push_str(&text),
                     None => self.text(&text, self.style()),
                 },
-                Event::Code(code) => {
-                    self.text(&code, self.style().patch(self.theme.markdown.code));
-                }
+                Event::Code(code) => self.inline_code(&code),
                 Event::Html(html) => {
                     if let Some(block) = &mut self.block {
                         block.text_mut().push_str(&html);
@@ -317,14 +316,14 @@ impl<'t> Writer<'t> {
             None => ("• ".to_string(), Style::default()),
         };
         if spaced {
-            self.blank();
+            self.spacer();
         }
         self.needs_blank = false;
         // Numbers line up on their dots, four cells further in at each depth.
         let pad = (depth * 4 - 1).saturating_sub(marker.chars().count().max(3));
         self.containers.push(Container::Item {
             pad,
-            marker_width: marker.chars().count(),
+            copy_marker: marker.replace('•', "-"),
             marker: Some(Span::styled(marker, self.style().patch(style))),
             start: self.lines.len(),
         });
@@ -374,8 +373,9 @@ impl<'t> Writer<'t> {
         };
         for spans in lines.unwrap_or_else(plain) {
             let spans = spans.into_iter();
-            self.open_line(Wrap::Character)
-                .text
+            let line = self.open_line(Wrap::Character);
+            line.copy.code = true;
+            line.text
                 .extend(spans.map(|span| Span::styled(span.content, style.patch(span.style))));
             self.flush();
         }
@@ -431,6 +431,24 @@ impl<'t> Writer<'t> {
             self.flush();
         }
         self.needs_blank = true;
+    }
+
+    fn inline_code(&mut self, code: &str) {
+        let style = self.style().patch(self.theme.markdown.code);
+        // A table's cells copy as they are drawn.
+        if self.table.is_some() {
+            return self.text(code, style);
+        }
+        let code = sanitize_terminal_text(code);
+        for link in &mut self.links {
+            link.label.push_str(&code);
+        }
+        // Code spans have spaces for their line endings.
+        if !code.is_empty() {
+            self.open_line(Wrap::Word)
+                .push_code(Span::styled(code.to_string(), style));
+            self.needs_blank = false;
+        }
     }
 
     /// Adds `text`, which may hold decoded entities, to the open line or table cell.

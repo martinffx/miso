@@ -1,5 +1,6 @@
 //! Markdown answers as logical lines. Pure: no IO.
 
+pub(crate) mod copy;
 mod fences;
 pub(crate) mod highlight;
 mod inline;

@@ -11,6 +11,7 @@
 use super::cache::{TranscriptCache, TranscriptProps};
 use super::position::{Placed, Position, TranscriptLayout};
 use super::text::TextLayout;
+use crate::markdown::copy::plain_text;
 use ratatui::layout::Rect;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -155,22 +156,29 @@ impl Selection {
     }
 
     /// The selected source: no gutters, padding or soft wraps, and a newline for each hard break
-    /// and blank row. `None` when that leaves nothing but newlines.
+    /// and blank row, with the list and quote markers of an answer. `None` when that leaves
+    /// nothing but newlines.
     pub fn text(&self, cache: &mut TranscriptCache) -> Option<String> {
         let span = self.span();
         let layout = self.lay_out(cache);
-        let mut text = String::new();
-        let mut joins = false;
+        let mut lines = Vec::new();
         for index in span.start.entry..=span.end.entry {
             let Placed { entry, gap, .. } = &layout.entries()[index];
             if entry.layout.rows().is_empty() {
                 continue;
             }
-            if std::mem::replace(&mut joins, true) {
-                text.extend(std::iter::repeat_n('\n', 1 + gap));
+            let joins = !lines.is_empty();
+            let at = lines.len();
+            lines.extend(
+                entry
+                    .layout
+                    .selected_lines(offsets(&entry.layout, index, &span)),
+            );
+            if joins && let Some(line) = lines.get_mut(at) {
+                line.newlines = 1 + gap;
             }
-            text.push_str(entry.layout.text(offsets(&entry.layout, index, &span)));
         }
+        let text = plain_text(&lines);
         let text = text.trim_matches('\n');
         (!text.is_empty()).then(|| text.to_string())
     }

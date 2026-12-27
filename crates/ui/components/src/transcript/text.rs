@@ -12,6 +12,7 @@
 //! A position also survives another width, as a line's number and the characters into the lines of
 //! that number. A table row is drawn in other lines there, so a `Place` inside one holds its width.
 
+use crate::markdown::copy::{CopyLine, SelectedLine};
 use crate::projection::LogicalLine;
 use ratatui::text::Line;
 use std::ops::Range;
@@ -38,6 +39,7 @@ struct SourceLine {
     /// Never lower than the line before's.
     number: usize,
     table_row: bool,
+    copy: Option<CopyLine>,
 }
 
 struct RowSource {
@@ -53,7 +55,7 @@ impl TextLayout {
         let mut rows = Vec::new();
         let mut sources = Vec::new();
         let mut widest = 0;
-        for (index, line) in lines.iter().enumerate() {
+        for (index, mut line) in lines.into_iter().enumerate() {
             if index > 0 {
                 text.push('\n');
             }
@@ -62,6 +64,7 @@ impl TextLayout {
                 start,
                 number: line.number(index),
                 table_row: line.is_table_row(),
+                copy: line.copy.take(),
             });
             text.push_str(&line.source());
             for row in line.mapped_rows(width) {
@@ -98,6 +101,25 @@ impl TextLayout {
     /// The source in a range of offsets: hard breaks are newlines, and soft wraps are not in it.
     pub(crate) fn text(&self, range: Range<usize>) -> &str {
         &self.text[range]
+    }
+
+    /// The lines a range of offsets reaches, each with the part of its source in the range.
+    pub(crate) fn selected_lines(
+        &self,
+        range: Range<usize>,
+    ) -> impl Iterator<Item = SelectedLine<'_>> {
+        let first = self.line_at(range.start);
+        let last = self.line_at(range.end);
+        let lines = self.lines.iter().enumerate().take(last + 1).skip(first);
+        lines.map(move |(index, line)| {
+            let end = self.end_of(index);
+            SelectedLine {
+                newlines: usize::from(index > first),
+                source: &self.text[line.start..end],
+                range: range.start.saturating_sub(line.start)..range.end.min(end) - line.start,
+                copy: line.copy.as_ref(),
+            }
+        })
     }
 
     /// Where the grapheme at `offset` ends, a hard break being one; the end of the text there.
