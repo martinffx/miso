@@ -7,11 +7,16 @@ use ratatui::text::Line;
 
 /// The drawn rows of `source` at `width`, without their padding.
 fn drawn_at(source: &str, width: u16) -> Vec<String> {
-    render(source, &default_theme(), &mut HighlightCache::default())
-        .iter()
-        .flat_map(|line| line.rows(width))
-        .map(|row| row.to_string().trim_end().to_string())
-        .collect()
+    render(
+        source,
+        &default_theme(),
+        width,
+        &mut HighlightCache::default(),
+    )
+    .iter()
+    .flat_map(|line| line.rows(width))
+    .map(|row| row.to_string().trim_end().to_string())
+    .collect()
 }
 
 fn drawn(source: &str) -> Vec<String> {
@@ -19,7 +24,7 @@ fn drawn(source: &str) -> Vec<String> {
 }
 
 fn sources(source: &str) -> Vec<String> {
-    render(source, &default_theme(), &mut HighlightCache::default())
+    render(source, &default_theme(), 80, &mut HighlightCache::default())
         .iter()
         .map(|line| line.source().into_owned())
         .collect()
@@ -27,7 +32,7 @@ fn sources(source: &str) -> Vec<String> {
 
 /// The style of the drawn span that holds `text`, in `theme`.
 fn style_of(source: &str, text: &str, theme: &UiTheme) -> Style {
-    render(source, theme, &mut HighlightCache::default())
+    render(source, theme, 80, &mut HighlightCache::default())
         .iter()
         .flat_map(|line| line.rows(80))
         .flat_map(|row| row.spans)
@@ -85,6 +90,7 @@ fn plain_prose_draws_as_a_plain_answer_does() {
     let answer = render(
         &format!("{text}\n\nLast.\n\n"),
         &theme,
+        80,
         &mut HighlightCache::default(),
     );
 
@@ -300,15 +306,13 @@ fn unfinished_constructs_draw() {
 fn every_prefix_of_an_answer_draws_at_every_width() {
     let answer = "# T 日本語\n\nText **b** *i* `c` [l](https://a.dev) Vec<String> &amp; <!-- x -->\n\n\
                   1. one\n   - two\n     > three\n\n> ```rust\n> fn a() {}\n> ```\n\n---\n\
-                  <div>\n</div>\n\n| a | b |\n|---|---|\n\n    code\\\nend";
+                  <div>\n</div>\n\n| a | b |\n|---|---|\n\n    code\\\nend\n\n\
+                  - | **n** | 日本語 ⚠\u{fe0f} | `c` |\n  |:--|:-:|--:|\n  | a \\| b | 👨\u{200d}👩\u{200d}👧 | [l](u) |\n\
+                  prose\n\n> ```md\n> x | y\n> ---|---\n> 1 | 2\n> ```";
     for end in (0..=answer.len()).filter(|end| answer.is_char_boundary(*end)) {
-        let lines = render(
-            &answer[..end],
-            &default_theme(),
-            &mut HighlightCache::default(),
-        );
+        let mut cache = HighlightCache::default();
         for width in 0..=80 {
-            for line in &lines {
+            for line in &render(&answer[..end], &default_theme(), width, &mut cache) {
                 line.rows(width);
             }
         }

@@ -1,7 +1,10 @@
 //! Markdown answers as logical lines. Pure: no IO.
 
+mod fences;
 pub(crate) mod highlight;
 mod inline;
+mod table;
+mod table_width;
 mod writer;
 
 pub(crate) use highlight::HighlightCache;
@@ -10,16 +13,24 @@ pub(crate) use inline::inline;
 use crate::projection::LogicalLine;
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
-use pulldown_cmark::{Options, Parser, TextMergeStream};
+use pulldown_cmark::{Options, Parser, TextMergeWithOffset};
 use writer::Writer;
 
-/// The lines that draw `source`, the answer gutter on the first. `source` is untrusted. `code` keeps
-/// the colours of its code blocks.
-pub(crate) fn render(source: &str, theme: &UiTheme, code: &mut HighlightCache) -> Vec<LogicalLine> {
+/// The lines that draw `source` in `width` columns, the answer gutter on the first. `source` is
+/// untrusted. `code` keeps the colours of its code blocks. Only tables are laid out for the width,
+/// which is unlimited when 0; the other lines wrap as they are drawn.
+pub(crate) fn render(
+    source: &str,
+    theme: &UiTheme,
+    width: u16,
+    code: &mut HighlightCache,
+) -> Vec<LogicalLine> {
     let source = sanitize_terminal_text(source);
-    let parser = Parser::new_ext(&source, Options::ENABLE_STRIKETHROUGH);
+    let source = fences::unwrap_tables(&source);
+    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
+    let events = Parser::new_ext(&source, options).into_offset_iter();
     // Decoded pieces join, so that an escape sequence an entity spells is stripped whole.
-    Writer::new(theme, code).run(TextMergeStream::new(parser))
+    Writer::new(&source, theme, width, code).run(TextMergeWithOffset::new(events))
 }
 
 /// `html` without its comments, an unfinished one included, or the lines that held nothing else.
