@@ -9,9 +9,9 @@ use miso_core::types::event::{LiveDelta, SessionEvent};
 use miso_core::types::{AssistantTurn, TurnId, TurnStatus, apply_decider};
 use miso_core::types::{CallCost, CallUsage, ContextFill};
 
-/// Index 5 of the built-in list, so a run that begins here is `Fermenting…`.
+/// Index 4 of the built-in list, so a run that begins here is `Fermenting…`.
 fn fermenting_run() -> TurnId {
-    uuid::Uuid::from_u128(5)
+    uuid::Uuid::from_u128(4)
 }
 
 fn user_turn_with_id(id: TurnId) -> Turn {
