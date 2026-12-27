@@ -31,8 +31,7 @@ async fn plan_handoff_moves_only_the_winner_and_replays_its_reply() {
     let (mut a, id) = terminal(&f, OpenStart::New).await;
     let (mut b, _) = terminal(&f, OpenStart::Resume { id }).await;
     let original = f.probe(id).await;
-    a.request(id, Action::SetMode("plan".into())).await;
-    a.submit(id, "private history").await;
+    a.submit(id, "plan this: private history").await;
     let shown = until_session(&original, |s| s.plan_review().is_some()).await;
     let review = shown.plan_review().unwrap();
     let action = |review_id| Action::PlanDecision {
@@ -95,6 +94,20 @@ async fn plan_handoff_moves_only_the_winner_and_replays_its_reply() {
         .unwrap()
         .body_json::<serde_json::Value>()
         .unwrap();
+    let entry = requests[0].body_json::<serde_json::Value>().unwrap();
+    assert!(
+        entry["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("## Coding Mode")
+    );
+    let planning = requests[1].body_json::<serde_json::Value>().unwrap();
+    let instructions = planning["instructions"].as_str().unwrap();
+    assert!(instructions.contains("## Planning-Only Mode"));
+    assert!(instructions.contains("request approval through the plan tool"));
+    let code = input["instructions"].as_str().unwrap();
+    assert!(code.contains("## Coding Mode"));
+    assert!(!code.contains("## Planning-Only Mode"));
     assert!(!input["input"].to_string().contains("private history"));
     assert!(
         input["input"]
@@ -120,8 +133,8 @@ async fn plan_handoff_moves_only_the_winner_and_replays_its_reply() {
     assert_eq!(f.roots().len(), 2);
     assert_eq!(
         requests.len(),
-        3,
-        "two planning calls and one destination call"
+        4,
+        "one entry, two planning calls and one destination call"
     );
     assert!(matches!(
         winner.submit(id, "old").await,
@@ -141,8 +154,7 @@ async fn plan_handoff_moves_only_the_winner_and_replays_its_reply() {
 async fn plan_handoff_failed_start_keeps_the_only_terminal_and_allows_retry() {
     let f = Fixture::new(Script::Plan { fail_build: true }).await;
     let (mut client, id) = terminal(&f, OpenStart::New).await;
-    client.request(id, Action::SetMode("plan".into())).await;
-    client.submit(id, "planning").await;
+    client.submit(id, "plan this").await;
     let original = f.probe(id).await;
     let shown = until_session(&original, |s| s.plan_review().is_some()).await;
     drop(original);

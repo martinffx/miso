@@ -52,10 +52,11 @@ impl PromptMode {
         let mut mode = self.clone();
         if let Some(prompt) = custom_prompt {
             mode.prompt = canonicalize_prompt_body(prompt);
-            if self.id == PLAN_MODE_ID {
-                // A custom role must not erase the built-in planning restriction.
-                mode.prompt.push_str("\n## Inherited Planning-Only Mode\n\nYou are in **planning-only mode**. Do NOT write code, tests, or implementation. Produce a written plan and present it for approval.\n");
-            }
+        } else if self.id == PLAN_MODE_ID || self.prompt == CODE_PROMPT {
+            mode.prompt = BASE.to_owned();
+        }
+        if self.id == PLAN_MODE_ID {
+            mode.prompt.push_str("\nStay in planning-only mode. Investigate without editing or running tests. Return your findings to the parent agent.\n");
         }
         mode
     }
@@ -218,14 +219,24 @@ fn built_in_modes() -> Vec<PromptMode> {
     vec![built_in_code_mode(), built_in_plan_mode()]
 }
 
+const BASE: &str = include_str!("prompts/base.md");
+const CODE_PROMPT: &str = concat!(
+    include_str!("prompts/base.md"),
+    "\n",
+    include_str!("prompts/code.md")
+);
+const PLAN_PROMPT: &str = concat!(
+    include_str!("prompts/base.md"),
+    "\n",
+    include_str!("prompts/plan.md")
+);
+
 fn built_in_code_mode() -> PromptMode {
-    PromptMode::new(CODE_MODE_ID, "Code", include_str!("prompts/code.md"))
-        .expect("built-in code mode is valid")
+    PromptMode::new(CODE_MODE_ID, "Code", CODE_PROMPT).expect("built-in code mode is valid")
 }
 
 fn built_in_plan_mode() -> PromptMode {
-    PromptMode::new(PLAN_MODE_ID, "Plan", include_str!("prompts/plan.md"))
-        .expect("built-in plan mode is valid")
+    PromptMode::new(PLAN_MODE_ID, "Plan", PLAN_PROMPT).expect("built-in plan mode is valid")
 }
 
 #[cfg(test)]
@@ -252,6 +263,64 @@ mod tests {
                 .prompt()
                 .contains("## Planning-Only Mode")
         );
+    }
+
+    #[test]
+    fn built_in_context_shares_the_base_and_appends_instructions_once() {
+        use crate::instructions::{InstructionFile, InstructionScope};
+        let files = InstructionSet::new(vec![InstructionFile::new(
+            InstructionScope::Local,
+            "AGENTS.md",
+            "workspace rules",
+        )]);
+        let modes = PromptModeRegistry::built_in();
+        for (id, body) in [
+            ("code", include_str!("prompts/code.md")),
+            ("plan", include_str!("prompts/plan.md")),
+        ] {
+            let mode = modes.get(id).unwrap();
+            let rendered = SystemContext::from_prompt_body_and_instructions(mode.prompt(), &files);
+            assert_eq!(
+                rendered.rendered(),
+                format!(
+                    "{}\n{body}\n{}",
+                    include_str!("prompts/base.md"),
+                    files.rendered()
+                )
+            );
+            assert!(mode.prompt().lines().count() < 100);
+            for obsolete in [
+                "%%mode=",
+                "find_files",
+                "grep",
+                "spawn_agent",
+                "stop_agent",
+                "read_file",
+            ] {
+                assert!(!mode.prompt().contains(obsolete), "{obsolete}");
+            }
+        }
+    }
+
+    #[test]
+    fn children_inherit_restrictions_and_report_to_the_parent() {
+        let modes = PromptModeRegistry::built_in();
+        for mode in modes.modes() {
+            for role in [None, Some("Review carefully.")] {
+                let child = mode.for_child(role);
+                assert!(
+                    child
+                        .prompt()
+                        .starts_with(role.unwrap_or(include_str!("prompts/base.md")))
+                );
+                assert!(!child.prompt().contains("plan tool"));
+                assert!(!child.prompt().contains("approval"));
+                if mode.id() == PLAN_MODE_ID {
+                    assert!(child.prompt().contains("without editing or running tests"));
+                    assert!(child.prompt().contains("parent"));
+                }
+            }
+        }
     }
 
     #[test]
