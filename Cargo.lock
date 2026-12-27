@@ -2406,6 +2406,7 @@ dependencies = [
  "miso-agent",
  "miso-client",
  "miso-core",
+ "miso-daemon",
  "miso-provider-claude",
  "miso-provider-http",
  "miso-session",
@@ -2500,6 +2501,32 @@ dependencies = [
  "tuirealm",
  "unicode-width",
  "url",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "miso-daemon"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "futures",
+ "libc",
+ "miso-agent",
+ "miso-client",
+ "miso-core",
+ "miso-provider-claude",
+ "miso-provider-http",
+ "miso-session",
+ "miso-tools",
+ "semver",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
  "uuid",
  "wiremock",
 ]

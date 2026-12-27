@@ -1,0 +1,529 @@
+//! The Server: serves the Protocol to one Client over any byte stream, one task per stream.
+//!
+//! A Client says `hello`, `open`s a root through the Session Registry, then sends `request`s. Each
+//! `request` goes to the root's command channel with its JSON-RPC id as the Request Id, and the
+//! reply is written when the Agent settles it, so a request the Agent is slow to settle does not
+//! hold up the requests after it. `open`, `attach` and `/clear` are answered inline: the Server
+//! reads no further message until each is done. A retry with the same id is answered by the
+//! root's own index, so it never acts twice; `/clear`, which the Server answers itself, is
+//! deduplicated per stream.
+//!
+//! `attach` starts the Client on a snapshot of its root and the children the root lists, and then
+//! streams that root's updates and its children's as `session/update` notifications, in the order
+//! each Session produced them. It always answers with a snapshot, because Live Changes are never
+//! logged and a Client that missed some could not be brought up to date by lines alone.
+//!
+//! `files` scans the root's Workspace Root and answers every file it found, unranked: ranking
+//! stays in the Client. The answer is owed like a request's reply, so a slow scan holds up nothing.
+//!
+//! `git` probes the root's Workspace Root and answers the Git Snapshot, or none when the probe
+//! timed out. The answer is owed like a request's reply, so a slow probe holds up nothing.
+//!
+//! `sessions` lists the stored root Sessions of one directory or of every Project. It needs `hello`
+//! and no open root, and its answer is owed like `git`'s, so a slow scan holds up nothing.
+//!
+//! `shutdown` is answered, and then the Daemon is told to stop as a signal stops it
+//! (`Server::shutdown_requested`).
+//!
+//! A message over the line limit is not sent: an answer is replaced by an error for the same
+//! request, and an update by `Lagged` for the root, ending the follow. A Snapshot that is too big
+//! ends the follow as well, for the Client never got what the updates would apply to.
+//!
+//! `/clear` is the one request the Server answers itself: the root is shared, so resetting it in
+//! place would detach every Client. The caller moves to a fresh root instead (US-5a).
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::io;
+use std::ops::RangeInclusive;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::stream::{FuturesUnordered, StreamExt};
+use semver::Version;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Notify;
+use uuid::Uuid;
+
+use self::follow::Follow;
+use super::sessions::{Attached, OpenError, SessionRegistry};
+use miso_agent::Command;
+use miso_agent::{ResolvedSubmission, resolve_submission};
+use miso_client::{
+    AttachParams, ClientCall, ClientMessage, HelloResult, MAX_LINE_BYTES, OpenParams, Opened,
+    Reader, ReloadParams, RequestParams, RpcError, SendError, ServerError, ServerMessage,
+    ServerResult, SessionsParams, Update, Writer,
+};
+use miso_core::file_search::{FileReferenceSearchOptions, discover_file_references};
+use miso_core::git_snapshot;
+use miso_core::git_snapshot::GitSnapshot;
+use miso_core::project::ClientEnv;
+use miso_core::protocol::{Action, Builtin, Outcome, Reply, ReplySender, RequestId};
+
+mod attach;
+mod follow;
+mod read;
+
+// review-decision: MAX_IN_FLIGHT is a deliberate per-stream bound — at 256 owed replies the Server
+// stops reading the stream rather than refusing, so one Client cannot make it hold unbounded
+// waiting requests; it sits beside the per-direction line limit deferred to B23, and its test lands
+// with that issue. Reconsider when B23 is done or a Client needs more requests in flight.
+/// Replies the Server may owe one Client at once. At the limit it stops reading, so a Client cannot make
+/// the Server hold an unbounded number of waiting requests.
+const MAX_IN_FLIGHT: usize = 256;
+
+/// Serves Clients over the root Sessions of a registry. Clones share the registry and the
+/// shutdown a Client may ask for.
+#[derive(Clone)]
+pub(crate) struct Server {
+    registry: SessionRegistry,
+    shutdown: Arc<Notify>,
+    /// The longest line written to a Client.
+    max_line: usize,
+    /// This build's id, which `hello` answers with.
+    version: Version,
+}
+
+impl Server {
+    pub(crate) fn new(registry: SessionRegistry, version: Version) -> Self {
+        Self::with_max_line(registry, MAX_LINE_BYTES, version)
+    }
+
+    pub(crate) fn with_max_line(
+        registry: SessionRegistry,
+        max_line: usize,
+        version: Version,
+    ) -> Self {
+        Self {
+            registry,
+            shutdown: Arc::default(),
+            max_line,
+            version,
+        }
+    }
+
+    /// Completes once a Client has asked to shut the Daemon down and its answer is written. The
+    /// Daemon then stops as a signal stops it.
+    pub(crate) async fn shutdown_requested(&self) {
+        self.shutdown.notified().await;
+    }
+
+    /// Serves one Client until it ends the stream (`Ok`) or the stream fails. A line that is
+    /// not a valid message is answered with an error and the stream goes on. Dropping the future,
+    /// or the stream ending, gives up the Client's hold on its root; a request sent before the
+    /// stream ends still takes effect, and a retry on a new stream gets its reply.
+    pub(crate) async fn serve<R, W>(&self, reader: R, writer: W) -> io::Result<()>
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        let mut reader = Reader::<R, ClientMessage>::new(reader);
+        let mut writer = Writer::with_max_line(writer, self.max_line);
+        let mut serving = Serving::new(&self.registry, &self.version);
+        loop {
+            let accepting = serving.pending.len() < MAX_IN_FLIGHT;
+            let response = tokio::select! {
+                incoming = reader.next(), if accepting => match incoming? {
+                    None => return Ok(()),
+                    Some(Ok(message)) => serving.handle(message).await,
+                    Some(Err(fault)) => Some(fault.into()),
+                },
+                Some(answer) = serving.pending.next(), if !serving.pending.is_empty() => {
+                    Some(answer)
+                }
+                update = next_update(&mut serving.follow), if serving.follow.is_some() => {
+                    if update.is_none() {
+                        serving.follow = None;
+                    }
+                    update
+                }
+            };
+            if let Some(response) = response {
+                serving.write(&mut writer, response).await?;
+            }
+            if serving.shutdown_asked {
+                // The answer is written: the Daemon may go.
+                self.shutdown.notify_one();
+                serving.shutdown_asked = false;
+            }
+        }
+    }
+}
+
+/// How far a Client has got: `request` needs an open root, and `open` needs `hello`.
+enum Stage {
+    Fresh,
+    Greeted,
+    Open(Attached),
+}
+
+/// A reply the Server owes the Client, ready once the Agent settles the request.
+type Answer = Pin<Box<dyn Future<Output = ServerMessage> + Send>>;
+
+/// What the Server holds for the Client it is serving: how far it has got, what it is owed and
+/// what it follows.
+struct Serving<'a> {
+    registry: &'a SessionRegistry,
+    version: &'a Version,
+    stage: Stage,
+    /// What the Server answered itself (`/clear`), so a retry gets the same reply and does not
+    /// open another root. It holds for this stream only. Everything else is answered by the
+    /// root's own index.
+    answered: HashMap<RequestId, Reply>,
+    pending: FuturesUnordered<Answer>,
+    /// The root and children the Client attached to, if it has.
+    follow: Option<Follow>,
+    /// The Client asked for `shutdown` and its answer is not yet written.
+    shutdown_asked: bool,
+}
+
+impl<'a> Serving<'a> {
+    fn new(registry: &'a SessionRegistry, version: &'a Version) -> Self {
+        Self {
+            registry,
+            version,
+            stage: Stage::Fresh,
+            answered: HashMap::new(),
+            pending: FuturesUnordered::new(),
+            follow: None,
+            shutdown_asked: false,
+        }
+    }
+
+    /// Writes `message`, or what stands in for it when it is over the line limit.
+    async fn write<W: AsyncWrite + Unpin>(
+        &mut self,
+        writer: &mut Writer<W>,
+        message: ServerMessage,
+    ) -> io::Result<()> {
+        match writer.send(&message).await {
+            Ok(()) => return Ok(()),
+            Err(SendError::Io(error)) => return Err(error),
+            Err(SendError::TooLong) => {}
+        }
+        // Updates, and the Snapshot that starts them, are only of the open root.
+        if matches!(
+            message,
+            ServerMessage::SessionUpdate { .. }
+                | ServerMessage::Result {
+                    result: ServerResult::Snapshot(_),
+                    ..
+                }
+        ) {
+            self.follow = None;
+        }
+        let root = match &self.stage {
+            Stage::Open(attached) => Some(attached.session_id()),
+            Stage::Fresh | Stage::Greeted => None,
+        };
+        writer
+            .send(&stand_in(message, root))
+            .await
+            .map_err(io::Error::other)
+    }
+
+    /// The response to `message`, or `None` when it is queued in `pending` for later.
+    async fn handle(&mut self, ClientMessage { id, call }: ClientMessage) -> Option<ServerMessage> {
+        let result = match call {
+            ClientCall::Hello(_) => Ok(self.hello()),
+            ClientCall::Open(params) => self.open(params).await,
+            ClientCall::Request(params) => return self.request(id, params).await,
+            ClientCall::Attach(params) => self.attach(params).await,
+            ClientCall::Files(params) => return self.files(id, params.session_id),
+            ClientCall::Git(params) => return self.git(id, params.session_id),
+            ClientCall::Sessions(params) => return self.sessions(id, params),
+            ClientCall::Reload(params) => self.reload(params).await,
+            ClientCall::Shutdown(_) => self.shutdown(),
+        };
+        Some(match result {
+            Ok(result) => ServerMessage::ok(id, result),
+            Err(error) => ServerMessage::error(Some(id), error),
+        })
+    }
+
+    /// Answers with this build's versions. It never refuses: what the peer's versions
+    /// mean is the Client's to decide.
+    fn hello(&mut self) -> ServerResult {
+        if matches!(self.stage, Stage::Fresh) {
+            self.stage = Stage::Greeted;
+        }
+        ServerResult::Hello(HelloResult::ours(self.version.clone()))
+    }
+
+    /// Answers, and has `serve` tell the Daemon to stop once the answer is written. Running turns
+    /// are recovered on the next open, as after any stop.
+    fn shutdown(&mut self) -> Result<ServerResult, RpcError> {
+        if matches!(self.stage, Stage::Fresh) {
+            return Err(hello_first());
+        }
+        self.shutdown_asked = true;
+        Ok(ServerResult::Shutdown)
+    }
+
+    /// Opens a root and holds it for this Client. A second `open` moves the Client to the
+    /// new root and gives up the old one.
+    async fn open(&mut self, params: OpenParams) -> Result<ServerResult, RpcError> {
+        if matches!(self.stage, Stage::Fresh) {
+            return Err(hello_first());
+        }
+        let env = ClientEnv::from_vars(params.env);
+        match self.registry.open(params.start, params.cwd, env).await {
+            Ok(attached) => {
+                let opened = Opened {
+                    session_id: attached.session_id(),
+                    origin: attached.context().origin.clone(),
+                    catalogs: Box::new(attached.catalogs()),
+                };
+                self.stage = Stage::Open(attached);
+                // What the Client followed on its last root is not this one's.
+                self.follow = None;
+                Ok(ServerResult::Opened(opened))
+            }
+            Err(error) => {
+                tracing::warn!(%error, "a Client could not open a Session");
+                Err(rpc_error(error))
+            }
+        }
+    }
+
+    /// Re-reads config, Modes, project inputs and per-root resources for every live root and
+    /// answers the open root's fresh catalogs. No live root or invalid config is an error, and
+    /// the old config keeps running.
+    async fn reload(&mut self, _params: ReloadParams) -> Result<ServerResult, RpcError> {
+        let attached = match &self.stage {
+            Stage::Open(attached) => attached,
+            Stage::Fresh => return Err(hello_first()),
+            Stage::Greeted => return Err(RpcError::Server(ServerError::NotLive)),
+        };
+        self.registry
+            .reload()
+            .await
+            .map_err(|message| RpcError::Server(ServerError::Io { message }))?;
+        Ok(ServerResult::Reloaded(Box::new(attached.catalogs())))
+    }
+
+    /// Starts following the open root, in place of any follow the Client had. The response is
+    /// written before the follow's first message.
+    async fn attach(&mut self, params: AttachParams) -> Result<ServerResult, RpcError> {
+        let attached = match &self.stage {
+            Stage::Open(attached) if attached.session_id() == params.session_id => attached,
+            Stage::Fresh => return Err(hello_first()),
+            Stage::Greeted | Stage::Open(_) => return Err(RpcError::Server(ServerError::NotLive)),
+        };
+        // A failed attach leaves the Client with no follow, not a stale one.
+        self.follow = None;
+        let (result, follow) = attach::attach(attached).await?;
+        self.follow = Some(follow);
+        Ok(result)
+    }
+
+    /// The Workspace Root `files` and `git` read: the open root's, not the Client's directory,
+    /// and how long they let a `git` call run there (`None`: no git).
+    fn workspace_root(&self, session_id: Uuid) -> Result<(PathBuf, Option<Duration>), RpcError> {
+        match &self.stage {
+            Stage::Open(attached) if attached.session_id() == session_id => Ok((
+                attached.context().origin.workspace_root().to_path_buf(),
+                attached.git_timeout(),
+            )),
+            Stage::Fresh => Err(hello_first()),
+            Stage::Greeted | Stage::Open(_) => Err(RpcError::Server(ServerError::NotLive)),
+        }
+    }
+
+    /// Queues the scan of the open root's Workspace Root for every file, unranked: the Client
+    /// ranks them. The answer is written when it is done.
+    fn files(&mut self, id: RequestId, session_id: Uuid) -> Option<ServerMessage> {
+        let (root, git_timeout) = match self.workspace_root(session_id) {
+            Ok(found) => found,
+            Err(error) => return Some(ServerMessage::error(Some(id), error)),
+        };
+        self.pending.push(Box::pin(async move {
+            let scan = tokio::task::spawn_blocking(move || {
+                discover_file_references(&root, FileReferenceSearchOptions::default(), git_timeout)
+            });
+            match scan.await {
+                Ok(files) => ServerMessage::ok(id, ServerResult::Files(files)),
+                Err(error) => ServerMessage::error(Some(id), scan_failed("the file scan", &error)),
+            }
+        }));
+        None
+    }
+
+    /// Queues the probe of the open root's Workspace Root; its answer is written when it is done.
+    fn git(&mut self, id: RequestId, session_id: Uuid) -> Option<ServerMessage> {
+        let (root, timeout) = match self.workspace_root(session_id) {
+            Ok(found) => found,
+            Err(error) => return Some(ServerMessage::error(Some(id), error)),
+        };
+        // No git status where Miso may not run git: the answer of a non-git root. `None` would
+        // tell the Client to keep the branch it last saw, which may be another root's.
+        let Some(timeout) = timeout else {
+            let no_branch = Some(GitSnapshot::NoBranch);
+            return Some(ServerMessage::ok(id, ServerResult::Git(no_branch)));
+        };
+        self.pending.push(Box::pin(async move {
+            match tokio::task::spawn_blocking(move || git_snapshot::probe(&root, timeout)).await {
+                Ok(snapshot) => ServerMessage::ok(id, ServerResult::Git(snapshot)),
+                Err(error) => ServerMessage::error(Some(id), scan_failed("the git probe", &error)),
+            }
+        }));
+        None
+    }
+
+    /// Queues the listing of the stored Sessions; its answer is written when the scan is done.
+    /// Dropping the stream drops it, and the scan on its blocking task ends unheard.
+    fn sessions(&mut self, id: RequestId, params: SessionsParams) -> Option<ServerMessage> {
+        if matches!(self.stage, Stage::Fresh) {
+            return Some(ServerMessage::error(Some(id), hello_first()));
+        }
+        let registry = self.registry.clone();
+        self.pending.push(Box::pin(async move {
+            match registry.list(params.cwd).await {
+                Ok(sessions) => ServerMessage::ok(id, ServerResult::Sessions(sessions)),
+                Err(error) => {
+                    tracing::warn!(%error, "a Client could not list the Sessions");
+                    ServerMessage::error(Some(id), rpc_error(error))
+                }
+            }
+        }));
+        None
+    }
+
+    /// Routes a request to the root with `id` as its Request Id. A request naming a Session the
+    /// root does not own is the loop's to refuse, so the Server does not check `session_id`.
+    async fn request(
+        &mut self,
+        id: RequestId,
+        RequestParams { session_id, action }: RequestParams,
+    ) -> Option<ServerMessage> {
+        let attached = match &mut self.stage {
+            Stage::Open(attached) => attached,
+            Stage::Fresh => return Some(ServerMessage::error(Some(id), hello_first())),
+            Stage::Greeted => return Some(not_live(id)),
+        };
+        if let Some(reply) = self.answered.get(&id) {
+            return Some(reply_message(id, reply.clone()));
+        }
+        if session_id == attached.session_id() && is_clear(&action, attached) {
+            let reply = start_new(attached).await;
+            if matches!(reply, Reply::Accepted { .. }) {
+                // The Client has left the old root: its feed is not the Client's any more.
+                self.follow = None;
+            }
+            self.answered.insert(id, reply.clone());
+            return Some(reply_message(id, reply));
+        }
+        let (reply, settled) = ReplySender::channel();
+        let command = Command::Request {
+            request_id: id,
+            session_id,
+            reply,
+            action,
+        };
+        if attached.send(command).is_err() {
+            return Some(not_live(id));
+        }
+        self.pending.push(Box::pin(async move {
+            // The sender is dropped unanswered only when the root's loop ended.
+            match settled.await {
+                Ok(reply) => reply_message(id, reply),
+                Err(_) => not_live(id),
+            }
+        }));
+        None
+    }
+}
+
+/// What is sent instead of `message`, which is over the line limit. An update becomes `Lagged`
+/// for `root`, whichever Session it was about, because Clients attach again only for the root.
+fn stand_in(message: ServerMessage, root: Option<Uuid>) -> ServerMessage {
+    let too_long = || {
+        RpcError::Server(ServerError::Io {
+            message: "the answer is over the line limit".into(),
+        })
+    };
+    match message {
+        ServerMessage::Result { id, .. } => {
+            tracing::warn!(%id, "an answer is over the line limit");
+            ServerMessage::error(Some(id), too_long())
+        }
+        ServerMessage::Error { id, .. } => {
+            tracing::warn!(?id, "an error is over the line limit");
+            ServerMessage::error(id, too_long())
+        }
+        ServerMessage::SessionUpdate { session_id, .. } => {
+            tracing::warn!(%session_id, "an update is over the line limit");
+            ServerMessage::SessionUpdate {
+                session_id: root.unwrap_or(session_id),
+                update: Update::Lagged,
+            }
+        }
+    }
+}
+
+/// What the Server refuses with for an `OpenError`.
+fn rpc_error(error: OpenError) -> RpcError {
+    let message = error.to_string();
+    RpcError::Server(match error {
+        OpenError::NotFound(_) => ServerError::NotFound { message },
+        OpenError::Corrupt(_) => ServerError::Corrupt { message },
+        OpenError::Io(_) => ServerError::Io { message },
+    })
+}
+
+/// A blocking task of the Server's that panicked or was cancelled.
+fn scan_failed(what: &str, error: &tokio::task::JoinError) -> RpcError {
+    RpcError::Server(ServerError::Io {
+        message: format!("{what} failed: {error}"),
+    })
+}
+
+/// The next message of the Client's follow, or `None` when there is nothing more to follow.
+async fn next_update(follow: &mut Option<Follow>) -> Option<ServerMessage> {
+    follow.as_mut()?.next().await
+}
+
+/// Whether `action` is a Composer submission the loop would resolve to `/clear`, classified by
+/// the loop's own resolver so the two never disagree.
+fn is_clear(action: &Action, attached: &Attached) -> bool {
+    let Action::SubmitComposer { text, .. } = action else {
+        return false;
+    };
+    matches!(
+        resolve_submission(text, &attached.context().skills),
+        Ok(ResolvedSubmission::Builtin(Builtin::NewSession))
+    )
+}
+
+/// `/clear`: moves the caller to a fresh root. It commits nothing to the old root, so its seqs
+/// are empty.
+async fn start_new(attached: &mut Attached) -> Reply {
+    match attached.start_new().await {
+        Ok(()) => Reply::Accepted {
+            seqs: RangeInclusive::new(1, 0),
+            outcome: Some(Outcome::NewSession {
+                session_id: Some(attached.session_id()),
+            }),
+        },
+        Err(error) => Reply::Failed {
+            message: error.to_string(),
+        },
+    }
+}
+
+fn reply_message(id: RequestId, reply: Reply) -> ServerMessage {
+    ServerMessage::ok(id, ServerResult::Reply(reply))
+}
+
+fn not_live(id: RequestId) -> ServerMessage {
+    ServerMessage::error(Some(id), RpcError::Server(ServerError::NotLive))
+}
+
+fn hello_first() -> RpcError {
+    RpcError::InvalidRequest("hello must come first".into())
+}
+
+#[cfg(test)]
+mod tests;
