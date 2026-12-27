@@ -17,6 +17,7 @@ pub(super) fn quiet_blocks(
     turn: &AssistantTurn,
     ctx: RenderContext<'_>,
     output: &HashMap<ItemId, LiveOutput>,
+    thinking_clock_secs: Option<i64>,
     code: &mut HighlightCache,
 ) -> Vec<TurnBlock> {
     let blocks = project_assistant_blocks(turn.items(), ctx.thinking_tick, output, markdown::inline, true);
@@ -35,27 +36,35 @@ pub(super) fn quiet_blocks(
                     turn_block(Some(first.item), &first.block, ctx, false)
                 }
             } else {
-                summary(group, ctx)
+                summary(group, ctx, thinking_clock_secs)
             }
         })
         .collect()
 }
 
-fn summary(group: &[ProjectedAssistantBlock], ctx: RenderContext<'_>) -> TurnBlock {
+fn summary(
+    group: &[ProjectedAssistantBlock],
+    ctx: RenderContext<'_>,
+    thinking_clock_secs: Option<i64>,
+) -> TurnBlock {
     let mut thought = false;
     let mut running = false;
     let mut duration = None;
     let mut calls = 0;
     let mut failures = Vec::new();
     for member in group {
-        match member.work {
-            Some(Work::Thinking { .. }) => running = true,
+        let elapsed = match member.work {
+            Some(Work::Thinking { since }) => {
+                running = true;
+                thinking_clock_secs.zip(since).map(|(now, since)| {
+                    let start = chrono::DateTime::<chrono::Utc>::from(since).timestamp();
+                    let seconds = u64::try_from(now.saturating_sub(start)).unwrap_or(0);
+                    Duration::from_secs(seconds)
+                })
+            }
             Some(Work::Thought { elapsed, .. }) => {
                 thought = true;
-                if let Some(elapsed) = elapsed {
-                    let total = duration.get_or_insert(Duration::ZERO);
-                    *total = total.saturating_add(elapsed);
-                }
+                elapsed
             }
             Some(Work::Call(status)) => {
                 calls += 1;
@@ -78,8 +87,13 @@ fn summary(group: &[ProjectedAssistantBlock], ctx: RenderContext<'_>) -> TurnBlo
                     };
                     failures.push(line(gutter, format!("{name} {label}"), ctx.theme.badge_bad));
                 }
+                None
             }
             None => unreachable!("answers and questions are outside Work Groups"),
+        };
+        if let Some(elapsed) = elapsed {
+            let total = duration.get_or_insert(Duration::ZERO);
+            *total = total.saturating_add(elapsed);
         }
     }
 
