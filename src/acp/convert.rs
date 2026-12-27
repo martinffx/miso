@@ -30,13 +30,13 @@ use text::{escaped, fenced};
 pub(in crate::acp) use trust::{trust_answer, trust_form};
 
 use crate::agent::definitions::AgentCatalog;
-use crate::agent::file_reference::{is_agent_reference, normalize_path};
 use crate::agent::shell::ShellOutputChunk;
 use crate::agent::todo::{TodoItem, TodoStatus};
 use crate::agent::types::{SessionUsage, ToolItem, ToolItemStatus, ToolKind};
 use crate::command::registry::{RecognizedSlash, SlashCommandId, lookup, recognize};
 use crate::skills::{Skill, SkillCatalog};
 use crate::tool::context::ToolProgress;
+use miso_core::file_path::{is_agent_reference, normalize_path};
 
 /// The longest title, in characters.
 const TITLE_CHARS: usize = 80;

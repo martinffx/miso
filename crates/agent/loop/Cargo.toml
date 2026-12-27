@@ -1,0 +1,50 @@
+[package]
+name = "miso-agent"
+version.workspace = true
+edition.workspace = true
+description = "Miso's Agent: the loop, its Subagents and the one way to start a root."
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+test-support = [
+    "dep:async-stream",
+    "dep:miso-client",
+    "dep:tempfile",
+    "miso-client/test-support",
+    "miso-core/test-support",
+    "miso-session/test-support",
+    "miso-tools/test-support",
+]
+
+[dependencies]
+async-stream = { version = "0.3", optional = true }
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+futures = "0.3"
+miso-client = { path = "../../daemon/client", optional = true }
+miso-core = { path = "../../core" }
+miso-session = { path = "../session" }
+miso-tools = { path = "../tools" }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+tempfile = { version = "3.14", optional = true }
+tokio = { version = "1.44", features = ["macros", "rt", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+tracing = "0.1"
+uuid = { version = "1.15", features = ["v4", "serde"] }
+
+[dev-dependencies]
+async-stream = "0.3"
+miso-client = { path = "../../daemon/client", features = ["test-support"] }
+miso-core = { path = "../../core", features = ["test-support"] }
+miso-provider-claude = { path = "../../provider/claude", features = ["test-support"] }
+miso-session = { path = "../session", features = ["test-support"] }
+miso-tools = { path = "../tools", features = ["test-support"] }
+tempfile = "3.14"
+toml = "1.2"
+tokio = { version = "1.44", features = ["net", "rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

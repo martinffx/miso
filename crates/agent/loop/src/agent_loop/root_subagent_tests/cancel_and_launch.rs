@@ -1,0 +1,344 @@
+use super::*;
+use futures::StreamExt;
+use miso_core::provider::types::ProviderEvent;
+use miso_core::types::Turn;
+use std::pin::Pin;
+
+/// The root's first call always spawns a child and (for the `idle` case)
+/// also calls `root_hold`, which keeps the turn `AwaitingToolResponse`. The
+/// second call, when reached, is either stalled inside `stream()` itself
+/// (`startup`) or handed to the test as a live channel (`stream`).
+struct RootScript {
+    calls: AtomicUsize,
+    hold_root: bool,
+    stall_second_call: bool,
+    second_call_started: Arc<tokio::sync::Notify>,
+    continuations: mpsc::UnboundedSender<mpsc::UnboundedSender<ProviderEvent>>,
+}
+impl Provider for RootScript {
+    async fn stream(
+        &self,
+        _: &miso_core::provider::types::CallScope,
+        _: &PromptProjection,
+        _: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
+        if call == 1 && self.stall_second_call {
+            self.second_call_started.notify_one();
+            return futures::future::pending().await;
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        if call == 0 {
+            let _ = tx.send(ProviderEvent::ToolCallStarted {
+                item_id: "spawn-item".into(),
+                call_id: "spawn-call".into(),
+                name: "subagent".into(),
+            });
+            let _ = tx.send(ProviderEvent::ToolCallArgumentsDone {
+                item_id: "spawn-item".into(),
+                arguments: r#"{"action":"start","description":"inspection","prompt":"inspect"}"#
+                    .into(),
+            });
+            if self.hold_root {
+                let _ = tx.send(ProviderEvent::ToolCallStarted {
+                    item_id: "root-hold-item".into(),
+                    call_id: "root-hold-call".into(),
+                    name: "root_hold".into(),
+                });
+                let _ = tx.send(ProviderEvent::ToolCallArgumentsDone {
+                    item_id: "root-hold-item".into(),
+                    arguments: "{}".into(),
+                });
+            }
+            let _ = tx.send(ProviderEvent::Done {
+                stop_reason: StopReason::EndTurn,
+            });
+        } else {
+            let _ = self.continuations.send(tx.clone());
+        }
+        Box::pin(futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (event, rx))
+        }))
+    }
+}
+
+/// The child's only call starts `child_hold` and then leaves the turn open.
+struct ChildScript {
+    calls: AtomicUsize,
+    launched: mpsc::UnboundedSender<uuid::Uuid>,
+}
+impl Provider for ChildScript {
+    async fn stream(
+        &self,
+        scope: &miso_core::provider::types::CallScope,
+        _: &PromptProjection,
+        _: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            let _ = self.launched.send(scope.session_id);
+            return Box::pin(
+                futures::stream::iter(vec![
+                    ProviderEvent::ToolCallStarted {
+                        item_id: "child-hold-item".into(),
+                        call_id: "child-hold-call".into(),
+                        name: "child_hold".into(),
+                    },
+                    ProviderEvent::ToolCallArgumentsDone {
+                        item_id: "child-hold-item".into(),
+                        arguments: "{}".into(),
+                    },
+                ])
+                .chain(futures::stream::pending()),
+            );
+        }
+        Box::pin(futures::stream::pending())
+    }
+}
+
+/// A Cancel must, at each of the 3 sites it arrives (idle, startup and mid-stream), signal
+/// children, drain the root's own scheduler, persist the root, and only then drain the
+/// children, in that order.
+#[tokio::test]
+async fn cancel_signals_drains_persists_then_drains_children() {
+    for case in ["idle", "startup", "stream"] {
+        let root_hold = Arc::new(HoldTool::new("root_hold"));
+        let child_hold = Arc::new(HoldTool::new("child_hold"));
+        let (continuations_tx, mut continuations) = mpsc::unbounded_channel();
+        let second_call_started = Arc::new(tokio::sync::Notify::new());
+        let root_provider = RootScript {
+            calls: AtomicUsize::new(0),
+            hold_root: case == "idle",
+            stall_second_call: case == "startup",
+            second_call_started: second_call_started.clone(),
+            continuations: continuations_tx,
+        };
+        let (launched_tx, mut launched) = mpsc::unbounded_channel();
+        let child_provider = Arc::new(ChildScript {
+            calls: AtomicUsize::new(0),
+            launched: launched_tx,
+        });
+
+        let tools: Vec<Arc<dyn miso_core::tool::Tool>> = vec![
+            root_hold.clone() as Arc<dyn miso_core::tool::Tool>,
+            child_hold.clone() as Arc<dyn miso_core::tool::Tool>,
+        ];
+        let mut harness = LoopHarness::root(root_provider, child_provider, tools);
+        let root = harness.root;
+
+        harness.send(Action::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "delegate".into(),
+        });
+
+        let child = tokio::time::timeout(std::time::Duration::from_secs(2), launched.recv())
+            .await
+            .unwrap()
+            .expect("child provider must be invoked");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            child_hold.entered.notified(),
+        )
+        .await
+        .unwrap();
+
+        // Establish the code site this case targets before cancelling,
+        // so the command can't race an earlier or later site into handling it.
+        match case {
+            "idle" => {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    root_hold.entered.notified(),
+                )
+                .await
+                .unwrap();
+            }
+            "startup" => {
+                tokio::time::timeout(
+                    std::time::Duration::from_secs(2),
+                    second_call_started.notified(),
+                )
+                .await
+                .unwrap();
+            }
+            "stream" => {
+                let stream_tx =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), continuations.recv())
+                        .await
+                        .unwrap()
+                        .expect("root must start a second call");
+                stream_tx
+                    .send(ProviderEvent::TextDelta("still working".into()))
+                    .unwrap();
+                harness
+                    .session_until(|session| session.id() == root
+                            && matches!(session.turns().back().map(|turn| &**turn), Some(Turn::Assistant(turn))
+                                if turn.status() == miso_core::types::TurnStatus::Streaming))
+                    .await;
+            }
+            _ => unreachable!(),
+        }
+
+        harness.send(harness.cancel_action());
+
+        // Signal reaches the child regardless of whether the root's own
+        // scheduler drain has completed: for `idle`, `root_hold` is only
+        // released below, so if this resolves, `cancel_children`
+        // did not wait on `Work::drain` to finish first.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            child_hold.signalled.notified(),
+        )
+        .await
+        .unwrap();
+        if case == "idle" {
+            root_hold.release.notify_one();
+        }
+
+        // Persist (root turn Interrupted) must land before `drain_children`
+        // completes (child still unsettled).
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let interrupted = matches!(
+                harness.record(root).await.turns().back().map(|turn| &**turn),
+                Some(Turn::Assistant(turn))
+                    if turn.status() == miso_core::types::TurnStatus::Interrupted
+            );
+            if interrupted {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "root was never persisted as interrupted ({case})"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            harness
+                .record(child)
+                .await
+                .delegation()
+                .unwrap()
+                .outcome()
+                .cloned()
+                .is_none(),
+            "child settled before the root's persist ({case})"
+        );
+
+        if case == "idle" {
+            let root_hold_status = harness
+                .record(root)
+                .await
+                .turns()
+                .iter()
+                .map(|turn| &**turn)
+                .find_map(|turn| match turn {
+                    Turn::Assistant(assistant) => {
+                        assistant.items().iter().find_map(|item| match &**item {
+                            miso_core::types::Item::Tool(tool) if tool.name() == "root_hold" => {
+                                Some(tool.status())
+                            }
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                });
+            assert_eq!(
+                root_hold_status,
+                Some(miso_core::types::ToolItemStatus::Completed),
+                "a cooperative root tool settles Completed, not Interrupted"
+            );
+        }
+
+        child_hold.release.notify_one();
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !matches!(
+            harness.record(child).await.delegation().unwrap().outcome(),
+            Some(RunOutcome::Cancelled { .. })
+        ) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the child never settled as cancelled ({case})"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        harness.send_command(Command::Shutdown);
+        harness.run_ended().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn delegated_session_refuses_a_subagent_coordinator() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
+    let child = terminal_child(
+        uuid::Uuid::new_v4(),
+        RunOutcome::Completed {
+            response: "done".into(),
+        },
+    );
+    let runtime = LiveSession::start_child(store.clone(), child.clone()).unwrap();
+    let catalog = Arc::new(AgentCatalog::default());
+    let children = RootSubagents::new({
+        SubagentCoordinator::start_with(
+            CoordinatorConfig {
+                env: miso_core::project::ClientEnv::default(),
+                models: miso_core::model_catalog::ModelCatalog::empty(),
+                delegating_session_id: child.id(),
+                store: store.clone(),
+                catalog: Arc::new(AgentCatalog::default()),
+                limits: ToolLimits::default(),
+                admission: miso_tools::SharedAdmission::new(NonZeroUsize::new(1).unwrap()),
+                max_concurrent: 1,
+                shell_rules: miso_core::shell_permissions::ShellPermissions::prompt_always(),
+                auto_approval: None,
+            },
+            |_| async { Ok(Arc::new(RootProvider(AtomicUsize::new(0), false))) },
+            miso_session::ChildFeeds::default(),
+        )
+    });
+    let (_commands, input) = mpsc::unbounded_channel();
+    let result = run_agent_loop(LoopConfig {
+        wiring: LoopWiring {
+            catalog: Some(catalog),
+            subagents: Some(children),
+            ..LoopWiring::default()
+        },
+        ..LoopConfig::new(
+            input,
+            RootProvider(AtomicUsize::new(0), false),
+            runtime,
+            Arc::new(ToolRegistry::default()),
+        )
+    })
+    .await;
+    assert!(matches!(result, Err(AgentError::Config(_))));
+}
+
+#[tokio::test]
+async fn child_launch_records_the_provider_it_was_asked_for() {
+    let (launched, mut launches) = mpsc::unbounded_channel();
+    let model = miso_core::config::ModelId::from_legacy(
+        miso_core::config::ProviderId::new("openrouter").unwrap(),
+        "openai/gpt-5.5",
+    );
+    let harness = LoopHarness::root_on_model(
+        model,
+        RootProvider(AtomicUsize::new(0), false),
+        Arc::new(ChildProvider(launched)),
+    );
+    harness.send(Action::SubmitComposer {
+        submission_id: uuid::Uuid::new_v4(),
+        text: "delegate".into(),
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(3), launches.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        harness.requested_providers(),
+        vec!["openrouter".to_string()]
+    );
+}

@@ -1,4 +1,4 @@
-use miso::agent::live_session::StartupSessionMode;
+use miso_session::StartupSessionMode;
 use std::sync::Mutex;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{
