@@ -8,7 +8,8 @@ The miso binary contains the syntax grammars and themes that the
 Copyright (c) 2018-2021 bat-developers (https://github.com/sharkdp/bat).
 
 bat is made available under the terms of either the MIT License or the Apache
-License 2.0, at your option.
+License 2.0, at your option. Miso uses it under the Apache License 2.0, whose text is in
+LICENSE-CODEX.
 
 The notices below are the ones `two-face` ships for the grammars and themes whose licences require
 acknowledgement, followed by those of `two-face` and `syntect`. Files with the same text are listed

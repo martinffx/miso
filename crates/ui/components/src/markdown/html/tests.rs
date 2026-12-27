@@ -1,5 +1,5 @@
-//! Codex's `clipboard_html_tests.rs` at commit 52baeae2e1 (Apache-2.0, see `LICENSE-CODEX`). A
-//! link that is not to the web is its label alone.
+//! Codex's `clipboard_html_tests.rs` at commit 52baeae2e1 (Apache-2.0, see `LICENSE-CODEX`).
+//! Modified for Miso: a link that is not to the web is its label alone.
 
 use super::render_html;
 
