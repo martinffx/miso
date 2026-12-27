@@ -102,7 +102,7 @@ impl Tool for EditTool {
         let mut gate = GateRequest::new(json!(arguments));
         gate.exclusive_resource = Some(path.mutation_key().to_path_buf());
         context.permission(gate).await?;
-        let cancellation = context.cancellation.clone();
+        let cancellation = context.cancellation().clone();
         let (source_bytes, result_bytes) = (self.source_bytes, self.result_bytes);
         tokio::task::spawn_blocking(move || {
             edit_file_with_cancellation(

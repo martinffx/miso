@@ -442,7 +442,7 @@ impl Tool for HeldTool {
         mut context: ToolContext,
     ) -> Result<ToolOutput, ToolError> {
         context.permission(GateRequest::new(arguments)).await?;
-        context.cancellation.begin_commit()?;
+        context.cancellation().begin_commit()?;
         self.entered.notify_one();
         self.release.notified().await;
         Ok("committed".into())

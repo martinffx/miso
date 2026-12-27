@@ -90,7 +90,7 @@ impl Tool for SkillTool {
             .await?;
         let base_directory = skill.base_directory().to_path_buf();
         let source_bytes = self.source_bytes;
-        let cancellation = context.cancellation.clone();
+        let cancellation = context.cancellation().clone();
         let output = tokio::task::spawn_blocking(move || {
             cancellation.check().map_err(ToolError::from)?;
             let source = read_skill_source(&base_directory, source_bytes)

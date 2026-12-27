@@ -181,7 +181,7 @@ impl Tool for ShellTool {
             &input,
             &self.workspace_root,
             command,
-            context.cancellation.token(),
+            context.cancellation().token(),
             Some(output),
             &self.limits,
         );

@@ -85,7 +85,7 @@ impl Tool for WriteTool {
         let mut gate = GateRequest::new(json!(arguments));
         gate.exclusive_resource = Some(path.mutation_key().to_path_buf());
         context.permission(gate).await?;
-        let cancellation = context.cancellation.clone();
+        let cancellation = context.cancellation().clone();
         tokio::task::spawn_blocking(move || {
             write_file_with_cancellation(&arguments, &path, &cancellation).map(ToolOutput::from)
         })
