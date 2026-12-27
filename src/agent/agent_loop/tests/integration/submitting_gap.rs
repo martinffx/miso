@@ -1,7 +1,8 @@
 use super::common::*;
+use crate::agent::command::Command;
 use crate::agent::live_session::StartupSessionMode;
 use crate::agent::projection::{PromptProjection, PromptTurn};
-use crate::agent::protocol::{Action, Command};
+use crate::agent::protocol::Action;
 use crate::agent::types::apply_settings;
 use crate::agent::types::{CallSettings, TurnStatus, UserTurnStatus};
 use crate::config::ToolLimits;

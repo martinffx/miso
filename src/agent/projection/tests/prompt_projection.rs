@@ -194,7 +194,10 @@ fn projection_preserves_skills_limits_and_current_todos_together() {
         &PromptMode::new("code", "Code", "instructions").unwrap(),
         &InstructionSet::default(),
         &session,
-        &test_registry(),
+        test_registry()
+            .eligible_definitions("code")
+            .cloned()
+            .collect(),
         &limits,
     );
     assert_eq!(

@@ -5,8 +5,8 @@
 //! ending and the next call starting. The registry only confirms the decision, under its own
 //! lock.
 use super::provider_call::{CallStage, ProviderCall};
+use crate::agent::command::Command;
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::Command;
 use tokio::sync::{mpsc, watch};
 
 /// The registry's side of a close. It takes the roots lock; if this root's slot is still the live

@@ -4,9 +4,10 @@
 
 use super::*;
 use crate::agent::agent_loop::{LoopConfig, run_agent_loop};
+use crate::agent::command::Command;
 use crate::agent::live_session::attach::{FeedHandle, Start};
 use crate::agent::live_session::{LiveSession, StartupSessionMode};
-use crate::agent::protocol::{Action, Command};
+use crate::agent::protocol::Action;
 use crate::agent::tools::workspace_tools;
 use crate::agent::types::{Item, ReasoningItemStatus, Session, UserTurnStatus};
 use crate::config::ToolLimits;

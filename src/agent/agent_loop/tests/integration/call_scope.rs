@@ -5,10 +5,11 @@ use crate::agent::agent_loop::harness::LoopHarness;
 use crate::agent::agent_loop::provider_switch_tests::{model, switch_to};
 use crate::agent::agent_loop::{LoopWiring, child_task};
 use crate::agent::agent_loop::{ProviderSwitch, RootClose};
-use crate::agent::definitions::ChildSettings;
+use crate::agent::child_settings::ChildSettings;
+use crate::agent::command::Command;
 use crate::agent::live_session::{LiveSession, StartupSessionMode};
 use crate::agent::projection::PromptProjection;
-use crate::agent::protocol::{Action, AgentError, Command};
+use crate::agent::protocol::{Action, AgentError};
 use crate::agent::types::{
     AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, Session,
     TurnStatus,

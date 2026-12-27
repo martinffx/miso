@@ -3,11 +3,12 @@
 
 use super::*;
 use crate::agent::agent_loop::harness::CountingProvider;
+use crate::agent::command::Command;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::SharedReplies;
 use crate::agent::live_session::attach::ChildFeeds;
 use crate::agent::live_session::{LiveSession, StartupSessionMode};
-use crate::agent::protocol::{Command, Message};
+use crate::agent::protocol::Message;
 use crate::agent::subagents::delivery::{Delivery, answered};
 use crate::agent::subagents::{CoordinatorConfig, SpawnRequest};
 use crate::agent::types::UserMessage;

@@ -1,6 +1,7 @@
 use super::*;
+use crate::agent::command::Command;
 use crate::agent::live_session::{LiveSession, SharedReplies, StartupSessionMode};
-use crate::agent::protocol::{Action, Command, Reply, ReplySender};
+use crate::agent::protocol::{Action, Reply, ReplySender};
 use crate::agent::subagents::ChildHandoff;
 use crate::agent::types::event::Rejection;
 use crate::project::Project;

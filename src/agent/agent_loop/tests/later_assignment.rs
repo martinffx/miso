@@ -6,7 +6,7 @@ use super::harness::follower::Follower;
 use super::harness::{ChannelProvider, HoldTool, RootCommands, root_channel, seed};
 use super::*;
 use crate::agent::agent_loop::queue_message;
-use crate::agent::definitions::ChildSettings;
+use crate::agent::child_settings::ChildSettings;
 use crate::agent::live_session::StartupSessionMode;
 use crate::agent::projection::PromptProjection;
 use crate::agent::protocol::{Message, Sender};

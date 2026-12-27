@@ -7,8 +7,9 @@ use super::{
     CallStage, LoopEnv, LoopRole, LoopState, Next, Provider, activate_session_rules, config_saves,
     review_outcomes,
 };
+use crate::agent::command::Command;
 use crate::agent::live_session::LiveSession;
-use crate::agent::protocol::{AgentError, Command};
+use crate::agent::protocol::AgentError;
 use crate::agent::reload::RootReload;
 use crate::agent::shell_permissions::{LoopRules, ShellPermissions};
 use crate::agent::subagents::CoordinatorUpdate;

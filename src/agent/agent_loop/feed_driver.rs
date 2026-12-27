@@ -5,9 +5,10 @@
 
 use super::harness::LoopHarness;
 use super::root_subagent_tests::CompletingChild;
+use crate::agent::command::Command;
 use crate::agent::live_session::attach::{Attachment, Start};
 use crate::agent::projection::PromptProjection;
-use crate::agent::protocol::{Action, Command, Reply, ReplySender, RequestId};
+use crate::agent::protocol::{Action, Reply, ReplySender, RequestId};
 use crate::agent::types::{CallSettings, LiveChange};
 use crate::protocol::{Snapshot, Update};
 use crate::provider::trait_def::Provider;

@@ -6,6 +6,7 @@
 
 use super::policy::{MAX_LINKS, ProtectedPaths, common_dir, gitdir_target};
 use crate::git_command::output_with_timeout;
+use crate::miso_core::protected_paths::read_link_file;
 use crate::project::ClientEnv;
 use std::ffi::OsString;
 use std::io::ErrorKind;
@@ -155,13 +156,6 @@ fn linked(common: &Path, git_dir: &Path) -> Option<Checkout> {
         dir,
         git_dir: git_dir.to_path_buf(),
     })
-}
-
-/// The path in a regular file of one line; anything else (a FIFO would block) is none.
-pub(super) fn read_link_file(file: &Path) -> Option<PathBuf> {
-    std::fs::metadata(file).ok()?.is_file().then_some(())?;
-    let text = std::fs::read_to_string(file).ok()?;
-    Some(PathBuf::from(text.trim()))
 }
 
 /// Whether `dir` is `home` or holds it, compared as files so no spelling of a path slips by.

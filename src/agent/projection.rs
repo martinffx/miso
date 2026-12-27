@@ -9,6 +9,7 @@ use crate::instructions::InstructionSet;
 use crate::miso_core::file_path::normalize_path;
 use crate::miso_core::tool::{ReadArguments, ToolDefinition};
 use crate::prompt::{PromptMode, SystemContext};
+#[cfg(test)]
 use crate::tool::ToolRegistry;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,7 +155,7 @@ pub fn prompt_projection_for_pending_call_with_instructions(
         mode,
         instructions,
         session,
-        registry,
+        registry.eligible_definitions(mode.id()).cloned().collect(),
         &ToolLimits::default(),
     )
 }
@@ -163,7 +164,7 @@ pub fn prompt_projection_with_limits(
     mode: &PromptMode,
     instructions: &InstructionSet,
     session: &Session,
-    registry: &ToolRegistry,
+    tool_definitions: Vec<ToolDefinition>,
     limits: &ToolLimits,
 ) -> PromptProjection {
     let system_context =
@@ -176,7 +177,7 @@ pub fn prompt_projection_with_limits(
     .with_runtime_context(RuntimeContext {
         todos: session.todos().iter().cloned().collect(),
     })
-    .with_tool_definitions(registry.eligible_definitions(mode.id()).cloned().collect())
+    .with_tool_definitions(tool_definitions)
 }
 
 #[cfg(test)]

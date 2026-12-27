@@ -3,10 +3,12 @@ mod launch;
 mod state;
 
 use crate::agent::agent_loop::ChildAutoApproval;
+use crate::agent::child_settings::ResolveDefinition;
+use crate::agent::command::Command;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::SharedReplies;
 use crate::agent::live_session::attach::ChildFeeds;
-use crate::agent::protocol::{Action, AgentError, Command, Message, ReplySender, RequestId};
+use crate::agent::protocol::{Action, AgentError, Message, ReplySender, RequestId};
 use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{

@@ -1,9 +1,6 @@
-use crate::agent::types::{AgentColor, CallSettings, Effort};
-use crate::config::{ModelId, ModelSetting, ProviderId, ProviderTable, parse_model_setting};
-use crate::instructions::InstructionSet;
-use crate::prompt::PromptMode;
+use crate::agent::types::{AgentColor, Effort};
+use crate::config::{ModelSetting, ProviderId, ProviderTable, parse_model_setting};
 use crate::skills::read_bounded_regular_file;
-use crate::tool::ToolRegistry;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fs;
@@ -26,14 +23,6 @@ pub struct AgentDefinition {
     pub tools: Option<Vec<String>>,
 }
 
-/// Owned launch snapshot. Conversation history is deliberately not part of resolution.
-pub struct ChildSettings {
-    pub call_settings: CallSettings,
-    pub mode: PromptMode,
-    pub instructions: InstructionSet,
-    pub tools: ToolRegistry,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Frontmatter {
@@ -47,32 +36,6 @@ struct Frontmatter {
 }
 
 impl AgentDefinition {
-    /// Resolve inheritance without IO, preserving the parent's execution ceiling.
-    pub fn resolve(
-        &self,
-        settings: &CallSettings,
-        mode: &PromptMode,
-        instructions: &InstructionSet,
-        tools: &ToolRegistry,
-    ) -> ChildSettings {
-        let model = match &self.model {
-            Some(ModelSetting::Pinned(id)) => id.clone(),
-            Some(ModelSetting::Bare(model)) => {
-                ModelId::from_legacy(settings.model.provider(), model)
-            }
-            None => settings.model.clone(),
-        };
-        ChildSettings {
-            call_settings: CallSettings {
-                model,
-                reasoning_effort: self.reasoning_effort.or(settings.reasoning_effort),
-            },
-            mode: mode.for_child(self.prompt.as_deref()),
-            instructions: instructions.clone(),
-            tools: tools.for_child(mode.id(), self.tools.as_deref()),
-        }
-    }
-
     pub fn parse(name: &str, contents: &str) -> Result<Self, String> {
         let (header, prompt) = crate::skills::split_frontmatter(contents)?;
         let fields: Frontmatter = serde_saphyr::from_str(header).map_err(|err| err.to_string())?;
@@ -304,6 +267,12 @@ impl AgentCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::child_settings::ResolveDefinition;
+    use crate::agent::types::CallSettings;
+    use crate::config::ModelId;
+    use crate::instructions::InstructionSet;
+    use crate::prompt::PromptMode;
+    use crate::tool::ToolRegistry;
     use std::fs;
 
     const TOML: &str = "+++\ndescription = 'Reviews code'\nprovider = 'openrouter'\nmodel = 'some/model'\nreasoning_effort = 'high'\ntools = ['read_file']\n+++\nReview carefully.\n";

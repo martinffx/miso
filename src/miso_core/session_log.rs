@@ -2,7 +2,7 @@
 //! `session_store`.
 
 use crate::agent::protocol::RequestId;
-use crate::agent::types::event::{LiveDelta, SessionEvent};
+use crate::agent::types::event::{DraftUpdate, LiveDelta, SessionEvent};
 use crate::agent::types::{LiveChange, Session, SessionKind};
 use crate::config::ModelId;
 use chrono::{DateTime, Utc};
@@ -51,6 +51,15 @@ pub(crate) enum SessionUpdate {
     Delta { after_seq: Seq, delta: LiveDelta },
     /// A change to the Session's live state, applied after the line `after_seq`. Never logged.
     Live { after_seq: Seq, change: LiveChange },
+}
+
+impl SessionUpdate {
+    pub(crate) fn from_draft(after_seq: Seq, update: DraftUpdate) -> Self {
+        match update {
+            DraftUpdate::Delta(delta) => Self::Delta { after_seq, delta },
+            DraftUpdate::Live(change) => Self::Live { after_seq, change },
+        }
+    }
 }
 
 /// The Model ID a root Session was last saved with; `None` for a new Session or a record saved

@@ -1,8 +1,9 @@
 //! What the coordinator knows of each Subagent: one state per id, and how a command meets it.
 
 use super::ChildCommand;
+use crate::agent::command::Command;
 use crate::agent::live_session::SharedReplies;
-use crate::agent::protocol::{Action, Command, Message, ReplySender};
+use crate::agent::protocol::{Action, Message, ReplySender};
 use crate::agent::types::RunOutcome;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};

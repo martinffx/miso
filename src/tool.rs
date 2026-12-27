@@ -4,15 +4,15 @@ mod edit;
 mod read;
 mod scheduler;
 mod skill;
-mod workspace;
 mod write;
 
-use crate::agent::tools::sandbox::policy::ProtectedPaths;
+use crate::miso_core::protected_paths::ProtectedPaths;
 pub use crate::miso_core::tool::{
     ApprovalRequest, ApprovalSubject, GateRequest, McpApproval, ShellApproval, Tool, ToolContext,
     ToolDefinition, ToolEligibility, ToolError, ToolOutput, ToolResult, ToolScope, ToolStatus,
 };
 pub(crate) use crate::miso_core::tool::{ReadArguments, ToolFailure};
+pub(crate) use crate::miso_core::workspace::{ResolvedPath, WorkspaceResolver};
 pub use catalog::{ToolRegistry, ToolRegistryError};
 pub use edit::EditTool;
 pub use read::ReadTool;
@@ -20,7 +20,6 @@ pub(crate) use scheduler::{
     Scheduler, SchedulerEvent, SharedAdmission, ToolCancellation, ToolInvocation,
 };
 pub use skill::SkillTool;
-pub(crate) use workspace::{ResolvedPath, WorkspaceResolver};
 pub use write::WriteTool;
 
 #[cfg(test)]

@@ -379,15 +379,6 @@ impl LiveSession {
     }
 }
 
-impl SessionUpdate {
-    fn from_draft(after_seq: Seq, update: DraftUpdate) -> Self {
-        match update {
-            DraftUpdate::Delta(delta) => Self::Delta { after_seq, delta },
-            DraftUpdate::Live(change) => Self::Live { after_seq, change },
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

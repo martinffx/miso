@@ -1,6 +1,7 @@
 use super::common::*;
+use crate::agent::command::Command;
 use crate::agent::live_session::StartupSessionMode;
-use crate::agent::protocol::{Action, Command};
+use crate::agent::protocol::Action;
 use crate::agent::types::ToolItemStatus;
 use crate::config::ToolLimits;
 use crate::prompt::{PromptMode, PromptModeRegistry};

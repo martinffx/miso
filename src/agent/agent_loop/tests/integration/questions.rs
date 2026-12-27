@@ -1,9 +1,10 @@
 //! Questions wait in the session: the agent records a completed `question` call as asked, the
 //! user's reply settles it, and every assertion here reads commands in and snapshots out.
 use super::common::*;
+use crate::agent::command::Command;
 use crate::agent::live_session::StartupSessionMode;
 use crate::agent::projection::PromptTurn;
-use crate::agent::protocol::{Action, Command, Decision, QuestionId, QuestionResponse};
+use crate::agent::protocol::{Action, Decision, QuestionId, QuestionResponse};
 use crate::agent::question::QuestionReply;
 use crate::agent::types::{Session, ToolItemStatus, TurnStatus};
 use crate::config::ToolLimits;

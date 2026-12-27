@@ -1,5 +1,5 @@
-use crate::agent::tools::sandbox::policy::ProtectedPaths;
 use crate::config::ToolLimits;
+use crate::miso_core::protected_paths::ProtectedPaths;
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
     ToolScope, WorkspaceResolver,

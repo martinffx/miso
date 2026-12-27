@@ -152,7 +152,7 @@ impl AutoChild {
         );
         let (hold, reg) = hold_registry();
         let (commands, rx) = root_channel(runtime.session().id());
-        let settings = crate::agent::definitions::ChildSettings {
+        let settings = crate::agent::child_settings::ChildSettings {
             call_settings: CallSettings::on_openai(),
             mode: PromptModeRegistry::built_in().get("code").unwrap().clone(),
             instructions: InstructionSet::default(),

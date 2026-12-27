@@ -49,8 +49,9 @@ use uuid::Uuid;
 
 use self::follow::Follow;
 use super::sessions::{Attached, OpenError, SessionRegistry};
+use crate::agent::command::Command;
 use crate::agent::command::submission::{ResolvedSubmission, resolve_submission};
-use crate::agent::protocol::{Action, Builtin, Command, Outcome, Reply, ReplySender, RequestId};
+use crate::agent::protocol::{Action, Builtin, Outcome, Reply, ReplySender, RequestId};
 use crate::file_search::{FileReferenceSearchOptions, discover_file_references};
 use crate::git_snapshot::{self, GitSnapshot};
 use crate::project::ClientEnv;

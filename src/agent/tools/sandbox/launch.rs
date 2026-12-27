@@ -1,7 +1,7 @@
 //! The Sandbox a Session's Shell Tool runs under, and how a call's `Run` becomes a command.
 
 use super::plan::{Availability, Backend, Run, plan_call};
-use super::policy::{ProtectedPaths, SandboxPolicy, scrub_env};
+use super::policy::{ProtectedPaths, SandboxPolicy, protected_paths_for_file_tools, scrub_env};
 use super::seatbelt::NonUtf8Path;
 use super::{bwrap, seatbelt};
 use crate::agent::shell::{Containment, ShellParseError};
@@ -58,7 +58,7 @@ impl ShellSandbox {
             Self::Active { policy, .. } if policy.trust() == DirectoryTrust::Trusted => {
                 policy.protected().clone()
             }
-            _ => ProtectedPaths::for_file_tools(root, env),
+            _ => protected_paths_for_file_tools(root, env),
         }
     }
 
