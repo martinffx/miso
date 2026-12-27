@@ -65,6 +65,7 @@ fn session_serde_omits_runtime_settings() {
     let base = Utc::now();
     let session = Session {
         kind: SessionKind::root(),
+        active_plan: None,
         todos: imbl::Vector::new(),
         usage: SessionUsage::default(),
         id: Uuid::new_v4(),

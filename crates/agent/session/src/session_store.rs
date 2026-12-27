@@ -6,7 +6,7 @@ use serde_json::Error as SerdeError;
 #[cfg(test)]
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -179,6 +179,10 @@ impl SessionStore {
 
     pub fn origin(&self) -> &SessionOrigin {
         &self.origin
+    }
+
+    pub fn plan_file(&self, home: &Path) -> io::Result<crate::PlanFile> {
+        crate::PlanFile::new(home, self.project.key())
     }
 
     pub fn project_branch(&self) -> Option<&str> {

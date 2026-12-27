@@ -20,6 +20,8 @@ pub struct RawSession {
     kind: SessionKind,
     id: Uuid,
     #[serde(default)]
+    active_plan: Option<super::ActivePlan>,
+    #[serde(default)]
     todos: imbl::Vector<crate::todo::TodoItem>,
     #[serde(default)]
     usage: SessionUsage,
@@ -35,6 +37,7 @@ impl TryFrom<RawSession> for Session {
         let RawSession {
             kind,
             id,
+            active_plan,
             todos,
             usage,
             turns,
@@ -43,6 +46,7 @@ impl TryFrom<RawSession> for Session {
         let session = Session {
             kind,
             id,
+            active_plan,
             todos,
             usage,
             turns,
@@ -60,6 +64,7 @@ impl TryFrom<RawSession> for Session {
 struct DurableParts<'a> {
     kind: &'a SessionKind,
     id: Uuid,
+    active_plan: &'a Option<super::ActivePlan>,
     todos: &'a imbl::Vector<crate::todo::TodoItem>,
     usage: &'a SessionUsage,
     turns: &'a imbl::Vector<Arc<Turn>>,
@@ -105,6 +110,7 @@ impl Session {
         Session {
             kind: parts.kind.clone(),
             id: parts.id,
+            active_plan: parts.active_plan.clone(),
             todos: parts.todos.clone(),
             usage: parts.usage.clone(),
             turns,
@@ -120,6 +126,7 @@ impl Session {
         let Session {
             kind,
             id,
+            active_plan,
             todos,
             usage,
             turns,
@@ -135,6 +142,7 @@ impl Session {
         DurableParts {
             kind,
             id: *id,
+            active_plan,
             todos,
             usage,
             turns,

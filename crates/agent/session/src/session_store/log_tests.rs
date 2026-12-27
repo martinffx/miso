@@ -968,3 +968,28 @@ fn an_older_writer_failure_never_overwrites_a_newer_unread_one() {
         "the older writer must not overwrite the newer failure"
     );
 }
+
+#[test]
+fn active_plan_replays_and_clears() {
+    use miso_core::identity::Same;
+    use miso_core::types::ActivePlan;
+    let f = fixture();
+    let (mut log, _) = open(&f.path);
+    let initial = seed();
+    let active = ActivePlan::try_from("cozy-tofu-test.md".to_string()).unwrap();
+    let mut events = vec![created(&initial)];
+    events.extend_from_slice(initial.set_active_plan(Some(active.clone())).events());
+    log.append(None, events).unwrap();
+    log.flush().unwrap();
+    drop(log);
+    let (mut log, resumed) = open(&f.path);
+    let resumed = resumed.unwrap();
+    assert!(!initial.same(&resumed));
+    assert_eq!(resumed.active_plan(), Some(&active));
+    assert_eq!(resumed.logged_snapshot().active_plan(), Some(&active));
+    log.append(None, resumed.set_active_plan(None).events().to_vec())
+        .unwrap();
+    log.flush().unwrap();
+    drop(log);
+    assert!(open(&f.path).1.unwrap().active_plan().is_none());
+}

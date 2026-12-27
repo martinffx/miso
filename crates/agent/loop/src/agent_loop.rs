@@ -617,7 +617,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                         }
                     }
                     CallEvent::Event(maybe_event) => {
-                        let outcome = state.call.apply_with_plan(live, maybe_event, |live, calls| plan::drain(live, &mut state.choice, calls))?;
+                        let outcome = state.call.apply_with_plan(live, maybe_event, |live, calls| plan::drain(live, &mut state.choice, calls, &state.scope.env))?;
                         if let LoopRole::Child(child_run) = &mut *role {
                             child_run.observe(&outcome);
                         }

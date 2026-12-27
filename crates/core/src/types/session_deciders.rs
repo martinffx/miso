@@ -320,6 +320,15 @@ impl Session {
         Ok(Decided::new((), events))
     }
 
+    pub fn set_active_plan(&self, plan: Option<super::ActivePlan>) -> Decided<()> {
+        let events = if self.active_plan == plan {
+            Vec::new()
+        } else {
+            vec![SessionEvent::SessionSet(SessionField::ActivePlan(plan))]
+        };
+        Decided::new((), events)
+    }
+
     /// Replaces the checklist wholesale, refusing an invalid one (blank or oversized content, too
     /// many items, more than one `in_progress`) and deciding nothing for it.
     pub fn replace_todos(&self, todos: Vec<TodoItem>) -> Result<Decided<()>, ApplyError> {

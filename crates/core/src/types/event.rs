@@ -86,6 +86,7 @@ pub enum SessionEvent {
 /// The Session-level fields an event can set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionField {
+    ActivePlan(Option<super::ActivePlan>),
     Todos(imbl::Vector<TodoItem>),
     /// Root only.
     ShellRules(ShellRules),
@@ -623,6 +624,7 @@ impl Session {
     fn with_field_set(&self, field: &SessionField) -> Result<Session, ApplyError> {
         let mut next = self.clone();
         match field {
+            SessionField::ActivePlan(plan) => next.active_plan = plan.clone(),
             SessionField::Todos(todos) => next.todos = todos.clone(),
             SessionField::Restorations(restorations) => {
                 next.intake.pending_restorations = restorations.clone();
