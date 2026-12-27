@@ -77,3 +77,39 @@
 - **Answer** — Retain the existing test-only layout identity checks alongside frame assertions.
 - **Why** — Matching text can hide a rebuild. The public output does not report whether each turn reused its layout.
 - **Source** — `feat/verbose-quite`, review of `91db33ba`.
+
+## T2 — Saved defaults in a file with invalid verbosity
+
+- **Answer** — Use the same string-only parser for startup and saved defaults, with Normal as the editor’s fallback.
+- **Why** — An unrelated edit to an already-invalid file could show a table as a valid level.
+- **Source** — `feat/verbose-quite`, follow-up pass.
+
+## T1 and T8 — Describe available detail
+
+- **Answer** — Qualify Quiet in key help and describe optional times, counts and click targets in the guide.
+- **Why** — Scrollback skips Quiet, and some cards have no hidden content.
+- **Source** — `feat/verbose-quite`, follow-up pass.
+
+## T6 — Answered questions are separate from grouping
+
+- **Answer** — Let users open question headers with hidden detail in Normal and Quiet. Preserve the group boundary.
+- **Why** — A completed question ends a Work Group but remains a tool call with an answer.
+- **Source** — `feat/verbose-quite`, follow-up pass.
+
+## T6 — Keep ownership on the last repeated call
+
+- **Answer** — Leave the last call as the owner. Appending a matching call can fold an open run.
+- **Why** — The design chooses the last card. Keeping the run open as it grows requires a different ownership rule.
+- **Source** — `feat/verbose-quite`, follow-up pass.
+
+## T4 — Keep the shared projection
+
+- **Answer** — Leave body construction before grouping in place.
+- **Why** — No measurement showed a regression that would justify another projection path for closed groups.
+- **Source** — `feat/verbose-quite`, follow-up pass.
+
+## T6 — Recompute repeats after filtering empty thoughts
+
+- **Answer** — Keep the second pass when silent thoughts are removed.
+- **Why** — Calls separated by a silent thought become adjacent. The test for opened groups verifies that they fold as in Normal.
+- **Source** — `feat/verbose-quite`, follow-up pass.

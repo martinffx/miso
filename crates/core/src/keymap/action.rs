@@ -108,7 +108,7 @@ const ROWS: &[Row] = &[
     row(
         "verbose.toggle",
         KeyAction::VerboseToggle,
-        "Cycle through quiet, normal and verbose",
+        "Cycle through quiet, normal and verbose (quiet in fullscreen only)",
         &["ctrl+o"],
     ),
     row(

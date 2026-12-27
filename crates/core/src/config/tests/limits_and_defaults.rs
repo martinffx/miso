@@ -94,6 +94,24 @@ fn missing_verbosity_starts_at_normal_in_config_and_on_the_wire() {
 }
 
 #[test]
+fn saving_another_setting_defaults_a_table_shaped_verbosity_to_normal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "verbosity = { quiet = {} }\n").unwrap();
+
+    let saved = edit::save(
+        &path,
+        &Setting::FlushOnExit(true),
+        &ProviderTable::built_in(),
+        &ModelNames::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(saved.flush_on_exit);
+    assert_eq!(saved.verbosity, Verbosity::Normal);
+}
+
+#[test]
 fn fullscreen_is_on_when_nothing_says_otherwise() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");

@@ -529,9 +529,11 @@ keeps your place in the conversation. The choice lasts for this run.
 | `normal` (default) | Thinking text and a line per tool call. Identical calls in a row fold into one line with a count. |
 | `verbose` | Thinking text and each call with its input and output. |
 
+Miso shows thinking time, tool counts, input and output when available.
+
 In [fullscreen](#the-fullscreen-transcript), click any line of a quiet summary
-to see the work below it at normal detail. Click a call's header to show its
-input and output. A header such as `read(a.rs) ×4` opens all four calls.
+to see the work below it at normal detail. If a call has hidden detail, click
+its header to reveal it. A header such as `read(a.rs) ×4` opens all four calls.
 Click any of their headers to fold them again. Click the summary again to
 close the group. Ctrl+O closes everything you opened in both the main and
 Subagent transcripts. In verbose, all calls already show their detail.

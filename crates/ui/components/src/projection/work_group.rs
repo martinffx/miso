@@ -83,8 +83,7 @@ fn draw_members(
         matches!(&previous.block, RenderBlock::ItemCard(card) if card.repeat == Repeat::Folded)
     }) {
         let last = run.last().expect("a run has a last card");
-        let eligible = matches!(last.work, Some(Work::Call(_)))
-            && matches!(&last.block, RenderBlock::ItemCard(card) if hides_detail(card));
+        let eligible = matches!(&last.block, RenderBlock::ItemCard(card) if hides_detail(card));
         let verbosity = if eligible && opened.contains(&Opened::Call(last.item)) {
             Verbosity::Verbose
         } else {
