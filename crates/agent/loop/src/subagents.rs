@@ -403,6 +403,23 @@ impl Drop for SubagentCoordinator {
 fn closed() -> AgentError {
     AgentError::Other("subagent coordinator is closed".into())
 }
+/// Keeps the Subagent a lookup found, unless the coordinator learnt of it while the store was
+/// read. Returns why the store could not say.
+fn remember(
+    states: &mut HashMap<Uuid, SubagentState>,
+    id: Uuid,
+    found: Result<Option<Settled>, String>,
+) -> Option<String> {
+    match found {
+        Ok(Some(settled)) => {
+            states.entry(id).or_insert(SubagentState::Idle(settled));
+            None
+        }
+        Ok(None) => None,
+        Err(error) => Some(error),
+    }
+}
+
 fn unknown() -> AgentError {
     AgentError::Other("unknown child or child belongs to another Session".into())
 }
@@ -525,19 +542,26 @@ async fn coordinate<P: Provider + Send + Sync + 'static>(
                 }
             }
             Some(completion) = lookups.join_next(), if !lookups.is_empty() => {
-                match completion.expect("lookup task panicked") {
-                    Lookup::Stop(id, reply, settled) => {
-                        // Nothing that appeared while the store was read is replaced.
-                        if let Some(settled) = settled { states.entry(id).or_insert(SubagentState::Idle(settled)); }
-                        let _ = reply.send(states.get(&id).map(|state| stop_child(id, state)).ok_or_else(unknown));
+                // A lookup that panicked drops its caller's reply, which tells the caller.
+                let lookup = match completion {
+                    Ok(lookup) => lookup,
+                    Err(error) => {
+                        tracing::error!(%error, "a Subagent lookup failed");
+                        continue;
+                    }
+                };
+                match lookup {
+                    Lookup::Stop(id, reply, found) => {
+                        let error = remember(&mut states, id, found).map_or_else(unknown, AgentError::Other);
+                        let _ = reply.send(states.get(&id).map(|state| stop_child(id, state)).ok_or(error));
                     }
                     Lookup::Deliver(_, _, answer, _) if lifecycle.is_draining() => {
                         answer.refuse(Rejection::ChildNotWaiting);
                     }
-                    Lookup::Deliver(id, message, answer, settled) => {
-                        if let Some(settled) = settled { states.entry(id).or_insert(SubagentState::Idle(settled)); }
+                    Lookup::Deliver(id, message, answer, found) => {
+                        let error = remember(&mut states, id, found);
                         if !states.contains_key(&id) {
-                            answer.refuse(Rejection::UnknownSession);
+                            answer.refuse(error.map_or(Rejection::UnknownSession, Rejection::DeliveryFailed));
                             continue;
                         }
                         let step = deliveries.deliver(&mut states, &wiring.config, id, message, answer);
