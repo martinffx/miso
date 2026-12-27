@@ -76,8 +76,7 @@ fn recover_or_interrupt(live: &mut LiveSession, cause: InterruptCause) -> Result
 
 fn apply_materialization_outcome(
     draft: &mut SessionDraft,
-    materialization: &mut Option<MaterializationCoordinator>,
-    submission: &mut Option<SubmissionId>,
+    materialization: &mut Vec<MaterializationCoordinator>,
     turn_id: TurnId,
     outcome: MaterializationOutcome,
 ) -> Result<(), AgentError> {
@@ -90,9 +89,13 @@ fn apply_materialization_outcome(
         }
         MaterializationOutcome::Rejected(failures) => {
             draft.apply_decider(|s| s.reject_user_turn(turn_id))?;
-            *materialization = None;
             // A turn without a Composer submission (a restored one) is still a batch of its own.
-            let submission_id = submission.take().unwrap_or_else(SubmissionId::new_v4);
+            let submission_id = materialization
+                .iter()
+                .find(|coordinator| coordinator.turn_id() == turn_id)
+                .and_then(|coordinator| coordinator.submission)
+                .unwrap_or_else(SubmissionId::new_v4);
+            materialization.retain(|coordinator| coordinator.turn_id() != turn_id);
             draft.emit(LiveChange::PreparationFailed {
                 submission_id,
                 failures,
@@ -107,9 +110,9 @@ fn apply_materialization_outcome(
 /// cancelled with them, and queues their text for the Composer: one Session update.
 fn restore_unsent_user_turns(
     live: &mut LiveSession,
-    materialization: &mut Option<MaterializationCoordinator>,
+    materialization: &mut Vec<MaterializationCoordinator>,
 ) -> Result<(), AgentError> {
-    *materialization = None;
+    materialization.clear();
     live.change(|draft| {
         draft.apply_certain_decider(Session::restore_unsent_user_turns);
         Ok(())
@@ -143,9 +146,10 @@ fn can_start_provider_call(session: &Session) -> bool {
 /// next provider call may start.
 pub(super) struct Work {
     scheduler: Scheduler,
-    materialization: Option<MaterializationCoordinator>,
-    /// The latest accepted Composer submission, which a preparation failure is reported against.
-    // review-decision: a preparation failure is tagged with the latest accepted submission's id, not a fresh id per batch — design.md's LiveChange contract tags a batch by its submission, which a Client can use to find its own failures. Reconsider if P3 routes failures to their submitter another way, or design.md drops that tag.
+    /// The User Turns loading their files or Skill, oldest first. There is more than one when a User
+    /// Shell Call came between two messages, which then have a turn each.
+    materialization: Vec<MaterializationCoordinator>,
+    /// The Composer submission whose User Turn is being accepted.
     submission: Option<SubmissionId>,
     /// The User Shell Calls in flight, which settle their own Tool Items.
     user_shells: UserShells,
@@ -170,7 +174,7 @@ impl Work {
     pub(super) fn new(scheduler: Scheduler, session: &Session) -> Self {
         Self {
             scheduler,
-            materialization: None,
+            materialization: Vec::new(),
             submission: None,
             user_shells: UserShells::default(),
             start_latch: has_user_turn_start(session),
@@ -242,12 +246,44 @@ impl Work {
         self.start_latch
     }
 
-    /// Whether the loop may start a provider call now. A running User Shell Call holds every
-    /// fresh call, so a prompt typed meanwhile follows its output; a continuation still starts.
+    /// Whether the loop may start a provider call now.
     pub(super) fn may_start(&self, session: &Session) -> bool {
+        self.has_something_to_send(session) && !self.holds_for_a_load(session)
+    }
+
+    /// Whether a call could start but for a message still loading. A running User Shell Call holds
+    /// every fresh call, so a prompt typed meanwhile follows its output; a continuation still
+    /// starts.
+    fn has_something_to_send(&self, session: &Session) -> bool {
         self.start_latch
             && can_start_provider_call(session)
             && (session.has_assistant_continuation_ready() || !self.user_shells.is_running())
+    }
+
+    /// Whether a message waits for one written before it that still loads, so that one call sends
+    /// both, in order.
+    fn holds_for_a_load(&self, session: &Session) -> bool {
+        let loads = |turn_id| {
+            self.materialization
+                .iter()
+                .any(|coordinator| coordinator.turn_id() == turn_id && coordinator.is_loading())
+        };
+        !session.has_active_assistant_turn()
+            && session
+                .turns()
+                .iter()
+                .filter_map(|turn| turn.as_user())
+                .skip_while(|user| {
+                    user.status() != UserTurnStatus::Materializing || !loads(user.id())
+                })
+                .any(|user| {
+                    matches!(
+                        user.status(),
+                        UserTurnStatus::Ready
+                            | UserTurnStatus::Submitting
+                            | UserTurnStatus::Recorded
+                    )
+                })
     }
 
     // --- running ---
@@ -401,7 +437,11 @@ impl Work {
                 Some(SchedulerEvent::Finished {
                     item_id, result, ..
                 }) => {
-                    let Some(coordinator) = self.materialization.as_mut() else {
+                    let Some(coordinator) = self
+                        .materialization
+                        .iter_mut()
+                        .find(|coordinator| coordinator.loads(item_id))
+                    else {
                         return Ok(());
                     };
                     let turn_id = coordinator.turn_id();
@@ -412,12 +452,13 @@ impl Work {
                         apply_materialization_outcome(
                             draft,
                             &mut self.materialization,
-                            &mut self.submission,
                             turn_id,
                             outcome,
                         )
                     })?;
                     self.resync(live.session());
+                    // A command that ended while this turn held the next call is answered now.
+                    self.open_if(self.shell_answer_due && live.session().has_recorded_user_turn());
                     Ok(())
                 }
                 None | Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Progress { .. }) => {
@@ -535,6 +576,12 @@ impl Work {
         }
     }
 
+    fn loader_of(&mut self, turn_id: TurnId) -> Option<&mut MaterializationCoordinator> {
+        self.materialization
+            .iter_mut()
+            .find(|coordinator| coordinator.turn_id() == turn_id)
+    }
+
     /// Starts reading the file references of a User Turn, or marks it ready when it has none, then
     /// re-reads the latch.
     pub(super) fn prepare_user_turn(
@@ -550,29 +597,40 @@ impl Work {
             .user_turn(turn_id)
             .map(|user| user.status())
             .ok_or_else(|| AgentError::Other("preparing user turn is missing".to_string()))?;
+        let submission = self.submission.take();
         if !needs_preparation {
+            // Text that joins a loading turn.
+            if let Some(coordinator) = self.loader_of(turn_id) {
+                coordinator.submission = submission.or(coordinator.submission);
+            }
             if status == UserTurnStatus::Pending {
                 live.change(|draft| draft.apply_decider(|s| s.mark_user_turn_ready(turn_id)))?;
             }
             self.resync(live.session());
             return Ok(());
         }
-        if self
-            .materialization
-            .as_ref()
-            .is_none_or(|coordinator| coordinator.turn_id() != turn_id)
-        {
-            self.materialization = Some(MaterializationCoordinator::new(turn_id));
+        if self.loader_of(turn_id).is_none() {
+            self.materialization
+                .retain(MaterializationCoordinator::is_loading);
+            self.materialization
+                .push(MaterializationCoordinator::new(turn_id));
         }
         let turn = live
             .session()
             .user_turn(turn_id)
             .ok_or_else(|| AgentError::Other("materializing user turn is missing".to_string()))?;
-        let update = self
+        let coordinator = self
             .materialization
-            .as_mut()
-            .expect("materialization coordinator was initialized")
-            .prepare_with_catalog(turn, registry, &env.tool_limits, env.catalog.as_deref());
+            .iter_mut()
+            .find(|coordinator| coordinator.turn_id() == turn_id)
+            .expect("materialization coordinator was initialized");
+        coordinator.submission = submission.or(coordinator.submission);
+        let update = coordinator.prepare_with_catalog(
+            turn,
+            registry,
+            &env.tool_limits,
+            env.catalog.as_deref(),
+        );
         for invocation in update.invocations {
             self.scheduler.admit_user_materialization(invocation);
         }
@@ -595,7 +653,6 @@ impl Work {
                     apply_materialization_outcome(
                         draft,
                         &mut self.materialization,
-                        &mut self.submission,
                         turn_id,
                         MaterializationOutcome::Ready(snapshots),
                     )
@@ -611,7 +668,6 @@ impl Work {
                     apply_materialization_outcome(
                         draft,
                         &mut self.materialization,
-                        &mut self.submission,
                         turn_id,
                         MaterializationOutcome::Rejected(failures),
                     )
@@ -633,28 +689,28 @@ impl Work {
 
     /// A cancelled User Turn load: a root's keeps its text (the turn is removed and restored to
     /// the Composer); a Subagent's stays queued as a Materializing turn for its next Assignment
-    /// to load and send. In-flight reads are discarded: once the coordinator is taken, `drain`
+    /// to load and send. In-flight reads are discarded: once the coordinators are taken, `drain`
     /// cancels them and their `Finished` events are dropped. Returns whether a turn was still
     /// Materializing.
     fn restore_cancelled_materialization(
         &mut self,
         live: &mut LiveSession,
     ) -> Result<bool, AgentError> {
-        let Some(coordinator) = self.materialization.take() else {
-            return Ok(false);
-        };
-        let turn_id = coordinator.turn_id();
-        if !live
-            .session()
-            .user_turn(turn_id)
-            .is_some_and(|user| user.status() == UserTurnStatus::Materializing)
-        {
-            return Ok(false);
-        }
+        let loading: Vec<TurnId> = std::mem::take(&mut self.materialization)
+            .iter()
+            .map(MaterializationCoordinator::turn_id)
+            .filter(|turn_id| {
+                live.session()
+                    .user_turn(*turn_id)
+                    .is_some_and(|user| user.status() == UserTurnStatus::Materializing)
+            })
+            .collect();
         if !self.delegated {
-            live.change(|draft| draft.apply_decider(|s| s.reject_user_turn(turn_id)))?;
+            for turn_id in &loading {
+                live.change(|draft| draft.apply_decider(|s| s.reject_user_turn(*turn_id)))?;
+            }
         }
-        Ok(true)
+        Ok(!loading.is_empty())
     }
 
     /// A Cancel before the model's first Event: main's unsent messages go back to the Composer; a
@@ -705,9 +761,12 @@ impl Work {
                 live.change(|draft| draft.interrupt_assistant_turn(cause));
                 self.after_interrupt(live.session());
             }
-            // The loop holds a call that could start, until a config save settles: stopped like one
-            // whose stream is starting.
-            StopPoint::Cancel(CallStage::Idle) if self.may_start(live.session()) => {
+            // The loop holds a call that could start, until a config save settles or an earlier
+            // message has loaded: stopped like one whose stream is starting.
+            StopPoint::Cancel(CallStage::Idle)
+                if self.has_something_to_send(live.session())
+                    || self.holds_for_a_load(live.session()) =>
+            {
                 self.restore_unsent_messages(live)?;
                 self.drain_for(live, cause).await?;
                 self.close();
@@ -768,7 +827,7 @@ impl Work {
     pub(super) async fn drain(&mut self, live: &mut LiveSession) -> Result<(), AgentError> {
         // Detach before draining: a completed read may still have an undelivered result.
         // Switch and shutdown retain durable Materializing text for activation recovery.
-        self.materialization = None;
+        self.materialization.clear();
         self.scheduler.cancel();
         let mut first_error = None;
         while !self.scheduler.is_idle() {

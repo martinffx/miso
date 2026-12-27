@@ -84,7 +84,7 @@ fn runnable_assignment(session: &Session, handoff: Option<&ChildHandoff>) -> boo
 /// Catalog does not claim, and loading text never shares a User Turn with text that does not:
 /// the loader reads every item of a turn, and a failed load removes the whole turn. A plain
 /// message joins the User Turn open to input, or makes one that is Ready. A loading message
-/// joins the turn that is Materializing, or makes one in the same draft, and closes it to
+/// joins the last turn if that is Materializing, or makes one in the same draft, and closes it to
 /// input. So no Pending turn is ever committed: commit the draft whole.
 pub(crate) fn queue_message(
     draft: &mut SessionDraft,
@@ -126,7 +126,7 @@ fn queue_plain(draft: &mut SessionDraft, text: UserMessage) -> Result<(), AgentE
 }
 
 fn queue_loading(draft: &mut SessionDraft, text: UserMessage) -> Result<TurnId, AgentError> {
-    let turn_id = match draft.session().materializing_user_turn_id() {
+    let turn_id = match draft.session().joinable_materializing_turn_id() {
         Some(turn_id) => {
             *draft.accumulation_mut() = Accumulation::Open(turn_id);
             draft.apply_decider(|s| s.append_to_user_turn(turn_id, text))?;

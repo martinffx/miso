@@ -681,3 +681,74 @@ async fn the_next_assignment_loads_the_kept_message_and_answers_it() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_kept_message_and_newer_plain_text_are_answered_together() {
+    let (_dir, store) = store();
+    let child = answered_once(&store, "first answer").await;
+    stopped_while_loading(&store, child).await;
+
+    let live = restarted_with(&store, child, "newer text");
+    let read = Arc::new(HoldTool::new("read"));
+    let mut tools = ToolRegistry::default();
+    tools
+        .register_all(vec![read.clone() as Arc<dyn miso_core::tool::Tool>])
+        .unwrap();
+    let (provider, prompts) = Script::new(vec![says("both answered")]);
+    let (_commands, task) = run(live, provider, tools);
+    tokio::time::timeout(Duration::from_secs(3), read.entered.notified())
+        .await
+        .unwrap();
+    assert!(prompts.lock().unwrap().is_empty(), "the kept one loads");
+    read.release.notify_one();
+    let ended = ends(task).await;
+
+    assert_eq!(
+        ended.delegation().unwrap().outcome(),
+        Some(&RunOutcome::Completed {
+            response: "both answered".into()
+        })
+    );
+    let prompts = prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 1);
+    let sent = format!("{:?}", prompts[0].turns());
+    let at = |text: &str| sent.find(text).unwrap_or_else(|| panic!("{text}: {sent}"));
+    assert!(at("look at @notes.txt") < at("newer text"));
+}
+
+#[tokio::test]
+async fn a_loading_message_after_plain_text_does_not_go_ahead_of_it() {
+    let (_dir, store) = store();
+    let child = answered_once(&store, "first answer").await;
+    stopped_while_loading(&store, child).await;
+
+    let mut live = restarted_with(&store, child, "newer text");
+    let last = Message {
+        id: Uuid::new_v4(),
+        text: "and @more.txt".into(),
+        from: Sender::User { skill: None },
+    };
+    live.change(|draft| queue_message(draft, &last, None).map(drop).unwrap());
+    let read = Arc::new(HoldTool::new("read"));
+    let mut tools = ToolRegistry::default();
+    tools
+        .register_all(vec![read.clone() as Arc<dyn miso_core::tool::Tool>])
+        .unwrap();
+    let (provider, prompts) = Script::new(vec![says("answered"), says("answered")]);
+    let (_commands, task) = run(live, provider, tools);
+    let released = tokio::spawn(async move {
+        loop {
+            read.release.notify_waiters();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    });
+    ends(task).await;
+    released.abort();
+
+    let prompts = prompts.lock().unwrap();
+    // Its own load may end after the call that sends the first two; the last call holds all three.
+    let sent = format!("{:?}", prompts.last().unwrap().turns());
+    let at = |text: &str| sent.find(text).unwrap_or_else(|| panic!("{text}: {sent}"));
+    assert!(at("look at @notes.txt") < at("newer text"), "{sent}");
+    assert!(at("newer text") < at("and @more.txt"), "{sent}");
+}

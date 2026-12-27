@@ -84,11 +84,11 @@ pub(super) async fn prepare_activated_session(
     if let LoopRole::Child(run) = role {
         run.run_start(env, registry, live, work)?;
     }
+    for turn_id in live.session().materializing_user_turn_ids() {
+        work.prepare_user_turn(env, registry, live, turn_id, true)?;
+    }
     let Some(turn_id) = live.session().pending_user_turn_id() else {
-        return match live.session().materializing_user_turn_id() {
-            Some(turn_id) => work.prepare_user_turn(env, registry, live, turn_id, true),
-            None => Ok(()),
-        };
+        return Ok(());
     };
     live.change(|draft| draft.apply_certain_decider(|s| s.reopen_accumulation(turn_id)));
     let prepare = live.session().user_turn(turn_id).is_some_and(|user| {
