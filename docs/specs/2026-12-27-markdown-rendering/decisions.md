@@ -49,3 +49,9 @@ What the unattended run decided where `plan.json` or `design.md` left a gap or w
 - **Answer:** `escape` is private, and its ten cases are asserted through the copied Markdown. `table_width.rs` uses `joined` and `push_merged` of `projection/logical.rs`. One `delimiter_row` writes a pipe table's alignments.
 - **Why:** The rules name one home for a decision and tests at a module's interface. Behaviour is unchanged.
 - **Source:** Finish review round 1
+
+## f3: the ported table width tests go through the module's interface
+
+- **Answer:** They call `metrics` and `column_widths` only, so `Kind`, `Metrics`' fields, `preferred_floor` and `shrink_columns` are private.
+- **Why:** The user chose it. The restated tests caught 12 of 13 mutations of the algorithm, the ported ones 9.
+- **Source:** the user, 2026-12-27
