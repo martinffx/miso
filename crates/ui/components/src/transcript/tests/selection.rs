@@ -489,3 +489,60 @@ fn holding_stops_at_the_end_without_following() {
     push(&mut session, answer("more"));
     view.assert_top(&session, still, "first 7");
 }
+
+#[test]
+fn a_selection_inside_a_quote_keeps_its_markers() {
+    let mut view = Selecting::new(vec![answer("> quoted **words**\n> > deeper")]);
+    for width in [16, 60] {
+        view.view.width = width;
+        let (from, to) = (view.cell("quoted"), view.after("deeper"));
+
+        assert_eq!(
+            view.copied(from, to, Character),
+            some("> quoted words\n>\n> > deeper"),
+            "width {width}"
+        );
+    }
+}
+
+#[test]
+fn a_selection_across_an_answer_and_a_tool_card_marks_only_the_answer() {
+    let card = call("read", "a*b\\c.rs", ToolItemStatus::Completed, "");
+    let turn = assistant(TurnStatus::Finalized, vec![says("- one\n  - two"), card]);
+    let mut view = Selecting::new(vec![turn]);
+    let header = view.rows().last().unwrap()[4..].to_string();
+    let from = view.cell("one");
+
+    let copied = view.copied(from, (15, 59), Character);
+
+    assert!(header.contains("a*b\\c.rs"), "{header:?}");
+    assert_eq!(copied, some(&format!("- one\n  - two\n\n{header}")));
+}
+
+#[test]
+fn code_alone_copies_as_it_is_written() {
+    let code = "value ** 2 \\n\n  a \\\\ b";
+    let mut view = Selecting::new(vec![answer(&format!(
+        "> ```\n> {}\n> ```",
+        code.replace('\n', "\n> ")
+    ))]);
+    let (from, to) = (view.cell("value"), view.after("b"));
+
+    assert_eq!(view.copied(from, to, Character), some(code));
+}
+
+#[test]
+fn a_user_message_and_a_tool_card_copy_their_asterisks_and_backslashes() {
+    let typed = "**not bold** \\*.rs\n- not a list";
+    let card = call("read", "src\\*.rs", ToolItemStatus::Completed, "");
+    let mut view = Selecting::new(vec![
+        user(typed),
+        assistant(TurnStatus::Finalized, vec![card]),
+    ]);
+    let header = view.rows().last().unwrap()[4..].to_string();
+    let from = view.cell("**not");
+
+    let copied = view.copied(from, (15, 59), Character);
+
+    assert_eq!(copied, some(&format!("{typed}\n\n{header}")));
+}

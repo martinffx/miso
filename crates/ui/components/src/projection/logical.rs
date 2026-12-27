@@ -3,6 +3,7 @@
 
 use super::block::RenderedLine;
 use super::render::{content_width, display_width, wrap_logical_line};
+use crate::markdown::copy::CopyLine;
 use crate::text::wrap_words;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -13,6 +14,7 @@ pub struct LogicalLine {
     pub(crate) content: Content,
     pub(crate) fill: Fill,
     number: Number,
+    pub(crate) copy: Option<CopyLine>,
 }
 
 /// The number that finds a line again at another width.
@@ -89,6 +91,7 @@ impl LogicalLine {
             content,
             fill,
             number: Number::default(),
+            copy: None,
         }
     }
 
