@@ -9,6 +9,7 @@ mod command;
 mod config_saves;
 mod delegated_messages;
 mod mcp_servers;
+mod plan;
 mod prompt_decisions;
 mod provider_call;
 mod reload;
@@ -616,7 +617,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                         }
                     }
                     CallEvent::Event(maybe_event) => {
-                        let outcome = state.call.apply(live, maybe_event)?;
+                        let outcome = state.call.apply_with_plan(live, maybe_event, |live, calls| plan::drain(live, &mut state.choice, calls))?;
                         if let LoopRole::Child(child_run) = &mut *role {
                             child_run.observe(&outcome);
                         }

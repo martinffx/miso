@@ -72,6 +72,9 @@ pub fn runtime_tools(
     registry
         .register(Arc::new(crate::tools::question::QuestionTool::new()))
         .map_err(|error| AgentError::Config(error.to_string()))?;
+    registry
+        .register(Arc::new(crate::plan::PlanTool::new()))
+        .map_err(|error| AgentError::Config(error.to_string()))?;
     Ok(registry)
 }
 

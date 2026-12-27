@@ -4,6 +4,8 @@
 
 mod auto_approval;
 mod mcp;
+mod plan;
+pub use plan::PlanAction;
 mod tool;
 mod tools;
 

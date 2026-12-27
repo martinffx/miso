@@ -2,7 +2,7 @@ use miso_core::config::ToolLimits;
 use miso_core::types::ItemId;
 use miso_core::types::event::SessionDraft;
 use miso_tools::{ToolInvocation, ToolRegistry};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 pub(super) const TOOL_CALL_LIMIT_ERROR: &str =
@@ -18,6 +18,7 @@ pub(super) struct ToolCallAssembly {
     arguments: HashMap<String, String>,
     completed: HashSet<String>,
     sequences: HashMap<String, usize>,
+    plans: VecDeque<(String, ItemId)>,
     ready: Vec<ToolInvocation>,
     overflowed: bool,
 }
@@ -39,6 +40,7 @@ impl ToolCallAssembly {
             arguments: HashMap::new(),
             completed: HashSet::new(),
             sequences: HashMap::new(),
+            plans: VecDeque::new(),
             ready: Vec::new(),
             overflowed: false,
         }
@@ -107,9 +109,13 @@ impl ToolCallAssembly {
             self.overflowed = true;
             return Err(TOOL_CALL_LIMIT_ERROR.into());
         }
+        let plan = name == "plan" && self.allowed_tool_names.contains(&name);
         let id = draft
             .apply_decider(|s| s.append_provider_tool_call(&item_id, &call_id, name, ""))
             .map_err(|_| "provider protocol error: invalid tool correlation".to_string())?;
+        if plan {
+            self.plans.push_back((item_id.clone(), id));
+        }
         self.sequences.insert(item_id.clone(), self.item_ids.len());
         self.item_ids.insert(item_id, id);
         self.call_ids.insert(call_id, id);
@@ -194,6 +200,9 @@ impl ToolCallAssembly {
             self.fail(draft, id, "unknown_tool", "tool is unknown or ineligible");
             return Ok(());
         }
+        if name == "plan" {
+            return Ok(());
+        }
         if draft
             .session()
             .provider_tool_item(id)
@@ -243,6 +252,20 @@ impl ToolCallAssembly {
             }
         }
         Ok(())
+    }
+    /// Completions can be interleaved. Hold later actions until the earlier plan calls settle.
+    pub(super) fn next_plan(&mut self, session: &miso_core::types::Session) -> Option<ItemId> {
+        while let Some((provider_id, id)) = self.plans.front() {
+            if !self.completed.contains(provider_id) {
+                return None;
+            }
+            let id = *id;
+            self.plans.pop_front();
+            if session.tool_item_status(id) == Some(miso_core::types::ToolItemStatus::Pending) {
+                return Some(id);
+            }
+        }
+        None
     }
     pub(super) fn take_admissible(&mut self) -> Vec<ToolInvocation> {
         std::mem::take(&mut self.ready)
