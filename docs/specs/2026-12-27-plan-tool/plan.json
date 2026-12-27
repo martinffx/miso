@@ -491,37 +491,49 @@
           ],
           "inputs": [
             "All four stories and ADR-0007",
-            "Completed workspace crates migration (ADR-0025). Locate existing src paths by their moved equivalents. New paths use destination crates."
+            "Built-in prompts section of design.md and completed workspace layout (ADR-0025)."
           ],
-          "description": "Update default Code guidance for explicit requests only and Plan guidance for drafting and mandatory review, replacing chat-only saving instructions. Preserve overrides. Document tool, paths and approval semantics. Amend ADR-0007 through a new ADR covering built-in necessity and downgrade costs. Record log and wire compatibility at MIN_SUPPORTED. Run full gates.",
+          "description": "Compose base.md once with the selected built-in Code or Plan template in miso-core. Apply the specified root and child guidance, preserving full configured overrides, Instruction File ordering and runtime context. Remove obsolete markers and unsupported tool references. Verify that the Agent enforces approval independently of prompt wording. Document tool, paths and approval semantics. Amend ADR-0007 through a new ADR covering built-in necessity and downgrade costs. Record log and wire compatibility at MIN_SUPPORTED. Run full gates.",
           "files": {
             "reuse": [
               "docs/adr/0007-minimal-terminal-only-scope.md",
-              "src/agent/agent_loop/tests/integration/settings/mode_switching.rs"
+              "crates/agent/loop/src/agent_loop/tests/integration/settings/mode_switching.rs",
+              "crates/core/src/instructions.rs",
+              "crates/core/src/projection.rs"
             ],
             "modify": [
-              "src/prompts/code.md",
-              "src/prompts/plan.md",
-              "src/prompt.rs",
-              "src/protocol.rs",
-              "src/agent/CONTEXT.md",
-              "src/ui/CONTEXT.md",
+              "crates/core/src/prompts/code.md",
+              "crates/core/src/prompts/plan.md",
+              "crates/core/src/prompt.rs",
+              "crates/daemon/client/src/protocol.rs",
+              "crates/agent/CONTEXT.md",
+              "crates/ui/CONTEXT.md",
               "README.md",
               "docs/usage.md",
               "crates/agent/loop/src/plan/tests.rs",
-              "src/daemon/server/tests.rs"
+              "crates/daemon/server/src/server/tests.rs"
             ],
             "create": [
-              "docs/adr/0026-plan-tool.md"
+              "docs/adr/0026-plan-tool.md",
+              "crates/core/src/prompts/base.md"
             ],
             "delete": []
           },
-          "new_abstractions": [],
+          "new_abstractions": [
+            {
+              "name": "Shared base prompt",
+              "requirement": "Keep common instructions stable across built-in Modes",
+              "consumers": [
+                "Code Mode",
+                "Plan Mode"
+              ]
+            }
+          ],
           "grown_modules": [
             {
-              "module": "Built-in prompts",
-              "gains": "Planning guidance",
-              "why_here": "Default modes own model instructions"
+              "module": "miso-core prompt registry",
+              "gains": "Compose built-in root prompts and preserve inherited child restrictions",
+              "why_here": "The registry resolves built-ins and overrides before System Context assembly. PromptMode already derives child prompts."
             },
             {
               "module": "Protocol compatibility notes",
@@ -531,10 +543,14 @@
           ],
           "validation": {
             "tests": [
+              "Run cargo test --locked -p miso-core --lib prompt. Check the same base appears once before each Mode body, then project instructions once. Both built-ins stay under 100 lines excluding project instructions.",
+              "Verify exact configured replacements, child roles with and without overrides, inherited planning restrictions and absence of root-only directions for children.",
+              "Check obsolete mode markers and unavailable tool names are gone. Verify chat assent and custom prompts cannot bypass review.",
               "Script entry through review to each build destination and verify custom overrides",
               "Run make lint and make test including file-size checks"
             ],
             "acceptance": [
+              "The shared prefix is stable, the selected Mode appears once and only an explicit review decision starts the plan handoff.",
               "Both paths pass and all quality gates succeed."
             ]
           }
