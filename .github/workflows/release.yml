@@ -65,8 +65,9 @@ jobs:
       # So --version, the banner and the Daemon's build id report the release.
       - name: Stamp the version
         run: |
-          perl -pi -e 's/^version = "[^"]*"/version = "$ENV{VERSION}"/' Cargo.toml
-          perl -0pi -e 's/(name = "miso"\nversion = )"[^"]*"/$1"$ENV{VERSION}"/' Cargo.lock
+          perl -0pi -e 's/(\[workspace\.package\]\nversion = )"[^"]*"/$1"$ENV{VERSION}"/' Cargo.toml
+          # Workspace members have no `source` line; claude-agent has its own version.
+          perl -00 -pi -e 's/^version = "[^"]*"/version = "$ENV{VERSION}"/m if /^name = "miso(-[^"]*)?"$/m && !/^source = /m' Cargo.lock
 
       - name: Build
         run: cargo build --release --locked --target "$TARGET"

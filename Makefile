@@ -14,9 +14,11 @@ endif
 test: ## Run tests
 	$(if $(BLAZE),$(BLAZE) test,cargo test --locked --workspace)
 
-lint: ## Check formatting, file sizes and run strict Clippy
+# The plain check catches production code that uses a test helper: test targets enable `test-support`.
+lint: ## Check formatting, file sizes, a plain build and strict Clippy
 	cargo fmt --all --check
 	./scripts/check-file-size.sh
+	cargo check --workspace --locked
 	cargo clippy --workspace --all-targets --locked -- -D warnings
 
 fmt: ## Fix formatting

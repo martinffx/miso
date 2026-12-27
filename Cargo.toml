@@ -1,15 +1,29 @@
 [package]
 name = "miso"
-version = "1.0.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "A lightweight terminal coding agent. Bring your opinions through Skills, Agents, and System Prompts."
-license = "MIT"
-repository = "https://github.com/martinffx/miso"
+license.workspace = true
+repository.workspace = true
 readme = "README.md"
 
 [workspace]
 members = ["crates/claude-agent"]
 exclude = [".worktrees"]
+
+# The release workflow stamps `version`, which must stay the first key.
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/martinffx/miso"
+
+# For the miso-* crates. The root package does not inherit these yet.
+[workspace.lints.clippy]
+mod_module_files = "warn"
+
+[workspace.lints.rust]
+unreachable_pub = "warn"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
