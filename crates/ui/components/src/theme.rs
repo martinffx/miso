@@ -49,6 +49,21 @@ pub struct UiTheme {
     pub diff_context: Style,
     pub muted: Style,
     pub subtle: Style,
+    pub markdown: MarkdownStyles,
+}
+
+/// What an answer's Markdown adds to its text style.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarkdownStyles {
+    /// Levels 1 to 6.
+    pub headings: [Style; 6],
+    pub code: Style,
+    pub emphasis: Style,
+    pub strong: Style,
+    pub strikethrough: Style,
+    pub ordered_marker: Style,
+    pub link: Style,
+    pub quote: Style,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -299,6 +314,28 @@ fn build_theme(palette: ThemePalette) -> UiTheme {
         diff_context: Style::default().fg(palette.subtle),
         muted: Style::default().fg(palette.muted),
         subtle: Style::default().fg(palette.subtle),
+        markdown: markdown_styles(palette),
+    }
+}
+
+fn markdown_styles(palette: ThemePalette) -> MarkdownStyles {
+    let heading = Style::default().fg(palette.accent);
+    MarkdownStyles {
+        headings: [
+            heading.bold().underlined(),
+            heading.bold(),
+            heading.bold().italic(),
+            heading.italic(),
+            heading.italic(),
+            heading.italic(),
+        ],
+        code: Style::default().fg(palette.info),
+        emphasis: Style::default().italic(),
+        strong: Style::default().bold(),
+        strikethrough: Style::default().crossed_out(),
+        ordered_marker: Style::default().fg(palette.read),
+        link: Style::default().fg(palette.accent).underlined(),
+        quote: Style::default().fg(palette.success),
     }
 }
 

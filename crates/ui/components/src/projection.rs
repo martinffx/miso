@@ -12,9 +12,7 @@ pub use commit::{
     plan_line_commit, render_session_cached, render_session_lines_with_style_and_tick,
     separator_rows, turn_blocks, turn_reads_shell_output, turn_tick, visible_tail,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use logical::Wrap;
-pub use logical::{Content, Fill, LogicalLine};
+pub use logical::{Content, Fill, LogicalLine, Wrap};
 pub use render::{split_and_wrap_lines, truncate_to_display_width};
 
 #[cfg(any(test, feature = "test-support"))]
