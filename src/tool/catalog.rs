@@ -1,6 +1,6 @@
 use super::protocol::{Tool, ToolDefinition, ToolError, ToolScope};
 #[cfg(test)]
-use super::read::ReadArguments;
+use crate::tool::ReadArguments;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -152,39 +152,6 @@ impl ToolRegistry {
             .validate(arguments)
             .map_err(|error| ToolError::failure("invalid_arguments", error.to_string()))?;
         Ok(Arc::clone(&entry.implementation))
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToolFailure {
-    InvalidArguments,
-    OutsideWorkspace,
-    NotFound,
-    NotAFile,
-    InvalidUtf8,
-    TooLarge,
-    NoMatch,
-    AmbiguousMatch,
-    StaleFile,
-    Io,
-    Cancelled,
-}
-
-impl ToolFailure {
-    pub(crate) fn code(self) -> &'static str {
-        match self {
-            Self::InvalidArguments => "invalid_arguments",
-            Self::OutsideWorkspace => "outside_workspace",
-            Self::NotFound => "not_found",
-            Self::NotAFile => "not_a_file",
-            Self::InvalidUtf8 => "invalid_utf8",
-            Self::TooLarge => "too_large",
-            Self::NoMatch => "no_match",
-            Self::AmbiguousMatch => "ambiguous_match",
-            Self::StaleFile => "stale_file",
-            Self::Io => "io",
-            Self::Cancelled => "cancelled",
-        }
     }
 }
 

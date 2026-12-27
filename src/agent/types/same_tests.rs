@@ -7,7 +7,7 @@ use crate::agent::types::{apply_certain_decider, apply_decider};
 use crate::agent::types::{apply_model, apply_reasoning_effort, apply_settings};
 use crate::config::McpProblem;
 use crate::identity::Same;
-use crate::tool::context::ToolProgress;
+use crate::miso_core::tool::context::ToolProgress;
 
 fn root() -> Session {
     Session::default()
@@ -270,7 +270,10 @@ fn with_pending_tool() -> (Session, ItemId) {
 fn with_running_tool() -> (Session, ItemId) {
     let (mut session, id) = with_pending_tool();
     apply_decider(&mut session, |s| {
-        s.prepare_provider_tool(id, crate::tool::GateRequest::new(serde_json::json!({})))
+        s.prepare_provider_tool(
+            id,
+            crate::miso_core::tool::GateRequest::new(serde_json::json!({})),
+        )
     })
     .unwrap();
     apply_decider(&mut session, |s| s.start_provider_tool_item(id)).unwrap();
@@ -359,9 +362,14 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
     with_mcp.live_mut().set_mcp(Arc::new(McpState::default()));
     let model = stamped_root().settings().model.clone();
     let settings = stamped_root().settings().clone();
-    let cancelled =
-        || crate::tool::ToolResult::from_execution(Err(crate::tool::ToolError::cancelled()), false);
-    let completed = || crate::tool::ToolResult::from_execution(Ok("out".to_string().into()), false);
+    let cancelled = || {
+        crate::miso_core::tool::ToolResult::from_execution(
+            Err(crate::miso_core::tool::ToolError::cancelled()),
+            false,
+        )
+    };
+    let completed =
+        || crate::miso_core::tool::ToolResult::from_execution(Ok("out".to_string().into()), false);
 
     type Reject = Box<dyn FnOnce(&mut Session)>;
     let cases: Vec<(&str, Session, Reject)> = vec![

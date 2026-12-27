@@ -11,19 +11,6 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-/// The top-level keys Miso sets in a Responses request body; a configured profile's `body`
-/// table may not set any of them.
-pub(crate) const RESPONSES_BODY_FIELDS: [&str; 8] = [
-    "model",
-    "input",
-    "stream",
-    "store",
-    "instructions",
-    "reasoning",
-    "include",
-    "tools",
-];
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ResponsesRequest {
     pub(crate) model: String,

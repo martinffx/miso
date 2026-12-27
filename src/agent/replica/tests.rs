@@ -1,11 +1,11 @@
 use super::*;
-use crate::agent::live_session::attach::SessionUpdate;
 use crate::agent::protocol::AgentError;
 use crate::agent::todo::{TodoItem, TodoStatus};
 use crate::agent::types::event::{LiveDelta, SessionEvent, SessionField};
 use crate::agent::types::{AssistantTurn, Item, LiveChange, Turn, TurnHeader, TurnStatus};
 use crate::identity::Same;
-use crate::session_store::log::LogLine;
+use crate::miso_core::session_log::LogLine;
+use crate::miso_core::session_log::SessionUpdate;
 use chrono::Utc;
 use uuid::Uuid;
 

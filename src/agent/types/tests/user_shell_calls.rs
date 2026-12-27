@@ -3,7 +3,7 @@
 use super::*;
 use crate::agent::types::event::SessionEvent;
 use crate::agent::types::{apply_certain_decider, apply_decider};
-use crate::tool::{ToolError, ToolOutput, ToolResult};
+use crate::miso_core::tool::{ToolError, ToolOutput, ToolResult};
 
 fn begin(session: &mut Session, command: &str) -> (TurnId, ItemId) {
     apply_certain_decider(session, |s| s.begin_user_shell_call(command))

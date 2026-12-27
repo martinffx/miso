@@ -107,7 +107,7 @@ impl Session {
     pub fn prepare_provider_tool(
         &self,
         id: ItemId,
-        request: crate::tool::GateRequest,
+        request: crate::miso_core::tool::GateRequest,
     ) -> Result<Decided<()>, ToolItemUpdateError> {
         self.change_provider_tool(id, |tool| {
             Ok(with_lifecycle(tool, tool.lifecycle.prepared(request)?))
@@ -150,9 +150,9 @@ impl Session {
     pub fn settle_provider_tool(
         &self,
         id: ItemId,
-        result: crate::tool::ToolResult,
+        result: crate::miso_core::tool::ToolResult,
     ) -> Result<Decided<()>, ToolItemUpdateError> {
-        use crate::tool::ToolStatus;
+        use crate::miso_core::tool::ToolStatus;
         self.change_provider_tool(id, |tool| {
             if !tool.lifecycle.is_open() {
                 return Err(ToolItemUpdateError::TerminalToolItem);
@@ -244,7 +244,7 @@ impl Session {
                     ToolItemStatus::Pending | ToolItemStatus::AwaitingApproval => {
                         let settled = tool
                             .lifecycle
-                            .settled(crate::tool::ToolResult::from_execution(
+                            .settled(crate::miso_core::tool::ToolResult::from_execution(
                                 Ok(message.content.into()),
                                 false,
                             ))

@@ -170,8 +170,10 @@ fn gated_calls_includes_all_waiting_calls_while_awaiting_approvals_excludes_revi
     .unwrap();
     assert_eq!(session.provider_tool_item(second).unwrap().review(), None);
 
-    let denied =
-        crate::tool::ToolResult::from_execution(Err(crate::tool::ToolError::denied("no")), false);
+    let denied = crate::miso_core::tool::ToolResult::from_execution(
+        Err(crate::miso_core::tool::ToolError::denied("no")),
+        false,
+    );
     apply_decider(&mut session, |s| s.settle_provider_tool(third, denied)).unwrap();
     assert_eq!(session.provider_tool_item(third).unwrap().review(), None);
 

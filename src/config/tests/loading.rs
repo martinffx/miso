@@ -1,6 +1,6 @@
 use super::*;
-use crate::provider::chat_client::CHAT_OWNED_BODY_FIELDS;
-use crate::provider::responses_client::RESPONSES_BODY_FIELDS;
+use crate::miso_core::provider::CHAT_OWNED_BODY_FIELDS;
+use crate::miso_core::provider::RESPONSES_BODY_FIELDS;
 
 #[test]
 fn load_from_missing_file_returns_defaults() {
@@ -369,7 +369,7 @@ stream_usage = false
     assert_eq!(
         definition.endpoint(),
         &crate::config::Endpoint::ChatCompletions {
-            reasoning_field: Some(crate::provider::chat_client::ReasoningField::ReasoningContent),
+            reasoning_field: Some(crate::miso_core::provider::ReasoningField::ReasoningContent),
             token_limit_field: Some("max_tokens".to_string()),
             stream_usage: false,
         }
@@ -396,7 +396,7 @@ fn reasoning_field_parses_on_a_chat_completions_profile() {
     assert_eq!(
         definition.endpoint(),
         &crate::config::Endpoint::ChatCompletions {
-            reasoning_field: Some(crate::provider::chat_client::ReasoningField::Reasoning),
+            reasoning_field: Some(crate::miso_core::provider::ReasoningField::Reasoning),
             token_limit_field: None,
             stream_usage: true,
         }

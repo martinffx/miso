@@ -28,8 +28,8 @@ fn provider_tool_items_project_native_call_and_output_in_item_order() {
                     "write",
                     "{\"path\":\"src/lib.rs\",\"content\":\"x\"}",
                     ToolItemStatus::Failed,
-                    Some(crate::tool::ToolResult::from_execution(
-                        Err(crate::tool::ToolError::failure("io", "failed")),
+                    Some(crate::miso_core::tool::ToolResult::from_execution(
+                        Err(crate::miso_core::tool::ToolError::failure("io", "failed")),
                         true,
                     )),
                 )

@@ -10,11 +10,11 @@ use crate::agent::types::{
     apply_response_text,
 };
 
-fn gate_request(input: &str) -> crate::tool::GateRequest {
-    crate::tool::GateRequest {
+fn gate_request(input: &str) -> crate::miso_core::tool::GateRequest {
+    crate::miso_core::tool::GateRequest {
         arguments: serde_json::from_str(input).unwrap(),
-        approval: Some(crate::tool::ApprovalRequest {
-            subject: crate::tool::ApprovalSubject::Other,
+        approval: Some(crate::miso_core::tool::ApprovalRequest {
+            subject: crate::miso_core::tool::ApprovalSubject::Other,
             title: "Run shell command".into(),
             details: serde_json::json!({}),
         }),
@@ -144,12 +144,14 @@ fn approve_settle_deny_and_cancel_each_emit_one_item_upserted_with_the_new_lifec
     let (_, running, events) = decide(&approved, |s| s.start_provider_tool_item(id)).unwrap();
     one(&events, ToolItemStatus::Running);
 
-    let result = crate::tool::ToolResult::from_execution(Ok("done".into()), true);
+    let result = crate::miso_core::tool::ToolResult::from_execution(Ok("done".into()), true);
     let (_, _, events) = decide(&running, |s| s.settle_provider_tool(id, result)).unwrap();
     one(&events, ToolItemStatus::Completed);
 
-    let denied =
-        crate::tool::ToolResult::from_execution(Err(crate::tool::ToolError::denied("no")), false);
+    let denied = crate::miso_core::tool::ToolResult::from_execution(
+        Err(crate::miso_core::tool::ToolError::denied("no")),
+        false,
+    );
     let (_, denied_session, events) =
         decide(&session, |s| s.settle_provider_tool(id, denied)).unwrap();
     one(&events, ToolItemStatus::Denied);
@@ -244,13 +246,15 @@ fn a_reasoning_response_tool_response_tool_turn_replays_to_the_live_session_by_v
     let (_, next, events) =
         decide(&live, |s| s.approve_provider_tool(first, Approver::Auto)).unwrap();
     take(&mut live, events, next);
-    let denied =
-        crate::tool::ToolResult::from_execution(Err(crate::tool::ToolError::denied("no")), false);
+    let denied = crate::miso_core::tool::ToolResult::from_execution(
+        Err(crate::miso_core::tool::ToolError::denied("no")),
+        false,
+    );
     let (_, next, events) = decide(&live, |s| s.settle_provider_tool(second, denied)).unwrap();
     take(&mut live, events, next);
     let (_, next, events) = decide(&live, |s| s.start_provider_tool_item(first)).unwrap();
     take(&mut live, events, next);
-    let done = crate::tool::ToolResult::from_execution(Ok("ok".into()), true);
+    let done = crate::miso_core::tool::ToolResult::from_execution(Ok("ok".into()), true);
     let (_, next, events) = decide(&live, |s| s.settle_provider_tool(first, done)).unwrap();
     take(&mut live, events, next);
     let (_, next, events) = decide(&live, |s| {

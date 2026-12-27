@@ -15,8 +15,8 @@ use super::tool_item::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum QuestionLifecycle {
     Asked,
-    Answered(crate::tool::ToolResult),
-    Withdrawn(crate::tool::ToolResult),
+    Answered(crate::miso_core::tool::ToolResult),
+    Withdrawn(crate::miso_core::tool::ToolResult),
 }
 
 impl QuestionLifecycle {
@@ -32,7 +32,7 @@ impl QuestionLifecycle {
     /// An answer is a completed result and a withdrawal a cancelled or interrupted one; derived
     /// deserialization cannot express the pairing, so `Session::validate` checks it.
     fn result_agrees(&self) -> bool {
-        use crate::tool::ToolStatus;
+        use crate::miso_core::tool::ToolStatus;
         match self {
             Self::Asked => true,
             Self::Answered(result) => result.status() == ToolStatus::Completed,
@@ -45,7 +45,7 @@ impl QuestionLifecycle {
         }
     }
 
-    fn result(&self) -> Option<&crate::tool::ToolResult> {
+    fn result(&self) -> Option<&crate::miso_core::tool::ToolResult> {
         match self {
             Self::Asked => None,
             Self::Answered(result) | Self::Withdrawn(result) => Some(result),
@@ -54,8 +54,8 @@ impl QuestionLifecycle {
 
     /// Settles a waiting question: a completed result is its answer, a cancelled or interrupted
     /// one withdraws it. Any other result is not something a question can end with.
-    fn settled(&self, result: crate::tool::ToolResult) -> Result<Self, String> {
-        use crate::tool::ToolStatus;
+    fn settled(&self, result: crate::miso_core::tool::ToolResult) -> Result<Self, String> {
+        use crate::miso_core::tool::ToolStatus;
         match (self, result.status()) {
             (Self::Asked, ToolStatus::Completed) => Ok(Self::Answered(result)),
             (Self::Asked, ToolStatus::Cancelled | ToolStatus::Interrupted) => {
@@ -88,7 +88,7 @@ impl ToolLifecycle {
         ToolItemLifecycle::running_without_gate().into()
     }
 
-    pub(crate) fn completed_snapshot(output: crate::tool::ToolOutput) -> Self {
+    pub(crate) fn completed_snapshot(output: crate::miso_core::tool::ToolOutput) -> Self {
         ToolItemLifecycle::completed_snapshot(output).into()
     }
 
@@ -107,7 +107,7 @@ impl ToolLifecycle {
         }
     }
 
-    pub(super) fn result(&self) -> Option<&crate::tool::ToolResult> {
+    pub(super) fn result(&self) -> Option<&crate::miso_core::tool::ToolResult> {
         match self {
             Self::Exec(lifecycle) => lifecycle.result(),
             Self::Question(lifecycle) => lifecycle.result(),
@@ -121,7 +121,7 @@ impl ToolLifecycle {
         }
     }
 
-    pub(super) fn approval(&self) -> Option<&crate::tool::ApprovalRequest> {
+    pub(super) fn approval(&self) -> Option<&crate::miso_core::tool::ApprovalRequest> {
         match self {
             Self::Exec(lifecycle) => lifecycle.approval(),
             Self::Question(_) => None,
@@ -164,7 +164,10 @@ impl ToolLifecycle {
         }
     }
 
-    pub(crate) fn settled(&self, result: crate::tool::ToolResult) -> Result<Self, String> {
+    pub(crate) fn settled(
+        &self,
+        result: crate::miso_core::tool::ToolResult,
+    ) -> Result<Self, String> {
         match self {
             Self::Exec(lifecycle) => lifecycle.settled(result).map(Self::Exec),
             Self::Question(lifecycle) => lifecycle.settled(result).map(Self::Question),
@@ -181,7 +184,7 @@ impl ToolLifecycle {
 
     pub(super) fn prepared(
         &self,
-        request: crate::tool::GateRequest,
+        request: crate::miso_core::tool::GateRequest,
     ) -> Result<Self, ToolItemUpdateError> {
         self.exec()?.prepared(request).map(Self::Exec)
     }
@@ -220,7 +223,7 @@ impl ToolLifecycle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tool::{ToolError, ToolOutput, ToolResult};
+    use crate::miso_core::tool::{ToolError, ToolOutput, ToolResult};
 
     fn answered() -> ToolResult {
         ToolResult::Completed {

@@ -4,7 +4,7 @@ use crate::agent::types::{
     UserMessage, UserTurnUpdateError,
 };
 use crate::config::ModelId;
-use crate::provider::types::ProviderError;
+use crate::miso_core::provider::types::ProviderError;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -63,7 +63,7 @@ pub enum Reply {
     /// The request took effect. `seqs` are the log lines the request committed, excluding the
     /// `Created` line when its commit created the log; empty when it changed nothing durable.
     Accepted {
-        seqs: std::ops::RangeInclusive<crate::session_store::log::Seq>,
+        seqs: std::ops::RangeInclusive<crate::miso_core::session_log::Seq>,
         /// What a submission became, or the turns a Cancel restored, for the Client that sent it;
         /// none for any other request, and none on a reply rebuilt from the log.
         outcome: Option<Outcome>,
@@ -260,7 +260,7 @@ pub enum Decision {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderStatus {
     pub kind: crate::config::ProviderId,
-    pub status: crate::auth::CredentialStatus,
+    pub status: crate::miso_core::credentials::CredentialStatus,
     /// The provider the active Model ID names.
     pub current: bool,
 }
@@ -364,7 +364,7 @@ impl From<UserTurnUpdateError> for AgentError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provider::types::ProviderError;
+    use crate::miso_core::provider::types::ProviderError;
 
     #[test]
     fn command_variants_exist() {
@@ -499,7 +499,7 @@ mod wire_tests {
     fn status() -> ProviderStatus {
         ProviderStatus {
             kind: ProviderId::new("openrouter").unwrap(),
-            status: crate::auth::CredentialStatus::Missing {
+            status: crate::miso_core::credentials::CredentialStatus::Missing {
                 hint: "set a key".into(),
             },
             current: true,

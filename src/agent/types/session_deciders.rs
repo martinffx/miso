@@ -23,7 +23,7 @@ use crate::agent::mcp_permissions::McpRule;
 use crate::agent::shell_permissions::PermissionRule;
 use crate::agent::todo::TodoItem;
 use crate::config::ModelId;
-use crate::provider::types::{MicroUsd, TokenCounts};
+use crate::miso_core::provider::types::{MicroUsd, TokenCounts};
 
 fn delegated_has_no_rules() -> ApplyError {
     ApplyError::Invalid(SessionValidationError::InvalidShellRules(

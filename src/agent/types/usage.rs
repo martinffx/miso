@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::agent::types::TurnId;
-use crate::provider::types::{MicroUsd, TokenCounts};
+use crate::miso_core::provider::types::{MicroUsd, TokenCounts};
 
 /// What one Provider Call cost, and how well that is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -10,7 +10,7 @@ use super::{
     Accumulation, AssistantTurn, AssistantTurnStatus, InterruptCause, RestoredUserTurn, Session,
     ToolItemStatus, UserTurnStatus, end_time_after,
 };
-use crate::tool::ToolResult;
+use crate::miso_core::tool::ToolResult;
 
 impl Session {
     /// Returns every Submitting user turn to Ready, or to Recorded when it holds a User Shell

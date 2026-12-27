@@ -20,8 +20,8 @@ fn skill_snapshot(name: &str, directory: &str, body: &str, args: &str, assistant
     tool.source_sha256 = Some(crate::hash::sha256_hex(body));
     tool.lifecycle = tool
         .lifecycle
-        .settled(crate::tool::ToolResult::from_execution(
-            Ok(crate::tool::ToolOutput {
+        .settled(crate::miso_core::tool::ToolResult::from_execution(
+            Ok(crate::miso_core::tool::ToolOutput {
                 text: body.into(),
                 data: Some(Box::new(
                     serde_json::json!({"name":name,"base_directory":directory,"arguments":args}),
@@ -78,7 +78,7 @@ fn snapshot_turn(path: &str, hash: Option<&str>, output: &str, status: UserTurnS
     };
     let mut tool = ToolItem::fixture(
         "read",
-        serde_json::to_string(&crate::tool::ReadArguments::new(path)).unwrap(),
+        serde_json::to_string(&crate::miso_core::tool::ReadArguments::new(path)).unwrap(),
         ToolItemStatus::Completed,
         Some(crate::agent::types::fixture_tool_result(
             ToolItemStatus::Completed,

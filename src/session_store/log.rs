@@ -12,7 +12,6 @@ use crate::fs_private::{
 };
 use crate::project::SessionOrigin;
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -27,10 +26,8 @@ use thiserror::Error;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-/// A position in a log: 1 for the first line, then one more for each line.
-pub(crate) type Seq = u64;
-
 pub(crate) use crate::agent::protocol::RequestId;
+pub(crate) use crate::miso_core::session_log::{LogLine, Seq};
 
 mod probe;
 pub(super) use probe::{ListingProbe, probe_log};
@@ -56,24 +53,6 @@ pub(crate) enum LogError {
     StaleDraft,
     #[error("a session log already exists at {}", .0.display())]
     Exists(PathBuf),
-}
-
-// review-decision: the Session Log carries no format marker — no older log format exists and a later one can add a marker read as v1 when absent (ADR-0006). Yolo mode added a SessionField variant, and Lasting Subagents added SessionField::AssignmentOpened and Turn::DelegatedMessage: a pre-change binary cannot read a log containing either (accepted downgrade cost, ADR-0017). Reconsider before the next breaking change to SessionEvent or LogLine, or when Miso leaves alpha.
-/// One line of a log.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct LogLine {
-    pub(crate) seq: Seq,
-    pub(crate) at: DateTime<Utc>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) request_id: Option<RequestId>,
-    pub(crate) event: SessionEvent,
-    /// Marks the last line of a committed batch; a commit without it never finished.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub(crate) end: bool,
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 /// What `parse_contents` needs of a line: its position and whether it ends a commit. A full

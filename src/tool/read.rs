@@ -2,39 +2,11 @@ use crate::config::ToolLimits;
 use crate::hash::sha256_hex;
 use crate::tool::context::{GateRequest, ToolContext};
 use crate::tool::protocol::{Tool, ToolDefinition, ToolEligibility, ToolError, ToolScope};
-use crate::tool::{ResolvedPath, ToolFailure, ToolOutput, WorkspaceResolver};
-use serde::{Deserialize, Serialize};
+use crate::tool::{ReadArguments, ResolvedPath, ToolFailure, ToolOutput, WorkspaceResolver};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-pub(crate) struct ReadArguments {
-    pub(crate) path: String,
-    #[serde(default = "default_offset")]
-    pub(crate) offset: u64,
-    #[serde(default = "default_limit")]
-    pub(crate) limit: u64,
-}
-
-impl ReadArguments {
-    pub(crate) fn new(path: impl Into<String>) -> Self {
-        Self {
-            path: path.into(),
-            offset: default_offset(),
-            limit: default_limit(),
-        }
-    }
-}
-
-fn default_offset() -> u64 {
-    1
-}
-
-fn default_limit() -> u64 {
-    ToolLimits::default().read_lines.get() as u64
-}
 
 pub struct ReadTool {
     definition: ToolDefinition,

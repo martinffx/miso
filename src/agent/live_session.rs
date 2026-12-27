@@ -6,6 +6,7 @@ use crate::agent::types::event::{
 use crate::agent::types::{Session, SessionKind, TurnId};
 use crate::config::ModelId;
 use crate::identity::Same;
+pub use crate::miso_core::session_log::stored_model;
 use crate::project::SessionOrigin;
 use crate::session_store::log::{LogError, LogFlusher, RequestId, Seq, SessionLog};
 use crate::session_store::{SessionStore, SessionStoreError};
@@ -792,15 +793,6 @@ fn start_stored(store: SessionStore, session_id: Uuid) -> Result<LiveSession, Li
         .collect();
     live.commit(draft)?;
     Ok(live)
-}
-
-/// The Model ID a root Session was last saved with; `None` for a new Session or a record saved
-/// before Model IDs were stored.
-pub fn stored_model(session: &Session) -> Option<&ModelId> {
-    match session.kind() {
-        SessionKind::Root { model, .. } => model.as_ref(),
-        SessionKind::Delegated(_) => None,
-    }
 }
 
 fn ensure_root(session: &Session) -> Result<(), LiveSessionError> {

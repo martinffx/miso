@@ -6,7 +6,7 @@ use crate::agent::types::{DelegationMetadata, ItemId, RunOutcome, Session, TurnI
 use crate::config::mcp::ServerSource;
 use crate::config::{ConfigState, McpProblem, ProjectServerSummary, ProjectServersSummary};
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
-use crate::tool::context::ToolProgress;
+use crate::miso_core::tool::context::ToolProgress;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -548,7 +548,7 @@ mod tests {
 
     fn usage_of(output: u64) -> crate::agent::types::event::SessionEvent {
         use crate::agent::types::{CallCost, CallUsage, ContextFill};
-        let tokens = crate::provider::types::TokenCounts {
+        let tokens = crate::miso_core::provider::types::TokenCounts {
             output,
             ..Default::default()
         };

@@ -47,7 +47,7 @@ fn provider_tool_items_retain_correlation_and_lifecycle() {
     apply_decider(&mut session, |s| {
         s.prepare_provider_tool(
             tool_id,
-            crate::tool::GateRequest::new(serde_json::json!({})),
+            crate::miso_core::tool::GateRequest::new(serde_json::json!({})),
         )
     })
     .unwrap();
@@ -55,7 +55,7 @@ fn provider_tool_items_retain_correlation_and_lifecycle() {
     apply_decider(&mut session, |s| {
         s.settle_provider_tool(
             tool_id,
-            crate::tool::ToolResult::from_execution(Ok("Read lines 1-1.".into()), true),
+            crate::miso_core::tool::ToolResult::from_execution(Ok("Read lines 1-1.".into()), true),
         )
     })
     .unwrap();
@@ -85,10 +85,10 @@ fn successful_result_cannot_bypass_approval() {
     apply_decider(&mut session, |s| {
         s.prepare_provider_tool(
             tool_id,
-            crate::tool::GateRequest {
+            crate::miso_core::tool::GateRequest {
                 arguments: serde_json::from_str(&input).unwrap(),
-                approval: Some(crate::tool::ApprovalRequest {
-                    subject: crate::tool::ApprovalSubject::Other,
+                approval: Some(crate::miso_core::tool::ApprovalRequest {
+                    subject: crate::miso_core::tool::ApprovalSubject::Other,
                     title: "Run shell command".into(),
                     details: serde_json::json!({}),
                 }),
@@ -100,7 +100,10 @@ fn successful_result_cannot_bypass_approval() {
     let result = apply_decider(&mut session, |s| {
         s.settle_provider_tool(
             tool_id,
-            crate::tool::ToolResult::from_execution(Ok("unauthorized output".into()), true),
+            crate::miso_core::tool::ToolResult::from_execution(
+                Ok("unauthorized output".into()),
+                true,
+            ),
         )
     });
 
@@ -127,10 +130,10 @@ fn a_denial_is_refused_once_the_call_is_approved() {
         apply_decider(session, |s| {
             s.prepare_provider_tool(
                 id,
-                crate::tool::GateRequest {
+                crate::miso_core::tool::GateRequest {
                     arguments: serde_json::json!({"command":"pwd"}),
-                    approval: Some(crate::tool::ApprovalRequest {
-                        subject: crate::tool::ApprovalSubject::Other,
+                    approval: Some(crate::miso_core::tool::ApprovalRequest {
+                        subject: crate::miso_core::tool::ApprovalSubject::Other,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
                     }),
@@ -142,7 +145,7 @@ fn a_denial_is_refused_once_the_call_is_approved() {
         apply_decider(session, |s| s.approve_provider_tool(id, Approver::Auto)).unwrap();
         id
     };
-    let denied = || crate::tool::ToolResult::Denied {
+    let denied = || crate::miso_core::tool::ToolResult::Denied {
         message: "no".into(),
     };
 
@@ -208,14 +211,17 @@ fn provider_tool_call_reusing_a_session_call_id_is_refused() {
     })
     .unwrap();
     apply_decider(&mut session, |s| {
-        s.prepare_provider_tool(first, crate::tool::GateRequest::new(serde_json::json!({})))
+        s.prepare_provider_tool(
+            first,
+            crate::miso_core::tool::GateRequest::new(serde_json::json!({})),
+        )
     })
     .unwrap();
     apply_decider(&mut session, |s| s.start_provider_tool_item(first)).unwrap();
     apply_decider(&mut session, |s| {
         s.settle_provider_tool(
             first,
-            crate::tool::ToolResult::from_execution(Ok("done".into()), true),
+            crate::miso_core::tool::ToolResult::from_execution(Ok("done".into()), true),
         )
     })
     .unwrap();
@@ -245,14 +251,17 @@ fn provider_tool_item_lookup_uses_the_open_assistant_turn() {
     })
     .unwrap();
     apply_decider(&mut session, |s| {
-        s.prepare_provider_tool(first, crate::tool::GateRequest::new(serde_json::json!({})))
+        s.prepare_provider_tool(
+            first,
+            crate::miso_core::tool::GateRequest::new(serde_json::json!({})),
+        )
     })
     .unwrap();
     apply_decider(&mut session, |s| s.start_provider_tool_item(first)).unwrap();
     apply_decider(&mut session, |s| {
         s.settle_provider_tool(
             first,
-            crate::tool::ToolResult::from_execution(Ok("done".into()), true),
+            crate::miso_core::tool::ToolResult::from_execution(Ok("done".into()), true),
         )
     })
     .unwrap();

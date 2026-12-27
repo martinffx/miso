@@ -31,7 +31,7 @@ impl TodoUpdate {
         Ok(update)
     }
 
-    pub(crate) fn from_result(result: &crate::tool::ToolResult) -> Result<Self, String> {
+    pub(crate) fn from_result(result: &crate::miso_core::tool::ToolResult) -> Result<Self, String> {
         let data = result
             .output()
             .and_then(|output| output.data.as_deref())

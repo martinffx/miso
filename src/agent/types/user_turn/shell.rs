@@ -104,7 +104,7 @@ impl Session {
     pub(crate) fn settle_user_shell_call(
         &self,
         turn_id: TurnId,
-        result: crate::tool::ToolResult,
+        result: crate::miso_core::tool::ToolResult,
     ) -> Result<Decided<()>, UserTurnUpdateError> {
         let user =
             self.user_turn_where(turn_id, |user| user.status == UserTurnStatus::Materializing)?;

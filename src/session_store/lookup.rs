@@ -14,6 +14,7 @@ use crate::agent::protocol::Reply;
 use crate::agent::types::event::{ApplyError, SessionEvent};
 use crate::agent::types::{SessionKind, Turn};
 use crate::fs_private::read_private_file;
+pub use crate::miso_core::session_log::ListedSession;
 use crate::project::SessionOrigin;
 use std::collections::HashMap;
 use std::fs;
@@ -247,16 +248,6 @@ fn list_project(
 fn newest_first(mut listed: Vec<ListedSession>) -> Vec<ListedSession> {
     listed.sort_by_key(|listed| std::cmp::Reverse(listed.updated_at));
     listed
-}
-
-/// A root Session as a listing shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ListedSession {
-    pub id: Uuid,
-    pub launch_directory: PathBuf,
-    /// The raw text of the first User Turn.
-    pub title: Option<String>,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// For a scan that fails on a refused file.

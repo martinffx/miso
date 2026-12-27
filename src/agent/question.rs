@@ -1,4 +1,4 @@
-use crate::tool::ToolError;
+use crate::miso_core::tool::ToolError;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 
@@ -164,11 +164,11 @@ pub(crate) fn parse_request(arguments: &str) -> Result<ValidatedQuestionRequest,
 
 impl QuestionResult {
     /// What the model reads for this answer: the result as structured data.
-    pub(crate) fn into_tool_result(self) -> crate::tool::ToolResult {
-        crate::tool::ToolResult::from_execution(
-            Ok(crate::tool::ToolOutput {
+    pub(crate) fn into_tool_result(self) -> crate::miso_core::tool::ToolResult {
+        crate::miso_core::tool::ToolResult::from_execution(
+            Ok(crate::miso_core::tool::ToolOutput {
                 data: Some(Box::new(serde_json::json!(self))),
-                ..crate::tool::ToolOutput::default()
+                ..crate::miso_core::tool::ToolOutput::default()
             }),
             true,
         )

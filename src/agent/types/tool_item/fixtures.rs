@@ -6,7 +6,7 @@ impl ToolItemLifecycle {
     /// transitions refuse to build.
     pub(in crate::agent::types) fn ungated_denial_for_test() -> Self {
         Self::Settled(Settlement {
-            result: crate::tool::ToolResult::Denied {
+            result: crate::miso_core::tool::ToolResult::Denied {
                 message: "no".into(),
             },
             clearance: Clearance::Ungated(ToolPreparation::Unprepared),
@@ -17,7 +17,7 @@ impl ToolItemLifecycle {
     /// panicking if the pairing isn't valid.
     pub(in crate::agent::types) fn fixture_lifecycle(
         status: ToolItemStatus,
-        output: Option<crate::tool::ToolResult>,
+        output: Option<crate::miso_core::tool::ToolResult>,
     ) -> Self {
         // Approval-gated states cannot exist without their facts, so the
         // fixture supplies a default gate for them; use `fixture_gated` to
@@ -25,8 +25,8 @@ impl ToolItemLifecycle {
         let gate = || {
             ToolGate::new(
                 serde_json::json!({}),
-                crate::tool::ApprovalRequest {
-                    subject: crate::tool::ApprovalSubject::Other,
+                crate::miso_core::tool::ApprovalRequest {
+                    subject: crate::miso_core::tool::ApprovalSubject::Other,
                     title: "approve".into(),
                     details: serde_json::json!({}),
                 },
@@ -79,7 +79,7 @@ impl ToolItem {
         name: impl Into<String>,
         input: impl Into<String>,
         status: ToolItemStatus,
-        output: Option<crate::tool::ToolResult>,
+        output: Option<crate::miso_core::tool::ToolResult>,
     ) -> Self {
         let id = uuid::Uuid::new_v4();
         Self {
@@ -113,7 +113,7 @@ impl ToolItem {
         input: impl Into<String>,
         status: ToolItemStatus,
         arguments: serde_json::Value,
-        approval: crate::tool::ApprovalRequest,
+        approval: crate::miso_core::tool::ApprovalRequest,
     ) -> Self {
         let mut item = Self::fixture(name, input, ToolItemStatus::Pending, None);
         let gate = ToolGate::new(arguments, approval);
@@ -146,7 +146,7 @@ impl ToolItem {
     pub(crate) fn with_gate(
         mut self,
         arguments: serde_json::Value,
-        approval: crate::tool::ApprovalRequest,
+        approval: crate::miso_core::tool::ApprovalRequest,
     ) -> Self {
         let gate = ToolGate::new(arguments, approval);
         let approved = || Approval::new(gate.clone(), Approver::Auto);
@@ -183,7 +183,7 @@ impl ToolItem {
     /// settling it directly. Useful when the caller already has a
     /// `ToolResult` in hand (e.g. from `ToolResult::from_execution`) rather
     /// than a bare status/output pair.
-    pub(crate) fn with_result(mut self, result: crate::tool::ToolResult) -> Self {
+    pub(crate) fn with_result(mut self, result: crate::miso_core::tool::ToolResult) -> Self {
         // A provider call that ran has canonical arguments; prepare an
         // unprepared fixture the way the scheduler would.
         if self.origin.is_provider()

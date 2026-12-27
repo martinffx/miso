@@ -72,7 +72,7 @@ fn unprojected_skill_predecessors_do_not_suppress_body() {
 #[test]
 fn todo_runtime_context_uses_current_state_even_when_history_differs() {
     use crate::agent::todo::TodoUpdate;
-    use crate::tool::{ToolOutput, ToolResult};
+    use crate::miso_core::tool::{ToolOutput, ToolResult};
     let mut session = Session::default();
     apply_start_assistant_turn(&mut session).unwrap();
     let snapshots = [
@@ -92,7 +92,7 @@ fn todo_runtime_context_uses_current_state_even_when_history_differs() {
         apply_decider(&mut session, |s| {
             s.prepare_provider_tool(
                 id,
-                crate::tool::GateRequest::new(serde_json::json!({"todos": []})),
+                crate::miso_core::tool::GateRequest::new(serde_json::json!({"todos": []})),
             )
         })
         .unwrap();
@@ -231,7 +231,7 @@ fn oversized_child_response_is_truncated_and_points_to_the_child_session() {
 
 #[test]
 fn stored_results_project_without_registration_and_exclude_presentation_metadata() {
-    use crate::tool::{ToolOutput, ToolResult};
+    use crate::miso_core::tool::{ToolOutput, ToolResult};
     let mut session = Session::default();
     apply_start_assistant_turn(&mut session).unwrap();
     let id = apply_decider(&mut session, |s| {
@@ -239,7 +239,10 @@ fn stored_results_project_without_registration_and_exclude_presentation_metadata
     })
     .unwrap();
     apply_decider(&mut session, |s| {
-        s.prepare_provider_tool(id, crate::tool::GateRequest::new(serde_json::json!({})))
+        s.prepare_provider_tool(
+            id,
+            crate::miso_core::tool::GateRequest::new(serde_json::json!({})),
+        )
     })
     .unwrap();
     apply_decider(&mut session, |s| s.start_provider_tool_item(id)).unwrap();

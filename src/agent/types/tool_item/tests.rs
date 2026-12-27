@@ -1,12 +1,12 @@
 use super::*;
-use crate::tool::{ApprovalRequest, ToolOutput, ToolResult};
+use crate::miso_core::tool::{ApprovalRequest, ToolOutput, ToolResult};
 use serde_json::json;
 
 fn gate() -> ToolGate {
     ToolGate::new(
         json!({"command": "ls"}),
         ApprovalRequest {
-            subject: crate::tool::ApprovalSubject::Other,
+            subject: crate::miso_core::tool::ApprovalSubject::Other,
             title: "Run".into(),
             details: json!({}),
         },

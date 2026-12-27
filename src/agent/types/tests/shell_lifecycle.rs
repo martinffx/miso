@@ -29,10 +29,10 @@ fn approving_a_shell_call_creates_a_durable_approved_state() {
     apply_decider(&mut session, |s| {
         s.prepare_provider_tool(
             tool_id,
-            crate::tool::GateRequest {
+            crate::miso_core::tool::GateRequest {
                 arguments: serde_json::from_str(&input).unwrap(),
-                approval: Some(crate::tool::ApprovalRequest {
-                    subject: crate::tool::ApprovalSubject::Other,
+                approval: Some(crate::miso_core::tool::ApprovalRequest {
+                    subject: crate::miso_core::tool::ApprovalSubject::Other,
                     title: "Run shell command".into(),
                     details: serde_json::json!({}),
                 }),
@@ -74,10 +74,10 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
         apply_decider(&mut session, |s| {
             s.prepare_provider_tool(
                 tool_id,
-                crate::tool::GateRequest {
+                crate::miso_core::tool::GateRequest {
                     arguments: serde_json::from_str(&input).unwrap(),
-                    approval: Some(crate::tool::ApprovalRequest {
-                        subject: crate::tool::ApprovalSubject::Other,
+                    approval: Some(crate::miso_core::tool::ApprovalRequest {
+                        subject: crate::miso_core::tool::ApprovalSubject::Other,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
                     }),
@@ -100,8 +100,8 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
         apply_decider(&mut session, |s| {
             s.settle_provider_tool(
                 tool_id,
-                crate::tool::ToolResult::from_execution(
-                    Err(crate::tool::ToolError::cancelled()),
+                crate::miso_core::tool::ToolResult::from_execution(
+                    Err(crate::miso_core::tool::ToolError::cancelled()),
                     running,
                 ),
             )
@@ -123,9 +123,9 @@ fn cancellation_settles_each_open_state_through_the_common_result() {
                 .unwrap()
                 .status(),
             if running {
-                crate::tool::ToolStatus::Interrupted
+                crate::miso_core::tool::ToolStatus::Interrupted
             } else {
-                crate::tool::ToolStatus::Cancelled
+                crate::miso_core::tool::ToolStatus::Cancelled
             }
         );
     }
@@ -171,10 +171,10 @@ fn interrupting_shell_items_settles_each_open_shell_state() {
         apply_decider(&mut session, |s| {
             s.prepare_provider_tool(
                 tool_id,
-                crate::tool::GateRequest {
+                crate::miso_core::tool::GateRequest {
                     arguments: serde_json::from_str(&input).unwrap(),
-                    approval: Some(crate::tool::ApprovalRequest {
-                        subject: crate::tool::ApprovalSubject::Other,
+                    approval: Some(crate::miso_core::tool::ApprovalRequest {
+                        subject: crate::miso_core::tool::ApprovalSubject::Other,
                         title: "Run shell command".into(),
                         details: serde_json::json!({}),
                     }),

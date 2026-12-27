@@ -54,8 +54,11 @@ impl std::ops::IndexMut<usize> for TurnsMutForTest<'_> {
     }
 }
 
-pub(crate) fn fixture_tool_result(status: ToolItemStatus, text: String) -> crate::tool::ToolResult {
-    use crate::tool::{ToolError, ToolOutput, ToolResult};
+pub(crate) fn fixture_tool_result(
+    status: ToolItemStatus,
+    text: String,
+) -> crate::miso_core::tool::ToolResult {
+    use crate::miso_core::tool::{ToolError, ToolOutput, ToolResult};
     let execution = match status {
         ToolItemStatus::Failed => Err(ToolError::failure("test_failure", text)),
         ToolItemStatus::Denied => Err(ToolError::denied(text)),

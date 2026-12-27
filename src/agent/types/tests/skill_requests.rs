@@ -52,8 +52,11 @@ fn user_skill_results_reject_invalid_ownership_status_and_correlation() {
             1 => {
                 tool.lifecycle = tool
                     .lifecycle
-                    .settled(crate::tool::ToolResult::from_execution(
-                        Err(crate::tool::ToolError::failure("test_failure", "boom")),
+                    .settled(crate::miso_core::tool::ToolResult::from_execution(
+                        Err(crate::miso_core::tool::ToolError::failure(
+                            "test_failure",
+                            "boom",
+                        )),
                         true,
                     ))
                     .unwrap();

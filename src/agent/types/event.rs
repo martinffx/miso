@@ -22,8 +22,8 @@ use crate::agent::mcp_permissions::McpRules;
 use crate::agent::shell_permissions::{RuleSetError, ShellRules};
 use crate::agent::todo::TodoItem;
 use crate::config::{ModelId, ProviderId};
+use crate::miso_core::tool::context::ToolProgress;
 use crate::project::SessionOrigin;
-use crate::tool::context::ToolProgress;
 
 pub use super::rejection::Rejection;
 
