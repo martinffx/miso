@@ -403,7 +403,11 @@ impl McpTool {
                     self.server
                 ),
             ),
-            CallFailure::Rejected
+            CallFailure::Rejected(ref message) if !message.trim().is_empty() => ToolError::failure(
+                "mcp_tool_error",
+                cut_with_note(format!("{failure}: {message}")),
+            ),
+            CallFailure::Rejected(_)
             | CallFailure::BadAnswer
             | CallFailure::HttpStatus(_)
             | CallFailure::Redirected => ToolError::failure("mcp_tool_error", failure.to_string()),
