@@ -1,10 +1,12 @@
 # Layers and ADRs
 
-## Boundaries (ADR-0008)
+## Boundaries (ADR-0008, ADR-0025)
 
-- UI sends the Agent `Command`s (`src/agent/protocol.rs`) and reads the Session through the Agent Store's `Remote`, which folds the Daemon's Feed (`src/ui/store/agent/remote.rs`). It never writes the Session.
-- The Agent reaches models only through `trait Provider` (`src/provider/trait_def.rs`) and the UI only through the Feed.
-- The UI never imports providers; nothing below the UI imports it. `Same` lives in `src/identity.rs` so Agent and UI share it without the Agent importing the UI.
+Crate boundaries enforce the layers as crates are extracted; `miso-core` (`crates/core`) holds data types and pure rules, with no orchestration.
+
+- UI sends the Agent `Command`s (`src/agent/command.rs`, carrying an `Action` from `crates/core/src/protocol.rs`) and reads the Session through the Agent Store's `Remote`, which folds the Daemon's Feed (`src/ui/store/agent/remote.rs`). It never writes the Session.
+- The Agent reaches models only through `trait Provider` (`crates/core/src/provider/trait_def.rs`) and the UI only through the Feed.
+- The UI never imports providers; nothing below the UI imports it. `Same` lives in `crates/core/src/identity.rs` so Agent and UI share it without the Agent importing the UI.
 - `src/ui/components/memo.rs` and `scroll_list.rs` import only `crate::identity`.
 - Composition root is `src/app.rs`; wire new cross-layer pieces there.
 
@@ -40,6 +42,7 @@ Read the ADR itself before changing the area. One line each:
 | 0022-mcp-servers | MCP servers from `miso.toml` (stdio, HTTP); every call gated by MCP Rules, Yolo Mode or approval; servers run outside the Sandbox. |
 | 0023-permissions-decide-the-sandbox-contains | Every model Shell Call is gated by rules, Auto Approval, then the user; the Sandbox only contains it and is never mentioned in a prompt. |
 | 0024-fullscreen-mode | Fullscreen Mode is the default and Miso scrolls the Transcript itself; Scrollback Mode (`fullscreen = false`) is frozen and will be removed. |
+| 0025-workspace-crates | Miso is a workspace of crates cut along its layers; public traits only where behaviour varies. |
 
 ## CONTEXT.md rules
 

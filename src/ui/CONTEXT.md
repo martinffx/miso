@@ -278,7 +278,7 @@ Composer text with a leading `/`: a built-in or a Skill. The Client resolves the
 _Avoid_: UI control, session history, prompt text.
 
 **Command Registry**:
-The shared catalog of slash-command names, aliases, and descriptions (`src/command/`, neutral to both layers). The Client and the Agent resolve slash commands against it and the Command Picker builds its rows from it, so neither keeps its own list.
+The shared catalog of slash-command names, aliases, and descriptions (`crates/core/src/command/`, neutral to both layers). The Client and the Agent resolve slash commands against it and the Command Picker builds its rows from it, so neither keeps its own list.
 _Avoid_: Divergent command picker and dispatcher definitions.
 
 **Picker**:

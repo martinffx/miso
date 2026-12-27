@@ -1,6 +1,6 @@
 ---
 name: miso-development
-description: Build or change code in the Miso repo (a terminal coding agent in Rust). Use before adding any feature or editing src/, tests/ or docs/adr in this repo, including UI Views and Components, Agent loop, providers, tools, shell permissions, session storage, prompts and tests. Routes to the layer rules, ADR index, UI View convention, effects, testing, anti-pattern, agent, provider, tool, storage and workflow references.
+description: Build or change code in the Miso repo (a terminal coding agent in Rust). Use before adding any feature or editing src/, crates/, tests/ or docs/adr in this repo, including UI Views and Components, Agent loop, providers, tools, shell permissions, session storage, prompts and tests. Routes to the layer rules, ADR index, UI View convention, effects, testing, anti-pattern, agent, provider, tool, storage and workflow references.
 ---
 
 # Miso development
@@ -9,19 +9,22 @@ Miso is a minimal, terminal-only, plugin-free coding agent (ADR-0007). Binding d
 
 ## Repo map
 
-1. Agent (`src/agent/`): owns the Session through `LiveSession`, runs the loop (`agent_loop.rs`), receives `Command`s, publishes Sessions.
+Miso is a Cargo workspace (ADR-0025). `crates/core` (`miso-core`) holds shared types and pure rules: the Session types, `Action`, projection, permission rules, config, prompts, skills, keymap, `Replica`, and `trait Provider`, `trait Tool` and `WorkspaceResolver`. `crates/claude-agent` runs Claude Code. `src/` is the `miso` crate with everything else.
+
+1. Agent (`src/agent/`): owns the Session through `LiveSession`, runs the loop (`agent_loop.rs`), receives `Command`s (`command.rs`), publishes Sessions.
 2. UI (`src/ui/`): a 16 ms frame tick over Views on tuirealm. `components/` typed Props, drawing, themes and the miso-free kit (`Memo`, `ScrollList`), `store/` Agent Store, UI Store, Screen, `views/` the Views, `realm/` Runtime, App view and steps.
-3. Provider and Auth (`src/provider/`, `src/auth/`): models behind `trait Provider`; credentials and OAuth.
-4. Tools and storage (`src/tool/`, `src/agent/tools/`, `src/session_store.rs`): `trait Tool`, scheduler, Session Logs.
-   MCP servers: `src/config/mcp.rs` parses definitions, `src/mcp/` is the only code that imports `rmcp` (connections), `src/agent/tools/mcp.rs` is the tool adapter, `src/agent/mcp_permissions.rs` the MCP Rules, `src/agent/agent_loop/mcp_servers.rs` owns a root's servers and its Tool Registry, and starts them.
+3. Provider and Auth (`src/provider/`, `src/auth/`): provider clients behind `trait Provider` (`crates/core/src/provider/trait_def.rs`); credentials and OAuth.
+4. Tools and storage (`src/tool/`, `src/agent/tools/`, `src/session_store.rs`): `trait Tool` (`crates/core/src/tool/protocol.rs`), scheduler, Session Logs.
+   MCP servers: `crates/core/src/config/mcp.rs` parses definitions, `src/mcp/` is the only code that imports `rmcp` (connections), `src/agent/tools/mcp.rs` is the tool adapter, `crates/core/src/mcp_permissions.rs` the MCP Rules, `src/agent/agent_loop/mcp_servers.rs` owns a root's servers and its Tool Registry, and starts them.
 5. `src/main.rs` and `src/cli.rs` are the entry points: `miso daemon` runs the Agent daemon (`src/daemon/`), `miso acp` serves an editor over ACP v1 as another Client (`src/acp/`, design in `docs/specs/2026-12-16-miso-acp/`; imports neither `ui` nor `provider`, SDK types stay inside it), every other launch runs the UI as its Client (`src/app/remote.rs`, `src/app.rs`).
 
 ## Commands
 
 ```bash
-make lint   # cargo fmt --check + clippy -D warnings (what CI runs)
-make test   # cargo test --locked
-cargo test --locked --lib <module::path>  # focused tests while iterating
+make lint   # fmt check, file sizes, plain cargo check --workspace, clippy -D warnings (what CI runs)
+make test   # blaze test locally (cargo test --locked --workspace in CI)
+cargo test --locked -p miso-core <path>   # focused tests in one crate
+cargo test --locked --lib <module::path>  # focused tests in the miso crate (src/)
 make fmt    # fix formatting
 ```
 

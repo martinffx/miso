@@ -12,7 +12,7 @@ ADR-0011 publishes the Session on a `watch` channel after every change. Change d
 
 A Session changes only by copy-on-write, so an unchanged Session shares every allocation with its predecessor. A mutator that has nothing to change returns before it calls `make_mut`. `LiveSession::update` clones the Session, runs the closure, and publishes and wakes the saver only when `!before.same(&after)`.
 
-`Same::same` compares shared allocations by pointer and small values by `==`. It may say "changed" for values that are equal, never "same" for values that differ. An `imbl` vector small enough to be stored inline has no pointer identity, so it falls back to length and element-wise equality. The `Same` trait lives in `src/identity.rs` at the crate root, so the Agent and the UI both use it and the Agent never imports the UI. The UI skips its sync step when the observed Session is the same as the last one applied.
+`Same::same` compares shared allocations by pointer and small values by `==`. It may say "changed" for values that are equal, never "same" for values that differ. An `imbl` vector small enough to be stored inline has no pointer identity, so it falls back to length and element-wise equality. The `Same` trait lives in `crates/core/src/identity.rs`, in the core crate, so the Agent and the UI both use it and the Agent never imports the UI. The UI skips its sync step when the observed Session is the same as the last one applied.
 
 ## Considered Options
 
