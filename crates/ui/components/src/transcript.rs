@@ -1,0 +1,12 @@
+//! The Transcript's pure views: a Session's text, laid out so that drawn cells map back to it.
+
+pub mod cache;
+pub mod follow_control;
+pub mod position;
+pub mod search;
+pub mod select_mode;
+pub mod selection;
+mod text;
+
+#[cfg(test)]
+mod tests;

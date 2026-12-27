@@ -2415,6 +2415,7 @@ dependencies = [
  "miso-client",
  "miso-core",
  "miso-session",
+ "miso-ui-components",
  "nucleo-matcher",
  "process-wrap",
  "ratatui",
@@ -2438,7 +2439,6 @@ dependencies = [
  "tracing-subscriber",
  "tui-textarea-2",
  "tuirealm",
- "unicode-segmentation",
  "unicode-width",
  "url",
  "uuid",
@@ -2514,6 +2514,21 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "miso-ui-components"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "imbl",
+ "miso-core",
+ "ratatui",
+ "serde_json",
+ "tempfile",
+ "unicode-segmentation",
+ "unicode-width",
  "uuid",
 ]
 
