@@ -1,0 +1,37 @@
+//! What the Agent runs for a model: the Tool Registry and Scheduler, the file and Shell tools and
+//! their OS sandbox, MCP servers and Auto Approval reviews. Among Miso crates it depends only on
+//! `miso-core`.
+
+mod auto_approval;
+mod mcp;
+mod tool;
+mod tools;
+
+pub use auto_approval::{
+    DENIED_BY_USER, MAX_TEXT_CHARS, ResolveProviderFuture, ReviewResolver, ReviewTicket, Reviews,
+    Ruling,
+};
+pub use mcp::{
+    BinaryKind, CallFailure, CallResult, ListedTool, McpConnection, McpContent, McpFailure,
+    ProcessSlot, stop_all_servers, without_library_logs,
+};
+pub use tool::{
+    EditTool, ReadTool, Scheduler, SchedulerEvent, SharedAdmission, SkillTool, ToolInvocation,
+    ToolRegistry, ToolRegistryError, WriteTool,
+};
+pub use tools::mcp::{AdaptedTools, McpCaller, McpTool, ServerTools, adapt_tools};
+pub use tools::question::QuestionTool;
+pub use tools::sandbox::launch::ShellSandbox;
+pub use tools::sandbox::plan::{Availability, Backend};
+pub use tools::sandbox::policy::{SandboxPolicy, SecretKind};
+pub use tools::sandbox::probe::{availability, shell_sandbox};
+pub use tools::shell::ShellTool;
+pub use tools::todo::TodoTool;
+pub use tools::{ShellGate, runtime_tools, workspace_tools};
+
+#[cfg(any(test, feature = "test-support"))]
+pub use tool::{SchedulerWork, file_tools};
+#[cfg(any(test, feature = "test-support"))]
+pub use tools::shell_input::shell_tool_definition;
+#[cfg(any(test, feature = "test-support"))]
+pub use tools::{shell_tools, test_registry, test_registry_at};
