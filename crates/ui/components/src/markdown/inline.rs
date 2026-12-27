@@ -89,10 +89,16 @@ fn strip(source: &str, again: bool) -> String {
                 let html = &source[start..end];
                 let mut kept = without_comments(html);
                 if kept != html {
+                    // With nothing left, its containers' markers would join the next line.
+                    let from = if kept.is_empty() {
+                        source[..start].rfind('\n').map_or(0, |at| at + 1)
+                    } else {
+                        start
+                    };
                     if again {
                         kept = strip(&kept, false);
                     }
-                    edits.push((start..end, kept));
+                    edits.push((from..end, kept));
                 }
             }
             _ => {}

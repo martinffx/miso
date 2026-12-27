@@ -12,6 +12,11 @@ const HEIGHT: u16 = 50;
 const FINISHED_ANSWERS: usize = 4;
 const OPEN_PROSE_LINES: usize = 1_500;
 const OPEN_CODE_LINES: usize = 500;
+const LONG_ANSWERS: usize = 40;
+const BLOCKS_PER_ANSWER: usize = 5;
+const BLOCK_LINES: usize = 40;
+/// The most lines the highlighter colours.
+const LARGE_BLOCK_LINES: usize = 10_000;
 
 /// At least `lines` source lines of prose, lists, emphasis, inline code and fenced code.
 fn markdown(lines: usize) -> String {
@@ -103,12 +108,67 @@ fn one_streaming_update_fits_a_frame() {
 
     times.sort();
     let (median, worst) = (times[UPDATES / 2], times[UPDATES - 1]);
+    let p95 = times[UPDATES * 95 / 100 - 1];
     println!(
-        "{UPDATES} updates, {} rows: median {median:?}, max {worst:?}, \
+        "{UPDATES} updates, {} rows: median {median:?}, p95 {p95:?}, max {worst:?}, \
          first use {load:?}, width change {resize:?}",
         view.all(&session).len()
     );
     if !cfg!(debug_assertions) {
         assert!(median < FRAME, "median {median:?} misses {FRAME:?}");
+        assert!(p95 < FRAME, "p95 {p95:?} misses {FRAME:?}");
     }
+}
+
+/// Each language with a line of it.
+const LANGUAGES: [(&str, &str); 4] = [
+    ("rust", "    let value = compute(input, 42)?; // note"),
+    ("python", "    value = compute(data, 42)  # note"),
+    ("json", r#"    "key": [1, 2.5, true, null, "text"],"#),
+    ("bash", r#"echo "$HOME/${name:-none}" | grep -c x # note"#),
+];
+
+fn fence((language, line): (&str, &str), lines: usize) -> String {
+    format!(
+        "```{language}\n{}```\n\n",
+        format!("{line}\n").repeat(lines)
+    )
+}
+
+/// How long a first layout takes, with its rows.
+fn first_layout(session: &Session) -> (Duration, usize) {
+    let mut view = View::new(HEIGHT);
+    view.width = WIDTH;
+    let props = view.props(session);
+    let start = Instant::now();
+    std::hint::black_box(view.cache.lay_out(props));
+    let taken = start.elapsed();
+    (taken, view.all(session).len())
+}
+
+#[test]
+#[ignore = "benchmark: cargo test --release --locked -p miso-ui-components \
+            a_first_layout_colours_every_block -- --ignored --nocapture"]
+fn a_first_layout_colours_every_block() {
+    // Loads each grammar and the theme, which happens once in a process.
+    for language in LANGUAGES {
+        first_layout(&session_of(vec![answer(&fence(language, 1))]));
+    }
+    let turns = (0..LONG_ANSWERS)
+        .map(|turn| {
+            let blocks = (0..BLOCKS_PER_ANSWER)
+                .map(|block| fence(LANGUAGES[(turn + block) % LANGUAGES.len()], BLOCK_LINES))
+                .collect::<String>();
+            answer(&blocks)
+        })
+        .collect();
+    let (long, long_rows) = first_layout(&session_of(turns));
+    let source = fence(LANGUAGES[0], LARGE_BLOCK_LINES);
+    let (large, large_rows) = first_layout(&session_of(vec![answer(&source)]));
+
+    println!(
+        "cold layout: {LONG_ANSWERS} answers, {long_rows} rows: {long:?}; \
+         one {LARGE_BLOCK_LINES}-line rust block of {} bytes, {large_rows} rows: {large:?}",
+        source.len()
+    );
 }
