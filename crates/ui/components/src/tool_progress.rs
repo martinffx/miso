@@ -203,6 +203,7 @@ mod tests {
             verbosity: Verbosity::Verbose,
             clock_secs: None,
             thinking_clock_secs: None,
+            opened: Default::default(),
         };
         TranscriptCache::default()
             .lay_out(props)

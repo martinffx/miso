@@ -1,6 +1,7 @@
 use super::cache::{TranscriptCache, TranscriptProps};
 use super::position::Position;
 use super::text::TextLayout;
+use crate::projection::Opened;
 use crate::projection::{RenderContext, TurnRenderCache, Verbosity, render_session_cached};
 use crate::theme::{UiTheme, default_theme};
 use crate::tool_progress::tool_progress_output;
@@ -150,6 +151,7 @@ struct View {
     width: u16,
     height: u16,
     verbosity: Verbosity,
+    opened: Arc<std::collections::HashSet<Opened>>,
     clock_secs: Option<i64>,
     thinking_clock_secs: Option<i64>,
     thinking_tick: usize,
@@ -163,6 +165,7 @@ impl View {
             width: 60,
             height,
             verbosity: Verbosity::Normal,
+            opened: Arc::default(),
             clock_secs: None,
             thinking_clock_secs: None,
             thinking_tick: 0,
@@ -176,6 +179,7 @@ impl View {
             width: self.width,
             thinking_tick: self.thinking_tick,
             verbosity: self.verbosity,
+            opened: self.opened.clone(),
             clock_secs: self.clock_secs,
             thinking_clock_secs: self.thinking_clock_secs,
         }
@@ -189,6 +193,19 @@ impl View {
     fn all(&mut self, session: &Session) -> Vec<String> {
         let props = self.props(session);
         text(&self.cache.lay_out(props).rows(Position::Latest, u16::MAX))
+    }
+
+    fn target(&mut self, session: &Session, row: usize) -> Option<Opened> {
+        let props = self.props(session);
+        self.cache
+            .lay_out(props)
+            .target(Position::Latest, u16::MAX, row as u16)
+    }
+
+    fn open(&mut self, session: &Session, row: usize) -> Opened {
+        let target = self.target(session, row).expect("a row with hidden detail");
+        Arc::make_mut(&mut self.opened).insert(target);
+        target
     }
 
     fn scroll(&mut self, session: &Session, position: Position, delta: isize) -> Position {
@@ -922,6 +939,7 @@ fn every_row_is_the_whole_transcript_however_far_past_a_view_it_goes() {
         verbosity: Verbosity::Normal,
         clock_secs: None,
         thinking_clock_secs: None,
+        opened: Arc::default(),
     });
 
     assert_eq!(rows.len(), 70_001);

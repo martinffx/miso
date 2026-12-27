@@ -102,6 +102,11 @@ fn fitted_line(prefix: Vec<Span<'static>>, text: Vec<Span<'static>>) -> LogicalL
     )
 }
 
+/// A repeated run always hides members, even when they have no body.
+pub(super) fn hides_detail(card: &ItemCard) -> bool {
+    matches!(card.repeat, Repeat::Last { .. }) || (!card.body_in_normal && !card.body.is_empty())
+}
+
 fn item_card_lines(
     card: &ItemCard,
     theme: &UiTheme,

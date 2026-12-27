@@ -1,45 +1,103 @@
 //! A Work Group lasts until the next Answer, answered question or end of the Assistant Turn.
 
-use super::block::{BadgeRender, LiveOutput, ProjectedAssistantBlock, RenderBlock, Work};
-use super::commit::{BlockItems, RenderContext, TurnBlock, turn_block};
+use super::block::{
+    BadgeRender, LiveOutput, ProjectedAssistantBlock, RenderBlock, Repeat, Verbosity, Work,
+};
+use super::commit::{BlockItems, Opened, RenderContext, TurnBlock, turn_block};
 use super::item::project_assistant_blocks;
 use crate::markdown::{self, HighlightCache};
 use super::logical::{Content, Fill, LogicalLine, Wrap};
-use super::render::{ANSWER_GUTTER, content_width, display_width, summarize_tool_input};
+use super::render::{
+    ANSWER_GUTTER, content_width, display_width, hides_detail, summarize_tool_input,
+};
+use super::runs::mark_runs;
 use crate::text::sanitize_terminal_text;
 use crate::thinking_indicator::{format_duration, thinking_pulse_frame};
 use miso_core::types::{AssistantTurn, ItemId, ToolItemStatus};
 use ratatui::style::Style;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-pub(super) fn quiet_blocks(
+pub(super) fn transcript_blocks(
     turn: &AssistantTurn,
     ctx: RenderContext<'_>,
     output: &HashMap<ItemId, LiveOutput>,
     thinking_clock_secs: Option<i64>,
+    opened: &HashSet<Opened>,
     code: &mut HighlightCache,
 ) -> Vec<TurnBlock> {
-    let blocks = project_assistant_blocks(turn.items(), ctx.thinking_tick, output, markdown::inline, true);
-    blocks
-        .chunk_by(|a, b| a.work.is_some() && b.work.is_some())
-        .map(|group| {
-            let first = &group[0];
-            if first.work.is_none() {
-                if let super::block::AssistantBlockStreaming::Answer { response_text } = &first.streaming {
-                    TurnBlock {
-                        items: BlockItems::Item(first.item),
-                        lines: markdown::render(response_text, ctx.theme, ctx.width, code),
-                        joined: false,
-                    }
-                } else {
-                    turn_block(Some(first.item), &first.block, ctx, false)
-                }
-            } else {
-                summary(group, ctx, thinking_clock_secs)
+    let quiet = ctx.verbosity == Verbosity::Quiet;
+    let mut blocks = project_assistant_blocks(turn.items(), ctx.thinking_tick, output, markdown::inline, quiet);
+    let mut drawn = Vec::new();
+    for mut group in blocks.chunk_by_mut(|a, b| a.work.is_some() && b.work.is_some()) {
+        if quiet && group[0].work.is_some() {
+            let header = summary(group, ctx, thinking_clock_secs);
+            let expanded = header
+                .items
+                .target()
+                .is_some_and(|target| opened.contains(&target));
+            drawn.push(header);
+            if !expanded {
+                continue;
             }
-        })
-        .collect()
+            group = visible_cards(group);
+        }
+        if let super::block::AssistantBlockStreaming::Answer { response_text } = &group[0].streaming {
+            drawn.push(TurnBlock {
+                items: BlockItems::Item(group[0].item),
+                lines: markdown::render(response_text, ctx.theme, ctx.width, code),
+                joined: false,
+            });
+        } else {
+            draw_members(group, ctx, opened, &mut drawn);
+        }
+    }
+    drawn
+}
+
+/// Silent thoughts contribute time but never split a run in Normal. Keep the
+/// visible cards in order and mark the runs that joined when the thoughts went.
+fn visible_cards(group: &mut [ProjectedAssistantBlock]) -> &mut [ProjectedAssistantBlock] {
+    let mut visible = 0;
+    for i in 0..group.len() {
+        if !matches!(group[i].work, Some(Work::Thought { empty: true, .. })) {
+            group.swap(visible, i);
+            visible += 1;
+        }
+    }
+    if visible < group.len() {
+        mark_runs(&mut group[..visible]);
+    }
+    &mut group[..visible]
+}
+
+/// The projection marks every call before the last as folded. Read up to and including
+/// that last card so every header in the expanded run points back to the same call.
+fn draw_members(
+    group: &[ProjectedAssistantBlock],
+    ctx: RenderContext<'_>,
+    opened: &HashSet<Opened>,
+    drawn: &mut Vec<TurnBlock>,
+) {
+    for run in group.chunk_by(|previous, _| {
+        matches!(&previous.block, RenderBlock::ItemCard(card) if card.repeat == Repeat::Folded)
+    }) {
+        let last = run.last().expect("a run has a last card");
+        let eligible = matches!(last.work, Some(Work::Call(_)))
+            && matches!(&last.block, RenderBlock::ItemCard(card) if hides_detail(card));
+        let verbosity = if eligible && opened.contains(&Opened::Call(last.item)) {
+            Verbosity::Verbose
+        } else {
+            Verbosity::Normal
+        };
+        for member in run {
+            let mut block = turn_block(Some(member.item), &member.block, RenderContext { verbosity, ..ctx }, false);
+            if eligible {
+                block.items = BlockItems::Call { item: member.item, owner: last.item };
+            }
+            drawn.push(block);
+        }
+    }
 }
 
 fn summary(
