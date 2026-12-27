@@ -39,7 +39,7 @@ A Provider Profile is reached one of two ways, its **Provider Kind**: over an HT
 
 ## Consequences
 
-- Adding a provider is a config entry; adding a built-in profile is one definition in `src/config/providers.rs`, not an enum variant. A new Endpoint family still adds a ProviderClient.
+- Adding a provider is a config entry; adding a built-in profile is one definition in `crates/core/src/config/providers.rs`, not an enum variant. A new Endpoint family still adds a ProviderClient.
 - Bad configuration fails at load with the faulty key named; a missing credential variable leaves the profile unavailable with a hint naming it and fails a call naming it.
 - Sessions and the daemon Protocol keep their format; an unknown provider name in a stored Session no longer makes the log unreadable.
 - The named provider entries rest on provider documentation; the Cloudflare live check is follow-up.

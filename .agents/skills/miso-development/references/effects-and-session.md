@@ -24,7 +24,7 @@ The turn summary is `shown_turn` (`src/ui/store/turn.rs`): the UI's override whi
 
 ## Same and ADR-0012
 
-- `Same` is in `src/identity.rs` with `same_vec`, `same_vec_by` and `same_map` for `imbl` collections.
+- `Same` is in `crates/core/src/identity.rs` with `same_vec`, `same_vec_by` and `same_map` for `imbl` collections.
 - It may say "changed" for equal values, never "same" for different ones. Do not hide an interior-mutable value behind an `Arc` that `Same` compares.
 - A mutator with nothing to change returns before `make_mut` so the pointer stays the same and nothing publishes.
 - Small `imbl` vectors have no pointer identity and fall back to element-wise comparison.

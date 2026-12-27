@@ -174,7 +174,7 @@ defaults are in [docs/usage.md](docs/usage.md#keybindings).
 
 ```sh
 make test       # run all tests (Blaze locally when installed, Cargo in CI)
-make lint       # check formatting and run strict Clippy
+make lint       # check formatting, file sizes, a plain build and strict Clippy
 make fmt        # fix formatting
 make run        # start Miso (Blaze locally when installed, Cargo in CI)
 make build      # release build

@@ -12,7 +12,7 @@ Substantial work lives in `docs/specs/<date>-<slug>/`: `design.md` (requirements
 
 ## Quality gates
 
-`make lint` (fmt check, clippy `-D warnings`, `--all-targets`), `make test` (`cargo test --locked`), `make fmt`. CI (`.github/workflows/rust.yml`) runs `make lint` and `make test` on pull requests. Run both once before finishing a batch, a commit you will push, or a PR; while iterating, run focused tests.
+`make lint` (fmt check, file sizes, a plain `cargo check --workspace`, clippy `-D warnings` with `--all-targets`), `make test` (`cargo test --locked --workspace` in CI), `make fmt`. CI (`.github/workflows/rust.yml`) runs `make lint` and `make test` on pull requests. Run both once before finishing a batch, a commit you will push, or a PR; while iterating, run focused tests.
 
 ## Commits
 

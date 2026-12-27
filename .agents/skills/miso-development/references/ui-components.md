@@ -35,7 +35,7 @@ reads it too. The Runtime gets mount and frame wiring only.
 
 ## Checklist: add a View
 
-1. Write the Selector: an O(1) `fn foo_props(agent, ui, ..) -> FooProps` that clones `imbl` vectors and `Arc`s and never walks the transcript; a scan goes through a `Memo` it is handed (as `activity_props` does with `SessionTurnMemo`). Implement `Same` for `FooProps` (`src/identity.rs` has `same_vec`, `same_vec_by`, `same_map`).
+1. Write the Selector: an O(1) `fn foo_props(agent, ui, ..) -> FooProps` that clones `imbl` vectors and `Arc`s and never walks the transcript; a scan goes through a `Memo` it is handed (as `activity_props` does with `SessionTurnMemo`). Implement `Same` for `FooProps` (`crates/core/src/identity.rs` has `same_vec`, `same_vec_by`, `same_map`).
 2. Put derived rows in a `Memo` keyed by the props (and the width). Model it on `src/ui/components/checklist.rs`; `src/ui/views/mode_line.rs` is the smallest View.
 3. Write the View (tuirealm `Component` and `AppComponent`): it holds `Shared<AgentStore>` / `Shared<UiStore>` handles, selects in `view`, and writes nothing in a draw except its own clamped state.
 4. Lift a fact into the UI Store (a `UiState` field and a `UiAction`) only when the root layout or another View needs it. Otherwise keep it local.
@@ -65,4 +65,4 @@ UI prompt (a question or approval panel):
 3. Who has the keys is `Screen::keys`, derived in `src/ui/store/screen.rs` (a prompt band, once shown, has the keys and replaces the Composer; there is no Ctrl-O handoff).
 4. Outcomes leave as `Command`s; test the View through its stores with a scripted Session.
 
-System prompt (model-facing text): modes are `src/prompts/code.md` and `src/prompts/plan.md`, loaded by `src/prompt.rs` through `include_str!`; instruction files go through `src/instructions.rs`. Prompts are glossary-bound (see `src/agent/CONTEXT.md`); update tests in `src/prompt.rs` when wording is asserted.
+System prompt (model-facing text): modes are `crates/core/src/prompts/code.md` and `crates/core/src/prompts/plan.md`, loaded by `crates/core/src/prompt.rs` through `include_str!`; instruction files go through `crates/core/src/instructions.rs`. Prompts are glossary-bound (see `src/agent/CONTEXT.md`); update tests in `crates/core/src/prompt.rs` when wording is asserted.

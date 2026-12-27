@@ -11,3 +11,9 @@
 - **Answer:** The skill is at `.agents/skills/miso-development/`. The new ADR is `docs/adr/0025-workspace-crates.md`.
 - **Why:** #146 moved the skill, and ADRs 0023 and 0024 exist.
 - **Source:** Loop batch 1
+
+## T2, T3, T7, T10: how the first phase was run
+
+- **Answer:** T2, T3 and T7 ran in parallel. `src/miso_core/` was a staging module for shared types before the crate existed. `ShellResult` and `normalize_path` also moved to core. Each phase got one independent review instead of repeated review rounds.
+- **Why:** The design's list of imports to cut missed `ShellResult` and `normalize_path`. The user asked for speed.
+- **Source:** Loop, phase 1
