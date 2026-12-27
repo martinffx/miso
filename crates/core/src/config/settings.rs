@@ -1,4 +1,4 @@
-//! The six settings the Config Panel edits: their Saved Defaults (the file's values, apart from
+//! The settings the Config Panel edits: their Saved Defaults (the file's values, apart from
 //! environment overrides) and the Env Locks that record which overrides are in force.
 
 use super::project_servers::ProjectServerDecisions;
@@ -10,6 +10,7 @@ use super::{
 use crate::identity::Same;
 use crate::mcp_permissions::ServerName;
 use crate::types::Effort;
+use crate::view_state::Verbosity;
 use std::collections::{BTreeMap, HashSet};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::Path;
@@ -32,6 +33,7 @@ pub enum SettingKey {
     DecisionModel,
     AutoApproval,
     Fullscreen,
+    Verbosity,
     FlushOnExit,
     SandboxMode,
     ProjectTrust,
@@ -113,6 +115,7 @@ impl std::fmt::Display for SettingKey {
             Self::DecisionModel => "decision_model",
             Self::AutoApproval => "auto_approval",
             Self::Fullscreen => "fullscreen",
+            Self::Verbosity => "verbosity",
             Self::FlushOnExit => "flush_on_exit",
             Self::SandboxMode => "sandbox.mode",
             Self::ProjectTrust => "projects",
@@ -133,6 +136,7 @@ impl SettingKey {
                 | Self::ShellRules
                 | Self::ReadRoots
                 | Self::Fullscreen
+                | Self::Verbosity
                 | Self::SandboxMode
                 | Self::ProjectTrust
         )
@@ -158,6 +162,7 @@ pub enum Setting {
     DecisionModel(Option<ModelId>),
     AutoApproval(bool),
     Fullscreen(bool),
+    Verbosity(Verbosity),
     FlushOnExit(bool),
     SandboxMode(SandboxMode),
     /// `[projects."<root>"] trust`: the Directory Trust decision for one Workspace Root.
@@ -185,6 +190,7 @@ impl Setting {
             Self::DecisionModel(_) => SettingKey::DecisionModel,
             Self::AutoApproval(_) => SettingKey::AutoApproval,
             Self::Fullscreen(_) => SettingKey::Fullscreen,
+            Self::Verbosity(_) => SettingKey::Verbosity,
             Self::FlushOnExit(_) => SettingKey::FlushOnExit,
             Self::SandboxMode(_) => SettingKey::SandboxMode,
             Self::ProjectTrust(..) | Self::ProjectServers(..) => SettingKey::ProjectTrust,
@@ -213,6 +219,9 @@ pub struct SavedDefaults {
     /// Missing in an older Daemon's state, which then reads as on.
     #[serde(default = "default_fullscreen")]
     pub fullscreen: bool,
+    /// Older Daemons omit the starting level.
+    #[serde(default)]
+    pub verbosity: Verbosity,
     /// Whether quitting Fullscreen Mode prints the transcript. Missing in an older Daemon's state.
     #[serde(default)]
     pub flush_on_exit: bool,
@@ -339,6 +348,10 @@ impl SavedDefaults {
             decision_model,
             auto_approval,
             fullscreen,
+            verbosity: table
+                .get("verbosity")
+                .and_then(|value| value.clone().try_into().ok())
+                .unwrap_or_default(),
             flush_on_exit,
             sandbox_mode,
             projects: super::trust::projects_from_file(table),
@@ -447,6 +460,7 @@ impl ConfigState {
             decision_model: None,
             auto_approval: false,
             fullscreen: default_fullscreen(),
+            verbosity: Verbosity::default(),
             flush_on_exit: false,
             sandbox_mode: SandboxMode::default(),
             projects: Projects::new(),
@@ -642,6 +656,7 @@ mod wire_tests {
             Setting::AutoApproval(true),
             Setting::AutoApproval(false),
             Setting::Fullscreen(true),
+            Setting::Verbosity(Verbosity::Verbose),
             Setting::SandboxMode(SandboxMode::Off),
             Setting::ProjectTrust(
                 TrustKey::new(Path::new("/work/app")).unwrap(),

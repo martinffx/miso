@@ -75,6 +75,25 @@ fn default_config_has_all_sensible_defaults() {
 }
 
 #[test]
+fn missing_verbosity_starts_at_normal_in_config_and_on_the_wire() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "").unwrap();
+    let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
+    assert_eq!(Config::default().verbosity, Verbosity::Normal);
+    assert_eq!(loaded.config.verbosity, Verbosity::Normal);
+    assert_eq!(loaded.saved.verbosity, Verbosity::Normal);
+
+    let mut wire = serde_json::to_value(loaded.saved).unwrap();
+    assert_eq!(
+        wire.as_object_mut().unwrap().remove("verbosity"),
+        Some("normal".into())
+    );
+    let read: SavedDefaults = serde_json::from_value(wire).unwrap();
+    assert_eq!(read.verbosity, Verbosity::Normal);
+}
+
+#[test]
 fn fullscreen_is_on_when_nothing_says_otherwise() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
