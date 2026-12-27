@@ -1,6 +1,6 @@
 @import 'tailwindcss';
 
-/* Default palette from src/ui/theme.rs default_theme, as terminal ANSI colours.
+/* Default palette from src/ui/components/theme.rs default_theme, as terminal ANSI colours.
    One token per UiTheme style field. */
 @theme {
   --font-mono: 'JetBrains Mono', 'DejaVu Sans Mono', 'Menlo', 'Consolas', 'Noto Sans Symbols 2', monospace;
@@ -36,7 +36,7 @@ body {
   background: var(--color-terminal-bg);
 }
 
-/* Theme palettes from src/ui/theme.rs, selected by the Storybook toolbar (data-theme on <html>).
+/* Theme palettes from src/ui/components/theme.rs, selected by the Storybook toolbar (data-theme on <html>).
    terminal-bg is mock chrome: Miso draws on the terminal's own background; these are each palette's usual one. */
 [data-theme="catppuccin"] {
   --color-terminal-bg: #1e1e2e;

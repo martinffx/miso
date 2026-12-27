@@ -12,7 +12,7 @@ The Model polled the published Session every frame, copied slices of it into its
 
 **The frame reads the latest publish.** The loop draws on a 16 ms frame tick. Each frame the Agent Store pins the latest Session once, and the frame's steps run only when that root is not `Same` as the last one. There is no wake port and no publish message; a publish shows up to one frame later.
 
-**Views take typed props.** Each view is built from `Props` produced by an O(1) selector over the Session. Before it updates, it compares the new props with its last ones using `Same` (ADR-0012) and skips the update when they are `Same`, as Elm's `Html.lazy` does. Components own their local state and keep derived values in a `Memo` ([ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md)).
+**Views take typed props.** Each view is built from `Props` produced by an O(1) selector over the Session. Before it updates, it compares the new props with its last ones using `Same` (ADR-0012) and skips the update when they are `Same`, as Elm's `Html.lazy` does. Views own their local state and keep derived values in a `Memo` ([ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md)).
 
 **Effects run once per change.** Work that reacts to the Session runs in named frame steps, each guarded by a predicate over the slice it reads in the previous and the new root (`src/ui/realm/steps.rs`), so a change triggers it once. `commit_stream_section` runs once per frame, before `view()`.
 

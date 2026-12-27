@@ -1,6 +1,6 @@
 //! The root layout: how many rows each band of the frame gets, and where they sit.
 //!
-//! Pure arithmetic over plain values. The App view asks the mounted components for their heights
+//! Pure arithmetic over plain values. The App view asks the mounted Views for their heights
 //! ([`Measure`]), reads them into [`LayoutInputs`] and calls [`measure`] once per frame;
 //! everything about who gives way to whom lives here.
 
@@ -8,8 +8,8 @@ use ratatui::layout::{Constraint, Direction, Rect};
 
 use crate::ui::store::ui::DisplayMode;
 
-/// A component that knows how many rows it wants. The layout asks it, once a frame, before any
-/// component draws; a draw writes nothing but its own clamp.
+/// A View that knows how many rows it wants. The layout asks it, once a frame, before any
+/// View draws; a draw writes nothing but its own clamp.
 pub(in crate::ui) trait Measure {
     /// Rows wanted at `width`, 0 when there is nothing to show. The Composer answers in lines of
     /// text, without its border. The Agent Rows fill what the layout can spare, so they take a

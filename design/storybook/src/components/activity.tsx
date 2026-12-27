@@ -1,4 +1,4 @@
-// src/ui/realm/components/activity.rs
+// src/ui/views/activity.rs
 import { useMemo } from 'react';
 import { useAgentStore } from '../store/agent';
 import { useUiStore } from '../store/ui';

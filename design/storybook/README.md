@@ -34,7 +34,7 @@ Line 1 of each mirrored file names its Rust file.
 | `<Panel title style>` | `Block::bordered().title(..).border_style(..)` |
 | `<NestedArea width>` / `useArea()` giving `{width, height}` | the inner `Rect` of a Block / the `area: Rect` passed to `view` |
 | `useKeys(handler, active)`, `Key` | `Component::on(&Event)`, crossterm `KeyEvent`; `active` mirrors `sync_focus` |
-| `useState` | component struct field (draft, selected tab) |
+| `useState` | View struct field (draft, selected tab) |
 | `useMemo` | `Memo` |
 | `useEffect`: the 250 ms interval; the blocks effect | the `Tick` subscription / `PHASE_PERIOD` (`model.rs`); `take_awaiting` (`model.rs`) |
 | `AgentStoreProvider`, `useAgentStore(selector)`, `useAgentDispatch()` | `Shared<AgentStore>`: `select` over the published Session, `dispatch(Command) -> bool` |
@@ -42,7 +42,7 @@ Line 1 of each mirrored file names its Rust file.
 | `screen(session, ..)` in `store/screen.ts` | `store/screen.rs`: `Screen{base, prompt, keys}`, derived each render and never stored |
 | `UiMsg` (`SubmitComposer`, `Decide`, `Interrupt(CtrlC \| Esc)`) | `realm/types.rs` `UiMsg`, a subset |
 | `Command` (`SubmitComposer`, `ToolApproval`, `Cancel`, `SessionCommand` wrapper) | `agent::protocol::Command`, a subset |
-| Selectors (`useStatusBarProps`, `useActivityProps`, `useModeLineProps`) in the component file | the `*_props` selectors in the component file |
+| Selectors (`useStatusBarProps`, `useActivityProps`, `useModeLineProps`) in the component file | the `*_props` selectors in the View file |
 | Style names in `theme.ts` (`accent_bold`, `diff_add`, ..) | `UiTheme` fields in `src/ui/components/theme.rs` |
 
 How `root.tsx` mirrors the Model: `SubmitComposer` becomes `Command::SubmitComposer` and sets `Awaiting`; `Decide` becomes `SessionCommand{ToolApproval}`; an interrupt with a prompt shown sends `SessionCommand{Cancel}`, and with a turn working sends `Cancel`; an idle Ctrl-C arms the Exit Confirmation for 1.5 s and a second one logs `quit` (the mock cannot exit). Every `UiMsg` and `Command` is logged to the Actions panel.
@@ -55,7 +55,7 @@ How `root.tsx` mirrors the Model: `SubmitComposer` becomes `Command::SubmitCompo
 4. Turn `useKeys` into `Component::on`, and each `onMsg(UiMsg)` into the returned `UiMsg`; map it to a `Command` in `Model::update`.
 5. Drop the fake Agent: the real Agent publishes the Session.
 
-## Port a Rust component to the mock
+## Port a Rust View to the mock
 
 1. Create the TS file at the mirrored path and copy the props type and selector, keeping names and variants verbatim.
 2. Translate `view` into JSX over `tui/` primitives only; take colours from `theme.ts` style names, never Tailwind classes.

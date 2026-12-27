@@ -1,8 +1,8 @@
-//! The App view: the frame as a pure layout over the Screen and the mounted components.
+//! The App view: the frame as a pure layout over the Screen and the mounted Views.
 //!
-//! It asks each mounted component for its rows ([`Measure`], reached by typed access), runs
+//! It asks each mounted View for its rows ([`Measure`], reached by typed access), runs
 //! [`layout::measure`] and draws every `Id` into its band. It holds no state and changes none:
-//! a draw writes nothing but its component's own clamp. Full-screen bases (a Viewed Subagent's
+//! a draw writes nothing but its View's own clamp. Full-screen bases (a Viewed Subagent's
 //! view, the permissions panel) and a prompt that fills the frame route here as well.
 
 use std::io;
