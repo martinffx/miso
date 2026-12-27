@@ -374,12 +374,18 @@ impl Component for Transcript {
         let position = self.position();
         let theme = self.ui.borrow().select(theme);
         let takes_pointer = fullscreen && !modal;
+        let pointer = if takes_pointer { area } else { Rect::default() };
         let mode = self.ui.borrow().select(transcript_mode);
         let pane = self.panes.of(viewed);
         let Some(live) = transcript_props(&self.agent, &self.ui, viewed, pane) else {
             return;
         };
-        if previous.is_none_or(|drawn| drawn.props.session.id() != live.session.id()) {
+        // A resize can put another header under a stationary pointer between press and release.
+        if previous.is_none_or(|drawn| {
+            drawn.props.session.id() != live.session.id()
+                || drawn.pointer != pointer
+                || drawn.props.width != live.width
+        }) {
             self.last_click = None;
         }
         self.doing = match std::mem::take(&mut self.doing) {
@@ -451,7 +457,6 @@ impl Component for Transcript {
         let stayed = pane.stayed == Some(position);
         // Whether following again would change anything the user sees or was told.
         let behind = held && (!at_end || stayed);
-        let pointer = if takes_pointer { area } else { Rect::default() };
         let mut clickable = None;
         if fullscreen {
             let arrived = pane

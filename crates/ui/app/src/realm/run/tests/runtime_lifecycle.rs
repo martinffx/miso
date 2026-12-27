@@ -262,30 +262,6 @@ fn only_a_banner_printed_to_scrollback_is_fitted_to_the_width() {
 }
 
 #[test]
-fn startup_verbosity_reaches_the_ui_store_once() {
-    let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts {
-        selection_metadata: StartupSelectionMetadata {
-            display_mode: DisplayMode::Fullscreen,
-            verbosity: Verbosity::Quiet,
-            ..StartupSelectionMetadata::default()
-        },
-        ..RuntimeOpts::test(miso_core::config::ThemeName::Default)
-    })
-    .unwrap();
-
-    assert_eq!(
-        model.ui.borrow().select(miso_ui_store::ui::verbosity),
-        Verbosity::Quiet
-    );
-    model.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
-    model.prepare_frame();
-    assert_eq!(
-        model.ui.borrow().select(miso_ui_store::ui::verbosity),
-        Verbosity::Normal
-    );
-}
-
-#[test]
 fn startup_keymap_reaches_the_ui_store() {
     let table: toml::Table = r#"leader = "ctrl+y""#.parse().unwrap();
     let custom = Arc::new(miso_core::keymap::Keymap::parse(Some(&table)).unwrap());

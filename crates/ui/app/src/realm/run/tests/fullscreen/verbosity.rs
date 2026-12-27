@@ -48,6 +48,22 @@ pub(super) fn click(harness: &mut UiHarness, text: &str) -> String {
 }
 
 #[test]
+fn startup_verbosity_reaches_the_ui_store_once() {
+    let mut harness = with_read();
+    let first = harness.frame();
+    assert!(first.contains("1 tool called"), "{first}");
+    assert!(!first.contains("read(a.rs)"), "{first}");
+    assert!(!first.contains("hidden needle"), "{first}");
+    harness.key_with_modifiers(Key::Char('o'), KeyModifiers::CONTROL);
+    for _ in 0..2 {
+        let frame = harness.frame();
+        assert!(frame.contains("read(a.rs)"), "{frame}");
+        assert!(!frame.contains("hidden needle"), "{frame}");
+        assert!(!frame.contains("1 tool called"), "{frame}");
+    }
+}
+
+#[test]
 fn quiet_starts_with_a_count_and_ctrl_o_cycles_back_to_it() {
     let mut harness = with_read();
     let quiet = harness.frame();

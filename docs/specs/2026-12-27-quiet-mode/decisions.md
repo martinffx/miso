@@ -47,3 +47,33 @@
 - **Answer** — Restart the entire review. Every role uses the screened full diff for changed prose and checks claims against source, tests and the glossary.
 - **Why** — The second review stopped during independent documentation discovery. Neither interrupted round counts toward publication.
 - **Source** — `feat/verbose-quite`, second review restart.
+
+## T7 — Resize during a click
+
+- **Answer** — Cancel the pending click when the viewport changes. Preserve any active selection.
+- **Why** — A different header can occupy the same cell after a resize.
+- **Source** — `feat/verbose-quite`, review of `91db33ba`.
+
+## T6 — Keep layout targets and coverage together
+
+- **Answer** — Carry `BlockItems` through layout and derive the target and covered cards from it.
+- **Why** — Two separate options allowed a call to claim group coverage.
+- **Source** — `feat/verbose-quite`, review of `91db33ba`.
+
+## T3 — Verify launch precedence at the Client boundary
+
+- **Answer** — Keep the four metadata cases and side-effect checks. Verify the first frame separately in the UI harness.
+- **Why** — The binary opens a real terminal and cannot use the UI crate’s private harness. A headless Client would let one test cover both.
+- **Source** — `feat/verbose-quite`, review of `91db33ba`.
+
+## T1 and T3 — Exercise startup and remapping through frames
+
+- **Answer** — Assert the visible count, header and output in the startup and Find tests.
+- **Why** — Frames verify what the user sees without reaching into the Runtime’s private store.
+- **Source** — `feat/verbose-quite`, review of `91db33ba`.
+
+## T5 — Verify actual layout reuse
+
+- **Answer** — Retain the existing test-only layout identity checks alongside frame assertions.
+- **Why** — Matching text can hide a rebuild. The public output does not report whether each turn reused its layout.
+- **Source** — `feat/verbose-quite`, review of `91db33ba`.
