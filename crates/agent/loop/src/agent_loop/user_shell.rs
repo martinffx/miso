@@ -4,6 +4,7 @@
 //! the turn.
 
 use super::send_error;
+use crate::command::submission::check_input;
 use miso_core::protocol::{AgentError, Outcome};
 use miso_core::tool::ToolStatus;
 use miso_core::types::{ItemId, TurnId};
@@ -48,6 +49,9 @@ impl UserShells {
         scheduler: &mut Scheduler,
         command: &str,
     ) {
+        if let Err(error) = check_input(command) {
+            return live.record_rejection(error);
+        }
         let arguments = serde_json::json!({ "command": command });
         let tool = match registry.lookup_for_user("shell", &arguments) {
             Ok(tool) => tool,

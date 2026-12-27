@@ -203,6 +203,19 @@ mod tests {
     use miso_ui_store::agent::{AGENT_COMMAND_CHANNEL_CLOSED_ERROR, awaiting};
     use miso_ui_store::ui::{PickerKind, picker_open, quit};
 
+    /// Drift between the two would make the Agent swallow a command that opened nothing.
+    #[test]
+    fn the_client_opens_exactly_the_built_ins_the_agent_leaves_to_it() {
+        for command in miso_core::command::registry::commands() {
+            assert_eq!(
+                local_builtin(&format!("/{}", command.name)).is_some(),
+                command.id.builtin() == miso_core::protocol::Builtin::ClientOnly,
+                "/{}",
+                command.name
+            );
+        }
+    }
+
     struct Stores {
         agent: Shared<AgentStore>,
         ui: Shared<UiStore>,

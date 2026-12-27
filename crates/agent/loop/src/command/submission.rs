@@ -7,9 +7,7 @@ use miso_core::protocol::{Builtin, SubmissionError};
 use miso_core::skills::SkillCatalog;
 use miso_core::types::{SkillRequest, UserMessage};
 
-use miso_core::command::registry::{
-    RecognizedSlash, SkillLookup, SlashCommandId, lookup_skill, recognize,
-};
+use miso_core::command::registry::{RecognizedSlash, SkillLookup, lookup_skill, recognize};
 
 /// What a submission means, decided once at the Agent boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,24 +17,30 @@ pub enum ResolvedSubmission {
     Builtin(Builtin),
 }
 
-pub fn resolve_submission(
-    text: &str,
-    skills: &SkillCatalog,
-) -> Result<ResolvedSubmission, SubmissionError> {
+/// Refuses user input, text or a command, that is blank or over the input limit.
+pub(crate) fn check_input(text: &str) -> Result<(), SubmissionError> {
     if !miso_core::input_limits::input_fits(text) {
         return Err(SubmissionError::TooLarge);
     }
     if text.trim().is_empty() {
         return Err(SubmissionError::Blank);
     }
+    Ok(())
+}
+
+pub fn resolve_submission(
+    text: &str,
+    skills: &SkillCatalog,
+) -> Result<ResolvedSubmission, SubmissionError> {
+    check_input(text)?;
     match recognize(text) {
         RecognizedSlash::Empty => Ok(ResolvedSubmission::Builtin(Builtin::ClientOnly)),
         RecognizedSlash::Command(resolved) if !resolved.args.trim().is_empty() => Err(
             SubmissionError::BuiltinTakesNoArguments(resolved.command.name.into()),
         ),
-        RecognizedSlash::Command(resolved) => Ok(ResolvedSubmission::Builtin(builtin_for(
-            resolved.command.id,
-        ))),
+        RecognizedSlash::Command(resolved) => {
+            Ok(ResolvedSubmission::Builtin(resolved.command.id.builtin()))
+        }
         RecognizedSlash::Text => Ok(ResolvedSubmission::UserInput(UserMessage::new(text))),
         RecognizedSlash::Unknown(invocation) => Ok(ResolvedSubmission::UserInput(
             match lookup_skill(&invocation, skills) {
@@ -56,27 +60,6 @@ pub fn resolve_submission(
                 ),
             },
         )),
-    }
-}
-
-fn builtin_for(id: SlashCommandId) -> Builtin {
-    match id {
-        SlashCommandId::Help
-        | SlashCommandId::Model
-        | SlashCommandId::Theme
-        | SlashCommandId::Mode
-        | SlashCommandId::Agents
-        | SlashCommandId::Permissions
-        | SlashCommandId::Auto
-        | SlashCommandId::Yolo
-        | SlashCommandId::Mcp
-        | SlashCommandId::Trust
-        | SlashCommandId::Reload => Builtin::ClientOnly,
-        SlashCommandId::Restart | SlashCommandId::Exit => Builtin::ClientOnly,
-        SlashCommandId::Provider => Builtin::ChooseProvider,
-        SlashCommandId::Config => Builtin::OpenConfig,
-        SlashCommandId::Clear => Builtin::NewSession,
-        SlashCommandId::Quit => Builtin::Exit,
     }
 }
 
@@ -138,6 +121,9 @@ mod tests {
             ("/yolo", ClientOnly),
             ("/trust", ClientOnly),
             ("/mcp", ClientOnly),
+            ("/reload", ClientOnly),
+            ("/restart", ClientOnly),
+            ("/exit", ClientOnly),
             ("/config", OpenConfig),
             ("/clear", NewSession),
             ("/quit", Exit),
