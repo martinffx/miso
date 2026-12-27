@@ -3,7 +3,7 @@
 //! Derived from OpenAI Codex, `codex-rs/tui/src/transcript_view.rs` at commit af74524125
 //! (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: entries are the blocks of a Session's
 //! turns, named by id and never by index, and an anchor names a line of its block rather than an
-//! offset into all of it. History pages, snapshots, find and disclosure are left out.
+//! offset into all of it. History pages and snapshots are left out.
 
 use super::text::TextLayout;
 use crate::projection::{Opened, separator_rows};
@@ -102,6 +102,24 @@ impl TranscriptLayout {
             (Some(call @ Opened::Call(_)), 0) => Some(call),
             _ => None,
         }
+    }
+
+    /// Pin the top as drawn, even when the view follows or a resize clamped an old anchor.
+    /// If a folded run is at the top, its first member will take the header's place.
+    pub fn hold_for_open(&self, position: Position, height: u16) -> Position {
+        let top = self.top(position, height);
+        let mut anchor = self.anchor_at(top);
+        let index = self.index_at(top);
+        if let Some(call @ Opened::Call(_)) = self.entries[index].entry.target
+            && let Some(first) = self.entries[..index]
+                .iter()
+                .rev()
+                .take_while(|placed| placed.height() == 0 && placed.entry.target == Some(call))
+                .last()
+        {
+            anchor.entry = first.entry.key;
+        }
+        Position::Reading(anchor)
     }
 
     /// The rows a view `height` tall shows at `position`.

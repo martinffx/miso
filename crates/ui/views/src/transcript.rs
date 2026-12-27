@@ -110,6 +110,7 @@ impl Doing {
 struct Panes {
     root: Pane,
     child: Pane,
+    level: Verbosity,
 }
 
 impl Panes {
@@ -125,12 +126,13 @@ impl Panes {
 #[derive(Default)]
 struct Pane {
     cache: TranscriptCache,
+    session: Option<Uuid>,
     opened: Arc<HashSet<Opened>>,
     /// Whether a reasoning item is running, scanned once per turns vector.
     needs_tick: TickReprojectionMemo,
     /// What the view showed when it was held: more than that is new activity.
     held_since: Option<Session>,
-    /// Where Enter in find left the view. Held there, showing the end does not make it follow.
+    /// Where Enter in find or a click left the view held, even when the end is visible.
     stayed: Option<Position>,
 }
 
@@ -145,6 +147,7 @@ fn new_output(since: &Session, now: &Session) -> bool {
 struct Drawn {
     /// The Subagent shown, `None` for main.
     viewed: Option<Uuid>,
+    position: Position,
     /// Rows of the transcript, without the follow control.
     height: u16,
     /// What was laid out, which is what a press selects from.
@@ -196,10 +199,22 @@ impl Transcript {
     /// All of main's rows, under the banner as it was first drawn, at the width and Verbosity in
     /// force, whatever the view shows: what `flush_on_exit` prints.
     pub fn exit_rows(&mut self) -> Vec<Line<'static>> {
+        self.reset_detail();
         let root = &mut self.panes.root;
         transcript_props(&self.agent, &self.ui, None, root)
             .map(|props| root.cache.every_row(props))
             .unwrap_or_default()
+    }
+
+    /// Changing the level closes both panes, even the one hidden by the inspector.
+    fn reset_detail(&mut self) {
+        let level = self.ui.borrow().select(verbosity);
+        if self.panes.level != level {
+            self.panes.level = level;
+            self.panes.root.opened = Arc::default();
+            self.panes.child.opened = Arc::default();
+            self.last_click = None;
+        }
     }
 
     fn position(&self) -> Position {
@@ -308,6 +323,11 @@ fn transcript_props(
             (root, false, ui.select(|ui| ui.shell_clock_secs(root)))
         }
     };
+    if pane.session != Some(session.id()) {
+        pane.session = Some(session.id());
+        pane.opened = Arc::default();
+        pane.stayed = None;
+    }
     let animates = !settled
         && *pane.needs_tick.get(SessionTurns::of(session), |_| {
             session_needs_tick_reprojection(session)
@@ -327,7 +347,8 @@ fn transcript_props(
 
 impl Component for Transcript {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        self.drawn = None;
+        self.reset_detail();
+        let previous = self.drawn.take();
         let screen = self.screen();
         self.had_keys = screen.keys == Keys::Transcript;
         let modal = screen.modal_picker;
@@ -358,6 +379,9 @@ impl Component for Transcript {
         let Some(live) = transcript_props(&self.agent, &self.ui, viewed, pane) else {
             return;
         };
+        if previous.is_none_or(|drawn| drawn.props.session.id() != live.session.id()) {
+            self.last_click = None;
+        }
         self.doing = match std::mem::take(&mut self.doing) {
             Doing::Selecting(selecting) if selecting.outlives(viewed, &live.session, mode) => {
                 Doing::Selecting(selecting)
@@ -457,6 +481,7 @@ impl Component for Transcript {
         }
         self.drawn = Some(Drawn {
             viewed,
+            position,
             height,
             props,
             pinned,
@@ -500,6 +525,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Transcript {
                 // A key since that draw moved the Position, which the Tick then leaves alone.
                 let reached_end = self.drawn_view().and_then(|drawn| drawn.reached_end);
                 if reached_end == Some(self.position())
+                    && self.panes.of(self.ui.borrow().select(inspected)).stayed != reached_end
                     && self.ui.borrow().select(transcript_mode).is_none()
                 {
                     self.read_from(Position::Latest);
