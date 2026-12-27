@@ -211,7 +211,7 @@ fn append_inline(out: &mut String, text: &str) {
 }
 
 /// `text` with what could be markup escaped, as it starts a line.
-pub(super) fn escape(text: &str) -> String {
+fn escape(text: &str) -> String {
     let mut out = String::new();
     let mut whitespace_prefix = true;
     let mut numeric_prefix = false;

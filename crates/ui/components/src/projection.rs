@@ -14,6 +14,7 @@ pub use commit::{
     separator_rows, turn_reads_shell_output, turn_tick, visible_tail,
 };
 pub use logical::{Content, Fill, LogicalLine, Wrap};
+pub(crate) use logical::{joined, push_merged};
 pub(crate) use render::ANSWER_GUTTER;
 pub use render::{split_and_wrap_lines, truncate_to_display_width};
 

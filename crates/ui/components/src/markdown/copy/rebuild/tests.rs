@@ -2,7 +2,6 @@
 //! `markdown_element_copy_tests.rs` at commit 52baeae2e1 (Apache-2.0, see `LICENSE-CODEX`).
 //! Modified for Miso: they run on Miso's lines and expected values follow what Miso draws.
 
-use super::escape;
 use crate::markdown::copy::{SelectedLine, markdown, plain_text};
 use crate::markdown::{HighlightCache, render, render_html};
 use crate::projection::LogicalLine;
@@ -71,19 +70,19 @@ fn html(source: &str) -> String {
 
 #[test]
 fn escaping_protects_punctuation_and_block_prefixes() {
-    for (text, expected) in [
-        ("  - item", "  \\- item"),
-        ("  123.)", "  123\\.)"),
+    for (source, expected) in [
+        (r"&#32;&#32;\- item", r"&#32;&#32;\- item"),
+        ("&#32;&#32;123.)", r"&#32;&#32;123\.)"),
         ("12\u{2003}.", "12\u{2003}\\."),
         ("12 3.", "12 3."),
-        ("\u{2003}12\t)", "\u{2003}12\t\\)"),
-        ("12.34)", "12\\.34)"),
+        ("\u{2003}12 )", "\u{2003}12 \\)"),
+        ("12.34)", r"12\.34)"),
         ("word - text", "word - text"),
         ("\u{2003}+", "\u{2003}\\+"),
-        (":-", "\\:-"),
-        ("a*b_c`d<e&f|g#h", "a\\*b\\_c\\`d\\<e\\&f\\|g\\#h"),
+        (":-", r"\:-"),
+        ("a*b_c`d<e&f|g#h", r"a\*b\_c\`d\<e\&f\|g\#h"),
     ] {
-        assert_eq!(escape(text), expected, "{text:?}");
+        assert_eq!(all(source).as_deref(), Some(expected), "{source:?}");
     }
 }
 

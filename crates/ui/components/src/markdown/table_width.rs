@@ -5,13 +5,19 @@
 //! `markdown_render/table_key_value.rs` at commit 52baeae2e1 (Apache-2.0, see `LICENSE-CODEX`).
 //! Modified for Miso: cells are spans, wrapped at spaces only, and widths are of graphemes.
 
+use crate::markdown::copy::Runs;
+use crate::projection::{joined, push_merged};
 use ratatui::style::Style;
 use ratatui::text::Span;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-/// A cell's styled text, on one line.
-pub(super) type Cell = Vec<Span<'static>>;
+/// A cell's styled text, on one line, and its inline styles.
+#[derive(Clone, Default)]
+pub(super) struct Cell {
+    pub(super) spans: Vec<Span<'static>>,
+    pub(super) runs: Runs,
+}
 
 /// The narrowest a grid's column gets.
 const MIN_COLUMN_WIDTH: usize = 3;
@@ -25,22 +31,10 @@ pub(super) fn spans_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|span| width(&span.content)).sum()
 }
 
-pub(super) fn plain(cell: &[Span<'_>]) -> String {
-    cell.iter().map(|span| span.content.as_ref()).collect()
-}
-
-/// Adds `text` to the last span when that has the same style, so a grapheme is not split.
-pub(super) fn push(spans: &mut Cell, text: &str, style: Style) {
-    match spans.last_mut() {
-        Some(last) if last.style == style => last.content.to_mut().push_str(text),
-        _ => spans.push(Span::styled(text.to_string(), style)),
-    }
-}
-
 /// `cell` in rows of at most `max` cells, broken after spaces where it can be, without the spaces
 /// that end a row. A grapheme wider than `max` has a row to itself. Each row is the text of the
 /// cell from the byte it comes with.
-pub(super) fn wrap(cell: &[Span<'_>], max: usize) -> Vec<(usize, Cell)> {
+pub(super) fn wrap(cell: &[Span<'_>], max: usize) -> Vec<(usize, Vec<Span<'static>>)> {
     let graphemes: Vec<(&str, Style)> = cell
         .iter()
         .flat_map(|span| span.content.graphemes(true).map(|g| (g, span.style)))
@@ -55,9 +49,9 @@ pub(super) fn wrap(cell: &[Span<'_>], max: usize) -> Vec<(usize, Cell)> {
             .iter()
             .rposition(|(g, _)| *g != " ")
             .map_or(0, |at| at + 1);
-        let mut spans = Cell::new();
+        let mut spans = Vec::new();
         for (grapheme, style) in row.drain(..).take(kept) {
-            push(&mut spans, grapheme, style);
+            push_merged(&mut spans, grapheme, style);
         }
         rows.push((start, spans));
     };
@@ -125,12 +119,12 @@ pub(super) fn metrics(header: &[Cell], rows: &[Vec<Cell>]) -> Vec<Metrics> {
         .iter()
         .enumerate()
         .map(|(column, head)| {
-            let head = plain(head);
+            let head = joined(&head.spans);
             let mut max_width = width(&head);
             let (mut body_token_width, mut tokens, mut long_tokens) = (0, 0, 0);
             let (mut filled, mut filled_width) = (0, 0);
             for row in rows {
-                let text = plain(&row[column]);
+                let text = joined(&row[column].spans);
                 max_width = max_width.max(width(&text));
                 let before = tokens;
                 for token in text.split_whitespace() {
@@ -267,7 +261,7 @@ pub(super) fn should_draw_records(
         let cells = || row.iter().zip(widths).zip(columns);
         let fragmented = cells().any(|((cell, &room), column)| {
             let broken = || {
-                plain(cell)
+                joined(&cell.spans)
                     .split_whitespace()
                     .any(|token| width(token) > room)
             };
@@ -279,7 +273,7 @@ pub(super) fn should_draw_records(
         });
         let heights: Vec<_> = cells()
             .filter(|(_, column)| column.kind != Kind::Compact)
-            .map(|((cell, &room), column)| (column.kind, room, wrap(cell, room).len()))
+            .map(|((cell, &room), column)| (column.kind, room, wrap(&cell.spans, room).len()))
             .collect();
         fragmented
             || heights.iter().filter(|(_, _, height)| *height >= 4).count() >= 2

@@ -233,8 +233,8 @@ fn wrapped_rows(
         .collect()
 }
 
-/// Adds `text` to the last span when that has the same style.
-fn push_merged(spans: &mut Vec<Span<'static>>, text: &str, style: Style) {
+/// Adds `text` to the last span when that has the same style, so a grapheme is not split.
+pub(crate) fn push_merged(spans: &mut Vec<Span<'static>>, text: &str, style: Style) {
     match spans.last_mut() {
         Some(last) if last.style == style => last.content.to_mut().push_str(text),
         _ => spans.push(Span::styled(text.to_string(), style)),
@@ -245,7 +245,7 @@ fn prefix_width(prefix: &[Span<'_>]) -> usize {
     prefix.iter().map(|span| display_width(&span.content)).sum()
 }
 
-fn joined(spans: &[Span<'_>]) -> String {
+pub(crate) fn joined(spans: &[Span<'_>]) -> String {
     spans.iter().map(|span| span.content.as_ref()).collect()
 }
 
