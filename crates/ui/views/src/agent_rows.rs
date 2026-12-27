@@ -37,12 +37,17 @@ fn build_rows(
         .filter_map(|id| {
             let view = child(state, id)?;
             let session = view.session();
+            let outcome = view.outcome().map(OutcomeKind::from);
+            // A message kept for the next Assignment is no run.
+            let run = match outcome {
+                None => CurrentRun::of(session.turns()),
+                Some(_) => None,
+            };
             Some(AgentRow {
                 id,
                 session: session.clone(),
-                outcome: view.outcome().map(OutcomeKind::from),
-                progress: CurrentRun::of(session.turns())
-                    .map(|run| TurnProgress::of(now, session, run)),
+                outcome,
+                progress: run.map(|run| TurnProgress::of(now, session, run)),
             })
         })
         .collect()
@@ -269,6 +274,51 @@ mod tests {
         assert_eq!(child.chars().count(), 40, "{child:?}");
         // main has no run of its own.
         assert!(lines[0].to_string().trim_end().ends_with("main"));
+    }
+
+    /// Such a Subagent can still hold a message for its next Assignment, which starts no clock.
+    #[test]
+    fn a_stopped_child_shows_no_elapsed_time() {
+        use miso_core::types::{RunOutcome, UserTurn, UserTurnStatus, apply_decider};
+        let mut fixture = LiveFixture::new();
+        let mut store = fixture.store();
+        store.pin_root();
+        let mut child = child_with_outcome(fixture.live.session(), "general", None);
+        let kept = UserTurn::for_test(
+            Uuid::new_v4(),
+            chrono::DateTime::UNIX_EPOCH,
+            &["later"],
+            UserTurnStatus::Ready,
+        );
+        child.turns_mut_for_test().push(Turn::User(kept));
+        assert!(publish_child(&mut fixture, &mut store, child.clone()));
+        let ui = Shared::<UiStore>::default();
+        ui.borrow_mut()
+            .dispatch(UiAction::Inspect(Some(child.id())));
+        ui.borrow_mut().dispatch(UiAction::Phase {
+            phase: 0,
+            now: chrono::DateTime::UNIX_EPOCH + chrono::Duration::seconds(65),
+        });
+        let mut rows = AgentRows::new(Shared::new(store), ui, Shared::default());
+        let drawn = |rows: &mut AgentRows| {
+            assert_eq!(rows.height_within(80, 10), 2);
+            rows.view_for_test().lines(10).remove(1).to_string()
+        };
+        assert!(drawn(&mut rows).contains("1m 05s"));
+
+        apply_decider(&mut child, |s| {
+            s.settle_delegation(RunOutcome::Cancelled {
+                incomplete_response: String::new(),
+            })
+        })
+        .unwrap();
+        let mut store = rows.agent.borrow_mut();
+        assert!(publish_child(&mut fixture, &mut store, child));
+        drop(store);
+
+        let stopped = drawn(&mut rows);
+        assert!(stopped.contains("general"), "{stopped}");
+        assert!(!stopped.contains("05s"), "{stopped}");
     }
 
     #[test]
