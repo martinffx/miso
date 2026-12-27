@@ -147,6 +147,28 @@ fn the_printed_transcript_is_formatted() {
 }
 
 #[test]
+fn quitting_from_a_child_prints_the_groups_and_calls_opened_in_main() {
+    let mut harness = verbosity::with_read();
+    publish_flush(&mut harness, true);
+    verbosity::click(&mut harness, "1 tool called");
+    let opened = verbosity::click(&mut harness, "read(a.rs)");
+    assert!(opened.contains("hidden needle"), "{opened}");
+
+    let root = harness.sessions[&harness.root.unwrap()].clone();
+    let mut child = viewport_child(&root, "Reviewer");
+    child
+        .turns_mut_for_test()
+        .push(assistant_turn("child answer", TurnStatus::Finalized));
+    harness.child(root.id(), child);
+    harness.inspect_first_agent();
+    assert!(harness.frame().contains("child answer"));
+
+    let rows = printed(&mut harness).join("\n");
+    assert_once_in_order(&rows, &["1 tool called", "read(a.rs)", "hidden needle"]);
+    assert!(!rows.contains("child answer"), "{rows}");
+}
+
+#[test]
 fn a_session_with_no_turns_prints_nothing() {
     let mut harness = fullscreen(20);
     harness.root(Session::new());

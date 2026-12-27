@@ -1,6 +1,7 @@
 //! Fullscreen Mode: find in the Transcript, from F3 to Enter or Esc.
 
 use super::mouse::{LEFT, deliver, mouse, wheel_down, wheel_up};
+use super::verbosity::tool_turn;
 use super::*;
 use miso_core::keymap::Keymap;
 use miso_ui_store::screen::PromptKind;
@@ -386,6 +387,24 @@ fn verbosity_toggles_while_finding() {
     harness.frame();
     assert_eq!(count(&harness), "3/3");
     assert!(finding(&harness));
+}
+
+#[test]
+fn find_only_counts_output_after_the_group_and_call_are_open() {
+    let mut harness = verbosity::with_read();
+    let search = |harness: &mut UiHarness| {
+        open(harness);
+        typed(harness, "needle");
+        let matches = count(harness);
+        key(harness, Key::Esc);
+        matches
+    };
+    harness.frame();
+    assert_eq!(search(&mut harness), "no matches");
+    verbosity::click(&mut harness, "1 tool called");
+    assert_eq!(search(&mut harness), "no matches");
+    verbosity::click(&mut harness, "read(a.rs)");
+    assert_eq!(search(&mut harness), "1/1");
 }
 
 #[test]
@@ -775,19 +794,6 @@ fn a_match_the_window_cuts_off_is_not_counted() {
     typed(&mut harness, "needle");
 
     assert_eq!(count(&harness), "3/3", "{}", harness.last_frame());
-}
-
-/// A finished turn whose read output shows only in Verbose Mode.
-fn tool_turn(output: &str) -> Turn {
-    let result =
-        miso_core::types::fixture_tool_result(ToolItemStatus::Completed, output.to_string());
-    let item = Item::Tool(ToolItem::fixture(
-        "read",
-        r#"{"path":"a.rs"}"#.to_string(),
-        ToolItemStatus::Completed,
-        Some(result),
-    ));
-    assistant_turn_with_items(TurnStatus::Finalized, vec![item])
 }
 
 #[test]
