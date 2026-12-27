@@ -1,0 +1,41 @@
+[package]
+name = "miso-ui-store"
+version.workspace = true
+edition.workspace = true
+description = "Miso's Agent, UI and Composer Stores and their Selectors."
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+test-support = [
+    "dep:miso-session",
+    "dep:serde_json",
+    "dep:tempfile",
+    "miso-core/test-support",
+    "miso-session/test-support",
+]
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+imbl = { version = "7", features = ["serde"] }
+miso-client = { path = "../../daemon/client" }
+miso-core = { path = "../../core" }
+miso-session = { path = "../../agent/session", optional = true }
+semver = { version = "1", features = ["serde"] }
+serde_json = { version = "1.0", features = ["raw_value"], optional = true }
+tempfile = { version = "3.14", optional = true }
+tokio = { version = "1.44", features = ["sync"] }
+tracing = "0.1"
+uuid = { version = "1.15", features = ["v4", "serde"] }
+
+[dev-dependencies]
+miso-client = { path = "../../daemon/client", features = ["test-support"] }
+miso-core = { path = "../../core", features = ["test-support"] }
+miso-session = { path = "../../agent/session", features = ["test-support"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+tempfile = "3.14"
+toml = "1.2"
+
+[lints]
+workspace = true

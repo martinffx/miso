@@ -2416,6 +2416,7 @@ dependencies = [
  "miso-core",
  "miso-session",
  "miso-ui-components",
+ "miso-ui-store",
  "nucleo-matcher",
  "process-wrap",
  "ratatui",
@@ -2529,6 +2530,24 @@ dependencies = [
  "tempfile",
  "unicode-segmentation",
  "unicode-width",
+ "uuid",
+]
+
+[[package]]
+name = "miso-ui-store"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "imbl",
+ "miso-client",
+ "miso-core",
+ "miso-session",
+ "semver",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
  "uuid",
 ]
 
