@@ -3,9 +3,9 @@ use crate::tool::{
     ToolScope, WorkspaceResolver,
 };
 use crate::tool::{ResolvedPath, ToolCancellation, ToolFailure};
+use crate::tools::sandbox::hooks_read::FileProtection;
 #[cfg(test)]
 use miso_core::config::ToolLimits;
-use miso_core::protected_paths::ProtectedPaths;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
@@ -37,6 +37,7 @@ impl EditArguments {
 pub(crate) struct EditTool {
     definition: ToolDefinition,
     resolver: WorkspaceResolver,
+    protected: Option<FileProtection>,
     source_bytes: usize,
     result_bytes: usize,
 }
@@ -49,13 +50,14 @@ impl EditTool {
         Ok(Self {
             definition: edit_definition(limits),
             resolver: WorkspaceResolver::new(root)?,
+            protected: None,
             source_bytes: limits.edit_source_bytes.get(),
             result_bytes: limits.edit_result_bytes.get(),
         })
     }
 
-    pub(crate) fn protecting(mut self, protected: ProtectedPaths) -> Self {
-        self.resolver = self.resolver.protecting(protected);
+    pub(crate) fn protecting(mut self, protected: FileProtection) -> Self {
+        self.protected = Some(protected);
         self
     }
 }
@@ -98,7 +100,11 @@ impl Tool for EditTool {
             .map_err(|_| ToolError::failure("invalid_arguments", "invalid edit arguments"))?;
         arguments.validate()?;
         context.check_cancelled()?;
-        let path = self.resolver.resolve_for_mutation(&arguments.path)?;
+        let mut resolver = self.resolver.clone();
+        if let Some(protected) = &self.protected {
+            resolver = resolver.protecting(protected.paths().await?);
+        }
+        let path = resolver.resolve_for_mutation(&arguments.path)?;
         let mut gate = GateRequest::new(json!(arguments));
         gate.exclusive_resource = Some(path.mutation_key().to_path_buf());
         context.permission(gate).await?;

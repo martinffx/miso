@@ -10,6 +10,8 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+mod unreadable;
+
 /// A repo with a worktree nested in it and one elsewhere, all under `target/`, and a fake HOME.
 struct Fixture {
     _dir: tempfile::TempDir,
@@ -550,22 +552,6 @@ fn bubblewrap_binds_every_checkout_then_its_protected_paths_read_only() {
     for checkout in [&f.main, &f.nested, &f.far] {
         position("--tmpfs", &checkout.join(".miso"));
     }
-}
-
-#[test]
-fn an_unreadable_git_config_widens_nothing() {
-    let f = fixture();
-    git(&f.main, &["config", "extensions.worktreeConfig", "true"]);
-    fs::write(
-        f.main.join(".git/worktrees/far/config.worktree"),
-        "[broken\n",
-    )
-    .unwrap();
-
-    let policy = policy(&f.main, &f.home);
-
-    assert!(!writable(&policy, &f.far.join("file")));
-    assert!(writable(&policy, &f.main.join("file")));
 }
 
 /// `SandboxPolicy::new` must come back: a read that blocks would hang the start of a Session.

@@ -6,9 +6,9 @@ mod scheduler;
 mod skill;
 mod write;
 
+use crate::tools::sandbox::hooks_read::FileProtection;
 pub use catalog::{ToolRegistry, ToolRegistryError};
 pub(crate) use edit::EditTool;
-use miso_core::protected_paths::ProtectedPaths;
 #[cfg(test)]
 pub(crate) use miso_core::tool::ToolResult;
 pub(crate) use miso_core::tool::context::ToolCancellation;
@@ -31,7 +31,7 @@ pub fn file_tools(
     root: impl AsRef<std::path::Path>,
     limits: &miso_core::config::ToolLimits,
 ) -> Result<Vec<std::sync::Arc<dyn Tool>>, ToolError> {
-    file_tools_with(root, limits, &[], Default::default())
+    file_tools_with(root, limits, &[], FileProtection::none())
 }
 
 /// The file tools: `read` may also open files in `read_roots`, and `write` and `edit` refuse
@@ -40,7 +40,7 @@ pub(crate) fn file_tools_with(
     root: impl AsRef<std::path::Path>,
     limits: &miso_core::config::ToolLimits,
     read_roots: &[std::path::PathBuf],
-    protected: ProtectedPaths,
+    protected: FileProtection,
 ) -> Result<Vec<std::sync::Arc<dyn Tool>>, ToolError> {
     let root = root.as_ref();
     Ok(vec![

@@ -4,6 +4,7 @@
 //! A repo is untrusted input, so links are read as files and believed only when both ends agree.
 //! `git config` is the one program run: it reads config and runs nothing from the repo.
 
+use super::hooks_read::HooksUnreadable;
 use super::policy::{MAX_LINKS, ProtectedPaths, common_dir, gitdir_target};
 use miso_core::git_command::output_with_timeout;
 use miso_core::project::ClientEnv;
@@ -14,7 +15,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -34,10 +35,19 @@ pub(super) struct Repo {
 }
 
 impl Repo {
-    /// Reads the repo of the canonical Workspace Root `root`, with the Client's git config.
-    pub(super) fn of(root: &Path, home: Option<&Path>, env: &ClientEnv) -> Self {
-        let Some(git_dir) = root_git_dir(root) else {
-            return Self::default();
+    /// Reads the repo of the canonical Workspace Root `root`, with the Client's git config. An
+    /// error when git cannot say where the hooks of a checkout are: none could be kept safe.
+    pub(super) fn of(
+        root: &Path,
+        home: Option<&Path>,
+        env: &ClientEnv,
+    ) -> Result<Self, HooksUnreadable> {
+        let Some(git_dir) = root_git_dir(root)? else {
+            return Ok(Self::default());
+        };
+        let git = GitConfig {
+            env,
+            deadline: Instant::now() + GIT_TIMEOUT,
         };
         let common = common_dir(&git_dir).unwrap_or_else(|| git_dir.clone());
         let root = Checkout {
@@ -45,14 +55,14 @@ impl Repo {
             git_dir,
         };
         // Without a HOME to keep out, nothing is widened.
-        let mut others = home
-            .and_then(|home| home.canonicalize().ok())
-            .and_then(|home| {
-                let mut all = checkouts(&common, &root, env)?;
+        let others = match home.and_then(|home| home.canonicalize().ok()) {
+            Some(home) => {
+                let mut all = checkouts(&common, &root, &git)?;
                 all.retain(|checkout| *checkout != root && !holds(&checkout.dir, &home));
-                Some(all)
-            })
-            .unwrap_or_default();
+                all
+            }
+            None => Vec::new(),
+        };
 
         // The default folder is inside the common dir, so it only needs its own entry as a link.
         let default = common.join("hooks");
@@ -61,67 +71,84 @@ impl Repo {
             .then_some(default)
             .into_iter()
             .collect();
-        let mut unreadable = false;
         for checkout in std::iter::once(&root).chain(&others) {
             let args = ["--type=path", "--get-all", "core.hooksPath"];
-            match git_config(env, &checkout.git_dir, &checkout.dir, &args) {
-                Some(values) => hooks.extend(
-                    values
-                        .into_iter()
-                        .filter(|value| !value.as_os_str().is_empty())
-                        .map(|value| checkout.dir.join(value)),
-                ),
-                None => unreadable = true,
-            }
+            hooks.extend(
+                git.values(&checkout.git_dir, &checkout.dir, &args)?
+                    .into_iter()
+                    .filter(|value| !value.as_os_str().is_empty())
+                    .map(|value| checkout.dir.join(value)),
+            );
         }
-        // A checkout whose hooks folder is unknown cannot be kept safe.
-        if unreadable {
-            others.clear();
-        }
-        Self {
+        Ok(Self {
             checkouts: others.into_iter().map(|checkout| checkout.dir).collect(),
             hooks,
-        }
+        })
     }
 }
 
-/// The canonical git dir of `root`'s own `.git`, a dir or a `gitdir:` file.
-fn root_git_dir(root: &Path) -> Option<PathBuf> {
+/// `read`, or `None` when there is nothing there. Any other error leaves it unknown whether there
+/// is a repo.
+fn found<T>(read: std::io::Result<T>) -> Result<Option<T>, HooksUnreadable> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        // A file where a folder would be holds nothing either.
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            Ok(None)
+        }
+        Err(_) => Err(HooksUnreadable::BadConfig),
+    }
+}
+
+/// The canonical git dir of `root`'s own `.git`, a dir or a `gitdir:` file; `None` without a repo.
+fn root_git_dir(root: &Path) -> Result<Option<PathBuf>, HooksUnreadable> {
     let git = root.join(".git");
-    let meta = std::fs::metadata(&git).ok()?;
-    let git_dir = if meta.is_dir() {
-        git.canonicalize().ok()?
-    } else if meta.is_file() {
-        gitdir_target(&git, root)?.canonicalize().ok()?
-    } else {
-        return None;
+    let named = match found(std::fs::metadata(&git))? {
+        Some(meta) if meta.is_dir() => Some(git),
+        Some(meta) if meta.is_file() => {
+            // `gitdir_target` takes a file it cannot read for one that names nothing.
+            found(std::fs::read_to_string(&git))?;
+            gitdir_target(&git, root)
+        }
+        _ => None,
     };
+    let Some(named) = named else { return Ok(None) };
+    let Some(git_dir) = found(named.canonicalize())? else {
+        return Ok(None);
+    };
+    // Without a HEAD git takes it for no repo, such as the empty dir the Linux Sandbox leaves.
+    if found(std::fs::symlink_metadata(git_dir.join("HEAD")))?.is_none() {
+        return Ok(None);
+    }
     // git reads `commondir` too, and would wait on a FIFO there until its deadline.
-    std::fs::metadata(git_dir.join("commondir"))
-        .map_or(true, |meta| meta.is_file())
-        .then_some(git_dir)
+    match found(std::fs::metadata(git_dir.join("commondir")))? {
+        Some(meta) if !meta.is_file() => Err(HooksUnreadable::BadConfig),
+        _ => Ok(Some(git_dir)),
+    }
 }
 
 /// Every checkout of the repo whose git common dir is `common`, when that is the `.git` dir of an
-/// ordinary main checkout (not bare, a submodule or a separate git dir) and `root` is one of them.
-fn checkouts(common: &Path, root: &Checkout, env: &ClientEnv) -> Option<Vec<Checkout>> {
-    let main = common.parent()?;
+/// ordinary main checkout (not bare, a submodule or a separate git dir) and `root` is one of them;
+/// none otherwise.
+fn checkouts(
+    common: &Path,
+    root: &Checkout,
+    git_config: &GitConfig,
+) -> Result<Vec<Checkout>, HooksUnreadable> {
+    let Some(main) = common.parent() else {
+        return Ok(Vec::new());
+    };
     let git = main.join(".git");
     let is_main_git_dir = git == common
         && std::fs::symlink_metadata(&git).is_ok_and(|meta| meta.is_dir())
         && std::fs::symlink_metadata(common.join("commondir")).is_err();
     if !is_main_git_dir {
-        return None;
+        return Ok(Vec::new());
     }
-    let bare = git_config(
-        env,
-        common,
-        main,
-        &["--type=bool", "--get-all", "core.bare"],
-    )?;
-    let moved = git_config(env, common, main, &["--get-all", "core.worktree"])?;
+    let bare = git_config.values(common, main, &["--type=bool", "--get-all", "core.bare"])?;
+    let moved = git_config.values(common, main, &["--get-all", "core.worktree"])?;
     if bare.iter().any(|value| value == Path::new("true")) || !moved.is_empty() {
-        return None;
+        return Ok(Vec::new());
     }
 
     let mut all = vec![Checkout {
@@ -135,7 +162,7 @@ fn checkouts(common: &Path, root: &Checkout, env: &ClientEnv) -> Option<Vec<Chec
                 .filter_map(|entry| linked(common, &entry.path())),
         );
     }
-    all.contains(root).then_some(all)
+    Ok(if all.contains(root) { all } else { Vec::new() })
 }
 
 /// The linked worktree that the entry `git_dir` of `common` names, when its `.git` file names the
@@ -169,52 +196,62 @@ fn holds(dir: &Path, home: &Path) -> bool {
     })
 }
 
-/// The values `git config <args>` reads for a checkout, as the Client's git would; `None` when
-/// git could not say.
-fn git_config(
-    env: &ClientEnv,
-    git_dir: &Path,
-    work_tree: &Path,
-    args: &[&str],
-) -> Option<Vec<PathBuf>> {
-    let mut command = Command::new("git");
-    command
-        .arg("--git-dir")
-        .arg(git_dir)
-        .arg("--work-tree")
-        .arg(work_tree)
-        .args(["config", "--null"])
-        .args(args)
-        .current_dir("/");
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with("GIT_") {
-            command.env_remove(name);
+/// `git config` as the Client's git would read it, within one deadline for all its calls.
+struct GitConfig<'a> {
+    env: &'a ClientEnv,
+    deadline: Instant,
+}
+
+impl GitConfig<'_> {
+    /// The values `git config <args>` reads for a checkout.
+    fn values(
+        &self,
+        git_dir: &Path,
+        work_tree: &Path,
+        args: &[&str],
+    ) -> Result<Vec<PathBuf>, HooksUnreadable> {
+        let mut command = Command::new("git");
+        command
+            .arg("--git-dir")
+            .arg(git_dir)
+            .arg("--work-tree")
+            .arg(work_tree)
+            .args(["config", "--null"])
+            .args(args)
+            .current_dir("/");
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(name);
+            }
         }
-    }
-    // The config sources are the Client's; the program and its PATH stay the Daemon's.
-    for name in ["HOME", "XDG_CONFIG_HOME"] {
-        match env.get(name) {
-            Some(value) => command.env(name, value),
-            None => command.env_remove(name),
-        };
-    }
-    command.envs(
-        env.iter()
-            .filter(|(name, _)| name.to_string_lossy().starts_with("GIT_CONFIG_")),
-    );
-    let output = output_with_timeout(command, GIT_TIMEOUT)?;
-    match output.status.code() {
-        Some(0) => Some(
-            output
+        // The config sources are the Client's; the program and its PATH stay the Daemon's.
+        for name in ["HOME", "XDG_CONFIG_HOME"] {
+            match self.env.get(name) {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        command.envs(
+            self.env
+                .iter()
+                .filter(|(name, _)| name.to_string_lossy().starts_with("GIT_CONFIG_")),
+        );
+        let output = output_with_timeout(
+            command,
+            self.deadline.saturating_duration_since(Instant::now()),
+        )
+        .ok_or(HooksUnreadable::NoAnswer)?;
+        match output.status.code() {
+            Some(0) => Ok(output
                 .stdout
                 .split(|byte| *byte == 0)
                 .filter(|value| !value.is_empty())
                 .map(|value| PathBuf::from(OsString::from_vec(value.to_vec())))
-                .collect(),
-        ),
-        // Unset.
-        Some(1) => Some(Vec::new()),
-        _ => None,
+                .collect()),
+            // Unset.
+            Some(1) => Ok(Vec::new()),
+            _ => Err(HooksUnreadable::BadConfig),
+        }
     }
 }
 

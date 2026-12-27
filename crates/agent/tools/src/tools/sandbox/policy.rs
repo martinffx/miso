@@ -1,5 +1,6 @@
 //! The sandbox policy: the paths a sandboxed Shell Call may write or must not touch.
 
+use super::hooks_read::HooksUnreadable;
 use super::repo::{Repo, protect_hooks};
 use miso_core::config::DirectoryTrust;
 use miso_core::project::ClientEnv;
@@ -59,6 +60,16 @@ pub struct SandboxPolicy {
     secrets: Vec<Secret>,
     runtime_dir: Option<PathBuf>,
     protected: ProtectedPaths,
+    unread: Option<Unread>,
+}
+
+/// Why a trusted root's policy is read-only for now, and what else to build the full one from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Unread {
+    why: HooksUnreadable,
+    env: ClientEnv,
+    auth_path: PathBuf,
+    daemon_dir: PathBuf,
 }
 
 impl SandboxPolicy {
@@ -69,7 +80,8 @@ impl SandboxPolicy {
     /// in a git checkout also gets every checkout of its repo as a write root, each with its own
     /// Protected Paths, and the repo's hooks folders are protected (see `repo`, which runs
     /// `git config` with the Client's config sources). An Untrusted root gets a read-only policy: no write roots, write files or
-    /// Protected Paths (with nothing writable there is nothing to protect), but the secrets and
+    /// Protected Paths (with nothing writable there is nothing to protect), and so does a trusted one
+    /// while git cannot say where the hooks are (see `hooks_unreadable`), but the secrets and
     /// the runtime dir stay masked. Each backend adds a private temp dir per call
     /// and drops the network (see `Run::command`).
     pub fn new(
@@ -111,16 +123,28 @@ impl SandboxPolicy {
 
         let runtime_dir = env_path(env, "XDG_RUNTIME_DIR").and_then(|dir| dir.canonicalize().ok());
         let mut checkouts = Vec::new();
+        let mut unread = None;
         let (write_roots, write_files, protected) = match trust {
-            DirectoryTrust::Trusted => {
-                let repo = Repo::of(&root, home.as_deref(), env);
-                write_roots.extend(repo.checkouts.iter().cloned());
-                let write_roots =
-                    prune_nested(write_roots.iter().map(|path| canonical_lenient(path)));
-                let protected = protected_paths_of_repo(&root, &repo, &write_roots);
-                checkouts = repo.checkouts;
-                (write_roots, write_files, protected)
-            }
+            DirectoryTrust::Trusted => match Repo::of(&root, home.as_deref(), env) {
+                Ok(repo) => {
+                    write_roots.extend(repo.checkouts.iter().cloned());
+                    let write_roots =
+                        prune_nested(write_roots.iter().map(|path| canonical_lenient(path)));
+                    let protected = protected_paths_of_repo(&root, &repo, &write_roots);
+                    checkouts = repo.checkouts;
+                    (write_roots, write_files, protected)
+                }
+                // The unknown hooks folder may lie in any write root, so none is kept.
+                Err(why) => {
+                    unread = Some(Unread {
+                        why,
+                        env: env.clone(),
+                        auth_path: auth_path.to_path_buf(),
+                        daemon_dir: daemon_dir.to_path_buf(),
+                    });
+                    Default::default()
+                }
+            },
             DirectoryTrust::Untrusted => Default::default(),
         };
 
@@ -133,7 +157,35 @@ impl SandboxPolicy {
             secrets,
             runtime_dir,
             protected,
+            unread,
         })
+    }
+
+    /// Why this policy of a trusted root is read-only, and how to try for the full one.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn hooks_unreadable(
+        &self,
+    ) -> Option<(
+        HooksUnreadable,
+        std::sync::Arc<dyn Fn() -> Result<Self, HooksUnreadable> + Send + Sync>,
+    )> {
+        let (root, unread) = (self.root.clone(), self.unread.clone()?);
+        let why = unread.why;
+        let rebuild = move || {
+            let Unread {
+                env,
+                auth_path,
+                daemon_dir,
+                ..
+            } = &unread;
+            let policy = Self::new(&root, env, auth_path, daemon_dir, DirectoryTrust::Trusted)
+                .map_err(|_| HooksUnreadable::NoAnswer)?;
+            match &policy.unread {
+                Some(unread) => Err(unread.why),
+                None => Ok(policy),
+            }
+        };
+        Some((why, std::sync::Arc::new(rebuild)))
     }
 
     /// A policy from explicit fields, so backend goldens need no real HOME.
@@ -161,6 +213,7 @@ impl SandboxPolicy {
                 .collect(),
             runtime_dir: runtime_dir.map(PathBuf::from),
             protected: ProtectedPaths::default(),
+            unread: None,
         }
     }
 
@@ -299,12 +352,19 @@ fn protected_paths_of_repo(root: &Path, repo: &Repo, write_roots: &[PathBuf]) ->
 
 /// What the file tools, which write anywhere in `root`, must refuse there when no trusted
 /// policy says it. Runs `git config`, as `SandboxPolicy::new` does.
-pub(crate) fn protected_paths_for_file_tools(root: &Path, env: &ClientEnv) -> ProtectedPaths {
+pub(super) fn protected_paths_for_file_tools(
+    root: &Path,
+    env: &ClientEnv,
+) -> Result<ProtectedPaths, HooksUnreadable> {
     let Ok(root) = root.canonicalize() else {
-        return ProtectedPaths::default();
+        return Ok(ProtectedPaths::default());
     };
-    let repo = Repo::of(&root, env_path(env, "HOME").as_deref(), env);
-    protected_paths_of_repo(&root, &repo, std::slice::from_ref(&root))
+    let repo = Repo::of(&root, env_path(env, "HOME").as_deref(), env)?;
+    Ok(protected_paths_of_repo(
+        &root,
+        &repo,
+        std::slice::from_ref(&root),
+    ))
 }
 
 /// A copy of `env` without credentials: `*_KEY`, `*_TOKEN`, `*_SECRET`, `*PASSWORD*`, `AWS_*`

@@ -169,6 +169,17 @@ impl Tool for ShellTool {
         let mut gate = GateRequest::new(json!(input));
         gate.approval = approval;
         context.permission(gate).await?;
+        let read_only = match run {
+            Run::Sandboxed => {
+                let read_only = tokio::select! {
+                    why = self.sandbox.read_only_because() => why,
+                    () = context.cancelled() => None,
+                };
+                context.check_cancelled()?;
+                read_only
+            }
+            Run::Unsandboxed => None,
+        };
         // `_scratch` outlives the child: it is dropped when `execute` returns.
         let (command, _scratch) =
             match run.command(&self.sandbox, &self.shell, &self.env, &input.command) {
@@ -186,7 +197,7 @@ impl Tool for ShellTool {
             &self.limits,
         );
         tokio::pin!(run);
-        let result = loop {
+        let mut result = loop {
             tokio::select! {
                 result = &mut run => break result,
                 _ = notify.notified() => if let Some(update) = monitor.take_update() {
@@ -197,6 +208,18 @@ impl Tool for ShellTool {
                 }
             }
         };
+        if let (
+            Some(why),
+            ShellResult::Completed { stderr, .. } | ShellResult::Interrupted { stderr, .. },
+        ) = (read_only, &mut result)
+        {
+            // Over the output limit by this one fixed text: cutting it, or the command's output
+            // for it, would hide why the command failed.
+            if !stderr.is_empty() && !stderr.ends_with('\n') {
+                stderr.push('\n');
+            }
+            let _ = write!(stderr, "[{why}]");
+        }
         shell_execution_result(result)
     }
 }
