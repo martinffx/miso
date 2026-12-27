@@ -1,7 +1,7 @@
 //! Reviews against a Decisions Model: the typed question goes through `decide`, never `stream`.
 
 use super::*;
-use crate::provider::types::Answer;
+use miso_core::provider::types::Answer;
 use std::collections::BTreeMap;
 
 fn decisions_provider(decisions: Vec<Result<DecisionAnswers, ProviderError>>) -> FakeProvider {

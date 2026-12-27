@@ -28,7 +28,7 @@ pub(crate) use scheduler::SchedulerWork;
 #[cfg(test)]
 pub fn file_tools(
     root: impl AsRef<std::path::Path>,
-    limits: &crate::config::ToolLimits,
+    limits: &miso_core::config::ToolLimits,
 ) -> Result<Vec<std::sync::Arc<dyn Tool>>, ToolError> {
     file_tools_with(root, limits, &[], Default::default())
 }
@@ -37,7 +37,7 @@ pub fn file_tools(
 /// `protected` besides the root's own Protected Paths.
 pub(crate) fn file_tools_with(
     root: impl AsRef<std::path::Path>,
-    limits: &crate::config::ToolLimits,
+    limits: &miso_core::config::ToolLimits,
     read_roots: &[std::path::PathBuf],
     protected: ProtectedPaths,
 ) -> Result<Vec<std::sync::Arc<dyn Tool>>, ToolError> {
@@ -59,7 +59,7 @@ mod builtin_tests {
     async fn configured_read_limits_control_schema_defaults_and_source() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("file"), "one\ntwo\nthree").unwrap();
-        let limits = crate::config::ToolLimits {
+        let limits = miso_core::config::ToolLimits {
             read_lines: NonZeroUsize::new(1).unwrap(),
             read_source_bytes: NonZeroUsize::new(13).unwrap(),
             ..Default::default()
@@ -109,7 +109,7 @@ mod builtin_tests {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("file"), "éééé\nnext").unwrap();
         for budget in [1, 7, 40, 100] {
-            let limits = crate::config::ToolLimits {
+            let limits = miso_core::config::ToolLimits {
                 read_output_bytes: NonZeroUsize::new(budget).unwrap(),
                 read_line_chars: NonZeroUsize::new(2).unwrap(),
                 ..Default::default()
@@ -138,7 +138,7 @@ mod builtin_tests {
     async fn configured_write_limit_rejects_utf8_bytes_before_mutation() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("file"), "old").unwrap();
-        let limits = crate::config::ToolLimits {
+        let limits = miso_core::config::ToolLimits {
             write_content_bytes: NonZeroUsize::new(3).unwrap(),
             ..Default::default()
         };
@@ -159,7 +159,7 @@ mod builtin_tests {
     async fn file_group_preserves_order_and_mutations_wait_for_permission() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("file"), "old").unwrap();
-        let tools = file_tools(root.path(), &crate::config::ToolLimits::default()).unwrap();
+        let tools = file_tools(root.path(), &miso_core::config::ToolLimits::default()).unwrap();
         assert_eq!(
             tools
                 .iter()
@@ -204,7 +204,7 @@ mod builtin_tests {
     async fn rejected_or_cancelled_mutations_leave_files_unchanged() {
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("file"), "old").unwrap();
-        let tools = file_tools(root.path(), &crate::config::ToolLimits::default()).unwrap();
+        let tools = file_tools(root.path(), &miso_core::config::ToolLimits::default()).unwrap();
         for cancelled in [false, true] {
             for (tool, args) in [
                 (tools[1].clone(), json!({"path":"file","content":"written"})),
@@ -233,7 +233,7 @@ mod builtin_tests {
     #[tokio::test]
     async fn invalid_mutation_arguments_fail_before_the_gate() {
         let root = tempfile::tempdir().unwrap();
-        let tools = file_tools(root.path(), &crate::config::ToolLimits::default()).unwrap();
+        let tools = file_tools(root.path(), &miso_core::config::ToolLimits::default()).unwrap();
         for (tool, args) in [
             (tools[1].clone(), json!({"path":" ","content":"x"})),
             (
@@ -262,7 +262,9 @@ mod builtin_tests {
         let root = tempfile::tempdir().unwrap();
         let mut registry = ToolRegistry::default();
         registry
-            .register_all(file_tools(root.path(), &crate::config::ToolLimits::default()).unwrap())
+            .register_all(
+                file_tools(root.path(), &miso_core::config::ToolLimits::default()).unwrap(),
+            )
             .unwrap();
         assert_eq!(
             registry

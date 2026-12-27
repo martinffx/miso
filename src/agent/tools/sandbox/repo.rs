@@ -5,8 +5,8 @@
 //! `git config` is the one program run: it reads config and runs nothing from the repo.
 
 use super::policy::{MAX_LINKS, ProtectedPaths, common_dir, gitdir_target};
-use crate::git_command::output_with_timeout;
-use crate::project::ClientEnv;
+use miso_core::git_command::output_with_timeout;
+use miso_core::project::ClientEnv;
 use miso_core::protected_paths::read_link_file;
 use std::ffi::OsString;
 use std::io::ErrorKind;

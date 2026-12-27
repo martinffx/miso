@@ -4,14 +4,14 @@
 //! mapped to Miso's types here. A call asks the verdict, then the Execution Gate, and only then
 //! reaches the server, so nothing is sent before approval or after a denial.
 
-use crate::agent::mcp_permissions::ServerName;
-use crate::agent::shell_permissions::{McpVerdict, ShellPermissions};
-use crate::config::{MAX_ECHO_CHARS, McpProblem};
 use crate::mcp::{BinaryKind, CallFailure, CallResult, ListedTool, McpContent};
 use crate::tool::{
     ApprovalRequest, ApprovalSubject, GateRequest, McpApproval, Tool, ToolContext, ToolDefinition,
     ToolEligibility, ToolError, ToolOutput, ToolScope,
 };
+use miso_core::config::{MAX_ECHO_CHARS, McpProblem};
+use miso_core::mcp_permissions::ServerName;
+use miso_core::shell_permissions::{McpVerdict, ShellPermissions};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;

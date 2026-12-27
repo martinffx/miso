@@ -1,15 +1,15 @@
 //! What the reviewer is shown for a waiting MCP call.
 
 use super::*;
-use crate::agent::mcp_permissions::{McpRule, McpRules};
-use crate::agent::shell_permissions::{ShellPermissions, ShellRules};
-use crate::agent::types::{
+use crate::tool::{ApprovalRequest, McpApproval, ToolResult};
+use chrono::Utc;
+use miso_core::mcp_permissions::{McpRule, McpRules};
+use miso_core::shell_permissions::{ShellPermissions, ShellRules};
+use miso_core::types::{
     ApprovalNote, AssistantTurn, Item, ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurn,
     apply_decider,
 };
-use crate::agent::workspace_scope::WorkspaceScope;
-use crate::tool::{ApprovalRequest, McpApproval, ToolResult};
-use chrono::Utc;
+use miso_core::workspace_scope::WorkspaceScope;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -161,7 +161,7 @@ fn a_manual_decision_on_an_mcp_call_appears_in_the_history() {
         Item::Tool(denied),
         Item::Tool(waiting),
     ]);
-    let mut draft = crate::agent::types::event::SessionDraft::new(session);
+    let mut draft = miso_core::types::event::SessionDraft::new(session);
     draft
         .apply_decider(|s| {
             s.approve_provider_tool(

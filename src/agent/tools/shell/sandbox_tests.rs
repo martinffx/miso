@@ -1,13 +1,13 @@
 //! The Shell Tool under a Sandbox, driven through its gate as the scheduler does.
 
 use super::*;
-use crate::agent::shell_permissions::{PermissionRule, ShellRules};
 use crate::agent::tools::sandbox::launch::ShellSandbox;
 use crate::agent::tools::sandbox::plan::{Availability, Backend};
 use crate::agent::tools::sandbox::policy::SandboxPolicy;
-use crate::config::{DirectoryTrust, SandboxMode};
 use crate::tool::ToolContext;
 use crate::tool::ToolRegistry;
+use miso_core::config::{DirectoryTrust, SandboxMode};
+use miso_core::shell_permissions::{PermissionRule, ShellRules};
 use serde_json::json;
 use std::path::Path;
 
@@ -21,7 +21,7 @@ fn sandbox_trusting(
     root: &Path,
     trust: DirectoryTrust,
 ) -> Arc<ShellSandbox> {
-    let env = crate::project::ClientEnv::capture();
+    let env = miso_core::project::ClientEnv::capture();
     Arc::new(
         ShellSandbox::new(mode, availability, || {
             SandboxPolicy::new(
@@ -45,7 +45,7 @@ fn permissions() -> ShellPermissions {
     ShellPermissions::new(
         rules,
         ShellRules::default(),
-        crate::agent::workspace_scope::WorkspaceScope::new(PathBuf::from("/")),
+        miso_core::workspace_scope::WorkspaceScope::new(PathBuf::from("/")),
     )
     .0
 }
@@ -54,7 +54,7 @@ fn tool(root: &Path, sandbox: Arc<ShellSandbox>) -> ShellTool {
     ShellTool::with_sandbox(
         root.to_path_buf(),
         "/bin/sh".into(),
-        crate::project::ClientEnv::capture(),
+        miso_core::project::ClientEnv::capture(),
         &ToolLimits::default(),
         permissions(),
         sandbox,
@@ -240,7 +240,7 @@ async fn a_child_registry_shares_the_sandbox() {
     let registry: ToolRegistry = crate::agent::tools::runtime_tools(
         root.path().to_path_buf(),
         "/bin/sh".into(),
-        crate::project::ClientEnv::capture(),
+        miso_core::project::ClientEnv::capture(),
         &ToolLimits::default(),
         Arc::default(),
         &[],
@@ -266,10 +266,10 @@ fn yolo_permissions(root: &Path) -> ShellPermissions {
     let (permissions, writer) = ShellPermissions::new(
         ShellRules::default(),
         ShellRules::default(),
-        crate::agent::workspace_scope::WorkspaceScope::new(root.to_path_buf()),
+        miso_core::workspace_scope::WorkspaceScope::new(root.to_path_buf()),
     );
-    let mut session = crate::agent::types::Session::default();
-    crate::agent::types::apply_decider(&mut session, |s| s.set_yolo(true)).unwrap();
+    let mut session = miso_core::types::Session::default();
+    miso_core::types::apply_decider(&mut session, |s| s.set_yolo(true)).unwrap();
     writer.sync(&session);
     permissions
 }
@@ -281,7 +281,7 @@ async fn a_yolo_refusal_errors_in_every_sandbox_mode() {
         let tool = ShellTool::with_sandbox(
             root.path().to_path_buf(),
             "/bin/sh".into(),
-            crate::project::ClientEnv::capture(),
+            miso_core::project::ClientEnv::capture(),
             &ToolLimits::default(),
             yolo_permissions(root.path()),
             sandbox(

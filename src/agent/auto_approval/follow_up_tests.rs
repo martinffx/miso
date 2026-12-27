@@ -2,20 +2,20 @@
 //! request.
 
 use super::*;
-use crate::agent::types::{
+use crate::tool::{ApprovalRequest, ShellApproval};
+use chrono::Utc;
+use miso_core::types::{
     AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, Item,
     ResponseItem, ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, apply_certain_decider,
     apply_decider,
 };
-use crate::tool::{ApprovalRequest, ShellApproval};
-use chrono::Utc;
 use serde_json::json;
 use uuid::Uuid;
 
 const ASSIGNMENT: &str = "Inspect src/agent and run cargo test";
 
 /// A Subagent that answered its assignment, was sent `messages` in one User Turn, and now waits on a gated shell call.
-fn messaged_subagent(messages: &[&str]) -> (Session, crate::agent::types::ItemId) {
+fn messaged_subagent(messages: &[&str]) -> (Session, miso_core::types::ItemId) {
     let mut session = Session::default();
     if let Some((first, more)) = messages.split_first() {
         let turn = apply_decider(&mut session, |s| {

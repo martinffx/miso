@@ -1,9 +1,9 @@
 use super::context::{GateMessage, GateRequest, ToolContext, ToolOrigin, ToolProgress};
 use super::protocol::ToolResult;
-use crate::agent::types::ItemId;
-use crate::config::ToolLimits;
 use crate::tool::{Tool, ToolError, ToolStatus};
 use futures::FutureExt;
+use miso_core::config::ToolLimits;
+use miso_core::types::ItemId;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;

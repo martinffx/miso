@@ -10,16 +10,16 @@ use std::borrow::Cow;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::agent::mcp_permissions::McpRule;
-use crate::agent::projection::{PromptProjection, PromptTurn};
-use crate::agent::shell_permissions::{DefaultRules, ShellPermissions};
-use crate::agent::types::{
+use crate::tool::{ApprovalRequest, ApprovalSubject, McpApproval, ShellApproval};
+use miso_core::instructions::InstructionSet;
+use miso_core::mcp_permissions::McpRule;
+use miso_core::projection::{PromptProjection, PromptTurn};
+use miso_core::prompt::SystemContext;
+use miso_core::shell_permissions::{DefaultRules, ShellPermissions};
+use miso_core::types::{
     Approver, Item, ItemId, ReviewReason, Session, ToolItem, ToolItemStatus, Turn, UserTurn,
     UserTurnStatus,
 };
-use crate::instructions::InstructionSet;
-use crate::prompt::SystemContext;
-use crate::tool::{ApprovalRequest, ApprovalSubject, McpApproval, ShellApproval};
 
 /// The start of the text a user's denial gives the model, which the review reads back.
 pub(crate) const DENIED_BY_USER: &str = "denied by user";

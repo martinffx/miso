@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::types::apply_decider;
+use miso_core::types::apply_decider;
 
 #[test]
 fn prompt_projection_contains_rendered_system_context() {
@@ -49,8 +49,8 @@ fn prompt_projection_limits_plan_mode_to_read_and_todo_and_keeps_custom_modes_fu
 #[test]
 fn prompt_projection_composes_instruction_files_into_system_context() {
     let mode = PromptMode::new("review", "Review", "review prompt").unwrap();
-    let instructions = InstructionSet::new(vec![crate::instructions::InstructionFile::new(
-        crate::instructions::InstructionScope::Global,
+    let instructions = InstructionSet::new(vec![miso_core::instructions::InstructionFile::new(
+        miso_core::instructions::InstructionScope::Global,
         "AGENTS.md",
         "global instruction",
     )]);
@@ -122,7 +122,7 @@ fn prompt_projection_preserves_turn_exclusion_rules() {
                         "bash",
                         "pwd",
                         ToolItemStatus::Completed,
-                        Some(crate::agent::types::fixture_tool_result(
+                        Some(miso_core::types::fixture_tool_result(
                             ToolItemStatus::Completed,
                             "/tmp".to_string(),
                         )),

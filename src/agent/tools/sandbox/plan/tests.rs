@@ -1,8 +1,8 @@
 use super::*;
-use crate::agent::shell::Justification;
 use crate::agent::tools::sandbox::launch::ShellSandbox;
 use crate::agent::tools::sandbox::policy::SandboxPolicy;
-use crate::config::SandboxMode;
+use crate::agent::tools::shell_input::Justification;
+use miso_core::config::SandboxMode;
 
 fn justification() -> Justification {
     "needs network".to_owned().try_into().unwrap()

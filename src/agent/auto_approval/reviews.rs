@@ -11,14 +11,14 @@ use futures::StreamExt;
 use tokio::task::{AbortHandle, JoinSet};
 
 use super::{ReviewRequest, Ruling, review_decision_request, review_projection};
-use crate::agent::projection::PromptProjection;
-use crate::agent::protocol::AgentError;
-use crate::agent::shell_permissions::ShellPermissions;
-use crate::agent::types::{CallSettings, ItemId, ReviewReason, Session};
-use crate::config::{ModelId, ProviderId};
-use crate::project::ClientEnv;
-use crate::provider::trait_def::Provider;
-use crate::provider::types::{CallPurpose, CallScope, ModelEndpoint, ProviderEvent};
+use miso_core::config::{ModelId, ProviderId};
+use miso_core::project::ClientEnv;
+use miso_core::projection::PromptProjection;
+use miso_core::protocol::AgentError;
+use miso_core::provider::trait_def::Provider;
+use miso_core::provider::types::{CallPurpose, CallScope, ModelEndpoint, ProviderEvent};
+use miso_core::shell_permissions::ShellPermissions;
+use miso_core::types::{CallSettings, ItemId, ReviewReason, Session};
 
 /// Maximum time allowed for a single decision-model stream after provider resolution.
 pub(crate) const REVIEW_TIMEOUT: Duration = Duration::from_secs(30);

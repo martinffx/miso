@@ -1,6 +1,6 @@
 use super::*;
-use crate::agent::shell_permissions::{PermissionRule, ShellPermissions, ShellRules};
 use crate::tool::{Tool, ToolContext, ToolError, ToolResult, ToolStatus};
+use miso_core::shell_permissions::{PermissionRule, ShellPermissions, ShellRules};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -15,8 +15,8 @@ fn shell_tool(root: &Path, interpreter: PathBuf) -> ShellTool {
     ShellTool::with_permissions(
         root.to_path_buf(),
         interpreter,
-        crate::project::ClientEnv::capture(),
-        &crate::config::ToolLimits::default(),
+        miso_core::project::ClientEnv::capture(),
+        &miso_core::config::ToolLimits::default(),
         ShellPermissions::prompt_always(),
     )
 }
@@ -188,13 +188,13 @@ fn tool_with(root: &std::path::Path, config: &[&str], session: &[&str]) -> Shell
     let (permissions, _writer) = ShellPermissions::new(
         rules(config),
         rules(session),
-        crate::agent::workspace_scope::WorkspaceScope::new(root.to_path_buf()),
+        miso_core::workspace_scope::WorkspaceScope::new(root.to_path_buf()),
     );
     ShellTool::with_permissions(
         root.to_path_buf(),
         PathBuf::from("/bin/sh"),
-        crate::project::ClientEnv::capture(),
-        &crate::config::ToolLimits::default(),
+        miso_core::project::ClientEnv::capture(),
+        &miso_core::config::ToolLimits::default(),
         permissions,
     )
 }
@@ -378,16 +378,16 @@ fn yolo_tool(root: &std::path::Path) -> ShellTool {
     let (permissions, writer) = ShellPermissions::new(
         rules(&[]),
         rules(&[]),
-        crate::agent::workspace_scope::WorkspaceScope::new(root.to_path_buf()),
+        miso_core::workspace_scope::WorkspaceScope::new(root.to_path_buf()),
     );
-    let mut session = crate::agent::types::Session::default();
-    crate::agent::types::apply_decider(&mut session, |s| s.set_yolo(true)).unwrap();
+    let mut session = miso_core::types::Session::default();
+    miso_core::types::apply_decider(&mut session, |s| s.set_yolo(true)).unwrap();
     writer.sync(&session);
     ShellTool::with_permissions(
         root.to_path_buf(),
         PathBuf::from("/bin/sh"),
-        crate::project::ClientEnv::capture(),
-        &crate::config::ToolLimits::default(),
+        miso_core::project::ClientEnv::capture(),
+        &miso_core::config::ToolLimits::default(),
         permissions,
     )
 }

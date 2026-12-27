@@ -2,8 +2,8 @@
 
 use super::HeldSlot;
 use super::process_group::GroupGuard;
-use crate::agent::mcp_permissions::ServerName;
-use crate::project::ClientEnv;
+use miso_core::mcp_permissions::ServerName;
+use miso_core::project::ClientEnv;
 use process_wrap::tokio::{CommandWrap, KillOnDrop, ProcessGroup};
 use rmcp::service::{RoleClient, RxJsonRpcMessage, TxJsonRpcMessage};
 use rmcp::transport::{TokioChildProcess, Transport};

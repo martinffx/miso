@@ -35,8 +35,8 @@ pub use miso_core::config;
 pub mod daemon;
 pub(crate) use miso_core::file_search;
 pub(crate) use miso_core::fs_private;
-pub(crate) use miso_core::git_command;
 pub(crate) use miso_core::git_snapshot;
+#[cfg(test)]
 pub(crate) use miso_core::hash;
 pub use miso_core::identity;
 pub(crate) use miso_core::input_limits;

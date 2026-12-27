@@ -1,9 +1,9 @@
-use crate::agent::protocol::AgentError;
-use crate::agent::shell_permissions::ShellPermissions;
 use crate::agent::tools::sandbox::launch::ShellSandbox;
-use crate::agent::workspace_scope::ReadRoot;
-use crate::config::ToolLimits;
 use crate::tool::ToolRegistry;
+use miso_core::config::ToolLimits;
+use miso_core::protocol::AgentError;
+use miso_core::shell_permissions::ShellPermissions;
+use miso_core::workspace_scope::ReadRoot;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -11,6 +11,7 @@ pub(crate) mod mcp;
 pub mod question;
 pub(crate) mod sandbox;
 pub mod shell;
+pub mod shell_input;
 pub(crate) mod subagent;
 pub mod todo;
 
@@ -24,9 +25,9 @@ pub(crate) struct ShellGate {
 pub(crate) fn runtime_tools(
     workspace_root: PathBuf,
     shell: PathBuf,
-    env: crate::project::ClientEnv,
+    env: miso_core::project::ClientEnv,
     tool_limits: &ToolLimits,
-    skills: Arc<crate::skills::SkillCatalog>,
+    skills: Arc<miso_core::skills::SkillCatalog>,
     config_read_roots: &[ReadRoot],
     shell_gate: ShellGate,
 ) -> Result<ToolRegistry, AgentError> {
@@ -83,12 +84,12 @@ pub fn workspace_tools(
     workspace_root: PathBuf,
     shell: PathBuf,
     tool_limits: &ToolLimits,
-    skills: Arc<crate::skills::SkillCatalog>,
+    skills: Arc<miso_core::skills::SkillCatalog>,
 ) -> Result<Arc<ToolRegistry>, AgentError> {
     runtime_tools(
         workspace_root,
         shell,
-        crate::project::ClientEnv::capture(),
+        miso_core::project::ClientEnv::capture(),
         tool_limits,
         skills,
         &[],
@@ -108,9 +109,9 @@ pub fn shell_tools(
     vec![std::sync::Arc::new(shell::ShellTool::with_permissions(
         workspace_root,
         interpreter,
-        crate::project::ClientEnv::capture(),
-        &crate::config::ToolLimits::default(),
-        crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+        miso_core::project::ClientEnv::capture(),
+        &miso_core::config::ToolLimits::default(),
+        miso_core::shell_permissions::ShellPermissions::prompt_always(),
     ))]
 }
 
@@ -123,12 +124,14 @@ pub(crate) fn test_registry() -> crate::tool::ToolRegistry {
 pub(crate) fn test_registry_at(root: &std::path::Path) -> crate::tool::ToolRegistry {
     let mut registry = crate::tool::ToolRegistry::default();
     registry
-        .register_all(crate::tool::file_tools(root, &crate::config::ToolLimits::default()).unwrap())
+        .register_all(
+            crate::tool::file_tools(root, &miso_core::config::ToolLimits::default()).unwrap(),
+        )
         .unwrap();
     registry
         .register_all(shell_tools(
             std::env::current_dir().unwrap(),
-            crate::project::ClientEnv::capture().shell(),
+            miso_core::project::ClientEnv::capture().shell(),
         ))
         .unwrap();
     registry
@@ -139,17 +142,17 @@ pub(crate) fn test_registry_at(root: &std::path::Path) -> crate::tool::ToolRegis
 
 #[cfg(test)]
 pub(crate) fn prompt_projection_for_pending_call_with_instructions(
-    mode: &crate::prompt::PromptMode,
-    instructions: &crate::instructions::InstructionSet,
-    session: &crate::agent::types::Session,
+    mode: &miso_core::prompt::PromptMode,
+    instructions: &miso_core::instructions::InstructionSet,
+    session: &miso_core::types::Session,
     registry: &crate::tool::ToolRegistry,
-) -> crate::agent::projection::PromptProjection {
-    crate::agent::projection::prompt_projection_with_limits(
+) -> miso_core::projection::PromptProjection {
+    miso_core::projection::prompt_projection_with_limits(
         mode,
         instructions,
         session,
         registry.eligible_definitions(mode.id()).cloned().collect(),
-        &crate::config::ToolLimits::default(),
+        &miso_core::config::ToolLimits::default(),
     )
 }
 

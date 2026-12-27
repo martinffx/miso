@@ -1,9 +1,9 @@
-use crate::config::ToolLimits;
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
     ToolScope, WorkspaceResolver,
 };
 use crate::tool::{ResolvedPath, ToolCancellation, ToolFailure};
+use miso_core::config::ToolLimits;
 use miso_core::protected_paths::ProtectedPaths;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -146,10 +146,10 @@ pub(crate) fn write_file_with_cancellation(
 mod tests {
     use super::WriteArguments;
     use super::{WriteTool, write_file, write_file_with_cancellation};
-    use crate::config::ToolLimits;
     use crate::tool::{
         Tool, ToolCancellation, ToolContext, ToolError, ToolFailure, WorkspaceResolver,
     };
+    use miso_core::config::ToolLimits;
     use serde_json::json;
     use std::fs;
     use tempfile::tempdir;

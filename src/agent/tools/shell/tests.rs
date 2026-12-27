@@ -5,7 +5,7 @@ use std::path::Path;
 #[tokio::test]
 async fn configured_shell_limits_control_schema_gate_and_output() {
     let root = tempfile::tempdir().unwrap();
-    let limits = crate::config::ToolLimits {
+    let limits = miso_core::config::ToolLimits {
         shell_command_bytes: NonZeroUsize::new(32).unwrap(),
         shell_default_timeout_ms: NonZeroUsize::new(1000).unwrap(),
         shell_max_timeout_ms: NonZeroUsize::new(2000).unwrap(),
@@ -18,9 +18,9 @@ async fn configured_shell_limits_control_schema_gate_and_output() {
     let tool = ShellTool::with_permissions(
         root.path().to_path_buf(),
         "/bin/sh".into(),
-        crate::project::ClientEnv::capture(),
+        miso_core::project::ClientEnv::capture(),
         &limits,
-        crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+        miso_core::shell_permissions::ShellPermissions::prompt_always(),
     );
     assert_eq!(
         tool.definition().parameters["properties"]["timeout_ms"]["maximum"],
@@ -62,9 +62,9 @@ async fn configured_shell_default_timeout_terminates_the_command() {
     let tool = ShellTool::with_permissions(
         root.path().to_path_buf(),
         "/bin/sh".into(),
-        crate::project::ClientEnv::capture(),
+        miso_core::project::ClientEnv::capture(),
         &limits,
-        crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+        miso_core::shell_permissions::ShellPermissions::prompt_always(),
     );
     let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
     let task =
@@ -120,7 +120,7 @@ fn configured_retained_output_supports_tiny_odd_and_lossy_budgets() {
 
 #[test]
 fn configured_live_output_bounds_utf8_and_lines() {
-    let limits = crate::config::ToolLimits {
+    let limits = miso_core::config::ToolLimits {
         shell_live_output_bytes: NonZeroUsize::new(7).unwrap(),
         shell_live_output_lines: NonZeroUsize::new(1).unwrap(),
         ..Default::default()
@@ -139,7 +139,7 @@ fn configured_live_output_bounds_utf8_and_lines() {
     );
 }
 
-fn lines_after(limits: &crate::config::ToolLimits, writes: &[&str]) -> u64 {
+fn lines_after(limits: &miso_core::config::ToolLimits, writes: &[&str]) -> u64 {
     let (sink, monitor) = shell_output_state_with_limits(Arc::new(Notify::new()), limits);
     for write in writes {
         sink.append(ShellOutputChunk::Stdout((*write).into()));
@@ -149,7 +149,7 @@ fn lines_after(limits: &crate::config::ToolLimits, writes: &[&str]) -> u64 {
 
 #[test]
 fn live_output_counts_a_line_that_chunks_split_once() {
-    let limits = crate::config::ToolLimits::default();
+    let limits = miso_core::config::ToolLimits::default();
 
     assert_eq!(lines_after(&limits, &["a", "b\nc", "\n"]), 2);
     assert_eq!(lines_after(&limits, &["a\nb"]), 2);
@@ -158,7 +158,7 @@ fn live_output_counts_a_line_that_chunks_split_once() {
 
 #[test]
 fn live_output_keeps_counting_lines_after_the_cap_drops_them() {
-    let limits = crate::config::ToolLimits {
+    let limits = miso_core::config::ToolLimits {
         shell_live_output_lines: NonZeroUsize::new(2).unwrap(),
         ..Default::default()
     };
@@ -206,7 +206,7 @@ fn shell_input_requires_a_command_and_constrains_timeout() {
         Ok(ShellInput {
             command: "pwd".to_string(),
             timeout_ms: 120_000,
-            containment: crate::agent::shell::Containment::Sandboxed,
+            containment: crate::agent::tools::shell_input::Containment::Sandboxed,
         })
     );
 }
@@ -218,7 +218,7 @@ fn shell_input_strips_disallowed_control_characters() {
         Ok(ShellInput {
             command: "printf one\t\ntwo".to_string(),
             timeout_ms: DEFAULT_TIMEOUT_MS,
-            containment: crate::agent::shell::Containment::Sandboxed,
+            containment: crate::agent::tools::shell_input::Containment::Sandboxed,
         })
     );
 }
@@ -303,7 +303,7 @@ async fn shell_execution_uses_workspace_root_and_keeps_streams_separate() {
         &ShellInput {
             command: "pwd; printf out; printf err >&2".to_string(),
             timeout_ms: DEFAULT_TIMEOUT_MS,
-            containment: crate::agent::shell::Containment::Sandboxed,
+            containment: crate::agent::tools::shell_input::Containment::Sandboxed,
         },
         workspace.path(),
         Path::new("/bin/sh"),
@@ -331,7 +331,7 @@ async fn shell_execution_preserves_non_zero_exit_as_completed_result() {
         &ShellInput {
             command: "printf failure >&2; exit 7".to_string(),
             timeout_ms: DEFAULT_TIMEOUT_MS,
-            containment: crate::agent::shell::Containment::Sandboxed,
+            containment: crate::agent::tools::shell_input::Containment::Sandboxed,
         },
         workspace.path(),
         Path::new("/bin/sh"),
@@ -424,7 +424,7 @@ async fn shell_execution_reports_timeout() {
         &ShellInput {
             command: "sleep 5".to_string(),
             timeout_ms: 1,
-            containment: crate::agent::shell::Containment::Sandboxed,
+            containment: crate::agent::tools::shell_input::Containment::Sandboxed,
         },
         workspace.path(),
         Path::new("/bin/sh"),
@@ -452,7 +452,7 @@ async fn shell_execution_timeout_hides_exit_status() {
         &ShellInput {
             command: "trap 'exit 42' TERM; sleep 5".to_string(),
             timeout_ms: 1,
-            containment: crate::agent::shell::Containment::Sandboxed,
+            containment: crate::agent::tools::shell_input::Containment::Sandboxed,
         },
         workspace.path(),
         Path::new("/bin/sh"),
@@ -480,7 +480,7 @@ async fn shell_execution_kills_term_ignoring_descendant_after_normal_exit() {
     let pid_file = workspace.path().join("descendant.pid");
     let result = execute_shell(
         &ShellInput {
-            containment: crate::agent::shell::Containment::Sandboxed,
+            containment: crate::agent::tools::shell_input::Containment::Sandboxed,
             command: format!(
                 "(trap '' TERM; while :; do sleep 30; done) </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > {}; exit 0",
                 pid_file.display()
@@ -509,7 +509,7 @@ async fn shell_execution_kills_term_ignoring_descendant_after_timeout() {
     let workspace = tempfile::tempdir().unwrap();
     let pid_file = workspace.path().join("descendant.pid");
     let input = ShellInput {
-        containment: crate::agent::shell::Containment::Sandboxed,
+        containment: crate::agent::tools::shell_input::Containment::Sandboxed,
         command: format!(
             "(trap '' TERM; while :; do sleep 30; done) </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > {}; sleep 30",
             pid_file.display()
@@ -544,7 +544,7 @@ async fn shell_execution_abort_kills_term_ignoring_descendant() {
     let workspace = tempfile::tempdir().unwrap();
     let pid_file = workspace.path().join("descendant.pid");
     let input = ShellInput {
-        containment: crate::agent::shell::Containment::Sandboxed,
+        containment: crate::agent::tools::shell_input::Containment::Sandboxed,
         command: format!(
             "(trap '' TERM; while :; do sleep 30; done) </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > {}; sleep 30",
             pid_file.display()
@@ -568,7 +568,7 @@ async fn shell_execution_closes_stdin() {
     let workspace = tempfile::tempdir().unwrap();
     let result = execute_shell(
         &ShellInput {
-            containment: crate::agent::shell::Containment::Sandboxed,
+            containment: crate::agent::tools::shell_input::Containment::Sandboxed,
             command: "cat".to_string(),
             // Shell and cat startup run inside this budget, so keep it well above load jitter;
             // a stdin left open makes cat block until the timeout.
@@ -599,7 +599,7 @@ async fn shell_execution_reports_a_structured_error_when_selected_shell_is_not_e
         &ShellInput {
             command: "printf fallback".to_string(),
             timeout_ms: DEFAULT_TIMEOUT_MS,
-            containment: crate::agent::shell::Containment::Sandboxed,
+            containment: crate::agent::tools::shell_input::Containment::Sandboxed,
         },
         workspace.path(),
         &unavailable_shell,
@@ -622,7 +622,7 @@ async fn shell_execution_cancellation_kills_term_ignoring_descendant() {
     let pid_file = workspace.path().join("descendant.pid");
     let cancellation = tokio_util::sync::CancellationToken::new();
     let input = ShellInput {
-        containment: crate::agent::shell::Containment::Sandboxed,
+        containment: crate::agent::tools::shell_input::Containment::Sandboxed,
         command: format!(
             "(trap '' TERM; while :; do sleep 30; done) </dev/null >/dev/null 2>&1 & printf '%s' \"$!\" > {}; sleep 30",
             pid_file.display()
@@ -836,14 +836,14 @@ async fn wait_for_process_exit(pid: i32, attempts: usize) {
 }
 
 /// Runs `/usr/bin/env` through a Shell Tool built on `env` and returns its stdout.
-async fn env_output(env: crate::project::ClientEnv) -> String {
+async fn env_output(env: miso_core::project::ClientEnv) -> String {
     let root = tempfile::tempdir().unwrap();
     let tool = ShellTool::with_permissions(
         root.path().to_path_buf(),
         "/bin/sh".into(),
         env,
         &ToolLimits::default(),
-        crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+        miso_core::shell_permissions::ShellPermissions::prompt_always(),
     );
     let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
     let task = tokio::spawn(async move {
@@ -864,7 +864,7 @@ async fn env_output(env: crate::project::ClientEnv) -> String {
 
 #[tokio::test]
 async fn shell_call_sees_a_captured_variable() {
-    let env = crate::project::ClientEnv::from_vars([("MISO_CAPTURED", "yes")]);
+    let env = miso_core::project::ClientEnv::from_vars([("MISO_CAPTURED", "yes")]);
     assert!(env_output(env).await.contains("MISO_CAPTURED=yes"));
 }
 
@@ -872,7 +872,7 @@ async fn shell_call_sees_a_captured_variable() {
 async fn shell_call_does_not_see_a_variable_absent_from_the_client_env() {
     // HOME is in the process env but not in the captured one.
     assert!(std::env::var_os("HOME").is_some());
-    let env = crate::project::ClientEnv::from_vars([("MISO_CAPTURED", "yes")]);
+    let env = miso_core::project::ClientEnv::from_vars([("MISO_CAPTURED", "yes")]);
     let out = env_output(env).await;
     assert!(!out.contains("HOME="), "{out}");
     assert!(!out.contains("PATH="), "{out}");

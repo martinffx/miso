@@ -1,7 +1,7 @@
 //! Live shell output: the shared chunk state, its sink and monitor.
 
-use crate::agent::shell::ShellOutputChunk;
-use crate::config::ToolLimits;
+use crate::agent::tools::shell_input::ShellOutputChunk;
+use miso_core::config::ToolLimits;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 

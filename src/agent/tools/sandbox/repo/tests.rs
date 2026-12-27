@@ -3,9 +3,9 @@
 use super::super::launch::ShellSandbox;
 use super::super::plan::{Availability, Backend};
 use super::super::policy::SandboxPolicy;
-use crate::config::{DirectoryTrust, SandboxMode};
-use crate::project::ClientEnv;
-use crate::project::test_git::git;
+use miso_core::config::{DirectoryTrust, SandboxMode};
+use miso_core::project::ClientEnv;
+use miso_core::project::test_git::git;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
@@ -762,7 +762,7 @@ async fn refuses(sandbox: ShellSandbox, root: &Path, home: &Path, tool: &str, pa
         Default::default(),
         &[],
         crate::agent::tools::ShellGate {
-            permissions: crate::agent::shell_permissions::ShellPermissions::prompt_always(),
+            permissions: miso_core::shell_permissions::ShellPermissions::prompt_always(),
             sandbox: std::sync::Arc::new(sandbox),
         },
     )

@@ -1,9 +1,9 @@
-use crate::agent::question::{
-    MAX_DESCRIPTION_CHARS, MAX_ID_HEADER_CHARS, MAX_LABEL_CHARS, MAX_OPTIONS, MAX_QUESTION_CHARS,
-    MAX_QUESTIONS,
-};
 use crate::tool::{
     Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput, ToolScope,
+};
+use miso_core::question::{
+    MAX_DESCRIPTION_CHARS, MAX_ID_HEADER_CHARS, MAX_LABEL_CHARS, MAX_OPTIONS, MAX_QUESTION_CHARS,
+    MAX_QUESTIONS,
 };
 use serde_json::{Value, json};
 

@@ -12,8 +12,8 @@ mod stdio;
 
 pub use process_group::stop_all_servers;
 
-use crate::config::{ResolvedMcpServer, ResolvedTransport};
-use crate::project::ClientEnv;
+use miso_core::config::{ResolvedMcpServer, ResolvedTransport};
+use miso_core::project::ClientEnv;
 use rmcp::ServiceExt;
 use rmcp::model::{
     CallToolRequestParams, ClientCapabilities, ClientConfig, ContentBlock, Implementation,

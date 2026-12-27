@@ -1,10 +1,10 @@
-#[cfg(test)]
-use crate::config::ToolLimits;
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
     ToolScope, WorkspaceResolver,
 };
 use crate::tool::{ResolvedPath, ToolCancellation, ToolFailure};
+#[cfg(test)]
+use miso_core::config::ToolLimits;
 use miso_core::protected_paths::ProtectedPaths;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -44,7 +44,7 @@ pub struct EditTool {
 impl EditTool {
     pub fn new(
         root: impl AsRef<Path>,
-        limits: &crate::config::ToolLimits,
+        limits: &miso_core::config::ToolLimits,
     ) -> Result<Self, ToolError> {
         Ok(Self {
             definition: edit_definition(limits),
@@ -60,7 +60,7 @@ impl EditTool {
     }
 }
 
-pub(crate) fn edit_definition(limits: &crate::config::ToolLimits) -> ToolDefinition {
+pub(crate) fn edit_definition(limits: &miso_core::config::ToolLimits) -> ToolDefinition {
     ToolDefinition {
         name: "edit".into(),
         description: format!(
@@ -255,10 +255,10 @@ fn persist_if_unchanged(
 mod tests {
     use super::EditArguments;
     use super::{EditTool, edit_file, edit_file_with_cancellation, persist_if_unchanged};
-    use crate::config::ToolLimits;
     use crate::tool::{
         Tool, ToolCancellation, ToolContext, ToolError, ToolFailure, WorkspaceResolver,
     };
+    use miso_core::config::ToolLimits;
     use serde_json::json;
     use std::fs;
     use tempfile::tempdir;
