@@ -325,3 +325,12 @@ mod tests;
 
 #[cfg(test)]
 mod golden_tests;
+
+#[cfg(test)]
+mod baseline_tests;
+
+#[cfg(test)]
+mod delegated_message_log_tests;
+
+#[cfg(test)]
+mod session_tests;

@@ -54,3 +54,6 @@ impl ResolveDefinition for AgentDefinition {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

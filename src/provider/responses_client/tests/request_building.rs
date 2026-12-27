@@ -318,7 +318,7 @@ fn shared_request_builder_serializes_native_tool_items_and_definitions() {
 fn shared_request_builder_limits_definitions_to_projection_tool_policy() {
     let request = build_request(
         &projection("", Vec::new()).with_tool_definitions(
-            crate::agent::projection::test_registry()
+            crate::agent::tools::test_registry()
                 .definitions()
                 .filter(|d| d.name == "read")
                 .cloned()
@@ -342,7 +342,7 @@ fn shared_request_builder_limits_definitions_to_projection_tool_policy() {
 fn shared_request_builder_uses_the_shell_tool_contract() {
     let request = build_request(
         &projection("", Vec::new()).with_tool_definitions(
-            crate::agent::projection::test_registry()
+            crate::agent::tools::test_registry()
                 .definitions()
                 .filter(|d| d.name == "shell")
                 .cloned()

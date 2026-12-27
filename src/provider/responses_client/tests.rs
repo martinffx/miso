@@ -21,7 +21,7 @@ fn test_policy() -> ResponsesBackendPolicy {
 fn projection(system_context: &str, turns: Vec<PromptTurn>) -> PromptProjection {
     PromptProjection::new(SystemContext::from_prompt_body(system_context), turns)
         .with_tool_definitions(
-            crate::agent::projection::test_registry()
+            crate::agent::tools::test_registry()
                 .definitions()
                 .cloned()
                 .collect(),

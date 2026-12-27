@@ -15,7 +15,7 @@ use std::pin::Pin;
 
 fn shell_assembly(allowed_tool_names: Vec<String>, limits: ToolLimits) -> ToolCallAssembly {
     ToolCallAssembly::new(
-        Arc::new(crate::agent::projection::test_registry()),
+        Arc::new(crate::agent::tools::test_registry()),
         allowed_tool_names,
         limits,
         0,
@@ -28,7 +28,7 @@ async fn streaming_call(allowed_tool_names: Vec<String>) -> ProviderCall {
     call.start(
         Box::pin(std::future::ready(Box::pin(futures::stream::pending()) as _)),
         CallSettings::default().model,
-        Arc::new(crate::agent::projection::test_registry()),
+        Arc::new(crate::agent::tools::test_registry()),
         allowed_tool_names,
         ToolLimits::default(),
         false,

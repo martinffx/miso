@@ -21,6 +21,12 @@ pub struct Decided<T> {
 }
 
 impl<T> Decided<T> {
+    /// Test support: the events this decision appends.
+    #[cfg(test)]
+    pub(crate) fn events(&self) -> &[SessionEvent] {
+        &self.events
+    }
+
     /// `value` and the `events` that bring it about, leaving the accumulation as folding sets it.
     pub(super) fn new(value: T, events: Vec<SessionEvent>) -> Self {
         Self {
