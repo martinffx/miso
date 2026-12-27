@@ -222,7 +222,7 @@ pub enum ToolOrigin {
 }
 
 pub struct ToolContext {
-    pub origin: ToolOrigin,
+    origin: ToolOrigin,
     pub item_id: Uuid,
     pub cancellation: ToolCancellation,
     requests: mpsc::Sender<GateMessage>,
@@ -235,16 +235,20 @@ pub struct ToolContext {
 impl ToolContext {
     #[cfg(any(test, feature = "test-support"))]
     pub fn channel(item_id: Uuid) -> (Self, ToolRuntime) {
-        Self::channel_with_limits(item_id, &ToolLimits::default())
+        Self::channel_with_limits(item_id, &ToolLimits::default(), ToolOrigin::Model)
     }
 
-    pub fn channel_with_limits(item_id: Uuid, limits: &ToolLimits) -> (Self, ToolRuntime) {
+    pub fn channel_with_limits(
+        item_id: Uuid,
+        limits: &ToolLimits,
+        origin: ToolOrigin,
+    ) -> (Self, ToolRuntime) {
         let (requests, receiver) = mpsc::channel(1);
         let (progress, progress_receiver) = mpsc::channel(limits.progress_queue_capacity.get());
         let cancellation = ToolCancellation::new();
         (
             Self {
-                origin: ToolOrigin::Model,
+                origin,
                 item_id,
                 cancellation: cancellation.clone(),
                 requests,
@@ -339,7 +343,7 @@ mod tests {
             ..Default::default()
         };
         let (context, mut runtime) =
-            ToolContext::channel_with_limits(uuid::Uuid::new_v4(), &limits);
+            ToolContext::channel_with_limits(uuid::Uuid::new_v4(), &limits, ToolOrigin::Model);
         context.report_progress_with_data("ignored".into(), Some(json!("long")));
         assert!(runtime.progress.try_recv().is_err());
         context.report_progress_with_data("éé".into(), Some(json!(1)));

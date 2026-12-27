@@ -637,11 +637,11 @@ async fn run_invocation(
     work: SchedulerWork,
 ) -> Completion {
     let item_id = invocation.item_id;
-    let (mut context, mut runtime) = ToolContext::channel_with_limits(item_id, &limits);
-    context.origin = match work {
+    let origin = match work {
         SchedulerWork::ProviderTool => ToolOrigin::Model,
         SchedulerWork::UserMaterialization => ToolOrigin::User,
     };
+    let (mut context, mut runtime) = ToolContext::channel_with_limits(item_id, &limits, origin);
     context.cancellation = invocation.cancellation.clone();
     runtime.cancellation = invocation.cancellation.clone();
     let cancellation = invocation.cancellation.token();

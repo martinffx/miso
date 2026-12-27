@@ -11,7 +11,7 @@ use super::{
     closed,
 };
 use crate::agent::child_settings::ChildSettings;
-use crate::agent::child_settings::ResolveDefinition;
+use crate::agent::child_settings::resolve_definition;
 use crate::agent::command::Command;
 use crate::agent::live_session::SharedReplies;
 use crate::agent::protocol::AgentError;
@@ -436,7 +436,8 @@ impl Deliveries {
                 "no turn has started yet, so there is no launch context".into(),
             )
         })?;
-        Ok(definition.resolve(
+        Ok(resolve_definition(
+            definition,
             &context.settings,
             &context.mode,
             &context.instructions,

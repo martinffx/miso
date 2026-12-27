@@ -151,9 +151,13 @@ impl ProtectedPaths {
         }
     }
 
-    /// Keeps only the absent dirs `keep` accepts.
-    pub fn retain_absent_dirs(&mut self, keep: impl FnMut(&PathBuf) -> bool) {
-        self.absent_dirs.retain(keep);
+    /// Drops the absent dirs inside a checkout that is no longer a directory.
+    pub fn drop_absent_dirs_of_removed(&mut self, checkouts: &[PathBuf]) {
+        self.absent_dirs.retain(|path| {
+            !checkouts
+                .iter()
+                .any(|checkout| path.starts_with(checkout) && !checkout.is_dir())
+        });
     }
 
     #[cfg(any(test, feature = "test-support"))]

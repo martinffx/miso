@@ -16,42 +16,27 @@ pub struct ChildSettings {
     pub tools: ToolRegistry,
 }
 
-pub trait ResolveDefinition {
-    /// Resolve inheritance without IO, preserving the parent's execution ceiling.
-    fn resolve(
-        &self,
-        settings: &CallSettings,
-        mode: &PromptMode,
-        instructions: &InstructionSet,
-        tools: &ToolRegistry,
-    ) -> ChildSettings;
-}
-
-impl ResolveDefinition for AgentDefinition {
-    /// Resolve inheritance without IO, preserving the parent's execution ceiling.
-    fn resolve(
-        &self,
-        settings: &CallSettings,
-        mode: &PromptMode,
-        instructions: &InstructionSet,
-        tools: &ToolRegistry,
-    ) -> ChildSettings {
-        let model = match &self.model {
-            Some(ModelSetting::Pinned(id)) => id.clone(),
-            Some(ModelSetting::Bare(model)) => {
-                ModelId::from_legacy(settings.model.provider(), model)
-            }
-            None => settings.model.clone(),
-        };
-        ChildSettings {
-            call_settings: CallSettings {
-                model,
-                reasoning_effort: self.reasoning_effort.or(settings.reasoning_effort),
-            },
-            mode: mode.for_child(self.prompt.as_deref()),
-            instructions: instructions.clone(),
-            tools: tools.for_child(mode.id(), self.tools.as_deref()),
-        }
+/// Resolve inheritance without IO, preserving the parent's execution ceiling.
+pub fn resolve_definition(
+    definition: &AgentDefinition,
+    settings: &CallSettings,
+    mode: &PromptMode,
+    instructions: &InstructionSet,
+    tools: &ToolRegistry,
+) -> ChildSettings {
+    let model = match &definition.model {
+        Some(ModelSetting::Pinned(id)) => id.clone(),
+        Some(ModelSetting::Bare(model)) => ModelId::from_legacy(settings.model.provider(), model),
+        None => settings.model.clone(),
+    };
+    ChildSettings {
+        call_settings: CallSettings {
+            model,
+            reasoning_effort: definition.reasoning_effort.or(settings.reasoning_effort),
+        },
+        mode: mode.for_child(definition.prompt.as_deref()),
+        instructions: instructions.clone(),
+        tools: tools.for_child(mode.id(), definition.tools.as_deref()),
     }
 }
 
