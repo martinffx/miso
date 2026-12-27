@@ -14,10 +14,10 @@ Open `components/Root` for the interactive layout (click the grid for keyboard f
 
 Each mirrored TS file maps to a Rust file under `src/ui/` (type and variant names are verbatim):
 
-- `components/*.tsx` → `src/ui/realm/components/*.rs`
+- `components/*.tsx` → `src/ui/views/*.rs`
 - `realm/` → `src/ui/realm/`
-- `views/`, `store/` → `src/ui/views/`, `src/ui/store/`
-- `theme.ts` → `src/ui/theme.rs`
+- `views/`, `store/` → `src/ui/components/`, `src/ui/store/`
+- `theme.ts` → `src/ui/components/theme.rs`
 - `agent/` → `src/agent/`
 - `components/root.tsx` → `src/ui/realm/model.rs` (the Model; there is no root.rs)
 - `tui/` → ratatui primitives (no Rust file)
@@ -43,7 +43,7 @@ Line 1 of each mirrored file names its Rust file.
 | `UiMsg` (`SubmitComposer`, `Decide`, `Interrupt(CtrlC \| Esc)`) | `realm/types.rs` `UiMsg`, a subset |
 | `Command` (`SubmitComposer`, `ToolApproval`, `Cancel`, `SessionCommand` wrapper) | `agent::protocol::Command`, a subset |
 | Selectors (`useStatusBarProps`, `useActivityProps`, `useModeLineProps`) in the component file | the `*_props` selectors in the component file |
-| Style names in `theme.ts` (`accent_bold`, `diff_add`, ..) | `UiTheme` fields in `src/ui/theme.rs` |
+| Style names in `theme.ts` (`accent_bold`, `diff_add`, ..) | `UiTheme` fields in `src/ui/components/theme.rs` |
 
 How `root.tsx` mirrors the Model: `SubmitComposer` becomes `Command::SubmitComposer` and sets `Awaiting`; `Decide` becomes `SessionCommand{ToolApproval}`; an interrupt with a prompt shown sends `SessionCommand{Cancel}`, and with a turn working sends `Cancel`; an idle Ctrl-C arms the Exit Confirmation for 1.5 s and a second one logs `quit` (the mock cannot exit). Every `UiMsg` and `Command` is logged to the Actions panel.
 

@@ -4,15 +4,15 @@ Each item names the rule it breaks. Fuller explanations: `docs/ui-architecture.m
 
 ## UI
 
-- **Mirroring a Session slice into a Model field and also selecting it in a component.** Breaks one owner per piece of state. Select it instead.
-- **Adding state, a `UiMsg` variant or a handler to the Runtime.** Each addition looks small; together they made the old `model.rs` a god object. Keep the state in the component that reads it, or in a store when others read it too (see "The Runtime holds no UI state" in ui-components.md).
-- **A draw that writes anything but its own clamped state** (the miso-tksp class: dispatching to a store or arming another component from `view`). Keep the fact in the component that owns it.
+- **Mirroring a Session slice into a Model field and also selecting it in a View.** Breaks one owner per piece of state. Select it instead.
+- **Adding state, a `UiMsg` variant or a handler to the Runtime.** Each addition looks small; together they made the old `model.rs` a god object. Keep the state in the View that reads it, or in a store when others read it too (see "The Runtime holds no UI state" in ui-components.md).
+- **A draw that writes anything but its own clamped state** (the miso-tksp class: dispatching to a store or arming another View from `view`). Keep the fact in the View that owns it.
 - **An unguarded Session step.** Give it a predicate in `src/ui/realm/steps.rs` and a harness test.
 - **Comparing a reset key with `Same`.** The session id and the todo list compare with `PartialEq`.
 - **A selector that walks the transcript.** Selectors stay O(1); put the walk in a `Memo` keyed on the slice.
 - **Storing what a Session already says.** Derive the turn summary and the Screen; store only history.
 - **A clock read in a draw other than through the `Clock`.**
-- **A generic `Store<S, A>`, subscriptions, a `use_effect` primitive, or `UiMsg::<Component>(Msg)` wrappers.** Rejected in ADR-0013 and ADR-0014.
+- **A generic `Store<S, A>`, subscriptions, a `use_effect` primitive, or `UiMsg::<View>(Msg)` wrappers.** Rejected in ADR-0013 and ADR-0014.
 - **A non-idempotent user-event handler.**
 
 ## Layers

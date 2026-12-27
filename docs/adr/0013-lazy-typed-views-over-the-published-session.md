@@ -16,7 +16,7 @@ The Model polled the published Session every frame, copied slices of it into its
 
 **Effects run once per change.** Work that reacts to the Session runs in named frame steps, each guarded by a predicate over the slice it reads in the previous and the new root (`src/ui/realm/steps.rs`), so a change triggers it once. `commit_stream_section` runs once per frame, before `view()`.
 
-**The generic layer is miso-free.** `src/ui/component` imports only `crate::identity` and can move into its own crate unchanged. No `Attribute::Custom` key or JSON crosses from the Model to a view; the composer keeps its own input attributes.
+**The generic layer is miso-free.** `src/ui/components/memo.rs` and `src/ui/components/scroll_list.rs` import only `crate::identity` and can move into their own crate unchanged. No `Attribute::Custom` key or JSON crosses from the Model to a view; the composer keeps its own input attributes.
 
 ## Considered Options
 

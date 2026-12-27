@@ -5,19 +5,23 @@ This context defines the language for terminal rendering, session projection, an
 ## Language
 
 **Session Projection**:
-The rendered view the UI derives from its Replica of the Session.
+The rendering the UI derives from its Replica of the Session.
 _Avoid_: Session itself.
 
 **Component**:
-A part of the UI that owns its local state, reads Stores through Selectors, handles events and draws itself.
-_Avoid_: View, widget.
+A reusable part of the UI that draws its Props. It reads no Store and sends no Command. It may keep what drawing needs, such as a text cursor or cached rows, but no application state.
+_Avoid_: widget, View.
+
+**View**:
+A stateful part of the application's UI. It reads Stores through Selectors, handles events and draws with Components.
+_Avoid_: Component, screen (the Screen is what is shown and who has the keys).
 
 **Props**:
-The typed value a Selector produces for a Component. Two Props that are the same mean nothing the Component shows has changed.
+The typed value a Component draws. A Selector produces it for a View, which passes it on.
 _Avoid_: Session slice, attrs.
 
 **Store**:
-Shared, typed state that Components read through Selectors. The UI has an Agent Store, a Composer Store and a UI Store.
+Shared, typed state that Views read through Selectors. The UI has an Agent Store, a Composer Store and a UI Store.
 _Avoid_: Model, global state.
 
 **Agent Link**:
@@ -32,11 +36,11 @@ The Store of the drafts the user is writing: for each agent (main and each Subag
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Components share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart) and whether it has a selection or is in Select Mode or Find, how the last copy ended, the display mode, what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It also holds the Stream Section, which the Runtime commits each frame in Scrollback Mode. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or another Component. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Views share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart) and whether it has a selection or is in Select Mode or Find, how the last copy ended, the display mode, what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It also holds the Stream Section, which the Runtime commits each frame in Scrollback Mode. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or a View. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
-A function from the Stores' state to the value a Component needs; it caches any scan it needs. It belongs to no Component.
+A function from the Stores' state to the value a View needs; it caches any scan it needs. It belongs to no View.
 _Avoid_: Getter, mapper.
 
 **Frame**:
@@ -48,11 +52,11 @@ One named part of a Frame that applies one slice of the Replica, or of the repli
 _Avoid_: Effect, reconcile, sync.
 
 **Runtime**:
-What owns the terminal, the Components' application, the Store handles, the clock and the Frame loop. Each Frame it reads the terminal size and what the Daemon sent since the last Frame, has the Agent Store pin the root Session, runs the Frame Steps, derives the Screen and sets focus, in Scrollback Mode commits the Stream Section to scrollback, and draws through the App View. It holds no UI state: that lives in the Stores and the Components.
+What owns the terminal, the Views' application, the Store handles, the clock and the Frame loop. Each Frame it reads the terminal size and what the Daemon sent since the last Frame, has the Agent Store pin the root Session, runs the Frame Steps, derives the Screen and sets focus, in Scrollback Mode commits the Stream Section to scrollback, and draws through the App View. It holds no UI state: that lives in the Stores and the Views.
 _Avoid_: Model, App, controller.
 
 **App View**:
-The pure function that lays out the Components for the Screen and draws them: it measures each visible Component's height, then places and draws them in the terminal. It owns no state.
+The pure function that lays out the Views for the Screen and draws them: it measures each visible View's height, then places and draws them in the terminal. It owns no state.
 _Avoid_: Layout manager, root component.
 
 **Screen**:
@@ -278,7 +282,7 @@ The shared catalog of slash-command names, aliases, and descriptions (`src/comma
 _Avoid_: Divergent command picker and dispatcher definitions.
 
 **Picker**:
-The Component that draws the open picker and holds its query, selection and rows. It is set up by an open request in the UI Store. A Composer Picker leaves the keyboard with the Composer; a Modal has it while open and acts on the stores itself.
+The View that draws the open picker and holds its query, selection and rows. It is set up by an open request in the UI Store. A Composer Picker leaves the keyboard with the Composer; a Modal has it while open and acts on the stores itself.
 _Avoid_: Popup, dropdown.
 
 **Composer Picker**:

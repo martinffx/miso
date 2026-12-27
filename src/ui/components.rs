@@ -1,6 +1,7 @@
-//! App views: typed props over a slice of the Session, plus the UI state they depend on.
+//! Components: typed Props over a slice of the Session, plus the UI state they depend on, and
+//! what draws them.
 //!
-//! A miso-free component kit: the pieces a component keeps between frames.
+//! A miso-free kit: the pieces a View keeps between frames.
 //!
 //! - **Memo**: a cached value that recomputes only when its dependencies are not `Same` as last time.
 //! - **ScrollList**: a scrollable list with a selection.
