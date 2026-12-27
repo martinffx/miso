@@ -324,10 +324,11 @@ impl Work {
     }
 
     /// A scheduler result settled calls the Session may still hold open (a call awaiting a tool
-    /// response), so the scheduler going idle is what runs the interrupt a response that
-    /// overflowed its limits deferred until its admitted calls had results.
+    /// response), so the last provider tool ending is what runs the interrupt a response that
+    /// overflowed its limits deferred until its admitted calls had results. A User Shell Call may
+    /// still run.
     pub(super) fn after_scheduler_event(&mut self, live: &mut LiveSession) {
-        if self.is_idle() && std::mem::take(&mut self.deferred_interrupt) {
+        if !self.scheduler.has_provider_work() && std::mem::take(&mut self.deferred_interrupt) {
             live.change(|draft| self.interrupt(draft));
         }
     }

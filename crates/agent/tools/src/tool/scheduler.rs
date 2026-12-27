@@ -429,6 +429,8 @@ impl Scheduler {
         }
     }
 
+    /// Whether a provider tool is running, queued or has a result to hand out. `Progress` does not
+    /// say whose it is and need not: a tool's own is followed by its `Finished`.
     pub fn has_provider_work(&self) -> bool {
         self.invocations
             .values()
@@ -436,6 +438,7 @@ impl Scheduler {
             || self
                 .events
                 .iter()
+                .filter(|event| !matches!(event, SchedulerEvent::Progress { .. }))
                 .any(|event| !event.is_user_materialization())
     }
 
