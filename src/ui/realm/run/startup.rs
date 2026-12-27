@@ -43,7 +43,7 @@ impl StartupSelectionMetadata {
     /// read-only whatever the user would say.
     pub(crate) fn root_is_untrustable(&self) -> bool {
         use crate::config::{Projects, TrustStanding};
-        crate::ui::realm::components::trust_prompt::sandbox_active(&self.sandbox)
+        crate::ui::views::trust_prompt::sandbox_active(&self.sandbox)
             && TrustStanding::of(&self.workspace_root, self.home.as_deref(), &Projects::new())
                 == TrustStanding::Untrustable
     }

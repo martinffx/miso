@@ -10,24 +10,24 @@ use std::io;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 
-use super::components::Composer;
-use super::components::activity::ActivityRow;
-use super::components::agent_rows::AgentRows;
-use super::components::config_prompt::ConfigPrompt;
-use super::components::mcp_status::McpStatusRows;
-use super::components::permission_prompt::PermissionPrompt;
-use super::components::picker::Picker;
-use super::components::project_servers_prompt::ProjectServersPrompt;
-use super::components::question_prompt::QuestionPrompt;
-use super::components::stream_section::Stream;
-use super::components::todos::Checklist;
-use super::components::trust_prompt::TrustPrompt;
-use super::components::which_key::WhichKey;
 use super::layout::{self, Layout, LayoutInputs, Measure, PickerFooter};
 use super::terminal::MisoTerminal;
 use super::types::{Id, RealmApp};
 use crate::ui::store::screen::{Base, PromptKind, Screen};
 use crate::ui::store::ui::DisplayMode;
+use crate::ui::views::Composer;
+use crate::ui::views::activity::ActivityRow;
+use crate::ui::views::agent_rows::AgentRows;
+use crate::ui::views::config_prompt::ConfigPrompt;
+use crate::ui::views::mcp_status::McpStatusRows;
+use crate::ui::views::permission_prompt::PermissionPrompt;
+use crate::ui::views::picker::Picker;
+use crate::ui::views::project_servers_prompt::ProjectServersPrompt;
+use crate::ui::views::question_prompt::QuestionPrompt;
+use crate::ui::views::stream_section::Stream;
+use crate::ui::views::todos::Checklist;
+use crate::ui::views::trust_prompt::TrustPrompt;
+use crate::ui::views::which_key::WhichKey;
 
 /// What takes the Status Bar's place: the open picker, else the Which-key popup.
 #[derive(Clone, Copy)]

@@ -19,17 +19,6 @@ use crate::agent::types::Session;
 use crate::ui::components::ActivityProps;
 use crate::ui::components::banner;
 use crate::ui::components::exit_summary::ResumableSession;
-use crate::ui::realm::components::Composer;
-#[cfg(test)]
-use crate::ui::realm::components::activity::activity_props;
-use crate::ui::realm::components::config_prompt::ConfigPrompt;
-use crate::ui::realm::components::mode_line::ModeLine;
-use crate::ui::realm::components::permissions::PermissionsPanel;
-use crate::ui::realm::components::picker::Picker;
-use crate::ui::realm::components::prompt::{Clock, WallClock};
-use crate::ui::realm::components::status_bar::StatusBar;
-use crate::ui::realm::components::transcript::Transcript;
-use crate::ui::realm::components::trust_prompt::{self, TrustPrompt};
 use crate::ui::realm::git_probe::ProbeSchedule;
 use crate::ui::realm::herdr_status::{self, ProgramStatus};
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
@@ -43,6 +32,17 @@ use crate::ui::store::ui::{
     ActiveTheme, DisplayMode, UiAction, display_mode, inspected, list_focus, quit, terminal_size,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
+use crate::ui::views::Composer;
+#[cfg(test)]
+use crate::ui::views::activity::activity_props;
+use crate::ui::views::config_prompt::ConfigPrompt;
+use crate::ui::views::mode_line::ModeLine;
+use crate::ui::views::permissions::PermissionsPanel;
+use crate::ui::views::picker::Picker;
+use crate::ui::views::prompt::{Clock, WallClock};
+use crate::ui::views::status_bar::StatusBar;
+use crate::ui::views::transcript::Transcript;
+use crate::ui::views::trust_prompt::{self, TrustPrompt};
 use tuirealm::application::PollStrategy;
 
 /// The frame clock: the Tick that draws.

@@ -1,12 +1,12 @@
 use super::*;
 use crate::agent::protocol::AgentError;
 use crate::agent::types::{RunOutcome, Session};
-use crate::ui::realm::components::agent_rows::AgentRows;
 use crate::ui::store::test_support::{
     LiveFixture, child_with_outcome, deliver, publish_child, with_outcome,
 };
 use crate::ui::store::ui::{UiAction, inspected};
 use crate::ui::store::{AgentStore, Shared, UiStore};
+use crate::ui::views::agent_rows::AgentRows;
 use ratatui::text::Line;
 use std::sync::Arc;
 

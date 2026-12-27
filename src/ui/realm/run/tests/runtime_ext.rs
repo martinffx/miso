@@ -165,27 +165,24 @@ impl<T: MisoTerminal> Runtime<T> {
     /// Gives both prompts a real dwell; a test Runtime starts with none.
     pub(super) fn set_prompt_dwell(&mut self, dwell: std::time::Duration) {
         if let Some(prompt) = self
-            .component_mut::<crate::ui::realm::components::permission_prompt::PermissionPrompt>(
-                Id::Approval,
-            )
-        {
-            prompt.set_dwell(dwell);
-        }
-        if let Some(prompt) = self
-            .component_mut::<crate::ui::realm::components::question_prompt::QuestionPrompt>(
-                Id::Question,
-            )
+            .component_mut::<crate::ui::views::permission_prompt::PermissionPrompt>(Id::Approval)
         {
             prompt.set_dwell(dwell);
         }
         if let Some(prompt) =
-            self.component_mut::<crate::ui::realm::components::trust_prompt::TrustPrompt>(Id::Trust)
+            self.component_mut::<crate::ui::views::question_prompt::QuestionPrompt>(Id::Question)
         {
             prompt.set_dwell(dwell);
         }
-        if let Some(prompt) = self.component_mut::<
-            crate::ui::realm::components::project_servers_prompt::ProjectServersPrompt,
-        >(Id::ProjectServers)
+        if let Some(prompt) =
+            self.component_mut::<crate::ui::views::trust_prompt::TrustPrompt>(Id::Trust)
+        {
+            prompt.set_dwell(dwell);
+        }
+        if let Some(prompt) = self
+            .component_mut::<crate::ui::views::project_servers_prompt::ProjectServersPrompt>(
+                Id::ProjectServers,
+            )
         {
             prompt.set_dwell(dwell);
         }

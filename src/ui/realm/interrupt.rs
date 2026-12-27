@@ -2,7 +2,6 @@
 
 use crate::agent::protocol::Decision;
 use crate::agent::types::ItemId;
-use crate::ui::realm::components::prompt::Clock;
 use crate::ui::store::agent::{
     ItemState, Owner, PromptHead, agent_error, agent_gone, awaiting, prompt_head, waiting_kind,
 };
@@ -13,6 +12,7 @@ use crate::ui::store::turn::{
 };
 use crate::ui::store::ui::{UiAction, exit_armed};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
+use crate::ui::views::prompt::Clock;
 use std::time::Instant;
 
 /// Which key asked to interrupt. Only Ctrl-C may open or confirm the Exit Confirmation.
@@ -172,7 +172,7 @@ impl Interrupter {
             ui.clone(),
             Shared::new(ComposerStore::new(Default::default())),
             Shared::default(),
-            crate::ui::realm::components::prompt::system_clock(),
+            crate::ui::views::prompt::system_clock(),
         )
     }
 

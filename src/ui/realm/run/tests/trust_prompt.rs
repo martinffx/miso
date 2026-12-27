@@ -4,10 +4,10 @@
 use super::*;
 use crate::config::{ConfigState, DirectoryTrust, TrustKey};
 use crate::protocol::{OpenParams, OpenStart, SandboxBackend, SandboxStatus, Snapshot};
-use crate::ui::realm::components::prompt::HELD_KEY_DWELL;
 use crate::ui::store::agent::AgentStore;
 use crate::ui::store::agent::remote::fake::FakeConnection;
 use crate::ui::store::screen::PromptKind;
+use crate::ui::views::prompt::HELD_KEY_DWELL;
 use std::path::Path;
 
 const ROOT: &str = "/work";

@@ -10,7 +10,7 @@ use crate::ui::store::ui::DisplayMode;
 
 /// A component that knows how many rows it wants. The layout asks it, once a frame, before any
 /// component draws; a draw writes nothing but its own clamp.
-pub(super) trait Measure {
+pub(in crate::ui) trait Measure {
     /// Rows wanted at `width`, 0 when there is nothing to show. The Composer answers in lines of
     /// text, without its border. The Agent Rows fill what the layout can spare, so they take a
     /// budget through their own method instead.
@@ -26,7 +26,7 @@ pub(super) const PROMPT_MAX_HEIGHT: u16 = 28;
 pub(super) const PROMPT_MIN_ROWS: u16 = 12;
 pub(super) const STREAM_COMPOSER_GAP_HEIGHT: u16 = 1;
 /// A blank row, then the text.
-pub(super) const ACTIVITY_HEIGHT: u16 = 2;
+pub(in crate::ui) const ACTIVITY_HEIGHT: u16 = 2;
 pub(super) const STATUS_HEIGHT: u16 = 1;
 const MODE_LINE_HEIGHT: u16 = 1;
 const COMPOSER_BORDER_HEIGHT: u16 = 2;

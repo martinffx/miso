@@ -4,7 +4,7 @@
 //! only when there is one.
 //!
 //! [`PermissionsProps`] carries the rules, the panel's entry state and the theme; the panel in
-//! `components::permissions` owns the entry state and the keys that change it.
+//! `views::permissions` owns the entry state and the keys that change it.
 
 use crate::agent::mcp_permissions::{McpRule, McpRules};
 use crate::agent::shell_permissions::{PermissionRule, ShellRules};
