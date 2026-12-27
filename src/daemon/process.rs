@@ -69,6 +69,8 @@ pub struct DaemonInputs {
     pub models: ModelCatalog,
     /// This build's id, which `hello` answers with.
     pub version: Version,
+    /// Replaces the process's tracing filter after `/reload`.
+    pub reload_log_filter: fn(&str),
 }
 
 /// The exclusive hold that makes this process the one Daemon of its runtime directory. The OS lets
@@ -152,12 +154,14 @@ pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Re
         model_names,
         models,
         version,
+        reload_log_filter,
     } = inputs;
     let store_root = config_path
         .parent()
         .map(Path::to_path_buf)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "config path has no parent"))?;
     let host = Host::new(HostInputs {
+        reload_log_filter,
         config: &config,
         prompt_modes,
         // Nothing is resolved here: a Session whose provider has no credential still opens.

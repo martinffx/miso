@@ -115,6 +115,7 @@ impl Fixture {
             providers: seeded(config, &provider),
             model_names: crate::config::ModelNames::default(),
             models: ModelCatalog::empty(),
+            reload_log_filter: |_| {},
         })
         .keeping(&self.tmp);
         (host, provider)
@@ -473,6 +474,7 @@ async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_ch
         providers: seeded(&config, &provider),
         model_names: crate::config::ModelNames::default(),
         models: ModelCatalog::empty(),
+        reload_log_filter: |_| {},
     })
     .keeping(&f.tmp);
     let agent = host
@@ -620,6 +622,7 @@ fn saved_auto_approval_without_a_decision_model_starts_off_with_an_error() {
         providers: seeded(&config, &provider),
         model_names: crate::config::ModelNames::default(),
         models: ModelCatalog::empty(),
+        reload_log_filter: |_| {},
     })
     .keeping(&f.tmp);
 
@@ -661,6 +664,7 @@ fn root_with_configured_decision_model(f: &Fixture, credential: &str) -> Root {
         providers: seeded(&config, &provider),
         model_names: crate::config::ModelNames::default(),
         models: ModelCatalog::empty(),
+        reload_log_filter: |_| {},
     });
     host.start_root(
         f.startup(&f.launch("work"), sh()),
@@ -769,6 +773,7 @@ async fn a_root_starts_in_the_configured_mode() {
         providers: seeded(&config, &provider),
         model_names: crate::config::ModelNames::default(),
         models: ModelCatalog::empty(),
+        reload_log_filter: |_| {},
     })
     .keeping(&f.tmp);
     let agent = host

@@ -40,6 +40,8 @@ pub(crate) struct HostInputs<'a> {
     pub model_names: ModelNames,
     /// The Model Catalog every root's Agent loops read.
     pub models: ModelCatalog,
+    /// Replaces the process's tracing filter after `/reload`.
+    pub reload_log_filter: fn(&str),
 }
 
 /// What a Client is told about the Sandbox a root runs under.
@@ -68,6 +70,7 @@ pub(crate) struct Host {
     auth_path: PathBuf,
     config_owner: ConfigOwner,
     models: ModelCatalog,
+    reload_log_filter: fn(&str),
     #[cfg(test)]
     folder: Option<Arc<tempfile::TempDir>>,
     /// `[permissions] mcp`, parsed once. It applies from the start of the process, so a change to
@@ -87,6 +90,7 @@ impl Host {
             providers,
             model_names,
             models,
+            reload_log_filter,
         } = inputs;
         let _ = config;
         Self {
@@ -95,6 +99,7 @@ impl Host {
             auth_path,
             config_owner: ConfigOwner::new(config_state, config.providers.clone(), model_names),
             models,
+            reload_log_filter,
             #[cfg(test)]
             folder: None,
             config_mcp_rules: McpRules::lenient(config.permissions.mcp.clone()),
@@ -187,7 +192,7 @@ impl Host {
             .prompt_modes
             .write()
             .unwrap_or_else(|poison| poison.into_inner()) = modes;
-        crate::logging::reload_filter(&log_filter);
+        (self.reload_log_filter)(&log_filter);
         (self.config_state(), changed)
     }
 

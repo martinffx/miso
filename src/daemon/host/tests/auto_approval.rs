@@ -39,6 +39,7 @@ fn host_start_root_initializes_auto_approval_and_writes_no_log_for_empty_session
             ),
             model_names: crate::config::ModelNames::default(),
             models: crate::model_catalog::ModelCatalog::empty(),
+            reload_log_filter: |_| {},
         });
         let startup = crate::startup::resolve_startup(
             state_dir.clone(),
