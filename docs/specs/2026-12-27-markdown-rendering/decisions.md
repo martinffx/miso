@@ -31,3 +31,9 @@ What the unattended run decided where `plan.json` or `design.md` left a gap or w
 - **Answer:** Its four calls use `Selection::copied`, and `Selection::text` is removed as planned. The expected values stay.
 - **Why:** T7 created the file, so `plan.json` could not list it for T11.
 - **Source:** Loop batch 3
+
+## T12: the release archive names its licence files one by one
+
+- **Answer:** `.github/workflows/release.yml` also packs `LICENSES-SYNTAXES.md`, the new file with the grammar and theme licences.
+- **Why:** `NOTICE` ships in the archive and points to that file, and the licences must reach people who only download the binary. `plan.json` does not list the workflow.
+- **Source:** Loop batch 3

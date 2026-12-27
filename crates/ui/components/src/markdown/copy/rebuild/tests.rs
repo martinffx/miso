@@ -1,5 +1,6 @@
 //! Codex's inline, link and escaping cases of `transcript_view/markdown_copy_tests.rs` and
 //! `markdown_element_copy_tests.rs` at commit 52baeae2e1 (Apache-2.0, see `LICENSE-CODEX`).
+//! Modified for Miso: they run on Miso's lines and expected values follow what Miso draws.
 
 use super::escape;
 use crate::markdown::copy::{SelectedLine, markdown, plain_text};
