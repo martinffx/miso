@@ -27,6 +27,50 @@ fn read(path: &str, status: ToolItemStatus) -> Item {
 }
 
 #[test]
+fn quiet_counts_live_and_recorded_thinking_until_completion() {
+    let active = ReasoningItem::new("working", ReasoningItemStatus::Running);
+    let mut saved = serde_json::to_value(active).unwrap();
+    saved["started_at"] = serde_json::json!(SystemTime::UNIX_EPOCH + Duration::from_secs(100));
+    let mut session = session_of(vec![
+        assistant(TurnStatus::Finalized, vec![thought("earlier", Some(7))]),
+        assistant(
+            TurnStatus::Streaming,
+            vec![
+                thought("", Some(12)),
+                Item::Reasoning(serde_json::from_value(saved).unwrap()),
+            ],
+        ),
+    ]);
+    let mut view = quiet();
+    view.thinking_clock_secs = Some(105);
+    assert_eq!(
+        view.all(&session),
+        ["+ Thought for 7s", "", "⏺ Thinking… (17s)"]
+    );
+    let first = layouts(&mut view, &session);
+    assert!(all_same(&first, &layouts(&mut view, &session)));
+
+    view.thinking_clock_secs = Some(106);
+    assert_eq!(view.all(&session).last().unwrap(), "⏺ Thinking… (18s)");
+    let next = layouts(&mut view, &session);
+    assert!(Arc::ptr_eq(&first[0], &next[0]));
+    view.thinking_tick = 2;
+    assert_eq!(
+        view.all(&session).last().unwrap().trim_start(),
+        "Thinking… (18s)"
+    );
+
+    edit_items(&mut session, 1, |items| {
+        items[1] = Arc::new(thought("finished", Some(6)));
+    });
+    assert_eq!(view.all(&session).last().unwrap(), "+ Thought for 18s");
+    let completed = layouts(&mut view, &session);
+    view.thinking_clock_secs = Some(110);
+    assert!(all_same(&completed, &layouts(&mut view, &session)));
+    assert_eq!(view.all(&session).last().unwrap(), "+ Thought for 18s");
+}
+
+#[test]
 fn timing_includes_empty_thoughts_and_counts_calls_before_folding() {
     use ToolItemStatus::*;
     let session = session_of(vec![assistant(

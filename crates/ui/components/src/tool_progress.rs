@@ -202,6 +202,7 @@ mod tests {
             thinking_tick: 0,
             verbosity: Verbosity::Verbose,
             clock_secs: None,
+            thinking_clock_secs: None,
         };
         TranscriptCache::default()
             .lay_out(props)

@@ -273,11 +273,12 @@ pub(crate) fn turn_blocks(
     turn: &Turn,
     ctx: RenderContext<'_>,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
+    thinking_clock_secs: Option<i64>,
     code: &mut HighlightCache,
 ) -> Vec<TurnBlock> {
     match turn {
         Turn::Assistant(assistant) if ctx.verbosity == Verbosity::Quiet => {
-            super::work_group::quiet_blocks(assistant, ctx, live_shell_output, code)
+            super::work_group::quiet_blocks(assistant, ctx, live_shell_output, thinking_clock_secs, code)
         }
         Turn::Assistant(assistant) => {
             let markup = Markup::Markdown(code);
@@ -408,8 +409,8 @@ fn wrapped(lines: &[LogicalLine], width: u16) -> Vec<RenderedLine> {
     lines.iter().flat_map(|line| line.rows(width)).collect()
 }
 
-/// The thinking tick that can change this turn's lines: only a Running reasoning item reads it.
-pub fn turn_tick(turn: &Turn, thinking_tick: usize) -> usize {
+/// Only a running thought reads the animation phase and, in Quiet, the clock.
+pub fn turn_tick<T: Default>(turn: &Turn, thinking_tick: T) -> T {
     match turn {
         Turn::Assistant(assistant)
             if assistant.items().iter().any(|item| {
@@ -418,7 +419,7 @@ pub fn turn_tick(turn: &Turn, thinking_tick: usize) -> usize {
         {
             thinking_tick
         }
-        _ => 0,
+        _ => T::default(),
     }
 }
 

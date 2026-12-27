@@ -22,6 +22,7 @@ use miso_core::types::Session;
 use miso_ui_components::agent_header::{TickReprojectionMemo, session_needs_tick_reprojection};
 use miso_ui_components::banner;
 use miso_ui_components::logo::{self, Pose};
+use miso_ui_components::projection::Verbosity;
 use miso_ui_components::transcript::cache::{TranscriptCache, TranscriptProps};
 use miso_ui_components::transcript::follow_control::FollowControl;
 use miso_ui_components::transcript::position::Position;
@@ -316,6 +317,8 @@ fn transcript_props(
         thinking_tick: if animates { phase } else { 0 },
         verbosity,
         clock_secs,
+        thinking_clock_secs: (animates && verbosity == Verbosity::Quiet)
+            .then(|| ui.select(|ui| ui.now.timestamp())),
     })
 }
 

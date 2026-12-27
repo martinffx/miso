@@ -36,6 +36,8 @@ pub struct TranscriptProps {
     pub verbosity: Verbosity,
     /// The clock in whole Unix seconds, for a running shell's timer; `None` while no shell runs.
     pub clock_secs: Option<i64>,
+    /// The frame's Unix second while a quiet Work Group is thinking.
+    pub thinking_clock_secs: Option<i64>,
 }
 
 impl Same for TranscriptProps {
@@ -46,6 +48,7 @@ impl Same for TranscriptProps {
             && self.thinking_tick == other.thinking_tick
             && self.verbosity == other.verbosity
             && self.clock_secs == other.clock_secs
+            && self.thinking_clock_secs == other.thinking_clock_secs
     }
 }
 
@@ -147,6 +150,7 @@ struct CachedTurn {
     /// output fed them too, so they are not reused.
     turn: Option<Arc<Turn>>,
     tick: usize,
+    thinking_clock_secs: Option<i64>,
     blocks: Vec<Block>,
 }
 
@@ -155,10 +159,11 @@ impl CachedTurn {
         turn: &Arc<Turn>,
         ctx: RenderContext<'_>,
         live_shell_output: &HashMap<ItemId, LiveOutput>,
+        thinking_clock_secs: Option<i64>,
         code: &mut HighlightCache,
     ) -> Self {
         let reads_shell_output = turn_reads_shell_output(turn, live_shell_output);
-        let blocks = turn_blocks(turn, ctx, live_shell_output, code)
+        let blocks = turn_blocks(turn, ctx, live_shell_output, thinking_clock_secs, code)
             .into_iter()
             .map(|block| Block::new(block, ctx.width))
             .collect();
@@ -166,6 +171,7 @@ impl CachedTurn {
         Self {
             turn: (!reads_shell_output).then(|| Arc::clone(turn)),
             tick: ctx.thinking_tick,
+            thinking_clock_secs,
             blocks,
         }
     }
@@ -196,7 +202,7 @@ impl Blocks {
             verbosity: props.verbosity,
         };
         self.lay_out_assignment(session, ctx);
-        self.lay_out_turns(session, ctx, props.clock_secs, &mut code.turns);
+        self.lay_out_turns(props, ctx, &mut code.turns);
         self.lay_out_error(session, ctx.width);
         self.entries(session)
     }
@@ -214,12 +220,12 @@ impl Blocks {
 
     fn lay_out_turns(
         &mut self,
-        session: &Session,
+        props: &TranscriptProps,
         ctx: RenderContext<'_>,
-        clock: Option<i64>,
         code: &mut HashMap<TurnId, HighlightCache>,
     ) {
-        let live_shell_output = tool_progress_output(session, clock);
+        let session = &props.session;
+        let live_shell_output = tool_progress_output(session, props.clock_secs);
         let mut cached = std::mem::take(&mut self.turns).into_iter();
         // Only the turns the Session still holds keep their code.
         let mut earlier = std::mem::take(code);
@@ -227,8 +233,10 @@ impl Blocks {
             .turns()
             .iter()
             .map(|turn| {
+                let (thinking_tick, thinking_clock_secs) =
+                    turn_tick(turn, (ctx.thinking_tick, props.thinking_clock_secs));
                 let ctx = RenderContext {
-                    thinking_tick: turn_tick(turn, ctx.thinking_tick),
+                    thinking_tick,
                     ..ctx
                 };
                 let mut highlighted = earlier.remove(&turn.id()).unwrap_or_default();
@@ -237,10 +245,11 @@ impl Blocks {
                     .filter(|cached| {
                         cached.turn.as_ref().is_some_and(|of| Arc::ptr_eq(of, turn))
                             && cached.tick == ctx.thinking_tick
+                            && cached.thinking_clock_secs == thinking_clock_secs
                             && !turn_reads_shell_output(turn, &live_shell_output)
                     })
                     .unwrap_or_else(|| {
-                        CachedTurn::new(turn, ctx, &live_shell_output, &mut highlighted)
+                        CachedTurn::new(turn, ctx, &live_shell_output, thinking_clock_secs, &mut highlighted)
                     });
                 code.insert(turn.id(), highlighted);
                 laid

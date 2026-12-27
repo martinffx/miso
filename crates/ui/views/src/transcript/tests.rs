@@ -535,6 +535,72 @@ fn a_listed_childs_stored_error_shows_last() {
 }
 
 #[test]
+fn a_child_times_its_quiet_thought_but_its_shell_shows_only_output() {
+    use miso_core::tool::context::ToolProgress;
+    use miso_core::types::{
+        AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, ToolItem, ToolItemStatus, Turn,
+        TurnStatus,
+    };
+    use miso_ui_store::test_support::{child_with_outcome, publish_child};
+    use miso_ui_store::ui::DisplayMode;
+
+    let mut viewer = viewer();
+    viewer
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::DisplayMode(DisplayMode::Fullscreen));
+    let mut child = child_with_outcome(viewer.fixture.live.session(), "general", None);
+    let shell = ToolItem::fixture("shell", "{}", ToolItemStatus::Running, None);
+    let start = chrono::DateTime::from_timestamp(100, 0).unwrap();
+    child.live_mut().set_tool_progress(
+        shell.id(),
+        ToolProgress {
+            text: "working".into(),
+            data: None,
+            started_at: Some(start),
+        },
+    );
+    let thought = ReasoningItem::new("checking", ReasoningItemStatus::Running);
+    let mut saved = serde_json::to_value(thought).unwrap();
+    saved["started_at"] = serde_json::json!(std::time::SystemTime::from(start));
+    child
+        .turns_mut_for_test()
+        .push(Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::Streaming,
+            start,
+            vec![
+                Item::Tool(shell),
+                Item::Reasoning(serde_json::from_value(saved).unwrap()),
+            ],
+        )));
+    publish_child(
+        &mut viewer.fixture,
+        &mut viewer.agent.borrow_mut(),
+        child.clone(),
+    );
+    viewer.open(child.id());
+    viewer
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::Verbosity(Verbosity::Quiet));
+    for secs in [5, 6] {
+        viewer.ui.borrow_mut().dispatch(UiAction::Phase {
+            phase: 0,
+            now: start + chrono::Duration::seconds(secs),
+        });
+        let body = viewer.body(12);
+        assert!(shows(&body, &format!("Thinking… ({secs}s)")), "{body:?}");
+    }
+    viewer
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::Verbosity(Verbosity::Normal));
+    let body = viewer.body(12);
+    assert!(shows(&body, "working"), "{body:?}");
+    assert!(!shows(&body, "(6s)"), "{body:?}");
+}
+
+#[test]
 fn a_running_thought_pulses_only_while_its_child_runs() {
     use miso_core::types::{
         AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, RunOutcome, Turn, TurnStatus,

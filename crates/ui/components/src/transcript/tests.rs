@@ -151,6 +151,7 @@ struct View {
     height: u16,
     verbosity: Verbosity,
     clock_secs: Option<i64>,
+    thinking_clock_secs: Option<i64>,
     thinking_tick: usize,
 }
 
@@ -163,6 +164,7 @@ impl View {
             height,
             verbosity: Verbosity::Normal,
             clock_secs: None,
+            thinking_clock_secs: None,
             thinking_tick: 0,
         }
     }
@@ -175,6 +177,7 @@ impl View {
             thinking_tick: self.thinking_tick,
             verbosity: self.verbosity,
             clock_secs: self.clock_secs,
+            thinking_clock_secs: self.thinking_clock_secs,
         }
     }
 
@@ -918,6 +921,7 @@ fn every_row_is_the_whole_transcript_however_far_past_a_view_it_goes() {
         thinking_tick: 0,
         verbosity: Verbosity::Normal,
         clock_secs: None,
+        thinking_clock_secs: None,
     });
 
     assert_eq!(rows.len(), 70_001);

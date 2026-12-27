@@ -17,3 +17,15 @@
 - **Answer** — Rename the local in `fullscreen/exit_flush.rs` and correct the comment in `scrollback_resize.rs` now. T8 still owns the integration coverage.
 - **Why** — Both references describe Normal. Changing them with the other renames keeps the tests consistent.
 - **Source** — `feat/verbose-quite`, batch 1.
+
+## T5 and T6 — Tool progress also constructs TranscriptProps
+
+- **Answer** — Supply no thinking clock in T5 and an empty set of opened items in T6 in the `tool_progress.rs` test fixture.
+- **Why** — The fixture renders Verbose output. Both new fields are required for construction and neither should change the expected output.
+- **Source** — `feat/verbose-quite`, batch 2.
+
+## T5 — Verify the child clock at the View
+
+- **Answer** — Add a test to `crates/ui/views/src/transcript/tests.rs` that advances time while a Subagent shell runs.
+- **Why** — Component tests supply their own clock. Only the View chooses which clock the child receives.
+- **Source** — `feat/verbose-quite`, batch 2.
