@@ -14,6 +14,9 @@ use section::{StreamSection, SyncInputs};
 use std::io;
 
 mod section;
+mod view;
+
+pub(crate) use view::Stream;
 
 /// The Stream Section beside the UI Store it is planned from, shared by the Runtime, which commits
 /// it, and the Stream View, which draws its tail.

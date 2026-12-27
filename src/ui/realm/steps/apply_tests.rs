@@ -9,7 +9,6 @@ use crate::agent::question::QuestionReply;
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{AssistantTurn, Item, ToolItem, Turn, TurnStatus};
 use crate::agent::types::{apply_decider, apply_model};
-use crate::ui::realm::submit::send_submission;
 use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::agent::{
     ReplyOutcome, awaiting, is_awaiting, pending_model, question_failure,
@@ -17,6 +16,7 @@ use crate::ui::store::agent::{
 use crate::ui::store::test_support::{LiveFixture, accepted, child_with_outcome};
 use crate::ui::store::turn::{TurnAction, TurnSummary};
 use crate::ui::store::ui::{PickerRequest, UiAction, config_open, pending, picker_open, quit};
+use miso_ui_views::send_submission;
 
 pub(super) struct Rig {
     fixture: LiveFixture,

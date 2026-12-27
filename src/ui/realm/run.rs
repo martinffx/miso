@@ -4,15 +4,13 @@
 
 mod build;
 mod git;
-mod startup;
 
 use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub use self::startup::{LoadWarning, PermissionsOverview, StartupSelectionMetadata};
 use super::app;
-use super::clipboard::{self, SharedClipboard};
+use super::clipboard;
 use super::steps;
 use crate::agent::types::Session;
 use crate::protocol::{SandboxBackend, SandboxStatus};
@@ -24,7 +22,6 @@ use crate::ui::realm::git_probe::ProbeSchedule;
 use crate::ui::realm::herdr_status::{self, ProgramStatus};
 use crate::ui::realm::stream_section::StreamPlanner;
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
-use crate::ui::realm::types::{Id, RealmApp, UiMsg};
 use crate::ui::store::agent::waits_on_user;
 use crate::ui::store::screen::{AgentList, Base, Keys, Screen};
 use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_turn, write_notice};
@@ -34,18 +31,21 @@ use crate::ui::store::ui::{
     DisplayMode, UiAction, display_mode, inspected, list_focus, quit, terminal_size,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
-use crate::ui::views::Composer;
-#[cfg(test)]
-use crate::ui::views::activity::activity_props;
-use crate::ui::views::config_prompt::ConfigPrompt;
-use crate::ui::views::mode_line::ModeLine;
-use crate::ui::views::permissions::PermissionsPanel;
-use crate::ui::views::picker::Picker;
-use crate::ui::views::prompt::{Clock, WallClock};
-use crate::ui::views::status_bar::StatusBar;
-use crate::ui::views::transcript::Transcript;
-use crate::ui::views::trust_prompt::{self, TrustPrompt};
 use miso_core::config::ThemeName;
+use miso_ui_views::Composer;
+use miso_ui_views::ConfigPrompt;
+use miso_ui_views::ModeLine;
+use miso_ui_views::PermissionsPanel;
+use miso_ui_views::Picker;
+use miso_ui_views::SharedClipboard;
+use miso_ui_views::StatusBar;
+use miso_ui_views::Transcript;
+#[cfg(test)]
+use miso_ui_views::activity_props;
+use miso_ui_views::{Clock, WallClock};
+use miso_ui_views::{Id, RealmApp, UiMsg};
+pub use miso_ui_views::{LoadWarning, PermissionsOverview, StartupSelectionMetadata};
+use miso_ui_views::{TrustPrompt, asks_at_startup, trust_standing};
 use tuirealm::application::PollStrategy;
 
 /// The frame clock: the Tick that draws.
@@ -212,7 +212,7 @@ impl<T: MisoTerminal> Runtime<T> {
             provider_table: config.providers.clone(),
             model_names,
             provider_profile: config.model.provider().to_string(),
-            current_model: crate::ui::realm::slash::catalog::picker_model_name(&config.model),
+            current_model: miso_ui_views::picker_model_name(&config.model),
             current_theme: theme_name.clone(),
             current_working_directory: old.current_working_directory.clone(),
             modes: catalogs.modes,
@@ -291,17 +291,17 @@ impl<T: MisoTerminal> Runtime<T> {
         if sandbox == self.selection_metadata.sandbox {
             return;
         }
-        let was_active = trust_prompt::sandbox_active(&self.selection_metadata.sandbox);
+        let was_active = miso_ui_views::sandbox_active(&self.selection_metadata.sandbox);
         if let Some(trust) = self.component_mut::<TrustPrompt>(Id::Trust) {
             trust.reload_sandbox(&sandbox);
         }
         let metadata = &self.selection_metadata;
-        let standing = trust_prompt::standing(
+        let standing = trust_standing(
             &self.agent.borrow(),
             &metadata.workspace_root,
             metadata.home.as_deref(),
         );
-        if !was_active && trust_prompt::asks_at_startup(&standing, &sandbox) {
+        if !was_active && asks_at_startup(&standing, &sandbox) {
             self.ui.borrow_mut().dispatch(UiAction::OpenTrust);
         }
         self.selection_metadata.sandbox = sandbox;

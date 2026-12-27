@@ -63,7 +63,7 @@ fn selection_metadata(
         provider_table: config.providers.clone(),
         model_names: model_names.clone(),
         provider_profile: config.model.provider().to_string(),
-        current_model: crate::ui::realm::slash::catalog::picker_model_name(&config.model),
+        current_model: miso_ui_views::picker_model_name(&config.model),
         current_theme,
         current_working_directory: workspace_root.display().to_string(),
         modes,

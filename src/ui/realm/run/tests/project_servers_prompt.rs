@@ -9,7 +9,7 @@ use crate::config::{
 };
 use crate::protocol::{SandboxBackend, SandboxStatus};
 use crate::ui::store::screen::PromptKind;
-use crate::ui::views::prompt::HELD_KEY_DWELL;
+use miso_ui_views::HELD_KEY_DWELL;
 use std::path::Path;
 
 const ROOT: &str = "/work";

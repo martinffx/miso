@@ -1,0 +1,38 @@
+[package]
+name = "miso-ui-views"
+version.workspace = true
+edition.workspace = true
+description = "Miso's Views: what reads the Stores, handles keys and draws with Components."
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+test-support = ["miso-core/test-support", "miso-ui-store/test-support"]
+
+[dependencies]
+miso-client = { path = "../../daemon/client" }
+miso-core = { path = "../../core" }
+miso-ui-components = { path = "../components" }
+miso-ui-store = { path = "../store" }
+chrono = { version = "0.4", features = ["serde"] }
+imbl = { version = "7", features = ["serde"] }
+nucleo-matcher = "0.3"
+ratatui = { version = "0.30", features = ["scrolling-regions", "unstable-rendered-line-info"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+tracing = "0.1"
+tui-textarea-2 = "0.14"
+tuirealm = "4"
+unicode-width = "0.2"
+uuid = { version = "1.15", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tempfile = "3.14"
+miso-client = { path = "../../daemon/client", features = ["test-support"] }
+miso-core = { path = "../../core", features = ["test-support"] }
+miso-ui-components = { path = "../components", features = ["test-support"] }
+miso-ui-store = { path = "../store", features = ["test-support"] }
+toml = "1.2"
+
+[lints]
+workspace = true

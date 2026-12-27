@@ -7,7 +7,7 @@ use crate::protocol::{OpenParams, OpenStart, SandboxBackend, SandboxStatus, Snap
 use crate::ui::store::agent::AgentStore;
 use crate::ui::store::agent::remote::fake::FakeConnection;
 use crate::ui::store::screen::PromptKind;
-use crate::ui::views::prompt::HELD_KEY_DWELL;
+use miso_ui_views::HELD_KEY_DWELL;
 use std::path::Path;
 
 const ROOT: &str = "/work";

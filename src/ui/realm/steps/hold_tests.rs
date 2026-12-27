@@ -5,8 +5,8 @@ use super::apply_tests::{Rig, batch};
 use super::*;
 use crate::agent::protocol::AgentError;
 use crate::agent::types::{AssistantTurn, Turn, TurnStatus, UserTurn, UserTurnStatus};
-use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
 use crate::ui::store::turn::{SessionTurnMemo, TurnSummary, shown_turn};
+use miso_ui_views::{InterruptSource, Interrupter};
 
 fn user_turn(status: UserTurnStatus) -> Turn {
     Turn::User(UserTurn::for_test(
