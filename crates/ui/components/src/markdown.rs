@@ -1,6 +1,9 @@
 //! Markdown answers as logical lines. Pure: no IO.
 
+mod inline;
 mod writer;
+
+pub(crate) use inline::inline;
 
 use crate::projection::LogicalLine;
 use crate::text::sanitize_terminal_text;

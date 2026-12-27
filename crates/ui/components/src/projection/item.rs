@@ -131,6 +131,16 @@ pub(super) fn project_assistant_blocks_with_live_shell_output(
     thinking_tick: usize,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
 ) -> Vec<ProjectedAssistantBlock> {
+    project_assistant_blocks(items, thinking_tick, live_shell_output, str::to_owned)
+}
+
+/// As above, with `thought` making the text a Thought's title shows out of what the model wrote.
+pub(super) fn project_assistant_blocks(
+    items: &imbl::Vector<std::sync::Arc<Item>>,
+    thinking_tick: usize,
+    live_shell_output: &HashMap<ItemId, LiveOutput>,
+    thought: fn(&str) -> String,
+) -> Vec<ProjectedAssistantBlock> {
     let mut blocks = Vec::new();
     let mut response_start = None;
     let mut response_buffer = String::new();
@@ -153,6 +163,7 @@ pub(super) fn project_assistant_blocks_with_live_shell_output(
             state,
             thinking_tick,
             live_shell_output,
+            thought,
         ));
     }
 
@@ -188,6 +199,7 @@ fn project_assistant_item_block(
     state: AssistantProjectionState,
     thinking_tick: usize,
     live_shell_output: &HashMap<miso_core::types::ItemId, LiveOutput>,
+    thought: fn(&str) -> String,
 ) -> Option<ProjectedAssistantBlock> {
     match item {
         Item::Response(_) => None,
@@ -200,12 +212,12 @@ fn project_assistant_item_block(
                     crate::thinking_indicator::running_thinking_placeholder_title(thinking_tick)
                 }
                 ReasoningItemStatus::Running => crate::thinking_indicator::running_thinking_title(
-                    &thinking.text(),
+                    &thought(&thinking.text()),
                     thinking_tick,
                 ),
                 ReasoningItemStatus::Completed => {
                     crate::thinking_indicator::completed_thinking_title(
-                        &thinking.text(),
+                        &thought(&thinking.text()),
                         thinking.started_at(),
                         thinking.ended_at(),
                     )

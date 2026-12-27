@@ -13,3 +13,9 @@ What the unattended run decided where `plan.json` or `design.md` left a gap or w
 - **Answer:** `soft_wraps_are_not_copied_and_hard_breaks_are` and `the_gutter_and_the_cells_past_a_line_are_its_ends` in `transcript/tests/selection.rs`, a file T3 does not list, spell one space as `&#32;`. Every expected value stays.
 - **Why:** CommonMark strips a typed indent and trailing spaces, but not an entity's space, so the drawn text is what it was. Moving the tests to code or a user message would lose the word wrap they check.
 - **Source:** Loop batch 1
+
+## T4: `markdown::inline` returns text, not spans
+
+- **Answer:** `inline(source: &str) -> String`, where `design.md` has `inline(source, base: Style) -> Vec<Span<'static>>`. It sits in its own file, `markdown/inline.rs`.
+- **Why:** A Thought draws as a card title, which is a `String` in one colour, and User story 7 keeps that colour. Spans would need a second kind of title. The function is private to the crate.
+- **Source:** Loop batch 1
