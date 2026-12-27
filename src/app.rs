@@ -2,27 +2,18 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use ratatui::text::Line;
 use tokio::task::JoinHandle;
 
 use crate::agent::definitions::AgentCatalog;
+use crate::agent::shell_permissions::PermissionsOverview;
 use crate::config::{Config, ModelNames};
 use crate::prompt::ModeCatalogEntry;
 use crate::protocol::SandboxStatus;
 use crate::skills::SkillCatalog;
-use crate::ui::components::exit_summary::ResumableSession;
-use crate::ui::realm::{LoadWarning, PermissionsOverview, Runtime, StartupSelectionMetadata};
-use crate::ui::store::AgentStore;
-use crate::ui::store::ui::DisplayMode;
 use miso_core::config::ThemeName;
-
-/// What there is to print once the terminal is restored, in this order.
-pub(crate) struct AtQuit {
-    /// The rows of the transcript, when `flush_on_exit` asks for them.
-    pub(crate) transcript: Vec<Line<'static>>,
-    /// The root Session that can be resumed.
-    pub(crate) session: Option<ResumableSession>,
-}
+use miso_ui::{AtQuit, LoadWarning, Options, StartupSelectionMetadata};
+use miso_ui_store::AgentStore;
+use miso_ui_store::ui::DisplayMode;
 
 /// The UI for a run: the theme, the Agent Catalog the Picker lists and what the banner and panels
 /// show.
@@ -63,7 +54,7 @@ fn selection_metadata(
         provider_table: config.providers.clone(),
         model_names: model_names.clone(),
         provider_profile: config.model.provider().to_string(),
-        current_model: miso_ui_views::picker_model_name(&config.model),
+        current_model: miso_ui::picker_model_name(&config.model),
         current_theme,
         current_working_directory: workspace_root.display().to_string(),
         modes,
@@ -92,18 +83,15 @@ impl MisoUi {
         let selection_metadata = self.selection_metadata;
         let catalog = self.catalog;
         let mode = selection_metadata.display_mode;
-        tokio::task::spawn_blocking(move || {
-            let mut runtime = Runtime::new_with_io(agent, theme, selection_metadata)?;
-            runtime.set_agent_catalog(catalog);
-            runtime.set_external_quit(quit);
-            runtime.run()?;
-            Ok(AtQuit {
-                transcript: runtime.exit_transcript(),
-                session: runtime.resumable_session(),
-            })
-        })
-        .await
-        .map_err(|error| ui_stopped(&error, mode))?
+        let options = Options {
+            theme,
+            selection_metadata,
+            catalog,
+            quit,
+        };
+        tokio::task::spawn_blocking(move || miso_ui::run(agent, options))
+            .await
+            .map_err(|error| ui_stopped(&error, mode))?
     }
 }
 
@@ -159,8 +147,8 @@ const HARD_EXIT_RESTORE_TIMEOUT: std::time::Duration = std::time::Duration::from
 fn hard_exit(mode: DisplayMode) {
     hard_exit_with(
         move || {
-            crate::ui::realm::clear_if_herdr();
-            let _ = crate::ui::realm::restore_terminal_modes(mode);
+            miso_ui::clear_if_herdr();
+            let _ = miso_ui::restore_terminal_modes(mode);
         },
         HARD_EXIT_RESTORE_TIMEOUT,
         || std::process::exit(1),

@@ -8,7 +8,7 @@ repository.workspace = true
 readme = "README.md"
 
 [workspace]
-members = ["crates/agent/session", "crates/claude-agent", "crates/core", "crates/daemon/client", "crates/ui/components", "crates/ui/store", "crates/ui/views"]
+members = ["crates/agent/session", "crates/claude-agent", "crates/core", "crates/daemon/client", "crates/ui/components", "crates/ui/app", "crates/ui/store", "crates/ui/views"]
 exclude = [".worktrees"]
 
 # The release workflow stamps `version`, which must stay the first key.
@@ -57,14 +57,9 @@ uuid = { version = "1.15", features = ["v4", "serde"] }
 
 # UI / tracing
 dirs = "7"
-nucleo-matcher = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
-tuirealm = "4"
-tui-textarea-2 = "0.14"
-unicode-width = "0.2"
-arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 libc = "0.2"
 process-wrap = { version = "11", default-features = false, features = ["tokio1", "process-group", "kill-on-drop"] }
 imbl = { version = "7", features = ["serde"] }
@@ -73,21 +68,17 @@ claude-agent = { path = "crates/claude-agent" }
 miso-client = { path = "crates/daemon/client" }
 miso-core = { path = "crates/core" }
 miso-session = { path = "crates/agent/session" }
-miso-ui-components = { path = "crates/ui/components" }
+miso-ui = { path = "crates/ui/app" }
 miso-ui-store = { path = "crates/ui/store" }
-miso-ui-views = { path = "crates/ui/views" }
 agent-client-protocol = { version = "=5.9.0", features = ["stdio"] }
 rmcp = { version = "3.15", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 
 [dev-dependencies]
-vt100 = "0.18.1"
 wiremock = "0.6"
 miso-client = { path = "crates/daemon/client", features = ["test-support"] }
 miso-core = { path = "crates/core", features = ["test-support"] }
 miso-session = { path = "crates/agent/session", features = ["test-support"] }
-miso-ui-components = { path = "crates/ui/components", features = ["test-support"] }
 miso-ui-store = { path = "crates/ui/store", features = ["test-support"] }
-miso-ui-views = { path = "crates/ui/views", features = ["test-support"] }
 tokio = { version = "1.44", features = ["test-util"] }
 
 [lints.clippy]

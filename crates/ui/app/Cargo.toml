@@ -1,0 +1,40 @@
+[package]
+name = "miso-ui"
+version.workspace = true
+edition.workspace = true
+description = "Miso's terminal UI: the Runtime that mounts the Views and draws each frame."
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+base64 = "0.23"
+chrono = { version = "0.4", features = ["serde"] }
+imbl = { version = "7", features = ["serde"] }
+miso-client = { path = "../../daemon/client" }
+miso-core = { path = "../../core" }
+miso-ui-components = { path = "../components" }
+miso-ui-store = { path = "../store" }
+miso-ui-views = { path = "../views" }
+ratatui = { version = "0.30", features = ["scrolling-regions", "unstable-rendered-line-info"] }
+tracing = "0.1"
+tuirealm = "4"
+uuid = { version = "1.15", features = ["v4", "serde"] }
+
+[dev-dependencies]
+miso-client = { path = "../../daemon/client", features = ["test-support"] }
+miso-core = { path = "../../core", features = ["test-support"] }
+miso-ui-components = { path = "../components", features = ["test-support"] }
+miso-ui-store = { path = "../store", features = ["test-support"] }
+miso-ui-views = { path = "../views", features = ["test-support"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+tempfile = "3.14"
+toml = "1.2"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+unicode-width = "0.2"
+vt100 = "0.18.1"
+
+[lints]
+workspace = true
