@@ -1,5 +1,5 @@
 use crate::agent::projection::PromptProjection;
-use crate::auth::{CredentialStatus, Readiness, ResolvedAuth, SecretValue, credential_status};
+use crate::auth::{CredentialStatus, Readiness, ResolvedAuth, SecretValue};
 use crate::config::{
     Config, CredentialHeader, Endpoint, LEGACY_OPENAI_PROVIDER, OPENROUTER_PROVIDER,
     ProviderDefinition, ProviderDefinitionKind, ProviderId, ProviderKind, ProviderTable,
@@ -340,6 +340,21 @@ impl ProviderPool {
         })
         .await
         .cloned()
+    }
+}
+
+/// One Provider Profile's status from the store and env it is given, by its Provider Kind.
+pub(crate) fn credential_status(
+    kind: &ProviderKind,
+    table: &ProviderTable,
+    store: &crate::auth::AuthStore,
+    get_env: impl FnMut(&str) -> Option<String>,
+) -> CredentialStatus {
+    match kind {
+        ProviderKind::ClaudeAgent => crate::provider::claude_agent::credential_status(get_env),
+        ProviderKind::Http(provider) => {
+            crate::auth::credential_status(provider, table, store, get_env)
+        }
     }
 }
 

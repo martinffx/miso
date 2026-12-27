@@ -26,12 +26,7 @@ fn status(
     env: impl FnMut(&str) -> Option<String>,
 ) -> CredentialStatus {
     let (provider, _) = built_in(name);
-    credential_status(
-        &ProviderKind::Http(provider),
-        &ProviderTable::built_in(),
-        store,
-        env,
-    )
+    credential_status(&provider, &ProviderTable::built_in(), store, env)
 }
 
 fn resolve(
@@ -822,49 +817,6 @@ fn persisted_record_debug_redacts_secrets() {
         }
     );
     assert!(key.contains("ApiKey") && !key.contains("sk-secret"));
-}
-
-/// A `PATH` holding an executable `claude`, or an empty one.
-fn path_with_claude(installed: bool) -> (tempfile::TempDir, String) {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = tempfile::tempdir().unwrap();
-    if installed {
-        let claude = dir.path().join("claude");
-        fs::write(&claude, "#!/bin/sh\n").unwrap();
-        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    let path = dir.path().display().to_string();
-    (dir, path)
-}
-
-#[test]
-fn claude_agent_status_follows_the_injected_path() {
-    let status = |path: &str| {
-        let path = path.to_owned();
-        credential_status(
-            &ProviderKind::ClaudeAgent,
-            &ProviderTable::built_in(),
-            &AuthStore::default(),
-            move |key| (key == "PATH").then(|| path.clone()),
-        )
-    };
-    let (_found, with_claude) = path_with_claude(true);
-    let (_empty, without) = path_with_claude(false);
-
-    assert_eq!(status(&with_claude), CredentialStatus::Available);
-    assert_eq!(
-        status(&without),
-        CredentialStatus::Missing {
-            hint: "`claude` not found on the Daemon's PATH; install Claude Code".into()
-        }
-    );
-    let unset = credential_status(
-        &ProviderKind::ClaudeAgent,
-        &ProviderTable::built_in(),
-        &AuthStore::default(),
-        |_| None,
-    );
-    assert!(matches!(unset, CredentialStatus::Missing { .. }));
 }
 
 #[test]

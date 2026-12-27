@@ -41,7 +41,7 @@ fn an_unset_variable_makes_the_profile_unavailable_with_a_hint_naming_it() {
     assert_eq!(err.to_string(), "cf credentials not found; set CF_TOKEN");
     assert_eq!(
         credential_status(
-            &ProviderKind::Http(provider.clone()),
+            &provider,
             &config_with_cf().providers,
             &AuthStore::default(),
             |_| None

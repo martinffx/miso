@@ -16,6 +16,7 @@ use claude_agent::{ClaudeProcess, Error, StartOptions, SystemPrompt, ToolDef};
 use events::{EventMapper, provider_error};
 use futures::Stream;
 use history::{Next, Seen, replay};
+use miso_core::credentials::CredentialStatus;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -305,6 +306,18 @@ fn system_prompt(projection: &PromptProjection) -> String {
 /// Never held across an await.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Claude Code's status: a best guess from the `PATH` of `get_env`, since the lookup at launch
+/// uses the Session's. Claude Code holds its own login.
+pub fn credential_status(mut get_env: impl FnMut(&str) -> Option<String>) -> CredentialStatus {
+    let path = get_env("PATH").map(|path| vec![("PATH".into(), path.into())]);
+    match claude_agent::find_claude(&path.unwrap_or_default()) {
+        Some(_) => CredentialStatus::Available,
+        None => CredentialStatus::Missing {
+            hint: "`claude` not found on the Daemon's PATH; install Claude Code".into(),
+        },
+    }
 }
 
 #[cfg(test)]
