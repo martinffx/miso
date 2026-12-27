@@ -305,15 +305,43 @@ fn a_git_link_loop_has_no_target() {
     assert_eq!(protected.absent_dirs(), [root.join(".miso")]);
 }
 
+/// Bubblewrap makes the missing folder, empty, and then the link leads somewhere.
 #[test]
-fn a_git_link_target_that_cannot_be_resolved_is_not_listed() {
-    let (_guard, root) = canonical_dir();
+fn a_link_through_a_missing_folder_protects_it_and_where_it_would_lead() {
+    for exists in [false, true] {
+        let (_guard, base) = canonical_dir();
+        let root = base.join("repo");
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir(&root).unwrap();
+        if exists {
+            std::fs::create_dir(&elsewhere).unwrap();
+        }
 
-    let protected = protected_through_link(&root, "missing/../elsewhere");
+        let protected = protected_through_link(&root, "missing/../elsewhere");
 
-    assert!(protected.present().is_empty());
-    assert!(protected.contains(&root.join(".git")));
-    assert_eq!(protected.absent_dirs(), [root.join(".miso")]);
+        assert!(protected.absent_dirs().contains(&root.join("missing")));
+        assert!(protected.contains(&elsewhere.join("config")), "{exists}");
+    }
+}
+
+#[test]
+fn a_folder_a_git_or_miso_link_leaves_through_dot_dot_stays_in_place() {
+    let (_guard, base) = canonical_dir();
+    let root = base.join("repo");
+    for dir in ["one", "two", "git", "miso", "modules/sub"] {
+        std::fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    std::os::unix::fs::symlink("two/../miso", root.join(".miso")).unwrap();
+
+    let linked = protected_through_link(&root, "one/../git");
+    assert_eq!(linked.anchors(), [root.join("one"), root.join("two")]);
+    assert!(!linked.contains(&root.join("one/x")));
+
+    std::fs::remove_file(root.join(".git")).unwrap();
+    std::fs::write(root.join(".git"), "gitdir: modules/sub/../../git\n").unwrap();
+    let named = ProtectedPaths::of(&root);
+    assert!(named.anchors().contains(&root.join("modules/sub")));
+    assert!(named.present().contains(&root.join("git")));
 }
 
 #[test]
@@ -613,4 +641,14 @@ fn miso_credential_directories_at_the_default_locations_are_secrets() {
             dir.display()
         );
     }
+}
+
+#[test]
+fn a_file_on_the_way_through_a_git_link_is_no_anchor() {
+    let (_guard, root) = canonical_dir();
+    std::fs::write(root.join("file"), "").unwrap();
+
+    let protected = protected_through_link(&root, "file/../git");
+
+    assert!(protected.anchors().is_empty());
 }

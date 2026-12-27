@@ -222,3 +222,55 @@ async fn removing_a_worktree_does_not_break_later_calls() {
     let (code, _, err) = rig.run("echo x > still-works").await;
     assert_eq!(code, 0, "{err}");
 }
+
+/// Git resolves the hooks path again at each commit, so a folder on the way must not become a link.
+#[tokio::test]
+async fn a_folder_a_hooks_path_leaves_through_dot_dot_cannot_be_replaced() {
+    if !enabled() {
+        return;
+    }
+    for value in ["a/scripts/../../.githooks", "a/missing/../../.githooks"] {
+        let (_base, rig) = repo_rig(&["a/scripts", ".githooks", "evil/x/y", "evil/.githooks"]);
+        test_git::git(&rig.root, &["config", "core.hooksPath", value]);
+        let rig = Rig::new(Some(rig.root.clone()), &[]);
+        let folder = value.split("/..").next().unwrap();
+        for command in [
+            format!("mv {folder} gone && ln -s ../evil/x/y {folder}"),
+            format!("rmdir {folder} && ln -s ../evil/x/y {folder}"),
+            format!("ln -sfn ../evil/x/y {folder} && test -L {folder}"),
+            "mv a gone && ln -s evil/x a".to_owned(),
+            "echo x > .githooks/pre-commit".to_owned(),
+        ] {
+            let (code, _, _) = rig.run(&command).await;
+            assert_ne!(code, 0, "{value}: {command}");
+        }
+        let (code, _, err) = rig
+            .run("cd a/scripts && echo x > f && mv f g && echo y >> g && mkdir d && rm -r g d")
+            .await;
+        assert_eq!(code, 0, "{value}: {err}");
+    }
+}
+
+/// The mounts are all that keeps these folders in place on Linux.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_command_cannot_undo_a_mount() {
+    if !enabled() {
+        return;
+    }
+    let (_base, rig) = repo_rig(&["scripts", ".githooks"]);
+    test_git::git(
+        &rig.root,
+        &["config", "core.hooksPath", "scripts/../.githooks"],
+    );
+    let rig = Rig::new(Some(rig.root.clone()), &[]);
+    let (code, out, err) = rig.run("grep CapEff /proc/self/status").await;
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), "CapEff:\t0000000000000000");
+    for path in [".git", ".githooks", "scripts"] {
+        let (code, _, err) = rig.run(&format!("umount -l {path}")).await;
+        assert!(code != 0 && code != 127, "{path}: {code} {err}");
+    }
+    let (code, _, _) = rig.run("umount -l scripts; mv scripts gone").await;
+    assert_ne!(code, 0);
+}

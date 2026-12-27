@@ -7,12 +7,12 @@
 use super::policy::{MAX_LINKS, ProtectedPaths, common_dir, gitdir_target};
 use miso_core::git_command::output_with_timeout;
 use miso_core::project::ClientEnv;
-use miso_core::protected_paths::read_link_file;
+use miso_core::protected_paths::{leaves_missing, read_link_file};
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -219,7 +219,8 @@ fn git_config(
 }
 
 /// Keeps the hooks folder `path` read-only wherever it lies inside a write root: the folder, each
-/// link on the way to it, and, when it does not exist, its first missing part.
+/// link on the way to it, and, when it does not exist, its first missing part. A folder the path
+/// leaves through `..` stays in place.
 pub(super) fn protect_hooks(protected: &mut ProtectedPaths, path: &Path, write_roots: &[PathBuf]) {
     follow(protected, path, write_roots, MAX_LINKS);
 }
@@ -229,12 +230,19 @@ fn follow(protected: &mut ProtectedPaths, path: &Path, write_roots: &[PathBuf], 
     let mut real = PathBuf::new();
     let mut rest = path.components();
     while let Some(part) = rest.next() {
+        if part == Component::ParentDir && writable(&real) && real.is_dir() {
+            protected.add_anchor(real.clone());
+        }
         let next = real.join(part);
         let meta = match std::fs::symlink_metadata(&next) {
             Ok(meta) => meta,
             Err(error) => {
                 if error.kind() == ErrorKind::NotFound && writable(&next) {
                     protected.add_absent(next);
+                    // The Sandbox may make that folder, and then the path leads on from `real`.
+                    if leaves_missing(&mut rest) {
+                        continue;
+                    }
                 } else if writable(&real) && !real.is_dir() {
                     // A file stands where a folder would be: keep it from being replaced.
                     protected.add_present(real);

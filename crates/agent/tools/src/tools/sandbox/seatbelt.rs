@@ -79,12 +79,14 @@ fn profile_for(policy: &SandboxPolicy, scratch: Option<&Path>) -> Result<String,
     // root can't be renamed anyway, so denying them costs nothing.
     let below = protected
         .named()
-        .chain(policy.secrets().iter().map(|secret| &secret.path));
+        .chain(policy.secrets().iter().map(|secret| &secret.path))
+        .flat_map(|path| path.ancestors().skip(1))
+        .chain(protected.anchors().iter().flat_map(|path| path.ancestors()));
     for path in anchors(policy.root(), below) {
         let _ = writeln!(
             out,
             "(deny file-write-unlink (require-all (literal {}) (vnode-type DIRECTORY)))",
-            quoted(&path)?
+            quoted(path)?
         );
     }
     // An untrusted root gets no network at all, localhost included, as on Linux.
@@ -115,14 +117,12 @@ fn profile_for(policy: &SandboxPolicy, scratch: Option<&Path>) -> Result<String,
     Ok(out)
 }
 
-/// The Workspace Root and every ancestor directory of every Protected Path and secret, once each, `/` apart.
-fn anchors<'a>(root: &Path, below: impl Iterator<Item = &'a PathBuf>) -> Vec<PathBuf> {
-    let mut out = vec![root.to_path_buf()];
-    for path in below {
-        for ancestor in path.ancestors().skip(1) {
-            if ancestor.parent().is_some() && !out.iter().any(|seen| seen == ancestor) {
-                out.push(ancestor.to_path_buf());
-            }
+/// The Workspace Root and `dirs`, once each, `/` apart.
+fn anchors<'a>(root: &'a Path, dirs: impl Iterator<Item = &'a Path>) -> Vec<&'a Path> {
+    let mut out = vec![root];
+    for dir in dirs {
+        if dir.parent().is_some() && !out.contains(&dir) {
+            out.push(dir);
         }
     }
     out

@@ -847,3 +847,72 @@ async fn the_write_tool_refuses_a_nested_worktrees_git_file() {
         assert!(refuses(sandbox, &f.main, &f.home, "write", path).await);
     }
 }
+
+#[test]
+fn a_folder_a_hooks_path_leaves_through_dot_dot_stays_in_place_and_writable() {
+    for value in ["a/scripts/../../.githooks", "link/../../.githooks"] {
+        let f = fixture();
+        for dir in ["a/scripts", ".githooks"] {
+            fs::create_dir_all(f.main.join(dir)).unwrap();
+        }
+        symlink("a/scripts", f.main.join("link")).unwrap();
+        hooks_path(&f.main, value);
+
+        let policy = policy(&f.main, &f.home);
+
+        let anchors = policy.protected().anchors();
+        assert!(anchors.contains(&f.main.join("a/scripts")), "{value}");
+        assert!(anchors.contains(&f.main.join("a")), "{value}");
+        assert!(writable(&policy, &f.main.join("a/scripts/x")), "{value}");
+        assert!(
+            !writable(&policy, &f.main.join(".githooks/pre-commit")),
+            "{value}"
+        );
+    }
+}
+
+/// Bubblewrap makes the missing folder, empty, and then the path leads somewhere.
+#[test]
+fn a_hooks_path_through_a_missing_folder_protects_it_and_where_it_would_lead() {
+    let f = fixture();
+    fs::create_dir(f.main.join(".githooks")).unwrap();
+    hooks_path(&f.main, "missing/sub/../../.githooks");
+
+    let policy = policy(&f.main, &f.home);
+
+    assert!(!writable(&policy, &f.main.join("missing")));
+    assert!(!writable(&policy, &f.main.join(".githooks/pre-commit")));
+}
+
+#[test]
+fn a_hooks_path_through_very_many_missing_folders_is_followed_to_its_end() {
+    let f = fixture();
+    fs::create_dir(f.main.join(".githooks")).unwrap();
+    let value = format!("{}.githooks", "missing/../".repeat(20_000));
+    fs::write(
+        f.home.join(".gitconfig"),
+        format!("[core]\n\thooksPath = {value}\n"),
+    )
+    .unwrap();
+
+    let policy = policy(&f.main, &f.home);
+
+    assert!(!writable(&policy, &f.main.join(".githooks/pre-commit")));
+}
+
+/// A file cannot be left through `..`, and as a mount point it could not be replaced on saving.
+#[test]
+fn a_file_on_the_way_to_a_hooks_folder_is_no_anchor() {
+    let f = fixture();
+    fs::write(f.main.join("script"), "").unwrap();
+    hooks_path(&f.main, "script/../.githooks");
+
+    let policy = policy(&f.main, &f.home);
+
+    assert!(
+        !policy
+            .protected()
+            .anchors()
+            .contains(&f.main.join("script"))
+    );
+}

@@ -2,7 +2,7 @@
 //! other checkouts and hooks are added by the sandbox.
 
 use std::io;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Components, Path, PathBuf};
 
 /// Symlinks followed along a Protected Path or a hooks folder before giving up, as many as Linux
 /// follows (macOS follows 32).
@@ -21,6 +21,9 @@ pub struct ProtectedPaths {
     /// target or aborts the call.
     links: Vec<PathBuf>,
     absent_dirs: Vec<PathBuf>,
+    /// Folders a Protected Path leaves through `..`. They stay in place, or a link put there would
+    /// lead the path elsewhere, but what they hold may be written.
+    anchors: Vec<PathBuf>,
 }
 
 impl ProtectedPaths {
@@ -38,7 +41,9 @@ impl ProtectedPaths {
                 Some(git)
             };
             if let Some(gitdir) = &gitdir {
-                paths.add_links(walk(gitdir).links);
+                let walk = walk(gitdir);
+                paths.add_links(walk.links);
+                paths.add_anchors(walk.anchors);
             }
             if let Some(gitdir) = gitdir.and_then(|dir| dir.canonicalize().ok()) {
                 paths.add_present(gitdir.clone());
@@ -55,8 +60,12 @@ impl ProtectedPaths {
     fn add_named(&mut self, path: &Path) {
         let walk = walk(path);
         self.add_links(walk.links);
-        if let Some(missing) = walk.missing {
+        self.add_anchors(walk.anchors);
+        for missing in walk.missing {
             self.add_absent(missing);
+        }
+        if let Some(end) = walk.end {
+            self.add_present(end);
         }
         if std::fs::symlink_metadata(path).is_ok() {
             self.add_present(path.to_path_buf());
@@ -71,6 +80,12 @@ impl ProtectedPaths {
         }
     }
 
+    fn add_anchors(&mut self, anchors: Vec<PathBuf>) {
+        for anchor in anchors {
+            self.add_anchor(anchor);
+        }
+    }
+
     /// Paths that exist, by their canonical form: none is a symlink.
     pub fn present(&self) -> &[PathBuf] {
         &self.present
@@ -80,6 +95,12 @@ impl ProtectedPaths {
     /// One found through a symlink may lie anywhere, outside every write root too.
     pub fn absent_dirs(&self) -> &[PathBuf] {
         &self.absent_dirs
+    }
+
+    /// Canonical directories that must stay in place. They are not Protected Paths: `named` and
+    /// `contains` leave them out, since what they hold may be written.
+    pub fn anchors(&self) -> &[PathBuf] {
+        &self.anchors
     }
 
     /// Whether `path` is a Protected Path or lies under one.
@@ -130,6 +151,11 @@ impl ProtectedPaths {
         for path in other.absent_dirs {
             self.add_absent(path);
         }
+        self.add_anchors(other.anchors);
+    }
+
+    pub fn add_anchor(&mut self, path: PathBuf) {
+        push_new(&mut self.anchors, path);
     }
 
     pub fn add_absent(&mut self, path: PathBuf) {
@@ -167,6 +193,7 @@ impl ProtectedPaths {
             present: paths(present),
             links: Vec::new(),
             absent_dirs: paths(absent_dirs),
+            anchors: Vec::new(),
         }
     }
 }
@@ -189,13 +216,19 @@ pub fn gitdir_target(git_file: &Path, root: &Path) -> Option<PathBuf> {
 struct Walk {
     /// Every symlink followed, each named in its canonical parent.
     links: Vec<PathBuf>,
-    /// The first component that does not exist, named in its canonical parent.
-    missing: Option<PathBuf>,
+    /// Every component that does not exist, named in its canonical parent. There is more than one
+    /// only when the path leaves the one before through `..`.
+    missing: Vec<PathBuf>,
+    /// Every directory left through `..`, canonical.
+    anchors: Vec<PathBuf>,
+    /// Where the path would lead if the `missing` folders were made, when that exists.
+    end: Option<PathBuf>,
 }
 
 /// Follows `path` a component at a time, through every symlink on the way and the one it ends at,
-/// and stops at the first component that does not exist.
-/// A loop, an unreadable link and a `..` after a missing component give no missing path.
+/// and stops at the first component that does not exist, unless a `..` leaves it again: the
+/// Sandbox may make that folder, so what follows counts too.
+/// A loop and an unreadable link give no missing path.
 fn walk(path: &Path) -> Walk {
     let mut walk = Walk::default();
     let mut path = path.to_path_buf();
@@ -203,6 +236,12 @@ fn walk(path: &Path) -> Walk {
         let mut prefix = PathBuf::new();
         let mut rest = path.components();
         while let Some(part) = rest.next() {
+            if part == Component::ParentDir
+                && let Ok(left) = prefix.canonicalize()
+                && left.is_dir()
+            {
+                walk.anchors.push(left);
+            }
             prefix.push(part);
             match std::fs::symlink_metadata(&prefix) {
                 Ok(meta) if meta.is_symlink() => {
@@ -219,17 +258,41 @@ fn walk(path: &Path) -> Walk {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    let resolvable = rest.all(|part| matches!(part, Component::Normal(_)));
-                    if error.kind() == io::ErrorKind::NotFound && resolvable {
-                        walk.missing = canonical_name(&prefix);
+                    if error.kind() != io::ErrorKind::NotFound {
+                        break 'follow;
                     }
-                    break 'follow;
+                    let Some(missing) = canonical_name(&prefix) else {
+                        break 'follow;
+                    };
+                    walk.missing.push(missing);
+                    if !leaves_missing(&mut rest) {
+                        break 'follow;
+                    }
+                    prefix.pop();
                 }
             }
+        }
+        if !walk.missing.is_empty() {
+            walk.end = Some(prefix);
         }
         break;
     }
     walk
+}
+
+/// Moves `rest`, met inside a folder that does not exist, past the `..` that leaves that folder,
+/// and says whether there is one. Nothing is in such a folder, so names below it need no look.
+pub fn leaves_missing(rest: &mut Components<'_>) -> bool {
+    let mut depth = 1usize;
+    while depth > 0 {
+        match rest.next() {
+            Some(Component::ParentDir) => depth -= 1,
+            Some(Component::Normal(_)) => depth += 1,
+            Some(_) => {}
+            None => return false,
+        }
+    }
+    true
 }
 
 /// `path`'s name in its canonical parent.
