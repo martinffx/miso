@@ -429,8 +429,9 @@ impl<'t> Writer<'t> {
                 Part::Rule(line) => self.push_unwrapped(line, &alignments, row),
             }
         }
-        for (line, runs) in drawn.prose {
-            self.open_line(Wrap::Word).extend_marked(line, runs);
+        for cell in drawn.prose {
+            self.open_line(Wrap::Word)
+                .extend_marked(cell.spans, cell.runs);
             self.flush();
         }
         self.needs_blank = true;

@@ -108,22 +108,23 @@ pub(super) fn copied(
     }
     rows.entry(0)
         .or_insert_with(|| vec![String::new(); columns]);
-    let delimiter: String = table
-        .alignments
-        .iter()
-        .map(|alignment| match alignment {
-            Alignment::None => "---|",
-            Alignment::Left => ":---|",
-            Alignment::Center => ":---:|",
-            Alignment::Right => "---:|",
-        })
-        .collect();
     let mut out: Vec<String> = rows
         .values()
         .map(|cells| format!("| {} |", cells.join(" | ")))
         .collect();
-    out.insert(1, format!("|{delimiter}"));
+    out.insert(1, delimiter_row(&table.alignments));
     Some(TableCopy::Table(out.join("\n")))
+}
+
+/// The row under a pipe table's header.
+pub(crate) fn delimiter_row(alignments: &[Alignment]) -> String {
+    let columns = alignments.iter().map(|alignment| match alignment {
+        Alignment::None => "---|",
+        Alignment::Left => ":---|",
+        Alignment::Center => ":---:|",
+        Alignment::Right => "---:|",
+    });
+    std::iter::once("|").chain(columns).collect()
 }
 
 /// The selected parts of a cell. Parts with only the spaces a wrap dropped between them, and the

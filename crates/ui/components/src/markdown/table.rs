@@ -7,10 +7,10 @@
 //! prefixes, each saying where its cells' text is. Links and right-to-left layout are left out.
 
 use super::table_width::{
-    Cell, Metrics, column_widths, metrics, plain, push, should_draw_records, spans_width, width,
-    wrap,
+    Cell, Metrics, column_widths, metrics, should_draw_records, spans_width, width, wrap,
 };
-use crate::markdown::copy::{CellText, Fragment, Marks, Runs, push_run};
+use crate::markdown::copy::{CellText, Fragment, Marks, delimiter_row, push_run};
+use crate::projection::{joined, push_merged};
 use crate::theme::UiTheme;
 use pulldown_cmark::Alignment;
 use ratatui::style::Style;
@@ -29,11 +29,9 @@ const STACKED_INDENT: usize = 2;
 pub(super) struct Table {
     alignments: Vec<Alignment>,
     header: Vec<Cell>,
-    header_runs: Vec<Runs>,
     rows: Vec<BodyRow>,
-    /// The cells of the row being read, and the inline styles of each.
+    /// The cells of the row being read.
     cells: Vec<Cell>,
-    runs: Vec<Runs>,
     /// The bytes of the last of those cells.
     len: usize,
     /// That row's source begins or ends with a pipe.
@@ -42,7 +40,6 @@ pub(super) struct Table {
 
 struct BodyRow {
     cells: Vec<Cell>,
-    runs: Vec<Runs>,
     piped: bool,
 }
 
@@ -51,7 +48,7 @@ pub(super) struct Drawn {
     pub(super) alignments: Arc<[Alignment]>,
     pub(super) parts: Vec<Part>,
     /// Lines that follow the table and wrap as prose does.
-    pub(super) prose: Vec<(Cell, Runs)>,
+    pub(super) prose: Vec<Cell>,
 }
 
 pub(super) enum Part {
@@ -67,7 +64,7 @@ pub(super) enum Part {
 /// A drawn line, and where its cells' text is in it.
 #[derive(Default)]
 pub(super) struct DrawnLine {
-    pub(super) spans: Cell,
+    pub(super) spans: Vec<Span<'static>>,
     pub(super) fragments: Vec<Fragment>,
     /// The bytes of `spans`.
     len: usize,
@@ -112,10 +109,10 @@ struct CellSource {
 }
 
 impl CellSource {
-    fn new(row: usize, column: usize, cell: &[Span<'_>], runs: &[Runs]) -> Self {
+    fn new(row: usize, column: usize, cell: &Cell) -> Self {
         let text = CellText {
-            text: plain(cell),
-            runs: runs.get(column).cloned().unwrap_or_default(),
+            text: joined(&cell.spans),
+            runs: cell.runs.clone(),
         };
         Self {
             row,
@@ -130,10 +127,8 @@ impl Table {
         Self {
             alignments,
             header: Vec::new(),
-            header_runs: Vec::new(),
             rows: Vec::new(),
             cells: Vec::new(),
-            runs: Vec::new(),
             len: 0,
             piped: false,
         }
@@ -145,32 +140,28 @@ impl Table {
     }
 
     pub(super) fn start_cell(&mut self) {
-        self.cells.push(Cell::new());
-        self.runs.push(Runs::new());
+        self.cells.push(Cell::default());
         self.len = 0;
     }
 
     /// Adds `text` to the open cell.
     pub(super) fn text(&mut self, text: &str, style: Style, marks: &Marks) {
-        if let (Some(cell), Some(runs)) = (self.cells.last_mut(), self.runs.last_mut()) {
+        if let Some(cell) = self.cells.last_mut() {
             let start = self.len;
             self.len += text.len();
-            push_run(runs, start..self.len, marks);
+            push_run(&mut cell.runs, start..self.len, marks);
             // A cell is one line, whatever an entity decodes to.
-            push(cell, &text.replace('\n', " "), style);
+            push_merged(&mut cell.spans, &text.replace('\n', " "), style);
         }
     }
 
     pub(super) fn end_header(&mut self) {
         self.header = std::mem::take(&mut self.cells);
-        self.header_runs = std::mem::take(&mut self.runs);
     }
 
     pub(super) fn end_row(&mut self) {
-        let cells = std::mem::take(&mut self.cells);
         self.rows.push(BodyRow {
-            cells,
-            runs: std::mem::take(&mut self.runs),
+            cells: std::mem::take(&mut self.cells),
             piped: self.piped,
         });
     }
@@ -184,20 +175,16 @@ impl Table {
             prose: Vec::new(),
         };
         let mut header = self.header;
-        header.resize(columns, Cell::new());
-        let header_runs = self.header_runs;
+        header.resize(columns, Cell::default());
         let mut rows = Vec::new();
-        let mut row_runs = Vec::new();
         let mut spilled = Vec::new();
         let mut body = self.rows.into_iter().peekable();
         while let Some(mut row) = body.next() {
-            row.cells.resize(columns, Cell::new());
+            row.cells.resize(columns, Cell::default());
             if columns > 1 && is_spillover(&row, body.peek()) {
-                let runs = row.runs.into_iter().next().unwrap_or_default();
-                spilled.push((row.cells.swap_remove(0), runs));
+                spilled.push(row.cells.swap_remove(0));
             } else {
                 rows.push(row.cells);
-                row_runs.push(row.runs);
             }
         }
 
@@ -208,7 +195,7 @@ impl Table {
         match widths {
             Some(widths) if !should_draw_records(&rows, &widths, &metrics) => {
                 for cell in &mut header {
-                    for span in cell {
+                    for span in &mut cell.spans {
                         span.style = span.style.patch(strong);
                     }
                 }
@@ -220,26 +207,26 @@ impl Table {
                     let text = columns.join(&" ".repeat(COLUMN_GAP));
                     Part::Rule(DrawnLine::rule(text, theme.subtle))
                 };
-                let row = |row: usize, cells: &[Cell], runs: &[Runs]| {
-                    Part::Row(grid_row(row, cells, runs, &widths, &self.alignments))
+                let row = |row: usize, cells: &[Cell]| {
+                    Part::Row(grid_row(row, cells, &widths, &self.alignments))
                 };
-                drawn.parts.push(row(0, &header, &header_runs));
+                drawn.parts.push(row(0, &header));
                 drawn.parts.push(rule("━"));
                 for (index, cells) in rows.iter().enumerate() {
                     if index > 0 {
                         drawn.parts.push(rule("─"));
                     }
-                    drawn.parts.push(row(index + 1, cells, &row_runs[index]));
+                    drawn.parts.push(row(index + 1, cells));
                 }
             }
             // A header alone has no records to draw.
             _ if rows.is_empty() => {
-                let typed = pipes(&header, &header_runs, &self.alignments, theme);
+                let typed = pipes(&header, &self.alignments, theme);
                 drawn.parts.push(Part::Typed(typed));
             }
             _ => {
                 let compact = metrics.iter().all(Metrics::is_compact);
-                let records = Records::new((&header, &header_runs), compact, room, theme);
+                let records = Records::new(&header, compact, room, theme);
                 drawn.parts.push(Part::Row(Vec::new()));
                 for (index, cells) in rows.iter().enumerate() {
                     if index > 0 {
@@ -248,7 +235,7 @@ impl Table {
                             .parts
                             .push(Part::Rule(DrawnLine::rule(rule, theme.subtle)));
                     }
-                    let lines = records.draw(index + 1, cells, &row_runs[index]);
+                    let lines = records.draw(index + 1, cells);
                     drawn.parts.push(Part::Row(lines));
                 }
             }
@@ -262,26 +249,26 @@ impl Table {
 fn grid_row(
     row: usize,
     cells: &[Cell],
-    runs: &[Runs],
     widths: &[usize],
     alignments: &[Alignment],
 ) -> Vec<DrawnLine> {
-    let wrapped: Vec<Vec<(usize, Cell)>> = cells
+    let wrapped: Vec<Vec<(usize, Vec<Span>)>> = cells
         .iter()
         .zip(widths)
-        .map(|(cell, &width)| wrap(cell, width))
+        .map(|(cell, &width)| wrap(&cell.spans, width))
         .collect();
     let sources: Vec<CellSource> = cells
         .iter()
         .enumerate()
-        .map(|(column, cell)| CellSource::new(row, column, cell, runs))
+        .map(|(column, cell)| CellSource::new(row, column, cell))
         .collect();
     let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
     (0..height)
         .map(|at| {
             let mut line = DrawnLine::default();
-            let has_text =
-                |cell: &Vec<(usize, Cell)>| cell.get(at).is_some_and(|(_, row)| !row.is_empty());
+            let has_text = |cell: &Vec<(usize, Vec<Span>)>| {
+                cell.get(at).is_some_and(|(_, row)| !row.is_empty())
+            };
             let Some(last) = wrapped.iter().rposition(has_text) else {
                 // A row of empty cells is one blank line, which stands for the first.
                 if let Some(first) = sources.first() {
@@ -316,7 +303,6 @@ fn grid_row(
 /// Draws a row as a label and a value for each column.
 struct Records<'a> {
     header: &'a [Cell],
-    header_runs: &'a [Runs],
     /// The widest label.
     label_width: usize,
     /// Values sit beside their labels, not under them.
@@ -326,19 +312,13 @@ struct Records<'a> {
 }
 
 impl<'a> Records<'a> {
-    fn new(
-        (header, header_runs): (&'a [Cell], &'a [Runs]),
-        compact: bool,
-        room: usize,
-        theme: &UiTheme,
-    ) -> Self {
+    fn new(header: &'a [Cell], compact: bool, room: usize, theme: &UiTheme) -> Self {
         // Joined, as a label is drawn: styles can split what U+FE0F widens.
-        let label_width = header.iter().map(|cell| width(&plain(cell))).max();
+        let label_width = header.iter().map(|cell| width(&joined(&cell.spans))).max();
         let label_width = label_width.unwrap_or(0);
         let value_width = if compact { 12 } else { 24 };
         Self {
             header,
-            header_runs,
             label_width,
             aligned: FIELD_PADDING + label_width + FIELD_GAP + value_width <= room,
             room,
@@ -346,20 +326,20 @@ impl<'a> Records<'a> {
         }
     }
 
-    fn draw(&self, row: usize, cells: &[Cell], runs: &[Runs]) -> Vec<DrawnLine> {
+    fn draw(&self, row: usize, cells: &[Cell]) -> Vec<DrawnLine> {
         let mut lines = Vec::new();
         let padding = |cells: usize| Span::raw(" ".repeat(cells));
         for (column, (header, value)) in self.header.iter().zip(cells).enumerate() {
-            let label = vec![Span::styled(plain(header), self.label)];
-            let label_source = CellSource::new(0, column, header, self.header_runs);
-            let value_source = CellSource::new(row, column, value, runs);
+            let label = vec![Span::styled(joined(&header.spans), self.label)];
+            let label_source = CellSource::new(0, column, header);
+            let value_source = CellSource::new(row, column, value);
             if self.aligned {
                 let indent = FIELD_PADDING + self.label_width + FIELD_GAP;
                 let room = self.room.saturating_sub(indent).max(1);
-                for (index, (start, value)) in wrap(value, room).into_iter().enumerate() {
+                for (index, (start, value)) in wrap(&value.spans, room).into_iter().enumerate() {
                     let mut line = DrawnLine::default();
                     if index == 0 {
-                        let gap = self.label_width - width(&plain(&label)) + FIELD_GAP;
+                        let gap = self.label_width - width(&joined(&label)) + FIELD_GAP;
                         line.add(padding(FIELD_PADDING));
                         line.add_cell(&label, &label_source, 0);
                         line.add(padding(gap));
@@ -380,7 +360,7 @@ impl<'a> Records<'a> {
                     }
                 };
                 under(FIELD_PADDING, &label, &label_source);
-                under(STACKED_INDENT, value, &value_source);
+                under(STACKED_INDENT, &value.spans, &value_source);
             }
         }
         lines
@@ -388,23 +368,18 @@ impl<'a> Records<'a> {
 }
 
 /// The header and delimiter rows as they would be typed.
-fn pipes(
-    header: &[Cell],
-    runs: &[Runs],
-    alignments: &[Alignment],
-    theme: &UiTheme,
-) -> Vec<DrawnLine> {
+fn pipes(header: &[Cell], alignments: &[Alignment], theme: &UiTheme) -> Vec<DrawnLine> {
     let body = theme.item_card_body;
     let mut row = DrawnLine::default();
     row.add(Span::styled("|", body));
     for (column, cell) in header.iter().enumerate() {
         row.add(Span::styled(" ", body));
-        let source = CellSource::new(0, column, cell, runs);
+        let source = CellSource::new(0, column, cell);
         if source.text.text.is_empty() {
             row.add_cell(&[], &source, 0);
         }
         let mut at = 0;
-        for span in cell {
+        for span in &cell.spans {
             // The backslash of an escaped pipe is drawn, and is no part of the cell.
             for (index, part) in span.content.split('|').enumerate() {
                 let part = if index == 0 {
@@ -420,16 +395,7 @@ fn pipes(
         }
         row.add(Span::styled(" |", body));
     }
-    let delimiter: String = alignments
-        .iter()
-        .map(|alignment| match alignment {
-            Alignment::None => "---|",
-            Alignment::Left => ":---|",
-            Alignment::Center => ":---:|",
-            Alignment::Right => "---:|",
-        })
-        .collect();
-    vec![row, DrawnLine::rule(format!("|{delimiter}"), body)]
+    vec![row, DrawnLine::rule(delimiter_row(alignments), body)]
 }
 
 /// Whether a row is a paragraph or HTML that the parser took into the table: only its first cell
@@ -458,8 +424,8 @@ fn is_spillover(row: &BodyRow, next: Option<&BodyRow>) -> bool {
 /// The first cell's text, when it alone has any.
 fn only_first(cells: &[Cell]) -> Option<String> {
     let (first, rest) = cells.split_first()?;
-    let blank = |cell: &Cell| plain(cell).trim().is_empty();
-    (!blank(first) && rest.iter().all(blank)).then(|| plain(first))
+    let blank = |cell: &Cell| joined(&cell.spans).trim().is_empty();
+    (!blank(first) && rest.iter().all(blank)).then(|| joined(&first.spans))
 }
 
 fn looks_like_html(text: &str) -> bool {

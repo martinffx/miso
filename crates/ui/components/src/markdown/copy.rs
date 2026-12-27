@@ -12,7 +12,7 @@ mod table;
 pub(crate) use rebuild::{Marks, Runs, push_run};
 use std::ops::Range;
 use std::sync::Arc;
-pub(crate) use table::{CellText, Fragment, TableLine};
+pub(crate) use table::{CellText, Fragment, TableLine, delimiter_row};
 
 /// A logical line's copy annotation, in bytes of its source, which no wrap changes.
 pub(crate) enum CopyLine {

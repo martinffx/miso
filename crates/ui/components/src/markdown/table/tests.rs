@@ -4,7 +4,7 @@
 //! wider than Codex's rooms, and cells wrap at spaces only.
 
 use super::super::table_width::{
-    Kind, Metrics, column_widths, metrics, preferred_floor, shrink_columns,
+    Cell, Kind, Metrics, column_widths, metrics, preferred_floor, shrink_columns,
 };
 use crate::markdown::{HighlightCache, render};
 use crate::projection::LogicalLine;
@@ -433,7 +433,10 @@ fn other_fences_stay_code() {
 #[test]
 fn a_column_of_prose_is_told_from_compact_ones_and_long_tokens() {
     let column = |texts: &[&str]| {
-        let cell = |text: &str| vec![Span::raw(text.to_string())];
+        let cell = |text: &str| Cell {
+            spans: vec![Span::raw(text.to_string())],
+            ..Cell::default()
+        };
         let header = vec![cell("Head")];
         let rows: Vec<_> = texts.iter().map(|text| vec![cell(text)]).collect();
         metrics(&header, &rows)[0].kind

@@ -37,3 +37,15 @@ What the unattended run decided where `plan.json` or `design.md` left a gap or w
 - **Answer:** `.github/workflows/release.yml` also packs `LICENSES-SYNTAXES.md`, the new file with the grammar and theme licences.
 - **Why:** `NOTICE` ships in the archive and points to that file, and the licences must reach people who only download the binary. `plan.json` does not list the workflow.
 - **Source:** Loop batch 3
+
+## f2: a table cell holds its spans and its runs in one type
+
+- **Answer:** `Cell { spans, runs }` replaces the two index-aligned vectors of a header and of each row.
+- **Why:** ADR-0003 asks for one type where fields must agree. The header was resized without its runs, and a default hid that.
+- **Source:** Finish review round 1
+
+## f4, f5, f6: three duplicates of what another module already does
+
+- **Answer:** `escape` is private, and its ten cases are asserted through the copied Markdown. `table_width.rs` uses `joined` and `push_merged` of `projection/logical.rs`. One `delimiter_row` writes a pipe table's alignments.
+- **Why:** The rules name one home for a decision and tests at a module's interface. Behaviour is unchanged.
+- **Source:** Finish review round 1
