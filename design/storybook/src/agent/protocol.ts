@@ -1,4 +1,4 @@
-// Subset of src/agent/protocol.rs. Externally tagged unions, as serde shapes them.
+// Subset of crates/core/src/protocol.rs. Externally tagged unions, as serde shapes them.
 export type ItemId = string;
 export type SubmissionId = string;
 

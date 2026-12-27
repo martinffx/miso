@@ -106,7 +106,7 @@ pub(super) fn frame_text(model: &mut Runtime<FakeTerminal>) -> String {
 /// rows or `scanning files` for Files, a model-name row for Models, a theme
 /// name like `catppuccin` for Themes, a mode row for Modes, `Enter inspect`
 /// for Agents. The selected row is prefixed with
-/// `miso_ui_views::PICKER_HIGHLIGHT_SYMBOL`.
+/// the highlight symbol, `> `.
 pub(super) fn rendered_picker(model: &mut Runtime<FakeTerminal>) -> Vec<String> {
     model.draw();
     // `terminal.size()` is the full terminal size `Runtime::view` itself feeds
