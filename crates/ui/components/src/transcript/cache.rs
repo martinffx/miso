@@ -10,8 +10,8 @@ use super::text::TextLayout;
 use crate::Memo;
 use crate::markdown::HighlightCache;
 use crate::projection::{
-    Content, Fill, LiveOutput, LogicalLine, RenderContext, TurnBlock, Verbosity, assignment_block,
-    turn_blocks, turn_reads_shell_output, turn_tick,
+    Content, Fill, LiveOutput, LogicalLine, RenderContext, TurnBlock, Verbosity, Wrap,
+    assignment_block, turn_blocks, turn_reads_shell_output, turn_tick,
 };
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
@@ -19,6 +19,7 @@ use crate::tool_progress::tool_progress_output;
 use miso_core::identity::Same;
 use miso_core::protocol::AgentError;
 use miso_core::types::{DelegationMetadata, ItemId, ResultDeliveryState, Session, Turn, TurnId};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -243,7 +244,7 @@ impl Blocks {
             .collect();
     }
 
-    /// Only a Subagent's error is a row: the root's shows in the Activity Row.
+    /// Only a Subagent's error is drawn here: the root's shows in the Activity Row.
     fn lay_out_error(&mut self, session: &Session, width: u16) {
         let error = session.delegation().and(session.live().error());
         let kept = match (&self.error, error) {
@@ -255,10 +256,14 @@ impl Blocks {
             return;
         }
         self.error = error.map(|error| {
-            let line = clipped(Line::from(sanitize_terminal_text(&error.to_string())).spans);
+            let lines = sanitize_terminal_text(&error.to_string())
+                .trim_end()
+                .split('\n')
+                .map(wrapped)
+                .collect();
             let block = TurnBlock {
                 item: None,
-                lines: vec![line],
+                lines,
                 joined: true,
             };
             (Arc::clone(error), Block::new(block, width))
@@ -307,6 +312,18 @@ fn clipped(spans: Vec<Span<'static>>) -> LogicalLine {
     let content = Content::Spans {
         prefix: Vec::new(),
         text: spans,
+    };
+    LogicalLine::new(content, Fill::None)
+}
+
+/// `text` wrapped by words, with nothing in front of it.
+fn wrapped(text: &str) -> LogicalLine {
+    let content = Content::Text {
+        gutter: "",
+        shows_gutter: false,
+        text: text.to_string(),
+        style: Style::default(),
+        wrap: Wrap::Word,
     };
     LogicalLine::new(content, Fill::None)
 }
