@@ -23,7 +23,7 @@ Miso is three components with different reasons to change: the UI renders and ta
 
 The protocol may name UI concepts the Agent has to relay, such as `UiPicker`, because the Agent resolves slash text. That is the one place the contract mentions the UI, and it is revisited if a non-TUI client ever consumes it. (Amended 2026-12: `UiPicker` and `ProviderEntry` are deleted. The Client resolves pure-UI built-ins itself, and the protocol no longer names UI concepts. See [ADR-0015](0015-agent-daemon-and-client-protocol.md) and `docs/specs/2026-12-01-agent-daemon`.)
 
-Enforced in code review, like ADR-0003. (Amended 2026-12-27: crate boundaries now enforce the layers as the crates are extracted; code review still covers the rest. See [ADR-0025](0025-workspace-crates.md).)
+Enforced in code review, like ADR-0003. (Amended 2026-12-27: crate boundaries now enforce the layers; code review still covers the rest. See [ADR-0025](0025-workspace-crates.md).)
 
 ## Consequences
 

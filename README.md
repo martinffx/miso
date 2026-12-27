@@ -183,8 +183,8 @@ make storybook  # run the UI Storybook mock (needs bun, plus Node 20.19+ or 22.1
 
 Run `make help` for the full list. Design decisions live in [docs/adr](docs/adr)
 and feature specs in [docs/specs](docs/specs). `CONTEXT.md` files define the
-project's language: [root](CONTEXT.md), [agent](src/agent/CONTEXT.md),
-[auth](src/auth/CONTEXT.md), [provider](src/provider/CONTEXT.md),
+project's language: [root](CONTEXT.md), [agent](crates/agent/CONTEXT.md),
+[auth](crates/provider/http/CONTEXT.md), [provider](crates/provider/CONTEXT.md),
 [ui](crates/ui/CONTEXT.md). Agent workflow conventions are in [AGENTS.md](AGENTS.md).
 
 ## Releasing

@@ -1,6 +1,6 @@
 # Agent
 
-Decisions: ADR-0011 (Session as shared state, changed only by Session Events), ADR-0012 (`Same`), ADR-0008 (layers), ADR-0020 (lasting Subagents: one loop per Assignment). Vocabulary (Session, Turn, Item, Steering, Subagent): `src/agent/CONTEXT.md`. Do not restate it here.
+Decisions: ADR-0011 (Session as shared state, changed only by Session Events), ADR-0012 (`Same`), ADR-0008 (layers), ADR-0020 (lasting Subagents: one loop per Assignment). Vocabulary (Session, Turn, Item, Steering, Subagent): `crates/agent/CONTEXT.md`. Do not restate it here.
 
 ## Shape
 
@@ -39,4 +39,4 @@ Model: `AddSessionShellRules` and `RemoveSessionShellRule`, commit `df7e75d` (pr
 3. Change the Session only through a decider applied to a draft and committed (`LiveSession::change` or `draft`/`commit`); never add a `&mut` mutator to `Session`. A no-op emits no events and touches nothing, so nothing publishes. A rejected request commits a `Rejected` event so a retry gets the same reply. Report failure with `send_error`, leaving the Session as it was.
 4. Test through the loop with the harness (`crates/agent/loop/src/agent_loop/harness.rs`) and an end-to-end case in `crates/agent/loop/src/agent_loop/tests/integration/`. See `testing.md`.
 5. If the UI sends it, add a named Agent Store action that sends it (`crates/ui/store/src/agent.rs`); see `ui-components.md`.
-6. Add any new term to `src/agent/CONTEXT.md` in the same change.
+6. Add any new term to `crates/agent/CONTEXT.md` in the same change.

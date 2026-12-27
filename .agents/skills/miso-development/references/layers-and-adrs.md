@@ -2,7 +2,7 @@
 
 ## Boundaries (ADR-0008, ADR-0025)
 
-Crate boundaries enforce the layers as crates are extracted; `miso-core` (`crates/core`) holds data types and pure rules, with no orchestration.
+Crate boundaries enforce the layers; `miso-core` (`crates/core`) holds data types and pure rules, with no orchestration.
 
 - UI sends the Agent `Command`s (`crates/agent/loop/src/command.rs`, carrying an `Action` from `crates/core/src/protocol.rs`) and reads the Session through the Agent Store's `Remote`, which folds the Daemon's Feed (`crates/ui/store/src/agent/remote.rs`). It never writes the Session.
 - The Agent reaches models only through `trait Provider` (`crates/core/src/provider/trait_def.rs`) and the UI only through the Feed.
@@ -46,7 +46,7 @@ Read the ADR itself before changing the area. One line each:
 
 ## CONTEXT.md rules
 
-Files: `CONTEXT.md` (product and session), `src/agent/CONTEXT.md`, `src/auth/CONTEXT.md`, `src/provider/CONTEXT.md`, `crates/ui/CONTEXT.md`.
+Files: `CONTEXT.md` (product and session), `crates/agent/CONTEXT.md`, `crates/provider/http/CONTEXT.md`, `crates/provider/CONTEXT.md`, `crates/ui/CONTEXT.md`.
 
 - Define a term once, in the file of the module that owns it.
 - Name types and functions with glossary terms; avoid the `_Avoid_` words listed with each term.
