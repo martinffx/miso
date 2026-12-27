@@ -14,10 +14,14 @@ struct Run {
 }
 
 fn plan_review_run(connected: bool, streaming: bool) -> Run {
-    plan_review_with_history(connected, streaming, "")
+    plan_review_with_history(connected, streaming, "").0
 }
 
-fn plan_review_with_history(connected: bool, streaming: bool, history: &str) -> Run {
+fn plan_review_with_history(
+    connected: bool,
+    streaming: bool,
+    history: &str,
+) -> (Run, Option<miso_session::WriterFaults>) {
     use crate::config_owner::ConfigOwner;
     use miso_core::config::ToolLimits;
     use miso_core::config::{ConfigState, ModelNames, ProviderTable};
@@ -43,9 +47,12 @@ fn plan_review_with_history(connected: bool, streaming: bool, history: &str) -> 
         draft.apply_decider(|s| s.set_auto_approval(true)).unwrap();
         draft.apply_decider(|s| s.set_yolo(true)).unwrap();
     });
-    if !history.is_empty() {
+    let faults = if history.is_empty() {
+        None
+    } else {
         live.change(|draft| miso_session::add_turn(draft, history));
-    }
+        Some(live.writer_faults_for_test())
+    };
     let id = live.session().id();
     let (commands, rx) = root_channel(id);
     let terminal = std::sync::Arc::new(());
@@ -100,7 +107,11 @@ fn plan_review_with_history(connected: bool, streaming: bool, history: &str) -> 
     );
     config.wiring.config = Some(owner.follow());
     config.wiring.env = miso_core::project::ClientEnv::from_vars([("HOME", dir.path())]);
-    config.prompt_modes = mode_registry();
+    config.prompt_modes = miso_core::prompt::PromptModeRegistry::with_configured(vec![
+        miso_core::prompt::PromptMode::new("code", "Code", "code system").unwrap(),
+        miso_core::prompt::PromptMode::new("plan", "Plan", "plan system").unwrap(),
+        miso_core::prompt::PromptMode::new("custom", "Custom", "custom system").unwrap(),
+    ]);
     config.mode_id = "plan".into();
     let handle = tokio::spawn(run_agent_loop(config));
 
@@ -111,13 +122,16 @@ fn plan_review_with_history(connected: bool, streaming: bool, history: &str) -> 
         })
         .unwrap();
 
-    Run {
-        _dir: dir,
-        _terminal: terminal,
-        commands,
-        observations,
-        handle,
-    }
+    (
+        Run {
+            _dir: dir,
+            _terminal: terminal,
+            commands,
+            observations,
+            handle,
+        },
+        faults,
+    )
 }
 
 #[tokio::test]
@@ -130,7 +144,7 @@ async fn plan_review_does_not_depend_on_the_size_of_the_reconnect_snapshot() {
         commands,
         observations,
         handle,
-    } = plan_review_with_history(true, false, &history);
+    } = plan_review_with_history(true, false, &history).0;
     let session = wait_for_snapshot(10_000, |s| s.plan_review().is_some()).await;
     let review = session.plan_review().unwrap();
     assert_eq!(review.markdown, "second");
@@ -242,12 +256,13 @@ async fn plan_review_requires_an_attached_terminal() {
 }
 #[tokio::test]
 async fn plan_review_stops_on_dismiss_or_manual_exit_even_while_streaming() {
-    for (streaming, dismiss, save) in [
-        (true, false, false),
-        (false, false, false),
-        (false, true, false),
-        (true, false, true),
-        (false, false, true),
+    for (streaming, dismiss, save, mode) in [
+        (true, false, false, "code"),
+        (false, false, false, "code"),
+        (false, true, false, "code"),
+        (true, false, true, "code"),
+        (false, false, true, "code"),
+        (false, false, false, "custom"),
     ] {
         let Run {
             _dir,
@@ -273,7 +288,7 @@ async fn plan_review_stops_on_dismiss_or_manual_exit_even_while_streaming() {
         } else if save {
             Action::SetSetting(miso_core::config::Setting::Mode("code".into()))
         } else {
-            Action::SetMode("code".into())
+            Action::SetMode(mode.into())
         };
         let reply = commands.request(action).await.unwrap();
         assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
@@ -283,7 +298,7 @@ async fn plan_review_stops_on_dismiss_or_manual_exit_even_while_streaming() {
         .await;
         assert_eq!(after.active_plan(), session.active_plan());
         assert!(after.pending_plan_review().is_none());
-        assert_eq!(after.live().mode(), if dismiss { "plan" } else { "code" });
+        assert_eq!(after.live().mode(), if dismiss { "plan" } else { mode });
         assert_eq!(observations.prompts.lock().unwrap().len(), 1);
         drop(commands);
         handle.await.unwrap().unwrap();
@@ -472,3 +487,6 @@ async fn plan_review_reload_applies_saved_code_and_waits_with_the_draft() {
     drop(commands);
     handle.await.unwrap().unwrap();
 }
+
+mod drafts;
+mod startup;

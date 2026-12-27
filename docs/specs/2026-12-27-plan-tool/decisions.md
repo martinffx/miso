@@ -27,3 +27,21 @@
 - **Answer:** Settle the waiting plan call as an ungated failed tool when its draft cannot be reread. Ordinary questions still require an answer or withdrawal.
 - **Why:** The tool decider accepts failures on open items (tool_deciders.rs:150–174). Question settlement allows only answers and withdrawals (tool_lifecycle.rs:58–68). The existing failed execution result records the file error without a new log variant.
 - **Source:** Loop batch 1, resumed T5
+
+## T6: Treat destination acceptance as the move
+
+- **Answer:** Compare both Session Origins before submitting. Shut down a destination whose first request fails to write. Move the requester after destination acceptance even if the source reports a log failure.
+- **Why:** Approval covers one workspace. The destination can start inference as soon as it accepts the turn. Retrying after a source error could start a second build.
+- **Source:** Finish review round 1
+
+## T4: Cancel on every manual exit from Plan
+
+- **Answer:** Apply the existing Cancel path when a manual choice or reload leaves Plan for any other Mode.
+- **Why:** A call can be waiting for a save or opening its stream before the UI considers the turn busy. Feedback must never continue the turn with the new Mode’s tools.
+- **Source:** Finish review round 1
+
+## T7: Keep review text and dismissal available
+
+- **Answer:** Display control characters and literal escape markers distinctly. Let Esc dismiss the displayed review locally if its connection is permanently lost, including after a decision was sent.
+- **Why:** A control sequence could obscure the approved text. A lost Agent cannot settle a sent decision.
+- **Source:** Finish review round 1
