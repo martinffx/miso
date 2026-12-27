@@ -378,7 +378,7 @@ fn assistant_blocks<'a, 'c>(
                 (Markup::Markdown(code), AssistantBlockStreaming::Answer { response_text }) => {
                     TurnBlock {
                         item: Some(item),
-                        lines: markdown::render(response_text, ctx.theme, code),
+                        lines: markdown::render(response_text, ctx.theme, ctx.width, code),
                         joined: false,
                     }
                 }

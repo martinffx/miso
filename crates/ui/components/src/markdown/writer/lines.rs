@@ -96,6 +96,32 @@ impl Writer<'_> {
         line
     }
 
+    /// The cells a line has for its text, behind the containers' prefixes.
+    pub(super) fn room(&mut self) -> usize {
+        let prefix: usize = self
+            .new_line(Wrap::Word, false)
+            .rest
+            .iter()
+            .map(|span| span.content.width())
+            .sum();
+        match self.width {
+            0 => usize::MAX,
+            width => usize::from(width).saturating_sub(prefix),
+        }
+    }
+
+    /// Adds a line that is already laid out for the width, so it is never wrapped.
+    pub(super) fn push_unwrapped(&mut self, spans: Vec<Span<'static>>) {
+        let mut line = self.new_line(Wrap::Word, true);
+        line.text.extend(spans);
+        let content = Content::Spans {
+            prefix: line.first,
+            text: line.text,
+        };
+        self.lines.push(LogicalLine::new(content, Fill::None));
+        self.ends_blank = false;
+    }
+
     pub(super) fn flush(&mut self) {
         if let Some(OpenLine {
             first,

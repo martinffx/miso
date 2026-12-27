@@ -3,11 +3,12 @@
 //! Derived from the `Writer` of OpenAI Codex, `codex-rs/tui/src/markdown_render.rs` at commit
 //! 52baeae2e1 (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: it builds logical lines, which
 //! are wrapped later, with list markers in their source and indents and quote bars in prefixes; it
-//! runs on pulldown-cmark 0.13, hides HTML comments and sanitizes decoded text. Tables, math,
-//! images, task lists, file links and copy annotations are left out.
+//! runs on pulldown-cmark 0.13, hides HTML comments and sanitizes decoded text. Tables are drawn by
+//! `table`. Math, images, task lists, file links and copy annotations are left out.
 
 mod lines;
 
+use super::table::{Part, Table};
 use super::{HighlightCache, without_comments};
 use crate::projection::{LogicalLine, Wrap};
 use crate::text::sanitize_terminal_text;
@@ -17,6 +18,7 @@ use miso_core::text::one_line;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 use ratatui::style::Style;
 use ratatui::text::Span;
+use std::ops::Range;
 
 struct List {
     /// The next number of an ordered list.
@@ -49,7 +51,10 @@ impl Block {
 }
 
 pub(super) struct Writer<'t> {
+    source: &'t str,
     theme: &'t UiTheme,
+    /// The columns the lines are drawn in.
+    width: u16,
     lines: Vec<LogicalLine>,
     open: Option<OpenLine>,
     containers: Vec<Container>,
@@ -59,6 +64,7 @@ pub(super) struct Writer<'t> {
     /// The open links, outermost first: a label can hold an autolink.
     links: Vec<Link>,
     block: Option<Block>,
+    table: Option<Table>,
     code: &'t mut HighlightCache,
     /// A block ended: the next one stands a blank line apart.
     needs_blank: bool,
@@ -67,9 +73,16 @@ pub(super) struct Writer<'t> {
 }
 
 impl<'t> Writer<'t> {
-    pub(super) fn new(theme: &'t UiTheme, code: &'t mut HighlightCache) -> Self {
+    pub(super) fn new(
+        source: &'t str,
+        theme: &'t UiTheme,
+        width: u16,
+        code: &'t mut HighlightCache,
+    ) -> Self {
         Self {
+            source,
             theme,
+            width,
             lines: Vec::new(),
             open: None,
             containers: Vec::new(),
@@ -77,15 +90,24 @@ impl<'t> Writer<'t> {
             styles: Vec::new(),
             links: Vec::new(),
             block: None,
+            table: None,
             code,
             needs_blank: false,
             ends_blank: false,
         }
     }
 
-    pub(super) fn run<'a>(mut self, events: impl Iterator<Item = Event<'a>>) -> Vec<LogicalLine> {
-        for event in events {
+    pub(super) fn run<'a>(
+        mut self,
+        events: impl Iterator<Item = (Event<'a>, Range<usize>)>,
+    ) -> Vec<LogicalLine> {
+        for (event, range) in events {
             match event {
+                Event::Start(Tag::TableRow) => {
+                    if let Some(table) = &mut self.table {
+                        table.start_row(&self.source[range]);
+                    }
+                }
                 Event::Start(tag) => self.start(tag),
                 Event::End(tag) => self.end(tag),
                 Event::Text(text) => match &mut self.block {
@@ -176,6 +198,15 @@ impl<'t> Writer<'t> {
                     label: String::new(),
                 });
             }
+            Tag::Table(alignments) => {
+                self.start_block();
+                self.table = Some(Table::new(alignments));
+            }
+            Tag::TableCell => {
+                if let Some(table) = &mut self.table {
+                    table.start_cell();
+                }
+            }
             // An image draws its alt text, and the options of the others are off.
             _ => {}
         }
@@ -207,6 +238,17 @@ impl<'t> Writer<'t> {
                 self.styles.pop();
             }
             TagEnd::Link => self.end_link(),
+            TagEnd::TableHead => {
+                if let Some(table) = &mut self.table {
+                    table.end_header();
+                }
+            }
+            TagEnd::TableRow => {
+                if let Some(table) = &mut self.table {
+                    table.end_row();
+                }
+            }
+            TagEnd::Table => self.end_table(),
             _ => {}
         }
     }
@@ -356,11 +398,37 @@ impl<'t> Writer<'t> {
         self.needs_blank = true;
     }
 
-    /// Adds `text`, which may hold decoded entities, to the open line.
+    fn end_table(&mut self) {
+        let Some(table) = self.table.take() else {
+            return;
+        };
+        let drawn = table.draw(self.room(), self.theme);
+        for part in drawn.parts {
+            match part {
+                Part::Row(lines) => {
+                    for line in lines {
+                        self.push_unwrapped(line);
+                    }
+                }
+                Part::Rule(line) => self.push_unwrapped(line),
+            }
+        }
+        for line in drawn.prose {
+            self.open_line(Wrap::Word).text.extend(line);
+            self.flush();
+        }
+        self.needs_blank = true;
+    }
+
+    /// Adds `text`, which may hold decoded entities, to the open line or table cell.
     fn text(&mut self, text: &str, style: Style) {
         let text = sanitize_terminal_text(text);
         for link in &mut self.links {
             link.label.push_str(&text);
+        }
+        if let Some(table) = &mut self.table {
+            table.text(&text, style);
+            return;
         }
         for (index, part) in text.split('\n').enumerate() {
             if index > 0 {

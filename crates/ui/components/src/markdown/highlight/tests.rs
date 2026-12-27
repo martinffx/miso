@@ -15,7 +15,7 @@ const THEMES: [ThemeName; 5] = [
 
 /// The spans of the drawn rows, without gutters and padding.
 fn spans(source: &str, theme: &UiTheme, cache: &mut HighlightCache) -> Vec<Vec<Span<'static>>> {
-    render(source, theme, cache)
+    render(source, theme, 0, cache)
         .iter()
         // A width of 0 neither wraps nor pads.
         .flat_map(|line| line.rows(0))
