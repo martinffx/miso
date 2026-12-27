@@ -6,6 +6,10 @@ use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+/// The most output a command may print: a listing of about a million paths. More is refused, since
+/// a list cut short would pass for a whole one.
+const MAX_STDOUT_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Run `git <args>` in the Workspace Root `root`, killing it if it outlives `timeout`.
 ///
 /// Only for a known Workspace Root: git uses `<root>/.git` and never searches for a repo, so one
@@ -34,7 +38,7 @@ pub(crate) fn run_git_with_timeout(
 }
 
 /// Runs `command` with no input, killing it if it outlives `timeout`: its status and stdout, or
-/// `None` when it could not be spawned or timed out.
+/// `None` when it could not be spawned, timed out or printed more than `MAX_STDOUT_BYTES`.
 pub fn output_with_timeout(mut command: Command, timeout: Duration) -> Option<Output> {
     let mut child = command
         .stdin(Stdio::null())
@@ -45,12 +49,16 @@ pub fn output_with_timeout(mut command: Command, timeout: Duration) -> Option<Ou
 
     // Drain stdout while waiting: git blocks once the pipe buffer fills, so reading
     // only after exit would turn large output into a timeout.
-    let mut stdout = child.stdout.take()?;
+    let stdout = child.stdout.take()?;
     let (bytes_tx, bytes_rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let _ = stdout.read_to_end(&mut bytes);
-        let _ = bytes_tx.send(bytes);
+        // One byte over tells too much output from output that just fits. Sending nothing makes the
+        // caller see a failure, and dropping the pipe ends a command that is still writing.
+        let _ = stdout.take(MAX_STDOUT_BYTES + 1).read_to_end(&mut bytes);
+        if bytes.len() as u64 <= MAX_STDOUT_BYTES {
+            let _ = bytes_tx.send(bytes);
+        }
     });
 
     let deadline = Instant::now() + timeout;
@@ -127,6 +135,16 @@ mod tests {
         .expect("git must not block on a full stdout pipe");
         assert!(output.status.success());
         assert_eq!(output.stdout.len(), 200_000);
+    }
+
+    #[test]
+    fn output_over_the_limit_is_refused_rather_than_cut_short() {
+        let dir = TempDir::new().unwrap();
+        let alias = format!("alias.big=!head -c {} /dev/zero", MAX_STDOUT_BYTES + 1);
+        let started = Instant::now();
+        let output = run_git_with_timeout(dir.path(), &["-c", &alias, "big"], TIMEOUT);
+        assert!(output.is_none());
+        assert!(started.elapsed() < TIMEOUT, "refused, not timed out");
     }
 
     #[test]
