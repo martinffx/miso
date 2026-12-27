@@ -10,7 +10,7 @@ Crate boundaries enforce the layers as crates are extracted; `miso-core` (`crate
 - `crates/ui/components/src/memo.rs` and `scroll_list.rs` import only `miso_core::identity`.
 - Composition root is `src/app.rs`; wire new cross-layer pieces there.
 
-Check before merging: `grep -rn "miso_ui" src/agent src/provider src/tool src/auth` should find nothing new. The UI crates cannot import a provider or the agent: their `Cargo.toml` does not list them, so keep it that way.
+Check before merging: `grep -rn "miso_ui" src/agent src/provider src/tool crates/provider` should find nothing new. The UI crates cannot import a provider or the agent: their `Cargo.toml` does not list them, so keep it that way.
 
 ## ADR index
 
