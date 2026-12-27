@@ -51,14 +51,9 @@ pub enum PromptFailure {
         reason: Rejection,
     },
     /// The answer to question `id` was not applied.
-    Answer {
-        id: QuestionId,
-        reason: Rejection,
-    },
-    PlanReview {
-        review_id: Uuid,
-        reason: Rejection,
-    },
+    Answer { id: QuestionId, reason: Rejection },
+    /// A refused decision or failed handoff leaves this version available for another choice.
+    PlanReview { review_id: Uuid, reason: String },
 }
 
 /// What settled in one drain.
@@ -134,7 +129,12 @@ impl PendingReplies {
                             }
                         }
                         Watched::PlanReview(review_id) => {
-                            if let Reply::Rejected { reason } = reply {
+                            let reason = match reply {
+                                Reply::Accepted { .. } => None,
+                                Reply::Rejected { reason } => Some(reason.to_string()),
+                                Reply::Failed { message } => Some(message),
+                            };
+                            if let Some(reason) = reason {
                                 settled
                                     .prompt_failures
                                     .push(PromptFailure::PlanReview { review_id, reason });

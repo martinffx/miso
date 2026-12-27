@@ -152,7 +152,7 @@ impl AgentStore {
         self.state.prompts = Prompts::default();
     }
 
-    /// Offers again each prompt a `Rejected` reply names: a refused decision or answer is no
+    /// Offers again each prompt a refusal or failed plan handoff names: a refused decision or answer is no
     /// longer sent, and a refused answer keeps the reason as its failure text.
     pub fn reopen_prompts(&mut self, failures: &[PromptFailure]) {
         let prompts = &mut self.state.prompts;

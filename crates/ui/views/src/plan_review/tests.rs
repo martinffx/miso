@@ -142,53 +142,70 @@ fn plan_review_refresh_resets_selection_and_scroll_and_requires_a_new_frame() {
 }
 
 #[test]
-fn plan_review_reopens_on_rejection_and_preserves_a_safe_retry() {
+fn plan_review_retries_the_same_draft_after_rejection_or_failed_startup() {
     use miso_core::protocol::Reply;
     use miso_core::types::event::Rejection;
 
-    let mut live = LiveFixture::new();
-    let mut commands = live.receiver();
-    let agent = Shared::new(live.store());
-    let session = pending();
-    publish(&mut live, &agent, &session);
-    let mut view = PlanReviewView::new(
-        agent.clone(),
-        Shared::<UiStore>::default(),
-        crate::prompt::system_clock(),
-    );
-    view.panel.set_dwell(std::time::Duration::ZERO);
-    draw(&mut view, 80);
-    press(&mut view, Key::Down);
-    press(&mut view, Key::Enter);
-    assert!(matches!(
-        commands.try_recv().unwrap(),
-        Action::PlanDecision {
-            decision: PlanDecision::BuildFresh,
-            ..
+    for (reply, expected) in [
+        (
+            Reply::Rejected {
+                reason: Rejection::NotWaiting,
+            },
+            Rejection::NotWaiting.to_string(),
+        ),
+        (
+            Reply::Failed {
+                message: "startup failed".into(),
+            },
+            "startup failed".to_owned(),
+        ),
+    ] {
+        let mut live = LiveFixture::new();
+        let mut commands = live.receiver();
+        let agent = Shared::new(live.store());
+        let session = pending();
+        publish(&mut live, &agent, &session);
+        let mut view = PlanReviewView::new(
+            agent.clone(),
+            Shared::<UiStore>::default(),
+            crate::prompt::system_clock(),
+        );
+        view.panel.set_dwell(std::time::Duration::ZERO);
+        draw(&mut view, 80);
+        press(&mut view, Key::Down);
+        press(&mut view, Key::Enter);
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            Action::PlanDecision {
+                decision: PlanDecision::BuildFresh,
+                ..
+            }
+        ));
+        draw(&mut view, 80);
+        press(&mut view, Key::Enter);
+        assert!(commands.try_recv().is_err());
+        commands.reply_to(commands.last_request_id().unwrap(), reply);
+        {
+            let mut store = agent.borrow_mut();
+            store.drain_inbound();
+            let failures = store.drain_replies().prompt_failures;
+            let [miso_ui_store::agent::PromptFailure::PlanReview { review_id, reason }] =
+                failures.as_slice()
+            else {
+                panic!("expected the failed decision, got {failures:?}");
+            };
+            assert_eq!(*review_id, session.plan_review().unwrap().review_id);
+            assert_eq!(reason, &expected);
+            store.reopen_prompts(&failures);
         }
-    ));
-    draw(&mut view, 80);
-    press(&mut view, Key::Enter);
-    assert!(commands.try_recv().is_err());
-    commands.reply_to(
-        commands.last_request_id().unwrap(),
-        Reply::Rejected {
-            reason: Rejection::NotWaiting,
-        },
-    );
-    {
-        let mut store = agent.borrow_mut();
-        store.drain_inbound();
-        let failures = store.drain_replies().prompt_failures;
-        store.reopen_prompts(&failures);
+        draw(&mut view, 80);
+        press(&mut view, Key::Enter);
+        assert!(matches!(
+            commands.try_recv().unwrap(),
+            Action::PlanDecision {
+                review_id, decision: PlanDecision::BuildFresh,
+                ..
+            } if review_id==session.plan_review().unwrap().review_id
+        ));
     }
-    draw(&mut view, 80);
-    press(&mut view, Key::Enter);
-    assert!(matches!(
-        commands.try_recv().unwrap(),
-        Action::PlanDecision {
-            decision: PlanDecision::BuildFresh,
-            ..
-        }
-    ));
 }
