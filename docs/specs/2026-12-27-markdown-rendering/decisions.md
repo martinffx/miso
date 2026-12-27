@@ -68,3 +68,10 @@ What the unattended run decided where `plan.json` or `design.md` left a gap or w
 - **Answer:** When the end of a piece closes a line comment, the rest of the line is drawn in its colour without being parsed.
 - **Why:** The grammar takes the end of a piece for the end of the line. A quote in the tail of a long comment then coloured the lines below as a string.
 - **Source:** Finish review round 1
+
+## f15: a link definition that no link uses is drawn as typed
+
+- **Answer:** `render` escapes the `[` of each unused definition before it draws.
+- **Why:** The user chose it, so that a line such as `[INFO]: started` does not vanish from an answer. Codex hides them.
+- **Known limits:** The parser reports only the first definition of a label. A repeat stays hidden when the label is in use, or after eight repeats with blank lines between them.
+- **Source:** the user, 2026-12-27
