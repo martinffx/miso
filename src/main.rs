@@ -1,3 +1,4 @@
+use miso::cli::LaunchOptions;
 use miso_session::StartupSessionMode;
 use std::sync::Mutex;
 use tracing_appender::non_blocking::WorkerGuard;
@@ -54,7 +55,7 @@ enum Launch {
     /// Miso as a Client of the Daemon, starting this Session.
     Client {
         start: StartupSessionMode,
-        yolo: bool,
+        options: LaunchOptions,
     },
     /// The Daemon, holding its instance lock.
     Daemon(miso_daemon::InstanceLock),
@@ -213,17 +214,17 @@ fn run() -> std::io::Result<()> {
     // The Daemon takes its instance lock before any other startup work, so a second one fails
     // before it parses the model cache, loads the config or resolves credentials.
     let plan = match &command {
-        miso::cli::Command::Run { yolo } => Plan::Launch(Launch::Client {
+        miso::cli::Command::Run(options) => Plan::Launch(Launch::Client {
             start: StartupSessionMode::New,
-            yolo: *yolo,
+            options: *options,
         }),
-        miso::cli::Command::Continue { yolo } => Plan::Launch(Launch::Client {
+        miso::cli::Command::Continue(options) => Plan::Launch(Launch::Client {
             start: StartupSessionMode::Continue,
-            yolo: *yolo,
+            options: *options,
         }),
-        miso::cli::Command::Resume { id, yolo } => Plan::Launch(Launch::Client {
+        miso::cli::Command::Resume { id, options } => Plan::Launch(Launch::Client {
             start: StartupSessionMode::Resume(*id),
-            yolo: *yolo,
+            options: *options,
         }),
         miso::cli::Command::Daemon => Plan::Launch(Launch::Daemon(
             miso_daemon::acquire_lock().inspect_err(|e| {
@@ -291,8 +292,8 @@ fn run() -> std::io::Result<()> {
     let lock = match launch {
         // Miso as a Client of the Daemon: the Daemon holds the credentials and runs the Session,
         // so nothing below (auth, provider, Agent) is needed.
-        Launch::Client { start, yolo } => {
-            return run_client(&config, &model_names, start, yolo, version);
+        Launch::Client { start, options } => {
+            return run_client(&config, &model_names, start, options, version);
         }
         // Nothing but ACP reaches stdout: the handshake needs no credential, and the Daemon is
         // started only when a thread opens or the editor lists Sessions.
@@ -365,7 +366,7 @@ fn run_client(
     config: &miso_core::config::Config,
     model_names: &miso_core::config::ModelNames,
     start: StartupSessionMode,
-    yolo: bool,
+    options: LaunchOptions,
     version: semver::Version,
 ) -> std::io::Result<()> {
     let cwd = launch_directory()?;
@@ -380,7 +381,7 @@ fn run_client(
                 config,
                 model_names,
                 start,
-                yolo,
+                options,
                 cwd,
                 env: miso_core::project::ClientEnv::capture(),
             },
@@ -488,7 +489,7 @@ mod tests {
     #[test]
     fn run_command_config_failures_remain_fatal() {
         let err = resolve_startup_config(
-            &miso::cli::Command::Run { yolo: false },
+            &miso::cli::Command::Run(LaunchOptions::default()),
             Err(miso_core::config::ConfigError::Validation(
                 "bad config".to_string(),
             )),
@@ -501,7 +502,7 @@ mod tests {
     #[test]
     fn continue_command_config_failures_remain_fatal() {
         let err = resolve_startup_config(
-            &miso::cli::Command::Continue { yolo: false },
+            &miso::cli::Command::Continue(LaunchOptions::default()),
             Err(miso_core::config::ConfigError::Validation(
                 "bad config".to_string(),
             )),
@@ -516,7 +517,7 @@ mod tests {
         let err = resolve_startup_config(
             &miso::cli::Command::Resume {
                 id: uuid::Uuid::new_v4(),
-                yolo: false,
+                options: LaunchOptions::default(),
             },
             Err(miso_core::config::ConfigError::Validation(
                 "bad config".to_string(),
@@ -586,7 +587,7 @@ mod tests {
         std::fs::write(&config_path, "mode = \"review\"\n").unwrap();
 
         let err = load_startup_config(
-            &miso::cli::Command::Run { yolo: false },
+            &miso::cli::Command::Run(LaunchOptions::default()),
             &config_path,
             &miso_core::config::ModelNames::default(),
         )

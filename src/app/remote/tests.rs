@@ -217,7 +217,10 @@ fn connect_yolo(
             config: &config,
             model_names,
             start,
-            yolo,
+            options: LaunchOptions {
+                yolo,
+                verbosity: None,
+            },
             cwd: cwd(),
             env: ClientEnv::from_vars([("MISO_CLIENT_MARK", "kept")]),
         },
@@ -256,6 +259,46 @@ fn each_start_opens_with_its_open_start_the_clients_directory_and_environment() 
         );
         // The store follows the Session the Snapshot carries.
         assert_eq!(app.store.select(Session::id), Some(daemon.session.id()));
+    }
+}
+
+#[test]
+fn launch_verbosity_overrides_the_clients_config_for_this_ui_only() {
+    use miso_core::view_state::Verbosity::{Normal, Quiet, Verbose};
+
+    for (saved, flag, expected) in [
+        (None, None, Normal),
+        (Some(Quiet), None, Quiet),
+        (Some(Verbose), Some(Quiet), Quiet),
+        (Some(Quiet), Some(Verbose), Verbose),
+    ] {
+        let daemon = FakeDaemon::start(|_, conn| {
+            conn.seat();
+            conn.hold();
+        });
+        let mut config = Config::default();
+        if let Some(level) = saved {
+            config.verbosity = level;
+        }
+        let app = ClientApp::connect(
+            daemon.target(),
+            ClientInputs {
+                theme: ThemeName::Default,
+                config: &config,
+                model_names: &ModelNames::default(),
+                start: StartupSessionMode::New,
+                options: LaunchOptions {
+                    yolo: false,
+                    verbosity: flag,
+                },
+                cwd: cwd(),
+                env: ClientEnv::from_vars([("MISO_CLIENT_MARK", "kept")]),
+            },
+        )
+        .unwrap();
+        assert_eq!(app.ui.selection_metadata.verbosity, expected);
+        assert_eq!(config.verbosity, saved.unwrap_or(Normal));
+        assert_eq!(daemon.calls().len(), 3);
     }
 }
 
