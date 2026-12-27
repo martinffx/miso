@@ -12,7 +12,7 @@ use miso_core::keymap::{Chord, KeyAction, Keymap};
 use miso_core::protocol::ProviderStatus;
 use miso_core::types::Session;
 use miso_core::view_state::{ExitConfirmation, Position, Verbosity};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -184,8 +184,19 @@ pub struct UiState {
     pub pending: Option<Pending>,
 }
 
+/// The defaults that cost something to build. `UiStore::dispatch` takes the state and so makes a
+/// default one, several times a frame.
+static DEFAULTS: LazyLock<(Arc<ProviderTable>, Arc<Keymap>, KeyHints)> = LazyLock::new(|| {
+    (
+        Arc::new(ProviderTable::built_in()),
+        Arc::new(Keymap::default()),
+        KeyHints::default(),
+    )
+});
+
 impl Default for UiState {
     fn default() -> Self {
+        let (provider_table, keymap, key_hints) = &*DEFAULTS;
         Self {
             display_mode: DisplayMode::default(),
             size: FALLBACK_TERMINAL_SIZE,
@@ -204,7 +215,7 @@ impl Default for UiState {
             transcript: TranscriptState::default(),
             copy: None,
             list_focus: false,
-            provider_table: Arc::new(ProviderTable::built_in()),
+            provider_table: provider_table.clone(),
             model_names: Arc::new(ModelNames::default()),
             config: None,
             config_opens: 0,
@@ -216,8 +227,8 @@ impl Default for UiState {
             project_servers_open: false,
             project_servers_opens: 0,
             picker: PickerRequests::default(),
-            keymap: Arc::new(Keymap::default()),
-            key_hints: KeyHints::default(),
+            keymap: keymap.clone(),
+            key_hints: key_hints.clone(),
             pending: None,
         }
     }
