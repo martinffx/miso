@@ -31,7 +31,7 @@ use miso_session::SharedReplies;
 use miso_tools::{SharedAdmission, ToolRegistry};
 pub(crate) use state::ChildHandoff;
 pub(crate) use state::HandedBack;
-use state::{ActiveChild, Settled, SubagentState, deliver_child_command};
+use state::{ActiveChild, Settled, SubagentState, deliver_child_command, settled_reply};
 use std::collections::HashMap;
 #[cfg(any(test, feature = "test-support"))]
 use std::future::Future;
@@ -178,6 +178,7 @@ enum Request {
     Spawn(SpawnRequest, Box<LaunchContext>, Reply<SpawnReceipt>),
     Stop(Uuid, Reply<StopStatus>),
     Command(Uuid, Box<Command>, Reply<ChildCommand>),
+    SettledReply(Uuid, RequestId, Reply<Option<miso_core::protocol::Reply>>),
     Update(CoordinatorUpdate, Reply<()>),
     Drain {
         close: bool,
@@ -331,6 +332,20 @@ impl SubagentCoordinator {
         self.handle
             .tx
             .send(Request::Command(id, Box::new(command), tx))
+            .map_err(|_| closed())?;
+        rx.await.map_err(|_| closed())?
+    }
+    /// The reply child `id` already gave `request_id`, if any. Unlike `command`, never hands the
+    /// child anything to act on.
+    pub(crate) async fn settled_reply(
+        &self,
+        id: Uuid,
+        request_id: RequestId,
+    ) -> Result<Option<miso_core::protocol::Reply>, AgentError> {
+        let (tx, rx) = oneshot::channel();
+        self.handle
+            .tx
+            .send(Request::SettledReply(id, request_id, tx))
             .map_err(|_| closed())?;
         rx.await.map_err(|_| closed())?
     }
@@ -615,6 +630,9 @@ async fn coordinate<P: Provider + Send + Sync + 'static>(
                     };
                     let outcome = deliver_child_command(&states, id, *command, &client_reply);
                     let _ = reply.send(Ok(outcome));
+                }
+                Some(Request::SettledReply(id, request_id, reply)) => {
+                    let _ = reply.send(Ok(settled_reply(&states, id, request_id)));
                 }
                 Some(Request::Update(update, reply)) => {
                     let mut next = (*wiring.config).clone();

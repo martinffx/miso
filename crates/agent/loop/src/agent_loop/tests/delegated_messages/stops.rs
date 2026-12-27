@@ -44,6 +44,28 @@ async fn a_stop_that_reaches_a_running_subagent_is_recorded_once_and_does_not_wa
 }
 
 #[tokio::test]
+async fn a_retried_stop_queued_behind_the_shutdown_gets_the_subagents_reply_again() {
+    let mut rig = Rig::start(Setup::default());
+    let child = rig.spawn("general").await;
+    let stop = stop_of(&mut rig, child).await;
+    let (id, answer) = rig.request(child, stop.clone());
+    let answer = reply(answer).await;
+    assert!(matches!(answer, Reply::Accepted { .. }), "{answer:?}");
+
+    // Nothing awaits in between, so the loop finds both queued and stops at the first.
+    rig.commands.send_command(Command::Shutdown).unwrap();
+    let again = rig.request_as(id, child, stop);
+
+    assert_eq!(reply(again).await, answer);
+    rig.open.send_replace(true);
+    tokio::time::timeout(WAIT, rig.run)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
 async fn a_stop_to_an_idle_subagent_records_nothing() {
     let mut rig = Rig::start(Setup {
         child_answers: true,

@@ -54,7 +54,7 @@ pub use root_close::RootClose;
 #[cfg(test)]
 use root_subagents::forward_child_event;
 use root_subagents::{
-    ChildSignal, RootSubagents, Routed, answer_drained, drain_children, forward_and_wake,
+    ChildSignal, RootSubagents, Routed, answer_drained_command, drain_children, forward_and_wake,
     route_command,
 };
 use rule_changes::{SessionRuleChange, activate_session_rules, apply_session_rule_change};
@@ -441,7 +441,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     live.finish_request();
     // The loop no longer polls its command channel: a command sent from here on must be refused
     // rather than queued for a task that will never read it. A same-id retry is still answered
-    // from the shared index the child wrote; anything else is `NotWaiting`.
+    // from the index of the Session that settled it; anything else is `NotWaiting`.
     if let Some(handoff) = &handoff {
         handoff
             .servicing
@@ -453,7 +453,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     // empty and drop a request the sender was told was queued. `recv` returns every value already
     // committed to the channel before it reports the end.
     while let Some(command) = command_rx.recv().await {
-        answer_drained(command, &live, handoff.as_ref());
+        answer_drained_command(command, &live, role.root_subagents_mut(), handoff.as_ref()).await;
     }
 
     // Both cleanup steps must run even if one fails, and neither may replace `result`:
@@ -587,8 +587,8 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             changed = write_failures.changed() => {
                 if changed.is_ok() {
                     let failure = write_failures.borrow_and_update().clone();
-                    if let Some((_, _, message)) = failure {
-                        live.report_background_write_failure(&message);
+                    if let Some((generation, _, message)) = failure {
+                        live.report_background_write_failure(generation, &message);
                     }
                 }
                 Next::Continue

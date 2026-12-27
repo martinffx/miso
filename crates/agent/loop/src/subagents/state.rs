@@ -2,7 +2,7 @@
 
 use super::ChildCommand;
 use crate::command::Command;
-use miso_core::protocol::{Action, Message, ReplySender};
+use miso_core::protocol::{Action, Message, Reply, ReplySender, RequestId};
 use miso_core::types::RunOutcome;
 use miso_session::SharedReplies;
 use std::collections::HashMap;
@@ -93,6 +93,19 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The reply a child gave a request it settled, whichever side of exit the child is on.
+pub(super) fn settled_reply(
+    states: &HashMap<Uuid, SubagentState>,
+    id: Uuid,
+    request_id: RequestId,
+) -> Option<Reply> {
+    indexed_reply(states.get(&id)?.replies(), request_id)
+}
+
+fn indexed_reply(replies: &SharedReplies, request_id: RequestId) -> Option<Reply> {
+    lock(replies).get(&request_id).cloned()
+}
+
 /// Answers a command addressed to Subagent `id`: replays a settled reply, hands the command to a
 /// serving child, or refuses it. A request settled while this function is looking (before the
 /// servicing flag is cleared, or before the queue send fails) is re-read from the shared index and
@@ -112,8 +125,7 @@ pub(super) fn deliver_child_command(
     let Some(state) = states.get(&id) else {
         return ChildCommand::Unknown;
     };
-    let indexed_reply = |replies: &SharedReplies| lock(replies).get(&request_id).cloned();
-    let replay_or_refuse = |replies: &SharedReplies| match indexed_reply(replies) {
+    let replay_or_refuse = |replies: &SharedReplies| match indexed_reply(replies, request_id) {
         Some(original) => {
             client_reply.send(original);
             ChildCommand::Delivered
@@ -122,7 +134,7 @@ pub(super) fn deliver_child_command(
     };
     // A retry of a request the child already settled is answered with the original reply,
     // whichever side of exit the child is on. The child wrote it into this index as it settled it.
-    if let Some(original) = indexed_reply(state.replies()) {
+    if let Some(original) = indexed_reply(state.replies(), request_id) {
         client_reply.send(original);
         return ChildCommand::Delivered;
     }

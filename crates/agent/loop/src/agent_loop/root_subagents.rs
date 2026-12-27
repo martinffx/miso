@@ -420,6 +420,32 @@ fn not_waiting(is_decision: bool, is_cancel: bool) -> Rejection {
     }
 }
 
+/// Answers a command drained at the loop's end. A request a Subagent already settled gets the
+/// Subagent's reply again: main's own index does not have it. Any other goes to `answer_drained`,
+/// and so does user input to a Subagent, which main's own index answers.
+pub(super) async fn answer_drained_command(
+    command: Command,
+    live: &LiveSession,
+    subagents: Option<&mut RootSubagents>,
+    handoff: Option<&ChildHandoff>,
+) {
+    if let Some(children) = subagents
+        && let Command::Request {
+            request_id,
+            session_id,
+            reply,
+            action,
+        } = &command
+        && *session_id != live.session().id()
+        && UserInput::of(action).is_none()
+        && let Ok(Some(settled)) = children.owner.settled_reply(*session_id, *request_id).await
+    {
+        reply.clone().send(settled);
+        return;
+    }
+    answer_drained(command, live, handoff);
+}
+
 /// Answers a command the loop received after it stopped polling its channel, so it is not dropped
 /// without a reply. A request the child already settled (or the root's own index holds) is replayed;
 /// an unsettled one gets the same refusal `route_command` gives a stopped child, and that refusal is

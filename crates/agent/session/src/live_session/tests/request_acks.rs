@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::session_store::log::LogError;
-use miso_core::protocol::{Reply, ReplySender};
+use miso_core::protocol::{Outcome, Reply, ReplySender};
 use miso_core::types::event::Rejection;
 use std::os::unix::fs::PermissionsExt;
 
@@ -83,12 +83,12 @@ async fn a_background_write_failure_is_reported_without_a_further_append() {
     // The background write fails.
     assert!(live.flush().await.is_err(), "the writer failed");
     watcher.changed().await.unwrap();
-    let (_, failed_session, message) = watcher
+    let (generation, failed_session, message) = watcher
         .borrow_and_update()
         .clone()
         .expect("the writer reported its failure");
     assert_eq!(failed_session, id);
-    live.report_background_write_failure(&message);
+    live.report_background_write_failure(generation, &message);
 
     let error = live.session().live().error().cloned().expect("reported");
     assert!(
@@ -218,4 +218,126 @@ fn a_new_log_refuses_a_file_that_already_holds_lines() {
     assert!(live.commit(draft).is_err());
     assert_eq!(log_lines(&store, id).len(), before);
     assert_eq!(std::fs::read(store.log_path(id)).unwrap(), bytes);
+}
+
+/// Rejects a root's only turn and acknowledges its restoration, which deletes the log. Returns
+/// the id and reply of the request that made the turn, answered while the log still existed.
+async fn answer_a_request_then_delete_its_log(live: &mut LiveSession) -> (Uuid, Reply) {
+    let request_id = Uuid::new_v4();
+    let (reply, replied) = ReplySender::channel();
+    assert!(live.begin_request(request_id, reply));
+    let turn = live.change(|draft| {
+        draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("@missing.txt")))
+            .unwrap()
+    });
+    live.record_outcome(Outcome::UserTurn);
+    live.finish_request();
+    live.change(|draft| draft.apply_decider(|s| s.reject_user_turn(turn)).unwrap());
+    let id = live.session().id();
+    live.acknowledge_restorations(id, &[turn]).await.unwrap();
+    assert!(!live.store().log_path(id).exists(), "the log is deleted");
+    (request_id, replied.await.unwrap())
+}
+
+#[tokio::test]
+async fn a_retry_of_a_request_whose_log_was_deleted_names_no_line_of_the_next_log() {
+    let (_dir, mut live) = new_live();
+    let (request_id, original) = answer_a_request_then_delete_its_log(&mut live).await;
+    let Reply::Accepted { seqs, outcome } = original else {
+        panic!("{original:?}");
+    };
+    assert!(!seqs.is_empty());
+    live.change(|draft| add_finished_user_turn(draft, "again"));
+    let turns = live.session().turns().len();
+
+    let (retry, retried) = ReplySender::channel();
+    assert!(!live.begin_request(request_id, retry), "a retry is not run");
+
+    let retried = retried.await.unwrap();
+    let Reply::Accepted {
+        seqs: retried_seqs,
+        outcome: retried_outcome,
+    } = retried
+    else {
+        panic!("{retried:?}");
+    };
+    assert!(retried_seqs.is_empty(), "{retried_seqs:?}");
+    assert_eq!(outcome, Some(Outcome::UserTurn));
+    assert_eq!(retried_outcome, outcome);
+    assert_eq!(live.session().turns().len(), turns);
+}
+
+#[tokio::test]
+async fn a_retry_still_names_its_lines_when_the_log_could_not_be_removed() {
+    let (_dir, mut live) = new_live();
+    let request_id = Uuid::new_v4();
+    let (reply, replied) = ReplySender::channel();
+    assert!(live.begin_request(request_id, reply));
+    live.change(|draft| add_finished_user_turn(draft, "one"));
+    live.finish_request();
+    let original = replied.await.unwrap();
+    live.flush().await.unwrap();
+    live.edit_for_test(|session| *session = Session::default());
+    let path = live.store().log_path(live.session().id());
+    let dir = path.parent().unwrap();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let mut draft = live.draft();
+    draft.set_model("openai/a/b".parse().unwrap());
+    let removed = live.commit(draft);
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(removed, Err(LogError::Io(_))), "{removed:?}");
+
+    let (retry, retried) = ReplySender::channel();
+    assert!(!live.begin_request(request_id, retry), "a retry is not run");
+
+    assert_eq!(retried.await.unwrap(), original);
+}
+
+#[tokio::test]
+async fn only_the_open_logs_background_failure_marks_the_session_unsaved() {
+    let (_dir, mut live) = new_live();
+    answer_a_request_then_delete_its_log(&mut live).await;
+    let deleted = 1;
+
+    live.report_background_write_failure(deleted, "late");
+    assert!(live.session().live().error().is_none(), "no log is open");
+
+    live.change(|draft| add_finished_user_turn(draft, "again"));
+    live.report_background_write_failure(deleted, "late");
+    assert!(
+        live.session().live().error().is_none(),
+        "a newer log is open"
+    );
+
+    let mut watcher = live.failure_watcher();
+    live.log_for_test().fail_write_after_for_test(0);
+    live.change(|draft| add_finished_user_turn(draft, "lost"));
+    assert!(live.flush().await.is_err(), "the writer failed");
+    watcher.changed().await.unwrap();
+    let (generation, _, message) = watcher.borrow_and_update().clone().unwrap();
+    live.report_background_write_failure(generation, &message);
+    assert!(live.session().live().error().is_some());
+}
+
+/// The error is told once per log, not once per Session.
+#[tokio::test]
+async fn a_failure_is_told_again_for_the_log_that_follows_a_deleted_one() {
+    let (_dir, mut live) = new_live();
+    let id = live.session().id();
+    let turn = live.change(|draft| {
+        draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("@missing.txt")))
+            .unwrap()
+    });
+    live.change(|draft| draft.apply_decider(|s| s.reject_user_turn(turn)).unwrap());
+    live.report_background_write_failure(1, "first");
+    assert!(live.session().live().error().is_some());
+    live.acknowledge_restorations(id, &[turn]).await.unwrap();
+    live.change(|draft| draft.emit(miso_core::types::LiveChange::Error(None)));
+
+    live.change(|draft| add_finished_user_turn(draft, "again"));
+    live.report_background_write_failure(2, "second");
+
+    assert!(live.session().live().error().is_some());
 }
