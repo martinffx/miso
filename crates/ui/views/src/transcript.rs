@@ -509,6 +509,8 @@ impl Component for Transcript {
 
 impl AppComponent<UiMsg, NoUserEvent> for Transcript {
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
+        // Several key events can cycle back to the same level before the next draw.
+        self.reset_detail();
         self.settle_mode();
         if matches!(ev, Event::Keyboard(_) | Event::Paste(_)) {
             if self.screen().keys == Keys::Transcript

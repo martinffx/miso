@@ -29,3 +29,9 @@
 - **Answer** — Add a test to `crates/ui/views/src/transcript/tests.rs` that advances time while a Subagent shell runs.
 - **Why** — Component tests supply their own clock. Only the View chooses which clock the child receives.
 - **Source** — `feat/verbose-quite`, batch 2.
+
+## T7 — A full cycle can happen between frames
+
+- **Answer** — Check for level changes on Transcript events as well as draw and exit. Document when opening detail holds a view at the bottom.
+- **Why** — The Runtime batches input. Three Ctrl+O presses before a draw return to the original level and can leave both panes open.
+- **Source** — `feat/verbose-quite`, batch 2 review.
