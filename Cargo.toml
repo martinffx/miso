@@ -18,7 +18,6 @@ edition = "2024"
 license = "MIT"
 repository = "https://github.com/martinffx/miso"
 
-# For the miso-* crates. The root package does not inherit these yet.
 [workspace.lints.clippy]
 mod_module_files = "warn"
 
@@ -31,52 +30,38 @@ ratatui = { version = "0.30", features = ["scrolling-regions", "unstable-rendere
 tokio = { version = "1.44", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 
 # Shared
-serde = { version = "1.0", features = ["derive", "rc"] }
-chrono = { version = "0.4", features = ["serde"] }
 rpassword = "7.3"
-
-futures = "0.3"
-serde_json = { version = "1.0", features = ["raw_value"] }
-thiserror = "2.0"
-tempfile = "3.14"
-url = "2.5"
 uuid = { version = "1.15", features = ["v4", "serde"] }
 
 # UI / tracing
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
-libc = "0.2"
-imbl = { version = "7", features = ["serde"] }
 semver = { version = "1", features = ["serde"] }
 miso-acp = { path = "crates/daemon/acp" }
-miso-agent = { path = "crates/agent/loop" }
 miso-client = { path = "crates/daemon/client" }
 miso-core = { path = "crates/core" }
 miso-daemon = { path = "crates/daemon/server" }
-miso-provider-claude = { path = "crates/provider/claude" }
 miso-provider-http = { path = "crates/provider/http" }
 miso-session = { path = "crates/agent/session" }
 miso-tools = { path = "crates/agent/tools" }
 miso-ui = { path = "crates/ui/app" }
 miso-ui-store = { path = "crates/ui/store" }
-agent-client-protocol = { version = "=5.9.0", features = ["stdio"] }
 
 [dev-dependencies]
-wiremock = "0.6"
+chrono = { version = "0.4", features = ["serde"] }
+libc = "0.2"
+serde_json = { version = "1.0", features = ["raw_value"] }
+tempfile = "3.14"
 toml = "1.2"
-miso-agent = { path = "crates/agent/loop", features = ["test-support"] }
 miso-client = { path = "crates/daemon/client", features = ["test-support"] }
 miso-core = { path = "crates/core", features = ["test-support"] }
-miso-provider-claude = { path = "crates/provider/claude", features = ["test-support"] }
-miso-provider-http = { path = "crates/provider/http", features = ["test-support"] }
 miso-session = { path = "crates/agent/session", features = ["test-support"] }
-miso-tools = { path = "crates/agent/tools", features = ["test-support"] }
 miso-ui-store = { path = "crates/ui/store", features = ["test-support"] }
 tokio = { version = "1.44", features = ["test-util"] }
 
-[lints.clippy]
-mod_module_files = "warn"
+[lints]
+workspace = true
 
 [profile.release]
 codegen-units = 1

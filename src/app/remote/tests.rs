@@ -8,16 +8,16 @@
 // `ClientApp::run` can end without a terminal.
 
 use super::*;
-use crate::agent::todo::{TodoItem, TodoStatus};
-use crate::agent::types::event::{SessionEvent, SessionField};
-use crate::agent::types::{LiveChange, Session};
-use crate::client::Launcher;
-use crate::config::{ProviderId, ProviderTable};
-use crate::protocol::test_build_id;
-use crate::protocol::{
+use miso_client::Launcher;
+use miso_client::test_build_id;
+use miso_client::{
     Catalogs, HelloResult, Incoming, Opened, RpcError, ServerError, ServerMessage, ServerResult,
     Snapshot, Update,
 };
+use miso_core::config::{ProviderId, ProviderTable};
+use miso_core::todo::{TodoItem, TodoStatus};
+use miso_core::types::event::{SessionEvent, SessionField};
+use miso_core::types::{LiveChange, Session};
 use miso_ui_store::agent::mode;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -75,7 +75,7 @@ impl Conn {
             open.id,
             ServerResult::Opened(Opened {
                 session_id: self.session.id(),
-                origin: crate::session_store::test_origin(),
+                origin: miso_session::test_origin(),
                 catalogs: Box::new(self.catalogs.clone()),
             }),
         ));
@@ -313,7 +313,7 @@ fn the_banner_shows_the_opened_sessions_workspace_root_not_the_clients_directory
 
     assert_eq!(
         app.ui.selection_metadata.current_working_directory,
-        crate::session_store::test_origin()
+        miso_session::test_origin()
             .workspace_root()
             .display()
             .to_string()
@@ -338,29 +338,29 @@ fn the_banner_and_pickers_show_the_daemons_catalogs_for_the_session() {
     )
     .unwrap();
     let catalogs = Catalogs {
-        agents: crate::agent::definitions::AgentCatalog::load(
+        agents: miso_core::definitions::AgentCatalog::load(
             &root.path().join("miso.toml"),
             root.path(),
-            &crate::config::ProviderTable::built_in(),
+            &miso_core::config::ProviderTable::built_in(),
         ),
-        skills: crate::skills::SkillCatalog::discover(
+        skills: miso_core::skills::SkillCatalog::discover(
             None,
             root.path(),
             None,
-            &crate::config::ToolLimits::default(),
+            &miso_core::config::ToolLimits::default(),
         ),
-        modes: vec![crate::prompt::ModeCatalogEntry::new("audit", "Audit")],
-        mode_diagnostics: vec![crate::prompt::PromptDiagnostic {
+        modes: vec![miso_core::prompt::ModeCatalogEntry::new("audit", "Audit")],
+        mode_diagnostics: vec![miso_core::prompt::PromptDiagnostic {
             path: "/daemon/prompts/broken.md".into(),
             message: "unreadable".into(),
         }],
-        permissions: crate::agent::shell_permissions::PermissionsOverview::new(
+        permissions: miso_core::shell_permissions::PermissionsOverview::new(
             &["cargo test *".to_owned()],
             "/daemon/miso.toml".into(),
             vec!["/daemon/data".into()],
         ),
         model: "openai/daemon-model".parse().unwrap(),
-        sandbox: crate::protocol::SandboxStatus::On(crate::protocol::SandboxBackend::Seatbelt),
+        sandbox: miso_client::SandboxStatus::On(miso_client::SandboxBackend::Seatbelt),
     };
     let daemon = FakeDaemon::serving(catalogs, |_, conn| {
         conn.seat();
@@ -386,7 +386,7 @@ fn the_banner_and_pickers_show_the_daemons_catalogs_for_the_session() {
     assert!(app.ui.catalog.get("auditor").is_some());
     assert_eq!(
         shown.sandbox,
-        crate::protocol::SandboxStatus::On(crate::protocol::SandboxBackend::Seatbelt)
+        miso_client::SandboxStatus::On(miso_client::SandboxBackend::Seatbelt)
     );
     assert_eq!(shown.load_warnings.len(), 1);
     assert_eq!(shown.load_warnings[0].kind, "Mode prompt");
@@ -532,12 +532,12 @@ fn a_miso_below_the_daemons_minimum_fails_startup_with_the_reason() {
 fn with_a_turn(session: &mut Session) {
     session
         .turns_mut_for_test()
-        .push(crate::agent::types::Turn::User(
-            crate::agent::types::UserTurn::for_test(
+        .push(miso_core::types::Turn::User(
+            miso_core::types::UserTurn::for_test(
                 uuid::Uuid::new_v4(),
                 chrono::Utc::now(),
                 &["hi"],
-                crate::agent::types::UserTurnStatus::Done,
+                miso_core::types::UserTurnStatus::Done,
             ),
         ));
 }

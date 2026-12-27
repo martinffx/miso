@@ -1,5 +1,5 @@
-use crate::config::{ProviderId, ProviderKind, ProviderTable};
 use clap::{ArgGroup, Parser, Subcommand};
+use miso_core::config::{ProviderId, ProviderKind, ProviderTable};
 use std::ffi::OsString;
 use std::path::Path;
 use uuid::Uuid;
@@ -140,32 +140,32 @@ where
 pub fn run_openrouter_auth_command<P, F>(
     auth_path: P,
     prompt_for_api_key: F,
-) -> Result<(), crate::auth::AuthError>
+) -> Result<(), miso_provider_http::AuthError>
 where
     P: AsRef<Path>,
-    F: FnOnce() -> Result<String, crate::auth::AuthError>,
+    F: FnOnce() -> Result<String, miso_provider_http::AuthError>,
 {
     let key = prompt_for_api_key()?;
-    crate::auth::store_openrouter_api_key(auth_path, key)?;
+    miso_provider_http::store_openrouter_api_key(auth_path, key)?;
     Ok(())
 }
 
 pub fn run_openai_auth_command<P, F>(
     auth_path: P,
     authorize: F,
-) -> Result<(), crate::auth::AuthError>
+) -> Result<(), miso_provider_http::AuthError>
 where
     P: AsRef<Path>,
-    F: FnOnce(&Path) -> Result<(), crate::auth::AuthError>,
+    F: FnOnce(&Path) -> Result<(), miso_provider_http::AuthError>,
 {
     authorize(auth_path.as_ref())?;
     Ok(())
 }
 
-pub fn prompt_for_openrouter_api_key() -> Result<String, crate::auth::AuthError> {
+pub fn prompt_for_openrouter_api_key() -> Result<String, miso_provider_http::AuthError> {
     rpassword::prompt_password("OpenRouter API key: ")
         .map(|api_key| api_key.trim().to_string())
-        .map_err(|err| crate::auth::AuthError::Read("<stdin>".into(), err))
+        .map_err(|err| miso_provider_http::AuthError::Read("<stdin>".into(), err))
 }
 
 /// The Daemon keeps the credentials it resolved until it exits, so after they change it is shut
@@ -180,7 +180,7 @@ pub fn restart_daemon_for_new_credentials(version: semver::Version) -> std::io::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::auth::SecretValue;
+    use miso_provider_http::SecretValue;
     use uuid::Uuid;
 
     #[test]
@@ -380,10 +380,10 @@ mod tests {
 
         run_openrouter_auth_command(&path, || Ok("sk-or-123".to_string())).unwrap();
 
-        let store = crate::auth::AuthStore::load_from(&path).unwrap();
+        let store = miso_provider_http::AuthStore::load_from(&path).unwrap();
         assert_eq!(
-            store.get(crate::auth::OPENROUTER_PROVIDER),
-            Some(&crate::auth::AuthRecord::ApiKey {
+            store.get(miso_core::config::OPENROUTER_PROVIDER),
+            Some(&miso_provider_http::AuthRecord::ApiKey {
                 key: SecretValue::from("sk-or-123"),
             })
         );
@@ -396,10 +396,10 @@ mod tests {
 
         run_openrouter_auth_command(&path, || Ok("sk-or-456".to_string())).unwrap();
 
-        let store = crate::auth::AuthStore::load_from(&path).unwrap();
+        let store = miso_provider_http::AuthStore::load_from(&path).unwrap();
         assert_eq!(
-            store.get(crate::auth::OPENROUTER_PROVIDER),
-            Some(&crate::auth::AuthRecord::ApiKey {
+            store.get(miso_core::config::OPENROUTER_PROVIDER),
+            Some(&miso_provider_http::AuthRecord::ApiKey {
                 key: SecretValue::from("sk-or-456"),
             })
         );
@@ -421,7 +421,7 @@ mod tests {
         let path = dir.path().join("auth.json");
 
         run_openai_auth_command(&path, |auth_path| {
-            crate::auth::store_openai_oauth_record(
+            miso_provider_http::store_openai_oauth_record(
                 auth_path,
                 "access-token".to_string(),
                 "refresh-token".to_string(),
@@ -431,10 +431,10 @@ mod tests {
         })
         .unwrap();
 
-        let store = crate::auth::AuthStore::load_from(&path).unwrap();
+        let store = miso_provider_http::AuthStore::load_from(&path).unwrap();
         assert_eq!(
-            store.get(crate::auth::OPENAI_OAUTH_PROVIDER),
-            Some(&crate::auth::AuthRecord::OAuth {
+            store.get(miso_core::config::OPENAI_OAUTH_PROVIDER),
+            Some(&miso_provider_http::AuthRecord::OAuth {
                 access: SecretValue::from("access-token"),
                 refresh: SecretValue::from("refresh-token"),
                 expires: 42,

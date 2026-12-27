@@ -21,25 +21,25 @@ use tempfile::TempDir;
 use uuid::Uuid;
 
 /// How long any wait lasts before the test fails. Waits poll; they never sleep this long.
-pub const WAIT: Duration = Duration::from_secs(20);
+pub(crate) const WAIT: Duration = Duration::from_secs(20);
 const POLL: Duration = Duration::from_millis(20);
 
 /// A throwaway user: runtime, state, config, cache and home directories, and a workspace to open
 /// Sessions in, so nothing touches the real ones. Dropping it removes them.
-pub struct Home {
+pub(crate) struct Home {
     _dir: TempDir,
     run: PathBuf,
     state: PathBuf,
     config: PathBuf,
     cache: PathBuf,
     home: PathBuf,
-    pub workspace: PathBuf,
+    pub(crate) workspace: PathBuf,
     /// Every daemon's provider calls go here and hang, so no test reaches the network.
-    pub proxy: HungProxy,
+    pub(crate) proxy: HungProxy,
 }
 
 impl Home {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         // Under /tmp, not $TMPDIR: a Unix socket path is limited to about 100 bytes.
         let dir = tempfile::Builder::new()
             .prefix("md")
@@ -82,19 +82,19 @@ impl Home {
         }
     }
 
-    pub fn diagnostics(&self) -> Diagnostics {
+    pub(crate) fn diagnostics(&self) -> Diagnostics {
         Diagnostics(vec![
             self.home.join("daemon.stderr"),
             self.state.join("miso").join("miso.log"),
         ])
     }
 
-    pub fn socket(&self) -> PathBuf {
+    pub(crate) fn socket(&self) -> PathBuf {
         self.run.join("miso").join("daemon.sock")
     }
 
     /// The `miso` binary with this home's isolated environment, run from the workspace.
-    pub fn miso_command(&self) -> Command {
+    pub(crate) fn miso_command(&self) -> Command {
         let proxy = self.proxy.url();
         let mut command = Command::new(env!("CARGO_BIN_EXE_miso"));
         command
@@ -113,7 +113,7 @@ impl Home {
     }
 
     /// This home's `auth.json`, where `miso auth` looks for it without `XDG_DATA_HOME`.
-    pub fn auth_file(&self) -> PathBuf {
+    pub(crate) fn auth_file(&self) -> PathBuf {
         let data = if cfg!(target_os = "macos") {
             self.home.join("Library").join("Application Support")
         } else {
@@ -123,7 +123,7 @@ impl Home {
     }
 
     /// Writes `contents` as this home's `auth.json`.
-    pub fn write_auth_file(&self, contents: &str) {
+    pub(crate) fn write_auth_file(&self, contents: &str) {
         let file = self.auth_file();
         std::fs::create_dir_all(file.parent().expect("a parent"))
             .expect("create the auth directory");
@@ -131,7 +131,7 @@ impl Home {
     }
 
     /// Adds `text`, TOML tables, to the end of this home's `miso.toml`.
-    pub fn append_config(&self, text: &str) {
+    pub(crate) fn append_config(&self, text: &str) {
         let path = self.config.join("miso").join("miso.toml");
         let mut file = std::fs::OpenOptions::new()
             .append(true)
@@ -141,17 +141,17 @@ impl Home {
     }
 
     /// A directory of this home's own, for the files a test writes.
-    pub fn scratch(&self) -> &Path {
+    pub(crate) fn scratch(&self) -> &Path {
         &self.home
     }
 
     /// Starts `miso daemon` in the foreground on this home.
-    pub fn spawn_daemon(&self) -> Daemon {
+    pub(crate) fn spawn_daemon(&self) -> Daemon {
         self.spawn(self.miso_command())
     }
 
     /// `spawn_daemon` for a user with no login and no API key.
-    pub fn spawn_daemon_without_credentials(&self) -> Daemon {
+    pub(crate) fn spawn_daemon_without_credentials(&self) -> Daemon {
         let mut command = self.miso_command();
         command.env_remove("OPENAI_API_KEY");
         self.spawn(command)
@@ -175,7 +175,7 @@ impl Home {
     }
 
     /// A Client that waits for the daemon to listen, then says hello.
-    pub fn client(&self) -> Conn {
+    pub(crate) fn client(&self) -> Conn {
         let mut conn = Conn::connect_when_up(&self.socket(), &self.diagnostics());
         conn.hello();
         conn
@@ -188,34 +188,34 @@ impl Home {
 }
 
 /// A running `miso daemon`, killed when it drops so no test leaves one behind.
-pub struct Daemon {
+pub(crate) struct Daemon {
     child: Child,
     diagnostics: Diagnostics,
 }
 
 impl Daemon {
-    pub fn pid(&self) -> u32 {
+    pub(crate) fn pid(&self) -> u32 {
         self.child.id()
     }
 
     /// Its exit status, if it has exited.
-    pub fn exited(&mut self) -> Option<ExitStatus> {
+    pub(crate) fn exited(&mut self) -> Option<ExitStatus> {
         self.child.try_wait().expect("try_wait")
     }
 
     /// Waits for it to exit, up to `WAIT`.
-    pub fn wait_exit(&mut self) -> ExitStatus {
+    pub(crate) fn wait_exit(&mut self) -> ExitStatus {
         let diagnostics = self.diagnostics.clone();
         eventually_with("the daemon exits", Some(&diagnostics), || self.exited())
     }
 
     /// Stops it as a crash would: SIGTERM, which it does not drain for.
-    pub fn terminate(&mut self) -> ExitStatus {
+    pub(crate) fn terminate(&mut self) -> ExitStatus {
         self.signal(libc::SIGTERM)
     }
 
     /// Stops it as Ctrl-C does on a foreground Daemon.
-    pub fn interrupt(&mut self) -> ExitStatus {
+    pub(crate) fn interrupt(&mut self) -> ExitStatus {
         self.signal(libc::SIGINT)
     }
 
@@ -237,10 +237,10 @@ impl Drop for Daemon {
 /// Where a daemon's own account of itself goes: its stderr and its `miso.log`. A failed wait
 /// quotes the tail of both.
 #[derive(Clone)]
-pub struct Diagnostics(Vec<PathBuf>);
+pub(crate) struct Diagnostics(Vec<PathBuf>);
 
 impl Diagnostics {
-    pub fn tail(&self) -> String {
+    pub(crate) fn tail(&self) -> String {
         self.0
             .iter()
             .map(|path| {
@@ -255,12 +255,12 @@ impl Diagnostics {
 }
 
 /// Polls `probe` until it returns `Some`, failing after `WAIT`.
-pub fn eventually<T>(what: &str, probe: impl FnMut() -> Option<T>) -> T {
+pub(crate) fn eventually<T>(what: &str, probe: impl FnMut() -> Option<T>) -> T {
     eventually_with(what, None, probe)
 }
 
 /// `eventually`, quoting `diagnostics` when it times out.
-pub fn eventually_with<T>(
+pub(crate) fn eventually_with<T>(
     what: &str,
     diagnostics: Option<&Diagnostics>,
     mut probe: impl FnMut() -> Option<T>,
@@ -281,7 +281,7 @@ pub fn eventually_with<T>(
 
 /// One connection to the daemon. Notifications that arrive while a response is awaited are kept
 /// in `updates`, in order.
-pub struct Conn {
+pub(crate) struct Conn {
     writer: UnixStream,
     reader: BufReader<UnixStream>,
     updates: VecDeque<Value>,
@@ -291,10 +291,10 @@ pub struct Conn {
     version: Option<String>,
 }
 
-pub type Response = Result<Value, Value>;
+pub(crate) type Response = Result<Value, Value>;
 
 impl Conn {
-    pub fn connect(socket: &Path) -> io::Result<Self> {
+    pub(crate) fn connect(socket: &Path) -> io::Result<Self> {
         let writer = UnixStream::connect(socket)?;
         writer.set_read_timeout(Some(WAIT))?;
         let reader = BufReader::new(writer.try_clone()?);
@@ -310,7 +310,7 @@ impl Conn {
     /// Connects once the daemon listens and answers. A connection the daemon closes unanswered
     /// (it was in the backlog when a daemon stopped, or bound but not yet serving) counts as not
     /// yet up: a probe `hello` must get a reply, and then the next attempt is made.
-    pub fn connect_when_up(socket: &Path, diagnostics: &Diagnostics) -> Self {
+    pub(crate) fn connect_when_up(socket: &Path, diagnostics: &Diagnostics) -> Self {
         eventually_with("the daemon listens", Some(diagnostics), || {
             let mut conn = Self::connect(socket).ok()?;
             let probe = json!({ "jsonrpc": "2.0", "id": Uuid::new_v4(), "method": "hello",
@@ -361,7 +361,7 @@ impl Conn {
     }
 
     /// Sends one request under `id` and reads until its response; updates before it are kept.
-    pub fn call_with(&mut self, id: Uuid, method: &str, params: Value) -> Response {
+    pub(crate) fn call_with(&mut self, id: Uuid, method: &str, params: Value) -> Response {
         self.send(id, method, params);
         loop {
             let message = self
@@ -378,13 +378,13 @@ impl Conn {
         }
     }
 
-    pub fn call(&mut self, method: &str, params: Value) -> Response {
+    pub(crate) fn call(&mut self, method: &str, params: Value) -> Response {
         self.call_with(Uuid::new_v4(), method, params)
     }
 
     /// Says hello as a build of version 0.0.0, which a daemon serves all the same. Returns its
     /// answer: the daemon's `version`, and `min_supported`.
-    pub fn hello(&mut self) -> Value {
+    pub(crate) fn hello(&mut self) -> Value {
         let greeted = self
             .call(
                 "hello",
@@ -398,24 +398,24 @@ impl Conn {
     }
 
     /// Opens `start` (`"New"`, `"Continue"` or `{"Resume":{"id":..}}`) from `home`'s workspace.
-    pub fn open(&mut self, home: &Home, start: Value) -> Response {
+    pub(crate) fn open(&mut self, home: &Home, start: Value) -> Response {
         self.call(
             "open",
             json!({ "start": start, "cwd": home.workspace, "env": home.client_env() }),
         )
     }
 
-    pub fn open_new(&mut self, home: &Home) -> Uuid {
+    pub(crate) fn open_new(&mut self, home: &Home) -> Uuid {
         let opened = self.open(home, json!("New")).expect("open a new Session");
         session_id(&opened["Opened"]["session_id"])
     }
 
-    pub fn open_resume(&mut self, home: &Home, id: Uuid) -> Response {
+    pub(crate) fn open_resume(&mut self, home: &Home, id: Uuid) -> Response {
         self.open(home, json!({ "Resume": { "id": id } }))
     }
 
     /// Attaches to `id` and returns the Snapshot.
-    pub fn attach(&mut self, id: Uuid) -> Value {
+    pub(crate) fn attach(&mut self, id: Uuid) -> Value {
         let snapshot = self
             .call("attach", json!({ "session_id": id }))
             .expect("attach");
@@ -424,7 +424,7 @@ impl Conn {
 
     /// Waits until the Session is on disk. Its log is written in the background, so a daemon
     /// killed right after a turn starts may leave none. `sessions` reads what is on disk.
-    pub fn wait_until_stored(&mut self, id: Uuid) {
+    pub(crate) fn wait_until_stored(&mut self, id: Uuid) {
         eventually("the Session is on disk", || {
             let listed = self.call("sessions", json!({})).expect("sessions");
             listed["Sessions"]
@@ -437,14 +437,14 @@ impl Conn {
     }
 
     /// Sends `action` to the Session and returns the `Reply`.
-    pub fn request(&mut self, id: Uuid, action: Value) -> Value {
+    pub(crate) fn request(&mut self, id: Uuid, action: Value) -> Value {
         let result = self
             .call("request", json!({ "session_id": id, "action": action }))
             .expect("request");
         result["Reply"].clone()
     }
 
-    pub fn submit(&mut self, id: Uuid, text: &str) -> Value {
+    pub(crate) fn submit(&mut self, id: Uuid, text: &str) -> Value {
         self.request(
             id,
             json!({ "SubmitComposer": { "submission_id": Uuid::new_v4(), "text": text } }),
@@ -452,7 +452,7 @@ impl Conn {
     }
 
     /// The next update for which `matches` holds, reading as many as it takes.
-    pub fn wait_update(&mut self, mut matches: impl FnMut(&Value) -> bool) -> Value {
+    pub(crate) fn wait_update(&mut self, mut matches: impl FnMut(&Value) -> bool) -> Value {
         loop {
             let update = match self.updates.pop_front() {
                 Some(update) => update,
@@ -471,14 +471,14 @@ impl Conn {
     }
 
     /// Drops the updates read so far, so a later check sees only what comes after this point.
-    pub fn forget_updates(&mut self) {
+    pub(crate) fn forget_updates(&mut self) {
         self.skipped.clear();
         self.updates.clear();
     }
 
     /// Every update that arrives within `quiet`, plus any already read, including those
     /// `wait_update` read past.
-    pub fn updates_within(&mut self, quiet: Duration) -> Vec<Value> {
+    pub(crate) fn updates_within(&mut self, quiet: Duration) -> Vec<Value> {
         let mut seen = std::mem::take(&mut self.skipped);
         seen.extend(self.updates.drain(..));
         while let Some(message) = self.read_within(quiet) {
@@ -488,14 +488,14 @@ impl Conn {
     }
 }
 
-pub fn session_id(value: &Value) -> Uuid {
+pub(crate) fn session_id(value: &Value) -> Uuid {
     serde_json::from_value(value.clone()).expect("a Session id")
 }
 
 /// A local proxy that accepts connections and never answers them. The daemon's provider call
 /// goes to it through `HTTPS_PROXY`, so the call hangs and its turn stays in flight, with no
 /// model and no network.
-pub struct HungProxy {
+pub(crate) struct HungProxy {
     port: u16,
     connections: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
@@ -503,7 +503,7 @@ pub struct HungProxy {
 }
 
 impl HungProxy {
-    pub fn start() -> Self {
+    pub(crate) fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind the proxy");
         listener.set_nonblocking(true).expect("nonblocking");
         let port = listener.local_addr().expect("address").port();
@@ -534,15 +534,15 @@ impl HungProxy {
     }
 
     /// Where a daemon's provider calls are pointed.
-    pub fn url(&self) -> String {
+    pub(crate) fn url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
 
-    pub fn connections(&self) -> usize {
+    pub(crate) fn connections(&self) -> usize {
         self.connections.load(Ordering::SeqCst)
     }
 
-    pub fn wait_for_connections(&self, count: usize) {
+    pub(crate) fn wait_for_connections(&self, count: usize) {
         eventually("the daemon's provider call reaches the proxy", || {
             (self.connections() >= count).then_some(())
         });
