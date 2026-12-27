@@ -23,3 +23,9 @@
 - **Answer:** `TurnSummary` and its kin are in `miso_core::turn`; `Verbosity`, `ExitConfirmation`, `CopyOutcome` and `Position` in `miso_core::view_state`. The Runtime owns the Stream Section through a small holder, `StreamPlanner`, which the plan did not name.
 - **Why:** Stores and Components both read these values and must not import each other. The Stream Section caches drawn lines, so neither crate can hold it.
 - **Source:** Loop, phase 5
+
+## T14, T15: public modules and one moved test helper
+
+- **Answer:** `miso-ui-components` and `miso-ui-store` keep some modules public instead of listing every item. The `tool_progress` tests render through a local helper that copies the call `StreamSection` makes, because the section now lives above them; `section/clock_tests.rs` still covers the wiring.
+- **Why:** The Views use many items by topic, and a flat list would hide where they come from. The review found both and rated them minor.
+- **Source:** Loop, phase 5

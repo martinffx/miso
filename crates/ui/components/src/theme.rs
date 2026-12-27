@@ -102,7 +102,8 @@ pub fn colors(name: ThemeName) -> &'static UiTheme {
     }
 }
 
-/// Resolve a theme name to a UiTheme instance.
+/// Resolve a theme name to a UiTheme instance. Production code uses [`colors`].
+#[cfg(any(test, feature = "test-support"))]
 pub fn resolve(name: &str) -> UiTheme {
     colors(ThemeName::parse(name)).clone()
 }
