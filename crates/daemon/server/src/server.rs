@@ -3,9 +3,9 @@
 //! A Client says `hello`, `open`s a root through the Session Registry, then sends `request`s. Each
 //! `request` goes to the root's command channel with its JSON-RPC id as the Request Id, and the
 //! reply is written when the Agent settles it, so a request the Agent is slow to settle does not
-//! hold up the requests after it. `open`, `attach` and `/clear` are answered inline: the Server
+//! hold up the requests after it. `open`, `attach`, Build Fresh and `/clear` are answered inline: the Server
 //! reads no further message until each is done. A retry with the same id is answered by the
-//! root's own index, so it never acts twice; `/clear`, which the Server answers itself, is
+//! root's own index, so it never acts twice; `/clear` and Build Fresh move a Client and are
 //! deduplicated per stream.
 //!
 //! `attach` starts the Client on a snapshot of its root and the children the root lists, and then
@@ -29,7 +29,7 @@
 //! request, and an update by `Lagged` for the root, ending the follow. A Snapshot that is too big
 //! ends the follow as well, for the Client never got what the updates would apply to.
 //!
-//! `/clear` is the one request the Server answers itself: the root is shared, so resetting it in
+//! `/clear` and Build Fresh move only the caller: the root is shared, so resetting it in
 //! place would detach every Client. The caller moves to a fresh root instead (US-5a).
 
 use std::collections::HashMap;
@@ -41,6 +41,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::FutureExt;
 use futures::stream::{FuturesUnordered, StreamExt};
 use semver::Version;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -64,6 +65,7 @@ use miso_core::protocol::{Action, Builtin, Outcome, Reply, ReplySender, RequestI
 
 mod attach;
 mod follow;
+mod plan_handoff;
 mod read;
 
 // review-decision: MAX_IN_FLIGHT is a deliberate per-stream bound — at 256 owed replies the Server
@@ -168,9 +170,8 @@ struct Serving<'a> {
     registry: &'a SessionRegistry,
     version: &'a Version,
     stage: Stage,
-    /// What the Server answered itself (`/clear`), so a retry gets the same reply and does not
-    /// open another root. It holds for this stream only. Everything else is answered by the
-    /// root's own index.
+    /// Replies that move this stream between roots. A retry gets the same
+    /// destination without moving the Client again.
     answered: HashMap<RequestId, Reply>,
     pending: FuturesUnordered<Answer>,
     /// The root and children the Client attached to, if it has.
@@ -229,7 +230,7 @@ impl<'a> Serving<'a> {
         let result = match call {
             ClientCall::Hello(_) => Ok(self.hello()),
             ClientCall::Open(params) => self.open(params).await,
-            ClientCall::Request(params) => return self.request(id, params).await,
+            ClientCall::Request(params) => return self.request(id, params).boxed().await,
             ClientCall::Attach(params) => self.attach(params).await,
             ClientCall::Files(params) => return self.files(id, params.session_id),
             ClientCall::Git(params) => return self.git(id, params.session_id),
@@ -421,6 +422,28 @@ impl<'a> Serving<'a> {
         {
             return Some(not_live(id));
         }
+        if let Action::PlanDecision {
+            session_id: original,
+            review_id,
+            decision: miso_core::types::PlanDecision::BuildFresh,
+        } = &action
+        {
+            if *original != session_id {
+                return Some(not_live(id));
+            }
+            let reply = plan_handoff::build(attached, id, *review_id).await;
+            if matches!(
+                reply,
+                Reply::Accepted {
+                    outcome: Some(Outcome::NewSession { .. }),
+                    ..
+                }
+            ) {
+                self.follow = None;
+            }
+            self.answered.insert(id, reply.clone());
+            return Some(reply_message(id, reply));
+        }
         if session_id == attached.session_id() && is_clear(&action, attached) {
             let reply = start_new(attached).await;
             if matches!(reply, Reply::Accepted { .. }) {
@@ -512,16 +535,19 @@ fn is_clear(action: &Action, attached: &Attached) -> bool {
     )
 }
 
-/// `/clear`: moves the caller to a fresh root. It commits nothing to the old root, so its seqs
-/// are empty.
+/// Moving a Client to another root carries no sequences for the destination.
+fn moved(attached: &Attached) -> Reply {
+    Reply::Accepted {
+        seqs: RangeInclusive::new(1, 0),
+        outcome: Some(Outcome::NewSession {
+            session_id: Some(attached.session_id()),
+        }),
+    }
+}
+
 async fn start_new(attached: &mut Attached) -> Reply {
     match attached.start_new().await {
-        Ok(()) => Reply::Accepted {
-            seqs: RangeInclusive::new(1, 0),
-            outcome: Some(Outcome::NewSession {
-                session_id: Some(attached.session_id()),
-            }),
-        },
+        Ok(()) => moved(attached),
         Err(error) => Reply::Failed {
             message: error.to_string(),
         },

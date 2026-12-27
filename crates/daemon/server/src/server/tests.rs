@@ -205,6 +205,7 @@ fn outcome(reply: &Reply) -> Option<&Outcome> {
 mod catalogs;
 mod following;
 mod limits;
+mod plan_handoff;
 mod sessions;
 
 #[tokio::test(flavor = "multi_thread")]
