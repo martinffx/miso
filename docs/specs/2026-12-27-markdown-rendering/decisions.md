@@ -19,3 +19,9 @@ What the unattended run decided where `plan.json` or `design.md` left a gap or w
 - **Answer:** `inline(source: &str) -> String`, where `design.md` has `inline(source, base: Style) -> Vec<Span<'static>>`. It sits in its own file, `markdown/inline.rs`.
 - **Why:** A Thought draws as a card title, which is a `String` in one colour, and User story 7 keeps that colour. Spans would need a second kind of title. The function is private to the crate.
 - **Source:** Loop batch 1
+
+## T7: a held place in a table needs the width it was made at
+
+- **Answer:** `Place` in `crates/core/src/view_state.rs`, which `plan.json` lists as reuse only, gains `TableRow { row, character, width }`. At its own width it names the exact line, at another the row's start.
+- **Why:** The width could otherwise only hide inside the character count, which ADR-0003 forbids. A place that always names the row's start would stop the wheel from scrolling through a tall record. `Place` is neither saved nor sent, and the UI Store gains no field.
+- **Source:** Loop batch 2

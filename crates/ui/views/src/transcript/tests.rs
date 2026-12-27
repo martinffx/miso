@@ -5,9 +5,14 @@ use miso_core::protocol::AgentError;
 use miso_ui_components::transcript::position::Position;
 use miso_ui_store::agent::SubmissionSource;
 use miso_ui_store::composer::DraftKind;
-use miso_ui_store::ui::{PickerRequest, UiAction, transcript_position};
+use miso_ui_store::ui::{
+    DisplayMode, PickerRequest, TranscriptMode, UiAction, transcript_mode, transcript_position,
+};
+use ratatui::style::Modifier;
 use tuirealm::component::{AppComponent, Component};
-use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers, NoUserEvent};
+use tuirealm::event::{
+    Event, Key, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind, NoUserEvent,
+};
 
 fn key(code: Key) -> Event<NoUserEvent> {
     Event::Keyboard(KeyEvent::new(code, KeyModifiers::NONE))
@@ -708,6 +713,115 @@ fn a_held_row_of_a_running_thought_stays_as_it_pulses() {
     for phase in 3..=10 {
         assert_eq!(at(&mut viewer, phase)[0], top, "phase {phase}");
     }
+}
+
+/// A Fullscreen view of a child that answered with a table, a grid at width 40 and records at 18.
+fn on_a_table() -> Viewer {
+    let mut viewer = viewer();
+    let mut child = miso_ui_store::test_support::child_with_outcome(
+        viewer.fixture.live.session(),
+        "general",
+        None,
+    );
+    let answer = "above text\n\n| Name | Notes |\n|---|---|\n| alphabetical | one two |";
+    child.turns_mut_for_test().push(transcript(answer, 1));
+    miso_ui_store::test_support::publish_child(
+        &mut viewer.fixture,
+        &mut viewer.agent.borrow_mut(),
+        child.clone(),
+    );
+    viewer
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::DisplayMode(DisplayMode::Fullscreen));
+    viewer.open(child.id());
+    viewer
+}
+
+impl Viewer {
+    /// A draw at `width`, then the Tick that settles what the draw let go of.
+    fn draw_at(&mut self, width: u16) -> Vec<String> {
+        self.ui.borrow_mut().dispatch(UiAction::Resized(width, 30));
+        let rows = crate::prompt::test_support::rows(width, 30, |frame| {
+            self.transcript.view(frame, frame.area())
+        });
+        self.transcript.on(&Event::Tick);
+        rows
+    }
+
+    fn mouse(&mut self, kind: MouseEventKind, row: usize, column: usize) {
+        self.transcript.on(&Event::Mouse(MouseEvent {
+            kind,
+            modifiers: KeyModifiers::NONE,
+            column: column as u16,
+            row: row as u16,
+        }));
+    }
+
+    fn mode(&self) -> Option<TranscriptMode> {
+        self.ui.borrow().select(transcript_mode)
+    }
+}
+
+#[test]
+fn a_resize_drops_a_mouse_selection_only_with_an_end_in_a_table() {
+    for (needle, kept) in [("above", true), ("alpha", false)] {
+        let mut viewer = on_a_table();
+        let rows = viewer.draw_at(40);
+        let row = rows.iter().position(|row| row.contains(needle)).unwrap();
+        viewer.mouse(MouseEventKind::Down(MouseButton::Left), row, 3);
+        viewer.mouse(MouseEventKind::Drag(MouseButton::Left), row, 7);
+        assert_eq!(viewer.mode(), Some(TranscriptMode::Selection));
+
+        viewer.draw_at(18);
+
+        let mode = kept.then_some(TranscriptMode::Selection);
+        assert_eq!(viewer.mode(), mode, "{needle}");
+    }
+}
+
+impl Viewer {
+    /// The first cell shown reversed in a draw at `width`, as `(row, column)`.
+    fn cursor_at(&mut self, width: u16) -> (u16, u16) {
+        let backend = tuirealm::ratatui::backend::TestBackend::new(width, 30);
+        let mut terminal = tuirealm::ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| self.transcript.view(frame, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..30)
+            .flat_map(|row| (0..width).map(move |column| (row, column)))
+            .find(|&(row, column)| {
+                let style = buffer[(column, row)].style();
+                style.add_modifier.contains(Modifier::REVERSED)
+            })
+            .expect("a cursor")
+    }
+}
+
+#[test]
+fn a_resize_keeps_select_mode_on_with_its_cursor_at_the_rows_start() {
+    let mut viewer = on_a_table();
+    viewer.draw_at(40);
+    viewer
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::TranscriptMode(Some(TranscriptMode::Select)));
+    viewer.transcript.on(&Event::Tick);
+    viewer.draw_at(40);
+    let start = viewer.cursor_at(40);
+    for code in [Key::Right, Key::Right, Key::Right] {
+        viewer.key(code);
+    }
+    assert_ne!(viewer.cursor_at(40), start);
+
+    let rows = viewer.draw_at(18);
+
+    assert_eq!(viewer.mode(), Some(TranscriptMode::Select));
+    let row = usize::from(viewer.cursor_at(18).0);
+    assert_eq!(rows[row].trim(), "Name", "{rows:?}");
+    viewer.draw_at(40);
+    assert_eq!(viewer.cursor_at(40), start);
 }
 
 mod logo;

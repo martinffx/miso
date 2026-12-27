@@ -12,6 +12,20 @@ use std::ops::Range;
 pub struct LogicalLine {
     pub(crate) content: Content,
     pub(crate) fill: Fill,
+    number: Number,
+}
+
+/// The number that finds a line again at another width.
+#[derive(Clone, Copy, Default)]
+enum Number {
+    /// Its place among the lines of its block, which are the same at every width.
+    #[default]
+    Place,
+    /// Taken from the source, for a block that draws other lines at other widths.
+    Source(usize),
+    /// A drawn line of the table header or row with this number. Another width draws the row in
+    /// other lines.
+    TableRow(usize),
 }
 
 pub enum Content {
@@ -71,7 +85,35 @@ pub(crate) struct Row {
 
 impl LogicalLine {
     pub(crate) fn new(content: Content, fill: Fill) -> Self {
-        Self { content, fill }
+        Self {
+            content,
+            fill,
+            number: Number::default(),
+        }
+    }
+
+    /// Numbers it from its source.
+    pub(crate) fn with_number(mut self, number: usize) -> Self {
+        self.number = Number::Source(number);
+        self
+    }
+
+    /// Makes it one of the drawn lines of the table row with this number.
+    pub(crate) fn of_table_row(mut self, number: usize) -> Self {
+        self.number = Number::TableRow(number);
+        self
+    }
+
+    /// Its number, being the `place`th line of its block.
+    pub(crate) fn number(&self, place: usize) -> usize {
+        match self.number {
+            Number::Place => place,
+            Number::Source(number) | Number::TableRow(number) => number,
+        }
+    }
+
+    pub(crate) fn is_table_row(&self) -> bool {
+        matches!(self.number, Number::TableRow(_))
     }
 
     /// The text this line draws, without its gutter or padding.

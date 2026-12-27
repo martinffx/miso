@@ -110,35 +110,52 @@ impl Writer<'_> {
         }
     }
 
-    /// Adds a line that is already laid out for the width, so it is never wrapped.
-    pub(super) fn push_unwrapped(&mut self, spans: Vec<Span<'static>>) {
+    pub(super) fn take_number(&mut self) -> usize {
+        self.next_number += 1;
+        self.next_number - 1
+    }
+
+    /// Adds a line of a table row that is already laid out for the width, so it is never wrapped.
+    pub(super) fn push_unwrapped(&mut self, spans: Vec<Span<'static>>, row: usize) {
         let mut line = self.new_line(Wrap::Word, true);
         line.text.extend(spans);
         let content = Content::Spans {
             prefix: line.first,
             text: line.text,
         };
-        self.lines.push(LogicalLine::new(content, Fill::None));
+        let line = LogicalLine::new(content, Fill::None);
+        self.lines.push(line.of_table_row(row));
         self.ends_blank = false;
     }
 
     pub(super) fn flush(&mut self) {
-        if let Some(OpenLine {
+        if let Some(content) = self.close_line() {
+            self.push(content);
+        }
+    }
+
+    /// [`Self::flush`], for a wrapping line of a table row.
+    pub(super) fn flush_table_row(&mut self, row: usize) {
+        if let Some(content) = self.close_line() {
+            let line = LogicalLine::new(content, Fill::After(Style::default()));
+            self.lines.push(line.of_table_row(row));
+        }
+    }
+
+    fn close_line(&mut self) -> Option<Content> {
+        let OpenLine {
             first,
             rest,
             text,
             wrap,
-        }) = self.open.take()
-        {
-            let content = Content::Styled {
-                first,
-                rest,
-                text,
-                wrap,
-            };
-            self.push(content);
-            self.ends_blank = false;
-        }
+        } = self.open.take()?;
+        self.ends_blank = false;
+        Some(Content::Styled {
+            first,
+            rest,
+            text,
+            wrap,
+        })
     }
 
     /// A blank line between blocks: never the first, and never two together.
@@ -175,7 +192,8 @@ impl Writer<'_> {
     }
 
     fn push(&mut self, content: Content) {
-        self.lines
-            .push(LogicalLine::new(content, Fill::After(Style::default())));
+        let number = self.take_number();
+        let line = LogicalLine::new(content, Fill::After(Style::default()));
+        self.lines.push(line.with_number(number));
     }
 }
