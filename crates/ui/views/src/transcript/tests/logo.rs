@@ -44,6 +44,7 @@ impl Banner {
                 warnings: &[],
                 sandbox: SandboxNotice::Off,
                 untrustable: false,
+                width: u16::MAX,
             },
             miso_ui_components::theme::colors(ThemeName::Default),
         ));

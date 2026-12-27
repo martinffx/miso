@@ -223,6 +223,44 @@ fn the_exit_header_shows_the_selection_in_force_at_quit() {
     );
 }
 
+const LONG_CWD: &str = "/Users/someone/code/a-long-project/.worktrees/banner";
+
+#[test]
+fn the_exit_header_fits_the_terminal_as_it_is_at_quit() {
+    let mut harness = UiHarness::new();
+    harness.model.selection_metadata.current_working_directory = LONG_CWD.into();
+    harness.model.terminal.as_mut().unwrap().width = 120;
+    harness.frame();
+    assert!(line_texts(&harness.model.exit_header())[3].ends_with(LONG_CWD));
+
+    harness.model.terminal.as_mut().unwrap().width = 70;
+
+    let header = harness.model.exit_header();
+    assert!(
+        header[..7].iter().all(|row| row.width() <= 70),
+        "{header:?}"
+    );
+    assert!(line_texts(&header)[3].ends_with("cwd: …/.worktrees/banner"));
+}
+
+#[test]
+fn only_a_banner_printed_to_scrollback_is_fitted_to_the_width() {
+    let mut harness = UiHarness::new();
+    harness.model.selection_metadata.current_working_directory = LONG_CWD.into();
+    harness.model.terminal.as_mut().unwrap().width = 70;
+    harness.frame();
+    let cwd = |harness: &UiHarness| line_texts(&harness.model.startup_banner())[4].clone();
+    let show = |harness: &UiHarness, mode| {
+        let mut ui = harness.model.ui.borrow_mut();
+        ui.dispatch(UiAction::DisplayMode(mode));
+    };
+
+    show(&harness, DisplayMode::Scrollback);
+    assert!(cwd(&harness).ends_with("…/.worktrees/banner"));
+    show(&harness, DisplayMode::Fullscreen);
+    assert!(cwd(&harness).ends_with(LONG_CWD));
+}
+
 #[test]
 fn startup_keymap_reaches_the_ui_store() {
     let table: toml::Table = r#"leader = "ctrl+y""#.parse().unwrap();

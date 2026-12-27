@@ -1,6 +1,7 @@
 //! The startup banner: the Miso logo beside the selection details, the sandbox state or warning
 //! and any skipped Skill, Mode prompt or agent definition, as lines for terminal history.
 
+use crate::footer::shorten;
 use crate::logo::{self, Pose};
 use crate::text::SafeText;
 use crate::theme::UiTheme;
@@ -10,9 +11,12 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use std::ops::Range;
 use std::path::Path;
+use unicode_width::UnicodeWidthStr;
 
 /// The banner's row the logo starts on, under a blank one. It starts at the first column.
 const LOGO_ROW: usize = 1;
+const DIVIDER: &str = "   \u{2502}";
+const DETAIL_GAP: &str = "  ";
 
 /// Shown once in the startup banner: approved shell commands are not sandboxed (ADR-0001).
 const UNSANDBOXED_WARNING: &str = "Approved commands run unsandboxed with full OS authority.";
@@ -28,6 +32,8 @@ pub struct BannerProps<'a> {
     /// The Workspace Root can never be trusted, and a Sandbox is active, so Shell Calls run
     /// read-only.
     pub untrustable: bool,
+    /// The columns the logo's rows are fitted to.
+    pub width: u16,
 }
 
 /// A prompt file or agent definition that was skipped, and why.
@@ -63,8 +69,28 @@ fn sandbox_line(sandbox: &SandboxNotice<'_>) -> Line<'static> {
     }
 }
 
+/// `path` in `room` cells: whole when it fits, else `…` and the last folders that fit, or the end
+/// of the last one when not even that does.
+fn fit_path(path: &str, room: usize) -> String {
+    if path.width() <= room {
+        return path.to_string();
+    }
+    let Some(room) = room.checked_sub(1) else {
+        return String::new();
+    };
+    let folders = path.match_indices('/').map(|(at, _)| at);
+    let anywhere = path.char_indices().map(|(at, _)| at);
+    let tail = folders
+        .chain(anywhere)
+        .map(|at| &path[at..])
+        .find(|tail| tail.width() <= room)
+        .unwrap_or_default();
+    format!("…{tail}")
+}
+
 /// The logo at rest beside the selection details, with the sandbox state under them: what the
-/// banner shows of the Session's selection. `theme_name` is told, `theme` colours the logo.
+/// banner shows of the Session's selection. `theme_name` is told, `theme` colours the logo. No row
+/// of the logo is wider than `width`, so a terminal it is printed to never wraps one.
 pub fn header(
     provider: &str,
     model: &str,
@@ -72,21 +98,33 @@ pub fn header(
     theme_name: &str,
     sandbox: &SandboxNotice<'_>,
     theme: &UiTheme,
+    width: u16,
 ) -> Vec<Line<'static>> {
+    const CWD: &str = "cwd: ";
+    let width = usize::from(width);
+    let mut lines = logo::lines(Pose::REST, theme);
+    let logo_width = lines.first().map_or(0, Line::width);
+    let room = width.saturating_sub(logo_width + DIVIDER.width() + DETAIL_GAP.len());
     let details = [
-        format!("version: {}", env!("CARGO_PKG_VERSION")),
-        format!("provider: {provider}"),
-        format!("model: {model}"),
-        format!("cwd: {cwd}"),
-        format!("theme: {theme_name}"),
+        shorten(concat!("version: ", env!("CARGO_PKG_VERSION")), room),
+        shorten(&format!("provider: {provider}"), room),
+        shorten(&format!("model: {model}"), room),
+        match room.checked_sub(CWD.len()) {
+            Some(room) => format!("{CWD}{}", fit_path(cwd, room)),
+            None => shorten(CWD, room),
+        },
+        shorten(&format!("theme: {theme_name}"), room),
     ];
     let mut details = details.into_iter();
-    let mut lines = logo::lines(Pose::REST, theme);
     for line in &mut lines {
-        line.spans.push(Span::raw(match details.next() {
-            Some(detail) => format!("   \u{2502}  {detail}"),
-            None => "   \u{2502}".to_string(),
-        }));
+        // A span is a cell of the logo.
+        line.spans.truncate(width);
+        if width >= logo_width + DIVIDER.width() {
+            line.spans.push(Span::raw(DIVIDER));
+        }
+        if let Some(detail) = details.next().filter(|detail| !detail.is_empty()) {
+            line.spans.push(Span::raw(format!("{DETAIL_GAP}{detail}")));
+        }
     }
     lines.push(sandbox_line(sandbox));
     lines
@@ -122,7 +160,15 @@ pub fn lines(
     props: &BannerProps<'_>,
     theme: &UiTheme,
 ) -> Vec<Line<'static>> {
-    let mut lines = header(provider, model, cwd, theme_name, &props.sandbox, theme);
+    let mut lines = header(
+        provider,
+        model,
+        cwd,
+        theme_name,
+        &props.sandbox,
+        theme,
+        props.width,
+    );
     if props.untrustable {
         lines.push(Line::from(UNTRUSTABLE_NOTE));
     }
@@ -185,6 +231,53 @@ mod tests {
     }
 
     #[test]
+    fn no_row_of_the_logo_is_wider_than_the_window() {
+        let header = |width| {
+            header(
+                "a-long-provider-name",
+                "a-long-model-name",
+                "/Users/me/code/\u{732b}\u{732b}/banner",
+                "default",
+                &SandboxNotice::Off,
+                &UiTheme::default(),
+                width,
+            )
+        };
+        let whole = header(u16::MAX);
+        for width in 1..=120 {
+            let rows = header(width);
+            assert_eq!(rows.len(), whole.len());
+            for (row, whole) in rows[..7].iter().zip(&whole) {
+                assert!(row.width() <= usize::from(width), "{width}: {row}");
+                // Only the details give way, until the logo itself has no room.
+                let logo = usize::from(width).min(35);
+                assert_eq!(row.spans[..logo], whole.spans[..logo], "{width}");
+            }
+        }
+        assert_eq!(header(120), whole);
+    }
+
+    #[test]
+    fn a_long_path_keeps_its_last_folders() {
+        let path = "/Users/me/code/miso";
+        for (room, fitted) in [
+            (19, path),
+            (18, "…/me/code/miso"),
+            (14, "…/me/code/miso"),
+            (13, "…/code/miso"),
+            (6, "…/miso"),
+            (5, "…miso"),
+            (3, "…so"),
+            (1, "…"),
+            (0, ""),
+        ] {
+            assert_eq!(fit_path(path, room), fitted, "{room}");
+        }
+        // Two cells each.
+        assert_eq!(fit_path("/a/\u{732b}\u{732b}", 4), "…\u{732b}");
+    }
+
+    #[test]
     fn painting_the_logo_covers_only_the_rows_shown() {
         let theme = UiTheme::default();
         let area = Rect::new(2, 1, 20, 3);
@@ -221,6 +314,7 @@ mod tests {
                 warnings: &[],
                 sandbox: SandboxNotice::Off,
                 untrustable: false,
+                width: u16::MAX,
             },
             &UiTheme::default(),
         )
@@ -265,6 +359,7 @@ mod tests {
                 warnings: &warnings,
                 sandbox: SandboxNotice::Off,
                 untrustable: false,
+                width: u16::MAX,
             },
             &UiTheme::default(),
         )
@@ -304,6 +399,7 @@ mod tests {
                 warnings: &[],
                 sandbox,
                 untrustable,
+                width: u16::MAX,
             },
             &UiTheme::default(),
         )
