@@ -129,6 +129,15 @@ impl Transcript {
                 self.read_from(Position::Latest);
             }
             MouseEventKind::Down(MouseButton::Left) if on_text => self.press(cell),
+            // A missed release must not let a drag in the footer copy twice.
+            MouseEventKind::Down(MouseButton::Left)
+                if self
+                    .doing
+                    .selection()
+                    .is_some_and(|active| !active.has_cursor()) =>
+            {
+                self.leave_transcript_mode();
+            }
             MouseEventKind::Drag(MouseButton::Left) => self.drag(cell),
             MouseEventKind::Up(MouseButton::Left) => self.release(cell),
             _ => {}

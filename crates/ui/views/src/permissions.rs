@@ -222,6 +222,9 @@ impl Component for PermissionsPanel {
 
 impl AppComponent<UiMsg, NoUserEvent> for PermissionsPanel {
     fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
+        if crate::footer_selection::dismiss(&self.ui, event) {
+            return None;
+        }
         let key = event.as_keyboard()?;
         let session = self.session_rules();
         self.on_key(key, &session)

@@ -657,6 +657,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
         self.resync();
         // In this order: Esc takes one of them at a time.
         if self.in_transcript_mode(ev)
+            || crate::footer_selection::dismiss(&self.ui, ev)
             || self.end_selection(ev)
             || self.follow_held_view(ev)
             || agent_list_key(&self.agent, &self.ui, ev)

@@ -21,6 +21,7 @@ pub enum Id {
     ProjectServers,
     GlobalEvents,
     Transcript,
+    FooterSelection,
 }
 
 #[derive(Debug, Clone, PartialEq)]

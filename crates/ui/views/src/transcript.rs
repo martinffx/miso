@@ -478,6 +478,11 @@ impl AppComponent<UiMsg, NoUserEvent> for Transcript {
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
         self.settle_mode();
         if matches!(ev, Event::Keyboard(_) | Event::Paste(_)) {
+            if self.screen().keys == Keys::Transcript
+                && crate::footer_selection::dismiss(&self.ui, ev)
+            {
+                return None;
+            }
             self.abandon_press();
         }
         match ev {
