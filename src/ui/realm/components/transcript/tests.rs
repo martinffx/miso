@@ -1,11 +1,11 @@
 use super::*;
 use crate::agent::protocol::AgentError;
+use crate::ui::components::transcript::position::Position;
 use crate::ui::realm::components::viewed_agent::step_view;
 use crate::ui::realm::components::viewed_agent::tests::{viewed, with_siblings};
 use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::composer::DraftKind;
 use crate::ui::store::ui::{PickerRequest, UiAction, transcript_position};
-use crate::ui::views::transcript::position::Position;
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers, NoUserEvent};
 

@@ -1,10 +1,10 @@
 use crate::agent::todo::TodoStatus;
+use crate::ui::components::theme::UiTheme;
+use crate::ui::components::{ChecklistProps, ChecklistView, lines_over};
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::{checklist_expanded, key_hints, theme};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::theme::UiTheme;
-use crate::ui::views::{ChecklistProps, ChecklistView, lines_over};
 use ratatui::widgets::Paragraph;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -106,8 +106,8 @@ impl AppComponent<UiMsg, NoUserEvent> for Checklist {
 mod tests {
     use super::*;
     use crate::agent::todo::{TodoItem, TodoStatus};
-    use crate::ui::theme::UiTheme;
-    use crate::ui::views::content_lines;
+    use crate::ui::components::content_lines;
+    use crate::ui::components::theme::UiTheme;
 
     fn item(content: &str, status: TodoStatus) -> TodoItem {
         TodoItem {

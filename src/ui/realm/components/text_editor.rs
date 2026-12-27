@@ -7,9 +7,9 @@
 
 use crate::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
 use crate::keymap::{Chord, EditCommand, KeyAction, Keymap, Resolution};
+use crate::ui::components::text::sanitize_terminal_text;
+use crate::ui::components::theme::UiTheme;
 use crate::ui::realm::components::prompt::{Clock, system_clock};
-use crate::ui::theme::UiTheme;
-use crate::ui::views::text::sanitize_terminal_text;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tui_textarea::{CursorMove, TextArea, WrapMode};

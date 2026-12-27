@@ -6,12 +6,12 @@
 use crate::agent::protocol::ProviderStatus;
 use crate::config::{DirectoryTrust, ModelNames, ProviderTable, SpinnerVerbs, TrustKey};
 use crate::keymap::{Chord, KeyAction, Keymap};
+use crate::ui::components::agent_header::TickReprojectionMemo;
+use crate::ui::components::footer::{ExitConfirmation, GitSnapshot};
+use crate::ui::components::theme::{self, UiTheme};
+use crate::ui::components::transcript::position::Position;
+use crate::ui::components::{StreamSection, Verbosity};
 use crate::ui::store::turn::{TurnAction, TurnState};
-use crate::ui::theme::{self, UiTheme};
-use crate::ui::views::agent_header::TickReprojectionMemo;
-use crate::ui::views::footer::{ExitConfirmation, GitSnapshot};
-use crate::ui::views::transcript::position::Position;
-use crate::ui::views::{StreamSection, Verbosity};
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
 use std::time::Instant;

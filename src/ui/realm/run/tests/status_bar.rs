@@ -9,7 +9,7 @@ fn sink_model_with_clock() -> (
 ) {
     let clock = FakeClock::new();
     let model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme())
+        RuntimeOpts::test(crate::ui::components::theme::default_theme())
             .with_clock(clock.clock())
             .with_terminal(FakeTerminal {
                 screen_height: Some(24),
@@ -47,7 +47,7 @@ fn a_later_failed_probe_keeps_the_previous_snapshot() {
 
 #[test]
 fn model_switch_updates_the_status_bar() {
-    let mut opts = RuntimeOpts::test(crate::ui::theme::default_theme());
+    let mut opts = RuntimeOpts::test(crate::ui::components::theme::default_theme());
     opts.selection_metadata.provider_profile = crate::config::OPENAI_OAUTH_PROVIDER.to_string();
     opts.selection_metadata.current_model = "custom/model".to_string();
     let mut model = Runtime::<RealmTerminal>::new_test(opts).unwrap();
@@ -270,10 +270,12 @@ fn a_probe_result_is_applied_by_the_frame_tick_without_a_wake_event() {
 #[test]
 fn file_search_results_from_the_daemon_are_taken_in_by_the_frame() {
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal {
-            screen_height: Some(24),
-            ..Default::default()
-        }),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(
+            FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            },
+        ),
     )
     .unwrap();
     type_text(&mut model, "@");
@@ -401,7 +403,7 @@ fn turn_endings_while_a_probe_runs_queue_exactly_one_rerun() {
 
 #[test]
 fn the_probe_names_the_root_session() {
-    let opts = RuntimeOpts::test(crate::ui::theme::default_theme());
+    let opts = RuntimeOpts::test(crate::ui::components::theme::default_theme());
     let mut model = Runtime::<RealmTerminal>::new_test(opts).unwrap();
     start_work(&mut model);
 

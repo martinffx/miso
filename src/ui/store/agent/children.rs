@@ -210,10 +210,10 @@ impl AgentStore {
 mod tests {
     use super::*;
     use crate::agent::protocol::AgentError;
+    use crate::ui::components::tool_progress_output;
     use crate::ui::store::test_support::{
         LiveFixture, child_with_outcome, deliver, publish_child, running_tool_turn, with_outcome,
     };
-    use crate::ui::views::tool_progress_output;
 
     fn store() -> (AgentStore, LiveFixture) {
         let fixture = LiveFixture::new();

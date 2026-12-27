@@ -7,9 +7,9 @@
 
 use super::slash::PickerItem;
 use crate::agent::types::SessionKind;
+use crate::ui::components::agent_header::status;
 use crate::ui::store::agent::{AgentState, children_in_launch_order};
 use crate::ui::store::screen::listed;
-use crate::ui::views::agent_header::status;
 use uuid::Uuid;
 
 /// The children the Agent List shows, in launch order: every child with no outcome yet, and the

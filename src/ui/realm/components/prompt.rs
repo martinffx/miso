@@ -4,7 +4,7 @@
 //! keyed by `K` and map the [`PanelOutcome`] it returns back to commands. It never marks a tab
 //! sent; the adapters set [`TabState`] from the prompt queue.
 
-use crate::ui::component::ScrollList;
+use crate::ui::components::ScrollList;
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::Arc;

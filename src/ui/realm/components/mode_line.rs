@@ -3,7 +3,10 @@
 //! a copy ended.
 
 use crate::identity::same_by_eq;
-use crate::ui::component::Memo;
+use crate::ui::components::Memo;
+use crate::ui::components::footer::{CopyOutcome, copy_outcome_line};
+use crate::ui::components::theme::UiTheme;
+use crate::ui::components::{ModeLineKeys, ModeLineProps};
 use crate::ui::realm::components::prompt::Clock;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{auto_approval, mode, yolo};
@@ -13,9 +16,6 @@ use crate::ui::store::ui::{
     TranscriptMode, copy_notice, exit_armed, key_hints, theme, transcript_mode,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
-use crate::ui::theme::UiTheme;
-use crate::ui::views::footer::{CopyOutcome, copy_outcome_line};
-use crate::ui::views::{ModeLineKeys, ModeLineProps};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;

@@ -18,16 +18,16 @@ use crate::agent::types::{McpServerState, McpState, McpStatus};
 use crate::config::mcp::ServerSource;
 use crate::config::{FileHash, ProjectServersSummary, ServerAnswer};
 use crate::identity::Same;
-use crate::ui::component::Memo;
+use crate::ui::components::Memo;
+use crate::ui::components::mcp_servers::{
+    answer_text, counted, problem_text, quoted, server_lines, source_name, status_text,
+};
+use crate::ui::components::text::one_line;
 use crate::ui::realm::components::project_servers_prompt::{
     DONT_START, START, WHEN_STARTED, question, send_answer,
 };
 use crate::ui::store::agent::{mcp_state, project_servers};
 use crate::ui::store::screen;
-use crate::ui::views::mcp_servers::{
-    answer_text, counted, problem_text, quoted, server_lines, source_name, status_text,
-};
-use crate::ui::views::text::one_line;
 use std::path::Path;
 
 const DOCS: &str = "docs/usage.md#mcp-servers";

@@ -1,9 +1,9 @@
 //! The frame drains the clipboard, and quitting lets it go.
 
 use super::*;
+use crate::ui::components::footer::CopyOutcome;
 use crate::ui::realm::clipboard::{Clipboard, Delivery, TerminalCopy};
 use crate::ui::store::ui::{CopyId, CopyResult, copy_notice, last_copy};
-use crate::ui::views::footer::CopyOutcome;
 use std::cell::Cell;
 use std::rc::Rc;
 

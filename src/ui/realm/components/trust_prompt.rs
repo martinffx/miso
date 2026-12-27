@@ -16,13 +16,13 @@ use super::prompt::{
 };
 use crate::config::{DirectoryTrust, Projects, Setting, SettingKey, TrustStanding};
 use crate::protocol::SandboxStatus;
+use crate::ui::components::banner::UNTRUSTABLE_NOTE;
+use crate::ui::components::mcp_servers::quoted;
 use crate::ui::realm::layout::Measure;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::composer_free;
 use crate::ui::store::ui::{UiAction, active_theme, trust_opens};
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::banner::UNTRUSTABLE_NOTE;
-use crate::ui::views::mcp_servers::quoted;
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};

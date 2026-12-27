@@ -20,7 +20,7 @@ fn streaming_text_tick_updates_activity_without_replanning_projection() {
         .push(assistant_turn("partial", TurnStatus::Streaming));
     let clock = FakeClock::new();
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme())
+        RuntimeOpts::test(crate::ui::components::theme::default_theme())
             .with_clock(clock.clock())
             .with_terminal(terminal),
     )
@@ -65,7 +65,7 @@ fn running_thinking_replans_the_projection_on_every_phase() {
     ));
     let clock = FakeClock::new();
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme())
+        RuntimeOpts::test(crate::ui::components::theme::default_theme())
             .with_clock(clock.clock())
             .with_terminal(terminal),
     )
@@ -101,7 +101,7 @@ fn the_phase_replans_only_while_the_published_turns_have_running_reasoning() {
     };
     let clock = FakeClock::new();
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme())
+        RuntimeOpts::test(crate::ui::components::theme::default_theme())
             .with_clock(clock.clock())
             .with_terminal(FakeTerminal {
                 width: 80,
@@ -167,7 +167,7 @@ fn a_reasoning_turn_replans_the_stream_at_most_four_times_a_second() {
     ));
     let clock = FakeClock::new();
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme())
+        RuntimeOpts::test(crate::ui::components::theme::default_theme())
             .with_clock(clock.clock())
             .with_terminal(terminal),
     )
@@ -192,7 +192,7 @@ fn a_reasoning_turn_replans_the_stream_at_most_four_times_a_second() {
 
 #[test]
 fn flush_stable_uncommitted_lines_use_same_projection_params_as_live_render() {
-    let theme = crate::ui::theme::dracula_theme();
+    let theme = crate::ui::components::theme::dracula_theme();
     let terminal = FakeTerminal {
         width: 10,
         last_height: 24,
@@ -218,7 +218,7 @@ fn flush_stable_uncommitted_lines_use_same_projection_params_as_live_render() {
 
 #[test]
 fn representative_session_history_matches_previously_streamed_stable_lines() {
-    let theme = crate::ui::theme::dracula_theme();
+    let theme = crate::ui::components::theme::dracula_theme();
     let terminal = FakeTerminal {
         width: 60,
         last_height: 24,
@@ -286,7 +286,7 @@ fn composer_changed_replans_latest_session_without_new_snapshot() {
         TurnStatus::Finalized,
     ));
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
 
@@ -315,7 +315,7 @@ fn composer_changed_does_not_commit_streaming_partial_tail() {
         .turns_mut_for_test()
         .push(assistant_turn("stable\npartial", TurnStatus::Streaming));
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
 
@@ -338,7 +338,7 @@ fn restore_flushes_stable_uncommitted_lines() {
         .turns_mut_for_test()
         .push(assistant_turn("one\ntwo", TurnStatus::Finalized));
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
 
@@ -365,7 +365,7 @@ fn restore_does_not_flush_unstable_streaming_partial() {
         .turns_mut_for_test()
         .push(assistant_turn("stable\npartial", TurnStatus::Streaming));
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
 

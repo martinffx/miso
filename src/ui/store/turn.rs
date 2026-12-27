@@ -27,7 +27,7 @@ impl SessionTurns {
 
     /// `session_needs_tick_reprojection` for these turns, which are all it reads.
     pub(crate) fn need_tick_reprojection(&self) -> bool {
-        crate::ui::views::agent_header::turns_need_tick_reprojection(&self.0)
+        crate::ui::components::agent_header::turns_need_tick_reprojection(&self.0)
     }
 }
 

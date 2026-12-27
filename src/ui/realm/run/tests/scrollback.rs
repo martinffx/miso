@@ -161,7 +161,8 @@ fn stable_lines_are_inserted_once_over_many_publishes() {
 #[test]
 fn a_theme_change_re_renders_the_stream_section_without_committing_it_again() {
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal::default()),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme())
+            .with_terminal(FakeTerminal::default()),
     )
     .unwrap();
     let mut session = Session::default();
@@ -189,7 +190,8 @@ fn a_theme_change_re_renders_the_stream_section_without_committing_it_again() {
 #[test]
 fn view_does_not_replan_the_stream_section() {
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(FakeTerminal::default()),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme())
+            .with_terminal(FakeTerminal::default()),
     )
     .unwrap();
     let mut session = Session::default();

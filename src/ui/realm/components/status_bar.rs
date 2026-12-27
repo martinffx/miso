@@ -1,13 +1,13 @@
 //! The Status Bar Component: the Model ID in force, the git branch and its diff.
 
 use crate::config::ModelId;
-use crate::ui::component::Memo;
+use crate::ui::components::Memo;
+use crate::ui::components::StatusBarProps;
+use crate::ui::components::theme::UiTheme;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::model_name;
 use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::theme::UiTheme;
-use crate::ui::views::StatusBarProps;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
@@ -117,9 +117,9 @@ mod tests {
     };
     use crate::config::ModelId;
     use crate::git_snapshot::DiffStat;
+    use crate::ui::components::footer::GitSnapshot;
     use crate::ui::store::test_support::LiveFixture;
     use crate::ui::store::ui::{ActiveTheme, UiAction};
-    use crate::ui::views::footer::GitSnapshot;
 
     fn branch(diff: Option<(u32, u32)>) -> GitSnapshot {
         GitSnapshot::Branch {

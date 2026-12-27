@@ -14,6 +14,10 @@ use self::mouse_selection::{ActiveSelection, Click};
 pub(super) use self::select_mode::SelectKey;
 use crate::agent::types::Session;
 use crate::identity::{same_map, same_vec_by};
+use crate::ui::components::agent_header::{TickReprojectionMemo, session_needs_tick_reprojection};
+use crate::ui::components::transcript::cache::{TranscriptCache, TranscriptProps};
+use crate::ui::components::transcript::follow_control::FollowControl;
+use crate::ui::components::transcript::position::Position;
 use crate::ui::realm::clipboard::SharedClipboard;
 use crate::ui::realm::components::prompt::{Clock, system_clock};
 use crate::ui::realm::types::UiMsg;
@@ -25,10 +29,6 @@ use crate::ui::store::ui::{
     transcript_position, verbosity,
 };
 use crate::ui::store::{AgentStore, Shared, UiStore};
-use crate::ui::views::agent_header::{TickReprojectionMemo, session_needs_tick_reprojection};
-use crate::ui::views::transcript::cache::{TranscriptCache, TranscriptProps};
-use crate::ui::views::transcript::follow_control::FollowControl;
-use crate::ui::views::transcript::position::Position;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use std::sync::Arc;

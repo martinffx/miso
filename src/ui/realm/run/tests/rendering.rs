@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::views::text::SafeText;
+use crate::ui::components::text::SafeText;
 
 /// One row of a mounted-style component, as drawn at 80 columns.
 pub(super) fn row_of(component: &mut impl tuirealm::component::Component) -> String {
@@ -146,7 +146,9 @@ pub(super) fn agent_viewport_lines<T: MisoTerminal>(
 /// Whether the frame shows the composer's cursor: the cell drawn with the accent, reversed.
 pub(super) fn cursor_shown(model: &mut Runtime<FakeTerminal>) -> bool {
     model.draw();
-    let want = crate::ui::theme::default_theme().accent_bold.reversed();
+    let want = crate::ui::components::theme::default_theme()
+        .accent_bold
+        .reversed();
     let buffer = model.terminal.as_ref().unwrap().buffer.as_ref().unwrap();
     buffer.content().iter().any(|cell| {
         cell.fg == want.fg.unwrap() && cell.modifier.contains(ratatui::style::Modifier::REVERSED)
@@ -167,7 +169,7 @@ pub(super) fn live_text<T: MisoTerminal>(model: &mut Runtime<T>) -> String {
     let height = size.map_or(u16::MAX, |(width, height)| {
         model.layout_at(width, height).stream_height
     });
-    let tail = crate::ui::views::projection::visible_tail(
+    let tail = crate::ui::components::projection::visible_tail(
         &model.ui.borrow().live_tail().rendered,
         model.ui.borrow().live_tail().committed_line_cursor,
         height,

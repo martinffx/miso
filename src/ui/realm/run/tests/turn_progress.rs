@@ -54,7 +54,7 @@ fn model_at(
     let wall_clock: WallClock =
         Arc::new(move || timestamp() + ChronoDuration::seconds(seconds_into_the_run));
     Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme())
+        RuntimeOpts::test(crate::ui::components::theme::default_theme())
             .with_wall_clock(wall_clock)
             .with_spinner_verbs(verbs),
     )

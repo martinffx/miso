@@ -3,9 +3,9 @@
 
 use super::UiStore;
 use crate::agent::types::Session;
+use crate::ui::components::projection::render_session_lines_with_style_and_tick;
+use crate::ui::components::{StreamProps, SyncInputs};
 use crate::ui::store::turn::SessionTurns;
-use crate::ui::views::projection::render_session_lines_with_style_and_tick;
-use crate::ui::views::{StreamProps, SyncInputs};
 use ratatui::text::Line;
 use std::io;
 
@@ -92,11 +92,11 @@ impl UiStore {
     #[cfg(test)]
     pub(crate) fn show_stream_section_for_test(
         &mut self,
-        rendered: std::sync::Arc<crate::ui::views::projection::RenderedSession>,
+        rendered: std::sync::Arc<crate::ui::components::projection::RenderedSession>,
         committed_line_cursor: usize,
     ) {
         self.stream_section =
-            crate::ui::views::StreamSection::showing_for_test(rendered, committed_line_cursor);
+            crate::ui::components::StreamSection::showing_for_test(rendered, committed_line_cursor);
     }
 
     /// Arranges that `committed_line_cursor` lines are already in scrollback.

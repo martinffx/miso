@@ -4,8 +4,8 @@
 //! them. What is selected, select mode's cursor and find's query stay in the Transcript.
 
 use super::{DisplayMode, UiState};
-use crate::ui::views::footer::CopyOutcome;
-use crate::ui::views::transcript::position::Position;
+use crate::ui::components::footer::CopyOutcome;
+use crate::ui::components::transcript::position::Position;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 

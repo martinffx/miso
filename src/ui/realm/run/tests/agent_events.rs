@@ -58,7 +58,7 @@ fn running_agent_is_visible_while_root_idle() {
     assert_ne!(automatic, themed);
     // A fresh model renders the same definition with the same theme color.
     let mut restarted = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::resolve("catppuccin"))
+        RuntimeOpts::test(crate::ui::components::theme::resolve("catppuccin"))
             .with_terminal(FakeTerminal::default()),
     )
     .unwrap();

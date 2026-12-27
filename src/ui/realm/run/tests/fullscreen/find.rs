@@ -858,7 +858,7 @@ fn find_keys_do_nothing_in_select_mode() {
             .ui
             .borrow()
             .select(crate::ui::store::ui::verbosity),
-        crate::ui::views::Verbosity::Quiet
+        crate::ui::components::Verbosity::Quiet
     );
 }
 

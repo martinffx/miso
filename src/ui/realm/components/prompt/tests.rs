@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::theme::default_theme;
+use crate::ui::components::theme::default_theme;
 use test_support::{advance, shows, test_clock};
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 

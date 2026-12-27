@@ -4,7 +4,7 @@ use super::*;
 fn view_calls_draw_with_height_for_exact_height() {
     let terminal = TestBackendTerminal::new(80, 24);
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
 
@@ -19,7 +19,7 @@ fn view_calls_draw_with_height_for_exact_height() {
 fn view_height_grows_with_composer_lines() {
     let terminal = TestBackendTerminal::new(80, 24);
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
 
@@ -52,7 +52,7 @@ fn view_height_grows_with_composer_lines() {
 fn view_height_caps_at_terminal_height() {
     let terminal = TestBackendTerminal::new(80, 10);
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
 
@@ -120,7 +120,7 @@ fn run_loop_inserts_startup_banner_before_rendering() {
         ..FakeTerminal::default()
     };
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
     model.request_quit();
@@ -138,7 +138,7 @@ fn run_loop_inserts_startup_banner_before_rendering() {
 fn render_includes_stream_status_and_composer_areas() {
     let terminal = TestBackendTerminal::new(80, 24);
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
 
@@ -175,7 +175,7 @@ fn render_includes_stream_status_and_composer_areas() {
 fn main_view_stays_panel_less_with_separator_composer_and_plain_status() {
     let terminal = TestBackendTerminal::new(80, 24);
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
 
@@ -207,7 +207,7 @@ fn main_view_stays_panel_less_with_separator_composer_and_plain_status() {
 fn rendering_with_picker_replaces_status_area_without_changing_projection() {
     let terminal = TestBackendTerminal::new(80, 24);
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
     let mut session = Session::default();
@@ -243,7 +243,7 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
 fn theme_picker_renders_inline_list_rows() {
     let terminal = TestBackendTerminal::new(80, 24);
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
     open_picker(&mut model, PickerKind::Themes);
@@ -271,7 +271,7 @@ fn theme_picker_renders_inline_list_rows() {
 fn active_picker_hides_status_text_rendering() {
     let terminal = TestBackendTerminal::new(80, 24);
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
     model.write_turn(TurnSummary::Streaming);
@@ -308,7 +308,7 @@ fn rendered_rows(model: &Runtime<TestBackendTerminal>) -> Vec<String> {
 fn mode_line_stays_visible_with_a_picker_open() {
     let terminal = TestBackendTerminal::new(80, 24);
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
     )
     .unwrap();
     open_command_picker(&mut model);
