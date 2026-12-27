@@ -1,6 +1,6 @@
 //! The Runtime: owns the terminal, the tuirealm Application, the store handles, the clock, the
 //! previous root Session, the git probe schedule and the Daemon connection, and runs the 16 ms
-//! frame loop. It holds no UI state: what the UI knows lives in the stores and the components.
+//! frame loop. It holds no UI state: what the UI knows lives in the stores and the Views.
 
 mod build;
 mod git;

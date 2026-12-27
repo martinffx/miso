@@ -1,4 +1,4 @@
-// src/ui/views/thinking_indicator.rs
+// src/ui/components/thinking_indicator.rs
 export const ACTIVITY_SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 export const THINKING_PULSE_FRAMES = ['⏺', '⏺', ' ', ' '];
 

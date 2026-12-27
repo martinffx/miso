@@ -1,4 +1,4 @@
-// src/ui/views/text.rs
+// src/ui/components/text.rs
 
 /** `sanitize_terminal_text`: strips escape sequences and control characters, expands tabs to 4-column stops. */
 export function sanitizeTerminalText(input: string): string {

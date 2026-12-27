@@ -1,4 +1,4 @@
-// src/ui/realm/components/composer.rs
+// src/ui/views/composer.rs
 import { useState } from 'react';
 import { useKeys } from '../tui/keys';
 import { Line, Span } from '../tui/text';

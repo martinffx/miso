@@ -1,4 +1,4 @@
-// src/ui/realm/components/stream_section.rs (struct `Stream`): the projected Session blocks as lines,
+// src/ui/views/stream_section.rs (struct `Stream`): the projected Session blocks as lines,
 // drawn over a `primary_bold` base style as `Paragraph::style` does.
 import { useMemo } from 'react';
 import { useAgentStore } from '../store/agent';

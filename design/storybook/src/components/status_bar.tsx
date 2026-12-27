@@ -1,4 +1,4 @@
-// src/ui/realm/components/status_bar.rs
+// src/ui/views/status_bar.rs
 import { useMemo } from 'react';
 import { useAgentStore } from '../store/agent';
 import { useUiStore } from '../store/ui';

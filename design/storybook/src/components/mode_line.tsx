@@ -1,4 +1,4 @@
-// src/ui/realm/components/mode_line.rs
+// src/ui/views/mode_line.rs
 import { useMemo } from 'react';
 import { useAgentStore } from '../store/agent';
 import { useUiStore } from '../store/ui';

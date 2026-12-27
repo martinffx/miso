@@ -1,4 +1,4 @@
-// Subset of src/ui/views/footer.rs.
+// Subset of src/ui/components/footer.rs.
 import type { StyledSpan } from '../tui/text';
 import { sanitizeTerminalText } from './text';
 export const EXIT_CONFIRMATION_WINDOW = 1500; // ms

@@ -1,4 +1,4 @@
-//! The interrupt order, shared by every component that has the keys.
+//! The interrupt order, shared by every View that has the keys.
 
 use crate::agent::protocol::Decision;
 use crate::agent::types::ItemId;

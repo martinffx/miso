@@ -1,4 +1,4 @@
-// src/ui/views/status_bar.rs
+// src/ui/components/status_bar.rs
 import type { GitSnapshot } from './footer';
 
 export type StatusBarProps = {

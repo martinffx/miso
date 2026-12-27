@@ -1,4 +1,4 @@
-// src/ui/views/projection/render.rs. Truncation only: no wrapping, no padding (the Viewport clips).
+// src/ui/components/projection/render.rs. Truncation only: no wrapping, no padding (the Viewport clips).
 import type { StyleName } from '../../theme';
 import type { StyledSpan } from '../../tui/text';
 import { sanitizeTerminalText } from '../text';
