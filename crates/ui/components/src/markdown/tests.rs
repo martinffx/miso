@@ -462,6 +462,37 @@ fn what_only_looks_like_a_definition_in_code_is_untouched() {
 }
 
 #[test]
+fn a_repeat_read_as_a_link_to_a_later_one_uses_neither() {
+    let typed = "[INFO]: started\n[INFO]: listening\n\n[INFO]: stopped";
+    for source in [
+        typed.to_string(),
+        typed.replace("\n[INFO]: l", "\n[WARN]: slow\n[INFO]: l"),
+        typed.replace("\n\n", "\n\n- "),
+        typed.replace("\n\n", "\n\n> "),
+    ] {
+        let mut rows = drawn(&source).join("\n");
+        for mark in ["⏺ ", "  ", "• "] {
+            rows = rows.replace(mark, "");
+        }
+        assert_eq!(rows, source.replace("- ", ""), "{source:?}");
+    }
+    for end in 0..=typed.len() {
+        let (finished, tail) = typed[..end].rsplit_once('\n').unwrap_or_default();
+        // As typed, a bare `[INFO]` or `[INFO]:` below a finished line is a link that uses it.
+        if matches!(tail.trim_end(), "[INFO]" | "[INFO]:") {
+            continue;
+        }
+        let rows = drawn(&typed[..end]);
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|r| r.trim_start_matches(['⏺', ' ']))
+            .collect();
+        let lines: Vec<_> = finished.trim_end().lines().collect();
+        assert_eq!(rows.get(..lines.len()), Some(&lines[..]), "{end}");
+    }
+}
+
+#[test]
 fn repeated_definitions_cannot_stall_a_render() {
     for separator in ["\n", "\n\n"] {
         let source = format!("[a]: b{separator}").repeat(10_000);

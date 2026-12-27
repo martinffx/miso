@@ -74,4 +74,8 @@ What the unattended run decided where `plan.json` or `design.md` left a gap or w
 - **Answer:** `render` escapes the `[` of each unused definition before it draws.
 - **Why:** The user chose it, so that a line such as `[INFO]: started` does not vanish from an answer. Codex hides them.
 - **Known limits:** The parser reports only the first definition of a label. A repeat stays hidden when the label is in use, or after eight repeats with blank lines between them.
+  A line right below an escaped definition reads as if it followed a paragraph, so `---` there makes
+  the definition a heading. A used definition indented four or more spaces below another becomes
+  code when any definition is unused. While `[INFO]` arrives below an `[INFO]: …` line it is a link,
+  so the line above hides until the `: ` and its text follow.
 - **Source:** the user, 2026-12-27
