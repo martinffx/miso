@@ -376,6 +376,69 @@ fn a_failed_save_replaces_the_saved_line_in_a_session_with_turns() {
 }
 
 #[test]
+fn a_shown_failure_stays_when_a_later_save_clears_the_configs_error() {
+    let mut rig = rig(Setup {
+        turns: true,
+        ..Setup::default()
+    });
+    rig.tap(Key::Enter);
+    rig.publish_save_error(SettingKey::ProjectTrust, "Permission denied");
+    assert!(shows(&rig.draw(), "Not saved: Permission denied"));
+
+    // Another Session saves, so the config this prompt reads no longer carries the error.
+    rig.publish(|config| config.save_error = None);
+
+    let screen = rig.draw();
+    assert!(
+        shows(&screen, "Not saved: Permission denied"),
+        "{screen:#?}"
+    );
+    assert!(!shows(&screen, "Saved."), "{screen:#?}");
+
+    // The next answer clears the old failure until that save fails too.
+    rig.publish_save_error(SettingKey::ProjectTrust, "older");
+    rig.tap(Key::Enter);
+    let screen = rig.draw();
+    assert!(!shows(&screen, "Not saved"), "{screen:#?}");
+    assert!(shows(&screen, "Saved."), "{screen:#?}");
+}
+
+/// The project servers decision shares the settings key, so its failure reaches this prompt too.
+#[test]
+fn a_failure_after_the_answer_was_saved_is_not_this_prompts() {
+    let save_trust = |config: &mut ConfigState| {
+        let mut saved = (*config.saved).clone();
+        let key = TrustKey::new(Path::new(ROOT)).unwrap();
+        saved.projects.insert(key, DirectoryTrust::Trusted);
+        config.saved = Arc::new(saved);
+    };
+    let fail = |config: &mut ConfigState| {
+        config.save_error = Some(Arc::new((SettingKey::ProjectTrust, "unrelated".into())));
+    };
+    for in_one_publish in [false, true] {
+        let mut rig = rig(Setup {
+            turns: true,
+            ..Setup::default()
+        });
+        rig.tap(Key::Enter);
+        if in_one_publish {
+            rig.publish(|config| {
+                save_trust(config);
+                fail(config);
+            });
+        } else {
+            rig.publish(save_trust);
+            rig.draw();
+            rig.publish(fail);
+        }
+
+        let screen = rig.draw();
+        assert!(shows(&screen, "Saved."), "{screen:#?}");
+        assert!(!shows(&screen, "Not saved"), "{screen:#?}");
+    }
+}
+
+#[test]
 fn a_failed_save_shows_while_a_session_with_no_turns_awaits_the_publish() {
     let mut rig = rig(Setup::default());
     rig.publish_save_error(SettingKey::ProjectTrust, "old failure");

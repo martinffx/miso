@@ -61,15 +61,29 @@ pub fn asks_at_startup(standing: &TrustStanding, sandbox: &SandboxStatus) -> boo
 /// A failed save, as the Session publishes it.
 type SaveError = Arc<(SettingKey, String)>;
 
-/// Where the answer stands. `before` is the save error published when the answer was sent;
-/// only a different one is this save's.
+/// Where the answer stands.
 enum Answer {
     /// Not answered since the prompt opened.
     None,
     /// Sent, and a fresh Session follows once the save is published.
-    Awaiting { before: Option<SaveError> },
+    Awaiting(Attempt),
     /// Sent while the Session has turns, so for shell commands it applies from the next Session.
-    Saved { before: Option<SaveError> },
+    Saved(Attempt),
+}
+
+/// How the save of an answer went, until the next answer.
+enum Attempt {
+    /// Sent; `before` is the save error published when it was sent, so only a different one is
+    /// this save's.
+    Sent {
+        trust: DirectoryTrust,
+        before: Option<SaveError>,
+    },
+    /// The published config shows the answer, so a later failure is another save's.
+    Saved,
+    /// Failed with this message, kept whatever the config publishes later: another Session's save
+    /// clears the config's error, and that does not save this answer.
+    Failed(String),
 }
 
 pub struct TrustPrompt {
@@ -126,14 +140,42 @@ impl TrustPrompt {
             .and_then(|config| config.save_error.clone())
     }
 
-    /// The message of a failed save of this prompt's key, published since the answer was sent.
-    fn failure(&self) -> Option<String> {
-        let (Answer::Awaiting { before } | Answer::Saved { before }) = &self.answer else {
+    /// Keeps how the answer's save went once published, so what other Sessions save later changes
+    /// nothing: a success clears the config's error, and a failure sets it for every Session.
+    fn follow_save(&mut self) {
+        let Some(outcome) = self.outcome() else {
+            return;
+        };
+        match &mut self.answer {
+            Answer::Awaiting(attempt) | Answer::Saved(attempt) => *attempt = outcome,
+            Answer::None => {}
+        }
+    }
+
+    /// How the save of the answer sent went, once the published config says.
+    // ponytail: another Session's failure that lands before this save's outcome is taken for ours,
+    // as both prompts' settings share a key; an id on the save's outcome would tell them apart.
+    fn outcome(&self) -> Option<Attempt> {
+        let (Answer::Awaiting(Attempt::Sent { trust, before })
+        | Answer::Saved(Attempt::Sent { trust, before })) = &self.answer
+        else {
             return None;
         };
+        if matches!(self.standing(), TrustStanding::Decided(_, saved) if saved == *trust) {
+            return Some(Attempt::Saved);
+        }
         let error = self.save_error()?;
         let fresh = before.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &error));
-        (fresh && error.0 == SettingKey::ProjectTrust).then(|| error.1.clone())
+        (fresh && error.0 == SettingKey::ProjectTrust).then(|| Attempt::Failed(error.1.clone()))
+    }
+
+    /// The message of the failed save of this answer, if it failed.
+    fn failure(&self) -> Option<String> {
+        match &self.answer {
+            Answer::Awaiting(Attempt::Failed(message))
+            | Answer::Saved(Attempt::Failed(message)) => Some(message.clone()),
+            _ => None,
+        }
     }
 
     fn standing(&self) -> TrustStanding {
@@ -152,9 +194,10 @@ impl TrustPrompt {
             self.panel.clear();
         }
         let standing = self.standing();
+        self.follow_save();
         let view = (
             standing,
-            matches!(self.answer, Answer::Saved { .. }),
+            matches!(self.answer, Answer::Saved(_)),
             self.failure(),
         );
         if self.shown.as_ref() != Some(&view) {
@@ -216,7 +259,7 @@ impl TrustPrompt {
             label: "Folder".into(),
             banner: match failure {
                 Some(message) => Some(format!("Not saved: {message}")),
-                None => matches!(self.answer, Answer::Saved { .. }).then(|| SAVED.to_owned()),
+                None => matches!(self.answer, Answer::Saved(_)).then(|| SAVED.to_owned()),
             },
             body,
             required_lines,
@@ -272,12 +315,12 @@ impl TrustPrompt {
         if fresh {
             // The save is asynchronous and a fresh root reads the config when it starts, so the
             // frame step starts the Session once the published config shows the answer.
-            self.answer = Answer::Awaiting { before };
+            self.answer = Answer::Awaiting(Attempt::Sent { trust, before });
             self.ui
                 .borrow_mut()
                 .dispatch(UiAction::AwaitTrust(key, trust));
         } else {
-            self.answer = Answer::Saved { before };
+            self.answer = Answer::Saved(Attempt::Sent { trust, before });
             self.sync();
         }
     }
