@@ -6,7 +6,8 @@ use miso_core::projection::PromptProjection;
 use miso_core::prompt::SystemContext;
 use miso_core::provider::trait_def::Provider;
 use miso_core::provider::types::{
-    CallScope, DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent,
+    CallPurpose, CallScope, DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError,
+    ProviderEvent,
 };
 use miso_core::types::CallSettings;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
@@ -99,6 +100,16 @@ fn build_client(_api_key: &str, no_redirects: bool) -> Result<ClientWithMiddlewa
         .build())
 }
 
+/// Turns off the prompt compression OpenRouter applies by default to models with a small context,
+/// which drops text from the middle. A review that does not fit must fail and go to the user, not
+/// rule on what is left.
+fn uncompressed() -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::from_iter([(
+        "plugins".to_string(),
+        serde_json::json!([{"id": "context-compression", "enabled": false}]),
+    )])
+}
+
 fn passthrough_model(model: &str) -> String {
     model.to_string()
 }
@@ -145,7 +156,14 @@ impl Provider for OpenRouterProvider {
         projection: &PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn Stream<Item = ProviderEvent> + Send>> {
-        self.responses_client
+        let client = match scope.purpose {
+            CallPurpose::Conversation => self.responses_client.clone(),
+            CallPurpose::Review => self
+                .responses_client
+                .clone()
+                .with_extra_body(uncompressed()),
+        };
+        client
             .stream(&self.client, scope.session_id, projection, settings)
             .await
     }
@@ -170,6 +188,42 @@ mod tests {
     use crate::responses_client::{ResponsesContentPart, SseDecoder};
     use miso_core::projection::{PromptProjection, PromptTurn};
     use miso_core::provider::types::StopReason;
+
+    /// The `plugins` a call for `purpose` sends.
+    async fn sent_plugins(purpose: CallPurpose) -> Option<serde_json::Value> {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let provider =
+            OpenRouterProvider::with_url_override(SecretValue::from("sk-test"), server.uri())
+                .unwrap();
+        let scope = CallScope {
+            session_id: Uuid::nil(),
+            workspace_root: "/work".into(),
+            env: miso_core::project::ClientEnv::default(),
+            purpose,
+        };
+        let prompt = PromptProjection::new(SystemContext::from_prompt_body(""), Vec::new());
+        let _ = provider
+            .stream(&scope, &prompt, &CallSettings::default())
+            .await;
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = requests[0].body_json().unwrap();
+        body.get("plugins").cloned()
+    }
+
+    #[tokio::test]
+    async fn only_a_review_refuses_to_be_shortened() {
+        assert_eq!(
+            sent_plugins(CallPurpose::Review).await,
+            Some(serde_json::json!([{"id": "context-compression", "enabled": false}]))
+        );
+        assert_eq!(sent_plugins(CallPurpose::Conversation).await, None);
+    }
 
     #[test]
     fn file_reference_snapshots_serialize_through_openrouter_policy() {
