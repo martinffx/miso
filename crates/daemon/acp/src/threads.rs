@@ -19,11 +19,11 @@ use uuid::Uuid;
 
 use super::convert::{self, Models, Offer, Toggles};
 use super::error::invalid_params;
-use super::replicas::Replicas;
 use super::sent::Sent;
 use super::thread::{
     Children, Editor, Forms, Link, Owner, Reach, Settled, Subagents, Thread, Workspace, settle,
 };
+use miso_client::Replicas;
 use miso_client::{ConnectError, Seated};
 use miso_client::{MAX_TITLE_CHARS, OpenParams, OpenStart, SessionEntry};
 use miso_client::{Standing, Target};

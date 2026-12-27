@@ -14,14 +14,13 @@ use std::thread;
 use tokio::sync::mpsc;
 
 use super::options::Read;
-use super::{Input, Owner, Stop};
-use crate::replicas::{Failure, Gap};
+use super::{Failure, Input, Owner, Stop};
 use crate::threads::off_thread;
-use miso_client::Target;
 use miso_client::{
     AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, ServerResult, Snapshot,
 };
 use miso_client::{Client as Daemon, Receiving};
+use miso_client::{Gap, Target};
 use miso_core::protocol::RequestId;
 
 /// How to connect to the Daemon and open the thread's Session again.

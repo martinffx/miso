@@ -8,15 +8,8 @@ use uuid::Uuid;
 
 use super::text::escaped;
 use super::{TITLE_CHARS, one_line};
+use miso_client::Work;
 use miso_core::types::{DelegationMetadata, RunOutcome};
-
-/// What a Subagent is doing, as the editor is told.
-#[derive(Clone, Copy)]
-pub(crate) enum Work<'a> {
-    Running,
-    /// Not running, and how it ended when that is known.
-    Idle(Option<&'a RunOutcome>),
-}
 
 /// The update for Subagent `id` on the root's thread. `named` gives its title and description, which the
 /// first update about it carries; `work` says what it does. It advertises no

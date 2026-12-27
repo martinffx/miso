@@ -11,11 +11,10 @@ use agent_client_protocol::v1::schema::{SessionId, SessionUpdate, StopReason};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::replicas::Replicas;
 use crate::tests::harness::{Asked, Conn, Daemon, Editor, Prompted, Seen, WAIT, chunk_text};
 use crate::threads::Threads;
 use miso_agent::{LoopFeed, Scenario};
-use miso_client::{ClientCall, ClientMessage, Update};
+use miso_client::{ClientCall, ClientMessage, Replicas, Update};
 use miso_core::protocol::{Action, Reply, RequestId};
 use miso_core::types::{ResultDeliveryState, Session, Turn, TurnStatus, UserTurnStatus};
 

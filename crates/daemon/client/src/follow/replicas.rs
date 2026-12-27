@@ -5,9 +5,8 @@ use std::collections::HashSet;
 
 use uuid::Uuid;
 
-use crate::convert::Work;
-use crate::requests::Waiting;
-use miso_client::{ChildSnapshot, Snapshot, Unfollowable, Update};
+use super::waiting::Waiting;
+use crate::protocol::{ChildSnapshot, Snapshot, Unfollowable, Update};
 use miso_core::identity::Same;
 use miso_core::replica::{NeedsAttach, Replica};
 use miso_core::session_log::Seq;
@@ -17,24 +16,17 @@ use miso_core::types::{
     DelegationMetadata, Item, LiveChange, RunOutcome, Session, ToolItemStatus, Turn,
 };
 
-/// Why a thread ended.
-#[derive(Debug, thiserror::Error)]
-pub(super) enum Failure {
-    #[error("lost the connection to the daemon")]
-    Lost,
-    #[error("the daemon would not reopen the session: {0}")]
-    Reopen(String),
-    #[error("lost the daemon and could not connect again: {0}")]
-    Reconnect(String),
-    #[error(
-        "the daemon lost this session before it had any turns, so it cannot be resumed; start a new thread"
-    )]
-    NoTurns,
+/// What a Subagent is doing: running, or ended with how it did when that is known.
+#[derive(Clone, Copy)]
+pub enum Work<'a> {
+    Running,
+    /// Not running, and how it ended when that is known.
+    Idle(Option<&'a RunOutcome>),
 }
 
 /// Why the root's feed cannot be followed: the thread asks the Daemon for a Snapshot.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum Gap {
+pub enum Gap {
     /// The Daemon closed the root: it has to be opened again.
     #[error("the daemon closed this session")]
     Closed,
@@ -55,16 +47,16 @@ struct Child {
 }
 
 /// A Subagent as the thread shows it.
-pub(super) struct Subagent<'a> {
-    pub(super) id: Uuid,
-    pub(super) delegation: &'a DelegationMetadata,
-    pub(super) session: &'a Session,
-    pub(super) work: Work<'a>,
+pub struct Subagent<'a> {
+    pub id: Uuid,
+    pub delegation: &'a DelegationMetadata,
+    pub session: &'a Session,
+    pub work: Work<'a>,
 }
 
 /// The Sessions a thread follows: the root, each Subagent, and which Subagents are unfinished,
 /// from the Daemon's updates. No IO: what a failure means is the owner's.
-pub(super) struct Replicas {
+pub struct Replicas {
     root_id: Uuid,
     root: Replica,
     /// The Subagents that have not ended.
@@ -80,7 +72,7 @@ pub(super) struct Replicas {
 
 impl Replicas {
     /// The Sessions of a Snapshot, with its Live Changes applied.
-    pub(super) fn new(snapshot: Snapshot) -> Self {
+    pub fn new(snapshot: Snapshot) -> Self {
         let Snapshot {
             seq,
             session,
@@ -140,18 +132,18 @@ impl Replicas {
         }
     }
 
-    pub(super) fn root(&self) -> &Session {
+    pub fn root(&self) -> &Session {
         self.root.session()
     }
 
     /// The last line of the root that was folded.
-    pub(super) fn seq(&self) -> Seq {
+    pub fn seq(&self) -> Seq {
         self.root.seq()
     }
 
     /// Follows the Sessions of `snapshot` instead, which is as fresh as the Daemon has. The
     /// Subagents the Session named when it was opened, and those seen since, stay as they were.
-    pub(super) fn reattach(&mut self, snapshot: Snapshot) {
+    pub fn reattach(&mut self, snapshot: Snapshot) {
         let mut next = Self::new(snapshot);
         next.named = std::mem::take(&mut self.named);
         next.seen.extend(self.seen.drain());
@@ -162,7 +154,7 @@ impl Replicas {
     /// finished `subagent` call for one that is not announced yet (the receipt is sent before
     /// the announcement). Only the root's `ChildEnded` ends one: the child's own outcome is
     /// written before the root imports its result, so reading it would show a gap.
-    pub(super) fn subagents_unfinished(&self) -> bool {
+    pub fn subagents_unfinished(&self) -> bool {
         !self.unfinished.is_empty() || self.unannounced_spawn()
     }
 
@@ -178,7 +170,7 @@ impl Replicas {
     }
 
     /// The Subagents, which the thread shows however they ended, in the order they were seen.
-    pub(super) fn subagents(&self) -> impl Iterator<Item = Subagent<'_>> {
+    pub fn subagents(&self) -> impl Iterator<Item = Subagent<'_>> {
         self.children.iter().map(|child| Subagent {
             id: child.id,
             delegation: &child.delegation,
@@ -193,7 +185,7 @@ impl Replicas {
 
     /// The Sessions whose calls may wait on the user: the root, and the Subagents that run. A
     /// Subagent that ended has nothing left to decide.
-    pub(super) fn waiting(&self) -> Waiting<'_> {
+    pub fn waiting(&self) -> Waiting<'_> {
         let children = self
             .children
             .iter()
@@ -207,7 +199,7 @@ impl Replicas {
     /// A Subagent's feed that lags or does not fold is a gap like the root's, so the thread
     /// attaches again and every Subagent is rebuilt from the Snapshot; a feed nobody announced is
     /// ignored.
-    pub(super) fn apply(&mut self, id: Uuid, update: Update) -> Result<bool, Gap> {
+    pub fn apply(&mut self, id: Uuid, update: Update) -> Result<bool, Gap> {
         if id != self.root_id {
             return self.apply_to_child(id, update);
         }
