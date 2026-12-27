@@ -2,12 +2,16 @@
 //! side of the socket. Among Miso crates it depends only on `miso-core`.
 
 mod client;
+mod follow;
 mod protocol;
 
 pub use client::hello::{Standing, Target};
 pub use client::{
     Client, ConnectError, DetachedDaemon, Inbound, Launcher, Receiving, SOCKET_FILE, Seated,
     Sending, shutdown_daemon,
+};
+pub use follow::{
+    Answer, Gap, PromptCalls, REASON_GRACE, Replicas, Subagent, UserKey, Waiting, Work, running,
 };
 pub use protocol::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, Fault, FilesParams,

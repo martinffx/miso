@@ -37,7 +37,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{
     AvailableCommandsUpdate, ClientCapabilities, ContentBlock, ContentChunk, PromptResponse,
@@ -51,20 +50,16 @@ use uuid::Uuid;
 
 use super::convert;
 use super::error::internal;
-use super::prompt::{Answer, PromptCalls, running};
-use super::replicas::{Failure, Replicas};
 use super::requests::Requests;
 use super::sent::Sent;
-use miso_client::Inbound;
-use miso_client::{ClientCall, ClientMessage, RequestParams, ServerMessage, ServerResult, Update};
+use miso_client::{
+    Answer, ClientCall, ClientMessage, Inbound, PromptCalls, REASON_GRACE, Replicas, RequestParams,
+    ServerMessage, ServerResult, Update, running,
+};
 use miso_core::definitions::AgentCatalog;
 use miso_core::protocol::{Action, RequestId};
 use miso_core::types::{ItemId, LiveChange, TurnId};
 use miso_core::workspace::WorkspaceResolver;
-
-/// How long a stopped prompt waits for the reason the Daemon gives right after: an error is sent
-/// in the commit that follows the one that interrupted the turn.
-const REASON_GRACE: Duration = Duration::from_millis(300);
 
 /// Why a thread that the editor opened again has ended.
 const REPLACED: &str = "this session was opened again";
@@ -122,6 +117,21 @@ impl From<&ClientCapabilities> for Forms {
             _ => Self::Unsupported,
         }
     }
+}
+
+/// Why a thread ended.
+#[derive(Debug, thiserror::Error)]
+enum Failure {
+    #[error("lost the connection to the daemon")]
+    Lost,
+    #[error("the daemon would not reopen the session: {0}")]
+    Reopen(String),
+    #[error("lost the daemon and could not connect again: {0}")]
+    Reconnect(String),
+    #[error(
+        "the daemon lost this session before it had any turns, so it cannot be resumed; start a new thread"
+    )]
+    NoTurns,
 }
 
 /// Why the owner stopped.

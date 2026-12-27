@@ -5,7 +5,6 @@
 //! item has no id and is keyed by its turn and index.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,26 +14,13 @@ use agent_client_protocol::v1::schema::{
 };
 
 use super::convert::{self, Offer};
-use miso_client::MAX_TITLE_CHARS;
+use miso_client::{MAX_TITLE_CHARS, UserKey};
 use miso_core::identity::same_map;
 use miso_core::protocol::ProviderStatus;
 use miso_core::tool::context::ToolProgress;
 use miso_core::types::{
     Item, ItemId, Session, ToolItem, ToolKind, Turn, TurnId, UserTurn, UserTurnStatus,
 };
-
-/// One user item: a User Turn holds items from several Clients, and an item has no id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct UserKey {
-    pub(super) turn: TurnId,
-    pub(super) index: usize,
-}
-
-impl fmt::Display for UserKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}:{}", self.turn, self.index)
-    }
-}
 
 /// What the editor has of one item.
 enum Seen {

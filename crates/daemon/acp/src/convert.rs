@@ -23,7 +23,7 @@ mod trust;
 pub(crate) use approval::{approval_decision, approval_request};
 pub(crate) use options::{Models, Offer, Toggles, config_options, option_action, toggles_notice};
 pub(crate) use question::{question_form, question_reply};
-pub(crate) use subagent::{Work, subagent_update};
+pub(crate) use subagent::subagent_update;
 use text::{escaped, fenced};
 pub(crate) use trust::{trust_answer, trust_form};
 

@@ -3,8 +3,7 @@
 use chrono::Utc;
 use uuid::Uuid;
 
-use crate::replicas::{Gap, Replicas};
-use miso_client::{ChildSnapshot, Snapshot, Update};
+use miso_client::{ChildSnapshot, Gap, Replicas, Snapshot, Update};
 use miso_core::session_log::LogLine;
 use miso_core::types::event::{LiveDelta, SessionEvent};
 use miso_core::types::{

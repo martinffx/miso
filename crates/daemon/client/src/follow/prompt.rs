@@ -1,5 +1,5 @@
 //! When a prompt has ended, and how. Pure: events in (the lines the Daemon wrote, replies, the
-//! Session as folded), answers out; no IO, and the caller owns the ACP side.
+//! Session as folded), answers out; no IO, and the caller owns the connection.
 //!
 //! A user item is ours when its log line carries the request id of one of our prompts, whether
 //! the line arrives before the reply or after it. A prompt ends once its item has been taken up
@@ -40,13 +40,14 @@
 
 use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use self::read::{
     decided_between, delivery, interrupted_between, last_assistant_after, last_assistant_id,
     latest_turn, settled, taken_up, took_up_between, user_turn, wording,
 };
 
-use super::sent::UserKey;
+use super::UserKey;
 use miso_core::protocol::{AgentError, Outcome, Reply, RequestId, SubmissionId};
 use miso_core::session_log::LOG_WRITE_FAILED;
 use miso_core::session_log::{LogLine, Seq};
@@ -55,13 +56,17 @@ use miso_core::types::{
     ResultDeliveryState, Session, Turn, TurnId, TurnStatus, UserTurn, UserTurnStatus,
 };
 
+/// How long a stopped prompt waits for the reason the Daemon gives right after: an error is sent
+/// in the commit that follows the one that interrupted the turn.
+pub const REASON_GRACE: Duration = Duration::from_millis(300);
+
 const CALL_FAILED: &str = "the model call failed before it started";
 const ENDED_EARLY: &str = "the model's response ended early";
 const NOT_PREPARED: &str = "the message could not be prepared";
 
 /// How a prompt ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Answer {
+pub enum Answer {
     Finished,
     Cancelled,
     /// A JSON-RPC error with this message.
@@ -116,7 +121,7 @@ enum Verdict {
 
 /// The prompts of one thread: those open, and every item they ever sent.
 #[derive(Default)]
-pub(super) struct PromptCalls {
+pub struct PromptCalls {
     open: Vec<PromptCall>,
     /// Every request id this thread sent as a prompt, for lines that arrive after it has ended.
     requests: HashSet<RequestId>,
@@ -150,7 +155,7 @@ pub(super) struct PromptCalls {
 
 impl PromptCalls {
     /// A prompt sent under `id`, before the request leaves, so no line can come first.
-    pub(super) fn begin(&mut self, id: RequestId, text: &str, root: &Session) {
+    pub fn begin(&mut self, id: RequestId, text: &str, root: &Session) {
         self.requests.insert(id);
         // A Cancel waiting to be sent again must not stop a prompt sent after it.
         self.retry = None;
@@ -167,19 +172,19 @@ impl PromptCalls {
         });
     }
 
-    pub(super) fn is_open(&self) -> bool {
+    pub fn is_open(&self) -> bool {
         !self.open.is_empty()
     }
 
     /// The user items the editor sent itself, which are never echoed back.
-    pub(super) fn ours(&self) -> &HashSet<UserKey> {
+    pub fn ours(&self) -> &HashSet<UserKey> {
         &self.ours
     }
 
     /// Lines the root wrote, folded from `before` into `after`: the items that the lines of our
     /// requests add to a User Turn are ours, and what the lines of another request did to the
     /// turns of an open prompt is a stop.
-    pub(super) fn committed(&mut self, lines: &[LogLine], before: &Session, after: &Session) {
+    pub fn committed(&mut self, lines: &[LogLine], before: &Session, after: &Session) {
         if let Some(last) = lines.last() {
             self.mid_commit = !last.end;
             self.seen = last.seq;
@@ -199,7 +204,7 @@ impl PromptCalls {
     /// The root was replaced by a Snapshot as of line `seq`, `after`, which is `before` plus lines
     /// that were never seen. A prompt none of whose lines came is matched by its text to the
     /// user items that are new, which then count as ours.
-    pub(super) fn snapshotted(&mut self, before: &Session, after: &Session, seq: Seq) {
+    pub fn snapshotted(&mut self, before: &Session, after: &Session, seq: Seq) {
         self.mid_commit = false;
         self.seen = seq;
         let mut new = Vec::new();
@@ -231,7 +236,7 @@ impl PromptCalls {
     /// The Daemon was lost and the Session is now as the Snapshot shows it: a prompt with no item
     /// there is not found, whether or not its reply came, so it ends with `reason`. Nothing is
     /// sent again.
-    pub(super) fn unreached(&mut self, reason: &str) {
+    pub fn unreached(&mut self, reason: &str) {
         for prompt in &mut self.open {
             if prompt.items.is_empty() {
                 prompt
@@ -380,14 +385,14 @@ impl PromptCalls {
     }
 
     /// Whether the loop is working on a prompt of this thread.
-    pub(super) fn running_ours(&self, root: &Session) -> bool {
+    pub fn running_ours(&self, root: &Session) -> bool {
         self.taken_up(root).next().is_some()
     }
 
     /// Our Cancel `id` is being sent, naming the latest turn `root` has, which is returned. If it
     /// is accepted, it stops the prompts whose turn the loop has taken up, and not those still
     /// queued behind.
-    pub(super) fn cancelling(&mut self, id: RequestId, root: &Session) -> TurnId {
+    pub fn cancelling(&mut self, id: RequestId, root: &Session) -> TurnId {
         let named = latest_turn(root);
         let stopped = self.taken_up(root).map(|prompt| prompt.id).collect();
         self.cancels.insert(
@@ -406,7 +411,7 @@ impl PromptCalls {
     /// one refused, so the refusal may come before the lines that moved the turn; it then names
     /// that turn, and so it ends. It never stops a prompt sent after the first. Returns the turn
     /// to name.
-    pub(super) fn retry(&mut self, id: RequestId, root: &Session) -> Option<TurnId> {
+    pub fn retry(&mut self, id: RequestId, root: &Session) -> Option<TurnId> {
         let named = latest_turn(root);
         if self.retry.as_ref()?.named == named {
             return None;
@@ -428,7 +433,7 @@ impl PromptCalls {
     /// The Daemon's reply to request `id`. A refused or unsaved submission ends its prompt; one
     /// that ran no turn (a built-in) has nothing to wait for. An accepted Cancel ends the prompts
     /// it stopped.
-    pub(super) fn replied(&mut self, id: RequestId, reply: &Reply) {
+    pub fn replied(&mut self, id: RequestId, reply: &Reply) {
         if let Some(mut cancel) = self.cancels.remove(&id) {
             match reply {
                 Reply::Accepted { .. } | Reply::Failed { .. } => {
@@ -470,7 +475,7 @@ impl PromptCalls {
     }
 
     /// The Daemon refused request `id`.
-    pub(super) fn refused(&mut self, id: RequestId, message: String) {
+    pub fn refused(&mut self, id: RequestId, message: String) {
         self.cancels.remove(&id);
         self.end(id, Answer::Failed(message));
     }
@@ -485,7 +490,7 @@ impl PromptCalls {
     /// returned before, to be acknowledged. One that mixes items stays for the TUI. None while
     /// the root has no turns: acknowledging the last restoration of such a root deletes its log,
     /// which closes the Session for every Client; the next turn lets it go.
-    pub(super) fn acknowledgeable(&mut self, root: &Session) -> Vec<TurnId> {
+    pub fn acknowledgeable(&mut self, root: &Session) -> Vec<TurnId> {
         if root.turns().is_empty() {
             return Vec::new();
         }
@@ -513,7 +518,7 @@ impl PromptCalls {
     /// interrupted. A prompt that runs on or is queued behind them is not told of it, and neither
     /// is one whose turn goes on after a refusal. A log that could not be written ends every
     /// prompt, because it sends no more lines.
-    pub(super) fn errored(&mut self, error: &AgentError, root: &Session) {
+    pub fn errored(&mut self, error: &AgentError, root: &Session) {
         let broken = matches!(error, AgentError::Other(text) if text == LOG_WRITE_FAILED);
         let message = error.to_string();
         let failed: Vec<bool> = self
@@ -548,18 +553,18 @@ impl PromptCalls {
 
     /// Nothing more came for a while: the prompts that wait for the reason of their failure give
     /// up at the next `settle`.
-    pub(super) fn quiet(&mut self) {
+    pub fn quiet(&mut self) {
         self.quiet = true;
     }
 
     /// Whether a prompt is stopped and waits for the reason, which a later `quiet` ends.
-    pub(super) fn awaiting_reason(&self) -> bool {
+    pub fn awaiting_reason(&self) -> bool {
         self.unexplained
     }
 
     /// The prompts that have ended, in the order they were sent, given the Session as it is now.
     /// `subagents_unfinished` is asked only of a prompt that is otherwise settled.
-    pub(super) fn settle(
+    pub fn settle(
         &mut self,
         root: &Session,
         subagents_unfinished: impl FnOnce() -> bool,
@@ -585,7 +590,7 @@ impl PromptCalls {
     }
 
     /// Ends every prompt open with `reason`, as a thread that failed does.
-    pub(super) fn fail_all(&mut self, reason: &str) -> Vec<(RequestId, Answer)> {
+    pub fn fail_all(&mut self, reason: &str) -> Vec<(RequestId, Answer)> {
         self.open
             .drain(..)
             .map(|prompt| (prompt.id, Answer::Failed(reason.to_owned())))
@@ -664,7 +669,7 @@ fn reverted(before: &Session, after: &Session) -> bool {
 }
 
 /// Whether the root has work a Cancel would stop.
-pub(super) fn running(root: &Session) -> bool {
+pub fn running(root: &Session) -> bool {
     root.is_executing() || root.has_active_assistant_turn()
 }
 

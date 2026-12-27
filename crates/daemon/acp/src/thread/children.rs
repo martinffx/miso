@@ -12,9 +12,8 @@ use agent_client_protocol::v1::schema::{ClientCapabilities, SessionId, SessionUp
 use uuid::Uuid;
 
 use crate::convert;
-use crate::convert::Work;
-use crate::replicas::{Replicas, Subagent};
 use crate::sent::Sent;
+use miso_client::{Replicas, Subagent, Work};
 use miso_core::types::Session;
 
 /// Whether the editor shows child threads, as it said when it initialized.

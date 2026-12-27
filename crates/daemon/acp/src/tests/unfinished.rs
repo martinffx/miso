@@ -5,8 +5,7 @@ use uuid::Uuid;
 
 use super::follow::{ended, snapshot, started, subagent};
 use super::harness::Script;
-use crate::replicas::Replicas;
-use miso_client::{ChildSnapshot, Update};
+use miso_client::{ChildSnapshot, Replicas, Update};
 use miso_core::tool::{GateRequest, ToolOutput, ToolResult};
 use miso_core::types::event::SessionDraft;
 use miso_core::types::{
