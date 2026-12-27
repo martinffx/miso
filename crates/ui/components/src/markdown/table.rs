@@ -48,8 +48,11 @@ pub(super) struct Drawn {
 }
 
 pub(super) enum Part {
-    /// The lines of one row: of the header, then of each body row.
+    /// The lines of one row: of the header, then of each body row. Records draw none for the
+    /// header.
     Row(Vec<Cell>),
+    /// The header written as typed, its lines wrapping as prose does.
+    Typed(Vec<Cell>),
     /// The line between two rows.
     Rule(Cell),
 }
@@ -142,10 +145,14 @@ impl Table {
                 }
             }
             // A header alone has no records to draw.
-            _ if rows.is_empty() => drawn.prose = pipes(&header, &self.alignments, theme),
+            _ if rows.is_empty() => {
+                let typed = pipes(&header, &self.alignments, theme);
+                drawn.parts.push(Part::Typed(typed));
+            }
             _ => {
                 let compact = metrics.iter().all(Metrics::is_compact);
                 let records = Records::new(&header, compact, room, theme);
+                drawn.parts.push(Part::Row(Vec::new()));
                 for (index, cells) in rows.iter().enumerate() {
                     if index > 0 {
                         let rule = "─".repeat(room);

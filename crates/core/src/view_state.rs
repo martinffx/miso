@@ -97,8 +97,15 @@ pub enum EntryKey {
 pub enum Place {
     /// The blank row above the entry.
     Above,
-    /// A character of one of the entry's lines: lines cut to the width change length with it, so
-    /// an offset into the whole entry would slide. Not a byte, because a running thought's pulse
-    /// changes the line's bytes but not its characters.
+    /// A line's number and the characters from where that number starts: lines cut to the width
+    /// change length with it, so an offset into the whole entry would slide. Not a byte, because
+    /// a running thought's pulse changes the line's bytes but not its characters.
     Text { line: usize, character: usize },
+    /// A character of a table row, counted over all the lines it is drawn in at `width`. Another
+    /// width draws the row in other lines, and there this is the row's start.
+    TableRow {
+        row: usize,
+        character: usize,
+        width: u16,
+    },
 }

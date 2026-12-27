@@ -24,8 +24,8 @@ pub enum SelectionUnit {
 }
 
 /// A place between two characters, ordered as they are drawn. The pinned Session and Verbosity
-/// keep the entries, and another width keeps their lines but cuts some of them shorter, so it
-/// counts characters of a line rather than an offset into the entry.
+/// keep the entries, and another width keeps their line numbers but cuts some lines shorter, so
+/// it counts characters of a line rather than an offset into the entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct End {
     pub(super) entry: usize,
@@ -42,6 +42,14 @@ impl End {
             line,
             character,
         }
+    }
+
+    /// Whether it is in a table, whose lines another width draws anew.
+    pub(super) fn in_table(self, layout: &TranscriptLayout) -> bool {
+        layout.entries()[self.entry]
+            .entry
+            .layout
+            .in_table(self.line)
     }
 }
 
@@ -93,6 +101,20 @@ impl Selection {
         if let Some(hit) = Hit::at(layout, width, position, height, cell, self.unit) {
             self.head = hit.range;
         }
+    }
+
+    /// Moves to another width. `false` when an end is in a table: it names no text there, and
+    /// the selection is to be dropped.
+    pub fn resize(&mut self, cache: &mut TranscriptCache, width: u16) -> bool {
+        if self.pinned.width == width {
+            return true;
+        }
+        let ends = [&self.origin, &self.head];
+        let ends = ends.map(|unit| [unit.start, unit.end]);
+        let layout = self.lay_out(cache);
+        let kept = !ends.as_flattened().iter().any(|end| end.in_table(layout));
+        self.pinned.width = width;
+        kept
     }
 
     pub fn is_empty(&self) -> bool {
@@ -209,8 +231,7 @@ impl Hit {
         let last_column = unit == SelectionUnit::Character && column >= width.saturating_sub(1);
         let offset = text.offset_at(text_row, if last_column { u16::MAX } else { column });
         let on_text = offset < text.offset_at(text_row, u16::MAX);
-        let (line, _) = text.line_of(offset);
-        let line = text.offset_of(line, 0)..text.offset_of(line, usize::MAX);
+        let line = text.drawn_line(offset);
         let range = match unit {
             SelectionUnit::Word if on_text => text
                 .text(line.clone())

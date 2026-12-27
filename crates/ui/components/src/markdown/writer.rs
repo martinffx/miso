@@ -56,6 +56,8 @@ pub(super) struct Writer<'t> {
     /// The columns the lines are drawn in.
     width: u16,
     lines: Vec<LogicalLine>,
+    /// The number of the next line, or table row, of the source. Every width numbers alike.
+    next_number: usize,
     open: Option<OpenLine>,
     containers: Vec<Container>,
     lists: Vec<List>,
@@ -84,6 +86,7 @@ impl<'t> Writer<'t> {
             theme,
             width,
             lines: Vec::new(),
+            next_number: 0,
             open: None,
             containers: Vec::new(),
             lists: Vec::new(),
@@ -403,14 +406,24 @@ impl<'t> Writer<'t> {
             return;
         };
         let drawn = table.draw(self.room(), self.theme);
+        // A rule takes the number of the row above it.
+        let mut row = 0;
         for part in drawn.parts {
             match part {
                 Part::Row(lines) => {
+                    row = self.take_number();
                     for line in lines {
-                        self.push_unwrapped(line);
+                        self.push_unwrapped(line, row);
                     }
                 }
-                Part::Rule(line) => self.push_unwrapped(line),
+                Part::Typed(lines) => {
+                    row = self.take_number();
+                    for line in lines {
+                        self.open_line(Wrap::Word).text.extend(line);
+                        self.flush_table_row(row);
+                    }
+                }
+                Part::Rule(line) => self.push_unwrapped(line, row),
             }
         }
         for line in drawn.prose {

@@ -20,6 +20,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 mod markdown;
+mod resize;
 mod search;
 mod select_mode;
 mod selection;

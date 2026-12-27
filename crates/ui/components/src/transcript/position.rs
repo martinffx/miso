@@ -183,7 +183,15 @@ impl TranscriptLayout {
             None => Place::Above,
             Some(text_row) => {
                 let (line, character) = entry.layout.line_of(entry.layout.offset_at(text_row, 0));
-                Place::Text { line, character }
+                if entry.layout.in_table(line) {
+                    Place::TableRow {
+                        row: line,
+                        character,
+                        width: entry.layout.width(),
+                    }
+                } else {
+                    Place::Text { line, character }
+                }
             }
         };
         let next = self.entries[index + 1..]
@@ -221,15 +229,22 @@ impl TranscriptLayout {
                 .iter()
                 .position(|placed| placed.height() > 0)?;
         let Placed { entry, top, gap } = &self.entries[index];
+        let row = |line, character| {
+            let offset = entry.layout.offset_of(line, character);
+            gap + entry.layout.position_of(offset).0
+        };
         let within = match anchor.place {
             Place::Above => 0,
-            Place::Text { line, character } if stayed == Some(index) => {
-                gap + entry
-                    .layout
-                    .position_of(entry.layout.offset_of(line, character))
-                    .0
+            Place::Text { line, character } if stayed == Some(index) => row(line, character),
+            Place::TableRow {
+                row: number,
+                character,
+                width,
+            } if stayed == Some(index) => {
+                let same = width == entry.layout.width();
+                row(number, if same { character } else { 0 })
             }
-            Place::Text { .. } => *gap,
+            Place::Text { .. } | Place::TableRow { .. } => *gap,
         };
         Some(top + within)
     }

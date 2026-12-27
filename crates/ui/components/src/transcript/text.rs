@@ -8,6 +8,9 @@
 //!
 //! An offset is a byte position in the lines' source, a hard break between each two. Gutters,
 //! padding and soft wraps are only ever drawn, so no range of that source holds them.
+//!
+//! A position also survives another width, as a line's number and the characters into the lines of
+//! that number. A table row is drawn in other lines there, so a `Place` inside one holds its width.
 
 use crate::projection::LogicalLine;
 use ratatui::text::Line;
@@ -19,13 +22,22 @@ use unicode_width::UnicodeWidthStr;
 pub(crate) struct TextLayout {
     /// The lines' source, a hard break between each two.
     text: String,
-    /// Where each line starts in `text`.
-    line_starts: Vec<usize>,
+    lines: Vec<SourceLine>,
+    /// The width they are wrapped to.
+    width: u16,
     rows: Vec<Line<'static>>,
     /// What each row of `rows` shows.
     sources: Vec<RowSource>,
     /// The cells the longest row takes, gutter included.
     widest: usize,
+}
+
+struct SourceLine {
+    /// Where it starts in `text`.
+    start: usize,
+    /// Never lower than the line before's.
+    number: usize,
+    table_row: bool,
 }
 
 struct RowSource {
@@ -37,7 +49,7 @@ struct RowSource {
 impl TextLayout {
     pub(crate) fn new(lines: Vec<LogicalLine>, width: u16) -> Self {
         let mut text = String::new();
-        let mut line_starts = Vec::with_capacity(lines.len());
+        let mut source_lines = Vec::with_capacity(lines.len());
         let mut rows = Vec::new();
         let mut sources = Vec::new();
         let mut widest = 0;
@@ -46,7 +58,11 @@ impl TextLayout {
                 text.push('\n');
             }
             let start = text.len();
-            line_starts.push(start);
+            source_lines.push(SourceLine {
+                start,
+                number: line.number(index),
+                table_row: line.is_table_row(),
+            });
             text.push_str(&line.source());
             for row in line.mapped_rows(width) {
                 // Grapheme by grapheme, as the cells are drawn: a whole string's width joins
@@ -66,7 +82,8 @@ impl TextLayout {
         }
         Self {
             text,
-            line_starts,
+            lines: source_lines,
+            width,
             rows,
             sources,
             widest,
@@ -183,35 +200,71 @@ impl TextLayout {
         (row, column)
     }
 
-    /// An offset as its line and the characters into it, which keep naming the same text when an
-    /// earlier line changes length.
+    /// The width the lines are wrapped to.
+    pub(super) fn width(&self) -> u16 {
+        self.width
+    }
+
+    /// The source of the drawn line holding `offset`, without the hard break that ends it.
+    pub(crate) fn drawn_line(&self, offset: usize) -> Range<usize> {
+        let line = self.line_at(offset);
+        let start = self.lines.get(line).map_or(0, |line| line.start);
+        start..self.end_of(line)
+    }
+
+    /// An offset as its line's number and the characters from where that number starts, which
+    /// keep naming the same text when an earlier line changes length or the width changes.
     pub(crate) fn line_of(&self, offset: usize) -> (usize, usize) {
-        let line = self
-            .line_starts
-            .partition_point(|start| *start <= offset)
-            .saturating_sub(1);
-        let start = self.line_starts.get(line).copied().unwrap_or(0);
+        let Some(line) = self.lines.get(self.line_at(offset)) else {
+            return (0, 0);
+        };
+        let start = self.lines[self.first_of(line.number)].start;
         let character = self.text[start..]
             .char_indices()
             .take_while(|(at, _)| start + at < offset)
             .count();
-        (line, character)
+        (line.number, character)
     }
 
-    /// The offset of a character of a line. One past its line gives the line's end, and a line
-    /// past the last the end of the text.
-    pub(crate) fn offset_of(&self, line: usize, character: usize) -> usize {
-        let Some(&start) = self.line_starts.get(line) else {
+    /// The offset of a character of the lines numbered `number`. One past them gives their end.
+    /// With no such line it is the start of the first one after, or the end of the text.
+    pub(crate) fn offset_of(&self, number: usize, character: usize) -> usize {
+        let first = self.first_of(number);
+        let Some(line) = self.lines.get(first) else {
             return self.text.len();
         };
-        let end = self
-            .line_starts
-            .get(line + 1)
-            .map_or(self.text.len(), |next| next - 1);
-        self.text[start..end]
+        if line.number != number {
+            return line.start;
+        }
+        let last = self.lines.partition_point(|line| line.number <= number) - 1;
+        let end = self.end_of(last);
+        self.text[line.start..end]
             .char_indices()
             .nth(character)
-            .map_or(end, |(at, _)| start + at)
+            .map_or(end, |(at, _)| line.start + at)
+    }
+
+    /// Whether the lines numbered `number` are a table row's, which another width draws anew.
+    pub(super) fn in_table(&self, number: usize) -> bool {
+        self.lines
+            .get(self.first_of(number))
+            .is_some_and(|line| line.number == number && line.table_row)
+    }
+
+    fn line_at(&self, offset: usize) -> usize {
+        self.lines
+            .partition_point(|line| line.start <= offset)
+            .saturating_sub(1)
+    }
+
+    fn first_of(&self, number: usize) -> usize {
+        self.lines.partition_point(|line| line.number < number)
+    }
+
+    fn end_of(&self, line: usize) -> usize {
+        self.lines
+            .get(line + 1)
+            .map_or(self.text.len(), |next| next.start - 1)
     }
 }
 
@@ -466,6 +519,39 @@ mod tests {
         // Past its line and past the last line.
         assert_eq!(layout.offset_of(0, 3), 2);
         assert_eq!(layout.offset_of(3, 0), text.len());
+    }
+
+    #[test]
+    fn each_drawn_line_of_a_table_row_is_an_offset_and_back() {
+        let row = |text, number| spans("> ", text).of_table_row(number);
+        let lines = || {
+            vec![
+                spans("> ", &["above"]).with_number(0),
+                row(&["ab"], 2),
+                row(&[""], 2),
+                row(&["c日"], 2),
+                spans("> ", &["below"]).with_number(3),
+            ]
+        };
+        let layout = TextLayout::new(lines(), 40);
+
+        for (offset, _) in "above\nab\n\nc日\nbelow".char_indices() {
+            let (number, character) = layout.line_of(offset);
+            assert_eq!(
+                layout.offset_of(number, character),
+                offset,
+                "offset {offset}"
+            );
+        }
+        assert_eq!(layout.drawn_line(11), 10..14);
+        // A number with no line, the header's here, is the first line after it.
+        assert_eq!(layout.offset_of(1, 4), 6);
+        assert_eq!(layout.offset_of(9, 0), layout.drawn_line(usize::MAX).end);
+
+        // Another width keeps a place outside the table.
+        let other = TextLayout::new(lines(), 41);
+        let (number, character) = layout.line_of(17);
+        assert_eq!(other.offset_of(number, character), 17);
     }
 
     /// e + U+0301, 日, a hard break, a zero-width space, x.

@@ -362,11 +362,14 @@ impl Component for Transcript {
             }
             _ => Doing::Reading,
         };
-        let (props, pinned) = match self.doing.selection_mut() {
-            Some(selecting) => {
-                selecting.selection.pinned.width = live.width;
-                (selecting.selection.pinned.clone(), true)
-            }
+        // The next event tells the UI Store of a selection let go of here.
+        if let Some(selecting) = self.doing.selection_mut()
+            && !selecting.resize(&mut pane.cache, live.width)
+        {
+            self.doing = Doing::Reading;
+        }
+        let (props, pinned) = match self.doing.selection() {
+            Some(selecting) => (selecting.selection.pinned.clone(), true),
             None => (live.clone(), false),
         };
         // A press that has selected nothing yet pins the view, and changes nothing else.

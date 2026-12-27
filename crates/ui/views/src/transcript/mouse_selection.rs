@@ -89,6 +89,18 @@ impl ActiveSelection {
         matches!(self.gesture, Gesture::Cursor(_))
     }
 
+    /// Moves to another width. `false` when it is to be dropped: a mouse selection with an end
+    /// in a table. Select mode's stays.
+    pub(super) fn resize(&mut self, cache: &mut TranscriptCache, width: u16) -> bool {
+        match &mut self.gesture {
+            Gesture::Cursor(select) => {
+                select.resize(&mut self.selection, cache, width);
+                true
+            }
+            _ => self.selection.resize(cache, width),
+        }
+    }
+
     /// The selected cells of the view, and select mode's cursor.
     pub(super) fn highlighted(
         &self,

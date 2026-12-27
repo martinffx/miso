@@ -86,7 +86,6 @@ impl SelectMode {
         let layout = selection.lay_out(cache);
         let from = stop(layout, self.cursor);
         let text = text_of(layout, from.0);
-        let line = self.cursor.line;
         // A page keeps one row of the last view, as in Codex.
         let page = height.saturating_sub(1).max(1);
         let column = self
@@ -104,11 +103,8 @@ impl SelectMode {
             Motion::PageDown => along_rows(true, page),
             Motion::Left => before(layout, from).unwrap_or(from),
             Motion::Right => after(layout, from).unwrap_or(from),
-            Motion::LineStart => (from.0, text.offset_of(line, 0)),
-            Motion::LineEnd => (
-                from.0,
-                text.previous_grapheme(text.offset_of(line, usize::MAX)),
-            ),
+            Motion::LineStart => (from.0, text.drawn_line(from.1).start),
+            Motion::LineEnd => (from.0, text.previous_grapheme(text.drawn_line(from.1).end)),
         };
         let text = text_of(layout, index);
         self.cursor = End::at(text, index, offset);
@@ -116,6 +112,25 @@ impl SelectMode {
         let position = layout.reveal(position, height, top + gap + text.position_of(offset).0);
         self.select(selection, cache);
         position
+    }
+
+    /// Moves to another width. A cursor in a table goes to the start of its row, and the mark
+    /// is cleared if either of them was in one.
+    pub fn resize(&mut self, selection: &mut Selection, cache: &mut TranscriptCache, width: u16) {
+        if selection.pinned.width == width {
+            return;
+        }
+        let layout = selection.lay_out(cache);
+        let cursor_in_table = self.cursor.in_table(layout);
+        if cursor_in_table || self.mark.is_some_and(|mark| mark.in_table(layout)) {
+            self.mark = None;
+        }
+        if cursor_in_table {
+            self.cursor.character = 0;
+            self.column = None;
+        }
+        selection.pinned.width = width;
+        self.select(selection, cache);
     }
 
     /// Sets the mark at the cursor, or takes it away.
@@ -183,10 +198,9 @@ fn text_of(layout: &TranscriptLayout, index: usize) -> &TextLayout {
 /// Where a cursor is now. A resize can cut its line short of it, and it goes to the line's end.
 fn stop(layout: &TranscriptLayout, end: End) -> Stop {
     let text = text_of(layout, end.entry);
-    let start = text.offset_of(end.line, 0);
-    let line_end = text.offset_of(end.line, usize::MAX);
     let offset = text.offset_of(end.line, end.character);
-    if offset == line_end && offset > start {
+    let line = text.drawn_line(offset);
+    if offset == line.end && offset > line.start {
         (end.entry, text.previous_grapheme(offset))
     } else {
         (end.entry, offset)
