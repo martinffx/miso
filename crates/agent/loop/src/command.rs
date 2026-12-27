@@ -21,6 +21,19 @@ pub enum Command {
         reply: ReplySender,
         action: Action,
     },
+    /// Only the Daemon can offer a destination for an approved review.
+    BuildFresh {
+        request_id: RequestId,
+        session_id: Uuid,
+        review_id: Uuid,
+        reply: ReplySender,
+        destination: tokio::sync::mpsc::Sender<(String, ReplySender)>,
+    },
+    /// A verified literal instruction for a staged, empty root.
+    StartPlan {
+        instruction: String,
+        reply: ReplySender,
+    },
     /// Swap in inputs re-read from disk for future turns and tool calls (`/reload`).
     Reload(Box<crate::reload::RootReload>),
     /// A message another loop delivers to this Subagent; `Message::from` says how its text is

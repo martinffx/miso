@@ -457,18 +457,25 @@ impl Attached {
     /// closed like any root and sent `Shutdown`, so its work stops. The fresh root starts in the
     /// Session's origin. If it cannot be opened this Client stays, and the old root is untouched.
     pub(crate) async fn start_new(&mut self) -> Result<(), OpenError> {
+        let fresh = self.fresh().await?;
+        self.move_to(fresh);
+        Ok(())
+    }
+
+    pub(crate) async fn fresh(&self) -> Result<Self, OpenError> {
         let launch = self.context().origin.launch_directory().to_path_buf();
-        let fresh = self
-            .registry
-            .seat(OpenStart::New, &launch, &self.env)
-            .await?;
-        let old = std::mem::replace(&mut self.seat, fresh);
+        self.registry
+            .open(OpenStart::New, launch, self.env.clone())
+            .await
+    }
+
+    pub(crate) fn move_to(&mut self, fresh: Self) {
+        let old = std::mem::replace(&mut self.seat, fresh.seat);
         // Closing is decided under the lock with this Client's seat the only one held, so a
         // Client that joined meanwhile keeps the root running.
         if self.registry.0.roots.begin_close(&old.0, 1) {
             let _ = old.0.commands.send(Command::Shutdown);
         }
-        Ok(())
     }
 }
 

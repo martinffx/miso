@@ -40,7 +40,33 @@ pub(super) async fn dispatch_command<P: Provider>(
         mcp,
         ..
     } = state;
+    // Only the daemon can route a verified instruction to another root. Keep the
+    // normal request scope so retries share the source Session's decision.
+    let mut handoff = None;
     let cmd = match cmd {
+        Some(Command::BuildFresh {
+            request_id,
+            session_id,
+            review_id,
+            reply,
+            destination,
+        }) => {
+            if !live.begin_request(request_id, reply) {
+                return Ok(Next::Continue);
+            }
+            handoff = Some(destination);
+            Action::PlanDecision {
+                session_id,
+                review_id,
+                decision: miso_core::types::PlanDecision::BuildFresh,
+            }
+        }
+        Some(Command::StartPlan { instruction, reply }) => {
+            if live.begin_request(uuid::Uuid::new_v4(), reply) {
+                plan::build::start(live, state, env, instruction)?;
+            }
+            return Ok(Next::Continue);
+        }
         Some(command) => {
             match route_command(role.root_subagents_mut(), &env.skills, command, live).await {
                 Some(Routed::Action(action)) => action,
@@ -101,6 +127,13 @@ pub(super) async fn dispatch_command<P: Provider>(
             plan::review::Response::Stop => dismiss = true,
             plan::review::Response::Resume => work.after_decision(live),
             plan::review::Response::Rejected => {}
+            plan::review::Response::Fresh(instruction) => {
+                if let Some(destination) = handoff {
+                    dismiss = plan::build::handoff(live, destination, instruction).await;
+                } else {
+                    live.record_rejection(Rejection::NotWaiting);
+                }
+            }
         },
         Action::AcknowledgeRestoration {
             session_id,

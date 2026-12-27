@@ -34,6 +34,7 @@ pub(in crate::agent_loop) enum Response {
     Resume,
     Stop,
     Rejected,
+    Fresh(String),
 }
 
 pub(in crate::agent_loop) fn answer<P>(
@@ -79,8 +80,7 @@ pub(in crate::agent_loop) fn answer<P>(
                 }
             };
             if decision == PlanDecision::BuildFresh {
-                live.record_rejection(miso_core::types::event::Rejection::NotWaiting);
-                return Ok(Response::Rejected);
+                return Ok(Response::Fresh(approved.instruction()));
             }
             if choice.set_mode("code", live) != Change::Applied {
                 return Ok(Response::Rejected);

@@ -1,0 +1,191 @@
+use super::*;
+use miso_core::types::PlanDecision;
+
+async fn terminal(f: &Fixture, start: OpenStart) -> (Client, Uuid) {
+    let mut c = f.connect();
+    c.hello().await;
+    let id = match c
+        .call(ClientCall::Open(OpenParams {
+            start,
+            cwd: f.launch(),
+            env: BTreeMap::from([("HOME".into(), f.tmp.path().display().to_string())]),
+        }))
+        .await
+        .unwrap()
+    {
+        ServerResult::Opened(opened) => opened.session_id,
+        other => panic!("{other:?}"),
+    };
+    c.call(ClientCall::Attach(AttachParams {
+        plan_reviews: true,
+        session_id: id,
+    }))
+    .await
+    .unwrap();
+    (c, id)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_handoff_moves_only_the_winner_and_replays_its_reply() {
+    let f = Fixture::new(Script::Plan { fail_build: false }).await;
+    let (mut a, id) = terminal(&f, OpenStart::New).await;
+    let (mut b, _) = terminal(&f, OpenStart::Resume { id }).await;
+    let original = f.probe(id).await;
+    a.request(id, Action::SetMode("plan".into())).await;
+    a.submit(id, "private history").await;
+    let shown = until_session(&original, |s| s.plan_review().is_some()).await;
+    let review = shown.plan_review().unwrap();
+    let action = |review_id| Action::PlanDecision {
+        session_id: id,
+        review_id,
+        decision: PlanDecision::BuildFresh,
+    };
+    let markdown = format!("/clear\n@missing.rs\n{}", "x".repeat(33_000));
+    std::fs::write(&review.path, &markdown).unwrap();
+    assert!(matches!(
+        a.request(id, action(review.review_id)).await,
+        Reply::Rejected { .. }
+    ));
+    let refreshed = until_session(&original, |s| {
+        s.plan_review()
+            .is_some_and(|r| r.review_id != review.review_id)
+    })
+    .await;
+    let decision = action(refreshed.plan_review().unwrap().review_id);
+    let req = Uuid::new_v4();
+    let req_b = Uuid::new_v4();
+    let (left, right) = tokio::join!(
+        a.request_with(req, id, decision.clone()),
+        b.request_with(req_b, id, decision.clone())
+    );
+    assert!(matches!(
+        (&left, &right),
+        (Reply::Accepted { .. }, Reply::Rejected { .. })
+            | (Reply::Rejected { .. }, Reply::Accepted { .. })
+    ));
+    let (winner, other, accepted, winner_req) = if matches!(left, Reply::Accepted { .. }) {
+        (&mut a, &mut b, left, req)
+    } else {
+        (&mut b, &mut a, right, req_b)
+    };
+    assert_eq!(
+        winner.request_with(winner_req, id, decision.clone()).await,
+        accepted
+    );
+    let Some(Outcome::NewSession {
+        session_id: Some(new),
+    }) = outcome(&accepted)
+    else {
+        panic!("{accepted:?}")
+    };
+
+    assert!(matches!(
+        other.request(id, decision).await,
+        Reply::Rejected { .. }
+    ));
+    let new_root = f.probe(*new).await;
+    let fresh = until_session(&new_root, |s| answered(s, "built")).await;
+    assert_eq!(fresh.turns().len(), 2);
+    assert_eq!(fresh.live().mode(), "code");
+    assert!(fresh.active_plan().is_none());
+    assert_eq!(std::fs::read_to_string(&review.path).unwrap(), markdown);
+    let requests = f.model.received_requests().await.unwrap();
+    let input = requests
+        .last()
+        .unwrap()
+        .body_json::<serde_json::Value>()
+        .unwrap();
+    assert!(!input["input"].to_string().contains("private history"));
+    assert!(
+        input["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["content"][0]["text"]
+                .as_str()
+                .is_some_and(|s| s.ends_with(&markdown) && s.contains(&review.path))),
+        "{}",
+        input["input"]
+            .to_string()
+            .chars()
+            .take(400)
+            .collect::<String>()
+    );
+    until_session(&original, |s| {
+        s.active_plan().is_none()
+            && !s.has_active_assistant_turn()
+            && s.pending_plan_review().is_none()
+    })
+    .await;
+    assert_eq!(f.roots().len(), 2);
+    assert_eq!(
+        requests.len(),
+        3,
+        "two planning calls and one destination call"
+    );
+    assert!(matches!(
+        winner.submit(id, "old").await,
+        Reply::Rejected { .. }
+    ));
+    assert!(matches!(
+        other.submit(*new, "new").await,
+        Reply::Rejected { .. }
+    ));
+    drop((new_root, original));
+    a.leave().await;
+    b.leave().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_handoff_failed_start_keeps_the_only_terminal_and_allows_retry() {
+    let f = Fixture::new(Script::Plan { fail_build: true }).await;
+    let (mut client, id) = terminal(&f, OpenStart::New).await;
+    client.request(id, Action::SetMode("plan".into())).await;
+    client.submit(id, "planning").await;
+    let original = f.probe(id).await;
+    let shown = until_session(&original, |s| s.plan_review().is_some()).await;
+    drop(original);
+    let review = shown.plan_review().unwrap();
+    let action = Action::PlanDecision {
+        session_id: id,
+        review_id: review.review_id,
+        decision: PlanDecision::BuildFresh,
+    };
+    let launch = f.launch();
+    let moved = launch.with_file_name("offline");
+    std::fs::rename(&launch, &moved).unwrap();
+    let failure = client.request(id, action.clone()).await;
+    std::fs::rename(moved, launch).unwrap();
+    assert!(matches!(failure, Reply::Failed { .. }), "{failure:?}");
+    let old = f.probe(id).await;
+    let retained = crate::test_support::snapshot(&old).await;
+    assert_eq!(retained.plan_review(), Some(review));
+    assert_eq!(retained.active_plan(), shown.active_plan());
+    drop(old);
+    let reply = client.request(id, action).await;
+    let Some(Outcome::NewSession {
+        session_id: Some(new),
+    }) = outcome(&reply)
+    else {
+        panic!("{reply:?}")
+    };
+    let destination = f.probe(*new).await;
+    let failed = until_session(&destination, |s| s.live().error().is_some()).await;
+    assert_eq!(failed.live().mode(), "code");
+    assert_eq!(failed.turns().len(), 1);
+    assert!(
+        failed.turns()[0]
+            .as_user()
+            .unwrap()
+            .text()
+            .ends_with(&review.markdown)
+    );
+    assert!(matches!(
+        client.submit(id, "old").await,
+        Reply::Rejected { .. }
+    ));
+    drop(destination);
+    client.leave().await;
+    f.settle().await;
+}

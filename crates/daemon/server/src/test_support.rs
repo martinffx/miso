@@ -85,6 +85,8 @@ pub(super) enum Script {
     ParkedWithChild { child: Duration },
     /// One answer made of thousands of streamed chunks.
     Flood,
+    /// Start a draft, request approval and answer the fresh task.
+    Plan { fail_build: bool },
     /// The first request calls the MCP tool of this name with no arguments; every later one
     /// answers "done".
     McpCall(&'static str),
@@ -142,6 +144,27 @@ pub(super) async fn model(script: Script) -> MockServer {
         .respond_with(move |request: &wiremock::Request| {
             let first = requests.fetch_add(1, Ordering::SeqCst) == 0;
             let (events, delay) = match &script {
+                Script::Plan { fail_build } => {
+                    let events = match root_requests.fetch_add(1, Ordering::SeqCst) {
+                        0 => function_call(
+                            "draft",
+                            "plan",
+                            json!({"action":"start","topic":"demo","markdown":"first"}),
+                        ),
+                        1 => function_call("review", "plan", json!({"action":"request_approval"})),
+                        2 if *fail_build => {
+                            return ResponseTemplate::new(400).set_body_json(json!({
+                                "error": {
+                                    "message":"context too long",
+                                    "type":"invalid_request_error",
+                                    "code":"context_length_exceeded"
+                                }
+                            }));
+                        }
+                        _ => text("built"),
+                    };
+                    (events, Duration::ZERO)
+                }
                 Script::McpCall(tool) if first => {
                     (function_call("mcp", tool, json!({})), Duration::ZERO)
                 }
