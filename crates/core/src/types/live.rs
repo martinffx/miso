@@ -554,6 +554,7 @@ mod tests {
             window: None,
         };
         crate::types::event::SessionEvent::UsageRecorded {
+            model: None,
             usage: CallUsage {
                 tokens,
                 cost: CallCost::Unknown,

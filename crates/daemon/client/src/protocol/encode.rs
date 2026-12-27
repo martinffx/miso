@@ -275,7 +275,7 @@ mod tests {
             },
         };
         let held = Session::default()
-            .update(&SessionEvent::UsageRecorded { usage })
+            .update(&SessionEvent::UsageRecorded { usage, model: None })
             .unwrap();
         assert_eq!(
             held.live().turn_output().tokens_for(uuid::Uuid::new_v4()),

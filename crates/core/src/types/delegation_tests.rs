@@ -357,6 +357,10 @@ fn an_unsettled_child_holds_its_parent_unless_it_is_parked() {
     assert!(!with_child(parent, settled).is_executing());
 }
 
+fn model() -> crate::config::ModelId {
+    "openai/gpt-a".parse().unwrap()
+}
+
 fn call(input: u64, output: u64) -> CallUsage {
     CallUsage {
         tokens: crate::provider::types::TokenCounts {
@@ -374,7 +378,7 @@ fn call(input: u64, output: u64) -> CallUsage {
 
 /// One Assignment's work: some usage, then a Completed outcome.
 fn work_and_settle(child: &mut Session, usage: CallUsage, response: &str) {
-    apply_certain_decider(child, |s| s.record_usage(usage));
+    apply_certain_decider(child, |s| s.record_usage(&model(), usage));
     apply_decider(child, |s| {
         s.settle_delegation(RunOutcome::Completed {
             response: response.into(),
@@ -451,7 +455,7 @@ fn a_subagent_with_an_open_assignment_imports_nothing_new() {
     work_and_settle(&mut subagent, call(100, 10), "first");
     apply_certain_decider(&mut parent, |s| s.import_child_result(&subagent));
     apply_decider(&mut subagent, |s| s.open_assignment()).unwrap();
-    apply_certain_decider(&mut subagent, |s| s.record_usage(call(50, 5)));
+    apply_certain_decider(&mut subagent, |s| s.record_usage(&model(), call(50, 5)));
 
     assert!(!apply_certain_decider(&mut parent, |s| s.import_child_result(&subagent)));
     assert_eq!(results(&parent), [(0, "first".to_string())]);

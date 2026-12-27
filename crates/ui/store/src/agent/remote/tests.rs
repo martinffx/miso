@@ -476,6 +476,7 @@ fn a_client_folding_the_same_updates_keeps_the_agents_turn_output_tally() {
     let (mut rig, mut agent) = (Rig::new(), Session::default());
     let (turn_id, item_id) = (Uuid::new_v4(), Uuid::new_v4());
     let usage = SessionEvent::UsageRecorded {
+        model: None,
         usage: CallUsage {
             tokens: TokenCounts {
                 output: 10,

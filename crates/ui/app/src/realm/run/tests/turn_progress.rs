@@ -102,6 +102,7 @@ fn a_submission_after_a_finished_turn_shows_no_token_part() {
     model.update_published(|session| {
         *session = session
             .fold(&SessionEvent::UsageRecorded {
+                model: None,
                 usage: CallUsage {
                     tokens: TokenCounts {
                         input: 10,

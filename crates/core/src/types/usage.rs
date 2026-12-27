@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::config::ModelId;
 use crate::provider::types::{MicroUsd, TokenCounts};
 use crate::types::TurnId;
 
@@ -29,24 +30,55 @@ pub struct ContextFill {
     pub window: Option<u64>,
 }
 
+/// The share of a Session's usage recorded on one model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelUsage {
+    pub model: ModelId,
+    pub tokens: TokenCounts,
+    pub cost: MicroUsd,
+    pub cost_incomplete: bool,
+}
+
+/// The share of a Session's usage recorded on no known model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnattributedUsage {
+    pub tokens: TokenCounts,
+    pub cost: MicroUsd,
+    pub cost_incomplete: bool,
+}
+
 /// A Session's running totals of Call Usage, including absorbed subagent usage.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionUsage {
     pub tokens: TokenCounts,
     pub cost: MicroUsd,
     pub cost_incomplete: bool,
     pub last_call: Option<ContextFill>,
+    /// The totals by model, in order of first use.
+    #[serde(default, skip_serializing_if = "imbl::Vector::is_empty")]
+    pub by_model: imbl::Vector<ModelUsage>,
 }
 
 impl SessionUsage {
     /// Adds one call's tokens and known cost, flags an Unknown cost, and replaces `last_call`.
-    pub fn record(&mut self, call: CallUsage) {
+    /// With a `model`, the call counts toward that model's row too.
+    pub fn record(&mut self, call: CallUsage, model: Option<&ModelId>) {
+        let (cost, cost_incomplete) = match call.cost {
+            CallCost::Billed(cost) | CallCost::Estimated(cost) => (cost, false),
+            CallCost::Unknown => (MicroUsd(0), true),
+        };
         self.tokens = self.tokens.saturating_add(call.tokens);
-        match call.cost {
-            CallCost::Billed(cost) | CallCost::Estimated(cost) => self.add_cost(cost),
-            CallCost::Unknown => self.cost_incomplete = true,
-        }
+        self.add_cost(cost);
+        self.cost_incomplete |= cost_incomplete;
         self.last_call = Some(call.context);
+        if let Some(model) = model {
+            self.add_row(ModelUsage {
+                model: model.clone(),
+                tokens: call.tokens,
+                cost,
+                cost_incomplete,
+            });
+        }
     }
 
     /// Adds a subagent's totals. `last_call` stays, so a subagent never moves the context fill.
@@ -54,6 +86,27 @@ impl SessionUsage {
         self.tokens = self.tokens.saturating_add(child.tokens);
         self.add_cost(child.cost);
         self.cost_incomplete |= child.cost_incomplete;
+        for row in child.by_model {
+            self.add_row(row);
+        }
+    }
+
+    /// The totals less every model's row; `None` when no tokens or cost are left over. Its cost is
+    /// incomplete whenever the total's is: which calls went unpriced is not known.
+    pub fn unattributed(&self) -> Option<UnattributedUsage> {
+        let mut tokens = self.tokens;
+        let mut cost = self.cost;
+        for row in &self.by_model {
+            tokens = tokens.saturating_sub(row.tokens);
+            cost = MicroUsd(cost.0.saturating_sub(row.cost.0));
+        }
+        (tokens != TokenCounts::default() || cost != MicroUsd::default()).then_some(
+            UnattributedUsage {
+                tokens,
+                cost,
+                cost_incomplete: self.cost_incomplete,
+            },
+        )
     }
 
     /// `used * 100 / window` capped at 100; `None` without a recorded call or a window.
@@ -71,6 +124,21 @@ impl SessionUsage {
 
     fn add_cost(&mut self, cost: MicroUsd) {
         self.cost = MicroUsd(self.cost.0.saturating_add(cost.0));
+    }
+
+    fn add_row(&mut self, added: ModelUsage) {
+        match self
+            .by_model
+            .iter_mut()
+            .find(|row| row.model == added.model)
+        {
+            Some(row) => {
+                row.tokens = row.tokens.saturating_add(added.tokens);
+                row.cost = MicroUsd(row.cost.0.saturating_add(added.cost.0));
+                row.cost_incomplete |= added.cost_incomplete;
+            }
+            None => self.by_model.push_back(added),
+        }
     }
 }
 
@@ -140,16 +208,14 @@ mod tests {
     fn record_adds_tokens_and_billed_or_estimated_cost() {
         let mut usage = SessionUsage::default();
 
-        usage.record(call(
-            tokens(100, 40, 10),
-            CallCost::Billed(MicroUsd(300)),
+        usage.record(
+            call(tokens(100, 40, 10), CallCost::Billed(MicroUsd(300)), None),
             None,
-        ));
-        usage.record(call(
-            tokens(50, 0, 5),
-            CallCost::Estimated(MicroUsd(200)),
+        );
+        usage.record(
+            call(tokens(50, 0, 5), CallCost::Estimated(MicroUsd(200)), None),
             None,
-        ));
+        );
 
         assert_eq!(usage.tokens, tokens(150, 40, 15));
         assert_eq!(usage.cost, MicroUsd(500));
@@ -160,7 +226,7 @@ mod tests {
     fn record_with_unknown_cost_flags_incomplete_and_adds_no_cost() {
         let mut usage = SessionUsage::default();
 
-        usage.record(call(tokens(100, 0, 10), CallCost::Unknown, None));
+        usage.record(call(tokens(100, 0, 10), CallCost::Unknown, None), None);
 
         assert_eq!(usage.tokens, tokens(100, 0, 10));
         assert_eq!(usage.cost, MicroUsd(0));
@@ -171,8 +237,11 @@ mod tests {
     fn record_replaces_last_call() {
         let mut usage = SessionUsage::default();
 
-        usage.record(call(tokens(100, 0, 10), CallCost::Unknown, Some(1_000)));
-        usage.record(call(tokens(300, 0, 20), CallCost::Unknown, None));
+        usage.record(
+            call(tokens(100, 0, 10), CallCost::Unknown, Some(1_000)),
+            None,
+        );
+        usage.record(call(tokens(300, 0, 20), CallCost::Unknown, None), None);
 
         assert_eq!(
             usage.last_call,
@@ -186,23 +255,24 @@ mod tests {
     #[test]
     fn absorb_adds_totals_without_touching_last_call() {
         let mut parent = SessionUsage::default();
-        parent.record(call(
-            tokens(100, 0, 10),
-            CallCost::Billed(MicroUsd(100)),
-            Some(1_000),
-        ));
+        parent.record(
+            call(
+                tokens(100, 0, 10),
+                CallCost::Billed(MicroUsd(100)),
+                Some(1_000),
+            ),
+            None,
+        );
         let last_call = parent.last_call;
         let mut child = SessionUsage::default();
-        child.record(call(
-            tokens(5_000, 200, 900),
-            CallCost::Unknown,
-            Some(200_000),
-        ));
-        child.record(call(
-            tokens(1, 0, 1),
-            CallCost::Estimated(MicroUsd(50)),
+        child.record(
+            call(tokens(5_000, 200, 900), CallCost::Unknown, Some(200_000)),
             None,
-        ));
+        );
+        child.record(
+            call(tokens(1, 0, 1), CallCost::Estimated(MicroUsd(50)), None),
+            None,
+        );
 
         parent.absorb(child);
 
@@ -231,13 +301,114 @@ mod tests {
         let mut absorbed = SessionUsage::default();
         assert!(recorded.is_empty());
 
-        recorded.record(call(tokens(0, 0, 0), CallCost::Unknown, None));
+        recorded.record(call(tokens(0, 0, 0), CallCost::Unknown, None), None);
         let mut child = SessionUsage::default();
-        child.record(call(tokens(1, 0, 1), CallCost::Unknown, None));
+        child.record(call(tokens(1, 0, 1), CallCost::Unknown, None), None);
         absorbed.absorb(child);
 
         assert!(!recorded.is_empty());
         assert!(!absorbed.is_empty());
+    }
+
+    fn model(id: &str) -> ModelId {
+        id.parse().unwrap()
+    }
+
+    fn row(id: &str, tokens: TokenCounts, cost: u64, cost_incomplete: bool) -> ModelUsage {
+        ModelUsage {
+            model: model(id),
+            tokens,
+            cost: MicroUsd(cost),
+            cost_incomplete,
+        }
+    }
+
+    fn rows(usage: &SessionUsage) -> Vec<ModelUsage> {
+        usage.by_model.iter().cloned().collect()
+    }
+
+    fn record(usage: &mut SessionUsage, id: &str, input: u64, cost: CallCost) {
+        usage.record(call(tokens(input, 0, 1), cost, None), Some(&model(id)));
+    }
+
+    #[test]
+    fn record_keeps_a_row_per_model_in_first_use_order() {
+        let mut usage = SessionUsage::default();
+
+        record(&mut usage, "openai/b", 10, CallCost::Billed(MicroUsd(100)));
+        record(&mut usage, "openai/a", 20, CallCost::Unknown);
+        record(&mut usage, "openai/b", 30, CallCost::Estimated(MicroUsd(5)));
+
+        assert_eq!(
+            rows(&usage),
+            [
+                row("openai/b", tokens(40, 0, 2), 105, false),
+                row("openai/a", tokens(20, 0, 1), 0, true),
+            ]
+        );
+        assert_eq!(usage.tokens, tokens(60, 0, 3));
+        assert_eq!(usage.cost, MicroUsd(105));
+        assert_eq!(usage.unattributed(), None);
+    }
+
+    #[test]
+    fn absorb_merges_the_childs_rows_by_model() {
+        let mut parent = SessionUsage::default();
+        record(&mut parent, "openai/a", 10, CallCost::Billed(MicroUsd(100)));
+        let mut child = SessionUsage::default();
+        record(&mut child, "openai/b", 20, CallCost::Billed(MicroUsd(200)));
+        record(&mut child, "openai/a", 30, CallCost::Unknown);
+
+        parent.absorb(child);
+
+        assert_eq!(
+            rows(&parent),
+            [
+                row("openai/a", tokens(40, 0, 2), 100, true),
+                row("openai/b", tokens(20, 0, 1), 200, false),
+            ]
+        );
+        assert_eq!(parent.unattributed(), None);
+    }
+
+    #[test]
+    fn unattributed_is_what_no_row_covers() {
+        let mut usage = SessionUsage::default();
+        usage.record(
+            call(tokens(7, 3, 2), CallCost::Billed(MicroUsd(40)), None),
+            None,
+        );
+        record(&mut usage, "openai/a", 10, CallCost::Billed(MicroUsd(100)));
+
+        assert_eq!(
+            usage.unattributed(),
+            Some(UnattributedUsage {
+                tokens: tokens(7, 3, 2),
+                cost: MicroUsd(40),
+                cost_incomplete: false,
+            })
+        );
+    }
+
+    #[test]
+    fn unattributed_cost_is_incomplete_whenever_the_total_is() {
+        let mut usage = SessionUsage::default();
+        usage.record(call(tokens(7, 0, 2), CallCost::Unknown, None), None);
+        record(&mut usage, "openai/a", 10, CallCost::Billed(MicroUsd(100)));
+        assert!(usage.unattributed().unwrap().cost_incomplete);
+
+        record(&mut usage, "openai/b", 10, CallCost::Unknown);
+        assert!(usage.unattributed().unwrap().cost_incomplete);
+    }
+
+    #[test]
+    fn an_incomplete_flag_alone_makes_no_unattributed_row() {
+        let mut usage = SessionUsage::default();
+
+        usage.record(call(tokens(0, 0, 0), CallCost::Unknown, None), None);
+
+        assert_eq!(usage.unattributed(), None);
+        assert_eq!(SessionUsage::default().unattributed(), None);
     }
 
     #[test]

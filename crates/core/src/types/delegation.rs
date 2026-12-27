@@ -150,7 +150,7 @@ impl Default for SessionKind {
 /// number, starting usage or starting Assistant Turn count: that is Assignment 0 from zero usage
 /// and no turns. Each is written only when it is not that default, so such a log reads and
 /// writes unchanged.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssignmentStart {
     #[serde(
         default,

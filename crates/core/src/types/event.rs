@@ -68,6 +68,9 @@ pub enum SessionEvent {
     /// One Provider Call's usage, added to the Session's totals.
     UsageRecorded {
         usage: CallUsage,
+        /// The model the call ran on; a log written before usage was kept by model has none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<ModelId>,
     },
     /// What one Assignment used, added to the Delegating Session's totals. Its `last_call` is
     /// ignored.
@@ -326,15 +329,15 @@ impl Session {
             } => self.with_item_upserted(*turn_id, *after, item)?,
             SessionEvent::TurnRemoved { turn_id } => self.with_turn_removed(*turn_id)?,
             SessionEvent::SessionSet(field) => self.with_field_set(field)?,
-            SessionEvent::UsageRecorded { usage } => {
+            SessionEvent::UsageRecorded { usage, model } => {
                 let mut next = self.clone();
-                next.usage.record(*usage);
+                next.usage.record(*usage, model.as_ref());
                 next.live.record_output(usage.tokens.output);
                 next
             }
             SessionEvent::UsageAbsorbed { usage } => {
                 let mut next = self.clone();
-                next.usage.absorb(*usage);
+                next.usage.absorb(usage.clone());
                 next
             }
             SessionEvent::Rejected { reason: _ } => self.clone(),
@@ -649,7 +652,11 @@ impl Session {
             }
             SessionField::AssignmentOpened => {
                 let assistant_turns = next.assistant_turn_count();
-                super::session_deciders::open_kind(&mut next.kind, next.usage, assistant_turns)?;
+                super::session_deciders::open_kind(
+                    &mut next.kind,
+                    next.usage.clone(),
+                    assistant_turns,
+                )?;
             }
             SessionField::Origin(_) => {}
         }

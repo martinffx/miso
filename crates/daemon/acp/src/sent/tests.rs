@@ -86,7 +86,9 @@ fn usage(session: &mut Session) {
         "context": {"used": 15, "window": 1000},
     }))
     .unwrap();
-    apply_certain_decider(session, |s| s.record_usage(usage));
+    apply_certain_decider(session, |s| {
+        s.record_usage(&"openai/gpt-a".parse().unwrap(), usage)
+    });
 }
 
 fn assistant_items(session: &Session) -> Vec<Arc<Item>> {

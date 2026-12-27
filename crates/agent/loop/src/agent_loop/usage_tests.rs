@@ -11,7 +11,7 @@ use miso_core::provider::types::{
     MicroUsd, ProviderError, ProviderEvent, ProviderUsage, StopReason, TokenCounts,
 };
 use miso_core::types::event::SessionEvent;
-use miso_core::types::{CallCost, CallUsage, ContextFill, RunOutcome, SessionUsage};
+use miso_core::types::{CallCost, CallUsage, ContextFill, ModelUsage, RunOutcome, SessionUsage};
 
 type Streams = mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>;
 
@@ -70,6 +70,16 @@ fn harness_on(model_id: &str, models: ModelCatalog) -> (LoopHarness, Streams) {
     (harness, streams)
 }
 
+/// The one row a Session that only used `id` has.
+fn only_row(id: &str, tokens: TokenCounts, cost: u64, cost_incomplete: bool) -> [ModelUsage; 1] {
+    [ModelUsage {
+        model: model(id),
+        tokens,
+        cost: MicroUsd(cost),
+        cost_incomplete,
+    }]
+}
+
 /// Runs one call that reports `usage` then finishes, and returns the Session's usage.
 async fn usage_of_one_call(
     model_id: &str,
@@ -81,10 +91,11 @@ async fn usage_of_one_call(
     let stream = streams.recv().await.unwrap();
     stream.send(usage).unwrap();
     stream.send(done()).unwrap();
-    *harness
+    harness
         .session_until(|session| !session.usage().is_empty())
         .await
         .usage()
+        .clone()
 }
 
 #[tokio::test]
@@ -102,6 +113,9 @@ async fn a_billed_cost_is_recorded_as_billed() {
             tokens: tokens(1000, 0, 100),
             cost: MicroUsd(420),
             cost_incomplete: false,
+            by_model: only_row("openrouter/vendor/model", tokens(1000, 0, 100), 420, false)
+                .into_iter()
+                .collect(),
             last_call: Some(ContextFill {
                 used: 1100,
                 window: Some(200_000)
@@ -125,6 +139,9 @@ async fn an_unbilled_call_with_a_catalog_price_is_estimated_with_its_context_win
             tokens: tokens(1000, 400, 100),
             cost: MicroUsd(2200),
             cost_incomplete: false,
+            by_model: only_row("openai/gpt-test", tokens(1000, 400, 100), 2200, false)
+                .into_iter()
+                .collect(),
             last_call: Some(ContextFill {
                 used: 1100,
                 window: Some(400_000)
@@ -194,6 +211,9 @@ async fn an_unknown_model_or_an_empty_catalog_records_unknown_cost_and_no_window
                 tokens: tokens(1000, 0, 100),
                 cost: MicroUsd(0),
                 cost_incomplete: true,
+                by_model: only_row("openai/not-in-catalog", tokens(1000, 0, 100), 0, true)
+                    .into_iter()
+                    .collect(),
                 last_call: Some(ContextFill {
                     used: 1100,
                     window: None
@@ -223,10 +243,16 @@ async fn a_same_provider_model_switch_mid_stream_prices_at_the_calls_original_mo
     stream.send(done()).unwrap();
 
     // gpt-test: 1000 * 2 + 100 * 8. gpt-other would be 1100, with a 100,000 window.
-    let usage = *harness
+    let session = harness
         .session_until(|session| !session.usage().is_empty())
-        .await
-        .usage();
+        .await;
+    let usage = session.usage();
+    assert!(usage.by_model.iter().eq(&only_row(
+        "openai/gpt-test",
+        tokens(1000, 0, 100),
+        2800,
+        false
+    )));
     assert_eq!(usage.cost, MicroUsd(2800));
     assert_eq!(usage.last_call.unwrap().window, Some(400_000));
 }
@@ -262,7 +288,10 @@ fn child_with_usage(root: uuid::Uuid) -> Session {
             response: "done".into(),
         },
     )
-    .fold(&SessionEvent::UsageRecorded { usage: call })
+    .fold(&SessionEvent::UsageRecorded {
+        usage: call,
+        model: None,
+    })
     .unwrap()
 }
 
@@ -309,6 +338,7 @@ async fn a_childs_usage_reaches_the_roots_totals_after_import() {
             tokens: tokens(5000, 0, 900),
             cost: MicroUsd(100_000),
             cost_incomplete: false,
+            by_model: Default::default(),
             last_call: None,
         }
     );
@@ -351,6 +381,9 @@ async fn a_launched_childs_priced_usage_reaches_the_roots_totals() {
             tokens: tokens(1000, 400, 100),
             cost: MicroUsd(2200),
             cost_incomplete: false,
+            by_model: only_row("openai/gpt-test", tokens(1000, 400, 100), 2200, false)
+                .into_iter()
+                .collect(),
             last_call: None,
         }
     );
@@ -363,6 +396,9 @@ async fn a_launched_childs_priced_usage_reaches_the_roots_totals() {
             tokens: tokens(1000, 400, 100),
             cost: MicroUsd(2200),
             cost_incomplete: false,
+            by_model: only_row("openai/gpt-test", tokens(1000, 400, 100), 2200, false)
+                .into_iter()
+                .collect(),
             last_call: Some(ContextFill {
                 used: 1100,
                 window: Some(400_000)

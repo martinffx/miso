@@ -366,7 +366,7 @@ fn apply_event(
         }
         Some(ProviderEvent::Usage(usage)) => {
             let usage = call_usage(usage, models.lookup(model));
-            live.change(|draft| draft.apply_certain_decider(|s| s.record_usage(usage)));
+            live.change(|draft| draft.apply_certain_decider(|s| s.record_usage(model, usage)));
             false
         }
         Some(ProviderEvent::Done { .. }) => {

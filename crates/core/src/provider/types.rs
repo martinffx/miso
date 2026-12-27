@@ -73,6 +73,14 @@ impl TokenCounts {
             output: self.output.saturating_add(other.output),
         }
     }
+
+    pub fn saturating_sub(self, other: Self) -> Self {
+        Self {
+            input: self.input.saturating_sub(other.input),
+            cached: self.cached.saturating_sub(other.cached),
+            output: self.output.saturating_sub(other.output),
+        }
+    }
 }
 
 /// A cost in millionths of a US dollar.

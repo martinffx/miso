@@ -232,7 +232,9 @@ fn recovering_a_second_assignment_settled_but_not_imported_absorbs_only_its_usag
     let mut child = lasting_child(root.id());
     // The first Assignment worked and its result reached the root, which then crashed before it
     // imported the second Assignment's.
-    apply_certain_decider(&mut child, |s| s.record_usage(usage(100)));
+    apply_certain_decider(&mut child, |s| {
+        s.record_usage(&"openai/gpt-a".parse().unwrap(), usage(100))
+    });
     apply_decider(&mut child, |s| {
         s.settle_delegation(RunOutcome::Completed {
             response: "first".into(),
@@ -242,7 +244,9 @@ fn recovering_a_second_assignment_settled_but_not_imported_absorbs_only_its_usag
     apply_certain_decider(&mut root, |s| s.import_child_result(&child));
     let before = root.usage().tokens.input;
     apply_decider(&mut child, |s| s.open_assignment()).unwrap();
-    apply_certain_decider(&mut child, |s| s.record_usage(usage(50)));
+    apply_certain_decider(&mut child, |s| {
+        s.record_usage(&"openai/gpt-a".parse().unwrap(), usage(50))
+    });
     apply_decider(&mut child, |s| {
         s.settle_delegation(RunOutcome::Completed {
             response: "second".into(),

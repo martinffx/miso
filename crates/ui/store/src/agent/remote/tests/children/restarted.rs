@@ -7,6 +7,7 @@ use super::*;
 fn two_assignment_lines(child: &Session) -> Vec<LogLine> {
     use miso_core::types::{CallCost, CallUsage, ContextFill};
     let usage = |output| SessionEvent::UsageRecorded {
+        model: None,
         usage: CallUsage {
             tokens: miso_core::provider::types::TokenCounts {
                 output,

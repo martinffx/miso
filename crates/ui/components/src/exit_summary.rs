@@ -9,7 +9,7 @@ use crate::theme::UiTheme;
 use miso_core::types::{Session, SessionUsage};
 
 /// A root Session `miso --resume` can reopen, with its usage, Subagents included.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumableSession {
     pub id: Uuid,
     pub usage: SessionUsage,
@@ -137,7 +137,9 @@ mod tests {
         };
         call.tokens.input = input;
         call.tokens.output = output;
-        apply_certain_decider(session, |session| session.record_usage(call));
+        apply_certain_decider(session, |session| {
+            session.record_usage(&"openai/gpt-a".parse().unwrap(), call)
+        });
     }
 
     #[test]
