@@ -3,6 +3,7 @@
 use super::*;
 use crate::realm::clipboard::{Clipboard, Delivery, TerminalCopy};
 use miso_ui_components::footer::CopyOutcome;
+use miso_ui_components::transcript::selection::Copied;
 use miso_ui_store::ui::{CopyId, CopyResult, copy_notice, last_copy};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -14,7 +15,7 @@ struct Fake {
 }
 
 impl Clipboard for Fake {
-    fn copy(&mut self, _text: String) -> CopyId {
+    fn copy(&mut self, _copied: Copied) -> CopyId {
         CopyId(0)
     }
 

@@ -5,12 +5,13 @@
 //! at commit af74524125 (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: only what the Views
 //! need of the copy is here.
 
+use miso_ui_components::transcript::selection::Copied;
 use miso_ui_store::Shared;
 use miso_ui_store::ui::CopyId;
 
 pub trait Clipboard {
-    /// Starts copying `text` and returns at once; `finished` answers under the returned id.
-    fn copy(&mut self, text: String) -> CopyId;
+    /// Starts copying `copied` and returns at once; `finished` answers under the returned id.
+    fn copy(&mut self, copied: Copied) -> CopyId;
 
     /// The copies that ended since the last call.
     fn finished(&mut self) -> Vec<Delivery>;

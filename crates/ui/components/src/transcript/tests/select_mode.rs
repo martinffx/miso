@@ -88,7 +88,8 @@ impl Walk {
     }
 
     fn copied(&mut self) -> Option<String> {
-        self.selection.text(&mut self.view.cache)
+        let copied = self.selection.copied(&mut self.view.cache);
+        copied.map(|copied| copied.text)
     }
 }
 

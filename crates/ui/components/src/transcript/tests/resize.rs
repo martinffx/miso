@@ -60,11 +60,11 @@ fn a_resize_keeps_a_selection_with_both_ends_outside_the_table() {
     ] {
         let (mut view, session) = view(WIDE, u16::MAX);
         let mut selection = drag(&mut view, &session, from, to);
-        let before = selection.text(&mut view.cache).unwrap();
+        let before = selection.copied(&mut view.cache).unwrap().text;
 
         assert!(selection.resize(&mut view.cache, NARROW), "{from} {to}");
 
-        let after = selection.text(&mut view.cache).unwrap();
+        let after = selection.copied(&mut view.cache).unwrap().text;
         assert!(after.starts_with(from) && after.ends_with(to), "{after:?}");
         assert_eq!(before.contains("alpha"), after.contains("alpha"));
     }
@@ -196,7 +196,9 @@ impl Cursor {
     }
 
     fn copied(&mut self) -> Option<String> {
-        self.selection.text(&mut self.view.cache)
+        self.selection
+            .copied(&mut self.view.cache)
+            .map(|copied| copied.text)
     }
 }
 
@@ -292,8 +294,6 @@ fn a_triple_click_takes_the_drawn_line_of_a_record() {
     )
     .expect("a selection");
 
-    assert_eq!(
-        selection.text(&mut view.cache).as_deref().map(str::trim),
-        Some("alphabetical")
-    );
+    let copied = selection.copied(&mut view.cache).unwrap();
+    assert_eq!(copied.text.trim(), "alphabetical");
 }

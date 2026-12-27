@@ -4,12 +4,15 @@
 //! Derived from OpenAI Codex, `codex-rs/tui/src/clipboard_copy.rs`, `clipboard_copy/worker.rs` and
 //! `terminal_capabilities/tmux_clipboard.rs` at commit af74524125 (Apache-2.0, see
 //! `LICENSE-CODEX`). Modified for Miso: the route is parsed once, the terminal's sequence is
-//! handed back to the Runtime to write, and HTML, images, paste, PRIMARY, WSL, GNU screen and the
+//! handed back to the Runtime to write, the worker renders a copy's Markdown to the HTML the
+//! system's clipboard takes beside the text, and images, paste, PRIMARY, WSL, GNU screen and the
 //! setup timeout are left out.
 
 use crate::realm::terminal::MisoTerminal;
 use base64::Engine;
 use miso_ui_components::footer::CopyOutcome;
+use miso_ui_components::render_html;
+use miso_ui_components::transcript::selection::Copied;
 use miso_ui_store::ui::{CopyId, CopyNotice, CopyResult, UiAction};
 use miso_ui_store::{Shared, UiStore};
 use miso_ui_views::SharedClipboard;
@@ -185,7 +188,8 @@ fn load_tmux_buffer(
 /// What the worker thread calls, and may block in. Dropping it lets X11 hand its last copy to a
 /// clipboard manager.
 pub(crate) trait System: Send + 'static {
-    fn set_text(&mut self, text: &str) -> Result<(), String>;
+    /// `html` is the same copy with its formatting, for what can paste it.
+    fn set_text(&mut self, text: &str, html: Option<&str>) -> Result<(), String>;
 
     /// Runs tmux with `input` on its standard input and returns what it printed.
     fn tmux(&mut self, args: &[&str], input: &str) -> Result<String, String>;
@@ -204,11 +208,18 @@ fn why(error: arboard::Error) -> String {
 pub(crate) struct Native(Option<arboard::Clipboard>);
 
 impl System for Native {
-    fn set_text(&mut self, text: &str) -> Result<(), String> {
+    fn set_text(&mut self, text: &str, html: Option<&str>) -> Result<(), String> {
         let clipboard = match &mut self.0 {
             Some(clipboard) => clipboard,
             none => none.insert(arboard::Clipboard::new().map_err(why)?),
         };
+        if let Some(html) = html {
+            match clipboard.set_html(html, Some(text)) {
+                Ok(()) => return Ok(()),
+                // The words matter more than their formatting.
+                Err(error) => tracing::debug!(%error, "the clipboard did not take the HTML"),
+            }
+        }
         clipboard.set_text(text).map_err(why)
     }
 
@@ -240,7 +251,7 @@ impl System for Native {
 /// interrupted, so while one is stuck further copies fail instead of queueing behind it.
 pub(crate) struct ClipboardWorker {
     /// `None` once the worker has been told to finish.
-    requests: Option<mpsc::Sender<(CopyId, String)>>,
+    requests: Option<mpsc::Sender<(CopyId, Copied)>>,
     /// Disconnects when the thread has dropped its `System`, or died.
     replies: mpsc::Receiver<Delivery>,
     next: u64,
@@ -251,13 +262,14 @@ pub(crate) struct ClipboardWorker {
 
 impl ClipboardWorker {
     pub(crate) fn new(route: Route, mut system: impl System) -> Self {
-        let (requests, incoming) = mpsc::channel::<(CopyId, String)>();
+        let (requests, incoming) = mpsc::channel::<(CopyId, Copied)>();
         let (outgoing, replies) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("clipboard".into())
             .spawn(move || {
-                while let Ok((id, text)) = incoming.recv() {
-                    let native = system.set_text(&text);
+                while let Ok((id, Copied { text, markdown })) = incoming.recv() {
+                    let html = markdown.as_deref().map(render_html);
+                    let native = system.set_text(&text, html.as_deref());
                     // After the system's: a terminal's write first can make X11 drop it.
                     let terminal = route.forward(&text, &mut system);
                     // Nobody listens only while quitting, which the next `recv` ends on.
@@ -293,7 +305,7 @@ impl ClipboardWorker {
 }
 
 impl Clipboard for ClipboardWorker {
-    fn copy(&mut self, text: String) -> CopyId {
+    fn copy(&mut self, copied: Copied) -> CopyId {
         let id = CopyId(self.next);
         self.next += 1;
         if self.busy.is_some() {
@@ -301,7 +313,7 @@ impl Clipboard for ClipboardWorker {
         } else if self
             .requests
             .as_ref()
-            .is_some_and(|requests| requests.send((id, text)).is_ok())
+            .is_some_and(|requests| requests.send((id, copied)).is_ok())
         {
             self.busy = Some(id);
         } else {

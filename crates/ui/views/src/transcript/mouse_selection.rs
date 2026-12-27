@@ -301,9 +301,9 @@ impl Transcript {
         let Some(selecting) = self.doing.selection_mut() else {
             return;
         };
-        let copy = selecting.selection.text(cache).and_then(|text| {
+        let copy = selecting.selection.copied(cache).and_then(|copied| {
             let mut clipboard = self.clipboard.borrow_mut();
-            clipboard.as_mut().map(|clipboard| clipboard.copy(text))
+            clipboard.as_mut().map(|clipboard| clipboard.copy(copied))
         });
         match copy {
             Some(id) => selecting.gesture = Gesture::Copying(id),

@@ -3,6 +3,7 @@
 use super::mouse::{deliver, mouse, top_line, wheel_down, wheel_up};
 use super::*;
 use crate::realm::clipboard::{Clipboard, Delivery, TerminalCopy};
+use miso_ui_components::transcript::selection::Copied;
 use miso_ui_store::ui::CopyId;
 use ratatui::style::Modifier;
 use std::cell::RefCell;
@@ -18,8 +19,8 @@ const COPIED: &str = "Copied to clipboard";
 
 #[derive(Default)]
 struct Board {
-    /// Every text asked for, in order; a copy's id is its index.
-    copied: Vec<String>,
+    /// Every copy asked for, in order; a copy's id is its index.
+    copied: Vec<Copied>,
     finished: Vec<Delivery>,
     /// Copies are answered as they are asked for, unless the test answers them itself.
     held: bool,
@@ -32,7 +33,20 @@ struct Fake(Rc<RefCell<Board>>);
 
 impl Fake {
     fn copied(&self) -> Vec<String> {
-        self.0.borrow().copied.clone()
+        let board = self.0.borrow();
+        board
+            .copied
+            .iter()
+            .map(|copied| copied.text.clone())
+            .collect()
+    }
+
+    /// The only copy asked for.
+    #[track_caller]
+    fn only(&self) -> Copied {
+        let board = self.0.borrow();
+        assert_eq!(board.copied.len(), 1, "{:?}", board.copied);
+        board.copied[0].clone()
     }
 
     fn answer(&self, id: usize, native: Result<(), &str>) {
@@ -45,10 +59,10 @@ impl Fake {
 }
 
 impl Clipboard for Fake {
-    fn copy(&mut self, text: String) -> CopyId {
+    fn copy(&mut self, copied: Copied) -> CopyId {
         let (id, held, fails) = {
             let mut board = self.0.borrow_mut();
-            board.copied.push(text);
+            board.copied.push(copied);
             (board.copied.len() - 1, board.held, board.fails)
         };
         if !held {
@@ -862,4 +876,53 @@ fn scrollback_modes_child_view_takes_no_selection() {
     assert_eq!(frame, plain);
     assert_eq!(highlighted(&harness), "");
     assert!(clipboard.copied().is_empty());
+}
+
+/// A root whose answer draws without its Markdown delimiters.
+fn formatted() -> (UiHarness, Fake) {
+    let mut harness = long_root(20);
+    says(&mut harness, "Some **bold** and `code` words");
+    with_clipboard(harness)
+}
+
+fn formatted_copy() -> Copied {
+    Copied {
+        text: "bold and code".into(),
+        markdown: Some("**bold** and `code`".into()),
+    }
+}
+
+#[test]
+fn a_mouse_copy_of_formatted_prose_carries_its_text_and_markdown() {
+    let (mut harness, clipboard) = formatted();
+
+    select(&mut harness, "bold", "code");
+    let end = after(&harness, "code");
+    release(&mut harness, end);
+
+    assert_eq!(clipboard.only(), formatted_copy());
+}
+
+#[test]
+fn a_keyboard_copy_of_formatted_prose_carries_its_text_and_markdown() {
+    let (mut harness, clipboard) = formatted();
+    let key = |harness: &mut UiHarness, code, modifiers| {
+        let key = tuirealm::event::KeyEvent::new(code, modifiers);
+        deliver(harness, tuirealm::event::Event::Keyboard(key));
+        harness.frame();
+    };
+
+    // Select mode's cursor starts on the last line, which is the formatted one.
+    key(&mut harness, Key::Char(' '), KeyModifiers::CONTROL);
+    key(&mut harness, Key::Home, KeyModifiers::NONE);
+    for _ in 0.."Some ".len() {
+        key(&mut harness, Key::Right, KeyModifiers::NONE);
+    }
+    key(&mut harness, Key::Char(' '), KeyModifiers::NONE);
+    for _ in 1.."bold and code".len() {
+        key(&mut harness, Key::Right, KeyModifiers::NONE);
+    }
+    key(&mut harness, Key::Enter, KeyModifiers::NONE);
+
+    assert_eq!(clipboard.only(), formatted_copy());
 }
