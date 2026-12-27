@@ -38,5 +38,5 @@ Model: `AddSessionShellRules` and `RemoveSessionShellRule`, commit `df7e75d` (pr
 2. Handle it in the `Action` match of `dispatch_command` (`agent_loop/command.rs`), refusing it in the phases where it cannot apply; the compiler forces this. Decide whether `child_action_allowed` lets a child receive it.
 3. Change the Session only through a decider applied to a draft and committed (`LiveSession::change` or `draft`/`commit`); never add a `&mut` mutator to `Session`. A no-op emits no events and touches nothing, so nothing publishes. A rejected request commits a `Rejected` event so a retry gets the same reply. Report failure with `send_error`, leaving the Session as it was.
 4. Test through the loop with the harness (`src/agent/agent_loop/harness.rs`) and an end-to-end case in `src/agent/agent_loop/tests/integration/`. See `testing.md`.
-5. If the UI sends it, add a named Agent Store action that sends it (`src/ui/store/agent.rs`); see `ui-components.md`.
+5. If the UI sends it, add a named Agent Store action that sends it (`crates/ui/store/src/agent.rs`); see `ui-components.md`.
 6. Add any new term to `src/agent/CONTEXT.md` in the same change.

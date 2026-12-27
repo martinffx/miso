@@ -17,3 +17,9 @@
 - **Answer:** T2, T3 and T7 ran in parallel. `src/miso_core/` was a staging module for shared types before the crate existed. `ShellResult` and `normalize_path` also moved to core. Each phase got one independent review instead of repeated review rounds.
 - **Why:** The design's list of imports to cut missed `ShellResult` and `normalize_path`. The user asked for speed.
 - **Source:** Loop, phase 1
+
+## T13: where shared UI values live
+
+- **Answer:** `TurnSummary` and its kin are in `miso_core::turn`; `Verbosity`, `ExitConfirmation`, `CopyOutcome` and `Position` in `miso_core::view_state`. The Runtime owns the Stream Section through a small holder, `StreamPlanner`, which the plan did not name.
+- **Why:** Stores and Components both read these values and must not import each other. The Stream Section caches drawn lines, so neither crate can hold it.
+- **Source:** Loop, phase 5

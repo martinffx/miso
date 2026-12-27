@@ -11,7 +11,7 @@ Miso was one crate. It grew from about 112k lines (5 December) to 240k, and an e
 ## Decision
 
 - **Cargo workspace, cut along existing seams.** Crates sit under `crates/`, grouped as core, provider, agent, daemon and ui; `src/` is the `miso` binary. There are no umbrella crates that only re-export. The spec has the layout and what each crate may import.
-- **Extraction is step by step.** `miso-core` (`crates/core`) and `miso-session` (`crates/agent/session`) exist now, beside `claude-agent`. The rest follow the spec. Until a module's users move, `src/lib.rs` re-exports it under its old path.
+- **Extraction is step by step.** `miso-core`, `miso-session`, `miso-client`, `miso-ui-components` and `miso-ui-store` exist now, beside `claude-agent`. The rest follow the spec. Until a module's users move, `src/lib.rs` re-exports it under its old path.
 - **Size.** A crate is 10-50k lines, tests included. Under 10k on purpose: `miso` (the binary), `miso-provider-claude` (a separate transport), `miso-client` (the one contract the Daemon and every Client share) and `claude-agent` (ported code under its own licence). `miso-ui` and `miso-agent` are close to 50k; find a new seam before they pass it.
 - **Traits.** A seam gets a public trait when behaviour varies there: at least two adapters, counting a test fake that replaces something external. The trait lives with its consumer or in core, never with an implementation. With one implementation, a crate offers concrete types.
 - **Surface.** `lib.rs` keeps modules private and lists what is public. `miso-core` is the exception, with flat public modules, because it is the shared vocabulary. `unreachable_pub` is on.

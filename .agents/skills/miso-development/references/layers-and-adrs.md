@@ -4,10 +4,10 @@
 
 Crate boundaries enforce the layers as crates are extracted; `miso-core` (`crates/core`) holds data types and pure rules, with no orchestration.
 
-- UI sends the Agent `Command`s (`src/agent/command.rs`, carrying an `Action` from `crates/core/src/protocol.rs`) and reads the Session through the Agent Store's `Remote`, which folds the Daemon's Feed (`src/ui/store/agent/remote.rs`). It never writes the Session.
+- UI sends the Agent `Command`s (`src/agent/command.rs`, carrying an `Action` from `crates/core/src/protocol.rs`) and reads the Session through the Agent Store's `Remote`, which folds the Daemon's Feed (`crates/ui/store/src/agent/remote.rs`). It never writes the Session.
 - The Agent reaches models only through `trait Provider` (`crates/core/src/provider/trait_def.rs`) and the UI only through the Feed.
 - The UI never imports providers; nothing below the UI imports it. `Same` lives in `crates/core/src/identity.rs` so Agent and UI share it without the Agent importing the UI.
-- `src/ui/components/memo.rs` and `scroll_list.rs` import only `crate::identity`.
+- `crates/ui/components/src/memo.rs` and `scroll_list.rs` import only `miso_core::identity`.
 - Composition root is `src/app.rs`; wire new cross-layer pieces there.
 
 Check before merging: `grep -rn "crate::ui" src/agent src/provider src/tool src/auth` and `grep -rn "crate::provider" src/ui` should find nothing new.
