@@ -1,14 +1,14 @@
 use super::*;
-use crate::miso_core::shell::ShellResult;
+use miso_core::shell::ShellResult;
 
-fn shell_result(result: ShellResult) -> crate::miso_core::tool::ToolResult {
-    crate::miso_core::tool::ToolResult::from_execution(
+fn shell_result(result: ShellResult) -> miso_core::tool::ToolResult {
+    miso_core::tool::ToolResult::from_execution(
         crate::agent::tools::shell::shell_execution_result(result),
         true,
     )
 }
 
-fn ls_result() -> crate::miso_core::tool::ToolResult {
+fn ls_result() -> miso_core::tool::ToolResult {
     shell_result(ShellResult::completed(
         "a\nb\n",
         "",
@@ -27,7 +27,7 @@ fn shell_turn(
     command: &str,
     status: UserTurnStatus,
     tool: ToolItemStatus,
-    result: crate::miso_core::tool::ToolResult,
+    result: miso_core::tool::ToolResult,
 ) -> Turn {
     let Turn::User(user) = user_turn(&format!("!{command}"), status) else {
         unreachable!()
@@ -112,8 +112,8 @@ fn a_cancelled_user_shell_call_projects_its_call_and_output() {
         "ls",
         UserTurnStatus::Done,
         ToolItemStatus::Cancelled,
-        crate::miso_core::tool::ToolResult::from_execution(
-            Err(crate::miso_core::tool::ToolError::cancelled()),
+        miso_core::tool::ToolResult::from_execution(
+            Err(miso_core::tool::ToolError::cancelled()),
             false,
         ),
     )]);

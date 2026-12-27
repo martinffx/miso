@@ -138,4 +138,20 @@ pub(crate) fn test_registry_at(root: &std::path::Path) -> crate::tool::ToolRegis
 }
 
 #[cfg(test)]
+pub(crate) fn prompt_projection_for_pending_call_with_instructions(
+    mode: &crate::prompt::PromptMode,
+    instructions: &crate::instructions::InstructionSet,
+    session: &crate::agent::types::Session,
+    registry: &crate::tool::ToolRegistry,
+) -> crate::agent::projection::PromptProjection {
+    crate::agent::projection::prompt_projection_with_limits(
+        mode,
+        instructions,
+        session,
+        registry.eligible_definitions(mode.id()).cloned().collect(),
+        &crate::config::ToolLimits::default(),
+    )
+}
+
+#[cfg(test)]
 mod projection_tests;

@@ -25,10 +25,10 @@ use serde_json::{Map, Value};
 use std::pin::Pin;
 use uuid::Uuid;
 
-#[cfg(test)]
-pub(crate) use crate::miso_core::provider::RESPONSES_BODY_FIELDS;
 pub(crate) use crate::provider::sse::SseDecoder;
 pub(crate) use events::{process_sse_messages, stream_end_error};
+#[cfg(test)]
+pub(crate) use miso_core::provider::RESPONSES_BODY_FIELDS;
 pub(crate) use request::{ResponsesRequest, build_request};
 
 // Reached only from `#[cfg(test)]` code (this module's tests and the

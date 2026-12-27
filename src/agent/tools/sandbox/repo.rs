@@ -6,8 +6,8 @@
 
 use super::policy::{MAX_LINKS, ProtectedPaths, common_dir, gitdir_target};
 use crate::git_command::output_with_timeout;
-use crate::miso_core::protected_paths::read_link_file;
 use crate::project::ClientEnv;
+use miso_core::protected_paths::read_link_file;
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStringExt;

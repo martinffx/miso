@@ -2,7 +2,7 @@
 //! result.
 
 use crate::agent::projection::*;
-use crate::agent::tools::test_registry;
+use crate::agent::tools::{prompt_projection_for_pending_call_with_instructions, test_registry};
 use crate::agent::types::{
     AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, ResponseItem, Session, SummaryTurn,
     ToolItem, ToolItemOrigin, ToolItemStatus, Turn, TurnStatus, UserTurn, UserTurnStatus,
@@ -27,8 +27,8 @@ fn skill_snapshot(name: &str, directory: &str, body: &str, args: &str, assistant
     tool.source_sha256 = Some(crate::hash::sha256_hex(body));
     tool.lifecycle = tool
         .lifecycle
-        .settled(crate::miso_core::tool::ToolResult::from_execution(
-            Ok(crate::miso_core::tool::ToolOutput {
+        .settled(miso_core::tool::ToolResult::from_execution(
+            Ok(miso_core::tool::ToolOutput {
                 text: body.into(),
                 data: Some(Box::new(
                     serde_json::json!({"name":name,"base_directory":directory,"arguments":args}),
@@ -85,7 +85,7 @@ fn snapshot_turn(path: &str, hash: Option<&str>, output: &str, status: UserTurnS
     };
     let mut tool = ToolItem::fixture(
         "read",
-        serde_json::to_string(&crate::miso_core::tool::ReadArguments::new(path)).unwrap(),
+        serde_json::to_string(&miso_core::tool::ReadArguments::new(path)).unwrap(),
         ToolItemStatus::Completed,
         Some(crate::agent::types::fixture_tool_result(
             ToolItemStatus::Completed,

@@ -2,9 +2,9 @@
 
 use super::repo::{Repo, protect_hooks};
 use crate::config::DirectoryTrust;
-pub(crate) use crate::miso_core::protected_paths::ProtectedPaths;
-pub(super) use crate::miso_core::protected_paths::{MAX_LINKS, common_dir, gitdir_target};
 use crate::project::ClientEnv;
+pub(crate) use miso_core::protected_paths::ProtectedPaths;
+pub(super) use miso_core::protected_paths::{MAX_LINKS, common_dir, gitdir_target};
 use std::io;
 use std::path::{Path, PathBuf};
 

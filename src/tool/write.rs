@@ -1,10 +1,10 @@
 use crate::config::ToolLimits;
-use crate::miso_core::protected_paths::ProtectedPaths;
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
     ToolScope, WorkspaceResolver,
 };
 use crate::tool::{ResolvedPath, ToolCancellation, ToolFailure};
+use miso_core::protected_paths::ProtectedPaths;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;

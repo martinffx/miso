@@ -1,9 +1,10 @@
 use super::*;
+use crate::tool::ToolRegistry;
 
 #[test]
 fn todo_runtime_context_uses_current_state_even_when_history_differs() {
     use crate::agent::todo::TodoUpdate;
-    use crate::miso_core::tool::{ToolOutput, ToolResult};
+    use miso_core::tool::{ToolOutput, ToolResult};
     let mut session = Session::default();
     apply_start_assistant_turn(&mut session).unwrap();
     let snapshots = [
@@ -23,7 +24,7 @@ fn todo_runtime_context_uses_current_state_even_when_history_differs() {
         apply_decider(&mut session, |s| {
             s.prepare_provider_tool(
                 id,
-                crate::miso_core::tool::GateRequest::new(serde_json::json!({"todos": []})),
+                miso_core::tool::GateRequest::new(serde_json::json!({"todos": []})),
             )
         })
         .unwrap();
@@ -129,4 +130,58 @@ fn oversized_child_response_is_truncated_and_points_to_the_child_session() {
     assert!(content.contains(&format!(
         "Full transcript in child Session {child_session_id}"
     )));
+}
+
+#[test]
+fn stored_results_project_without_registration_and_exclude_presentation_metadata() {
+    use crate::tool::{ToolOutput, ToolResult};
+    let mut session = Session::default();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("p", "c", "retired_runtime_tool", "{}")
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.prepare_provider_tool(id, crate::tool::GateRequest::new(serde_json::json!({})))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.start_provider_tool_item(id)).unwrap();
+    apply_decider(&mut session, |s| {
+        s.settle_provider_tool(
+            id,
+            ToolResult::from_execution(
+                Ok(ToolOutput {
+                    text: "stored text".into(),
+                    data: Some(Box::new(serde_json::json!({"answer":42}))),
+                    ui: Some(Box::new(serde_json::json!({"label":"presentation only"}))),
+                    source_sha256: None,
+                }),
+                true,
+            ),
+        )
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.finalize_assistant_turn()).unwrap();
+    let stored = Session::from_json_for_test(&serde_json::to_string(&session).unwrap()).unwrap();
+    let projection = prompt_projection_for_pending_call_with_instructions(
+        &PromptMode::new("code", "Code", "instructions").unwrap(),
+        &InstructionSet::default(),
+        &stored,
+        &ToolRegistry::default(),
+    );
+    assert!(projection.tool_definitions().is_empty());
+    assert_eq!(
+        projection.turns(),
+        &[
+            PromptTurn::ToolCall {
+                call_id: "c".into(),
+                name: "retired_runtime_tool".into(),
+                arguments: "{}".into()
+            },
+            PromptTurn::ToolOutput {
+                call_id: "c".into(),
+                output: "stored text\n{\"answer\":42}".into()
+            },
+        ]
+    );
 }

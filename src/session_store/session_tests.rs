@@ -37,7 +37,7 @@ fn durable_snapshot_keeps_a_tool_change_in_a_streaming_turn_that_a_queued_user_t
     apply_decider(&mut session, |s| {
         s.prepare_provider_tool(
             tool_id,
-            crate::miso_core::tool::GateRequest::new(serde_json::json!({})),
+            miso_core::tool::GateRequest::new(serde_json::json!({})),
         )
     })
     .unwrap();

@@ -1,0 +1,44 @@
+[package]
+name = "miso-core"
+version.workspace = true
+edition.workspace = true
+description = "Miso's shared vocabulary: Sessions, permission rules, Prompt Projection and config."
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+test-support = []
+
+[dependencies]
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "7"
+futures = "0.3"
+http = "1"
+ignore = "0.4"
+imbl = { version = "7", features = ["serde"] }
+libc = "0.2"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "rustls", "stream"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde-saphyr = "3.1.0"
+serde_json = { version = "1.0", features = ["raw_value"] }
+sha2 = "0.11"
+tempfile = "3.14"
+thiserror = "2.0"
+tokio = { version = "1.44", features = ["macros", "rt", "sync"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+toml = "1.2"
+toml_edit = "0.25"
+tracing = "0.1"
+tuirealm = "4"
+url = "2.5"
+uuid = { version = "1.15", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tokio = { version = "1.44", features = ["rt-multi-thread", "test-util", "time"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+wiremock = "0.6"
+
+[lints]
+workspace = true

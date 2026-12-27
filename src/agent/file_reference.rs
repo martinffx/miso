@@ -1,5 +1,5 @@
 use crate::agent::definitions::AgentCatalog;
-pub(crate) use crate::miso_core::file_path::{FileReferenceFailureKind, normalize_path};
+pub(crate) use miso_core::file_path::{FileReferenceFailureKind, normalize_path};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
