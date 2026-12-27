@@ -19,11 +19,11 @@ use crate::agent::protocol::AgentError;
 use crate::agent::shell_permissions::LoopRules;
 use crate::agent::types::event::{Rejection, SessionDraft};
 use crate::agent::types::{Approver, ItemId, ReviewReason, Session, ToolItem, ToolItemStatus};
-use crate::auth::{CredentialStatus, Readiness};
 use crate::config::{ConfigState, ModelId, ProviderId, SavedDefaults};
 use crate::identity::Same;
-use crate::provider::factory::{ActiveProvider, ProviderPool};
 use crate::provider::trait_def::Provider;
+use miso_core::credentials::{CredentialStatus, Readiness};
+use miso_core::providers::{Providers, SharedProviders};
 /// Resolves initial `(auto_approval, error)` for a fresh root Session from `saved` and a
 /// credential-status lookup for the configured `decision_model` provider.
 fn resolve_initial_auto_approval(
@@ -57,7 +57,7 @@ fn resolve_initial_auto_approval(
 /// credential status, the same lookup later operations use.
 pub(crate) fn initial_auto_approval(
     saved: &SavedDefaults,
-    providers: &ProviderPool,
+    providers: &impl Providers,
 ) -> (bool, Option<AgentError>) {
     resolve_initial_auto_approval(saved, |provider| providers.credential_status(&provider))
 }
@@ -77,8 +77,7 @@ fn missing_credential_status(provider: &ProviderId) -> CredentialStatus {
 /// and provider building for automated call reviews.
 pub(crate) struct AutoApproval<P> {
     enabled: watch::Receiver<bool>,
-    resolve: Arc<dyn Fn(ProviderId) -> ResolveProviderFuture<P> + Send + Sync>,
-    credential_status: Arc<dyn Fn(ProviderId) -> CredentialStatus + Send + Sync>,
+    providers: SharedProviders<P>,
     config: watch::Receiver<Arc<ConfigState>>,
 }
 
@@ -87,20 +86,15 @@ pub(crate) struct AutoApproval<P> {
 #[derive(Clone)]
 pub(crate) struct ChildAutoApproval {
     enabled: watch::Receiver<bool>,
-    credential_status: Arc<dyn Fn(ProviderId) -> CredentialStatus + Send + Sync>,
     config: watch::Receiver<Arc<ConfigState>>,
 }
 
 impl ChildAutoApproval {
-    /// Reattaches a provider resolver for a child loop.
-    pub(crate) fn into_auto_approval<P>(
-        self,
-        resolve: impl Fn(ProviderId) -> ResolveProviderFuture<P> + Send + Sync + 'static,
-    ) -> AutoApproval<P> {
+    /// Reattaches the providers for a child loop.
+    pub(crate) fn into_auto_approval<P>(self, providers: SharedProviders<P>) -> AutoApproval<P> {
         AutoApproval {
             enabled: self.enabled,
-            resolve: Arc::new(resolve),
-            credential_status: self.credential_status,
+            providers,
             config: self.config,
         }
     }
@@ -110,70 +104,57 @@ impl<P> Clone for AutoApproval<P> {
     fn clone(&self) -> Self {
         Self {
             enabled: self.enabled.clone(),
-            resolve: Arc::clone(&self.resolve),
-            credential_status: Arc::clone(&self.credential_status),
+            providers: Arc::clone(&self.providers),
             config: self.config.clone(),
         }
     }
 }
 
-impl AutoApproval<Arc<ActiveProvider>> {
-    /// Production handle backed by `ProviderPool` credential status and `ConfigOwner`.
-    pub(crate) fn from_pool(
-        providers: ProviderPool,
+impl<P> AutoApproval<P> {
+    /// A handle, off until its toggle is set, over `providers` and `ConfigOwner`.
+    pub(crate) fn from_providers(
+        providers: SharedProviders<P>,
         config: &ConfigOwner,
     ) -> (Self, watch::Sender<bool>) {
-        let credential_pool = providers.clone();
         let (toggle_tx, toggle_rx) = watch::channel(false);
         let handle = Self {
             enabled: toggle_rx,
-            resolve: Arc::new(move |provider| {
-                let providers = providers.clone();
-                Box::pin(async move {
-                    providers
-                        .get(&provider)
-                        .await
-                        .map(Arc::new)
-                        .map_err(AgentError::from)
-                })
-            }),
-            credential_status: Arc::new(move |provider| {
-                credential_pool.credential_status(&provider)
-            }),
+            providers,
             config: config.watch(),
         };
         (handle, toggle_tx)
     }
-}
 
-impl<P> AutoApproval<P> {
-    /// Constructs a handle with custom provider-resolution and credential-check closures.
+    /// Test support: a handle with custom provider-resolution and credential-check closures.
     #[cfg(test)]
     pub(crate) fn new(
         config: &ConfigOwner,
         resolve: impl Fn(ProviderId) -> ResolveProviderFuture<P> + Send + Sync + 'static,
         has_credentials: impl Fn(ProviderId) -> bool + Send + Sync + 'static,
-    ) -> (Self, watch::Sender<bool>) {
-        let (toggle_tx, toggle_rx) = watch::channel(false);
-        let handle = Self {
-            enabled: toggle_rx,
-            resolve: Arc::new(resolve),
-            credential_status: Arc::new(move |provider| {
+    ) -> (Self, watch::Sender<bool>)
+    where
+        P: Clone + Send + Sync + 'static,
+    {
+        let providers = crate::agent::fake_providers::FakeProviders::shared(
+            move |provider| {
+                let resolving = resolve(provider);
+                Box::pin(async move { resolving.await.map(Arc::unwrap_or_clone) })
+            },
+            Vec::new,
+            move |provider| {
                 if has_credentials(provider.clone()) {
                     CredentialStatus::Available
                 } else {
                     missing_credential_status(&provider)
                 }
-            }),
-            config: config.watch(),
-        };
-        (handle, toggle_tx)
+            },
+        );
+        Self::from_providers(providers, config)
     }
 
     pub(crate) fn for_children(&self) -> ChildAutoApproval {
         ChildAutoApproval {
             enabled: self.enabled.clone(),
-            credential_status: Arc::clone(&self.credential_status),
             config: self.config.clone(),
         }
     }
@@ -183,7 +164,7 @@ impl<P> AutoApproval<P> {
     }
 
     pub(crate) fn credential_status(&self, provider: ProviderId) -> CredentialStatus {
-        (self.credential_status)(provider)
+        self.providers.credential_status(&provider)
     }
 
     /// Computes `(auto_approval, error)` for `/reload` from the live config.
@@ -205,7 +186,14 @@ impl<P: Provider + Send + Sync + 'static> ReviewResolver for AutoApproval<P> {
     }
 
     fn resolve_provider(&self, provider: ProviderId) -> ResolveProviderFuture<Self::Provider> {
-        (self.resolve)(provider)
+        let providers = Arc::clone(&self.providers);
+        Box::pin(async move {
+            providers
+                .get(provider)
+                .await
+                .map(Arc::new)
+                .map_err(AgentError::from)
+        })
     }
 }
 

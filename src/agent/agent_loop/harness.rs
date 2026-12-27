@@ -3,6 +3,7 @@
 //! test doubles that let a test hold a tool call open and observe exactly
 //! when it is entered, cancelled and released.
 use super::*;
+use crate::agent::fake_providers::FakeProviders;
 use crate::agent::live_session::{FlushHandle, StartupSessionMode};
 use crate::agent::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
 use crate::auth::CredentialStatus;
@@ -13,6 +14,7 @@ use crate::tool::{
     ApprovalRequest, GateRequest, SharedAdmission, Tool, ToolContext, ToolDefinition,
     ToolEligibility, ToolError, ToolOutput, ToolScope,
 };
+use miso_core::providers::SharedProviders;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -282,7 +284,7 @@ impl LoopHarness {
         P: Provider + Send + Sync + 'static,
         C: Provider + Send + Sync + 'static,
     {
-        let switch = ProviderSwitch::new(
+        let switch = FakeProviders::switch(
             |_| Box::pin(async { Err(AgentError::Other("no provider to build".into())) }),
             move || statuses.clone(),
         );
@@ -291,7 +293,7 @@ impl LoopHarness {
 
     /// A fresh root loop that swaps providers through `switch`.
     pub(super) fn root_with_switch<P, C>(
-        switch: ProviderSwitch<P>,
+        switch: SharedProviders<P>,
         provider: P,
         child_provider: Arc<C>,
         tools: Vec<Arc<dyn Tool>>,
@@ -497,7 +499,7 @@ impl LoopHarness {
         tools: Vec<Arc<dyn Tool>>,
         rules: LoopRules,
         settings: CallSettings,
-        providers: Option<ProviderSwitch<P>>,
+        providers: Option<SharedProviders<P>>,
         models: ModelCatalog,
         options: RootOptions,
     ) -> Self
@@ -812,6 +814,7 @@ impl LoopHarness {
 /// Each `stream()` call hands the test a fresh event channel to drive, so a
 /// test can interleave other setup (corrupting a file, releasing a tool)
 /// between individual provider events within one call.
+#[derive(Clone)]
 pub(super) struct ChannelProvider(
     pub(super) mpsc::UnboundedSender<mpsc::UnboundedSender<ProviderEvent>>,
 );

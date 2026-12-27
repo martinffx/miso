@@ -4,6 +4,8 @@ pub mod child_settings;
 pub mod command;
 pub(crate) mod config_owner;
 pub use miso_core::definitions;
+#[cfg(test)]
+pub(crate) mod fake_providers;
 pub mod file_reference;
 pub mod live_session {
     pub(crate) use miso_core::session_log::{LOG_WRITE_FAILED, stored_model};

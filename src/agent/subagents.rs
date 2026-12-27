@@ -15,22 +15,25 @@ use crate::agent::types::{
     AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, RunOutcome,
     Session,
 };
-use crate::config::{ProviderId, ToolLimits};
+#[cfg(test)]
+use crate::config::ProviderId;
+use crate::config::ToolLimits;
 #[cfg(test)]
 use crate::identity::Same;
 use crate::instructions::InstructionSet;
 use crate::prompt::PromptMode;
-use crate::provider::factory::ProviderPool;
 use crate::provider::trait_def::Provider;
 use crate::session_store::SessionStore;
 use crate::tool::{SharedAdmission, ToolRegistry};
 use delivery::{Answer, Deliveries, End, Lookup, Restart, TaskEnd, follow, read_settled};
 pub(crate) use delivery::{Confirmation, Received, Settlement};
 use launch::{LaunchWiring, launch};
+use miso_core::providers::SharedProviders;
 pub(crate) use state::ChildHandoff;
 pub(crate) use state::HandedBack;
 use state::{ActiveChild, Settled, SubagentState, deliver_child_command};
 use std::collections::HashMap;
+#[cfg(test)]
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -241,19 +244,12 @@ pub(crate) struct SubagentCoordinator {
 pub(crate) type ChildFlushers = Arc<std::sync::Mutex<Vec<crate::agent::live_session::FlushHandle>>>;
 impl SubagentCoordinator {
     /// `feeds` is the root's own `ChildFeeds`: each running child's feed is added to it.
-    pub fn new(
+    pub fn new<P: Provider + Send + Sync + 'static>(
         config: CoordinatorConfig,
-        providers: ProviderPool,
+        providers: SharedProviders<P>,
         feeds: ChildFeeds,
     ) -> (Self, mpsc::UnboundedReceiver<ChildEvent>) {
-        Self::spawn(
-            config,
-            move |provider| {
-                let providers = providers.clone();
-                async move { providers.get(&provider).await.map_err(AgentError::from) }
-            },
-            feeds,
-        )
+        Self::spawn(config, providers, feeds)
     }
     #[cfg(test)]
     pub(crate) fn start_with<P, F, Fut>(
@@ -266,18 +262,14 @@ impl SubagentCoordinator {
         F: Fn(ProviderId) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
     {
-        Self::spawn(config, resolve, feeds)
+        let providers = crate::agent::fake_providers::FakeProviders::resolving(resolve);
+        Self::spawn(config, providers, feeds)
     }
-    fn spawn<P, F, Fut>(
+    fn spawn<P: Provider + Send + Sync + 'static>(
         config: CoordinatorConfig,
-        resolve: F,
+        providers: SharedProviders<P>,
         feeds: ChildFeeds,
-    ) -> (Self, mpsc::UnboundedReceiver<ChildEvent>)
-    where
-        P: Provider + Send + Sync + 'static,
-        F: Fn(ProviderId) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
-    {
+    ) -> (Self, mpsc::UnboundedReceiver<ChildEvent>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let (events, event_rx) = mpsc::unbounded_channel();
         let delegating_session_id = config.delegating_session_id;
@@ -285,7 +277,7 @@ impl SubagentCoordinator {
         let flushers = ChildFlushers::default();
         let task = tokio::spawn(coordinate(
             Arc::new(config),
-            Arc::new(resolve),
+            providers,
             rx,
             events.clone(),
             feeds,
@@ -443,18 +435,14 @@ impl CoordinatorLifecycle {
     }
 }
 
-async fn coordinate<P, F, Fut>(
+async fn coordinate<P: Provider + Send + Sync + 'static>(
     config: Arc<CoordinatorConfig>,
-    resolve: Arc<F>,
+    providers: SharedProviders<P>,
     mut requests: mpsc::UnboundedReceiver<Request>,
     events: mpsc::UnboundedSender<ChildEvent>,
     feeds: ChildFeeds,
     #[cfg(test)] flushers: ChildFlushers,
-) where
-    P: Provider + Send + Sync + 'static,
-    F: Fn(ProviderId) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
-{
+) {
     let mut states = HashMap::<Uuid, SubagentState>::new();
     let mut tasks = JoinSet::<TaskEnd>::new();
     // Stop and deliver, for an id with no state, read the store to check whether it's a
@@ -467,7 +455,7 @@ async fn coordinate<P, F, Fut>(
     let mut deliveries = Deliveries::new(config.delegating_session_id, events.clone());
     let mut wiring = Arc::new(LaunchWiring {
         config,
-        resolve,
+        providers,
         events: events.clone(),
         feeds: feeds.clone(),
         #[cfg(test)]
@@ -636,7 +624,7 @@ async fn coordinate<P, F, Fut>(
                     next.shell_rules = update.shell_rules;
                     wiring = Arc::new(LaunchWiring {
                         config: Arc::new(next),
-                        resolve: wiring.resolve.clone(),
+                        providers: Arc::clone(&wiring.providers),
                         events: wiring.events.clone(),
                         feeds: wiring.feeds.clone(),
                         #[cfg(test)]

@@ -1,12 +1,13 @@
 //! What a Provider Call and the end of a Session tell the provider: the call's scope, and
 //! `end_session` on every way a Session ends.
 use super::common::*;
+use crate::agent::agent_loop::RootClose;
 use crate::agent::agent_loop::harness::LoopHarness;
 use crate::agent::agent_loop::provider_switch_tests::{model, switch_to};
 use crate::agent::agent_loop::{LoopWiring, child_task};
-use crate::agent::agent_loop::{ProviderSwitch, RootClose};
 use crate::agent::child_settings::ChildSettings;
 use crate::agent::command::Command;
+use crate::agent::fake_providers::FakeProviders;
 use crate::agent::live_session::{LiveSession, StartupSessionMode};
 use crate::agent::projection::PromptProjection;
 use crate::agent::protocol::{Action, AgentError};
@@ -293,7 +294,7 @@ async fn a_finished_subagent_ends_its_session_for_the_provider() {
 #[tokio::test]
 async fn a_provider_switch_ends_the_session_for_the_provider_it_leaves() {
     let notes = Notes::default();
-    let switch = ProviderSwitch::new(
+    let switch = FakeProviders::switch(
         {
             let notes = notes.clone();
             move |_| {
@@ -406,7 +407,7 @@ async fn a_provider_switch_leaves_no_stream_open_when_the_session_ends_for_the_o
     let (runtime, _) = start_runtime(store, StartupSessionMode::New);
     let id = runtime.session().id();
     let (commands, rx) = root_channel(id);
-    let switch = ProviderSwitch::new(
+    let switch = FakeProviders::switch(
         {
             let notes = notes.clone();
             move |_| {

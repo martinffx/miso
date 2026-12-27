@@ -13,43 +13,40 @@ use crate::agent::protocol::{AgentError, Message, ReplySender, Sender};
 use crate::agent::replica::Replica;
 use crate::agent::types::Session;
 use crate::agent::types::event::Rejection;
-use crate::config::ProviderId;
 use crate::identity::Same;
 use crate::provider::trait_def::Provider;
-use std::future::Future;
+use miso_core::providers::SharedProviders;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
 
 /// What every loop this coordinator starts is wired to: shared by a first launch and a restart.
-pub(super) struct LaunchWiring<F> {
+pub(super) struct LaunchWiring<P> {
     pub(super) config: Arc<CoordinatorConfig>,
-    pub(super) resolve: Arc<F>,
+    pub(super) providers: SharedProviders<P>,
     pub(super) events: mpsc::UnboundedSender<ChildEvent>,
     pub(super) feeds: ChildFeeds,
     #[cfg(test)]
     pub(super) flushers: ChildFlushers,
 }
 
-pub(super) async fn launch<P, F, Fut>(
+pub(super) async fn launch<P>(
     session: Session,
     receipt: SpawnReceipt,
     settings: crate::agent::child_settings::ChildSettings,
     mut commands: mpsc::UnboundedReceiver<Command>,
     mut reply: Reply<SpawnReceipt>,
     handoff: ChildHandoff,
-    wiring: Arc<LaunchWiring<F>>,
+    wiring: Arc<LaunchWiring<P>>,
 ) -> End
 where
     P: Provider + Send + Sync + 'static,
-    F: Fn(ProviderId) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
 {
     let provider = tokio::select! {
         biased;
         _ = reply.closed() => return End::Gone,
         _ = commands.recv() => { let _ = reply.send(Err(AgentError::Other("child launch cancelled".into()))); return End::Gone; }
-        result = (wiring.resolve)(settings.call_settings.model.provider()) => match result { Ok(provider) => provider, Err(error) => { let _ = reply.send(Err(error)); return End::Gone; } }
+        result = wiring.providers.get(settings.call_settings.model.provider()) => match result { Ok(provider) => provider, Err(error) => { let _ = reply.send(Err(error.into())); return End::Gone; } }
     };
     // Session creation and the first persist are blocking std::fs calls; this task
     // already runs off the coordinator's own loop, but still shouldn't tie up a
@@ -99,7 +96,7 @@ where
     ))
 }
 
-impl<F> LaunchWiring<F> {
+impl<P> LaunchWiring<P> {
     /// Makes a child's Feed findable and, in tests, its log writer flushable.
     fn register(&self, live: &LiveSession) -> FeedHandle {
         let feed = live.feed_handle();
@@ -113,11 +110,9 @@ impl<F> LaunchWiring<F> {
 /// Opens the idle Subagent's next Assignment on `restart.messages` and runs its loop. Everything
 /// that can refuse the first message happens before the Assignment opens, so a refusal leaves the
 /// Subagent as it was.
-pub(super) async fn restart<P, F, Fut>(restart: Restart, wiring: Arc<LaunchWiring<F>>) -> End
+pub(super) async fn restart<P>(restart: Restart, wiring: Arc<LaunchWiring<P>>) -> End
 where
     P: Provider + Send + Sync + 'static,
-    F: Fn(ProviderId) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
 {
     let Restart {
         id,
@@ -168,7 +163,7 @@ where
     let provider = tokio::select! {
         biased;
         _ = commands.recv() => None,
-        result = (wiring.resolve)(settings.call_settings.model.provider()) => Some(result),
+        result = wiring.providers.get(settings.call_settings.model.provider()) => Some(result.map_err(AgentError::from)),
     };
     messages.drop_abandoned();
     let provider = match provider {
@@ -254,19 +249,17 @@ fn open_assignment(
 }
 
 /// Runs a child's loop on `live` and forwards what it publishes, until it ends.
-async fn run_loop<P, F, Fut>(
+async fn run_loop<P>(
     live: LiveSession,
     feed: FeedHandle,
-    provider: Arc<P>,
+    provider: P,
     settings: crate::agent::child_settings::ChildSettings,
     commands: mpsc::UnboundedReceiver<Command>,
     handoff: ChildHandoff,
-    wiring: &LaunchWiring<F>,
+    wiring: &LaunchWiring<P>,
 ) -> Result<Session, AgentError>
 where
     P: Provider + Send + Sync + 'static,
-    F: Fn(ProviderId) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = Result<Arc<P>, AgentError>> + Send + 'static,
 {
     let mut live = live;
     let config = &wiring.config;
@@ -275,13 +268,10 @@ where
     // The child writes each settled reply into the index its coordinator already holds, so a
     // retry through the root is answered for the child's whole life.
     live.share_replies(handoff.replies.clone());
-    let auto_approval = config.auto_approval.clone().map(|child| {
-        let resolve = Arc::clone(&wiring.resolve);
-        child.into_auto_approval(move |kind| {
-            let resolve = Arc::clone(&resolve);
-            Box::pin(async move { resolve(kind).await.map(Arc::new) })
-        })
-    });
+    let auto_approval = config
+        .auto_approval
+        .clone()
+        .map(|child| child.into_auto_approval(Arc::clone(&wiring.providers)));
     let task = crate::agent::agent_loop::child_task_with_handoff(
         commands,
         provider,

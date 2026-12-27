@@ -23,6 +23,7 @@ pub mod prompt;
 pub mod protected_paths;
 pub mod protocol;
 pub mod provider;
+pub mod providers;
 pub mod question;
 pub mod replica;
 pub mod session_log;

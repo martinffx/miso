@@ -53,8 +53,7 @@ async fn the_loop_start_publishes_the_initial_root_once_with_its_settings() {
     let (_commands, command_rx) = mpsc::unbounded_channel();
     let task = tokio::spawn(agent_task_with_subagents(
         LoopConfig::new(command_rx, root, runtime, Arc::new(ToolRegistry::default())),
-        providers,
-        std::path::PathBuf::from("unused"),
+        Arc::new(providers),
         Arc::new(AgentCatalog::default()),
         1,
         shell_permissions,

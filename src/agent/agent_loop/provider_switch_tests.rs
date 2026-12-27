@@ -4,6 +4,7 @@ use super::root_subagent_tests::ChildProvider;
 use super::submission_tests::{finished_call, pending_approval};
 use super::tests::rejection_of;
 use super::*;
+use crate::agent::fake_providers::FakeProviders;
 use crate::agent::protocol::{Decision, Outcome};
 use crate::agent::types::event::Rejection;
 use crate::agent::types::{Turn, TurnStatus};
@@ -150,7 +151,7 @@ pub(super) fn switching_with_tools(
 ) -> Switching {
     let log = CallLog::default();
     let resolutions = Arc::new(AtomicUsize::new(0));
-    let switch = ProviderSwitch::new(
+    let switch = FakeProviders::switch(
         {
             let (log, resolutions) = (log.clone(), resolutions.clone());
             move |_| {
@@ -733,7 +734,7 @@ async fn a_mid_session_switch_from_responses_to_a_configured_chat_profile_preser
         )
         .unwrap(),
     );
-    let switch = ProviderSwitch::<Arc<ActiveProvider>>::new(
+    let switch = FakeProviders::<Arc<ActiveProvider>>::switch(
         {
             let chat = chat_provider.clone();
             move |provider: ProviderId| {
