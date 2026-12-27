@@ -1,5 +1,6 @@
 //! Codex's plain-text cases of `transcript_view/table_copy_tests.rs` at commit 52baeae2e1
-//! (Apache-2.0, see `LICENSE-CODEX`), and the layouts Miso draws.
+//! (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: they run on Miso's lines, and cover the
+//! layouts Miso draws.
 
 use crate::markdown::copy::{SelectedLine, plain_text};
 use crate::markdown::{HighlightCache, render};

@@ -543,6 +543,18 @@ While fullscreen, what you may be used to works differently:
 - **Quitting** leaves an [exit summary](#sessions), not the conversation, unless
   `flush_on_exit` is on.
 
+### Formatted answers
+
+The assistant's answers are Markdown, and Miso draws it in your theme: headings
+(which keep their `#`), emphasis, inline code, lists, quotes, rules, links as
+`label (url)` and tables. Code blocks are coloured by the language on the
+fence, and the fences are not shown. An unknown language or a very large block
+is drawn plain. A table too narrow to read as columns is drawn as records, each
+row a list of column names and values. HTML comments are hidden, an image shows
+its alt text, and other HTML shows as written. A Thought line loses its inline
+markers. Your messages and tool output are drawn as before. Scrollback Mode
+stays plain, except in a child's view.
+
 ### Scrolling, selecting and finding
 
 The view follows new output until you press PageUp or turn the mouse wheel up.
@@ -568,53 +580,64 @@ After a successful copy the highlight clears and the line under the Status Bar s
 `Copied to clipboard`. If the copy fails, the highlight stays and that line says
 why. What you selected does not change while output continues. Esc clears a
 selection and does nothing else; any other key or a paste clears it and then does
-what it always does.
+what it always does. A resize keeps the selection, unless one of its ends is in a
+table, which clears it.
+
+A copy is the text as drawn, so `**` and other markup is not in it. List and
+quote markers are kept, and a table is copied as a pipe table. For answers, the
+clipboard of the machine Miso runs on also gets HTML, so that a rich-text app
+there can paste the formatting. A selection of code alone, of one table cell, from
+within one piece of inline code, or of your messages and tool output is plain
+text only.
 
 Over SSH and in tmux, Miso also sends the copy towards the terminal you sit at:
 over SSH with the OSC 52 sequence, and in tmux through a tmux buffer (tmux's
 `set-clipboard` must not be `off`), falling back to OSC 52 passed through tmux
-(`allow-passthrough on`). Some terminals need clipboard access turned on for OSC
-52. If you run ssh inside a tmux on your own machine, that tmux needs
-`set-clipboard on`. At most 100 kB is sent this way.
-`Copied to clipboard` means that the clipboard of the machine Miso runs on took
-the text. Over SSH that is usually the remote machine, so it does not say
-whether your own clipboard has the text, and a copy over 100 kB does not reach
-it. `Sent to the terminal's clipboard` means that only the terminal or tmux was
-given the text, and neither says whether it took it. On Linux, what the
-machine's clipboard took outlasts Miso only if a clipboard manager runs.
+(`allow-passthrough on`). Some terminals need clipboard access turned on for
+OSC 52. The terminal and tmux get the text alone, never the HTML. If you run
+ssh inside a tmux on your own machine, that tmux needs `set-clipboard on`. At
+most 100 kB is sent this way. `Copied to clipboard` means that the clipboard of
+the machine Miso runs on took the text. Over SSH that is usually the remote
+machine, so it does not say whether your own clipboard has the text, and a copy
+over 100 kB does not reach it. `Sent to the terminal's clipboard` means that
+only the terminal or tmux was given the text, and neither says whether it took
+it. On Linux, what the machine's clipboard took outlasts Miso only if a
+clipboard manager runs.
 
 Miso captures the mouse while it is fullscreen. To use the terminal's own
 selection instead, hold its bypass key while you drag: Shift in most terminals,
 Option in iTerm2.
 
 To select with the keyboard, press Ctrl+Space. A cursor appears at the start of
-the last row of text in view, and the line under the Status Bar lists the keys. The
-arrows move it by character and by row, Home and End go to the start and end of
-the line, and PageUp and PageDown move it a view less one row; the view scrolls
-with it. Space sets the mark, or takes it away again, and everything from the
-mark to the cursor, both ends included, is selected. Enter copies that and
-leaves; with no mark it only leaves. Esc leaves and copies nothing. Other keys
-and pastes do nothing until you leave, except Ctrl+C. What you read does not
-change while output continues, and a prompt or a Modal takes the keys until it
-closes. A mouse press leaves and selects with the mouse instead. Some systems
-keep Ctrl+Space for themselves (on macOS, switching input sources); bind
-`transcript.select` to another key then. Scrollback Mode has no keyboard
-selection.
+the last row of text in view, and the line under the Status Bar lists the keys.
+The arrows move it by character and by row, Home and End go to the start and
+end of the line, and PageUp and PageDown move it a view less one row; the view
+scrolls with it. Space sets the mark, or takes it away again, and everything
+from the mark to the cursor, both ends included, is selected. Enter copies that
+and leaves; with no mark it only leaves. Esc leaves and copies nothing. Other
+keys and pastes do nothing until you leave, except Ctrl+C. What you read does
+not change while output continues, and a prompt or a Modal takes the keys until
+it closes. After a resize, a cursor in a table moves to the start of its row,
+and a mark is cleared if it or the cursor was in a table. A mouse press leaves
+and selects with the mouse instead. Some systems keep Ctrl+Space for themselves
+(on macOS, switching input sources); bind `transcript.select` to another key
+then. Scrollback Mode has no keyboard selection.
 
-To find text, press F3 and type in the row under the transcript. Find ignores case
-and searches the text as it is drawn at the current tool detail, matches that
-wrap onto the next row included, though not ones that cross a line break. Text
-cut off at the window's right edge is not found. All
-matches in view are highlighted, the current one in the accent colour, and the
-count at the right reads which one that is, such as `3/12`, the oldest being 1.
-A trailing `…` or `searching…` means a long conversation is still being searched.
-Until then Ctrl+N and Ctrl+P do not move past the part already searched.
-Ctrl+N moves to the next, newer match and Ctrl+P to the previous, older one.
-Enter closes find and stays at the match, and the view holds there until you
-follow again (a following view with no match keeps following); Esc closes it and
-returns to where you were, following included. PageUp, PageDown, the wheel and
-Ctrl+O still work, a paste goes into the query, and a mouse press on the text
-closes find where it stands. Ctrl+C acts as usual. Scrollback Mode has no find.
+To find text, press F3 and type in the row under the transcript. Find ignores
+case and searches the text as it is drawn at the current tool detail, matches
+that wrap onto the next row included, though not ones that cross a line break.
+Text cut off at the window's right edge is not found, nor is Markdown markup
+that the drawn answer does not show. All matches in view are highlighted, the
+current one in the accent colour, and the count at the right reads which one
+that is, such as `3/12`, the oldest being 1. A trailing `…` or `searching…`
+means a long conversation is still being searched. Until then Ctrl+N and Ctrl+P
+do not move past the part already searched. Ctrl+N moves to the next, newer
+match and Ctrl+P to the previous, older one. Enter closes find and stays at the
+match, and the view holds there until you follow again (a following view with
+no match keeps following); Esc closes it and returns to where you were,
+following included. PageUp, PageDown, the wheel and Ctrl+O still work, a paste
+goes into the query, and a mouse press on the text closes find where it stands.
+Ctrl+C acts as usual. Scrollback Mode has no find.
 
 A child's view works the same way and opens at its latest output; main keeps its
 place while you visit it. Here Esc on a scrolled-up child returns to its latest

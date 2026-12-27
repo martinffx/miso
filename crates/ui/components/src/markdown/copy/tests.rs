@@ -1,4 +1,6 @@
-//! Codex's plain-text cases of `transcript_view/markdown_copy_tests.rs` at commit 52baeae2e1.
+//! Codex's plain-text cases of `codex-rs/tui/src/transcript_view/markdown_copy_tests.rs` at commit
+//! 52baeae2e1 (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: they select byte ranges of the
+//! drawn words rather than drag over cells.
 
 use super::{SelectedLine, plain_text};
 use crate::markdown::{HighlightCache, render};
