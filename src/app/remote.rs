@@ -15,6 +15,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{MisoUi, exit_flush, hard_exit, selection_metadata, shutdown_on_signals};
+use crate::cli::LaunchOptions;
 use miso_client::{Catalogs, ClientMessage, OpenParams, OpenStart, Snapshot};
 use miso_client::{Client, DetachedDaemon, Inbound, Seated};
 use miso_client::{Standing, Target};
@@ -41,8 +42,7 @@ pub struct ClientInputs<'a> {
     pub model_names: &'a ModelNames,
     /// New, Continue or Resume, as the command line chose.
     pub start: StartupSessionMode,
-    /// Turn Yolo Mode on for the Session once it is open (`--yolo`).
-    pub yolo: bool,
+    pub options: LaunchOptions,
     /// The directory `miso` was launched from, canonical.
     pub cwd: PathBuf,
     pub env: ClientEnv,
@@ -74,7 +74,7 @@ impl ClientApp {
             config,
             model_names,
             start,
-            yolo,
+            options: LaunchOptions { yolo, verbosity },
             cwd,
             env,
         } = inputs;
@@ -117,6 +117,7 @@ impl ClientApp {
         // The Daemon already resolved the stored model against its own Provider Table.
         let config = Config {
             model: stored_model(&snapshot.session).cloned().unwrap_or(model),
+            verbosity: verbosity.unwrap_or(config.verbosity),
             ..config.clone()
         };
         let mut metadata = selection_metadata(

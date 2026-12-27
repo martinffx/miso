@@ -1,21 +1,24 @@
 use clap::{ArgGroup, Parser, Subcommand};
 use miso_core::config::{ProviderId, ProviderKind, ProviderTable};
+use miso_core::view_state::Verbosity;
 use std::ffi::OsString;
 use std::path::Path;
 use uuid::Uuid;
 
+/// Options for one interactive launch.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LaunchOptions {
+    pub yolo: bool,
+    pub verbosity: Option<Verbosity>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    /// Start a new Session. `yolo` turns Yolo Mode on once attached.
-    Run {
-        yolo: bool,
-    },
-    Continue {
-        yolo: bool,
-    },
+    Run(LaunchOptions),
+    Continue(LaunchOptions),
     Resume {
         id: Uuid,
-        yolo: bool,
+        options: LaunchOptions,
     },
     AuthOpenAi,
     AuthOpenRouter,
@@ -48,6 +51,12 @@ struct Cli {
     /// unreadable or outside-workspace shell calls are refused.
     #[arg(long)]
     yolo: bool,
+    /// Summarise thoughts and tool calls in Fullscreen Mode. Scrollback uses normal detail.
+    #[arg(long, group = "verbosity")]
+    quiet: bool,
+    /// Show tool inputs and outputs.
+    #[arg(long, group = "verbosity")]
+    verbose: bool,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -119,10 +128,20 @@ where
     T: Into<OsString> + Clone,
 {
     let cli = Cli::try_parse_from(args)?;
+    let options = LaunchOptions {
+        yolo: cli.yolo,
+        verbosity: if cli.quiet {
+            Some(Verbosity::Quiet)
+        } else if cli.verbose {
+            Some(Verbosity::Verbose)
+        } else {
+            None
+        },
+    };
     Ok(match cli.command {
-        None if let Some(id) = cli.resume_session => Command::Resume { id, yolo: cli.yolo },
-        None if cli.continue_session => Command::Continue { yolo: cli.yolo },
-        None => Command::Run { yolo: cli.yolo },
+        None if let Some(id) = cli.resume_session => Command::Resume { id, options },
+        None if cli.continue_session => Command::Continue(options),
+        None => Command::Run(options),
         Some(Commands::Auth {
             command: AuthCommands::Openai,
         }) => Command::AuthOpenAi,
@@ -238,19 +257,19 @@ mod tests {
     #[test]
     fn no_subcommand_runs_normal_startup() {
         let command = parse_from(["miso"]).unwrap();
-        assert_eq!(command, Command::Run { yolo: false });
+        assert_eq!(command, Command::Run(LaunchOptions::default()));
     }
 
     #[test]
     fn continue_flag_parses_for_short_form() {
         let command = parse_from(["miso", "-c"]).unwrap();
-        assert_eq!(command, Command::Continue { yolo: false });
+        assert_eq!(command, Command::Continue(LaunchOptions::default()));
     }
 
     #[test]
     fn continue_flag_parses_for_long_form() {
         let command = parse_from(["miso", "--continue"]).unwrap();
-        assert_eq!(command, Command::Continue { yolo: false });
+        assert_eq!(command, Command::Continue(LaunchOptions::default()));
     }
 
     #[test]
@@ -261,7 +280,7 @@ mod tests {
             command,
             Command::Resume {
                 id: session_id,
-                yolo: false
+                options: LaunchOptions::default(),
             }
         );
     }
@@ -274,7 +293,7 @@ mod tests {
             command,
             Command::Resume {
                 id: session_id,
-                yolo: false
+                options: LaunchOptions::default(),
             }
         );
     }
@@ -302,7 +321,7 @@ mod tests {
             command,
             Command::Resume {
                 id: Uuid::parse_str("123e4567-e89b-12d3-a456-426614174000").unwrap(),
-                yolo: false
+                options: LaunchOptions::default(),
             }
         );
     }
@@ -310,17 +329,21 @@ mod tests {
     #[test]
     fn yolo_flag_parses_alone_and_with_continue_or_resume() {
         let id = Uuid::new_v4();
+        let options = LaunchOptions {
+            yolo: true,
+            verbosity: None,
+        };
         assert_eq!(
             parse_from(["miso", "--yolo"]).unwrap(),
-            Command::Run { yolo: true }
+            Command::Run(options)
         );
         assert_eq!(
             parse_from(["miso", "--yolo", "-c"]).unwrap(),
-            Command::Continue { yolo: true }
+            Command::Continue(options)
         );
         assert_eq!(
             parse_from(["miso", "--yolo", "-r", &id.to_string()]).unwrap(),
-            Command::Resume { id, yolo: true }
+            Command::Resume { id, options }
         );
     }
 
@@ -333,6 +356,61 @@ mod tests {
         ] {
             assert!(parse_from(args).is_err(), "{args:?}");
         }
+    }
+
+    #[test]
+    fn verbosity_flags_apply_to_each_interactive_launch_with_or_without_yolo() {
+        let id = Uuid::new_v4();
+        for (flag, level) in [
+            ("--quiet", Verbosity::Quiet),
+            ("--verbose", Verbosity::Verbose),
+        ] {
+            for yolo in [false, true] {
+                let options = LaunchOptions {
+                    yolo,
+                    verbosity: Some(level),
+                };
+                let mut args = vec!["miso", flag];
+                if yolo {
+                    args.push("--yolo");
+                }
+                assert_eq!(parse_from(&args).unwrap(), Command::Run(options));
+                let resume_id = id.to_string();
+                args.push("--continue");
+                assert_eq!(parse_from(&args).unwrap(), Command::Continue(options));
+                args.pop();
+                args.extend(["--resume", &resume_id]);
+                assert_eq!(parse_from(args).unwrap(), Command::Resume { id, options });
+            }
+        }
+    }
+
+    #[test]
+    fn verbosity_flags_conflict_with_one_another_and_with_subcommands() {
+        let err = parse_from(["miso", "--quiet", "--verbose"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        for flag in ["--quiet", "--verbose"] {
+            for args in [
+                &["miso", "daemon", flag][..],
+                &["miso", flag, "daemon"],
+                &["miso", flag, "auth", "openai"],
+                &["miso", "auth", "openai", flag],
+                &["miso", flag, "acp"],
+                &["miso", "acp", flag],
+            ] {
+                assert!(parse_from(args).is_err(), "{args:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn help_explains_where_quiet_works() {
+        let help = parse_from(["miso", "--help"]).unwrap_err().to_string();
+        assert!(
+            help.contains("--quiet") && help.contains("Fullscreen Mode"),
+            "{help}"
+        );
+        assert!(help.contains("--verbose"), "{help}");
     }
 
     #[test]

@@ -45,6 +45,7 @@ fn selection_metadata(
         config.theme.clone()
     };
     StartupSelectionMetadata {
+        verbosity: config.verbosity,
         display_mode: if config.fullscreen {
             DisplayMode::Fullscreen
         } else {

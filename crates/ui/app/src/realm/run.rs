@@ -210,6 +210,7 @@ impl<T: MisoTerminal> Runtime<T> {
         let old = &self.selection_metadata;
         let metadata = StartupSelectionMetadata {
             display_mode: old.display_mode,
+            verbosity: old.verbosity,
             skills: Arc::new(catalogs.skills),
             provider_table: config.providers.clone(),
             model_names,
