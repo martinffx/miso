@@ -29,3 +29,15 @@
 - **Answer:** `miso-ui-components` and `miso-ui-store` keep some modules public instead of listing every item. The `tool_progress` tests render through a local helper that copies the call `StreamSection` makes, because the section now lives above them; `section/clock_tests.rs` still covers the wiring.
 - **Why:** The Views use many items by topic, and a flat list would hide where they come from. The review found both and rated them minor.
 - **Source:** Loop, phase 5
+
+## T18: `Providers` has a third method
+
+- **Answer:** `credential_status` for one provider sits beside `get` and `statuses`.
+- **Why:** Finding one in `statuses()` reads every profile and loses the hint for a missing one.
+- **Source:** Loop, phase 7
+
+## T22: `Root` keeps public fields
+
+- **Answer:** `start_root(RootSpec)` returns a `Root` whose Live Session, context, sandbox and read roots stay public fields.
+- **Why:** The Daemon reads the first three and sets `close` before it spawns the root. The review suggested read-only accessors; nothing writes the other fields today, so the extra methods would guard against no real caller.
+- **Source:** Loop, phase 8
