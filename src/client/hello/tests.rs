@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::{BUILD_ID, Incoming, MIN_SUPPORTED};
+use crate::protocol::{Incoming, MIN_SUPPORTED, TEST_BUILD_ID, test_build_id};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
@@ -81,6 +81,7 @@ fn target_at(socket: PathBuf) -> Target {
         socket,
         launcher: Arc::new(Untouched),
         patience: SOON,
+        version: test_build_id(),
     }
 }
 
@@ -151,7 +152,7 @@ fn a_daemon_that_says_nothing_of_a_minimum_is_served() {
         lines.read_line(&mut line).unwrap();
         let id = ClientMessage::parse(&line).unwrap().id;
         let answer = format!(
-            r#"{{"jsonrpc":"2.0","id":"{id}","result":{{"Hello":{{"version":"{BUILD_ID}"}}}}}}"#
+            r#"{{"jsonrpc":"2.0","id":"{id}","result":{{"Hello":{{"version":"{TEST_BUILD_ID}"}}}}}}"#
         );
         writeln!(&stream, "{answer}").unwrap();
         let _ = lines.read_line(&mut String::new());
@@ -173,7 +174,7 @@ fn closes_then_serves(socket: &Path, closes: usize) {
         serve(
             listener,
             Build {
-                version: BUILD_ID,
+                version: TEST_BUILD_ID,
                 min_supported: MIN_SUPPORTED,
             },
         );
@@ -353,7 +354,7 @@ fn an_unreadable_line_that_is_not_the_hello_answer_is_skipped() {
         let id = ClientMessage::parse(&line).unwrap().id;
         writeln!(&stream, "not json").unwrap();
         writeln!(&stream, "{}", unreadable_hello(Uuid::new_v4())).unwrap();
-        let answer = ServerMessage::ok(id, ServerResult::Hello(HelloResult::ours()));
+        let answer = ServerMessage::ok(id, ServerResult::Hello(HelloResult::ours(test_build_id())));
         writeln!(&stream, "{}", serde_json::to_string(&answer).unwrap()).unwrap();
         let _ = lines.read_line(&mut String::new());
     });
@@ -368,6 +369,7 @@ fn shutdown_daemon_starts_nothing_when_no_daemon_is_listening() {
         socket: dir.path().join("daemon.sock"),
         launcher: Arc::new(crate::client::NoLaunch),
         patience: SOON,
+        version: test_build_id(),
     };
 
     let error = crate::client::shutdown_daemon_at(&target).unwrap_err();

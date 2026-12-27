@@ -49,9 +49,9 @@ pub struct ClientInputs<'a> {
 /// Connects to the Daemon, opens the Session and runs the UI until the user quits. When the
 /// connection drops and connecting again fails, the UI ends and the reason is printed to stderr
 /// once the terminal is back.
-pub async fn run(inputs: ClientInputs<'_>) -> io::Result<()> {
+pub async fn run(inputs: ClientInputs<'_>, version: semver::Version) -> io::Result<()> {
     // Connecting is blocking IO, as the Client is: nothing else is running on this runtime yet.
-    ClientApp::connect(Target::current(Arc::new(DetachedDaemon)), inputs)?
+    ClientApp::connect(Target::current(version, Arc::new(DetachedDaemon)), inputs)?
         .run()
         .await
 }

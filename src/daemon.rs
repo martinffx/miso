@@ -12,11 +12,11 @@ mod test_support;
 
 /// Shuts down the running Daemon, if any, so the next Client starts one that resolves the
 /// credentials afresh. True when one was running. Never starts a Daemon.
-pub fn shutdown_if_running() -> std::io::Result<bool> {
+pub fn shutdown_if_running(version: semver::Version) -> std::io::Result<bool> {
     if !is_running()? {
         return Ok(false);
     }
-    crate::client::shutdown_daemon().map_err(std::io::Error::other)?;
+    crate::client::shutdown_daemon(version).map_err(std::io::Error::other)?;
     Ok(true)
 }
 

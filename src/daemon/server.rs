@@ -42,6 +42,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures::stream::{FuturesUnordered, StreamExt};
+use semver::Version;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
 use uuid::Uuid;
@@ -79,18 +80,25 @@ pub(crate) struct Server {
     shutdown: Arc<Notify>,
     /// The longest line written to a Client.
     max_line: usize,
+    /// This build's id, which `hello` answers with.
+    version: Version,
 }
 
 impl Server {
-    pub(crate) fn new(registry: SessionRegistry) -> Self {
-        Self::with_max_line(registry, MAX_LINE_BYTES)
+    pub(crate) fn new(registry: SessionRegistry, version: Version) -> Self {
+        Self::with_max_line(registry, MAX_LINE_BYTES, version)
     }
 
-    pub(crate) fn with_max_line(registry: SessionRegistry, max_line: usize) -> Self {
+    pub(crate) fn with_max_line(
+        registry: SessionRegistry,
+        max_line: usize,
+        version: Version,
+    ) -> Self {
         Self {
             registry,
             shutdown: Arc::default(),
             max_line,
+            version,
         }
     }
 
@@ -111,7 +119,7 @@ impl Server {
     {
         let mut reader = Reader::<R, ClientMessage>::new(reader);
         let mut writer = Writer::with_max_line(writer, self.max_line);
-        let mut serving = Serving::new(&self.registry);
+        let mut serving = Serving::new(&self.registry, &self.version);
         loop {
             let accepting = serving.pending.len() < MAX_IN_FLIGHT;
             let response = tokio::select! {
@@ -156,6 +164,7 @@ type Answer = Pin<Box<dyn Future<Output = ServerMessage> + Send>>;
 /// what it follows.
 struct Serving<'a> {
     registry: &'a SessionRegistry,
+    version: &'a Version,
     stage: Stage,
     /// What the Server answered itself (`/clear`), so a retry gets the same reply and does not
     /// open another root. It holds for this stream only. Everything else is answered by the
@@ -169,9 +178,10 @@ struct Serving<'a> {
 }
 
 impl<'a> Serving<'a> {
-    fn new(registry: &'a SessionRegistry) -> Self {
+    fn new(registry: &'a SessionRegistry, version: &'a Version) -> Self {
         Self {
             registry,
+            version,
             stage: Stage::Fresh,
             answered: HashMap::new(),
             pending: FuturesUnordered::new(),
@@ -237,7 +247,7 @@ impl<'a> Serving<'a> {
         if matches!(self.stage, Stage::Fresh) {
             self.stage = Stage::Greeted;
         }
-        ServerResult::Hello(HelloResult::ours())
+        ServerResult::Hello(HelloResult::ours(self.version.clone()))
     }
 
     /// Answers, and has `serve` tell the Daemon to stop once the answer is written. Running turns

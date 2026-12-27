@@ -22,10 +22,15 @@ mod encode;
 mod error;
 mod message;
 
-/// What `hello` carries as `version`: the package version, `+`, the git commit the build was
-/// made from (`unknown` outside a repository). It is for information: only the package version is
-/// compared (see `MIN_SUPPORTED`).
-pub const BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BUILD_COMMIT"));
+/// A build id for tests. The real one is the binary's (`main.rs`), so that no library code
+/// depends on the git commit.
+#[cfg(test)]
+pub(crate) const TEST_BUILD_ID: &str = concat!(env!("CARGO_PKG_VERSION"), "+test");
+
+#[cfg(test)]
+pub(crate) fn test_build_id() -> semver::Version {
+    TEST_BUILD_ID.parse().expect("the test build id is semver")
+}
 
 /// The oldest package version this build still talks to, as `hello` carries it. A release that
 /// removes something a supported peer still needs raises it to its own version (US-4a), as does a

@@ -3,6 +3,7 @@
 //! (an unknown stored one is refused), and an `attach` with its Snapshot, Subagents included. A
 //! Client that attached is then the test's, as a `Conn`.
 
+use crate::protocol::test_build_id;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -168,6 +169,7 @@ impl Daemon {
             socket: self.socket(),
             launcher: Arc::new(Listening),
             patience: WAIT,
+            version: test_build_id(),
         }
     }
 
@@ -281,7 +283,7 @@ impl Conn {
                 held(&state.asked).push(call.clone());
             }
             let answer = match call {
-                ClientCall::Hello(_) => Ok(ServerResult::Hello(HelloResult::ours())),
+                ClientCall::Hello(_) => Ok(ServerResult::Hello(HelloResult::ours(test_build_id()))),
                 ClientCall::Sessions(_) => {
                     held(&state.sessions).clone().map(ServerResult::Sessions)
                 }

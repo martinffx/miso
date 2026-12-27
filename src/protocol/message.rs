@@ -1,9 +1,9 @@
 //! The typed messages: what a Client asks and what the daemon answers and announces. Each is
 //! parsed once from a line into one of these, so the server and the Client never see raw JSON.
 
+use super::MIN_SUPPORTED;
 use super::codec::Incoming;
 use super::error::{Fault, RpcError};
-use super::{BUILD_ID, MIN_SUPPORTED};
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::protocol::{Action, Reply, RequestId};
 use crate::agent::shell_permissions::PermissionsOverview;
@@ -49,10 +49,10 @@ pub struct HelloParams {
 }
 
 impl HelloParams {
-    /// This build's versions.
-    pub fn ours() -> Self {
+    /// This build's versions, where `version` is its build id.
+    pub fn ours(version: Version) -> Self {
         Self {
-            version: BUILD_ID.parse().expect("the build id is a semver version"),
+            version,
             min_supported: MIN_SUPPORTED.parse().expect("MIN_SUPPORTED is semver"),
         }
     }
@@ -219,12 +219,12 @@ pub struct HelloResult {
 }
 
 impl HelloResult {
-    /// This build's versions.
-    pub fn ours() -> Self {
+    /// This build's versions, where `version` is its build id.
+    pub fn ours(version: Version) -> Self {
         let HelloParams {
             version,
             min_supported,
-        } = HelloParams::ours();
+        } = HelloParams::ours(version);
         Self {
             version,
             min_supported,

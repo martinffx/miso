@@ -170,8 +170,8 @@ pub fn prompt_for_openrouter_api_key() -> Result<String, crate::auth::AuthError>
 
 /// The Daemon keeps the credentials it resolved until it exits, so after they change it is shut
 /// down; the next Client starts one that reads the new ones.
-pub fn restart_daemon_for_new_credentials() -> std::io::Result<()> {
-    if crate::daemon::shutdown_if_running()? {
+pub fn restart_daemon_for_new_credentials(version: semver::Version) -> std::io::Result<()> {
+    if crate::daemon::shutdown_if_running(version)? {
         println!("Restarted the Miso daemon so it uses the new credentials.");
     }
     Ok(())
