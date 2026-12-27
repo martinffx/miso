@@ -80,7 +80,7 @@ One line of the Agent List: `●` when the agent is the Viewed Agent (`❯` whil
 _Avoid_: Agent Block, Foreground Agent, task list.
 
 **Current Run**:
-The Turns an agent is working through now, from the User Turn that began them, or from the Assistant Turn when a Delegated Result woke it. Steering joins the run without restarting it. An idle agent has none. Its elapsed time counts from its start; its output tokens are those of its open Assistant Turn.
+The Turns an agent is working through now, from the User Turn that began them, or from the Assistant Turn when a Delegated Result or a User Shell Call woke it while idle. Only going idle ends a run: steering, and a result or command that arrives while the agent works, join or leave it without restarting it. An idle agent has none. Its elapsed time counts from its start; its output tokens are those of its open Assistant Turn.
 _Avoid_: Subagent Run.
 
 **Agent Reference**:

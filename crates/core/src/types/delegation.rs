@@ -444,6 +444,10 @@ impl DelegatedResultTurn {
 }
 
 impl DelegatedResultTurn {
+    pub fn delivered_at(&self) -> DateTime<Utc> {
+        self.delivered_at
+    }
+
     pub fn attribution(&self) -> &ResultAttribution {
         &self.attribution
     }
