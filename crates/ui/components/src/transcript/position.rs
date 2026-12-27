@@ -6,8 +6,7 @@
 //! offset into all of it. History pages and snapshots are left out.
 
 use super::text::TextLayout;
-use crate::projection::{Opened, separator_rows};
-use miso_core::types::ItemId;
+use crate::projection::{BlockItems, Opened, separator_rows};
 use ratatui::text::Line;
 use std::ops::Range;
 use std::sync::Arc;
@@ -17,9 +16,7 @@ pub use miso_core::view_state::{Anchor, EntryKey, Place, Position};
 /// One block of the transcript, laid out.
 pub(super) struct Entry {
     pub(super) key: EntryKey,
-    pub(super) target: Option<Opened>,
-    /// The Items hidden by a quiet summary.
-    pub(super) covered: Option<Arc<[ItemId]>>,
+    pub(super) items: BlockItems,
     /// The index of the entry's turn; the number of turns for what follows them all.
     pub(super) turn_index: usize,
     pub(super) movable: bool,
@@ -97,7 +94,7 @@ impl TranscriptLayout {
             return None;
         }
         let (index, within) = self.locate(row);
-        match (self.entries[index].entry.target, within?) {
+        match (self.entries[index].entry.items.target(), within?) {
             (Some(group @ Opened::Group(_)), _) => Some(group),
             (Some(call @ Opened::Call(_)), 0) => Some(call),
             _ => None,
@@ -110,11 +107,13 @@ impl TranscriptLayout {
         let top = self.top(position, height);
         let mut anchor = self.anchor_at(top);
         let index = self.index_at(top);
-        if let Some(call @ Opened::Call(_)) = self.entries[index].entry.target
+        if let Some(call @ Opened::Call(_)) = self.entries[index].entry.items.target()
             && let Some(first) = self.entries[..index]
                 .iter()
                 .rev()
-                .take_while(|placed| placed.height() == 0 && placed.entry.target == Some(call))
+                .take_while(|placed| {
+                    placed.height() == 0 && placed.entry.items.target() == Some(call)
+                })
                 .last()
         {
             anchor.entry = first.entry.key;
@@ -236,17 +235,20 @@ impl TranscriptLayout {
         };
         // A completed thought with no text contributes time but has no card in Normal.
         // If it starts a group, its first drawn member is the next place to try.
-        let next = match (entry.key, entry.covered.as_deref()) {
-            (EntryKey::WorkGroup { turn, first }, Some([card, ..])) if *card != first => {
-                Some(EntryKey::Turn {
-                    turn,
-                    item: Some(*card),
-                })
-            }
-            _ => self.entries[index + 1..]
+        let next = if let EntryKey::WorkGroup { turn, first } = entry.key
+            && let BlockItems::WorkGroup { cards, .. } = &entry.items
+            && let Some(&card) = cards.first()
+            && card != first
+        {
+            Some(EntryKey::Turn {
+                turn,
+                item: Some(card),
+            })
+        } else {
+            self.entries[index + 1..]
                 .iter()
                 .find(|placed| !placed.entry.movable && placed.height() > 0)
-                .map(|placed| placed.entry.key),
+                .map(|placed| placed.entry.key)
         };
         Anchor {
             entry: entry.key,
@@ -316,11 +318,7 @@ impl TranscriptLayout {
                 item: Some(item),
             } => self.entries.iter().position(|placed| {
                 matches!(placed.entry.key, EntryKey::WorkGroup { turn: of, .. } if of == turn)
-                    && placed
-                        .entry
-                        .covered
-                        .as_ref()
-                        .is_some_and(|items| items.contains(&item))
+                    && matches!(&placed.entry.items, BlockItems::WorkGroup { cards, .. } if cards.contains(&item))
             }),
             EntryKey::WorkGroup { turn, first } => self.entries.iter().position(|placed| {
                 placed.entry.key

@@ -828,6 +828,7 @@ fn a_child_fills_the_view_with_its_transcript_and_error() {
 }
 
 /// The layouts `view` holds, which are the same allocations until one is laid out again.
+// review-decision: Retain layout identity checks because identical rows and search results can hide a rebuild. Reconsider if the cache exposes per-turn reuse through its public output.
 fn layouts(view: &mut View, session: &Session) -> Vec<Arc<TextLayout>> {
     let props = view.props(session);
     view.cache.lay_out(props).layouts().cloned().collect()

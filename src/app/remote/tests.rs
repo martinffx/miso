@@ -296,6 +296,7 @@ fn launch_verbosity_overrides_the_clients_config_for_this_ui_only() {
             },
         )
         .unwrap();
+        // review-decision: The Client test checks launch precedence at the metadata handed to the UI. Drawing from ClientApp requires a real terminal. The UI harness tests the first frame separately. Revisit when ClientApp can draw headlessly.
         assert_eq!(app.ui.selection_metadata.verbosity, expected);
         assert_eq!(config.verbosity, saved.unwrap_or(Normal));
         assert_eq!(daemon.calls().len(), 3);

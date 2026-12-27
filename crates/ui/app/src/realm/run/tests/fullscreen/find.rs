@@ -409,18 +409,25 @@ fn find_only_counts_output_after_the_group_and_call_are_open() {
 
 #[test]
 fn a_remapped_verbose_toggle_cycles_while_finding() {
-    use miso_core::view_state::Verbosity::{Normal, Quiet, Verbose};
-    use miso_ui_store::ui::verbosity;
-
-    let mut harness = searchable();
-    bind(&mut harness, "verbose.toggle", "ctrl+g");
-    open(&mut harness);
+    let mut harness = verbosity::with_read();
+    harness.frame();
     ctrl(&mut harness, 'o');
-    assert_eq!(harness.model.ui.borrow().select(verbosity), Normal);
-    for level in [Verbose, Quiet, Normal] {
-        ctrl(&mut harness, 'g');
-        assert_eq!(harness.model.ui.borrow().select(verbosity), level);
-    }
+    bind(&mut harness, "verbose.toggle", "ctrl+g");
+    let normal = open(&mut harness);
+    assert!(normal.contains("read(a.rs)"), "{normal}");
+    assert!(!normal.contains("hidden needle"), "{normal}");
+    assert_eq!(ctrl(&mut harness, 'o'), normal);
+    let mut cycle = || {
+        let frame = ctrl(&mut harness, 'g');
+        assert!(frame.contains("Find: "), "{frame}");
+        frame
+    };
+    let verbose = cycle();
+    assert!(verbose.contains("hidden needle"), "{verbose}");
+    let quiet = cycle();
+    assert!(quiet.contains("1 tool called"), "{quiet}");
+    assert!(!quiet.contains("read(a.rs)"), "{quiet}");
+    assert_eq!(cycle(), normal);
     assert!(finding(&harness));
 }
 

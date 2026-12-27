@@ -137,11 +137,7 @@ impl Block {
     fn entry(&self, key: EntryKey, turn_index: usize, movable: bool) -> Entry {
         Entry {
             key,
-            target: self.items.target(),
-            covered: match &self.items {
-                BlockItems::WorkGroup { cards, .. } => Some(Arc::clone(cards)),
-                _ => None,
-            },
+            items: self.items.clone(),
             turn_index,
             movable,
             joined: self.joined,

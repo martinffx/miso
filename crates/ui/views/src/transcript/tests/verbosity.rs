@@ -209,6 +209,22 @@ fn switching_the_view_or_the_level_during_a_press_abandons_it() {
 }
 
 #[test]
+fn resizing_between_press_and_release_cancels_the_click() {
+    let mut viewer = root(Verbosity::Normal, 40);
+    let closed = viewer.body(18);
+    let row = row_of(&closed, "shell(false)");
+    let height = 18 + (row - row_of(&closed, "×2"));
+    mouse(&mut viewer, DOWN, row, 2);
+    let resized = viewer.body(height);
+    assert_eq!(row_of(&resized, "×2"), row);
+    mouse(&mut viewer, UP, row, 2);
+    assert_eq!(viewer.body(height), resized);
+    assert_eq!(position(&viewer), Position::Latest);
+    click(&mut viewer, row, 2);
+    assert!(shows(&viewer.body(height), "first result"));
+}
+
+#[test]
 fn a_wheel_drag_or_release_elsewhere_cancels_the_click() {
     let mut viewer = root(Verbosity::Normal, 0);
     let closed = viewer.body(20);
