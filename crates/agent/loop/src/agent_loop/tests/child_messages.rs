@@ -646,11 +646,13 @@ async fn mixed_held_messages_open_one_assignment_with_loading_text_kept_apart() 
         marked_turns(&ended),
         [
             vec!["MARK-A"],
-            vec!["MARK-B @notes.txt", "MARK-E"],
-            vec!["MARK-C", "MARK-D"]
+            vec!["MARK-B @notes.txt"],
+            vec!["MARK-C", "MARK-D"],
+            vec!["MARK-E"]
         ]
     );
-    assert_eq!(loaded(user_turn(&ended, "MARK-B")), ["read", "skill"]);
+    assert_eq!(loaded(user_turn(&ended, "MARK-B")), ["read"]);
+    assert_eq!(loaded(user_turn(&ended, "MARK-E")), ["skill"]);
     assert!(loaded(user_turn(&ended, "MARK-A")).is_empty());
     assert!(loaded(user_turn(&ended, "MARK-C")).is_empty());
     assert!(

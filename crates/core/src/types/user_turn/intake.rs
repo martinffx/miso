@@ -123,14 +123,26 @@ impl Session {
         })
     }
 
-    /// The User Turn still reading its File References or Skill, if any. A Subagent has at most
-    /// one: a message that loads joins it. A running User Shell Call is not one: nothing joins it.
-    pub fn materializing_user_turn_id(&self) -> Option<TurnId> {
-        self.turns.iter().find_map(|turn| {
-            turn.as_user()
-                .filter(|user| user.is_reading_files())
-                .map(UserTurn::id)
-        })
+    /// The User Turns still reading their File References or Skill, oldest first. A running User
+    /// Shell Call is not one: nothing joins it.
+    pub fn materializing_user_turn_ids(&self) -> Vec<TurnId> {
+        self.turns
+            .iter()
+            .filter_map(|turn| turn.as_user())
+            .filter(|user| user.is_reading_files())
+            .map(UserTurn::id)
+            .collect()
+    }
+
+    /// The last User Turn, when it is still reading its File References or Skill: a message that
+    /// loads can join it without going ahead of another.
+    pub fn joinable_materializing_turn_id(&self) -> Option<TurnId> {
+        self.turns
+            .iter()
+            .rev()
+            .find_map(|turn| turn.as_user())
+            .filter(|user| user.is_reading_files())
+            .map(UserTurn::id)
     }
 
     pub fn has_pending_user_turn(&self) -> bool {

@@ -1,6 +1,8 @@
 use crate::file_reference::{ParsedFileReference, parse_file_references_with_catalog};
 use miso_core::config::ToolLimits;
-use miso_core::protocol::{PreparationFailure as ProtocolFailure, PreparationFailureReason};
+use miso_core::protocol::{
+    PreparationFailure as ProtocolFailure, PreparationFailureReason, SubmissionId,
+};
 use miso_core::tool::{ReadArguments, ToolOutput, ToolResult};
 use miso_core::types::{ItemId, ToolItem, ToolItemOrigin, ToolLifecycle, TurnId, UserTurn};
 use miso_tools::{ToolInvocation, ToolRegistry};
@@ -32,6 +34,9 @@ pub(crate) struct MaterializationCoordinator {
     stored_output_bytes: usize,
     max_output_bytes: usize,
     cancelled: bool,
+    /// The latest Composer submission in the turn, which a failure is reported against.
+    // review-decision: a preparation failure is tagged with the id of the latest submission in its turn, not a fresh id per batch — design.md's LiveChange contract tags a batch by its submission, which a Client uses to find its own failures. Reconsider if P3 routes failures to their submitter another way, or design.md drops that tag.
+    pub(crate) submission: Option<SubmissionId>,
 }
 
 impl MaterializationCoordinator {
@@ -49,11 +54,21 @@ impl MaterializationCoordinator {
             stored_output_bytes: 0,
             max_output_bytes: ToolLimits::default().materialization_output_bytes.get(),
             cancelled: false,
+            submission: None,
         }
     }
 
     pub(crate) fn turn_id(&self) -> TurnId {
         self.turn_id
+    }
+
+    /// Whether `item_id` is one of the loads still running.
+    pub(crate) fn loads(&self, item_id: ItemId) -> bool {
+        self.in_flight.contains_key(&item_id)
+    }
+
+    pub(crate) fn is_loading(&self) -> bool {
+        !self.in_flight.is_empty()
     }
 
     #[cfg(test)]

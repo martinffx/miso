@@ -342,5 +342,6 @@ fn a_running_shell_call_is_no_turn_a_loading_message_joins() {
     let (turn_id, _) = begin(&mut session, "sleep 30");
     assert_eq!(status_of(&session, turn_id), UserTurnStatus::Materializing);
 
-    assert_eq!(session.materializing_user_turn_id(), None);
+    assert_eq!(session.joinable_materializing_turn_id(), None);
+    assert!(session.materializing_user_turn_ids().is_empty());
 }
