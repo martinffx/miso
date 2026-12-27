@@ -1,5 +1,9 @@
 //! The clipboard the Transcript copies to and the Runtime drains; the application supplies the
 //! worker behind it.
+//!
+//! Derived from OpenAI Codex, `codex-rs/tui/src/clipboard_copy.rs` and `clipboard_copy/worker.rs`
+//! at commit af74524125 (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: only what the Views
+//! need of the copy is here.
 
 use miso_ui_store::Shared;
 use miso_ui_store::ui::CopyId;
