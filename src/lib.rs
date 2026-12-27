@@ -2,7 +2,7 @@
 compile_error!("miso supports Unix targets only");
 
 pub mod acp;
-pub mod agent;
+pub(crate) mod agent;
 pub mod app;
 pub mod auth {
     #[cfg(test)]
@@ -36,8 +36,6 @@ pub mod daemon;
 pub(crate) use miso_core::file_search;
 pub(crate) use miso_core::fs_private;
 pub(crate) use miso_core::git_snapshot;
-#[cfg(test)]
-pub(crate) use miso_core::hash;
 pub use miso_core::identity;
 pub(crate) use miso_core::input_limits;
 pub use miso_core::instructions;
@@ -62,16 +60,14 @@ pub(crate) mod protocol {
 }
 pub mod provider;
 pub mod session_store {
-    pub use miso_session::{SessionStore, SessionStoreError};
     #[cfg(test)]
-    pub(crate) use miso_session::{StoredSession, seed_record, test_origin};
+    pub(crate) use miso_session::test_origin;
+    pub use miso_session::{SessionStore, SessionStoreError};
     pub(crate) mod log {
         pub(crate) use miso_core::session_log::{LogLine, Seq};
-        pub(crate) use miso_session::{LogError, read_log};
         #[cfg(test)]
-        pub(crate) use miso_session::{
-            SessionLog, WriterFaults, WriterPause, replay_log, seed_log,
-        };
+        pub(crate) use miso_session::seed_log;
+        pub(crate) use miso_session::{LogError, read_log};
     }
 }
 pub use miso_core::skills;

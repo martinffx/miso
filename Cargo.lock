@@ -2398,14 +2398,12 @@ name = "miso"
 version = "1.0.0"
 dependencies = [
  "agent-client-protocol",
- "async-stream",
- "async-trait",
  "chrono",
  "clap",
  "futures",
- "http",
  "imbl",
  "libc",
+ "miso-agent",
  "miso-client",
  "miso-core",
  "miso-provider-claude",
@@ -2415,16 +2413,13 @@ dependencies = [
  "miso-ui",
  "miso-ui-store",
  "ratatui",
- "reqwest",
  "rpassword",
  "semver",
  "serde",
  "serde_json",
- "sha2 0.11.3",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-util",
  "toml",
  "tracing",
  "tracing-appender",
@@ -2432,6 +2427,29 @@ dependencies = [
  "url",
  "uuid",
  "wiremock",
+]
+
+[[package]]
+name = "miso-agent"
+version = "1.0.0"
+dependencies = [
+ "async-stream",
+ "async-trait",
+ "chrono",
+ "futures",
+ "miso-client",
+ "miso-core",
+ "miso-provider-claude",
+ "miso-session",
+ "miso-tools",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
