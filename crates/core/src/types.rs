@@ -7,6 +7,7 @@ use super::mcp_permissions::McpRules;
 use super::shell_permissions::ShellRules;
 use crate::identity::{Same, same_vec, same_vec_by};
 
+mod active_plan;
 mod assistant_deciders;
 mod assistant_turn;
 mod decider;
@@ -31,6 +32,7 @@ mod turn_header;
 mod usage;
 mod user_turn;
 
+pub use active_plan::ActivePlan;
 pub use delegated_message::{DelegatedMessageStatus, DelegatedMessageTurn, MessageContent};
 pub use delegation::SessionKind;
 pub use delegation::{
@@ -90,6 +92,8 @@ pub type ItemId = Uuid;
 pub struct Session {
     kind: SessionKind,
     id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_plan: Option<ActivePlan>,
     todos: imbl::Vector<super::todo::TodoItem>,
     #[serde(skip_serializing_if = "SessionUsage::is_empty")]
     usage: SessionUsage,
@@ -109,6 +113,7 @@ impl Same for Session {
         let Session {
             kind,
             id,
+            active_plan,
             todos,
             usage,
             turns,
@@ -123,6 +128,7 @@ impl Same for Session {
         let Session {
             kind: other_kind,
             id: other_id,
+            active_plan: other_active_plan,
             todos: other_todos,
             usage: other_usage,
             turns: other_turns,
@@ -138,6 +144,7 @@ impl Same for Session {
             && reasoning_effort == other_reasoning_effort
             && model == other_model
             && kind.same(other_kind)
+            && active_plan == other_active_plan
             && same_vec(todos, other_todos)
             && usage == other_usage
             && same_vec_by(turns, other_turns, |a, b| a.same(b))
@@ -232,6 +239,7 @@ impl Default for Session {
             kind: SessionKind::root(),
             id: Uuid::new_v4(),
             turns: imbl::Vector::new(),
+            active_plan: None,
             todos: imbl::Vector::new(),
             usage: SessionUsage::default(),
             settings: CallSettings::default(),
@@ -307,6 +315,10 @@ impl Session {
 
     pub fn live_mut(&mut self) -> &mut LiveState {
         &mut self.live
+    }
+
+    pub fn active_plan(&self) -> Option<&ActivePlan> {
+        self.active_plan.as_ref()
     }
 
     pub fn todos(&self) -> &imbl::Vector<super::todo::TodoItem> {

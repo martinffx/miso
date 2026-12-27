@@ -1,15 +1,20 @@
 use super::{ActiveChoice, Change};
+use miso_core::config::home_of;
+use miso_core::project::ClientEnv;
 use miso_core::protocol::AgentError;
 use miso_core::tool::{GateRequest, ToolError, ToolResult};
+use miso_core::types::ActivePlan;
 use miso_core::types::ItemId;
-use miso_session::LiveSession;
+use miso_session::{LiveSession, PlanFile};
 use miso_tools::PlanAction;
+use std::io;
 
 /// Apply the actions in provider start order, checking the live Mode after every change.
 pub(super) fn drain<P>(
     live: &mut LiveSession,
     choice: &mut ActiveChoice<P>,
     calls: &mut super::tool_call_assembly::ToolCallAssembly,
+    env: &ClientEnv,
 ) -> Result<(), AgentError> {
     while let Some(id) = calls.next_plan(live.session()) {
         let item = live
@@ -17,7 +22,7 @@ pub(super) fn drain<P>(
             .provider_tool_item(id)
             .expect("pending plan item");
         let action = PlanAction::parse(item.input());
-        handle(live, choice, id, action)?;
+        handle(live, choice, id, action, env)?;
     }
     Ok(())
 }
@@ -27,6 +32,7 @@ fn handle<P>(
     choice: &mut ActiveChoice<P>,
     id: ItemId,
     action: Result<PlanAction, ToolError>,
+    env: &ClientEnv,
 ) -> Result<(), AgentError> {
     let started = action.is_ok();
     if let Ok(action) = &action {
@@ -51,6 +57,18 @@ fn handle<P>(
         ("plan", PlanAction::Enter {}) => {
             Err(ToolError::failure("wrong_mode", "Already in Plan Mode"))
         }
+        (
+            "plan",
+            action @ (PlanAction::Start { .. } | PlanAction::Read {} | PlanAction::Update { .. }),
+        ) => {
+            let home = home_of(env).ok_or_else(|| {
+                ToolError::failure("unavailable", "No home directory for plan files")
+            })?;
+            let files = live.store().plan_file(&home).map_err(file_error)?;
+            draft_action(live, &files, action)
+                .map(Into::into)
+                .map_err(file_error)
+        }
         ("plan", _) => Err(ToolError::failure(
             "unavailable",
             "This plan action is unavailable",
@@ -67,3 +85,38 @@ fn handle<P>(
     })?;
     Ok(())
 }
+
+fn file_error(error: io::Error) -> ToolError {
+    ToolError::failure("plan_file", error.to_string())
+}
+
+fn draft_action(
+    live: &mut LiveSession,
+    files: &PlanFile,
+    action: PlanAction,
+) -> io::Result<String> {
+    if let PlanAction::Start { topic, markdown } = action {
+        let name = files.start(&topic, &markdown)?;
+        let plan = ActivePlan::try_from(name).map_err(io::Error::other)?;
+        let path = files.path(plan.filename())?;
+        live.change(|draft| draft.apply_certain_decider(|s| s.set_active_plan(Some(plan))));
+        return Ok(path.display().to_string());
+    }
+    let name = live
+        .session()
+        .active_plan()
+        .ok_or_else(|| io::Error::other("No active plan. Start a draft first."))?
+        .filename();
+    let path = files.path(name)?;
+    match action {
+        PlanAction::Read {} => Ok(format!("{}\n{}", path.display(), files.read(name)?)),
+        PlanAction::Update { markdown } => {
+            files.update(name, &markdown)?;
+            Ok(path.display().to_string())
+        }
+        _ => unreachable!("only draft actions access plan files"),
+    }
+}
+
+#[cfg(test)]
+mod tests;
