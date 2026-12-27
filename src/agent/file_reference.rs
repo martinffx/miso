@@ -1,5 +1,7 @@
 use crate::agent::definitions::AgentCatalog;
-pub(crate) use miso_core::file_path::{FileReferenceFailureKind, normalize_path};
+pub(crate) use miso_core::file_path::{
+    FileReferenceFailureKind, is_agent_reference, normalize_path,
+};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,10 +77,6 @@ pub(crate) fn parse_file_references_with_catalog(
     }
 
     references
-}
-
-pub(crate) fn is_agent_reference(path: &str, catalog: Option<&AgentCatalog>) -> bool {
-    !path.starts_with("./") && catalog.is_some_and(|catalog| catalog.get(path).is_some())
 }
 
 fn is_boundary(text: &str, at: usize) -> bool {

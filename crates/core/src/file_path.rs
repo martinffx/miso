@@ -1,3 +1,5 @@
+use crate::definitions::AgentCatalog;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileReferenceFailureKind {
     EmptyPath,
@@ -32,4 +34,9 @@ pub fn normalize_path(path: &str) -> Result<String, FileReferenceFailureKind> {
     (!normalized.is_empty())
         .then(|| normalized.join("/"))
         .ok_or(FileReferenceFailureKind::EmptyPath)
+}
+
+/// Whether an `@` mention names an agent in `catalog` rather than a file; `./` always means a file.
+pub fn is_agent_reference(path: &str, catalog: Option<&AgentCatalog>) -> bool {
+    !path.starts_with("./") && catalog.is_some_and(|catalog| catalog.get(path).is_some())
 }
