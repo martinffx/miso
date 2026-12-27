@@ -45,3 +45,9 @@
 - **Answer:** Display control characters and literal escape markers distinctly. Let Esc dismiss the displayed review locally if its connection is permanently lost, including after a decision was sent.
 - **Why:** A control sequence could obscure the approved text. A lost Agent cannot settle a sent decision.
 - **Source:** Finish review round 1
+
+## T7: Compare complete Plan Review frames
+
+- **Answer:** Compare two 80×20 terminal buffers with the clock frozen before testing dismissal.
+- **Why:** The View testing rule requires identical repeated draws. Text rows omit styles and trailing cells.
+- **Source:** Finish review round 2

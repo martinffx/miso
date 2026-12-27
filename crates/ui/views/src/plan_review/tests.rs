@@ -222,6 +222,13 @@ fn plan_review_shows_controls_and_can_be_closed_after_loss() {
     publish(&mut live, &agent, &session);
     let (clock, now) = test_support::test_clock();
     let mut view = PlanReviewView::new(agent.clone(), Shared::<UiStore>::default(), clock);
+    let mut render = || {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|f| view.view(f, f.area())).unwrap();
+        terminal.backend().buffer().clone()
+    };
+    assert_eq!(render(), render());
     let rows = draw(&mut view, 80);
     test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
     for text in [
