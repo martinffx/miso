@@ -1,0 +1,42 @@
+[package]
+name = "miso-tools"
+version.workspace = true
+edition.workspace = true
+description = "Miso's tools: the scheduler, file and shell tools, the OS sandbox, MCP and auto approval."
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+test-support = ["miso-core/test-support"]
+
+[dependencies]
+async-trait = "0.1"
+chrono = { version = "0.4", features = ["serde"] }
+futures = "0.3"
+http = "1"
+jsonschema = { version = "0.66", default-features = false }
+libc = "0.2"
+miso-core = { path = "../../core" }
+process-wrap = { version = "11", default-features = false, features = ["tokio1", "process-group", "kill-on-drop"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "rustls", "stream"] }
+rmcp = { version = "3.15", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+sha2 = "0.11"
+tempfile = "3.14"
+thiserror = "2.0"
+tokio = { version = "1.44", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = "2.5"
+uuid = { version = "1.15", features = ["v4", "serde"] }
+
+[dev-dependencies]
+miso-core = { path = "../../core", features = ["test-support"] }
+tokio = { version = "1.44", features = ["net", "rt-multi-thread", "test-util"] }
+wiremock = "0.6"
+
+[lints]
+workspace = true

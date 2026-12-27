@@ -2405,19 +2405,17 @@ dependencies = [
  "futures",
  "http",
  "imbl",
- "jsonschema",
  "libc",
  "miso-client",
  "miso-core",
  "miso-provider-claude",
  "miso-provider-http",
  "miso-session",
+ "miso-tools",
  "miso-ui",
  "miso-ui-store",
- "process-wrap",
  "ratatui",
  "reqwest",
- "rmcp",
  "rpassword",
  "semver",
  "serde",
@@ -2551,6 +2549,34 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+]
+
+[[package]]
+name = "miso-tools"
+version = "1.0.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures",
+ "http",
+ "jsonschema",
+ "libc",
+ "miso-core",
+ "process-wrap",
+ "reqwest",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "wiremock",
 ]
 
 [[package]]
