@@ -1,4 +1,5 @@
-use super::{HighlightCache, inline, render};
+use super::copy::{SelectedLine, markdown, plain_text};
+use super::{HighlightCache, inline, render, render_html};
 use crate::projection::{Content, Fill, LogicalLine, Wrap};
 use crate::theme::{UiTheme, colors, default_theme};
 use miso_core::config::ThemeName;
@@ -386,5 +387,113 @@ fn inline_keeps_block_markers_indents_and_literal_characters() {
 fn inline_leaves_no_terminal_escape() {
     for source in ["a\u{1b}[31mred", "**a&#27;[31m** [b](&#27;c) `&#x1b;`"] {
         assert!(!inline(source).contains('\u{1b}'), "{source:?}");
+    }
+}
+
+#[test]
+fn a_definition_no_link_uses_is_drawn_as_typed() {
+    let cases: &[(&str, &[&str])] = &[
+        ("[INFO]: started", &["⏺ [INFO]: started"]),
+        ("[1]: https://a.b", &["⏺ [1]: https://a.b"]),
+        (
+            "[a]: https://a.b \"The title\"",
+            &["⏺ [a]: https://a.b \"The title\""],
+        ),
+        (
+            "[a]: one\n[b]: two\n[c]: three",
+            &["⏺ [a]: one", "  [b]: two", "  [c]: three"],
+        ),
+        (
+            "[INFO]: a\n\n[INFO]: b\n\n[info]: c",
+            &["⏺ [INFO]: a", "", "  [INFO]: b", "", "  [info]: c"],
+        ),
+        ("- [INFO]: started", &["⏺ • [INFO]: started"]),
+        ("> [INFO]: started", &["⏺ > [INFO]: started"]),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(drawn(source), *expected, "{source:?}");
+    }
+}
+
+#[test]
+fn a_used_definition_stays_hidden() {
+    for (source, expected) in [
+        ("[x][r]", "⏺ x (https://a.b)"),
+        ("[r][]", "⏺ r (https://a.b)"),
+        ("[r]", "⏺ r (https://a.b)"),
+        ("[R]", "⏺ R (https://a.b)"),
+        ("![r]", "⏺ r"),
+    ] {
+        let source = format!("{source}\n\n[r]: https://a.b");
+        assert_eq!(drawn(&source), [expected], "{source:?}");
+    }
+}
+
+#[test]
+fn used_and_unused_definitions_mix() {
+    assert_eq!(
+        drawn("[INFO]: up\n[docs]: https://a.dev\n\nSee [docs]."),
+        ["⏺ [INFO]: up", "", "  See docs (https://a.dev)."]
+    );
+    assert_eq!(
+        drawn("> [INFO]: up\n> [docs]: https://a.dev\n>\n> See [docs]."),
+        ["⏺ > [INFO]: up", "  >", "  > See docs (https://a.dev)."]
+    );
+    assert_eq!(
+        drawn("[docs]: https://a.dev\n[INFO]: up\n\nSee [docs]."),
+        ["⏺ [INFO]: up", "", "  See docs (https://a.dev)."]
+    );
+}
+
+#[test]
+fn what_only_looks_like_a_definition_in_code_is_untouched() {
+    assert_eq!(
+        drawn("```\n[x]: y\n```\n\n    [x]: y\n\n`[x]: y`\n\n[z]: w"),
+        [
+            "⏺ [x]: y",
+            "",
+            "      [x]: y",
+            "",
+            "  [x]: y",
+            "",
+            "  [z]: w"
+        ]
+    );
+}
+
+#[test]
+fn repeated_definitions_cannot_stall_a_render() {
+    for separator in ["\n", "\n\n"] {
+        let source = format!("[a]: b{separator}").repeat(10_000);
+        assert_eq!(drawn(&source)[0], "⏺ [a]: b", "{separator:?}");
+    }
+}
+
+#[test]
+fn a_copy_keeps_an_unused_definition() {
+    let source = "**Log**\n\n[INFO]: started";
+    let lines = render(source, &default_theme(), 80, &mut HighlightCache::default());
+    let sources: Vec<_> = lines.iter().map(LogicalLine::source).collect();
+    let selected: Vec<_> = lines
+        .iter()
+        .zip(&sources)
+        .enumerate()
+        .map(|(at, (line, source))| SelectedLine {
+            newlines: usize::from(at > 0),
+            source,
+            range: 0..source.len(),
+            copy: line.copy.as_deref(),
+        })
+        .collect();
+
+    assert_eq!(plain_text(&selected), "Log\n\n[INFO]: started");
+    let html = render_html(&markdown(&selected).expect("formatted"));
+    assert!(html.contains("[INFO]: started"), "{html}");
+}
+
+#[test]
+fn inline_keeps_a_definition() {
+    for source in ["[INFO]: started", "see\n\n[1]: https://a.b"] {
+        assert_eq!(inline(source), source);
     }
 }
