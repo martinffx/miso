@@ -19,6 +19,7 @@ use miso_ui_views::ActivityRow;
 use miso_ui_views::AgentRows;
 use miso_ui_views::Checklist;
 use miso_ui_views::ConfigPrompt;
+use miso_ui_views::FooterSelection;
 use miso_ui_views::Interrupter;
 use miso_ui_views::McpStatusRows;
 use miso_ui_views::ModeLine;
@@ -264,6 +265,15 @@ impl<T: MisoTerminal> Runtime<T> {
     /// Mounts the Activity Row, Status Bar, Mode Line and Picker, which hold handles to the
     /// stores they select from.
     fn mount_footer(&mut self) -> ApplicationResult<()> {
+        self.app.mount(
+            Id::FooterSelection,
+            Box::new(FooterSelection::new(
+                self.agent.clone(),
+                self.ui.clone(),
+                self.clipboard.clone(),
+            )),
+            vec![Sub::new(EventClause::Any, SubClause::Always)],
+        )?;
         self.app.mount(
             Id::ActivityRow,
             Box::new(ActivityRow::new(

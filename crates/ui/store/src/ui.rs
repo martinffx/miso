@@ -26,8 +26,8 @@ pub use picker::{
 };
 pub use transcript::COPY_NOTICE_WINDOW;
 pub use transcript::{
-    CopyId, CopyNotice, CopyResult, TranscriptMode, TranscriptState, copy_notice, last_copy,
-    transcript_held, transcript_mode, transcript_position, transcript_selected,
+    CopyId, CopyNotice, CopyResult, TranscriptMode, TranscriptState, copy_notice, footer_selected,
+    last_copy, transcript_held, transcript_mode, transcript_position, transcript_selected,
 };
 
 /// The size used until the terminal has been read, and when it cannot be.
@@ -283,6 +283,8 @@ pub enum UiAction {
     /// What the Transcript does besides being read. `None` ends a selection and leaves select
     /// mode or find: the Transcript drops what it held.
     TranscriptMode(Option<TranscriptMode>),
+    /// A mouse selection below the Transcript takes the next Esc until it ends.
+    FooterSelected(bool),
     /// A message was sent to the Viewed Agent: Fullscreen Mode follows its output again.
     MessageSent,
     /// Down from an empty Composer: the Agent List asks for the keys.
@@ -330,6 +332,11 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             ..state
         },
         UiAction::Resized(width, height) => UiState {
+            transcript: if state.size == (width, height) {
+                state.transcript
+            } else {
+                state.transcript.select_footer(false)
+            },
             size: (width, height),
             ..state
         },
@@ -499,6 +506,10 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
         },
         UiAction::TranscriptMode(mode) => UiState {
             transcript: state.transcript.in_mode(mode),
+            ..state
+        },
+        UiAction::FooterSelected(selected) => UiState {
+            transcript: state.transcript.select_footer(selected),
             ..state
         },
         UiAction::ReadFrom(position) => UiState {

@@ -107,6 +107,9 @@ _Avoid_: Scroll button, jump button.
 Text of the Transcript marked with the mouse in Fullscreen Mode, by dragging, or by a double or triple click that takes a word or a line. It is read from the Session as it was at the press, which the Transcript shows until the selection is gone, and releasing the button copies it.
 _Avoid_: Drag selection, native selection.
 
+**Footer Selection**:
+Text marked by dragging across the rows below the Transcript in Fullscreen Mode, including the Composer, Status Bar, Mode Line and Agent Rows. It takes the text as it appeared at the press and copies it on release. A drag stays in the area where it began, either the Transcript or the rows below it.
+
 **Select Mode**:
 The Transcript having the keys in Fullscreen Mode, to select text without the mouse: a cursor moves over the characters, a mark fixes one end of the selection, and copying or Esc leaves. It reads the Session as it was on entering, which the Transcript shows until it leaves. A prompt or a Modal has the keys over it, and it returns when they go.
 _Avoid_: Copy mode, visual mode, keyboard selection mode.

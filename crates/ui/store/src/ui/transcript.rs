@@ -39,13 +39,22 @@ pub enum TranscriptMode {
     Find,
 }
 
+/// A footer drag replaces a Transcript mouse selection but leaves its keyboard modes in charge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Transcript(TranscriptMode),
+    Footer,
+    FooterWithFind,
+    FooterWithSelect,
+}
+
 /// The default follows the latest output. The root's place is kept apart from the Viewed
 /// Subagent's, so a visit to a child leaves it where it was.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TranscriptState {
     root: Position,
     child: Position,
-    mode: Option<TranscriptMode>,
+    mode: Option<Mode>,
 }
 
 impl TranscriptState {
@@ -74,6 +83,36 @@ impl TranscriptState {
     }
 
     pub(super) fn in_mode(self, mode: Option<TranscriptMode>) -> Self {
+        match mode {
+            Some(mode) => Self {
+                mode: Some(Mode::Transcript(mode)),
+                ..self
+            },
+            None if self.footer_selected() => Self {
+                mode: Some(Mode::Footer),
+                ..self
+            },
+            None => Self { mode: None, ..self },
+        }
+    }
+
+    fn footer_selected(self) -> bool {
+        matches!(
+            self.mode,
+            Some(Mode::Footer | Mode::FooterWithFind | Mode::FooterWithSelect)
+        )
+    }
+
+    pub(super) fn select_footer(self, selected: bool) -> Self {
+        let mode = match (selected, self.mode) {
+            (true, Some(Mode::Transcript(TranscriptMode::Find))) => Some(Mode::FooterWithFind),
+            (true, Some(Mode::Transcript(TranscriptMode::Select))) => Some(Mode::FooterWithSelect),
+            (true, None | Some(Mode::Transcript(TranscriptMode::Selection))) => Some(Mode::Footer),
+            (false, Some(Mode::FooterWithFind)) => Some(Mode::Transcript(TranscriptMode::Find)),
+            (false, Some(Mode::FooterWithSelect)) => Some(Mode::Transcript(TranscriptMode::Select)),
+            (false, Some(Mode::Footer)) => None,
+            _ => self.mode,
+        };
         Self { mode, ..self }
     }
 }
@@ -94,12 +133,22 @@ pub fn transcript_held(state: &UiState) -> bool {
 
 /// Selector: what the Transcript is doing besides being read.
 pub fn transcript_mode(state: &UiState) -> Option<TranscriptMode> {
-    state.transcript.mode
+    match state.transcript.mode {
+        Some(Mode::Transcript(mode)) => Some(mode),
+        Some(Mode::FooterWithFind) => Some(TranscriptMode::Find),
+        Some(Mode::FooterWithSelect) => Some(TranscriptMode::Select),
+        _ => None,
+    }
 }
 
 /// Selector: whether the Transcript has a selection that the Composer's next key ends.
 pub fn transcript_selected(state: &UiState) -> bool {
-    state.transcript.mode == Some(TranscriptMode::Selection)
+    transcript_mode(state) == Some(TranscriptMode::Selection)
+}
+
+/// Selector: whether the Composer's next key ends a selection below the Transcript.
+pub fn footer_selected(state: &UiState) -> bool {
+    state.transcript.footer_selected()
 }
 
 /// Selector: the last copy to end, however long ago.

@@ -2,6 +2,49 @@ use super::*;
 use miso_core::config::ThemeName;
 
 #[test]
+fn the_footer_and_transcript_take_selection_from_each_other() {
+    let mut store = UiStore::default();
+    store.dispatch(UiAction::TranscriptMode(Some(TranscriptMode::Selection)));
+    store.dispatch(UiAction::FooterSelected(true));
+    store.dispatch(UiAction::TranscriptMode(None));
+    assert!(store.select(footer_selected));
+    assert_eq!(store.select(transcript_mode), None);
+
+    store.dispatch(UiAction::TranscriptMode(Some(TranscriptMode::Find)));
+    store.dispatch(UiAction::FooterSelected(false));
+    assert!(!store.select(footer_selected));
+    assert_eq!(store.select(transcript_mode), Some(TranscriptMode::Find));
+}
+
+#[test]
+fn copying_from_the_footer_preserves_transcript_keyboard_modes() {
+    let mut store = UiStore::default();
+    for mode in [TranscriptMode::Find, TranscriptMode::Select] {
+        store.dispatch(UiAction::TranscriptMode(Some(mode)));
+        store.dispatch(UiAction::FooterSelected(true));
+        assert!(store.select(footer_selected));
+        assert_eq!(store.select(transcript_mode), Some(mode));
+        store.dispatch(UiAction::FooterSelected(false));
+        assert_eq!(store.select(transcript_mode), Some(mode));
+        assert!(!store.select(footer_selected));
+    }
+}
+
+#[test]
+fn a_change_of_size_or_viewed_agent_ends_the_footer_selection() {
+    let mut store = UiStore::default();
+    store.dispatch(UiAction::Resized(120, 40));
+    store.dispatch(UiAction::FooterSelected(true));
+    store.dispatch(UiAction::Resized(120, 40));
+    assert!(store.select(footer_selected));
+    store.dispatch(UiAction::Resized(80, 40));
+    assert!(!store.select(footer_selected));
+    store.dispatch(UiAction::FooterSelected(true));
+    store.dispatch(UiAction::Inspect(Some(Uuid::new_v4())));
+    assert!(!store.select(footer_selected));
+}
+
+#[test]
 fn size_is_the_fallback_until_resized() {
     let store = UiStore::default();
     assert_eq!(store.select(terminal_size), FALLBACK_TERMINAL_SIZE);

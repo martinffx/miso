@@ -551,6 +551,9 @@ impl Component for PermissionPrompt {
 
 impl AppComponent<UiMsg, NoUserEvent> for PermissionPrompt {
     fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
+        if crate::footer_selection::dismiss(&self.ui, event) {
+            return None;
+        }
         let key = event.as_keyboard()?;
         self.on_key(key);
         None

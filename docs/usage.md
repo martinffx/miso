@@ -94,7 +94,7 @@ appear in the picker; see [Skills](#skills).
 ### Ctrl+C and Esc
 
 While you [select with the keyboard or find](#the-fullscreen-transcript), Esc only
-leaves that; Ctrl+C acts as below. With a [mouse selection](#the-fullscreen-transcript) in the fullscreen transcript,
+leaves that; Ctrl+C acts as below. With a [mouse selection](#the-fullscreen-transcript) in fullscreen mode,
 and no prompt or Modal open, Esc clears it and does nothing else. With that
 transcript scrolled up, and no
 prompt, picker, permissions panel or unfinished key sequence open, Esc returns to the
@@ -217,11 +217,13 @@ trusted while the sandbox is active. Git state refreshes at startup, on `/clear`
 when a turn ends, within `file_reference_git_timeout_ms`.
 
 Against the right edge of the Status Bar sit the Session's context fill, token usage and
-cost: `72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k · $0.42`. That is how many tokens the last
+cost: `72.4k (18%) · ↑12.3k ↓4.1k · ⟳8.0k (65.0%) · $0.42`. That is how many tokens the last
 prompt used and how full that is against the model's input limit (or its context window
-when no input limit is known), coloured green, yellow from 50% and red from 80%; then input
-and output tokens, cached tokens and the cost. In a narrow terminal parts drop out
-in this order: input and output tokens, diff counts, cached tokens, cost, branch. Last the
+when no input limit is known), coloured green, yellow from 50% and red from 80%.
+Next come input and output tokens, cached tokens and the cost. The percentage beside `⟳` is the share
+of all input tokens served from cache. It appears once there are input tokens.
+As the terminal narrows, Miso hides the cache percentage first, then input and
+output tokens, diff counts, cached tokens, cost and branch. Last the
 model name is cut; the context fill stays. Subagent usage counts
 toward the parent Session. OpenRouter reports its own cost. Other costs are
 estimated from [models.dev](https://models.dev) prices, which Miso caches at
@@ -284,7 +286,7 @@ Usage
 In a terminal it is coloured in your theme; output that is not a terminal gets plain text.
 
 There is a row for each model the Session used, in order of first use, Subagents
-included. A row reads as in the Status Bar: input and output tokens, cached tokens,
+included. Each row shows input and output tokens, the cached token count,
 then the cost. A `+` marks a cost that is missing some calls, and an unknown cost is
 left out. `unattributed` is usage recorded without a model, as by an older Miso.
 `total` shows when there are two or more rows to add up. With no usage there is no
@@ -550,10 +552,16 @@ that row, scroll down to the end or send a message. A page is the height of the 
 three rows at a time. The wheel and the click also work while a prompt is shown.
 If Miso crashes, the report is [printed in the shell](#warnings-and-logs).
 
-Drag with the mouse to select text; double-click takes a word and triple-click a
-line. Drag onto the view's first or last row to scroll while you select. The
-release copies what is selected, without gutters, padding or the breaks that
-wrapping added. The highlight then clears and the line under the Status Bar says
+Drag in the transcript to select text. Double-click takes a word and triple-click
+takes a line. Drag onto the transcript's first or last row to scroll while you
+select. Releasing copies the text without gutters, padding or soft line breaks.
+
+You can also drag across the rows below the transcript in one selection, including
+the Composer, Status Bar, Mode Line and agent rows. Releasing copies the lines
+as they appeared when you pressed the mouse button, including blank lines and
+dividers. Each drag stays in the area where it started.
+
+After a successful copy the highlight clears and the line under the Status Bar says
 `Copied to clipboard`. If the copy fails, the highlight stays and that line says
 why. What you selected does not change while output continues. Esc clears a
 selection and does nothing else; any other key or a paste clears it and then does

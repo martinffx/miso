@@ -20,6 +20,7 @@ use miso_ui_views::AgentRows;
 use miso_ui_views::Checklist;
 use miso_ui_views::Composer;
 use miso_ui_views::ConfigPrompt;
+use miso_ui_views::FooterSelection;
 use miso_ui_views::McpStatusRows;
 use miso_ui_views::Measure;
 use miso_ui_views::PermissionPrompt;
@@ -169,6 +170,27 @@ pub(super) fn measure(
     }
 }
 
+/// The rows below the Transcript form one selectable block once all bands have drawn.
+/// An empty area forgets the previous frame in Scrollback Mode.
+fn view_selection(
+    app: &mut RealmApp,
+    frame: &mut Frame,
+    mode: DisplayMode,
+    transcript: Rect,
+    mode_line: Rect,
+) {
+    let area = frame.area();
+    let top = transcript.bottom().clamp(area.top(), area.bottom());
+    let footer = match mode {
+        DisplayMode::Fullscreen => Rect::new(area.x, top, area.width, area.bottom() - top),
+        DisplayMode::Scrollback => Rect::default(),
+    };
+    if let Some(selection) = component_mut::<FooterSelection>(app, Id::FooterSelection) {
+        selection.set_mode_line(mode_line);
+    }
+    app.view(&Id::FooterSelection, frame, footer);
+}
+
 /// Draws one frame of the Screen into `terminal`, whose size is `size`.
 pub(super) fn view<T: MisoTerminal>(
     app: &mut RealmApp,
@@ -180,7 +202,7 @@ pub(super) fn view<T: MisoTerminal>(
     let inspecting = matches!(screen.base, Base::Subagent(_));
     terminal.set_inspection(inspecting)?;
     if inspecting {
-        return view_subagent(app, terminal, screen, size);
+        return view_subagent(app, terminal, screen, size, display_mode);
     }
     let (_, height) = size;
     let measured = measure(app, screen, size, display_mode);
@@ -213,6 +235,7 @@ pub(super) fn view<T: MisoTerminal>(
             if let Some(id) = &prompt {
                 app.view(id, frame, frame.area());
             }
+            view_selection(app, frame, display_mode, Rect::default(), Rect::default());
             return;
         }
         if permissions_open {
@@ -224,6 +247,7 @@ pub(super) fn view<T: MisoTerminal>(
             if let (Some(id), true) = (&prompt, rows > 0) {
                 app.view(id, frame, bottom);
             }
+            view_selection(app, frame, display_mode, Rect::default(), Rect::default());
             return;
         }
         let areas = metrics.areas(frame.area());
@@ -243,6 +267,7 @@ pub(super) fn view<T: MisoTerminal>(
         view_status(app, frame, areas.status, status);
         app.view(&Id::AgentRows, frame, areas.agents);
         app.view(&Id::ModeLine, frame, areas.mode_line);
+        view_selection(app, frame, display_mode, areas.transcript, areas.mode_line);
     })
 }
 
@@ -254,6 +279,7 @@ fn view_subagent<T: MisoTerminal>(
     terminal: &mut T,
     screen: &Screen,
     (width, height): (u16, u16),
+    display_mode: DisplayMode,
 ) -> io::Result<()> {
     let wanted = prompt_rows(app, screen.prompt, width).unwrap_or(0);
     let activity_visible = rows_of::<ActivityRow>(app, Id::ActivityRow, width) > 0;
@@ -283,5 +309,6 @@ fn view_subagent<T: MisoTerminal>(
         view_status(app, frame, areas.status, status);
         app.view(&Id::AgentRows, frame, areas.agents);
         app.view(&Id::ModeLine, frame, areas.mode_line);
+        view_selection(app, frame, display_mode, areas.transcript, areas.mode_line);
     })
 }

@@ -312,6 +312,9 @@ impl AppComponent<UiMsg, NoUserEvent> for Picker {
     /// Sets itself up from the stores, then, while it has the keyboard, reads the key. A Modal
     /// is focused only after the event that asked for it, so that key is the Composer's.
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
+        if crate::footer_selection::dismiss(&self.ui, ev) {
+            return None;
+        }
         self.sync();
         // A key in the one frame after a Modal was asked for that cannot open (`/agents` with no
         // children) is dropped: the request is withdrawn here, so nothing is open to read it.

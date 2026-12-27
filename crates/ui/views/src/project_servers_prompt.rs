@@ -324,6 +324,9 @@ impl Component for ProjectServersPrompt {
 
 impl AppComponent<UiMsg, NoUserEvent> for ProjectServersPrompt {
     fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
+        if crate::footer_selection::dismiss(&self.ui, event) {
+            return None;
+        }
         let key = event.as_keyboard()?;
         self.on_key(key);
         None

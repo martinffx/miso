@@ -98,8 +98,12 @@ you approve it. A new or edited definition in `miso.toml` applies after `/restar
 [MCP servers](docs/usage.md#mcp-servers).
 
 Miso opens [fullscreen](docs/usage.md#the-fullscreen-transcript): PageUp or the
-wheel scrolls, F3 finds, and dragging the mouse copies. To have the conversation in
-your terminal's own scrollback instead, set `fullscreen = false` in `miso.toml`.
+wheel scrolls, and F3 finds. Drag to select and release to copy. You can drag
+within the transcript or across the rows below it, from the Composer through
+the Status Bar to the agent list. The Status Bar shows cached input tokens and
+their share of all input tokens, for example `⟳99.2M (97.7%)`.
+To keep the conversation in your terminal's own scrollback instead, set
+`fullscreen = false` in `miso.toml`.
 
 Type `/` for commands (including `/auto` to toggle automated approval review and `/trust` to trust or distrust the folder for the shell sandbox), `@` to
 attach a file, and `?` for help.

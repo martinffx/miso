@@ -11,6 +11,7 @@ use std::time::Duration;
 use tuirealm::event::{MouseButton, MouseEventKind};
 use unicode_width::UnicodeWidthStr;
 
+mod footer;
 mod keyboard;
 
 const COPIED: &str = "Copied to clipboard";
