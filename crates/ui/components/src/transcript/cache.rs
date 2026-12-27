@@ -269,11 +269,9 @@ impl Blocks {
 
 /// One row of `spans`, never wrapped.
 fn clipped(spans: Vec<Span<'static>>) -> LogicalLine {
-    LogicalLine {
-        content: Content::Spans {
-            prefix: Vec::new(),
-            text: spans,
-        },
-        fill: Fill::None,
-    }
+    let content = Content::Spans {
+        prefix: Vec::new(),
+        text: spans,
+    };
+    LogicalLine::new(content, Fill::None)
 }

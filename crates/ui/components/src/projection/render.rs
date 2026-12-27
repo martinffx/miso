@@ -81,25 +81,25 @@ fn text_lines(
 ) -> Vec<LogicalLine> {
     lines
         .enumerate()
-        .map(|(index, (text, style))| LogicalLine {
-            content: Content::Text {
+        .map(|(index, (text, style))| {
+            let content = Content::Text {
                 gutter,
                 shows_gutter: index == 0,
                 text,
                 style,
                 wrap,
-            },
-            fill,
+            };
+            LogicalLine::new(content, fill)
         })
         .collect()
 }
 
 /// A row already laid out, padded in the default style.
 fn fitted_line(prefix: Vec<Span<'static>>, text: Vec<Span<'static>>) -> LogicalLine {
-    LogicalLine {
-        content: Content::Spans { prefix, text },
-        fill: Fill::After(Style::default()),
-    }
+    LogicalLine::new(
+        Content::Spans { prefix, text },
+        Fill::After(Style::default()),
+    )
 }
 
 fn item_card_lines(
