@@ -41,3 +41,9 @@
 - **Answer:** `start_root(RootSpec)` returns a `Root` whose Live Session, context, sandbox and read roots stay public fields.
 - **Why:** The Daemon reads the first three and sets `close` before it spawns the root. The review suggested read-only accessors; nothing writes the other fields today, so the extra methods would guard against no real caller.
 - **Source:** Loop, phase 8
+
+## After T25: the size limit counts production code only
+
+- **Answer:** ADR-0025 caps a crate at 50k lines of production code and has no minimum. It was 10-50k lines, tests included.
+- **Why:** `miso-agent` was at 47k lines, but about 35k of them are tests, and an edit there builds in under 6 s. Estimated production code: `miso-core` 20k, `miso-ui-views` 11k, `miso-agent` 10k, every other crate under 8k. The rule no longer limits how long a crate's tests take to build.
+- **Source:** User
