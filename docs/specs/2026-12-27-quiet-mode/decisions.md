@@ -41,3 +41,9 @@
 - **Answer** — Discard the interrupted review and restart from the full branch diff. Trace changed symbols and callers with screened commands.
 - **Why** — The scanner stopped a broad documentation search. The interrupted review cannot provide evidence for publication.
 - **Source** — `feat/verbose-quite`, review restart.
+
+## Review — Apply the evidence plan to every role
+
+- **Answer** — Restart the entire review. Every role uses the screened full diff for changed prose and checks claims against source, tests and the glossary.
+- **Why** — The second review stopped during independent documentation discovery. Neither interrupted round counts toward publication.
+- **Source** — `feat/verbose-quite`, second review restart.
