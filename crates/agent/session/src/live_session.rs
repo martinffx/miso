@@ -76,7 +76,7 @@ pub struct LiveSession {
     /// Orders the logs this Live Session opens, so a detached older writer's failure never stands
     /// in for a newer log's. Incremented on every open.
     log_generation: u64,
-    /// Whether a failed log write has been published as an error: it is told once.
+    /// Whether a failed write of the current log has been published as an error: it is told once.
     write_failure_reported: bool,
     /// Whether a durable change that no log line carries (a root with no turns has no log) asks
     /// followers to attach again for a Snapshot that holds it. Off only for the loop's startup.
@@ -541,6 +541,7 @@ impl LiveSession {
             }
             *lock(&self.flusher) = log.flusher().ok();
             self.log = LogState::Open(log);
+            self.write_failure_reported = false;
         }
         match &mut self.log {
             LogState::Open(log) => Ok(log),
@@ -555,8 +556,11 @@ impl LiveSession {
             Some(log) => {
                 // Followers of the deleted log must attach again.
                 self.restart_followers();
-                // A file that survives is not ours to reopen: the failure is final.
-                log.delete().inspect_err(|_| self.log = LogState::Broken)
+                // A file that survives is not ours to reopen: the failure is final. It keeps its
+                // lines, so the replies that name them stand.
+                log.delete().inspect_err(|_| self.log = LogState::Broken)?;
+                self.retire_log_replies();
+                Ok(())
             }
             None => Ok(()),
         }

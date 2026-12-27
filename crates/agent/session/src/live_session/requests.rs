@@ -69,6 +69,16 @@ impl LiveSession {
         }
     }
 
+    /// Forgets which lines the settled requests wrote, once their log is deleted: the next log
+    /// numbers its lines from the start again. The replies stay, so a retry still never acts twice.
+    pub(super) fn retire_log_replies(&self) {
+        for known in lock(&self.requests).values_mut() {
+            if let Known::Settled(Reply::Accepted { seqs, .. }) = known {
+                *seqs = RangeInclusive::new(1, 0);
+            }
+        }
+    }
+
     /// Starts a request. A known id is answered from the index (a retry of a suspended
     /// request waits for the same reply), and `false` says the Session
     /// is not to be touched. A new id opens a scope: every commit until `finish_request` is

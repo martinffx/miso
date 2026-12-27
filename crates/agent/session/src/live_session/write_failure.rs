@@ -16,9 +16,13 @@ impl LiveSession {
     }
 
     /// Reports a failure the writer hit in the background, after a batch was already acknowledged
-    /// on enqueue, once. Nothing is written: the log is already poisoned.
-    pub fn report_background_write_failure(&mut self, message: &str) {
-        tracing::warn!(message, session = %self.session.id(), "the session log failed in the background");
+    /// on enqueue, once. Nothing is written: the log is already poisoned. A failure of any log but
+    /// the open one is ignored: a deleted log's writer can still fail after it was let go.
+    pub fn report_background_write_failure(&mut self, generation: u64, message: &str) {
+        if self.log().is_none() || generation != self.log_generation {
+            return;
+        }
+        tracing::warn!(generation, message, session = %self.session.id(), "the session log failed in the background");
         self.publish_write_failure();
     }
 
