@@ -90,7 +90,14 @@ pub(super) async fn dispatch_command<P: Provider>(
             session_id,
             review_id,
             decision,
-        } => match plan::review::answer(live, session_id, review_id, decision)? {
+        } => match plan::review::answer(
+            live,
+            choice,
+            &state.scope.env,
+            session_id,
+            review_id,
+            decision,
+        )? {
             plan::review::Response::Stop => dismiss = true,
             plan::review::Response::Resume => work.after_decision(live),
             plan::review::Response::Rejected => {}

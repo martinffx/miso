@@ -1,4 +1,5 @@
 use super::common::*;
+use miso_core::projection::PromptTurn;
 use miso_core::protocol::{Action, Decision, Reply};
 use miso_core::types::PlanDecision;
 use uuid::Uuid;
@@ -246,6 +247,96 @@ async fn plan_review_stops_on_dismiss_or_manual_exit_even_while_streaming() {
         assert!(after.pending_plan_review().is_none());
         assert_eq!(after.live().mode(), if dismiss { "plan" } else { "code" });
         assert_eq!(observations.prompts.lock().unwrap().len(), 1);
+        drop(commands);
+        handle.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn plan_build_rechecks_both_destinations_and_continues_here_once_with_literal_text() {
+    for decision in [PlanDecision::BuildHere, PlanDecision::BuildFresh] {
+        let Run {
+            _dir,
+            _terminal,
+            commands,
+            observations,
+            handle,
+        } = plan_review_run(true, false);
+        let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
+        let original = session.plan_review().unwrap();
+        let reply = |review_id, decision| Action::PlanDecision {
+            session_id: session.id(),
+            review_id,
+            decision,
+        };
+        let markdown = format!("/clear\n@missing.rs\n{}\nend\n", "a".repeat(33_000));
+        let oversized = std::fs::File::create(&original.path).unwrap();
+        oversized
+            .set_len(miso_client::MAX_LINE_BYTES as u64)
+            .unwrap();
+        drop(oversized);
+        assert!(matches!(
+            commands
+                .request(reply(original.review_id, decision.clone()))
+                .await
+                .unwrap(),
+            Reply::Rejected { .. }
+        ));
+        std::fs::write(&original.path, &markdown).unwrap();
+        let result = commands
+            .request(reply(original.review_id, decision.clone()))
+            .await
+            .unwrap();
+        assert!(matches!(result, Reply::Rejected { .. }));
+        let changed = wait_for_snapshot(5000, |s| {
+            s.plan_review()
+                .is_some_and(|r| r.review_id != original.review_id)
+        })
+        .await;
+        let review = changed.plan_review().unwrap();
+        assert_eq!(review.markdown, markdown);
+        for stale in [
+            PlanDecision::Feedback("late".into()),
+            PlanDecision::BuildHere,
+        ] {
+            assert!(matches!(
+                commands
+                    .request(reply(original.review_id, stale))
+                    .await
+                    .unwrap(),
+                Reply::Rejected { .. }
+            ));
+        }
+        std::fs::remove_file(&review.path).unwrap();
+        assert!(matches!(
+            commands
+                .request(reply(review.review_id, decision))
+                .await
+                .unwrap(),
+            Reply::Rejected { .. }
+        ));
+        assert_eq!(observations.prompts.lock().unwrap().len(), 1);
+        std::fs::write(&review.path, &markdown).unwrap();
+        let build = reply(review.review_id, PlanDecision::BuildHere);
+        assert!(matches!(
+            commands.request(build.clone()).await.unwrap(),
+            Reply::Accepted { .. }
+        ));
+        wait_for_prompt_count(&observations, 2).await;
+        assert!(matches!(
+            commands.request(build).await.unwrap(),
+            Reply::Rejected { .. }
+        ));
+        let after = wait_for_snapshot(5000, |s| !s.has_active_assistant_turn()).await;
+        assert_eq!(after.live().mode(), "code");
+        assert!(after.active_plan().is_none());
+        assert_eq!(std::fs::read_to_string(&review.path).unwrap(), markdown);
+        let prompts = observations.prompts.lock().unwrap().clone();
+        assert_eq!(prompts.len(), 2);
+        assert!(prompts[1].starts_with(&prompts[0]));
+        assert!(prompts[1].iter().any(|turn| matches!(turn,
+            PromptTurn::ToolOutput { output, .. } if output.contains(&review.path) && output.ends_with(&markdown)
+        )));
         drop(commands);
         handle.await.unwrap().unwrap();
     }
