@@ -1,4 +1,4 @@
-use super::{inline, render};
+use super::{HighlightCache, inline, render};
 use crate::projection::{Content, Fill, LogicalLine, Wrap};
 use crate::theme::{UiTheme, colors, default_theme};
 use miso_core::config::ThemeName;
@@ -7,7 +7,7 @@ use ratatui::text::Line;
 
 /// The drawn rows of `source` at `width`, without their padding.
 fn drawn_at(source: &str, width: u16) -> Vec<String> {
-    render(source, &default_theme())
+    render(source, &default_theme(), &mut HighlightCache::default())
         .iter()
         .flat_map(|line| line.rows(width))
         .map(|row| row.to_string().trim_end().to_string())
@@ -19,7 +19,7 @@ fn drawn(source: &str) -> Vec<String> {
 }
 
 fn sources(source: &str) -> Vec<String> {
-    render(source, &default_theme())
+    render(source, &default_theme(), &mut HighlightCache::default())
         .iter()
         .map(|line| line.source().into_owned())
         .collect()
@@ -27,7 +27,7 @@ fn sources(source: &str) -> Vec<String> {
 
 /// The style of the drawn span that holds `text`, in `theme`.
 fn style_of(source: &str, text: &str, theme: &UiTheme) -> Style {
-    render(source, theme)
+    render(source, theme, &mut HighlightCache::default())
         .iter()
         .flat_map(|line| line.rows(80))
         .flat_map(|row| row.spans)
@@ -82,7 +82,11 @@ fn plain_prose_draws_as_a_plain_answer_does() {
         blank,
         plain("Last.", false),
     ];
-    let answer = render(&format!("{text}\n\nLast.\n\n"), &theme);
+    let answer = render(
+        &format!("{text}\n\nLast.\n\n"),
+        &theme,
+        &mut HighlightCache::default(),
+    );
 
     for width in 0..=80 {
         let rows = |lines: &[LogicalLine]| -> Vec<Line<'static>> {
@@ -290,7 +294,11 @@ fn every_prefix_of_an_answer_draws_at_every_width() {
                   1. one\n   - two\n     > three\n\n> ```rust\n> fn a() {}\n> ```\n\n---\n\
                   <div>\n</div>\n\n| a | b |\n|---|---|\n\n    code\\\nend";
     for end in (0..=answer.len()).filter(|end| answer.is_char_boundary(*end)) {
-        let lines = render(&answer[..end], &default_theme());
+        let lines = render(
+            &answer[..end],
+            &default_theme(),
+            &mut HighlightCache::default(),
+        );
         for width in 0..=80 {
             for line in &lines {
                 line.rows(width);

@@ -148,3 +148,40 @@ fn scrollback_draws_the_thought_as_typed() {
         ]
     );
 }
+
+#[test]
+fn a_streaming_answer_draws_as_a_fresh_one_at_every_prefix() {
+    let answer = "Some **prose** first.\n\n```rust\nfn a() {\n    \"one\" /* two\n */\n}\n```\n\n\
+                  - then `more`\n\n```python\ndef b():\n    return 2\n```\nDone.";
+    let mut session = session_of(vec![assistant(TurnStatus::Streaming, vec![says("")])]);
+    let mut cached = View::new(u16::MAX);
+    cached.theme = crate::theme::catppuccin_theme();
+    for piece in answer.split_inclusive(|_| true) {
+        append_text(&mut session, 0, 0, piece);
+        let mut fresh = View::new(u16::MAX);
+        fresh.theme = cached.theme.clone();
+
+        assert_eq!(styled(&mut cached, &session), styled(&mut fresh, &session));
+    }
+}
+
+#[test]
+fn a_theme_change_recolours_code() {
+    let session = session_of(vec![answer("```rust\nfn a() {}\n```")]);
+    let mut view = View::new(u16::MAX);
+    let first = styled(&mut view, &session);
+
+    view.theme = crate::theme::dracula_theme();
+    let recoloured = styled(&mut view, &session);
+
+    let mut fresh = View::new(u16::MAX);
+    fresh.theme = view.theme.clone();
+    assert_eq!(recoloured, styled(&mut fresh, &session));
+    assert_ne!(recoloured, first);
+}
+
+/// Every row with its styles.
+fn styled(view: &mut View, session: &Session) -> Vec<Line<'static>> {
+    let props = view.props(session);
+    view.cache.lay_out(props).rows(Position::Latest, u16::MAX)
+}

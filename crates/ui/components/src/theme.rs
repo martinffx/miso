@@ -2,6 +2,7 @@
 use ratatui::style::ParseColorError;
 use ratatui::style::{Color, Modifier, Style};
 use std::sync::LazyLock;
+use two_face::theme::EmbeddedThemeName;
 
 pub use miso_core::config::ThemeName;
 
@@ -64,6 +65,8 @@ pub struct MarkdownStyles {
     pub ordered_marker: Style,
     pub link: Style,
     pub quote: Style,
+    /// What code blocks are highlighted in.
+    pub(crate) code_theme: EmbeddedThemeName,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -89,6 +92,7 @@ struct ThemePalette {
     info: Color,
     muted: Color,
     subtle: Color,
+    code_theme: EmbeddedThemeName,
 }
 
 impl Default for UiTheme {
@@ -156,6 +160,7 @@ pub fn default_theme() -> UiTheme {
         info: Color::Cyan,
         muted: Color::Gray,
         subtle: Color::DarkGray,
+        code_theme: EmbeddedThemeName::Ansi,
     })
 }
 
@@ -187,6 +192,7 @@ pub fn catppuccin_theme() -> UiTheme {
         info: Color::Rgb(137, 180, 250),
         muted: Color::Rgb(127, 132, 156),
         subtle: overlay0,
+        code_theme: EmbeddedThemeName::CatppuccinMocha,
     })
 }
 
@@ -213,6 +219,7 @@ pub fn dracula_theme() -> UiTheme {
         info: Color::Rgb(139, 233, 253),
         muted: Color::Rgb(98, 114, 164),
         subtle: Color::Rgb(68, 71, 90),
+        code_theme: EmbeddedThemeName::Dracula,
     })
 }
 
@@ -239,6 +246,7 @@ pub fn gruvbox_theme() -> UiTheme {
         info: Color::Rgb(131, 165, 152),
         muted: Color::Rgb(168, 153, 132),
         subtle: Color::Rgb(146, 131, 116),
+        code_theme: EmbeddedThemeName::GruvboxDark,
     })
 }
 
@@ -265,6 +273,7 @@ pub fn solarized_theme() -> UiTheme {
         info: Color::Rgb(38, 139, 210),
         muted: Color::Rgb(147, 161, 161),
         subtle: Color::Rgb(88, 110, 117),
+        code_theme: EmbeddedThemeName::SolarizedDark,
     })
 }
 
@@ -336,6 +345,7 @@ fn markdown_styles(palette: ThemePalette) -> MarkdownStyles {
         ordered_marker: Style::default().fg(palette.read),
         link: Style::default().fg(palette.accent).underlined(),
         quote: Style::default().fg(palette.success),
+        code_theme: palette.code_theme,
     }
 }
 
