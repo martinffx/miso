@@ -502,6 +502,13 @@ fn spawn_shell(mut process: Command, workspace_root: &std::path::Path) -> io::Re
         .map(ShellProcess::new)
 }
 
+/// How many bytes at the end of `bytes` start a character without finishing it.
+fn unfinished_len(bytes: &[u8]) -> usize {
+    let invalid = bytes.utf8_chunks().last().map_or(&[][..], |c| c.invalid());
+    let unfinished = std::str::from_utf8(invalid).is_err_and(|error| error.error_len().is_none());
+    if unfinished { invalid.len() } else { 0 }
+}
+
 async fn read_stream<R: tokio::io::AsyncRead + Unpin>(
     mut stream: R,
     output: Option<ShellOutputSink>,
@@ -512,19 +519,31 @@ async fn read_stream<R: tokio::io::AsyncRead + Unpin>(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .max_bytes;
-    let mut buffer = vec![0; max_bytes.saturating_mul(2).clamp(1, 8 * 1024)];
-    loop {
-        let read = stream.read(&mut buffer).await?;
-        if read == 0 {
-            return Ok(());
+    let show = |bytes: &[u8]| {
+        if let Some(output) = &output
+            && !bytes.is_empty()
+        {
+            output.append(chunk(String::from_utf8_lossy(bytes).into_owned()));
         }
-        if let Some(output) = &output {
-            output.append(chunk(String::from_utf8_lossy(&buffer[..read]).into_owned()));
+    };
+    // At least a whole character, so there is always room to read after an unfinished one.
+    let mut buffer = vec![0; max_bytes.saturating_mul(2).clamp(4, 8 * 1024)];
+    // How many bytes at the start of `buffer` begin a character that the next read finishes.
+    let mut carried = 0;
+    loop {
+        let read = stream.read(&mut buffer[carried..]).await?;
+        if read == 0 {
+            show(&buffer[..carried]);
+            return Ok(());
         }
         capture
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .append(&buffer[..read]);
+            .append(&buffer[carried..carried + read]);
+        let end = carried + read;
+        carried = unfinished_len(&buffer[..end]);
+        show(&buffer[..end - carried]);
+        buffer.copy_within(end - carried..end, 0);
     }
 }
 

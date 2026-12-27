@@ -147,6 +147,50 @@ fn lines_after(limits: &miso_core::config::ToolLimits, writes: &[&str]) -> u64 {
     monitor.take_update().unwrap().lines
 }
 
+/// What the live output shows of `stream`, however its reads split it.
+async fn live_text(stream: impl tokio::io::AsyncRead + Unpin) -> String {
+    let limits = miso_core::config::ToolLimits::default();
+    let (sink, monitor) = shell_output_state_with_limits(Arc::new(Notify::new()), &limits);
+    let capture = Arc::new(Mutex::new(StreamCapture::new(1024)));
+    read_stream(stream, Some(sink), ShellOutputChunk::Stdout, capture)
+        .await
+        .unwrap();
+    let chunks = monitor.take_update().unwrap().chunks;
+    chunks.iter().map(chunk_text).collect()
+}
+
+#[tokio::test]
+async fn live_output_keeps_a_character_that_reads_split() {
+    let crab = "🦀".as_bytes();
+
+    let split = (&b"a"[..])
+        .chain(&crab[..1])
+        .chain(&crab[1..3])
+        .chain(&crab[3..])
+        .chain(&b"b"[..]);
+    assert_eq!(live_text(split).await, "a🦀b");
+
+    // Bytes that no later read can complete are shown as one replacement, not held back.
+    assert_eq!(
+        live_text((&b"\xff"[..]).chain(&b"b"[..])).await,
+        "\u{fffd}b"
+    );
+    assert_eq!(live_text((&b"a"[..]).chain(&crab[..2])).await, "a\u{fffd}");
+}
+
+#[test]
+fn live_output_drops_a_chunk_the_byte_cap_emptied() {
+    let limits = miso_core::config::ToolLimits {
+        shell_live_output_bytes: NonZeroUsize::new(1).unwrap(),
+        ..Default::default()
+    };
+    let (sink, monitor) = shell_output_state_with_limits(Arc::new(Notify::new()), &limits);
+
+    sink.append(ShellOutputChunk::Stdout("é".into()));
+
+    assert_eq!(monitor.take_update().unwrap().chunks, []);
+}
+
 #[test]
 fn live_output_counts_a_line_that_chunks_split_once() {
     let limits = miso_core::config::ToolLimits::default();
