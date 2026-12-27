@@ -21,7 +21,7 @@ Decisions: ADR-0002 (private permissions), ADR-0011 (a Session changes only by S
 ## Instructions, skills and agents
 
 - Instruction files: `INSTRUCTION_FILENAMES` is `AGENTS.md`; `discover_global_instruction_files` and `discover_project_instruction_files` (`crates/core/src/instructions.rs`) build the `InstructionSet` rendered into System Context.
-- Skills: `SkillCatalog::discover` (`crates/core/src/skills.rs`) reads `~/.agents/skills` and each `.agents/skills` from the git root down to the launch directory. Invalid ones are `SkillDiagnostic`s, not fatal. The `skill` tool is `src/tool/skill.rs`; `/skill:name` forces a Skill over a same-name built-in.
+- Skills: `SkillCatalog::discover` (`crates/core/src/skills.rs`) reads `~/.agents/skills` and each `.agents/skills` from the git root down to the launch directory. Invalid ones are `SkillDiagnostic`s, not fatal. The `skill` tool is `crates/agent/tools/src/tool/skill.rs`; `/skill:name` forces a Skill over a same-name built-in.
 - Agent definitions: see `agent.md`.
 
 ## Slash commands

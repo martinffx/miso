@@ -14,7 +14,7 @@ Rules (ADR-0003): test at the edges, test behaviour, fake only external dependen
 | Agent loop (in crate) | `LoopHarness` with scripted providers and tools | `src/agent/agent_loop/harness.rs`; `*_tests.rs` beside `agent_loop.rs` |
 | Agent loop (integration, in crate) | Scripted-provider harness: `ScriptedProvider` fed a `StreamScript` queue, `agent_task`, `wait_for_published` (waits on a Replica folded from the loop's Feed), `flush_store` | `src/agent/agent_loop/tests/integration.rs` and `src/agent/agent_loop/tests/integration/` (`common.rs` holds helpers; one file per behaviour such as `approvals.rs`, `steering.rs`, `persistence.rs`) |
 | Provider | Wire events against a mock HTTP server (wiremock style, see `OpenAiProvider::for_api_key_at` in `src/app.rs` tests) | `crates/provider/http/src/openai/tests.rs`, `crates/provider/http/src/responses_client/tests.rs` |
-| Tool and permissions | Drive `trait Tool` (`crates/core/src/tool/protocol.rs`) through the scheduler; shell rules as pure functions | `src/tool/scheduler/registered_tests.rs`, `crates/core/src/shell_permissions.rs` |
+| Tool and permissions | Drive `trait Tool` (`crates/core/src/tool/protocol.rs`) through the scheduler; shell rules as pure functions | `crates/agent/tools/src/tool/scheduler/registered_tests.rs`, `crates/core/src/shell_permissions.rs` |
 | Store | Write then read round trip, plus golden fixtures | `crates/agent/session/src/session_store/tests.rs`, `crates/agent/session/src/session_store/golden_tests.rs`, `crates/agent/session/src/session_store/fixtures/` |
 | Auth | Fake OAuth endpoints | `crates/provider/http/src/auth/tests.rs`, `crates/provider/http/src/auth/openai_oauth/tests.rs` |
 | Config | Parse from TOML strings | `crates/core/src/config/tests.rs` |
