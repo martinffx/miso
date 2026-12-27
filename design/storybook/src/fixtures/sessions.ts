@@ -20,12 +20,13 @@ const base = { id: '00000000-0000-4000-8000-000000000001', model: 'gpt-5', mode:
 /** `views/banner.rs`: the startup banner, the first rows of main's Transcript. */
 export const banner = [
   '',
-  '███╗   ███╗██╗███████╗ ██████╗   │  version: 0.1.0',
-  '████╗ ████║██║██╔════╝██╔═══██╗  │  provider: openai',
-  '██╔████╔██║██║███████╗██║   ██║  │  model: gpt-5',
-  '██║╚██╔╝██║██║╚════██║██║   ██║  │  cwd: ~/code/miso',
-  '██║ ╚═╝ ██║██║███████║╚██████╔╝  │  theme: default',
-  '╚═╝     ╚═╝╚═╝╚══════╝ ╚═════╝   │',
+  ' ▄▄       ▄▄                          │  version: 0.1.0',
+  ' █ ▀▄▄▄▄▄▀ █    ▄   ▄ ▄▄▄  ▄▄▄  ▄▄    │  provider: openai',
+  '▄▀         ▀▄   █▀▄▀█  █  █    █  █   │  model: gpt-5',
+  '█ ▄▄▄   ▄▄▄ █   █   █  █   ▀▀▄ █  █   │  cwd: ~/code/miso',
+  '▀▄    ▀    ▄▀   █   █ ▄█▄ ▄▄▄▀ ▀▄▄▀   │  theme: default',
+  '  ▀▄▄   ▄▄▀                           │',
+  '     ▀▀▀                              │',
   'sandbox: seatbelt (on)',
   '',
 ];

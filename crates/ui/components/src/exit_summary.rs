@@ -3,8 +3,9 @@
 
 use uuid::Uuid;
 
-use crate::banner::LOGO;
 use crate::footer::{SEPARATOR, format_cached, format_cost, format_totals};
+use crate::logo::{self, Pose};
+use crate::theme::UiTheme;
 use miso_core::types::{Session, SessionUsage};
 
 /// A root Session `miso --resume` can reopen, with its usage, Subagents included.
@@ -26,7 +27,10 @@ impl ResumableSession {
 
 /// The summary's lines. The usage reads as in the Status Bar; with none, its line is left out.
 pub fn lines(session: &ResumableSession) -> Vec<String> {
-    let mut lines: Vec<String> = LOGO.map(String::from).into();
+    let mut lines: Vec<String> = logo::lines(Pose::REST, &UiTheme::default())
+        .iter()
+        .map(|line| line.to_string().trim_end().to_owned())
+        .collect();
     lines.push(String::new());
     lines.push(format!("Resume    miso --resume {}", session.id));
     let usage = &session.usage;
@@ -71,13 +75,14 @@ mod tests {
     }
 
     /// The summary of a Session that has used nothing.
-    const WITHOUT_USAGE: [&str; 8] = [
-        "███╗   ███╗██╗███████╗ ██████╗",
-        "████╗ ████║██║██╔════╝██╔═══██╗",
-        "██╔████╔██║██║███████╗██║   ██║",
-        "██║╚██╔╝██║██║╚════██║██║   ██║",
-        "██║ ╚═╝ ██║██║███████║╚██████╔╝",
-        "╚═╝     ╚═╝╚═╝╚══════╝ ╚═════╝",
+    const WITHOUT_USAGE: [&str; 9] = [
+        " ▄▄       ▄▄",
+        " █ ▀▄▄▄▄▄▀ █    ▄   ▄ ▄▄▄  ▄▄▄  ▄▄",
+        "▄▀         ▀▄   █▀▄▀█  █  █    █  █",
+        "█ ▄▄▄   ▄▄▄ █   █   █  █   ▀▀▄ █  █",
+        "▀▄    ▀    ▄▀   █   █ ▄█▄ ▄▄▄▀ ▀▄▄▀",
+        "  ▀▄▄   ▄▄▀",
+        "     ▀▀▀",
         "",
         "Resume    miso --resume 123e4567-e89b-12d3-a456-426614174000",
     ];

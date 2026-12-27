@@ -609,6 +609,7 @@ impl<T: MisoTerminal> Runtime<T> {
                 sandbox: sandbox_notice(&metadata.sandbox),
                 untrustable: metadata.root_is_untrustable(),
             },
+            &self.ui.borrow().select(miso_ui_views::theme),
         )
     }
 

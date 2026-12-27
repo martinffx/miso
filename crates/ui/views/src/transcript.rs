@@ -3,6 +3,7 @@
 //! keeps the bottom row for the follow control; Scrollback Mode draws a Subagent's alone.
 //! In Fullscreen Mode the mouse selects in it too (`mouse_selection`), and so do the keys in
 //! select mode (`select_mode`). Its text is searched there as well (`find`).
+//! The banner's logo animates over the laid out text, which holds its still frame.
 
 mod find;
 mod mouse_selection;
@@ -19,6 +20,8 @@ use crate::types::UiMsg;
 use miso_core::identity::{same_map, same_vec_by};
 use miso_core::types::Session;
 use miso_ui_components::agent_header::{TickReprojectionMemo, session_needs_tick_reprojection};
+use miso_ui_components::banner;
+use miso_ui_components::logo::{self, Pose};
 use miso_ui_components::transcript::cache::{TranscriptCache, TranscriptProps};
 use miso_ui_components::transcript::follow_control::FollowControl;
 use miso_ui_components::transcript::position::Position;
@@ -33,6 +36,7 @@ use miso_ui_store::{AgentStore, Shared, UiStore};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use std::sync::Arc;
+use std::time::Instant;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, NoUserEvent};
@@ -70,6 +74,8 @@ pub struct Transcript {
     last_click: Option<Click>,
     clipboard: SharedClipboard,
     clock: Clock,
+    /// When the logo was first drawn, which its loop is timed from.
+    logo_since: Option<Instant>,
 }
 
 /// What it is doing besides being read, one thing at a time.
@@ -163,6 +169,7 @@ impl Transcript {
             last_click: None,
             clipboard: SharedClipboard::default(),
             clock: system_clock(),
+            logo_since: None,
         }
     }
 
@@ -172,7 +179,7 @@ impl Transcript {
         self
     }
 
-    /// Times clicks by `clock` instead of the wall clock.
+    /// Times clicks and the logo by `clock` instead of the wall clock.
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
         self
@@ -373,6 +380,18 @@ impl Component for Transcript {
         );
         let held = position != Position::Latest;
         let at_end = !layout.more_below(position, height);
+        // Painted before a selection or a match is lit over it, and still while there is one.
+        if viewed.is_none() {
+            let now = (self.clock)();
+            let elapsed = now.saturating_duration_since(*self.logo_since.get_or_insert(now));
+            let pose = match self.doing {
+                Doing::Reading => logo::pose_at(elapsed),
+                Doing::Selecting(_) | Doing::Finding(_) => Pose::REST,
+            };
+            let rows = layout.banner_rows(position, height);
+            let area = Rect { height, ..area };
+            banner::paint_logo(frame.buffer_mut(), area, rows, pose, &theme);
+        }
         if let Some(selecting) = self.doing.selection() {
             let reversed = Style::default().add_modifier(Modifier::REVERSED);
             for cells in selecting.highlighted(&mut pane.cache, position, height) {

@@ -540,7 +540,7 @@ fn a_larger_window_that_shows_the_end_follows_again() {
 #[test]
 fn verbosity_that_shows_the_end_follows_again() {
     let body = numbered("output", 30);
-    let mut harness = fullscreen(20);
+    let mut harness = fullscreen(21);
     let mut root = Session::new();
     let call = ToolItem::fixture(
         "shell",
