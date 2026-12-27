@@ -4,7 +4,7 @@ use super::*;
 fn selecting_file_reference_replaces_active_token_without_submitting() {
     let clock = FakeClock::new();
     let mut model = Runtime::<FakeTerminal>::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::default_theme())
+        RuntimeOpts::test(miso_core::config::ThemeName::Default)
             .with_clock(clock.clock())
             .with_terminal(FakeTerminal {
                 screen_height: Some(24),
@@ -51,7 +51,7 @@ fn picker_state_changes_do_not_affect_projection_state() {
         .turns_mut_for_test()
         .push(assistant_turn("hello", TurnStatus::Finalized));
     let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
-        crate::ui::components::theme::default_theme(),
+        miso_core::config::ThemeName::Default,
     ))
     .unwrap();
     model.publish(session);

@@ -376,7 +376,7 @@ fn run_client(
     runtime
         .block_on(miso::app::remote::run(
             miso::app::remote::ClientInputs {
-                theme: miso::ui::components::theme::resolve(&config.theme),
+                theme: miso::config::ThemeName::parse(&config.theme),
                 config,
                 model_names,
                 start,

@@ -58,7 +58,7 @@ fn agent_row_badges_and_completion_follow_events_without_runtime_commands() {
     use tuirealm::event::Key;
     let clock = FakeClock::new();
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(UiTheme::default())
+        RuntimeOpts::test(miso_core::config::ThemeName::Default)
             .with_clock(clock.clock())
             .with_terminal(FakeTerminal {
                 screen_height: Some(24),
@@ -228,13 +228,13 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
     };
     use tuirealm::event::Key;
     for width in [80, 24, 17, 9] {
-        let mut model = Runtime::new_test(RuntimeOpts::test(UiTheme::default()).with_terminal(
-            FakeTerminal {
+        let mut model = Runtime::new_test(
+            RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(FakeTerminal {
                 width,
                 screen_height: Some(24),
                 ..Default::default()
-            },
-        ))
+            }),
+        )
         .unwrap();
         let mut root = Session::new();
         model.publish(root.clone());
@@ -301,13 +301,13 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
 
 #[test]
 fn two_running_children_give_two_rows_below_the_mode_line_and_nothing_above_the_composer() {
-    let mut model = Runtime::new_test(RuntimeOpts::test(UiTheme::default()).with_terminal(
-        FakeTerminal {
+    let mut model = Runtime::new_test(
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(FakeTerminal {
             width: 80,
             screen_height: Some(24),
             ..Default::default()
-        },
-    ))
+        }),
+    )
     .unwrap();
     let root = Session::new();
     model.publish(root.clone());

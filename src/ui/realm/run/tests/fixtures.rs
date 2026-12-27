@@ -158,13 +158,11 @@ pub(super) fn agent_rows_view<T: MisoTerminal>(
 
 pub(super) fn todo_model() -> Runtime<FakeTerminal> {
     Runtime::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(
-            FakeTerminal {
-                width: 40,
-                screen_height: Some(16),
-                ..Default::default()
-            },
-        ),
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(FakeTerminal {
+            width: 40,
+            screen_height: Some(16),
+            ..Default::default()
+        }),
     )
     .unwrap()
 }
@@ -174,12 +172,10 @@ pub(super) fn sink_model() -> (
     crate::ui::store::test_support::ActionReceiver,
 ) {
     let model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(
-            FakeTerminal {
-                screen_height: Some(24),
-                ..Default::default()
-            },
-        ),
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
     )
     .unwrap();
     let rx = model.receiver();
@@ -220,12 +216,10 @@ pub(super) fn accept(
 
 pub(super) fn test_model() -> Runtime<FakeTerminal> {
     Runtime::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(
-            FakeTerminal {
-                screen_height: Some(24),
-                ..Default::default()
-            },
-        ),
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
     )
     .unwrap()
 }
@@ -247,7 +241,7 @@ pub(super) fn scrollback_model(width: u16) -> Runtime<FakeTerminal> {
         ..FakeTerminal::default()
     };
     Runtime::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(terminal),
     )
     .unwrap()
 }
@@ -337,10 +331,8 @@ pub(super) fn answer_git<T: MisoTerminal>(
 }
 
 pub(super) fn idle_model() -> Runtime<RealmTerminal> {
-    Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
-        crate::ui::components::theme::default_theme(),
-    ))
-    .unwrap()
+    Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(miso_core::config::ThemeName::Default))
+        .unwrap()
 }
 
 /// Puts the model mid-turn through public input: a snapshot with a pending user turn.

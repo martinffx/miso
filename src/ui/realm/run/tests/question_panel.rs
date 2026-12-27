@@ -69,12 +69,10 @@ fn root_question_is_visible_during_child_inspection_and_restores_focus() {
 #[test]
 fn a_question_over_a_draft_takes_the_keyboard_and_gives_it_back() {
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(
-            FakeTerminal {
-                screen_height: Some(24),
-                ..Default::default()
-            },
-        ),
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
     )
     .unwrap();
     model.publish(todo_session(20));
@@ -114,7 +112,7 @@ fn a_question_over_a_draft_takes_the_keyboard_and_gives_it_back() {
 #[test]
 fn question_focus_survives_delayed_composer_acknowledgment() {
     let mut model = Runtime::<RealmTerminal>::new_test(RuntimeOpts::test(
-        crate::ui::components::theme::default_theme(),
+        miso_core::config::ThemeName::Default,
     ))
     .unwrap();
     let mut rx = model.receiver();
@@ -151,12 +149,10 @@ fn question_key<T: MisoTerminal>(model: &mut Runtime<T>, code: tuirealm::event::
 #[test]
 fn question_disconnect_keeps_the_question_without_success_or_quit() {
     let mut model = Runtime::<FakeTerminal>::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(
-            FakeTerminal {
-                screen_height: Some(24),
-                ..Default::default()
-            },
-        ),
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        }),
     )
     .unwrap();
     present_question(&mut model);
@@ -184,7 +180,7 @@ fn question_disconnect_keeps_the_question_without_success_or_quit() {
 fn session_render_cache_survives_height_only_changes_and_updates_on_new_content() {
     let clock = FakeClock::new();
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::default_theme())
+        RuntimeOpts::test(miso_core::config::ThemeName::Default)
             .with_clock(clock.clock())
             .with_terminal(FakeTerminal::default()),
     )
@@ -265,7 +261,7 @@ fn question_panel_stays_shown_during_resizing_and_updates() {
         ..FakeTerminal::default()
     };
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::default_theme()).with_terminal(terminal),
+        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(terminal),
     )
     .unwrap();
     let tool_item_id = uuid::Uuid::new_v4();

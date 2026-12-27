@@ -107,24 +107,6 @@ pub fn resolve(name: &str) -> UiTheme {
     colors(ThemeName::parse(name)).clone()
 }
 
-/// The built-in theme `theme` is, falling back to the configured name's, then `default`.
-pub fn name_for(theme: &UiTheme, configured_name: &str) -> ThemeName {
-    let configured = ThemeName::parse(configured_name);
-    if theme == colors(configured) {
-        return configured;
-    }
-
-    [
-        ThemeName::Catppuccin,
-        ThemeName::Dracula,
-        ThemeName::Gruvbox,
-        ThemeName::Solarized,
-    ]
-    .into_iter()
-    .find(|name| theme == colors(*name))
-    .unwrap_or_default()
-}
-
 /// Parse a user-provided `#RRGGBB` color for custom themes.
 #[cfg(test)]
 pub fn parse_hex_color(value: &str) -> Result<Color, ParseColorError> {

@@ -4,7 +4,7 @@ use super::*;
 fn running_agent_is_visible_while_root_idle() {
     let clock = FakeClock::new();
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(UiTheme::default())
+        RuntimeOpts::test(miso_core::config::ThemeName::Default)
             .with_clock(clock.clock())
             .with_terminal(FakeTerminal {
                 screen_height: Some(24),
@@ -58,7 +58,7 @@ fn running_agent_is_visible_while_root_idle() {
     assert_ne!(automatic, themed);
     // A fresh model renders the same definition with the same theme color.
     let mut restarted = Runtime::new_test(
-        RuntimeOpts::test(crate::ui::components::theme::resolve("catppuccin"))
+        RuntimeOpts::test(miso_core::config::ThemeName::Catppuccin)
             .with_terminal(FakeTerminal::default()),
     )
     .unwrap();

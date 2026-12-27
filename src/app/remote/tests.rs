@@ -213,7 +213,7 @@ fn connect_yolo(
     ClientApp::connect(
         daemon.target(),
         ClientInputs {
-            theme: crate::ui::components::theme::default_theme(),
+            theme: miso_core::config::ThemeName::Default,
             config: &config,
             model_names,
             start,
