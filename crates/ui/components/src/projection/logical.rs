@@ -14,7 +14,8 @@ pub struct LogicalLine {
     pub(crate) content: Content,
     pub(crate) fill: Fill,
     number: Number,
-    pub(crate) copy: Option<CopyLine>,
+    /// Boxed, as most lines of a transcript have none.
+    pub(crate) copy: Option<Box<CopyLine>>,
 }
 
 /// The number that finds a line again at another width.
@@ -23,11 +24,9 @@ enum Number {
     /// Its place among the lines of its block, which are the same at every width.
     #[default]
     Place,
-    /// Taken from the source, for a block that draws other lines at other widths.
+    /// Taken from the source, for a block that draws other lines at other widths. The drawn
+    /// lines of one table row share theirs.
     Source(usize),
-    /// A drawn line of the table header or row with this number. Another width draws the row in
-    /// other lines.
-    TableRow(usize),
 }
 
 pub enum Content {
@@ -101,22 +100,12 @@ impl LogicalLine {
         self
     }
 
-    /// Makes it one of the drawn lines of the table row with this number.
-    pub(crate) fn of_table_row(mut self, number: usize) -> Self {
-        self.number = Number::TableRow(number);
-        self
-    }
-
     /// Its number, being the `place`th line of its block.
     pub(crate) fn number(&self, place: usize) -> usize {
         match self.number {
             Number::Place => place,
-            Number::Source(number) | Number::TableRow(number) => number,
+            Number::Source(number) => number,
         }
-    }
-
-    pub(crate) fn is_table_row(&self) -> bool {
-        matches!(self.number, Number::TableRow(_))
     }
 
     /// The text this line draws, without its gutter or padding.

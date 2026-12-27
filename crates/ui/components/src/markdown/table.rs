@@ -34,6 +34,8 @@ pub(super) struct Table {
     /// The cells of the row being read, and the inline styles of each.
     cells: Vec<Cell>,
     runs: Vec<Runs>,
+    /// The bytes of the last of those cells.
+    len: usize,
     /// That row's source begins or ends with a pipe.
     piped: bool,
 }
@@ -84,22 +86,18 @@ impl DrawnLine {
         self.spans.push(span);
     }
 
-    /// Adds `spans`, the next piece of the cell of `source`.
-    fn add_cell(&mut self, spans: &[Span<'static>], source: &mut CellSource) {
-        let text = plain(spans);
-        // Wrapping drops only spaces, so a piece is the next such text of the cell.
-        let rest = &source.text.text[source.used..];
-        let at = source.used + rest.find(&text).unwrap_or(0);
-        if !text.is_empty() || source.text.text.is_empty() {
+    /// Adds `spans`, the text of the cell of `source` from its byte `at`.
+    fn add_cell(&mut self, spans: &[Span<'static>], source: &CellSource, at: usize) {
+        let len: usize = spans.iter().map(|span| span.content.len()).sum();
+        if len > 0 || source.text.text.is_empty() {
             self.fragments.push(Fragment {
-                drawn: self.len..self.len + text.len(),
+                drawn: self.len..self.len + len,
                 row: source.row,
                 column: source.column,
                 cell: Arc::clone(&source.text),
                 at,
             });
         }
-        source.used = at + text.len();
         for span in spans {
             self.add(span.clone());
         }
@@ -111,8 +109,6 @@ struct CellSource {
     row: usize,
     column: usize,
     text: Arc<CellText>,
-    /// The bytes of `text` already drawn or passed over.
-    used: usize,
 }
 
 impl CellSource {
@@ -125,7 +121,6 @@ impl CellSource {
             row,
             column,
             text: Arc::new(text),
-            used: 0,
         }
     }
 }
@@ -139,6 +134,7 @@ impl Table {
             rows: Vec::new(),
             cells: Vec::new(),
             runs: Vec::new(),
+            len: 0,
             piped: false,
         }
     }
@@ -151,13 +147,15 @@ impl Table {
     pub(super) fn start_cell(&mut self) {
         self.cells.push(Cell::new());
         self.runs.push(Runs::new());
+        self.len = 0;
     }
 
     /// Adds `text` to the open cell.
     pub(super) fn text(&mut self, text: &str, style: Style, marks: &Marks) {
         if let (Some(cell), Some(runs)) = (self.cells.last_mut(), self.runs.last_mut()) {
-            let start: usize = cell.iter().map(|span| span.content.len()).sum();
-            push_run(runs, start..start + text.len(), marks);
+            let start = self.len;
+            self.len += text.len();
+            push_run(runs, start..self.len, marks);
             // A cell is one line, whatever an entity decodes to.
             push(cell, &text.replace('\n', " "), style);
         }
@@ -268,12 +266,12 @@ fn grid_row(
     widths: &[usize],
     alignments: &[Alignment],
 ) -> Vec<DrawnLine> {
-    let wrapped: Vec<Vec<Cell>> = cells
+    let wrapped: Vec<Vec<(usize, Cell)>> = cells
         .iter()
         .zip(widths)
         .map(|(cell, &width)| wrap(cell, width))
         .collect();
-    let mut sources: Vec<CellSource> = cells
+    let sources: Vec<CellSource> = cells
         .iter()
         .enumerate()
         .map(|(column, cell)| CellSource::new(row, column, cell, runs))
@@ -282,18 +280,21 @@ fn grid_row(
     (0..height)
         .map(|at| {
             let mut line = DrawnLine::default();
-            let has_text = |cell: &Vec<Cell>| cell.get(at).is_some_and(|row| !row.is_empty());
+            let has_text =
+                |cell: &Vec<(usize, Cell)>| cell.get(at).is_some_and(|(_, row)| !row.is_empty());
             let Some(last) = wrapped.iter().rposition(has_text) else {
                 // A row of empty cells is one blank line, which stands for the first.
-                if let Some(first) = sources.first_mut() {
-                    line.add_cell(&[], first);
+                if let Some(first) = sources.first() {
+                    line.add_cell(&[], first, 0);
                 }
                 return line;
             };
             // The cells owed before the next text.
             let mut space = 0;
             for (column, &width) in widths.iter().enumerate().take(last + 1) {
-                let text = wrapped[column].get(at).map_or(&[][..], Vec::as_slice);
+                let (start, text) = wrapped[column]
+                    .get(at)
+                    .map_or((0, &[][..]), |(start, row)| (*start, row.as_slice()));
                 let free = width.saturating_sub(spans_width(text));
                 let left = match alignments[column] {
                     Alignment::Left | Alignment::None => 0,
@@ -303,7 +304,7 @@ fn grid_row(
                 space += CELL_PADDING + left;
                 line.add(Span::raw(" ".repeat(space)));
                 if !text.is_empty() {
-                    line.add_cell(text, &mut sources[column]);
+                    line.add_cell(text, &sources[column], start);
                 }
                 space = free - left + CELL_PADDING + COLUMN_GAP;
             }
@@ -331,7 +332,8 @@ impl<'a> Records<'a> {
         room: usize,
         theme: &UiTheme,
     ) -> Self {
-        let label_width = header.iter().map(|cell| spans_width(cell)).max();
+        // Joined, as a label is drawn: styles can split what U+FE0F widens.
+        let label_width = header.iter().map(|cell| width(&plain(cell))).max();
         let label_width = label_width.unwrap_or(0);
         let value_width = if compact { 12 } else { 24 };
         Self {
@@ -349,36 +351,36 @@ impl<'a> Records<'a> {
         let padding = |cells: usize| Span::raw(" ".repeat(cells));
         for (column, (header, value)) in self.header.iter().zip(cells).enumerate() {
             let label = vec![Span::styled(plain(header), self.label)];
-            let mut label_source = CellSource::new(0, column, header, self.header_runs);
-            let mut value_source = CellSource::new(row, column, value, runs);
+            let label_source = CellSource::new(0, column, header, self.header_runs);
+            let value_source = CellSource::new(row, column, value, runs);
             if self.aligned {
                 let indent = FIELD_PADDING + self.label_width + FIELD_GAP;
                 let room = self.room.saturating_sub(indent).max(1);
-                for (index, value) in wrap(value, room).into_iter().enumerate() {
+                for (index, (start, value)) in wrap(value, room).into_iter().enumerate() {
                     let mut line = DrawnLine::default();
                     if index == 0 {
                         let gap = self.label_width - width(&plain(&label)) + FIELD_GAP;
                         line.add(padding(FIELD_PADDING));
-                        line.add_cell(&label, &mut label_source);
+                        line.add_cell(&label, &label_source, 0);
                         line.add(padding(gap));
                     } else {
                         line.add(padding(indent));
                     }
-                    line.add_cell(&value, &mut value_source);
+                    line.add_cell(&value, &value_source, start);
                     lines.push(line);
                 }
             } else {
-                let mut under = |indent: usize, text: &[Span<'static>], source: &mut CellSource| {
+                let mut under = |indent: usize, text: &[Span<'static>], source: &CellSource| {
                     let room = self.room.saturating_sub(indent).max(1);
-                    for row in wrap(text, room) {
+                    for (start, row) in wrap(text, room) {
                         let mut line = DrawnLine::default();
                         line.add(padding(indent));
-                        line.add_cell(&row, source);
+                        line.add_cell(&row, source, start);
                         lines.push(line);
                     }
                 };
-                under(FIELD_PADDING, &label, &mut label_source);
-                under(STACKED_INDENT, value, &mut value_source);
+                under(FIELD_PADDING, &label, &label_source);
+                under(STACKED_INDENT, value, &value_source);
             }
         }
         lines
@@ -397,10 +399,11 @@ fn pipes(
     row.add(Span::styled("|", body));
     for (column, cell) in header.iter().enumerate() {
         row.add(Span::styled(" ", body));
-        let mut source = CellSource::new(0, column, cell, runs);
+        let source = CellSource::new(0, column, cell, runs);
         if source.text.text.is_empty() {
-            row.add_cell(&[], &mut source);
+            row.add_cell(&[], &source, 0);
         }
+        let mut at = 0;
         for span in cell {
             // The backslash of an escaped pipe is drawn, and is no part of the cell.
             for (index, part) in span.content.split('|').enumerate() {
@@ -410,7 +413,9 @@ fn pipes(
                     row.add(Span::styled("\\", span.style));
                     format!("|{part}")
                 };
-                row.add_cell(&[Span::styled(part, span.style)], &mut source);
+                let len = part.len();
+                row.add_cell(&[Span::styled(part, span.style)], &source, at);
+                at += len;
             }
         }
         row.add(Span::styled(" |", body));

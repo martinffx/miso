@@ -18,7 +18,7 @@ const BLOCK_LINES: usize = 40;
 /// The most lines the highlighter colours.
 const LARGE_BLOCK_LINES: usize = 10_000;
 
-/// At least `lines` source lines of prose, lists, emphasis, inline code and fenced code.
+/// At least `lines` source lines of prose, lists, emphasis, inline code, tables and fenced code.
 fn markdown(lines: usize) -> String {
     let mut source = String::new();
     let mut section = 0;
@@ -35,6 +35,13 @@ fn markdown(lines: usize) -> String {
              1. parse the answer\n\
              2. wrap it to the width\n\n\
              > A quoted remark about the *frame budget*.\n\n\
+             | Stage | Cost | Where | Notes |\n|---|---:|:---:|---|\n\
+             | parse | 1 ms | `markdown.rs` | the **whole** answer, on each update |\n\
+             | wrap | 2 ms | `logical.rs` | greedy, by graphemes |\n\
+             | colour | 4 ms | `highlight.rs` | finished blocks are kept |\n\
+             | lay out | 1 ms | `text.rs` | one entry for each turn |\n\
+             | search | 0 ms | `search.rs` | only what changed |\n\
+             | draw | 1 ms | `position.rs` | the rows in view |\n\n\
              ```rust\n\
              fn lay_out(&mut self, props: TranscriptProps) -> &TranscriptLayout {{\n    \
                  self.laid.get(props, |props| self.blocks.lay_out(props))\n\

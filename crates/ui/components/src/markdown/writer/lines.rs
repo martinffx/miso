@@ -55,9 +55,6 @@ impl OpenLine {
     pub(super) fn push_marked(&mut self, span: Span<'static>, marks: &Marks) {
         let start = self.len();
         let range = start..start + span.content.len();
-        if marks.code {
-            self.copy.inline_code.push(range.clone());
-        }
         push_run(&mut self.copy.runs, range, marks);
         self.text.push(span);
     }
@@ -283,12 +280,12 @@ impl Writer<'_> {
         fragments: Vec<Fragment>,
         row: usize,
     ) {
-        line.copy = Some(CopyLine::Table(TableLine {
+        line.copy = Some(Box::new(CopyLine::Table(TableLine {
             prefixes,
             alignments: Arc::clone(alignments),
             fragments,
-        }));
-        self.lines.push(line.of_table_row(row));
+        })));
+        self.lines.push(line.with_number(row));
         self.ends_blank = false;
     }
 
@@ -327,14 +324,14 @@ impl Writer<'_> {
         let before = self.lines.len();
         self.blank();
         if let Some(line) = self.lines.get_mut(before) {
-            line.copy = Some(CopyLine::Spacer);
+            line.copy = Some(Box::new(CopyLine::Spacer));
         }
     }
 
     fn push(&mut self, content: Content, copy: Option<CopyLine>) {
         let number = self.take_number();
         let mut line = LogicalLine::new(content, Fill::After(Style::default()));
-        line.copy = copy;
+        line.copy = copy.map(Box::new);
         self.lines.push(line.with_number(number));
     }
 }

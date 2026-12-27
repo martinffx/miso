@@ -32,7 +32,7 @@ fn copy(lines: &[LogicalLine], range: Range<usize>) -> (String, Option<String>) 
                 newlines: usize::from(!selected.is_empty()),
                 source,
                 range: range.start.saturating_sub(start)..range.end.min(end) - start,
-                copy: line.copy.as_ref(),
+                copy: line.copy.as_deref(),
             });
         }
         start = end + 1;
@@ -401,4 +401,29 @@ fn random_punctuation_round_trips() {
         let source: String = (0..length).map(|_| PIECES[next() % PIECES.len()]).collect();
         round_trips(&source);
     }
+}
+
+#[test]
+fn only_a_language_name_is_copied_from_a_fence() {
+    let hidden = "para\n\n```&#10;hidden-line-one&#10;&#27;two\nshown\n```";
+    assert_eq!(all(hidden).as_deref(), Some("para\n\n```\nshown\n```"));
+    for (info, language) in [
+        ("rust,ignore", "rust"),
+        ("c++ title", "c++"),
+        ("objective-c", "objective-c"),
+        ("c#", "c#"),
+        ("sh&#10;hidden", ""),
+        ("a(hidden)", ""),
+        ("\u{200b}hidden", ""),
+    ] {
+        let source = format!("para\n\n```{info}\nshown\n```");
+        let expected = format!("para\n\n```{language}\nshown\n```");
+        assert_eq!(all(&source), Some(expected), "{info:?}");
+    }
+}
+
+#[test]
+fn inline_code_alone_in_a_line_taken_into_a_table_has_no_markdown() {
+    let source = "| A | B |\n|---|---|\n| one | two |\nSee `code` here.";
+    assert_eq!(between(source, "code", "code"), None);
 }

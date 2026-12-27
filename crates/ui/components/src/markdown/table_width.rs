@@ -38,8 +38,9 @@ pub(super) fn push(spans: &mut Cell, text: &str, style: Style) {
 }
 
 /// `cell` in rows of at most `max` cells, broken after spaces where it can be, without the spaces
-/// that end a row. A grapheme wider than `max` has a row to itself.
-pub(super) fn wrap(cell: &[Span<'_>], max: usize) -> Vec<Cell> {
+/// that end a row. A grapheme wider than `max` has a row to itself. Each row is the text of the
+/// cell from the byte it comes with.
+pub(super) fn wrap(cell: &[Span<'_>], max: usize) -> Vec<(usize, Cell)> {
     let graphemes: Vec<(&str, Style)> = cell
         .iter()
         .flat_map(|span| span.content.graphemes(true).map(|g| (g, span.style)))
@@ -47,7 +48,9 @@ pub(super) fn wrap(cell: &[Span<'_>], max: usize) -> Vec<Cell> {
     let mut rows = Vec::new();
     let mut row: Vec<(&str, Style)> = Vec::new();
     let mut used = 0;
-    let mut end_row = |row: &mut Vec<(&str, Style)>| {
+    // The bytes of the cell in front of the row, and those read.
+    let (mut start, mut read) = (0, 0);
+    let mut end_row = |row: &mut Vec<(&str, Style)>, start: usize| {
         let kept = row
             .iter()
             .rposition(|(g, _)| *g != " ")
@@ -56,29 +59,37 @@ pub(super) fn wrap(cell: &[Span<'_>], max: usize) -> Vec<Cell> {
         for (grapheme, style) in row.drain(..).take(kept) {
             push(&mut spans, grapheme, style);
         }
-        rows.push(spans);
+        rows.push((start, spans));
     };
     // Each word goes with the spaces after it.
     for word in graphemes.chunk_by(|(a, _), (b, _)| *a != " " || *b == " ") {
         let letters = word.iter().take_while(|(g, _)| *g != " ");
         let letters_width: usize = letters.map(|(g, _)| g.width()).sum();
         if used > 0 && used + letters_width > max {
-            end_row(&mut row);
+            end_row(&mut row, start);
             used = 0;
         }
         for &(grapheme, style) in word {
             if used > 0 && used + grapheme.width() > max {
                 if grapheme == " " {
+                    // Whatever follows, even with no width, starts the next row: a row with a
+                    // space left out of its middle would not be the cell's text.
+                    used = max + 1;
+                    read += grapheme.len();
                     continue;
                 }
-                end_row(&mut row);
+                end_row(&mut row, start);
                 used = 0;
             }
+            if row.is_empty() {
+                start = read;
+            }
+            read += grapheme.len();
             row.push((grapheme, style));
             used += grapheme.width();
         }
     }
-    end_row(&mut row);
+    end_row(&mut row, start);
     rows
 }
 
