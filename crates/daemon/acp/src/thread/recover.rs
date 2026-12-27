@@ -92,6 +92,7 @@ impl Owner {
     fn attach(&mut self) {
         let id = RequestId::new_v4();
         let call = ClientCall::Attach(AttachParams {
+            plan_reviews: false,
             session_id: self.session(),
         });
         // A write that fails is followed by the drop, which reconnects.

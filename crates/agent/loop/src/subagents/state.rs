@@ -118,7 +118,7 @@ pub(super) fn deliver_child_command(
 ) -> ChildCommand {
     let request_id = match &command {
         Command::Request { request_id, .. } => *request_id,
-        Command::Shutdown | Command::Reload(_) | Command::Deliver(_) => {
+        Command::Shutdown | Command::PlanReviews(_) | Command::Reload(_) | Command::Deliver(_) => {
             return ChildCommand::Unknown;
         }
     };

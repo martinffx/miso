@@ -584,9 +584,14 @@ impl ToolItem {
     /// `Running`/`Completed`/`Interrupted` needs canonical arguments, and a
     /// `Denied` result needs a `Denied` clearance.
     pub(super) fn lifecycle_agrees_with_origin(&self) -> bool {
-        // A question lifecycle belongs to the provider's `question` call alone.
+        // Only provider questions and plan reviews can wait directly on a human.
         if self.lifecycle.is_question()
-            && (self.kind() != ToolKind::Question || !self.origin.is_provider())
+            && (!self.origin.is_provider()
+                || match self.lifecycle.plan_review() {
+                    Some(review) => self.name() != "plan" || review.tool_item_id != self.id,
+                    None if self.lifecycle.is_asked() => self.kind() != ToolKind::Question,
+                    None => self.kind() != ToolKind::Question && self.name() != "plan",
+                })
         {
             return false;
         }

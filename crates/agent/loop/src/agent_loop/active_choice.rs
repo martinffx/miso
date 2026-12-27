@@ -61,6 +61,7 @@ pub(super) struct ActiveChoice<P> {
     /// running, or the rebuild failed). The choice keeps asking until the provider is replaced,
     /// so a later idle `/reload` still picks up the new definition.
     stale: bool,
+    terminals: Vec<std::sync::Weak<()>>,
 }
 
 impl<P> ActiveChoice<P> {
@@ -83,7 +84,17 @@ impl<P> ActiveChoice<P> {
             provider: Arc::new(provider),
             switch,
             stale: false,
+            terminals: Vec::new(),
         })
+    }
+
+    pub(super) fn attach_terminal(&mut self, seat: std::sync::Weak<()>) {
+        self.terminals.retain(|t| t.strong_count() > 0);
+        self.terminals.push(seat);
+    }
+
+    pub(super) fn supports_review(&self) -> bool {
+        self.terminals.iter().any(|t| t.strong_count() > 0)
     }
 
     pub(super) fn settings(&self) -> &CallSettings {
@@ -276,6 +287,10 @@ impl<P> ActiveChoice<P> {
                     };
                     // The switch's own request is put aside: what arrives now is answered on
                     // its own. Cancel or Shutdown abandons the switch.
+                    if let Command::PlanReviews(seat) = cmd {
+                        self.attach_terminal(seat);
+                        continue;
+                    }
                     let switch_request = live.suspend_request();
                     let routed =
                         route_command(wait.children.as_deref_mut(), wait.skills, cmd, live).await;

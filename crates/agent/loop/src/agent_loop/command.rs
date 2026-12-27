@@ -66,7 +66,10 @@ pub(super) async fn dispatch_command<P: Provider>(
     if !idle
         && matches!(
             cmd,
-            Action::QuestionResponse(_) | Action::ToolResponse { .. } | Action::ToolApproval { .. }
+            Action::PlanDecision { .. }
+                | Action::QuestionResponse(_)
+                | Action::ToolResponse { .. }
+                | Action::ToolApproval { .. }
         )
     {
         let reason = match cmd {
@@ -76,7 +79,22 @@ pub(super) async fn dispatch_command<P: Provider>(
         refuse_reply(live, cmd, reason, Rejection::NotIdle);
         return Ok(Next::Continue);
     }
+    let leaving_plan = choice.mode().id() == "plan"
+        && matches!(
+            &cmd,
+            Action::SetMode(_) | Action::SetSetting(miso_core::config::Setting::Mode(_))
+        );
+    let mut dismiss = false;
     match cmd {
+        Action::PlanDecision {
+            session_id,
+            review_id,
+            decision,
+        } => match plan::review::answer(live, session_id, review_id, decision)? {
+            plan::review::Response::Stop => dismiss = true,
+            plan::review::Response::Resume => work.after_decision(live),
+            plan::review::Response::Rejected => {}
+        },
         Action::AcknowledgeRestoration {
             session_id,
             turn_ids,
@@ -206,6 +224,16 @@ pub(super) async fn dispatch_command<P: Provider>(
                 saves.commit(request);
             }
         }
+    }
+    if dismiss
+        || (leaving_plan
+            && choice.mode().id() == "code"
+            && TurnActivity::of(live.session(), work, call) == TurnActivity::Running)
+    {
+        call.stop();
+        let before = live.session().pending_restorations().len();
+        work.stop(live, StopPoint::Cancel(stage)).await?;
+        record_restored(live, before);
     }
     Ok(Next::Continue)
 }

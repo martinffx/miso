@@ -23,8 +23,11 @@ fn settled(session: &Session) -> bool {
 
 impl Client {
     async fn attach(&mut self, session_id: Uuid) -> Response {
-        self.call(ClientCall::Attach(AttachParams { session_id }))
-            .await
+        self.call(ClientCall::Attach(AttachParams {
+            plan_reviews: false,
+            session_id,
+        }))
+        .await
     }
 
     async fn attach_snapshot(&mut self, session_id: Uuid) -> Snapshot {

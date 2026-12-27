@@ -77,6 +77,7 @@ fn outcome_bearing(action: &Action) -> bool {
         | Action::SubmitShell { .. }
         | Action::ToolApproval { .. }
         | Action::ToolResponse { .. }
+        | Action::PlanDecision { .. }
         | Action::QuestionResponse(_)
         | Action::Cancel { .. } => true,
         Action::SetMode(_)

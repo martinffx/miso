@@ -223,6 +223,7 @@ fn reopen(mut seated: Seated, open: OpenParams) -> Result<Seated, ConnectError> 
         ));
     };
     let attach = ClientCall::Attach(AttachParams {
+        plan_reviews: false,
         session_id: opened.session_id,
     });
     let ServerResult::Snapshot(snapshot) = call(&mut seated.client, attach)? else {

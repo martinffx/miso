@@ -73,6 +73,8 @@ pub struct OpenParams {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttachParams {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan_reviews: bool,
     pub session_id: Uuid,
 }
 

@@ -214,7 +214,10 @@ async fn catalogs_report_the_sandbox_a_live_root_runs_under_not_the_saved_mode()
             started.catalogs.sandbox
         );
         let attach = first
-            .call(ClientCall::Attach(AttachParams { session_id: id }))
+            .call(ClientCall::Attach(AttachParams {
+                plan_reviews: false,
+                session_id: id,
+            }))
             .await;
         assert!(
             matches!(attach, Ok(ServerResult::Snapshot(_))),

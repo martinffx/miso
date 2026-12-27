@@ -337,7 +337,7 @@ pub(super) async fn route_command(
             cancel_children(subagents, live);
             return Some(Routed::Shutdown);
         }
-        Command::Reload(_) => return None,
+        Command::Reload(_) | Command::PlanReviews(_) => return None,
         Command::Deliver(message) => return Some(Routed::Message(message)),
     };
     if session_id == live.session().id() {
@@ -469,7 +469,7 @@ pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Opti
             }
             return;
         }
-        Command::Shutdown | Command::Reload(_) => return,
+        Command::Shutdown | Command::PlanReviews(_) | Command::Reload(_) => return,
     };
     let settled = handoff
         .and_then(|handoff| {

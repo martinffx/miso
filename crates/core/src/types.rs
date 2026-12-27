@@ -8,6 +8,8 @@ use super::shell_permissions::ShellRules;
 use crate::identity::{Same, same_vec, same_vec_by};
 
 mod active_plan;
+mod plan_review;
+pub use plan_review::{PlanDecision, PlanReview};
 mod assistant_deciders;
 mod assistant_turn;
 mod decider;
@@ -402,9 +404,26 @@ impl Session {
     pub fn asked_questions(&self) -> Vec<(ItemId, crate::question::ValidatedQuestionRequest)> {
         self.answerable_tools()
             .into_iter()
-            .filter(|tool| tool.lifecycle.is_asked())
+            .filter(|tool| tool.kind() == ToolKind::Question && tool.lifecycle.is_asked())
             .filter_map(|tool| Some((tool.id, tool.question_request()?)))
             .collect()
+    }
+
+    /// A review becomes answerable only after the provider finishes streaming.
+    pub fn plan_review(&self) -> Option<&PlanReview> {
+        self.answerable_tools()
+            .into_iter()
+            .find_map(|tool| tool.lifecycle.plan_review())
+    }
+
+    pub fn pending_plan_review(&self) -> Option<&PlanReview> {
+        self.open_assistant_turn()?
+            .items()
+            .iter()
+            .find_map(|item| match &**item {
+                Item::Tool(tool) => tool.lifecycle.plan_review(),
+                _ => None,
+            })
     }
 
     pub fn has_open_tool_item(&self) -> bool {

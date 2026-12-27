@@ -19,7 +19,10 @@ impl Fixture {
 
 async fn attach(client: &mut Client, session_id: Uuid) -> Response {
     client
-        .call(ClientCall::Attach(AttachParams { session_id }))
+        .call(ClientCall::Attach(AttachParams {
+            plan_reviews: false,
+            session_id,
+        }))
         .await
 }
 

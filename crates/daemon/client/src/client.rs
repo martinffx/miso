@@ -312,6 +312,15 @@ impl Client {
     /// Connects to the Daemon at `target` as at startup (starting one when none is listening),
     /// greets it, opens the Session `open` names and attaches to it.
     pub fn open_session(target: &Target, open: &OpenParams) -> Result<Seated, ConnectError> {
+        Self::open_with_plan_reviews(target, open, false)
+    }
+
+    /// Advertise review support only for Clients that render the complete plan.
+    pub fn open_with_plan_reviews(
+        target: &Target,
+        open: &OpenParams,
+        plan_reviews: bool,
+    ) -> Result<Seated, ConnectError> {
         let (mut client, standing, daemon_version) = Self::connect_greeted_with_version(target)?;
         let ServerResult::Opened(opened) = client.call(ClientCall::Open(open.clone()))? else {
             return Err(ConnectError::Open(
@@ -319,6 +328,7 @@ impl Client {
             ));
         };
         let attach = ClientCall::Attach(AttachParams {
+            plan_reviews,
             session_id: opened.session_id,
         });
         let ServerResult::Snapshot(snapshot) = client.call(attach)? else {

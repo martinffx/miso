@@ -129,6 +129,11 @@ pub enum Sender {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     QuestionResponse(QuestionResponse),
+    PlanDecision {
+        session_id: Uuid,
+        review_id: Uuid,
+        decision: crate::types::PlanDecision,
+    },
     /// Submit exactly what the Composer held; the Agent decides what it means.
     SubmitComposer {
         submission_id: SubmissionId,

@@ -69,6 +69,8 @@ struct Held {
 }
 
 pub(super) struct Follow {
+    /// Dropping this follow revokes the terminal's review capability.
+    pub(super) plan_reviews: Option<std::sync::Arc<()>>,
     root: Uuid,
     children: ChildFeeds,
     store: SessionStore,
@@ -86,6 +88,7 @@ impl Follow {
             root,
             children,
             store,
+            plan_reviews: None,
             outbox: VecDeque::new(),
             pending: FuturesUnordered::new(),
             running: HashSet::new(),

@@ -1,0 +1,252 @@
+use super::common::*;
+use miso_core::protocol::{Action, Decision, Reply};
+use miso_core::types::PlanDecision;
+use uuid::Uuid;
+
+struct Run {
+    _dir: tempfile::TempDir,
+    _terminal: std::sync::Arc<()>,
+    commands: RootCommands,
+    observations: ProviderObservations,
+    handle:
+        tokio::task::JoinHandle<Result<miso_core::types::Session, miso_core::protocol::AgentError>>,
+}
+
+fn plan_review_run(connected: bool, streaming: bool) -> Run {
+    use crate::config_owner::ConfigOwner;
+    use miso_core::config::ToolLimits;
+    use miso_core::config::{ConfigState, ModelNames, ProviderTable};
+    use miso_core::provider::types::{ProviderEvent, StopReason};
+    use miso_core::types::LiveChange;
+    use miso_session::StartupSessionMode;
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut live, _) = start_runtime(session_store(dir.path()), StartupSessionMode::New);
+    let state = ConfigState::for_test(Default::default(), &dir.path().join("miso.toml"));
+    let owner = ConfigOwner::new(
+        state.clone(),
+        ProviderTable::built_in(),
+        ModelNames::default(),
+    );
+    live.change(|draft| {
+        draft.emit(LiveChange::Config(Arc::new(state)));
+        draft.apply_decider(|s| s.set_auto_approval(true)).unwrap();
+        draft.apply_decider(|s| s.set_yolo(true)).unwrap();
+    });
+    let id = live.session().id();
+    let (commands, rx) = root_channel(id);
+    let terminal = std::sync::Arc::new(());
+    if connected {
+        commands
+            .send_command(crate::command::Command::PlanReviews(
+                std::sync::Arc::downgrade(&terminal),
+            ))
+            .unwrap();
+    }
+    let mut events = Vec::new();
+    for (i, args) in [
+        r#"{"action":"start","topic":"test","markdown":"first"}"#,
+        r#"{"action":"update","markdown":"second"}"#,
+        r#"{"action":"request_approval"}"#,
+        r#"{"action":"request_approval"}"#,
+    ]
+    .iter()
+    .enumerate()
+    {
+        let item_id = format!("p{i}");
+        events.push(ProviderEvent::ToolCallStarted {
+            item_id: item_id.clone(),
+            call_id: format!("call_{i}"),
+            name: "plan".into(),
+        });
+        events.push(ProviderEvent::ToolCallArgumentsDone {
+            item_id,
+            arguments: args.to_string(),
+        });
+    }
+    let done = ProviderEvent::Done {
+        stop_reason: StopReason::EndTurn,
+    };
+    let first = if streaming {
+        StreamScript::Hanging(events)
+    } else {
+        events.push(done.clone());
+        StreamScript::Finite(events)
+    };
+    let observations = ProviderObservations::default();
+    let provider = ScriptedProvider::new(
+        vec![first, StreamScript::Finite(vec![done])],
+        observations.clone(),
+    );
+    let mut config = workspace_config(
+        rx,
+        provider,
+        live,
+        dir.path().to_owned(),
+        ToolLimits::default(),
+    );
+    config.wiring.config = Some(owner.follow());
+    config.wiring.env = miso_core::project::ClientEnv::from_vars([("HOME", dir.path())]);
+    config.prompt_modes = mode_registry();
+    config.mode_id = "plan".into();
+    let handle = tokio::spawn(run_agent_loop(config));
+
+    commands
+        .send(Action::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "draft".into(),
+        })
+        .unwrap();
+
+    Run {
+        _dir: dir,
+        _terminal: terminal,
+        commands,
+        observations,
+        handle,
+    }
+}
+
+#[tokio::test]
+async fn plan_review_accepts_only_current_feedback_and_keeps_the_draft() {
+    let Run {
+        _dir,
+        _terminal,
+        commands,
+        observations,
+        handle,
+    } = plan_review_run(true, false);
+    let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
+    let review = session.plan_review().unwrap();
+    assert_eq!(review.markdown, "second");
+    assert!(session.auto_approval());
+    assert!(session.yolo());
+    assert_eq!(
+        provider_tool_items(&session.turns()[1])[3].status(),
+        miso_core::types::ToolItemStatus::Failed
+    );
+    let id = session.id();
+    let wrong_session = Action::PlanDecision {
+        session_id: Uuid::new_v4(),
+        review_id: review.review_id,
+        decision: PlanDecision::Dismiss,
+    };
+    assert!(matches!(
+        commands.request(wrong_session).await.unwrap(),
+        Reply::Rejected { .. }
+    ));
+    assert!(session.asked_questions().is_empty());
+    assert!(session.awaiting_approvals().is_empty());
+    assert!(matches!(
+        commands
+            .request(Action::ToolApproval {
+                tool_item_id: review.tool_item_id,
+                decision: Decision::Approve { note: None }
+            })
+            .await
+            .unwrap(),
+        Reply::Rejected { .. }
+    ));
+    let feedback = |review_id| Action::PlanDecision {
+        session_id: id,
+        review_id,
+        decision: PlanDecision::Feedback("revise".into()),
+    };
+    assert!(matches!(
+        commands.request(feedback(Uuid::new_v4())).await.unwrap(),
+        miso_core::protocol::Reply::Rejected { .. }
+    ));
+    let reply = commands.request(feedback(review.review_id)).await.unwrap();
+    assert!(
+        matches!(reply, miso_core::protocol::Reply::Accepted { .. }),
+        "{reply:?}"
+    );
+    wait_for_prompt_count(&observations, 2).await;
+    let session = wait_for_snapshot(5000, |s| !s.is_in_flight() && s.plan_review().is_none()).await;
+    assert!(matches!(
+        commands.request(feedback(review.review_id)).await.unwrap(),
+        Reply::Rejected { .. }
+    ));
+    assert!(session.active_plan().is_some());
+    assert!(
+        session
+            .provider_tool_item(review.tool_item_id)
+            .unwrap()
+            .model_output()
+            .unwrap()
+            .contains("revise")
+    );
+    drop(commands);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn plan_review_requires_an_attached_terminal() {
+    let Run {
+        _dir,
+        _terminal,
+        commands,
+        observations,
+        handle,
+    } = plan_review_run(false, false);
+    wait_for_prompt_count(&observations, 2).await;
+    let session = wait_for_snapshot(5000, |s| !s.is_in_flight()).await;
+    assert!(session.plan_review().is_none());
+    assert!(
+        provider_tool_items(&session.turns()[1])[2]
+            .model_output()
+            .unwrap()
+            .contains("terminal")
+    );
+    drop(commands);
+    handle.await.unwrap().unwrap();
+}
+#[tokio::test]
+async fn plan_review_stops_on_dismiss_or_manual_exit_even_while_streaming() {
+    for (streaming, dismiss, save) in [
+        (true, false, false),
+        (false, false, false),
+        (false, true, false),
+        (true, false, true),
+        (false, false, true),
+    ] {
+        let Run {
+            _dir,
+            _terminal,
+            commands,
+            observations,
+            handle,
+        } = plan_review_run(true, streaming);
+        let session = wait_for_snapshot(5000, |s| {
+            if streaming {
+                s.pending_plan_review().is_some()
+            } else {
+                s.plan_review().is_some()
+            }
+        })
+        .await;
+        let action = if dismiss {
+            Action::PlanDecision {
+                session_id: session.id(),
+                review_id: session.plan_review().unwrap().review_id,
+                decision: PlanDecision::Dismiss,
+            }
+        } else if save {
+            Action::SetSetting(miso_core::config::Setting::Mode("code".into()))
+        } else {
+            Action::SetMode("code".into())
+        };
+        let reply = commands.request(action).await.unwrap();
+        assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+        let after = wait_for_snapshot(5000, |s| {
+            !s.has_active_assistant_turn() && s.active_plan().is_some()
+        })
+        .await;
+        assert_eq!(after.active_plan(), session.active_plan());
+        assert!(after.pending_plan_review().is_none());
+        assert_eq!(after.live().mode(), if dismiss { "plan" } else { "code" });
+        assert_eq!(observations.prompts.lock().unwrap().len(), 1);
+        drop(commands);
+        handle.await.unwrap().unwrap();
+    }
+}

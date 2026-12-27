@@ -1,0 +1,67 @@
+use super::*;
+use miso_core::types::{PlanDecision, PlanReview};
+use uuid::Uuid;
+
+pub(super) fn snapshot(
+    live: &LiveSession,
+    id: ItemId,
+    env: &ClientEnv,
+    supported: bool,
+) -> Result<PlanReview, ToolError> {
+    if !supported {
+        return Err(ToolError::failure(
+            "unsupported",
+            "Attach a terminal that supports plan review and retry.",
+        ));
+    }
+    let home = home_of(env)
+        .ok_or_else(|| ToolError::failure("unavailable", "No home directory for plan files"))?;
+    let files = live.store().plan_file(&home).map_err(file_error)?;
+    let name = live
+        .session()
+        .active_plan()
+        .ok_or_else(|| ToolError::failure("plan_file", "Start a draft first"))?
+        .filename();
+    Ok(PlanReview {
+        tool_item_id: id,
+        review_id: Uuid::new_v4(),
+        path: files.path(name).map_err(file_error)?.display().to_string(),
+        markdown: files.read(name).map_err(file_error)?,
+    })
+}
+
+pub(in crate::agent_loop) enum Response {
+    Resume,
+    Stop,
+    Rejected,
+}
+
+pub(in crate::agent_loop) fn answer(
+    live: &mut LiveSession,
+    session_id: Uuid,
+    review_id: Uuid,
+    decision: PlanDecision,
+) -> Result<Response, AgentError> {
+    let Some(review) = live
+        .session()
+        .plan_review()
+        .filter(|r| r.review_id == review_id && live.session().id() == session_id)
+    else {
+        live.record_rejection(miso_core::types::event::Rejection::NotWaiting);
+        return Ok(Response::Rejected);
+    };
+    let id = review.tool_item_id;
+    match decision {
+        PlanDecision::Feedback(text) if !text.trim().is_empty() => {
+            let result =
+                ToolResult::from_execution(Ok(format!("Plan feedback: {text}").into()), false);
+            live.change(|draft| draft.apply_decider(|s| s.settle_provider_tool(id, result)))?;
+        }
+        PlanDecision::Dismiss => return Ok(Response::Stop),
+        _ => {
+            live.record_rejection(miso_core::types::event::Rejection::NotWaiting);
+            return Ok(Response::Rejected);
+        }
+    }
+    Ok(Response::Resume)
+}

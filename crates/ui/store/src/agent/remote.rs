@@ -621,6 +621,7 @@ impl Remote {
     fn attach(&mut self) {
         let id = Uuid::new_v4();
         let attach = ClientCall::Attach(AttachParams {
+            plan_reviews: true,
             session_id: self.root,
         });
         self.recovery = if self.send_call(id, attach) {
