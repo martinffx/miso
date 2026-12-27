@@ -25,19 +25,20 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use self::hello::{Standing, Target};
-use crate::daemon::SOCKET_FILE;
-use crate::fs_private::runtime_dir;
 use crate::protocol::{
     AttachParams, ClientCall, ClientMessage, Fault, Incoming, MAX_LINE_BYTES, OpenParams, Opened,
     RpcError, ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams,
     ShutdownParams, Snapshot,
 };
+use miso_core::fs_private::runtime_dir;
 use semver::Version;
 
+/// The Daemon's socket, in the runtime directory.
+pub const SOCKET_FILE: &str = "daemon.sock";
 /// How long a connect attempt waits before the next, while the Daemon comes up.
 const RETRY_INTERVAL: Duration = Duration::from_millis(25);
 /// How long `Client::connect` waits for a Daemon it started.
-pub const START_PATIENCE: Duration = Duration::from_secs(10);
+pub(crate) const START_PATIENCE: Duration = Duration::from_secs(10);
 /// How long the Daemon has to answer one call that is not the first `hello`.
 const CALL_PATIENCE: Duration = Duration::from_secs(10);
 /// How long one write to the socket may wait for the Daemon to read. The bound is on each write
@@ -47,7 +48,7 @@ const CALL_PATIENCE: Duration = Duration::from_secs(10);
 const WRITE_TIMEOUT: Duration = Duration::from_millis(2500);
 
 /// Where the Daemon listens for the current user.
-pub fn socket_path() -> PathBuf {
+pub(crate) fn socket_path() -> PathBuf {
     runtime_dir().join(SOCKET_FILE)
 }
 
@@ -208,7 +209,7 @@ impl Client {
                 return Err(ConnectError::NotStarted {
                     path: socket.to_path_buf(),
                     waited: patience,
-                    log: crate::config::log_path(),
+                    log: miso_core::config::log_path(),
                 });
             }
             thread::sleep(RETRY_INTERVAL);
@@ -475,6 +476,6 @@ fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-pub mod hello;
+pub(crate) mod hello;
 #[cfg(test)]
 mod tests;

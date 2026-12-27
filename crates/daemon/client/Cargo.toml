@@ -1,0 +1,34 @@
+[package]
+name = "miso-client"
+version.workspace = true
+edition.workspace = true
+description = "Miso's Client and Daemon contract: the wire Protocol and the socket Client."
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+test-support = []
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+futures = "0.3"
+libc = "0.2"
+miso-core = { path = "../../core" }
+semver = { version = "1", features = ["serde"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+thiserror = "2.0"
+tokio = { version = "1.44", features = ["io-util"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+tracing = "0.1"
+uuid = { version = "1.15", features = ["v4", "serde"] }
+
+[dev-dependencies]
+miso-core = { path = "../../core", features = ["test-support"] }
+miso-session = { path = "../../agent/session", features = ["test-support"] }
+tempfile = "3.14"
+tokio = { version = "1.44", features = ["io-util", "macros", "rt", "rt-multi-thread", "test-util", "time"] }
+
+[lints]
+workspace = true

@@ -1,16 +1,16 @@
 use super::message::{FilesParams, GitParams, ShutdownParams};
 use super::*;
-use crate::agent::mcp_permissions::McpRules;
-use crate::agent::protocol::{Action, Outcome, Reply, RequestId};
-use crate::agent::types::LiveChange;
-use crate::agent::types::Session;
-use crate::agent::types::event::LiveDelta;
-use crate::file_search::FileReference;
-use crate::git_snapshot::GitSnapshot;
 use crate::protocol::test_build_id;
-use crate::session_store::ListedSession;
-use crate::session_store::log::LogLine;
-use crate::session_store::test_origin;
+use miso_core::file_search::FileReference;
+use miso_core::git_snapshot::GitSnapshot;
+use miso_core::mcp_permissions::McpRules;
+use miso_core::protocol::{Action, Outcome, Reply, RequestId};
+use miso_core::session_log::ListedSession;
+use miso_core::session_log::LogLine;
+use miso_core::types::LiveChange;
+use miso_core::types::Session;
+use miso_core::types::event::LiveDelta;
+use miso_session::test_origin;
 use semver::Version;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -44,7 +44,7 @@ fn a_line() -> LogLine {
         seq: 3,
         at: chrono::Utc::now(),
         request_id: Some(Uuid::new_v4()),
-        event: crate::agent::types::event::SessionEvent::TurnRemoved {
+        event: miso_core::types::event::SessionEvent::TurnRemoved {
             turn_id: Uuid::new_v4(),
         },
         end: true,
@@ -720,18 +720,18 @@ fn opened_catalogs_with_skills_agents_and_rules_round_trip() {
     )
     .unwrap();
     let catalogs = Catalogs {
-        skills: crate::skills::SkillCatalog::discover(
+        skills: miso_core::skills::SkillCatalog::discover(
             None,
             root.path(),
             None,
-            &crate::config::ToolLimits::default(),
+            &miso_core::config::ToolLimits::default(),
         ),
-        agents: crate::agent::definitions::AgentCatalog::load(
+        agents: miso_core::definitions::AgentCatalog::load(
             &root.path().join("miso.toml"),
             root.path(),
-            &crate::config::ProviderTable::built_in(),
+            &miso_core::config::ProviderTable::built_in(),
         ),
-        permissions: crate::agent::shell_permissions::PermissionsOverview::new(
+        permissions: miso_core::shell_permissions::PermissionsOverview::new(
             &["cargo test *".to_owned()],
             "/home/me/miso.toml".into(),
             vec!["/data".into()],
@@ -762,7 +762,7 @@ fn opened_catalogs_with_skills_agents_and_rules_round_trip() {
 
 #[test]
 fn an_overview_without_mcp_rules_still_decodes() {
-    let overview = crate::agent::shell_permissions::PermissionsOverview::new(
+    let overview = miso_core::shell_permissions::PermissionsOverview::new(
         &["cargo test *".to_owned()],
         "/home/me/miso.toml".into(),
         vec!["/data".into()],
@@ -771,7 +771,7 @@ fn an_overview_without_mcp_rules_still_decodes() {
     // What a build that predates MCP sends: the same object without the field.
     assert!(wire.as_object_mut().unwrap().remove("config_mcp").is_some());
 
-    let decoded: crate::agent::shell_permissions::PermissionsOverview =
+    let decoded: miso_core::shell_permissions::PermissionsOverview =
         serde_json::from_value(wire).unwrap();
 
     assert_eq!(decoded, overview);
@@ -821,7 +821,7 @@ fn catalogs_from_an_older_daemon_without_a_sandbox_status_read_as_off() {
 
 #[test]
 fn a_directory_trust_setting_is_pinned_on_the_wire() {
-    use crate::config::{DirectoryTrust, Setting, TrustKey};
+    use miso_core::config::{DirectoryTrust, Setting, TrustKey};
     let setting = Setting::ProjectTrust(
         TrustKey::new(std::path::Path::new("/work/app")).unwrap(),
         DirectoryTrust::Untrusted,
@@ -838,7 +838,7 @@ fn a_directory_trust_setting_is_pinned_on_the_wire() {
 
 #[test]
 fn a_config_state_from_an_older_daemon_without_projects_still_decodes() {
-    use crate::config::{ConfigState, DirectoryTrust, TrustKey};
+    use miso_core::config::{ConfigState, DirectoryTrust, TrustKey};
     let mut state = ConfigState::for_test(Default::default(), std::path::Path::new("/m.toml"));
     let key = TrustKey::new(std::path::Path::new("/work/app")).unwrap();
     std::sync::Arc::make_mut(&mut state.saved)
@@ -883,7 +883,7 @@ fn auto_approval_action_and_rejection_round_trip() {
     let rejected = ServerMessage::ok(
         id,
         ServerResult::Reply(Reply::Rejected {
-            reason: crate::agent::protocol::Rejection::AutoApprovalUnavailable(
+            reason: miso_core::protocol::Rejection::AutoApprovalUnavailable(
                 "set decision_model to use auto approval".into(),
             ),
         }),

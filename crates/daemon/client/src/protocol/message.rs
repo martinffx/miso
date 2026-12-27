@@ -4,20 +4,20 @@
 use super::MIN_SUPPORTED;
 use super::codec::Incoming;
 use super::error::{Fault, RpcError};
-use crate::agent::definitions::AgentCatalog;
-use crate::agent::protocol::{Action, Reply, RequestId};
-use crate::agent::shell_permissions::PermissionsOverview;
-use crate::agent::types::event::LiveDelta;
-use crate::agent::types::{LiveChange, McpState};
-use crate::agent::types::{RawSession, Session};
-use crate::config::{ModelId, ProjectServersSummary};
-use crate::file_search::FileReference;
-use crate::git_snapshot::GitSnapshot;
-use crate::project::SessionOrigin;
-use crate::prompt::ModeCatalogEntry;
-use crate::session_store::ListedSession;
-use crate::session_store::log::{LogLine, Seq};
-use crate::skills::SkillCatalog;
+use miso_core::config::{ModelId, ProjectServersSummary};
+use miso_core::definitions::AgentCatalog;
+use miso_core::file_search::FileReference;
+use miso_core::git_snapshot::GitSnapshot;
+use miso_core::project::SessionOrigin;
+use miso_core::prompt::ModeCatalogEntry;
+use miso_core::protocol::{Action, Reply, RequestId};
+use miso_core::session_log::ListedSession;
+use miso_core::session_log::{LogLine, Seq};
+use miso_core::shell_permissions::PermissionsOverview;
+use miso_core::skills::SkillCatalog;
+use miso_core::types::event::LiveDelta;
+use miso_core::types::{LiveChange, McpState};
+use miso_core::types::{RawSession, Session};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -251,7 +251,7 @@ pub struct Catalogs {
     pub modes: Vec<ModeCatalogEntry>,
     /// The prompt files the daemon skipped, for the banner.
     #[serde(default)]
-    pub mode_diagnostics: Vec<crate::prompt::PromptDiagnostic>,
+    pub mode_diagnostics: Vec<miso_core::prompt::PromptDiagnostic>,
     pub permissions: PermissionsOverview,
     /// The Model a Session starts with when it stores none; its provider is the Provider Profile.
     pub model: ModelId,
@@ -282,16 +282,16 @@ pub enum SandboxStatus {
     Off,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 impl Default for Catalogs {
     fn default() -> Self {
         Self {
             skills: SkillCatalog::default(),
             agents: AgentCatalog::default(),
-            modes: crate::prompt::PromptModeRegistry::built_in().entries(),
+            modes: miso_core::prompt::PromptModeRegistry::built_in().entries(),
             mode_diagnostics: Vec::new(),
             permissions: PermissionsOverview::default(),
-            model: crate::config::Config::default().model,
+            model: miso_core::config::Config::default().model,
             sandbox: SandboxStatus::default(),
         }
     }
@@ -336,7 +336,7 @@ pub struct ChildSnapshot {
 /// The most characters of a title the Protocol carries. A title is the raw text of a whole first
 /// prompt, and a reader refuses a line over `MAX_LINE_BYTES` by ending the connection, so the
 /// answer to `sessions` must not grow with what the user pasted.
-pub(crate) const MAX_TITLE_CHARS: usize = 256;
+pub const MAX_TITLE_CHARS: usize = 256;
 
 /// A stored root Session as `sessions` lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

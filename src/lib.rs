@@ -6,7 +6,16 @@ pub mod agent;
 pub mod app;
 pub mod auth;
 pub mod cli;
-pub(crate) mod client;
+pub(crate) mod client {
+    #[cfg(test)]
+    pub(crate) use miso_client::Launcher;
+    pub(crate) use miso_client::{
+        Client, ConnectError, DetachedDaemon, Inbound, Receiving, Seated, Sending, shutdown_daemon,
+    };
+    pub(crate) mod hello {
+        pub(crate) use miso_client::{Standing, Target};
+    }
+}
 pub(crate) use miso_core::command;
 pub use miso_core::config;
 pub mod daemon;
@@ -24,10 +33,19 @@ pub mod mcp;
 pub use miso_core::model_catalog;
 pub use miso_core::project;
 pub use miso_core::prompt;
-pub(crate) mod protocol;
+pub(crate) mod protocol {
+    pub(crate) use miso_client::{
+        AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, FilesParams, GitParams,
+        HelloResult, MAX_LINE_BYTES, MAX_TITLE_CHARS, OpenParams, OpenStart, Opened, Reader,
+        ReloadParams, RequestParams, RpcError, SandboxBackend, SandboxStatus, SendError,
+        ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams,
+        Snapshot, Unfollowable, Update, Writer, progress,
+    };
+    #[cfg(test)]
+    pub(crate) use miso_client::{HelloParams, Incoming, test_build_id};
+}
 pub mod provider;
 pub mod session_store {
-    pub(crate) use miso_core::session_log::ListedSession;
     pub use miso_session::{SessionStore, SessionStoreError};
     #[cfg(test)]
     pub(crate) use miso_session::{StoredSession, seed_record, test_origin};
