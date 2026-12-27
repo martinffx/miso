@@ -1,4 +1,4 @@
-// src/ui/store/agent.rs: the UI's one seam to the Agent. Reads the published Session, sends Commands.
+// crates/ui/store/src/agent.rs: the UI's one seam to the Agent. Reads the published Session, sends Commands.
 import { action } from 'storybook/actions';
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Command } from '../agent/protocol';

@@ -1,4 +1,4 @@
-// src/ui/views/mode_line.rs
+// crates/ui/views/src/mode_line.rs
 import { useMemo } from 'react';
 import { useAgentStore } from '../store/agent';
 import { useUiStore } from '../store/ui';

@@ -1,4 +1,4 @@
-// src/ui/views/activity.rs
+// crates/ui/views/src/activity.rs
 import { useMemo } from 'react';
 import { useAgentStore } from '../store/agent';
 import { useUiStore } from '../store/ui';

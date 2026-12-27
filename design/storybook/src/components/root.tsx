@@ -1,4 +1,4 @@
-// src/ui/realm/model.rs (Model::update, interrupt) and src/ui/views: the composed root layout.
+// src/ui/realm/model.rs (Model::update, interrupt) and crates/ui/views/src: the composed root layout.
 import { action } from 'storybook/actions';
 import { useEffect, useRef } from 'react';
 import type { Command } from '../agent/protocol';

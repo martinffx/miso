@@ -27,5 +27,5 @@ Decisions: ADR-0002 (private permissions), ADR-0011 (a Session changes only by S
 ## Slash commands
 
 - Built-ins are a static table in `crates/core/src/command/registry.rs` (`BUILTIN_COMMANDS`, `SlashCommandId`); `recognize`, `lookup_skill` and `skill_command_name` resolve input; `parser.rs` splits it.
-- The UI sends raw text; the Agent resolves it in `src/agent/command/submission.rs` (`builtin_for` maps `SlashCommandId` to `Builtin`) and handles it in `handle_submission`. Picker data is built in `src/ui/realm/slash/catalog.rs`.
+- The UI sends raw text; the Agent resolves it in `src/agent/command/submission.rs` (`builtin_for` maps `SlashCommandId` to `Builtin`) and handles it in `handle_submission`. Picker data is built in `crates/ui/views/src/slash/catalog.rs`.
 - Add a built-in: add the `SlashCommandId` and table row, map it in `builtin_for`, add a `Builtin` variant in `crates/core/src/protocol.rs` only if the Agent must act on it (a pure-UI built-in maps to `ClientOnly` and the Client resolves it itself), handle it in the UI, and extend `registry_contains_all_v1_builtins` and `every_builtin_and_alias_maps_to_its_command`. Mention it in `docs/usage.md`.

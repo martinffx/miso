@@ -1,4 +1,4 @@
-// src/ui/components/exit_summary.rs
+// crates/ui/components/src/exit_summary.rs
 // The logo (views/banner.rs) and the number formats (views/footer.rs) are copied here: the mock has
 // neither on its own.
 

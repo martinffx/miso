@@ -1,4 +1,4 @@
-// src/ui/views/prompt.rs
+// crates/ui/views/src/prompt.rs
 import { Fragment, type ReactNode } from 'react';
 import { Line, Span } from '../tui/text';
 import type { StyleName } from '../theme';

@@ -10,7 +10,7 @@ Crate boundaries enforce the layers as crates are extracted; `miso-core` (`crate
 - `crates/ui/components/src/memo.rs` and `scroll_list.rs` import only `miso_core::identity`.
 - Composition root is `src/app.rs`; wire new cross-layer pieces there.
 
-Check before merging: `grep -rn "crate::ui" src/agent src/provider src/tool src/auth` and `grep -rn "crate::provider" src/ui` should find nothing new.
+Check before merging: `grep -rn "miso_ui" src/agent src/provider src/tool src/auth` should find nothing new. The UI crates cannot import a provider or the agent: their `Cargo.toml` does not list them, so keep it that way.
 
 ## ADR index
 
@@ -46,7 +46,7 @@ Read the ADR itself before changing the area. One line each:
 
 ## CONTEXT.md rules
 
-Files: `CONTEXT.md` (product and session), `src/agent/CONTEXT.md`, `src/auth/CONTEXT.md`, `src/provider/CONTEXT.md`, `src/ui/CONTEXT.md`.
+Files: `CONTEXT.md` (product and session), `src/agent/CONTEXT.md`, `src/auth/CONTEXT.md`, `src/provider/CONTEXT.md`, `crates/ui/CONTEXT.md`.
 
 - Define a term once, in the file of the module that owns it.
 - Name types and functions with glossary terms; avoid the `_Avoid_` words listed with each term.

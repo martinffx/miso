@@ -7,7 +7,7 @@ Each item names the rule it breaks. Fuller explanations: `docs/ui-architecture.m
 - **Mirroring a Session slice into a Model field and also selecting it in a View.** Breaks one owner per piece of state. Select it instead.
 - **Adding state, a `UiMsg` variant or a handler to the Runtime.** Each addition looks small; together they made the old `model.rs` a god object. Keep the state in the View that reads it, or in a store when others read it too (see "The Runtime holds no UI state" in ui-components.md).
 - **A draw that writes anything but its own clamped state** (the miso-tksp class: dispatching to a store or arming another View from `view`). Keep the fact in the View that owns it.
-- **An unguarded Session step.** Give it a predicate in `src/ui/realm/steps.rs` and a harness test.
+- **An unguarded Session step.** Give it a predicate in `crates/ui/app/src/realm/steps.rs` and a harness test.
 - **Comparing a reset key with `Same`.** The session id and the todo list compare with `PartialEq`.
 - **A selector that walks the transcript.** Selectors stay O(1); put the walk in a `Memo` keyed on the slice.
 - **Storing what a Session already says.** Derive the turn summary and the Screen; store only history.

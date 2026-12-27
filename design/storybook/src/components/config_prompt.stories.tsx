@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { Viewport } from '../tui/viewport';
 import { PromptPanel, type PromptOption, type PromptTab } from './prompt';
 
-// Static drawings of the shared panel as the Config Prompt fills it (src/ui/views/config_prompt.rs).
+// Static drawings of the shared panel as the Config Prompt fills it (crates/ui/views/src/config_prompt.rs).
 // Four tabs, each a form over miso.toml: one option row per field as `field: value`.
 // Enter on a list field shows its values; Enter on a number field opens the inline editor; Esc goes back.
 // Keys are not modelled here.

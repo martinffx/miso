@@ -1,4 +1,4 @@
-// src/ui/views/permission_prompt.rs
+// crates/ui/views/src/permission_prompt.rs
 import { useState } from 'react';
 import type { ItemId } from '../agent/protocol';
 import type { ApprovalCall } from '../fixtures/sessions';

@@ -3,7 +3,7 @@ import '../src/index.css';
 
 const preview: Preview = {
   parameters: { layout: 'padded', backgrounds: { disable: true } },
-  // The Miso theme (miso.toml `theme`), mirrored from src/ui/theme.rs as CSS variables in index.css.
+  // The Miso theme (miso.toml `theme`), mirrored from crates/ui/components/src/theme.rs as CSS variables in index.css.
   globalTypes: {
     theme: {
       description: 'Miso theme',
