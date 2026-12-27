@@ -25,7 +25,7 @@ fn applying_a_reload_updates_the_ui_theme_and_metadata() {
     });
 
     assert_eq!(
-        harness.model.ui.borrow().select(active_theme).name,
+        harness.model.ui.borrow().select(active_theme).as_str(),
         "dracula"
     );
     assert_eq!(harness.model.selection_metadata.current_theme, "dracula");

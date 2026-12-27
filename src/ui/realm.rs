@@ -10,6 +10,7 @@ pub(in crate::ui) mod layout;
 mod run;
 pub(crate) mod slash;
 mod steps;
+pub(in crate::ui) mod stream_section;
 pub(in crate::ui) mod submit;
 mod terminal;
 pub(crate) mod types;

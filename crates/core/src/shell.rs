@@ -1,6 +1,8 @@
 //! The shell values a Session records. Parsing arguments and running commands stay above.
 
+use crate::tool::{ToolError, ToolOutput};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 /// The longest Justification, in characters.
 pub const JUSTIFICATION_MAX_CHARS: usize = 500;
@@ -184,5 +186,27 @@ fn push_stream(parts: &mut Vec<String>, name: &str, truncated: bool, text: &str)
     if !text.is_empty() {
         let note = if truncated { " (truncated)" } else { "" };
         parts.push(format!("{name}{note}:\n{}", text.trim_end_matches('\n')));
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShellOutputChunk {
+    Stdout(String),
+    Stderr(String),
+}
+
+pub fn shell_execution_result(result: ShellResult) -> Result<ToolOutput, ToolError> {
+    let data = Some(Box::new(json!(result)));
+    match result {
+        ShellResult::Completed { .. } => Ok(ToolOutput {
+            data,
+            ..ToolOutput::default()
+        }),
+        ShellResult::Interrupted { .. } => Err(ToolError::interrupted(ToolOutput {
+            data,
+            ..ToolOutput::default()
+        })),
+        ShellResult::Error { code, message } => Err(ToolError::failure(code.to_string(), message)),
     }
 }

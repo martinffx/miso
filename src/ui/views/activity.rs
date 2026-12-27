@@ -11,8 +11,8 @@ use crate::ui::store::agent::{agent_error, agent_gone, awaiting, child, waits_on
 use crate::ui::store::turn::{CurrentRun, TurnSummary};
 use crate::ui::store::turn::{SessionTurnMemo, selected_turn};
 use crate::ui::store::ui::inspected;
-use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
+use crate::ui::views::theme;
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};

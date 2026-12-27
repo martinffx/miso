@@ -1,15 +1,36 @@
-//! The UI Store's Stream Section: it is planned at the state's width, theme and phase,
+//! The application's Stream Section: it is planned at the UI Store's width, theme and phase,
 //! and committed to scrollback by the Runtime each frame.
 
-use super::UiStore;
 use crate::agent::types::Session;
+use crate::ui::components::agent_header::TickReprojectionMemo;
 use crate::ui::components::projection::render_session_lines_with_style_and_tick;
-use crate::ui::components::{StreamProps, SyncInputs};
+use crate::ui::components::theme::colors;
+use crate::ui::components::{StreamProps, StreamSection, SyncInputs};
 use crate::ui::store::turn::SessionTurns;
+use crate::ui::store::ui::active_theme;
+use crate::ui::store::{Shared, UiStore};
 use ratatui::text::Line;
 use std::io;
 
-impl UiStore {
+/// The Stream Section beside the UI Store it is planned from, shared by the Runtime, which commits
+/// it, and the Stream View, which draws its tail.
+#[derive(Default)]
+pub(crate) struct StreamPlanner {
+    ui: Shared<UiStore>,
+    section: StreamSection,
+    /// Whether the root Session has a running reasoning item, so the Stream Section reads the
+    /// animation phase; scanned once per root turns vector, not once per frame.
+    root_needs_tick: TickReprojectionMemo,
+}
+
+impl StreamPlanner {
+    pub(crate) fn new(ui: Shared<UiStore>) -> Self {
+        Self {
+            ui,
+            ..Self::default()
+        }
+    }
+
     /// Plans the Stream Section for `session` at the current width, theme and phase, and hands each
     /// newly stable line to `insert` exactly once. Idempotent: repeating it with the same inputs
     /// replans nothing. A failed `insert` leaves the lines live, and the next call retries.
@@ -18,37 +39,24 @@ impl UiStore {
         session: &Session,
         insert: impl FnOnce(Vec<Line<'static>>) -> io::Result<()>,
     ) {
+        let ui = self.ui.borrow();
         let thinking_tick = if *self.root_needs_tick.get(
             SessionTurns::of(session),
             SessionTurns::need_tick_reprojection,
         ) {
-            self.state.phase
+            ui.select(|ui| ui.phase)
         } else {
             0
         };
-        self.stream_section.sync(
-            &SyncInputs {
-                session,
-                theme: &self.state.theme.theme,
-                width: self.state.size.0,
-                thinking_tick,
-                verbosity: self.state.verbosity,
-                clock_secs: self.shell_clock_secs(session),
-            },
-            insert,
-        );
-    }
-
-    /// The frame's clock in whole seconds while a shell call of `session` runs, else `None`. Only a
-    /// running shell publishes a start time, and settling removes it, so a Session with none leaves
-    /// the Stream Section unplanned for the clock.
-    pub(crate) fn shell_clock_secs(&self, session: &Session) -> Option<i64> {
-        session
-            .live()
-            .tool_progress()
-            .values()
-            .any(|progress| progress.started_at.is_some())
-            .then(|| self.state.now.timestamp())
+        let inputs = ui.select(|ui| SyncInputs {
+            session,
+            theme: colors(ui.theme),
+            width: ui.size.0,
+            thinking_tick,
+            verbosity: ui.verbosity,
+            clock_secs: ui.shell_clock_secs(session),
+        });
+        self.section.sync(&inputs, insert);
     }
 
     /// Commits every stable line of `session` not yet in scrollback, rendered as the live frame
@@ -59,14 +67,14 @@ impl UiStore {
         session: &Session,
         insert: impl FnOnce(Vec<Line<'static>>) -> io::Result<()>,
     ) {
-        let inputs = SyncInputs {
+        let inputs = self.ui.borrow().select(|ui| SyncInputs {
             session,
-            theme: &self.state.theme.theme,
-            width: self.state.size.0,
-            thinking_tick: self.state.phase,
-            verbosity: self.state.verbosity,
+            theme: colors(ui.theme),
+            width: ui.size.0,
+            thinking_tick: ui.phase,
+            verbosity: ui.verbosity,
             clock_secs: None,
-        };
+        });
         let rendered = render_session_lines_with_style_and_tick(
             session,
             inputs.theme,
@@ -74,17 +82,18 @@ impl UiStore {
             inputs.thinking_tick,
             inputs.verbosity,
         );
-        self.stream_section.flush_stable(&inputs, &rendered, insert);
+        self.section.flush_stable(&inputs, &rendered, insert);
     }
 
     /// Selector: what the Stream Component cuts its tail from.
     pub(crate) fn live_tail(&self) -> StreamProps {
-        self.stream_section.props(&self.state.theme.theme)
+        self.section
+            .props(colors(self.ui.borrow().select(active_theme)))
     }
 
     /// Selector: the lines not yet committed, which the layout reserves room for.
     pub(crate) fn live_line_count(&self) -> usize {
-        self.stream_section.live_line_count()
+        self.section.live_line_count()
     }
 
     /// Arranges a Stream Section that already shows `rendered` with `committed_line_cursor` lines in
@@ -95,23 +104,29 @@ impl UiStore {
         rendered: std::sync::Arc<crate::ui::components::projection::RenderedSession>,
         committed_line_cursor: usize,
     ) {
-        self.stream_section =
-            crate::ui::components::StreamSection::showing_for_test(rendered, committed_line_cursor);
+        self.section = StreamSection::showing_for_test(rendered, committed_line_cursor);
     }
 
     /// Arranges that `committed_line_cursor` lines are already in scrollback.
     #[cfg(test)]
     pub(crate) fn set_committed_line_cursor_for_test(&mut self, committed_line_cursor: usize) {
-        self.stream_section
+        self.section
             .set_committed_line_cursor_for_test(committed_line_cursor);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dispatch(&mut self, action: crate::ui::store::ui::UiAction) {
+        self.ui.borrow_mut().dispatch(action);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::*;
+    use super::*;
+    use crate::ui::store::ui::UiAction;
     use std::io;
     use std::sync::Arc;
+    use uuid::Uuid;
 
     fn user_session(text: &str) -> crate::agent::types::Session {
         use crate::agent::types::{Turn, UserTurn, UserTurnStatus};
@@ -145,7 +160,7 @@ mod tests {
     }
 
     /// Commits `session`, returning the lines handed to scrollback.
-    fn commit(store: &mut UiStore, session: &crate::agent::types::Session) -> Vec<String> {
+    fn commit(store: &mut StreamPlanner, session: &crate::agent::types::Session) -> Vec<String> {
         let mut inserted = Vec::new();
         store.commit(session, |lines| {
             inserted.extend(lines.iter().map(|line| line.to_string()));
@@ -156,7 +171,7 @@ mod tests {
 
     #[test]
     fn commit_hands_each_stable_line_to_insert_once() {
-        let mut store = UiStore::default();
+        let mut store = StreamPlanner::default();
         store.dispatch(UiAction::Resized(40, 24));
         let session = user_session("hello");
 
@@ -168,7 +183,7 @@ mod tests {
 
     #[test]
     fn a_failed_insert_leaves_the_lines_live_and_is_retried() {
-        let mut store = UiStore::default();
+        let mut store = StreamPlanner::default();
         store.dispatch(UiAction::Resized(40, 24));
         let session = user_session("hello");
         store.commit(&session, |_| Err(io::Error::other("closed")));
@@ -179,7 +194,7 @@ mod tests {
 
     #[test]
     fn a_width_change_replans_without_committing_again() {
-        let mut store = UiStore::default();
+        let mut store = StreamPlanner::default();
         store.dispatch(UiAction::Resized(80, 24));
         let session = user_session("hello");
         commit(&mut store, &session);
@@ -192,7 +207,7 @@ mod tests {
 
     #[test]
     fn the_phase_replans_only_while_something_is_thinking() {
-        let mut store = UiStore::default();
+        let mut store = StreamPlanner::default();
         store.dispatch(UiAction::Resized(40, 24));
         let idle = user_session("hello");
         commit(&mut store, &idle);
@@ -250,14 +265,14 @@ mod tests {
         session
     }
 
-    fn frame_at(store: &mut UiStore, millis: i64) {
+    fn frame_at(store: &mut StreamPlanner, millis: i64) {
         store.dispatch(UiAction::Phase {
             phase: 0,
             now: chrono::DateTime::from_timestamp_millis(millis).unwrap(),
         });
     }
 
-    fn live_rows(store: &UiStore) -> Vec<String> {
+    fn live_rows(store: &StreamPlanner) -> Vec<String> {
         store
             .live_tail()
             .rendered
@@ -269,7 +284,7 @@ mod tests {
 
     #[test]
     fn a_running_shell_replans_once_a_second_for_its_timer_even_when_only_the_user_runs_it() {
-        let mut store = UiStore::default();
+        let mut store = StreamPlanner::default();
         store.dispatch(UiAction::Resized(60, 24));
         let session = running_shell_session(1_000);
 
@@ -291,7 +306,7 @@ mod tests {
 
     #[test]
     fn the_clock_replans_nothing_while_no_shell_runs() {
-        let mut store = UiStore::default();
+        let mut store = StreamPlanner::default();
         store.dispatch(UiAction::Resized(60, 24));
         let idle = user_session("hello");
         frame_at(&mut store, 5_000);
@@ -308,7 +323,7 @@ mod tests {
 
     #[test]
     fn flush_stable_commits_what_the_last_frame_left_out() {
-        let mut store = UiStore::default();
+        let mut store = StreamPlanner::default();
         store.dispatch(UiAction::Resized(40, 24));
         let session = user_session("hello");
         let mut flushed = Vec::new();
@@ -326,7 +341,7 @@ mod tests {
             ToolItem, ToolItemOrigin, ToolItemStatus, Turn, UserTurn, UserTurnStatus,
             fixture_tool_result,
         };
-        let mut store = UiStore::default();
+        let mut store = StreamPlanner::default();
         store.dispatch(UiAction::Resized(60, 24));
         let tool = ToolItem::fixture(
             "shell",
@@ -400,7 +415,7 @@ mod tests {
         session
     }
 
-    fn flush(store: &mut UiStore, session: &crate::agent::types::Session) -> Vec<String> {
+    fn flush(store: &mut StreamPlanner, session: &crate::agent::types::Session) -> Vec<String> {
         let mut flushed = Vec::new();
         store.flush_stable(session, |lines| {
             flushed.extend(lines.iter().map(|line| line.to_string()));
@@ -415,7 +430,7 @@ mod tests {
 
     #[test]
     fn commit_follows_the_verbosity_in_the_store() {
-        let mut store = UiStore::default();
+        let mut store = StreamPlanner::default();
         store.dispatch(UiAction::Resized(60, 24));
         let first = with_read_and_answer(user_session("hello"), "BODY-A", "ANSWER-A");
         let quiet = commit(&mut store, &first);
@@ -432,7 +447,7 @@ mod tests {
 
     #[test]
     fn a_toggle_right_before_the_final_flush_is_measured_first() {
-        let mut store = UiStore::default();
+        let mut store = StreamPlanner::default();
         store.dispatch(UiAction::Resized(60, 24));
         let first = with_read_and_answer(user_session("hello"), "BODY-A", "ANSWER-A");
         commit(&mut store, &first);
@@ -459,7 +474,7 @@ mod tests {
     #[test]
     fn a_resize_right_before_the_final_flush_is_measured_first() {
         let long_answer = "ANSWER-A one two three four five six seven eight nine ten eleven twelve";
-        let mut store = UiStore::default();
+        let mut store = StreamPlanner::default();
         store.dispatch(UiAction::Resized(80, 24));
         let first = with_read_and_answer(user_session("hello"), "BODY-A", long_answer);
         commit(&mut store, &first);
@@ -477,7 +492,7 @@ mod tests {
 
     #[test]
     fn toggling_back_after_a_failed_insert_does_not_skip_new_lines() {
-        let mut store = UiStore::default();
+        let mut store = StreamPlanner::default();
         store.dispatch(UiAction::Resized(60, 24));
         let first = with_read_and_answer(user_session("hello"), "BODY-A", "ANSWER-A");
         commit(&mut store, &first);

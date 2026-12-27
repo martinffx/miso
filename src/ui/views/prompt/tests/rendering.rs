@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn the_footer_and_the_options_stay_visible_at_80_by_24() {
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs(
         "Run shell",
         vec![long_body("a", 60), tab("b", TabState::Open)],
@@ -31,7 +31,7 @@ fn a_long_option_wraps_and_the_selection_scrolls_into_view() {
             description: Some("describes it".into()),
         })
         .collect();
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![tab]);
     panel.arm();
 
@@ -47,7 +47,7 @@ fn a_long_option_wraps_and_the_selection_scrolls_into_view() {
 
 #[test]
 fn the_tab_strip_marks_answered_and_unanswered_tabs() {
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs(
         "chip",
         vec![
@@ -64,7 +64,7 @@ fn the_tab_strip_marks_answered_and_unanswered_tabs() {
 
 #[test]
 fn a_single_tab_shows_its_cell_without_arrows_or_the_call_key() {
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", open(&["only"]));
     let screen = screen(&mut panel, 80, 24);
     assert!(shows(&screen, " □ only"), "{screen:#?}");
@@ -102,7 +102,7 @@ fn buffer(
 
 #[test]
 fn only_the_selected_tab_cell_is_reversed() {
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", open(&["first", "second"]));
     let buf = buffer(&mut panel, 80, 24);
     assert!(
@@ -119,7 +119,7 @@ fn only_the_selected_tab_cell_is_reversed() {
 
 #[test]
 fn many_tabs_show_arrows_and_the_call_key_and_the_footer_is_one_line() {
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", open(&["a", "b"]));
     let screen = screen(&mut panel, 80, 24);
     assert!(shows(&screen, "← "), "{screen:#?}");
@@ -134,7 +134,7 @@ fn many_tabs_show_arrows_and_the_call_key_and_the_footer_is_one_line() {
 
 #[test]
 fn the_chip_is_the_title_of_the_top_rule_and_has_no_row_of_its_own() {
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs("Approve · reviewer", open(&["a"]));
     let screen = screen(&mut panel, 40, 24);
     assert_eq!(
@@ -163,7 +163,7 @@ fn a_long_prose_body_wraps_at_words() {
     tab.body = vec![BodyLine::strong(
         "alpha bravo charlie delta echo foxtrot golf hotel",
     )];
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![tab]);
     let screen = screen(&mut panel, 27, 24);
     let body: Vec<_> = screen
@@ -184,7 +184,7 @@ fn hanging(text: &str, required_lines: usize) -> PromptPanel<&'static str> {
     let mut tab = tab("a", TabState::Open);
     tab.body = vec![BodyLine::strong(text).hanging()];
     tab.required_lines = required_lines;
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![tab]);
     panel
 }
@@ -252,7 +252,7 @@ fn a_required_hanging_line_arms_only_once_its_last_row_was_on_screen() {
 
 #[test]
 fn a_long_description_wraps_at_words_with_the_indent_on_every_row() {
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![described("a")]);
     let screen = screen(&mut panel, 34, 24);
     let at = screen
@@ -269,7 +269,7 @@ fn a_long_description_wraps_at_words_with_the_indent_on_every_row() {
 
 #[test]
 fn options_sit_on_consecutive_rows_with_their_descriptions() {
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![described("a")]);
     let rows = screen(&mut panel, 80, 24);
     let one = rows.iter().position(|r| r.contains("1. one")).unwrap();
@@ -298,7 +298,7 @@ fn a_note_under_a_described_option_is_followed_by_the_next_option() {
     for option in &mut tab.options {
         option.description = Some(format!("about {}", option.label));
     }
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![tab]);
     panel.arm();
     let closed = panel.desired_height(60);
@@ -333,7 +333,7 @@ fn a_three_line_note_takes_three_rows() {
 
 #[test]
 fn body_rows_start_with_the_bar() {
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![tab_with("a", 2, 1)]);
     let screen = screen(&mut panel, 40, 24);
     assert!(screen.iter().any(|row| row == "   │ row 0"), "{screen:#?}");
@@ -342,7 +342,7 @@ fn body_rows_start_with_the_bar() {
 
 #[test]
 fn the_selected_option_is_accent_and_the_others_are_not_bold() {
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", open(&["a"]));
     let buf = buffer(&mut panel, 80, 24);
     let theme = default_theme();
@@ -355,7 +355,7 @@ fn the_selected_option_is_accent_and_the_others_are_not_bold() {
 
 #[test]
 fn spacers_collapse_on_a_short_terminal_while_the_options_stay() {
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", open(&["a"]));
     let tall = screen(&mut panel, 80, 24);
     let blanks = |rows: &[String]| {
@@ -376,7 +376,7 @@ fn spacers_collapse_on_a_short_terminal_while_the_options_stay() {
 
 #[test]
 fn a_rejected_tab_shows_why() {
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs(
         "chip",
         vec![tab("a", TabState::Rejected("could not save".into()))],
@@ -388,7 +388,7 @@ fn a_rejected_tab_shows_why() {
 fn terminal_control_text_is_not_drawn() {
     let mut tab = tab("a", TabState::Open);
     tab.body = vec![BodyLine::strong("ls \u{1b}[31mred")];
-    let mut panel = PromptPanel::new(ActiveTheme::default(), system_clock()).without_dwell();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
     panel.set_tabs("chip", vec![tab]);
     let screen = screen(&mut panel, 80, 24);
     // The drawing layer would drop the escape byte on its own, so the leftover `[31m` is what

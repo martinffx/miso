@@ -1,6 +1,7 @@
 use super::wrap::{wrap_to_width, wrapped_lines};
 use super::{Arming, DETAIL_INDENT, PromptPanel, TabState, Tone};
 use crate::ui::components::text::sanitize_terminal_text;
+use crate::ui::components::theme::colors;
 use ratatui::style::Style;
 use ratatui::{
     Frame,
@@ -73,21 +74,21 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         }
         let mut spans = Vec::new();
         if many {
-            spans.push(Span::styled("← ", self.theme.theme.secondary));
+            spans.push(Span::styled("← ", colors(self.theme).secondary));
         }
         for (index, text) in cells.iter().enumerate().skip(start) {
             if index > start {
                 spans.push(Span::raw(" "));
             }
             let style = if index == selected {
-                self.theme.theme.accent_reversed
+                colors(self.theme).accent_reversed
             } else {
-                self.theme.theme.primary
+                colors(self.theme).primary
             };
             spans.push(Span::styled(text.clone(), style));
         }
         if many {
-            spans.push(Span::styled(" →", self.theme.theme.secondary));
+            spans.push(Span::styled(" →", colors(self.theme).secondary));
         }
         Line::from(spans)
     }
@@ -103,7 +104,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             rows.into_iter()
                 .map(|row| {
                     Line::from(vec![
-                        Span::styled(BAR, self.theme.theme.secondary),
+                        Span::styled(BAR, colors(self.theme).secondary),
                         Span::styled(row, style),
                     ])
                 })
@@ -121,13 +122,13 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                 .split('\n')
                 .flat_map(|logical| wrap_to_width(logical, text_width))
                 .collect();
-            lines.extend(barred(rows, self.theme.theme.secondary));
+            lines.extend(barred(rows, colors(self.theme).secondary));
         }
         let mut required = lines.len();
         let logical_lines = tab.body.iter().flat_map(|line| {
             let style = match line.tone {
-                Tone::Strong => self.theme.theme.primary_bold,
-                Tone::Muted => self.theme.theme.secondary,
+                Tone::Strong => colors(self.theme).primary_bold,
+                Tone::Muted => colors(self.theme).secondary,
             };
             sanitize_terminal_text(&line.text)
                 .split('\n')
@@ -171,9 +172,9 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                 selected_row = lines.len();
             }
             let (style, marker) = if selected {
-                (self.theme.theme.accent_bold, "❯")
+                (colors(self.theme).accent_bold, "❯")
             } else {
-                (self.theme.theme.primary, " ")
+                (colors(self.theme).primary, " ")
             };
             lines.extend(wrapped_lines(
                 &format!("{marker} {}. {}", index + 1, option.label),
@@ -184,7 +185,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                 lines.extend(hanging_lines(
                     description,
                     width,
-                    self.theme.theme.secondary,
+                    colors(self.theme).secondary,
                 ));
             }
             if selected {
@@ -198,7 +199,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                 lines.extend(hanging_lines(
                     &format!("note: {note}"),
                     width,
-                    self.theme.theme.secondary,
+                    colors(self.theme).secondary,
                 ));
             }
         }
@@ -254,7 +255,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     /// The error hung under the open editor, wrapped like a description.
     fn error_lines(&self, width: u16) -> Vec<Line<'static>> {
         match (&self.editor_error, self.editing) {
-            (Some(error), true) => hanging_lines(error, width, self.theme.theme.accent_bold),
+            (Some(error), true) => hanging_lines(error, width, colors(self.theme).accent_bold),
             _ => Vec::new(),
         }
     }
@@ -283,11 +284,11 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let mut block = Block::default()
             .borders(Borders::TOP | Borders::BOTTOM)
             .padding(Padding::horizontal(PANEL_PADDING))
-            .border_style(self.theme.theme.accent_bold);
+            .border_style(colors(self.theme).accent_bold);
         if !self.chip.is_empty() {
             block = block.title(Line::styled(
                 format!("── {} ", sanitize_terminal_text(&self.chip)),
-                self.theme.theme.accent_bold,
+                colors(self.theme).accent_bold,
             ));
         }
         let inner = block.inner(area);
@@ -359,7 +360,8 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             && let Some(banner) = self.selected_tab().and_then(|tab| tab.banner.as_deref())
         {
             frame.render_widget(
-                Paragraph::new(sanitize_terminal_text(banner)).style(self.theme.theme.accent_bold),
+                Paragraph::new(sanitize_terminal_text(banner))
+                    .style(colors(self.theme).accent_bold),
                 row(banner_height),
             );
         }
@@ -390,7 +392,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             let label = label_text.chars().count() as u16;
             if editor.width > indent + label {
                 frame.render_widget(
-                    Paragraph::new(label_text).style(self.theme.theme.secondary),
+                    Paragraph::new(label_text).style(colors(self.theme).secondary),
                     Rect::new(editor.x + indent, editor.y, label, 1),
                 );
                 self.editor.view(
@@ -430,7 +432,7 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         if footer_height > 0 {
             let scrolls = rows(body_total) > body_height;
             frame.render_widget(
-                Paragraph::new(self.footer(shown, scrolls)).style(self.theme.theme.secondary),
+                Paragraph::new(self.footer(shown, scrolls)).style(colors(self.theme).secondary),
                 row(footer_height),
             );
         }

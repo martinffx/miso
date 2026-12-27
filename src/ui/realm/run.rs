@@ -15,12 +15,14 @@ use super::app;
 use super::clipboard::{self, SharedClipboard};
 use super::steps;
 use crate::agent::types::Session;
+use crate::protocol::{SandboxBackend, SandboxStatus};
 #[cfg(test)]
 use crate::ui::components::ActivityProps;
-use crate::ui::components::banner;
+use crate::ui::components::banner::{self, BannerWarning, SandboxNotice};
 use crate::ui::components::exit_summary::ResumableSession;
 use crate::ui::realm::git_probe::ProbeSchedule;
 use crate::ui::realm::herdr_status::{self, ProgramStatus};
+use crate::ui::realm::stream_section::StreamPlanner;
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, RealmApp, UiMsg};
 use crate::ui::store::agent::waits_on_user;
@@ -29,7 +31,7 @@ use crate::ui::store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_tu
 #[cfg(test)]
 use crate::ui::store::turn::{TurnSummary, write_turn};
 use crate::ui::store::ui::{
-    ActiveTheme, DisplayMode, UiAction, display_mode, inspected, list_focus, quit, terminal_size,
+    DisplayMode, UiAction, display_mode, inspected, list_focus, quit, terminal_size,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::views::Composer;
@@ -43,6 +45,7 @@ use crate::ui::views::prompt::{Clock, WallClock};
 use crate::ui::views::status_bar::StatusBar;
 use crate::ui::views::transcript::Transcript;
 use crate::ui::views::trust_prompt::{self, TrustPrompt};
+use miso_core::config::ThemeName;
 use tuirealm::application::PollStrategy;
 
 /// The frame clock: the Tick that draws.
@@ -58,6 +61,8 @@ pub struct Runtime<T: MisoTerminal = RealmTerminal> {
     agent: Shared<AgentStore>,
     /// Shared UI facts; the terminal size is read into it once per frame.
     ui: Shared<UiStore>,
+    /// The Stream Section, committed each frame in Scrollback Mode and drawn by the Stream View.
+    stream: Shared<StreamPlanner>,
     #[cfg(test)]
     publisher: Option<crate::ui::store::test_support::LiveFixture>,
     /// The root the last `observe_session` applied: what each named step compares the new root
@@ -222,7 +227,7 @@ impl<T: MisoTerminal> Runtime<T> {
         };
         self.ui
             .borrow_mut()
-            .dispatch(UiAction::Theme(Box::new(ActiveTheme::named(&theme_name))));
+            .dispatch(UiAction::Theme(ThemeName::parse(&theme_name)));
         self.ui
             .borrow_mut()
             .dispatch(UiAction::SpinnerVerbs(metadata.spinner_verbs.clone()));
@@ -401,7 +406,7 @@ impl<T: MisoTerminal> Runtime<T> {
             return;
         }
         let terminal = self.terminal.as_mut();
-        self.ui
+        self.stream
             .borrow_mut()
             .commit(session, |lines| match terminal {
                 Some(terminal) => terminal.insert_history(lines),
@@ -582,15 +587,24 @@ impl<T: MisoTerminal> Runtime<T> {
 
     fn startup_banner(&self) -> Vec<ratatui::text::Line<'static>> {
         let metadata = &self.selection_metadata;
+        let warnings: Vec<BannerWarning<'_>> = metadata
+            .load_warnings
+            .iter()
+            .map(|warning| BannerWarning {
+                kind: warning.kind,
+                path: &warning.path,
+                message: &warning.message,
+            })
+            .collect();
         banner::lines(
             &metadata.provider_profile,
             &metadata.current_model,
             &metadata.current_working_directory,
             &metadata.current_theme,
             &metadata.skills,
-            &metadata.load_warnings,
-            &banner::SandboxBanner {
-                status: &metadata.sandbox,
+            &banner::BannerProps {
+                warnings: &warnings,
+                sandbox: sandbox_notice(&metadata.sandbox),
                 untrustable: metadata.root_is_untrustable(),
             },
         )
@@ -626,7 +640,7 @@ impl<T: MisoTerminal> Runtime<T> {
         let Some(terminal) = self.terminal.as_mut() else {
             return;
         };
-        self.ui
+        self.stream
             .borrow_mut()
             .flush_stable(&session, |lines| terminal.insert_history(lines));
     }
@@ -653,6 +667,16 @@ impl<T: MisoTerminal> Runtime<T> {
                 .borrow_mut()
                 .dispatch(UiAction::Resized(width, height));
         }
+    }
+}
+
+/// The Sandbox state as the banner draws it.
+fn sandbox_notice(status: &SandboxStatus) -> SandboxNotice<'_> {
+    match status {
+        SandboxStatus::On(SandboxBackend::Seatbelt) => SandboxNotice::On("seatbelt"),
+        SandboxStatus::On(SandboxBackend::Bubblewrap) => SandboxNotice::On("bubblewrap"),
+        SandboxStatus::Unavailable(reason) => SandboxNotice::Unavailable(reason),
+        SandboxStatus::Off => SandboxNotice::Off,
     }
 }
 

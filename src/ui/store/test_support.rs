@@ -2,8 +2,7 @@
 
 use crate::agent::live_session::{LiveSession, StartupSessionMode};
 use crate::agent::types::{
-    AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, Item, RunOutcome,
-    Session, ToolItem, ToolItemStatus, Turn, TurnStatus,
+    AssistantTurn, Item, RunOutcome, Session, ToolItem, ToolItemStatus, Turn, TurnStatus,
 };
 use crate::agent::types::{UserMessage, apply_certain_decider, apply_decider};
 use crate::client::Inbound;
@@ -15,6 +14,7 @@ use crate::session_store::log::Seq;
 use crate::ui::store::AgentStore;
 use crate::ui::store::agent::children_slice;
 use crate::ui::store::agent::remote::fake::FakeConnection;
+pub(crate) use miso_core::test_support::{child_with_outcome, skill_catalog};
 use std::sync::Arc;
 
 /// Rejects a user turn `text` back to the user, leaving it a Pending Restoration.
@@ -278,29 +278,6 @@ impl LiveFixture {
     }
 }
 
-/// A delegated child of `root` running `definition`, settled with `outcome` if given.
-pub(crate) fn child_with_outcome(
-    root: &Session,
-    definition: &str,
-    outcome: Option<RunOutcome>,
-) -> Session {
-    Session::delegated(
-        Default::default(),
-        DelegationMetadata::new(
-            root.id(),
-            "spawn".into(),
-            definition.into(),
-            None,
-            DelegatedAssignment {
-                provenance: AssignmentProvenance::DelegatingAssistant,
-                text: "assignment".into(),
-            },
-            format!("{definition} label"),
-        )
-        .with_outcome(outcome),
-    )
-}
-
 /// A clone of `session` with its delegation outcome replaced, keeping the same session id: the
 /// shape a later published version of the same child arrives in.
 pub(crate) fn with_outcome(session: &Session, outcome: Option<RunOutcome>) -> Session {
@@ -437,24 +414,6 @@ pub(crate) fn approving_child(root: &Session, definition: &str) -> (Session, Vec
         .clone();
     let (session, ids) = approving(1);
     (Session::delegated_from(session, metadata), ids)
-}
-
-/// A Skill catalog discovered from `SKILL.md` packages written under `root`: each is `(name,
-/// extra front matter lines)`, the extra ending in a line break when present.
-pub(crate) fn skill_catalog(
-    root: &std::path::Path,
-    packages: &[(&str, &str)],
-) -> crate::skills::SkillCatalog {
-    for (name, extra) in packages {
-        let package = root.join(".agents/skills").join(name);
-        std::fs::create_dir_all(&package).unwrap();
-        std::fs::write(
-            package.join("SKILL.md"),
-            format!("---\nname: {name}\ndescription: Review code\n{extra}---\nBody"),
-        )
-        .unwrap();
-    }
-    crate::skills::SkillCatalog::discover(None, root, None, &crate::config::ToolLimits::default())
 }
 
 /// The reply to a request that took effect and changed nothing durable, with `outcome`.

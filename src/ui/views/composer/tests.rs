@@ -9,9 +9,8 @@ use tuirealm::state::StateValue;
 use crate::agent::protocol::Action;
 use crate::ui::store::agent::is_awaiting;
 use crate::ui::store::composer::{CursorPlacement, DraftKind};
-use crate::ui::store::ui::{
-    ActiveTheme, PickerKey, PickerRequest, UiAction, pending, picker_keys, picker_open,
-};
+use crate::ui::store::ui::{PickerKey, PickerRequest, UiAction, pending, picker_keys, picker_open};
+use miso_core::config::ThemeName;
 
 /// The Composer's UI Store takes the keymap `[keybinds]` entries of action ID and keys describe.
 fn rebind(composer: &Composer, entries: &[(&str, &str)]) {

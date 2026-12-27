@@ -30,8 +30,13 @@ pub mod shell;
 pub mod shell_permissions;
 pub mod shell_segments;
 pub mod skills;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+pub mod text;
 pub mod todo;
 pub mod tool;
+pub mod turn;
 pub mod types;
+pub mod view_state;
 pub mod workspace;
 pub mod workspace_scope;

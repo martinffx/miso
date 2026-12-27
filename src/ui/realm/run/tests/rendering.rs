@@ -170,8 +170,8 @@ pub(super) fn live_text<T: MisoTerminal>(model: &mut Runtime<T>) -> String {
         model.layout_at(width, height).stream_height
     });
     let tail = crate::ui::components::projection::visible_tail(
-        &model.ui.borrow().live_tail().rendered,
-        model.ui.borrow().live_tail().committed_line_cursor,
+        &model.stream.borrow().live_tail().rendered,
+        model.stream.borrow().live_tail().committed_line_cursor,
         height,
     );
     let text = tail

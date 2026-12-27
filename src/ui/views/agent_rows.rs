@@ -10,8 +10,9 @@ use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{AgentState, ChildrenSlice, child, children_slice};
 use crate::ui::store::screen::{Keys, current};
 use crate::ui::store::turn::{CurrentRun, SessionTurnMemo};
-use crate::ui::store::ui::{inspected, terminal_size, theme};
+use crate::ui::store::ui::{inspected, terminal_size};
 use crate::ui::store::{AgentStore, Shared, UiStore};
+use crate::ui::views::theme;
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
@@ -161,6 +162,8 @@ mod tests {
         AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, ResponseItem, Turn, TurnStatus,
     };
     use crate::ui::components::theme::UiTheme;
+    use crate::ui::components::tool_progress_output;
+    use crate::ui::store::test_support::running_tool_turn;
     use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
     use crate::ui::store::ui::UiAction;
 
@@ -303,5 +306,51 @@ mod tests {
             Arc::ptr_eq(&projection, &again),
             "the child is not reprojected"
         );
+    }
+
+    fn progress(text: &str) -> crate::tool::context::ToolProgress {
+        crate::tool::context::ToolProgress {
+            started_at: None,
+            text: text.into(),
+            data: None,
+        }
+    }
+
+    #[test]
+    fn tool_progress_for_a_running_tool_updates_the_child_without_settling() {
+        let mut fixture = LiveFixture::new();
+        let mut store = fixture.store();
+        store.pin_root();
+        let item_id = Uuid::new_v4();
+        let mut child = child_with_outcome(fixture.live.session(), "general", None);
+        child.turns_mut_for_test().push(running_tool_turn(item_id));
+        let id = child.id();
+        publish_child(&mut fixture, &mut store, child.clone());
+
+        child
+            .live_mut()
+            .set_tool_progress(item_id, progress("output"));
+        assert!(publish_child(&mut fixture, &mut store, child));
+
+        let view = crate::ui::store::agent::child(store.state(), id).unwrap();
+        assert!(view.outcome().is_none());
+        assert!(tool_progress_output(view.session(), None).contains_key(&item_id));
+    }
+
+    #[test]
+    fn tool_progress_for_a_tool_that_is_not_running_is_ignored() {
+        let mut fixture = LiveFixture::new();
+        let mut store = fixture.store();
+        store.pin_root();
+        let mut child = child_with_outcome(fixture.live.session(), "general", None);
+        child
+            .live_mut()
+            .set_tool_progress(Uuid::new_v4(), progress("output"));
+        let id = child.id();
+
+        publish_child(&mut fixture, &mut store, child);
+
+        let view = crate::ui::store::agent::child(store.state(), id).unwrap();
+        assert!(tool_progress_output(view.session(), None).is_empty());
     }
 }

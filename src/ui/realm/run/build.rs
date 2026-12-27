@@ -12,9 +12,10 @@ use crate::ui::components::theme::{UiTheme, name_for};
 use crate::ui::realm::clipboard::{ClipboardWorker, Native, Route};
 use crate::ui::realm::git_probe::ProbeSchedule;
 use crate::ui::realm::interrupt::Interrupter;
+use crate::ui::realm::stream_section::StreamPlanner;
 use crate::ui::realm::terminal::{MisoTerminal, RealmTerminal};
 use crate::ui::realm::types::{Id, RealmApp};
-use crate::ui::store::ui::{ActiveTheme, DisplayMode, UiAction};
+use crate::ui::store::ui::{DisplayMode, UiAction};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::views::activity::ActivityRow;
 use crate::ui::views::agent_rows::AgentRows;
@@ -109,11 +110,7 @@ impl<T: MisoTerminal> Runtime<T> {
         let ui = Shared::<UiStore>::default();
         ui.borrow_mut()
             .dispatch(UiAction::DisplayMode(opts.selection_metadata.display_mode));
-        ui.borrow_mut()
-            .dispatch(UiAction::Theme(Box::new(ActiveTheme {
-                name: theme_name,
-                theme: opts.theme.clone(),
-            })));
+        ui.borrow_mut().dispatch(UiAction::Theme(theme_name));
         ui.borrow_mut().dispatch(UiAction::SpinnerVerbs(
             opts.selection_metadata.spinner_verbs.clone(),
         ));
@@ -123,6 +120,7 @@ impl<T: MisoTerminal> Runtime<T> {
             provider_table: opts.selection_metadata.provider_table.clone(),
             model_names: opts.selection_metadata.model_names.clone(),
         });
+        let stream = Shared::new(StreamPlanner::new(ui.clone()));
         let agent = Shared::new(opts.agent);
         let composer_store =
             Shared::new(ComposerStore::new(opts.selection_metadata.skills.clone()));
@@ -206,6 +204,7 @@ impl<T: MisoTerminal> Runtime<T> {
             terminal: opts.terminal,
             agent,
             ui,
+            stream,
             #[cfg(test)]
             publisher: parts.publisher,
             observed: None,
@@ -269,7 +268,7 @@ impl<T: MisoTerminal> Runtime<T> {
         )?;
         self.app.mount(
             Id::Stream,
-            Box::new(Stream::new(self.ui.clone())),
+            Box::new(Stream::new(self.ui.clone(), self.stream.clone())),
             Vec::new(),
         )?;
         self.app.mount(

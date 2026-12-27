@@ -7,7 +7,7 @@ use crate::identity::same_by_eq;
 use crate::ui::components::text::SafeText;
 use crate::ui::components::theme::UiTheme;
 use crate::ui::components::thinking_indicator::{Working, live_activity_status};
-use crate::ui::store::turn::TurnSummary;
+use miso_core::turn::TurnSummary;
 use ratatui::style::Style;
 
 /// What the UI is busy with, derived from the turn and any pending submission.

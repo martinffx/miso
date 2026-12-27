@@ -6,8 +6,9 @@ use crate::agent::types::{apply_certain_decider, apply_decider, apply_start_assi
 use crate::ui::realm::interrupt::Interrupter;
 use crate::ui::store::agent::prompt_head;
 use crate::ui::store::test_support::LiveFixture;
-use crate::ui::store::ui::{ActiveTheme, UiAction};
+use crate::ui::store::ui::UiAction;
 use crate::ui::views::prompt::test_support::{self, shows};
+use miso_core::config::ThemeName;
 use std::collections::BTreeMap;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
@@ -656,6 +657,6 @@ fn it_restyles_when_the_ui_store_theme_moves() {
     asking
         .ui
         .borrow_mut()
-        .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("dracula"))));
+        .dispatch(UiAction::Theme(ThemeName::Dracula));
     assert_ne!(before, styled(&mut asking.prompt));
 }

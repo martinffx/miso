@@ -36,7 +36,7 @@ The Store of the drafts the user is writing: for each agent (main and each Subag
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Views share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart) and whether it has a selection or is in Select Mode or Find, how the last copy ended, the display mode, what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It also holds the Stream Section, which the Runtime commits each frame in Scrollback Mode. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or a View. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Views share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart) and whether it has a selection or is in Select Mode or Find, how the last copy ended, the display mode, the active Theme Name, what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It holds no colours: those are resolved from the Theme Name where they are drawn. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or a View. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -52,7 +52,7 @@ One named part of a Frame that applies one slice of the Replica, or of the repli
 _Avoid_: Effect, reconcile, sync.
 
 **Runtime**:
-What owns the terminal, the Views' application, the Store handles, the clock and the Frame loop. Each Frame it reads the terminal size and what the Daemon sent since the last Frame, has the Agent Store pin the root Session, runs the Frame Steps, derives the Screen and sets focus, in Scrollback Mode commits the Stream Section to scrollback, and draws through the App View. It holds no UI state: that lives in the Stores and the Views.
+What owns the terminal, the Views' application, the Store handles, the Stream Section, the clock and the Frame loop. Each Frame it reads the terminal size and what the Daemon sent since the last Frame, has the Agent Store pin the root Session, runs the Frame Steps, derives the Screen and sets focus, in Scrollback Mode commits the Stream Section to scrollback, and draws through the App View. It holds no UI state: that lives in the Stores and the Views.
 _Avoid_: Model, App, controller.
 
 **App View**:

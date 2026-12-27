@@ -1,5 +1,8 @@
 use std::ops::Range;
 
+pub(crate) use miso_core::text::one_line;
+pub use miso_core::text::sanitize_terminal_text;
+
 /// Terminal rows `lines` take when drawn word-wrapped in `width` columns, exactly as a
 /// `Paragraph` with `Wrap { trim: false }` lays them out (so wide characters and word breaks are
 /// counted, unlike a character count).
@@ -11,48 +14,6 @@ pub fn wrapped_rows(lines: &[ratatui::text::Line<'static>], width: u16) -> u16 {
         .wrap(ratatui::widgets::Wrap { trim: false })
         .line_count(width.max(1));
     u16::try_from(rows).unwrap_or(u16::MAX)
-}
-
-/// Return text that is safe to render into a terminal as plain text.
-///
-/// LLM/provider output is untrusted display data. Strip terminal escape/control
-/// sequences rather than letting them reach the terminal emulator.
-pub fn sanitize_terminal_text(input: &str) -> String {
-    let mut output = String::with_capacity(input.len());
-    let mut chars = input.chars().peekable();
-    let mut column = 0usize;
-
-    while let Some(ch) = chars.next() {
-        if ch == '\u{1b}' {
-            strip_escape_sequence(&mut chars);
-            continue;
-        }
-
-        if ch == '\n' {
-            output.push(ch);
-            column = 0;
-        } else if ch == '\t' {
-            let spaces = 4 - (column % 4);
-            output.push_str(&" ".repeat(spaces));
-            column += spaces;
-        } else if !ch.is_control() {
-            output.push(ch);
-            column += if ch.is_ascii() {
-                1
-            } else {
-                unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0)
-            };
-        }
-    }
-
-    output
-}
-
-/// `text` as one safe line: no escapes, controls or line breaks.
-///
-/// Sanitizing expands tabs and drops the other control characters, so only `\n` can remain.
-pub(crate) fn one_line(text: &str) -> String {
-    sanitize_terminal_text(text).replace('\n', " ")
 }
 
 /// Text from a server, the model or a rule on one line: cleaned, with a newline shown as `\n`, so
@@ -104,33 +65,6 @@ impl From<SafeText> for String {
 impl AsRef<str> for SafeText {
     fn as_ref(&self) -> &str {
         &self.0
-    }
-}
-
-fn strip_escape_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    match chars.next() {
-        Some('[') => strip_until_csi_final(chars),
-        Some(']') => strip_until_osc_terminator(chars),
-        Some(_) | None => {}
-    }
-}
-
-fn strip_until_csi_final(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    for ch in chars.by_ref() {
-        if ('\u{40}'..='\u{7e}').contains(&ch) {
-            break;
-        }
-    }
-}
-
-fn strip_until_osc_terminator(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
-    while let Some(ch) = chars.next() {
-        if ch == '\u{7}' {
-            break;
-        }
-        if ch == '\u{1b}' && chars.next_if_eq(&'\\').is_some() {
-            break;
-        }
     }
 }
 

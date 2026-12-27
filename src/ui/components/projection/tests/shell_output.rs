@@ -104,7 +104,7 @@ fn restored_shell_result_renders_like_the_persisted_session() {
             r#"{"command":"false","timeout_ms":50}"#,
             ToolItemStatus::Completed,
             Some(crate::tool::ToolResult::from_execution(
-                crate::agent::tools::shell::shell_execution_result(ShellResult::completed(
+                miso_core::shell::shell_execution_result(ShellResult::completed(
                     "hidden",
                     "also hidden",
                     Some(1),

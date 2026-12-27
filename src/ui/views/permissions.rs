@@ -14,8 +14,9 @@ use crate::ui::components::{
 };
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::yolo;
-use crate::ui::store::ui::{UiAction, permissions_opens, theme};
+use crate::ui::store::ui::{UiAction, permissions_opens};
 use crate::ui::store::{AgentStore, Shared, UiStore};
+use crate::ui::views::theme;
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};

@@ -1,0 +1,104 @@
+//! Plain values the UI's stores and drawing code both read.
+
+use crate::types::{ItemId, TurnId};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// How much of each tool card and delegated result is drawn. Applied at draw time only:
+/// projection yields the same blocks in both modes, so a `CommitBoundary` names the same block
+/// whichever is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Verbosity {
+    /// Tool cards and delegated results show their header line only.
+    #[default]
+    Quiet,
+    /// Tool cards and delegated results also show their body.
+    Verbose,
+}
+
+pub const EXIT_CONFIRMATION_WINDOW: Duration = Duration::from_millis(1500);
+
+/// The window after a first Ctrl-C on an idle, empty Composer in which a
+/// second Ctrl-C quits. It is armed on one draft: any other draft cancels it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ExitConfirmation {
+    #[default]
+    Disarmed,
+    Armed {
+        until: Instant,
+        draft: Arc<str>,
+    },
+}
+
+impl ExitConfirmation {
+    pub fn arm(&mut self, now: Instant, draft: Arc<str>) {
+        *self = Self::Armed {
+            until: now + EXIT_CONFIRMATION_WINDOW,
+            draft,
+        };
+    }
+
+    /// Armed at `now` and `draft` is the very draft it was armed on.
+    pub fn is_armed_on(&self, now: Instant, draft: &Arc<str>) -> bool {
+        matches!(self, Self::Armed { until, draft: armed_on }
+            if now < *until && Arc::ptr_eq(armed_on, draft))
+    }
+}
+
+/// How a copy ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CopyOutcome {
+    /// The system's clipboard has the text.
+    Copied,
+    /// Only the terminal, or tmux, was given it, and neither says whether it took it.
+    SentToTerminal,
+    /// Nothing was given the text, for this reason.
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Position {
+    /// The newest rows show, and new output moves the view.
+    #[default]
+    Latest,
+    /// The text at the anchor stays at the top, whatever arrives.
+    Reading(Anchor),
+}
+
+/// The text at the top of a view, named so that it is found again after the Session or the width
+/// changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Anchor {
+    pub entry: EntryKey,
+    pub turn_index: usize,
+    /// Whether delivery could still move the entry behind later turns.
+    pub movable: bool,
+    pub place: Place,
+    /// The entry after it, held instead if this one moves away or is gone.
+    pub next: Option<EntryKey>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EntryKey {
+    /// The startup banner, the root's first entry.
+    Banner,
+    /// A Subagent's Delegated Assignment.
+    Assignment,
+    Turn {
+        turn: TurnId,
+        /// The block's first Item; `None` for a block that stands for its whole turn.
+        item: Option<ItemId>,
+    },
+    /// A Subagent's error.
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// The blank row above the entry.
+    Above,
+    /// A character of one of the entry's lines: lines cut to the width change length with it, so
+    /// an offset into the whole entry would slide. Not a byte, because a running thought's pulse
+    /// changes the line's bytes but not its characters.
+    Text { line: usize, character: usize },
+}

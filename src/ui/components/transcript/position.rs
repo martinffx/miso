@@ -6,57 +6,11 @@
 //! offset into all of it. History pages, snapshots, find and disclosure are left out.
 
 use super::text::TextLayout;
-use crate::agent::types::{ItemId, TurnId};
 use crate::ui::components::projection::separator_rows;
 use ratatui::text::Line;
 use std::sync::Arc;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Position {
-    /// The newest rows show, and new output moves the view.
-    #[default]
-    Latest,
-    /// The text at the anchor stays at the top, whatever arrives.
-    Reading(Anchor),
-}
-
-/// The text at the top of a view, named so that it is found again after the Session or the width
-/// changes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Anchor {
-    entry: EntryKey,
-    turn_index: usize,
-    /// Whether delivery could still move the entry behind later turns.
-    movable: bool,
-    place: Place,
-    /// The entry after it, held instead if this one moves away or is gone.
-    next: Option<EntryKey>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum EntryKey {
-    /// The startup banner, the root's first entry.
-    Banner,
-    /// A Subagent's Delegated Assignment.
-    Assignment,
-    Turn {
-        turn: TurnId,
-        /// The block's first Item; `None` for a block that stands for its whole turn.
-        item: Option<ItemId>,
-    },
-    /// A Subagent's error.
-    Error,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Place {
-    /// The blank row above the entry.
-    Above,
-    /// A character of one of the entry's lines: lines cut to the width change length with it, so
-    /// an offset into the whole entry would slide. Not a byte, because a running thought's pulse
-    /// changes the line's bytes but not its characters.
-    Text { line: usize, character: usize },
-}
+pub(crate) use miso_core::view_state::{Anchor, EntryKey, Place, Position};
 
 /// One block of the transcript, laid out.
 pub(super) struct Entry {

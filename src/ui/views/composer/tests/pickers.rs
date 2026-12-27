@@ -361,7 +361,7 @@ fn theme_change_preserves_slash_picker_start_detection() {
     composer
         .ui
         .borrow_mut()
-        .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("catppuccin"))));
+        .dispatch(UiAction::Theme(ThemeName::Catppuccin));
     render_composer_buffer(&mut composer, 20, 3);
 
     assert_eq!(composer.on(&key(Key::Char('/'))), None);

@@ -12,7 +12,7 @@ fn a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged() {
     let root_id = harness.root(root.clone());
     let child_id = harness.child(root_id, viewport_child(&root, "Reviewer"));
     let inserted_before = inserted_text(&harness.model);
-    let rendered_before = harness.model.ui.borrow().live_tail().rendered;
+    let rendered_before = harness.model.stream.borrow().live_tail().rendered;
     let live_before = live_text(&mut harness.model);
 
     harness.model.child_says(child_id, "child output");
@@ -20,7 +20,7 @@ fn a_child_only_publish_inserts_nothing_and_leaves_the_root_frame_unchanged() {
     assert_eq!(inserted_text(&harness.model), inserted_before);
     assert!(Arc::ptr_eq(
         &rendered_before,
-        &harness.model.ui.borrow().live_tail().rendered
+        &harness.model.stream.borrow().live_tail().rendered
     ));
     assert_eq!(live_text(&mut harness.model), live_before);
 }
@@ -48,7 +48,7 @@ fn a_child_only_publish_does_not_re_plan_or_re_cut_the_root_stream_section() {
     let child = viewport_child(&root, "general");
     model.publish_child(child.clone());
     let before = frame_text(&mut model);
-    let rendered = model.ui.borrow().live_tail().rendered;
+    let rendered = model.stream.borrow().live_tail().rendered;
     let tail = stream_tail(&mut model);
 
     model.child_says(child.id(), "distinctive marker text");
@@ -57,7 +57,7 @@ fn a_child_only_publish_does_not_re_plan_or_re_cut_the_root_stream_section() {
     assert!(after.contains("distinctive marker text"), "{after}");
     assert!(Arc::ptr_eq(
         &rendered,
-        &model.ui.borrow().live_tail().rendered
+        &model.stream.borrow().live_tail().rendered
     ));
     assert!(
         Arc::ptr_eq(&stream_tail(&mut model), &tail),
@@ -174,7 +174,7 @@ fn a_theme_change_re_renders_the_stream_section_without_committing_it_again() {
         .push(assistant_turn("typing", TurnStatus::Streaming));
     model.publish(session);
     let inserted_before = inserted_text(&model);
-    let rendered_before = model.ui.borrow().live_tail().rendered;
+    let rendered_before = model.stream.borrow().live_tail().rendered;
     assert!(inserted_before.contains("done"));
 
     model.apply_theme("catppuccin");
@@ -182,7 +182,7 @@ fn a_theme_change_re_renders_the_stream_section_without_committing_it_again() {
 
     assert!(!Arc::ptr_eq(
         &rendered_before,
-        &model.ui.borrow().live_tail().rendered
+        &model.stream.borrow().live_tail().rendered
     ));
     assert_eq!(inserted_text(&model), inserted_before);
 }
@@ -199,19 +199,19 @@ fn view_does_not_replan_the_stream_section() {
         .turns_mut_for_test()
         .push(assistant_turn("hello", TurnStatus::Streaming));
     model.publish(session);
-    let rendered = model.ui.borrow().live_tail().rendered;
+    let rendered = model.stream.borrow().live_tail().rendered;
 
     model.terminal.as_mut().unwrap().width = 30;
     model.read_terminal_size();
     model.view().unwrap();
     assert!(Arc::ptr_eq(
         &rendered,
-        &model.ui.borrow().live_tail().rendered
+        &model.stream.borrow().live_tail().rendered
     ));
 
     model.prepare_frame();
     assert!(!Arc::ptr_eq(
         &rendered,
-        &model.ui.borrow().live_tail().rendered
+        &model.stream.borrow().live_tail().rendered
     ));
 }

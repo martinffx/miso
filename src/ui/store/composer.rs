@@ -9,8 +9,8 @@ use uuid::Uuid;
 
 use crate::command::registry::{SkillLookup, skill_named_by};
 use crate::skills::SkillCatalog;
-use crate::ui::components::text::one_line;
 use history::ComposerHistory;
+use miso_core::text::one_line;
 
 mod history;
 

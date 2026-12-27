@@ -10,8 +10,8 @@ use crate::ui::realm::submit::send_submission;
 use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::test_support::{LiveFixture, child_with_outcome, publish_child};
 use crate::ui::store::turn::{SessionTurnMemo, TurnSummary, shown_turn};
-use crate::ui::store::ui::ActiveTheme;
 use crate::ui::store::ui::{inspected, modal_picker_open};
+use miso_core::config::ThemeName;
 use std::collections::BTreeMap;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
@@ -62,7 +62,7 @@ impl Fixture {
     }
 
     fn theme_name(&self) -> &'static str {
-        self.ui.borrow().select(|ui| ui.theme.name)
+        self.ui.borrow().select(|ui| ui.theme.as_str())
     }
 
     fn turn_summary(&self) -> TurnSummary {
@@ -886,7 +886,7 @@ fn the_models_list_the_sessions_provider_and_the_themes_mark_the_one_in_force() 
     fixture
         .ui
         .borrow_mut()
-        .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("catppuccin"))));
+        .dispatch(UiAction::Theme(ThemeName::Catppuccin));
     fixture.asks_for(PickerKind::Themes);
     let row = current_row(&fixture.drawn());
     assert!(row.contains("Catppuccin Mocha theme"), "{row}");

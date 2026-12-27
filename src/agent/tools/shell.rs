@@ -201,20 +201,7 @@ impl Tool for ShellTool {
     }
 }
 
-pub(crate) fn shell_execution_result(result: ShellResult) -> Result<ToolOutput, ToolError> {
-    let data = Some(Box::new(json!(result)));
-    match result {
-        ShellResult::Completed { .. } => Ok(ToolOutput {
-            data,
-            ..ToolOutput::default()
-        }),
-        ShellResult::Interrupted { .. } => Err(ToolError::interrupted(ToolOutput {
-            data,
-            ..ToolOutput::default()
-        })),
-        ShellResult::Error { code, message } => Err(ToolError::failure(code.to_string(), message)),
-    }
-}
+pub(crate) use miso_core::shell::shell_execution_result;
 
 mod output;
 pub(crate) use output::ShellOutputSink;

@@ -1,16 +1,14 @@
 //! Pure agent-header helpers the views and the projection share: the status badge, the header
 //! line of a delegated result, and the thinking-tick decision.
 
-use std::sync::Arc;
-
-use crate::agent::types::{AgentColor, Item, ReasoningItemStatus, RunOutcome, Session, Turn};
+use crate::agent::types::{AgentColor, RunOutcome, Session};
 use crate::ui::components::Memo;
 use crate::ui::components::projection::{
     Content, Fill, LogicalLine, RenderedSession, truncate_to_display_width,
 };
 use crate::ui::components::text::one_line;
 use crate::ui::components::theme::UiTheme;
-use crate::ui::store::turn::SessionTurns;
+use miso_core::turn::{SessionTurns, turns_need_tick_reprojection};
 use ratatui::{
     style::{Color, Style},
     text::{Line, Span},
@@ -38,20 +36,6 @@ pub(crate) fn last_non_blank_lines(rendered: &RenderedSession, count: usize) -> 
 /// across idle ticks.
 pub(crate) fn session_needs_tick_reprojection(session: &Session) -> bool {
     turns_need_tick_reprojection(session.turns())
-}
-
-pub(crate) fn turns_need_tick_reprojection(turns: &imbl::Vector<Arc<Turn>>) -> bool {
-    turns.iter().any(|turn| match &**turn {
-        Turn::Assistant(assistant) => assistant.items().iter().any(|item| {
-            matches!(
-                &**item,
-                Item::Reasoning(thinking) if thinking.status() == ReasoningItemStatus::Running
-            )
-        }),
-        Turn::User(_) | Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
-            false
-        }
-    })
 }
 
 /// Whether the root Session needs the thinking tick, scanned once per turns vector rather than
@@ -229,6 +213,7 @@ pub(crate) fn final_line(
 mod tests {
     use super::*;
     use crate::agent::types::{AssistantTurn, TurnStatus};
+    use crate::agent::types::{Item, ReasoningItemStatus, Turn};
 
     fn timestamp() -> chrono::DateTime<chrono::Utc> {
         chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap()

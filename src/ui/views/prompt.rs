@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use super::text_editor::TextEditor;
 use crate::keymap::Keymap;
-use crate::ui::store::ui::ActiveTheme;
+use crate::ui::components::theme::colors;
+use miso_core::config::ThemeName;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute};
 
@@ -171,7 +172,7 @@ pub(crate) struct PromptPanel<K> {
     clock: Clock,
     dwell: Duration,
     /// The theme the panel is styled to; a follow compares names, not themes.
-    theme: ActiveTheme,
+    theme: ThemeName,
     body_list: ScrollList,
     option_list: ScrollList,
     chip: String,
@@ -199,13 +200,13 @@ pub(crate) struct PromptPanel<K> {
 }
 
 impl<K: Copy + Eq + Hash> PromptPanel<K> {
-    pub(crate) fn new(theme: ActiveTheme, clock: Clock) -> Self {
+    pub(crate) fn new(theme: ThemeName, clock: Clock) -> Self {
         Self {
             clock,
             dwell: DWELL,
             body_list: ScrollList::default(),
             option_list: ScrollList::default(),
-            editor: TextEditor::new(theme.theme.clone()),
+            editor: TextEditor::new(colors(theme).clone()),
             keymap: Arc::default(),
             theme,
             chip: String::new(),
@@ -294,15 +295,15 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     }
 
     /// Restyles the panel to the `active` theme when its name is not the one it has; a no-op otherwise.
-    pub(crate) fn follow_theme(&mut self, active: ActiveTheme) {
-        if self.theme.name != active.name {
+    pub(crate) fn follow_theme(&mut self, active: ThemeName) {
+        if self.theme != active {
             self.set_theme(active);
         }
     }
 
     /// Restyles the panel and its note editor. Drafts are kept.
-    fn set_theme(&mut self, theme: ActiveTheme) {
-        self.editor = TextEditor::new(theme.theme.clone()).with_keymap(self.keymap.clone());
+    fn set_theme(&mut self, theme: ThemeName) {
+        self.editor = TextEditor::new(colors(theme).clone()).with_keymap(self.keymap.clone());
         self.theme = theme;
         self.load_note();
         self.body_list.invalidate();
