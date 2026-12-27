@@ -42,9 +42,20 @@ const SAVING: &str = "Saving…";
 /// A failed save, as the Session publishes it.
 type SaveError = Arc<(SettingKey, String)>;
 
-/// The save error published when an answer was sent: only a different one is this save's.
-struct Sent {
-    before: Option<SaveError>,
+/// How the save of the answer sent went, until the next answer.
+enum Attempt {
+    /// Sent; `before` is the save error published when it was sent, so only a different one is
+    /// this save's.
+    Sent {
+        decision: ProjectServerDecision,
+        before: Option<SaveError>,
+    },
+    /// The published config shows the answer, so a later failure is another save's. The prompt
+    /// closes once the published summary shows it too.
+    Saved,
+    /// Failed with this message, kept whatever the config publishes later: another Session's save
+    /// clears the config's error, and that does not save this answer.
+    Failed(String),
 }
 
 /// What the tab was last built from, so an unchanged view rebuilds nothing.
@@ -101,7 +112,7 @@ pub struct ProjectServersPrompt {
     home: Option<PathBuf>,
     /// How many openings from closed it has started afresh for.
     opens_seen: u64,
-    sent: Option<Sent>,
+    sent: Option<Attempt>,
     shown: Option<Shown>,
 }
 
@@ -137,19 +148,44 @@ impl ProjectServersPrompt {
             .and_then(|config| config.save_error.clone())
     }
 
+    /// Keeps how the answer's save went once published, so what other Sessions save later changes
+    /// nothing: a success clears the config's error, and a failure sets it for every Session.
+    fn follow_save(&mut self) {
+        if let Some(outcome) = self.outcome() {
+            self.sent = Some(outcome);
+        }
+    }
+
+    /// The decision for this root in the Saved Defaults the Session publishes.
+    fn saved_decision(&self) -> Option<ProjectServerDecision> {
+        let agent = self.agent.borrow();
+        let standing = trust_prompt::standing(&agent, &self.root, self.home.as_deref());
+        let config = agent
+            .select(|session| session.live().config().cloned())
+            .flatten()?;
+        config.saved.project_servers.get(standing.key()?).copied()
+    }
+
+    /// How the save of the answer sent went, once the published config says.
+    // ponytail: another Session's failure that lands before this save's outcome is taken for ours,
+    // as both prompts' settings share a key; an id on the save's outcome would tell them apart.
+    fn outcome(&self) -> Option<Attempt> {
+        let Some(Attempt::Sent { decision, before }) = &self.sent else {
+            return None;
+        };
+        if self.saved_decision() == Some(*decision) {
+            return Some(Attempt::Saved);
+        }
+        let error = self.save_error()?;
+        let fresh = before.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &error));
+        (fresh && error.0 == SettingKey::ProjectTrust).then(|| Attempt::Failed(error.1.clone()))
+    }
+
     /// What the banner says: a save of this answer that failed, else where the answer stands.
     fn banner(&self) -> Option<String> {
-        let sent = self.sent.as_ref()?;
-        let failed = self.save_error().filter(|error| {
-            error.0 == SettingKey::ProjectTrust
-                && sent
-                    .before
-                    .as_ref()
-                    .is_none_or(|old| !Arc::ptr_eq(old, error))
-        });
-        Some(match failed {
-            Some(error) => format!("Not saved: {}", error.1),
-            None => SAVING.to_owned(),
+        Some(match self.sent.as_ref()? {
+            Attempt::Sent { .. } | Attempt::Saved => SAVING.to_owned(),
+            Attempt::Failed(message) => format!("Not saved: {message}"),
         })
     }
 
@@ -164,9 +200,13 @@ impl ProjectServersPrompt {
             self.shown = None;
             self.panel.clear();
         }
-        let view = Shown {
-            summary: project_servers(&self.agent.borrow()),
-            banner: self.banner(),
+        let view = {
+            let summary = project_servers(&self.agent.borrow());
+            self.follow_save();
+            Shown {
+                summary,
+                banner: self.banner(),
+            }
         };
         if self.shown.as_ref() != Some(&view) {
             self.rebuild(&view);
@@ -235,7 +275,11 @@ impl ProjectServersPrompt {
         let before = self.save_error();
         let home = self.home.as_deref();
         if send_answer(&self.agent, &self.root, home, summary.hash, answer) {
-            self.sent = Some(Sent { before });
+            let decision = ProjectServerDecision {
+                answer,
+                hash: summary.hash,
+            };
+            self.sent = Some(Attempt::Sent { decision, before });
             self.sync();
         }
     }

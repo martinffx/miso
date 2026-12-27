@@ -439,6 +439,65 @@ fn a_failed_dont_start_save_shows_its_error_and_can_be_sent_again() {
 }
 
 #[test]
+fn a_shown_failure_stays_when_a_later_save_clears_the_configs_error() {
+    let mut rig = rig(docs(), Setup::default());
+    rig.tap(Key::Enter);
+    assert_eq!(rig.sent().len(), 1);
+    rig.publish(rig.save_error("Disk full"));
+    assert!(shows(&rig.draw(), "Not saved: Disk full"));
+
+    // Another Session saves, so the config this prompt reads no longer carries the error.
+    let cleared = {
+        let mut config = (*rig
+            .prompt
+            .agent
+            .borrow()
+            .select(|session| session.live().config().cloned())
+            .flatten()
+            .unwrap())
+        .clone();
+        config.save_error = None;
+        LiveChange::Config(Arc::new(config))
+    };
+    rig.publish(cleared);
+
+    let screen = rig.draw();
+    assert!(shows(&screen, "Not saved: Disk full"), "{screen:#?}");
+    assert!(!shows(&screen, "Saving"), "{screen:#?}");
+
+    // The next answer clears the old failure until that save fails too.
+    rig.tap(Key::Enter);
+    let screen = rig.draw();
+    assert!(!shows(&screen, "Not saved"), "{screen:#?}");
+    assert!(shows(&screen, "Saving"), "{screen:#?}");
+}
+
+/// The Trust Prompt's decision shares the settings key, so its failure reaches this prompt too.
+#[test]
+fn a_failure_after_the_answer_was_saved_is_not_this_prompts() {
+    let mut rig = rig(docs(), Setup::default());
+    rig.tap(Key::Enter);
+    let LiveChange::Config(failed) = rig.save_error("unrelated") else {
+        unreachable!()
+    };
+    let mut config = (*failed).clone();
+    let mut saved = (*config.saved).clone();
+    saved.project_servers.insert(
+        TrustKey::new(Path::new(ROOT)).unwrap(),
+        ProjectServerDecision {
+            answer: ServerAnswer::Approved,
+            hash: docs().hash,
+        },
+    );
+    config.saved = Arc::new(saved);
+    rig.publish(LiveChange::Config(Arc::new(config)));
+
+    let screen = rig.draw();
+    assert!(!shows(&screen, "Not saved"), "{screen:#?}");
+    assert!(shows(&screen, "Saving"), "{screen:#?}");
+}
+
+#[test]
 fn many_servers_scroll_and_enter_waits_until_all_of_them_were_on_screen() {
     let servers = (0..30)
         .map(|n| server(&format!("s{n}"), command("run", &[]), &[], &[]))
