@@ -162,7 +162,7 @@ pub struct ShellApproval {
     /// Set on an Unsandboxed Request: why the model asked to leave the Sandbox.
     /// Boxed so the approval does not widen every `Item::Tool`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub justification: Option<Box<crate::agent::shell::Justification>>,
+    pub justification: Option<Box<crate::miso_core::shell::Justification>>,
 }
 
 impl ShellApproval {
@@ -222,7 +222,7 @@ pub enum ToolOrigin {
 }
 
 pub struct ToolContext {
-    pub(super) origin: ToolOrigin,
+    pub(crate) origin: ToolOrigin,
     pub item_id: Uuid,
     pub(crate) cancellation: ToolCancellation,
     requests: mpsc::Sender<GateMessage>,
@@ -326,7 +326,7 @@ impl ToolContext {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tool::protocol::{ToolError, ToolOutput, ToolResult, ToolStatus};
+    use crate::miso_core::tool::protocol::{ToolError, ToolOutput, ToolResult, ToolStatus};
     use serde_json::json;
     use std::num::NonZeroUsize;
 

@@ -21,6 +21,7 @@ pub mod instructions;
 pub mod keymap;
 pub mod logging;
 pub mod mcp;
+mod miso_core;
 pub mod model_catalog;
 pub mod project;
 pub mod prompt;

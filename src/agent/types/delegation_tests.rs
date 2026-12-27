@@ -293,10 +293,10 @@ fn parked_on_shell_approval(session: &mut Session) {
     apply_decider(session, |s| {
         s.prepare_provider_tool(
             id,
-            crate::tool::GateRequest {
+            crate::miso_core::tool::GateRequest {
                 arguments: serde_json::json!({"command": "pwd"}),
-                approval: Some(crate::tool::ApprovalRequest {
-                    subject: crate::tool::ApprovalSubject::Other,
+                approval: Some(crate::miso_core::tool::ApprovalRequest {
+                    subject: crate::miso_core::tool::ApprovalSubject::Other,
                     title: "Run shell command".into(),
                     details: serde_json::json!({}),
                 }),
@@ -359,12 +359,12 @@ fn an_unsettled_child_holds_its_parent_unless_it_is_parked() {
 
 fn call(input: u64, output: u64) -> CallUsage {
     CallUsage {
-        tokens: crate::provider::types::TokenCounts {
+        tokens: crate::miso_core::provider::types::TokenCounts {
             input,
             cached: 0,
             output,
         },
-        cost: CallCost::Billed(crate::provider::types::MicroUsd(input * 10)),
+        cost: CallCost::Billed(crate::miso_core::provider::types::MicroUsd(input * 10)),
         context: ContextFill {
             used: input,
             window: None,
@@ -420,7 +420,7 @@ fn two_assignments_give_two_delegated_results_with_usage_counted_once() {
     assert_eq!(parent.usage().tokens.output, 15);
     assert_eq!(
         parent.usage().cost,
-        crate::provider::types::MicroUsd(1_500),
+        crate::miso_core::provider::types::MicroUsd(1_500),
         "each Assignment's cost is absorbed once, not the running total again"
     );
 }

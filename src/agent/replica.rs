@@ -4,10 +4,10 @@
 //! overlay its own state on its Replica (a Remote adds stored settings, child copies and local
 //! errors); the Replica itself tracks only the followed Session.
 
-use crate::agent::live_session::attach::SessionUpdate;
 use crate::agent::types::Session;
 use crate::agent::types::event::ApplyError;
-use crate::session_store::log::Seq;
+use crate::miso_core::session_log::Seq;
+use crate::miso_core::session_log::SessionUpdate;
 
 /// An update did not fold, so the Replica is no longer the Session it follows: the follower
 /// attaches again for a Snapshot. The Replica is left as it was.

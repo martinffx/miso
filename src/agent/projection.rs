@@ -1,14 +1,15 @@
 use crate::config::{ProviderId, ToolLimits};
 use std::collections::{HashMap, HashSet};
 
-use crate::agent::file_reference::normalize_path;
 use crate::agent::types::{
     AssistantTurn, InterruptCause, Item, ResultDeliveryState, Session, ToolItem, ToolItemStatus,
     ToolKind, Turn, TurnStatus, UserTurnStatus,
 };
 use crate::instructions::InstructionSet;
+use crate::miso_core::file_path::normalize_path;
+use crate::miso_core::tool::{ReadArguments, ToolDefinition};
 use crate::prompt::{PromptMode, SystemContext};
-use crate::tool::{ReadArguments, ToolDefinition, ToolRegistry};
+use crate::tool::ToolRegistry;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptTurn {
@@ -505,7 +506,7 @@ fn projected_skill_output(
     if tool.kind() != ToolKind::Skill || tool.status() != ToolItemStatus::Completed {
         return original;
     }
-    let Some(crate::tool::ToolResult::Completed { output }) = tool.result() else {
+    let Some(crate::miso_core::tool::ToolResult::Completed { output }) = tool.result() else {
         return original;
     };
     let Some(data) = output.data.as_ref() else {
@@ -528,7 +529,7 @@ fn projected_skill_output(
     let mut reference_output = output.clone();
     reference_output.text =
         "Use the previously loaded instructions for this skill; the body is unchanged.".into();
-    crate::tool::ToolResult::Completed {
+    crate::miso_core::tool::ToolResult::Completed {
         output: reference_output,
     }
     .model_content()

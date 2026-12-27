@@ -3,9 +3,10 @@
 //! client attaches while the loop that owns the Live Session is busy or suspended.
 
 use super::{LiveSession, lock};
-use crate::agent::types::event::{DraftDelta, DraftUpdate, LiveDelta};
-use crate::agent::types::{LiveChange, Session};
+use crate::agent::types::Session;
+use crate::agent::types::event::{DraftDelta, DraftUpdate};
 use crate::identity::Same;
+pub(crate) use crate::miso_core::session_log::SessionUpdate;
 use crate::session_store::log::{LogError, LogFlusher, LogLine, Seq, SessionLog, read_log};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -219,18 +220,6 @@ pub(crate) enum Start {
     /// The lines after the client's last seq, in order; empty when it is up to date. Streaming
     /// state is not in lines: it arrives as deltas from here on.
     Events(Vec<LogLine>),
-}
-
-/// What a followed Live Session sends.
-#[derive(Debug, Clone)]
-pub(crate) enum SessionUpdate {
-    /// One written batch, numbered, in seq order. It may be only part of a commit, split around draft
-    /// deltas at decider boundaries; only the last chunk carries `end`.
-    Committed(Vec<LogLine>),
-    /// A streaming change, applied after the line `after_seq`. Never logged.
-    Delta { after_seq: Seq, delta: LiveDelta },
-    /// A change to the Session's live state, applied after the line `after_seq`. Never logged.
-    Live { after_seq: Seq, change: LiveChange },
 }
 
 /// The receiver fell behind and missed updates. Deltas are never logged, so they cannot be

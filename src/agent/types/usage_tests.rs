@@ -5,7 +5,7 @@ use super::event::SessionEvent;
 use super::*;
 use crate::agent::types::apply_certain_decider;
 use crate::identity::Same;
-use crate::provider::types::{MicroUsd, TokenCounts};
+use crate::miso_core::provider::types::{MicroUsd, TokenCounts};
 
 fn call(input: u64, output: u64, cost: CallCost) -> CallUsage {
     CallUsage {

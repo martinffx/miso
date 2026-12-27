@@ -10,7 +10,7 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::config::{ModelId, ProviderKind, ProviderTable};
-use crate::provider::types::{MicroUsd, TokenCounts};
+use crate::miso_core::provider::types::{MicroUsd, TokenCounts};
 
 pub mod fetch;
 

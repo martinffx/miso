@@ -1,6 +1,6 @@
 use super::tool_item::ToolItemLifecycle;
 use super::*;
-use crate::tool::{ApprovalRequest, GateRequest, ToolError, ToolResult};
+use crate::miso_core::tool::{ApprovalRequest, GateRequest, ToolError, ToolResult};
 use serde_json::json;
 
 #[test]
@@ -13,7 +13,7 @@ fn generic_approval_and_terminal_result_preserve_domain_errors() {
     .unwrap();
     let mut request = GateRequest::new(json!({"resolved":true}));
     request.approval = Some(ApprovalRequest {
-        subject: crate::tool::ApprovalSubject::Other,
+        subject: crate::miso_core::tool::ApprovalSubject::Other,
         title: "Review runtime action".into(),
         details: json!({"resource":"record"}),
     });
@@ -343,7 +343,7 @@ fn only_a_call_waiting_for_a_decision_can_be_approved() {
     .unwrap();
     let mut request = GateRequest::new(json!({"resolved": true}));
     request.approval = Some(ApprovalRequest {
-        subject: crate::tool::ApprovalSubject::Other,
+        subject: crate::miso_core::tool::ApprovalSubject::Other,
         title: "Review runtime action".into(),
         details: json!({"resource": "record"}),
     });

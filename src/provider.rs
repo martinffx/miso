@@ -6,5 +6,5 @@ pub mod openai;
 pub mod openrouter;
 pub mod responses_client;
 pub mod sse;
-pub mod trait_def;
-pub mod types;
+pub use crate::miso_core::provider::trait_def;
+pub use crate::miso_core::provider::types;

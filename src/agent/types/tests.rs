@@ -136,11 +136,11 @@ fn delegated_session() -> Session {
     )
 }
 
-fn gate_request() -> crate::tool::GateRequest {
-    crate::tool::GateRequest {
+fn gate_request() -> crate::miso_core::tool::GateRequest {
+    crate::miso_core::tool::GateRequest {
         arguments: serde_json::json!({"command":"pwd"}),
-        approval: Some(crate::tool::ApprovalRequest {
-            subject: crate::tool::ApprovalSubject::Other,
+        approval: Some(crate::miso_core::tool::ApprovalRequest {
+            subject: crate::miso_core::tool::ApprovalSubject::Other,
             title: "Run shell command".into(),
             details: serde_json::json!({}),
         }),

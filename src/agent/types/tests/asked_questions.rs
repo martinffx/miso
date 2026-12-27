@@ -55,8 +55,8 @@ fn answering_settles_the_question_and_interrupting_withdraws_it() {
     apply_decider(&mut answered, |s| {
         s.settle_provider_tool(
             id,
-            crate::tool::ToolResult::Completed {
-                output: crate::tool::ToolOutput::from("answer"),
+            crate::miso_core::tool::ToolResult::Completed {
+                output: crate::miso_core::tool::ToolOutput::from("answer"),
             },
         )
     })

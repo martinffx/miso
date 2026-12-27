@@ -1,7 +1,6 @@
 mod catalog;
-pub mod context;
+pub use crate::miso_core::tool::{context, protocol};
 mod edit;
-pub mod protocol;
 mod read;
 mod scheduler;
 mod skill;
@@ -9,16 +8,13 @@ mod workspace;
 mod write;
 
 use crate::agent::tools::sandbox::policy::ProtectedPaths;
-pub(crate) use catalog::ToolFailure;
+pub use crate::miso_core::tool::{
+    ApprovalRequest, ApprovalSubject, GateRequest, McpApproval, ShellApproval, Tool, ToolContext,
+    ToolDefinition, ToolEligibility, ToolError, ToolOutput, ToolResult, ToolScope, ToolStatus,
+};
+pub(crate) use crate::miso_core::tool::{ReadArguments, ToolFailure};
 pub use catalog::{ToolRegistry, ToolRegistryError};
-pub use context::{
-    ApprovalRequest, ApprovalSubject, GateRequest, McpApproval, ShellApproval, ToolContext,
-};
 pub use edit::EditTool;
-pub use protocol::{
-    Tool, ToolDefinition, ToolEligibility, ToolError, ToolOutput, ToolResult, ToolScope, ToolStatus,
-};
-pub(crate) use read::ReadArguments;
 pub use read::ReadTool;
 pub(crate) use scheduler::{
     Scheduler, SchedulerEvent, SharedAdmission, ToolCancellation, ToolInvocation,

@@ -87,7 +87,7 @@ pub(super) fn is_user_context_result(tool: &ToolItem) -> bool {
     matches!(tool.name.as_str(), "read" | "skill")
         && matches!(
             tool.result(),
-            Some(crate::tool::ToolResult::Completed { .. })
+            Some(crate::miso_core::tool::ToolResult::Completed { .. })
         )
         && tool.origin.is_user_context()
 }

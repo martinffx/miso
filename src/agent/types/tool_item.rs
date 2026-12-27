@@ -137,13 +137,13 @@ impl ToolItemOrigin {
 pub(crate) struct ToolGate {
     arguments: serde_json::Value,
     /// Boxed so the approval does not widen every `Item::Tool`.
-    approval: Box<crate::tool::ApprovalRequest>,
+    approval: Box<crate::miso_core::tool::ApprovalRequest>,
 }
 
 impl ToolGate {
     pub(super) fn new(
         arguments: serde_json::Value,
-        approval: crate::tool::ApprovalRequest,
+        approval: crate::miso_core::tool::ApprovalRequest,
     ) -> Self {
         Self {
             arguments,
@@ -213,7 +213,7 @@ impl Admitted {
         }
     }
 
-    fn approval(&self) -> Option<&crate::tool::ApprovalRequest> {
+    fn approval(&self) -> Option<&crate::miso_core::tool::ApprovalRequest> {
         match self {
             Self::Ungated(_) => None,
             Self::Approved(approval) => Some(&approval.gate.approval),
@@ -241,7 +241,7 @@ impl Clearance {
         }
     }
 
-    fn approval(&self) -> Option<&crate::tool::ApprovalRequest> {
+    fn approval(&self) -> Option<&crate::miso_core::tool::ApprovalRequest> {
         match self {
             Self::Ungated(_) => None,
             Self::Approved(approval) => Some(&approval.gate.approval),
@@ -266,12 +266,15 @@ impl From<Admitted> for Clearance {
 /// express the rule.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Settlement {
-    result: crate::tool::ToolResult,
+    result: crate::miso_core::tool::ToolResult,
     clearance: Clearance,
 }
 
 impl Settlement {
-    fn new(result: crate::tool::ToolResult, clearance: Clearance) -> Result<Self, String> {
+    fn new(
+        result: crate::miso_core::tool::ToolResult,
+        clearance: Clearance,
+    ) -> Result<Self, String> {
         if !Self::agree(&result, &clearance) {
             return Err(
                 "a denied tool item requires a denial at its approval prompt, and a call \
@@ -282,8 +285,8 @@ impl Settlement {
         Ok(Self { result, clearance })
     }
 
-    fn agree(result: &crate::tool::ToolResult, clearance: &Clearance) -> bool {
-        use crate::tool::ToolStatus;
+    fn agree(result: &crate::miso_core::tool::ToolResult, clearance: &Clearance) -> bool {
+        use crate::miso_core::tool::ToolStatus;
         let denied = result.status() == ToolStatus::Denied;
         if denied != matches!(clearance, Clearance::Denied(_)) {
             return false;
@@ -349,9 +352,9 @@ impl ToolItemLifecycle {
 
     /// A completed call that was never gated, as the user-context snapshots
     /// (`read`/`skill`) attached ahead of a provider round trip are.
-    pub(crate) fn completed_snapshot(output: crate::tool::ToolOutput) -> Self {
+    pub(crate) fn completed_snapshot(output: crate::miso_core::tool::ToolOutput) -> Self {
         Self::Settled(Settlement {
-            result: crate::tool::ToolResult::Completed { output },
+            result: crate::miso_core::tool::ToolResult::Completed { output },
             clearance: Clearance::Ungated(ToolPreparation::Unprepared),
         })
     }
@@ -368,18 +371,18 @@ impl ToolItemLifecycle {
         }
     }
 
-    pub(super) fn settled_status(result: &crate::tool::ToolResult) -> ToolItemStatus {
+    pub(super) fn settled_status(result: &crate::miso_core::tool::ToolResult) -> ToolItemStatus {
         match result.status() {
-            crate::tool::ToolStatus::Completed => ToolItemStatus::Completed,
-            crate::tool::ToolStatus::Failed => ToolItemStatus::Failed,
-            crate::tool::ToolStatus::Denied => ToolItemStatus::Denied,
-            crate::tool::ToolStatus::Cancelled => ToolItemStatus::Cancelled,
-            crate::tool::ToolStatus::Interrupted => ToolItemStatus::Interrupted,
+            crate::miso_core::tool::ToolStatus::Completed => ToolItemStatus::Completed,
+            crate::miso_core::tool::ToolStatus::Failed => ToolItemStatus::Failed,
+            crate::miso_core::tool::ToolStatus::Denied => ToolItemStatus::Denied,
+            crate::miso_core::tool::ToolStatus::Cancelled => ToolItemStatus::Cancelled,
+            crate::miso_core::tool::ToolStatus::Interrupted => ToolItemStatus::Interrupted,
         }
     }
 
     /// The settled result, when this lifecycle has reached a terminal state.
-    pub(super) fn result(&self) -> Option<&crate::tool::ToolResult> {
+    pub(super) fn result(&self) -> Option<&crate::miso_core::tool::ToolResult> {
         match self {
             Self::Settled(settlement) => Some(&settlement.result),
             Self::Pending(_)
@@ -401,7 +404,7 @@ impl ToolItemLifecycle {
     }
 
     /// The approval prompt the call was gated on, if any.
-    pub(super) fn approval(&self) -> Option<&crate::tool::ApprovalRequest> {
+    pub(super) fn approval(&self) -> Option<&crate::miso_core::tool::ApprovalRequest> {
         match self {
             Self::AwaitingApproval { gate, .. } => Some(&gate.approval),
             Self::Approved(approval) => Some(&approval.gate.approval),
@@ -460,9 +463,12 @@ impl ToolItemLifecycle {
 
     /// Settles this lifecycle with `result`. A `Denied` result is accepted only from
     /// `AwaitingApproval`, where it keeps the gate; every other state refuses it.
-    pub(crate) fn settled(&self, result: crate::tool::ToolResult) -> Result<Self, String> {
+    pub(crate) fn settled(
+        &self,
+        result: crate::miso_core::tool::ToolResult,
+    ) -> Result<Self, String> {
         let clearance = match (self, result.status()) {
-            (Self::AwaitingApproval { gate, .. }, crate::tool::ToolStatus::Denied) => {
+            (Self::AwaitingApproval { gate, .. }, crate::miso_core::tool::ToolStatus::Denied) => {
                 Clearance::Denied(gate.clone())
             }
             _ => self.clearance(),
@@ -476,7 +482,7 @@ impl ToolItemLifecycle {
     /// be prepared.
     pub(super) fn prepared(
         &self,
-        request: crate::tool::GateRequest,
+        request: crate::miso_core::tool::GateRequest,
     ) -> Result<Self, ToolItemUpdateError> {
         match self {
             Self::Pending(ToolPreparation::Unprepared) => Ok(match request.approval {
@@ -639,8 +645,8 @@ impl ToolItem {
     }
 
     pub(super) fn cancel(&mut self) {
-        let result = crate::tool::ToolResult::from_execution(
-            Err(crate::tool::ToolError::cancelled()),
+        let result = crate::miso_core::tool::ToolResult::from_execution(
+            Err(crate::miso_core::tool::ToolError::cancelled()),
             self.lifecycle.status() == ToolItemStatus::Running,
         );
         // A cancelled/interrupted result is never `Denied`, so settling can't
@@ -655,7 +661,7 @@ impl ToolItem {
     pub fn model_output(&self) -> Option<String> {
         let result = self.result()?;
         let content = (self.kind() == ToolKind::Shell)
-            .then(|| crate::agent::shell::ShellResult::parse(result))
+            .then(|| crate::miso_core::shell::ShellResult::parse(result))
             .flatten()
             .map_or_else(|| result.model_content(), |shell| shell.model_text());
         Some(match self.lifecycle.approval_note() {
@@ -664,11 +670,11 @@ impl ToolItem {
         })
     }
 
-    pub fn result(&self) -> Option<&crate::tool::ToolResult> {
+    pub fn result(&self) -> Option<&crate::miso_core::tool::ToolResult> {
         self.lifecycle.result()
     }
 
-    pub fn approval(&self) -> Option<&crate::tool::ApprovalRequest> {
+    pub fn approval(&self) -> Option<&crate::miso_core::tool::ApprovalRequest> {
         self.lifecycle.approval()
     }
 

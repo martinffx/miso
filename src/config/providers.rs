@@ -14,8 +14,8 @@ use super::{
     CLAUDE_AGENT_PROVIDER, LEGACY_OPENAI_PROVIDER, ModelId, OPENAI_API_KEY_PROVIDER,
     OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER,
 };
-use crate::provider::chat_client::{CHAT_OWNED_BODY_FIELDS, ReasoningField};
-use crate::provider::responses_client::RESPONSES_BODY_FIELDS;
+use crate::miso_core::provider::RESPONSES_BODY_FIELDS;
+use crate::miso_core::provider::{CHAT_OWNED_BODY_FIELDS, ReasoningField};
 
 /// The names a configured `[providers.<name>]` table entry may not use.
 const RESERVED_NAMES: [&str; 5] = [

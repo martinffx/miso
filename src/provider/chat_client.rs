@@ -11,6 +11,7 @@ mod request;
 use crate::agent::projection::PromptProjection;
 use crate::agent::types::CallSettings;
 use crate::config::ProviderDefinition;
+pub use crate::miso_core::provider::ReasoningField;
 use crate::provider::http_errors;
 use crate::provider::types::{ProviderError, ProviderEvent};
 use futures::{Stream, StreamExt};
@@ -20,29 +21,10 @@ use serde_json::{Map, Value};
 use std::pin::Pin;
 use uuid::Uuid;
 
+#[cfg(test)]
+pub(crate) use crate::miso_core::provider::CHAT_OWNED_BODY_FIELDS;
 pub(crate) use events::ChatStreamDecoder;
-pub(crate) use request::{CHAT_OWNED_BODY_FIELDS, build_request};
-
-/// The response field a Chat Completions provider carries reasoning text in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReasoningField {
-    Reasoning,
-    ReasoningContent,
-}
-
-impl std::str::FromStr for ReasoningField {
-    type Err = String;
-
-    fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        match raw {
-            "reasoning" => Ok(Self::Reasoning),
-            "reasoning_content" => Ok(Self::ReasoningContent),
-            other => Err(format!(
-                "expected \"reasoning\" or \"reasoning_content\", got '{other}'"
-            )),
-        }
-    }
-}
+pub(crate) use request::build_request;
 
 /// One Backend's Chat Completions URL plus the labels used in logs and error text.
 #[derive(Clone, Debug)]

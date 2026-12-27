@@ -621,7 +621,7 @@ fn tool_progress_is_recorded_for_a_known_tool_item_only() {
     let known_id = known.id;
     let turn = assistant(TurnStatus::AwaitingToolResponse, vec![item]);
     let session = session_of(vec![turn]);
-    let progress = crate::tool::context::ToolProgress {
+    let progress = crate::miso_core::tool::context::ToolProgress {
         started_at: None,
         text: "50%".into(),
         data: None,

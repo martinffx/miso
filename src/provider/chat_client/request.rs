@@ -3,11 +3,6 @@ use crate::agent::types::CallSettings;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-/// The top-level keys Miso sets in a Chat Completions request body; a configured profile's
-/// `body` table may not set any of them.
-pub(crate) const CHAT_OWNED_BODY_FIELDS: [&str; 5] =
-    ["model", "messages", "stream", "tools", "stream_options"];
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ChatRequest {
     model: String,

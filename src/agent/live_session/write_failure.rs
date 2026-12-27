@@ -4,14 +4,10 @@
 use super::LiveSession;
 use crate::agent::protocol::AgentError;
 use crate::agent::types::LiveChange;
+pub(crate) use crate::miso_core::session_log::LOG_WRITE_FAILED;
 use crate::session_store::log::LogError;
 use tokio::sync::watch;
 use uuid::Uuid;
-
-/// What the one live error of a failed log write says. A Client that follows the Session tells it
-/// by this text: a Session that is no longer being saved sends it no more lines.
-pub(crate) const LOG_WRITE_FAILED: &str =
-    "The session log could not be written; this Session is no longer being saved.";
 
 impl LiveSession {
     pub(crate) fn report_write_failure(&mut self, error: &LogError) {
