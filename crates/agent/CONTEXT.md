@@ -245,8 +245,16 @@ _Avoid_: Escalation (Auto Approval's term), sandbox escape, override.
 The model's reason for an Unsandboxed Request: one trimmed, non-empty line of at most 500 characters, shown at the Permission Prompt and to the Decision Model.
 _Avoid_: Approval Note (the user's), Review reason.
 
+**Active Plan**:
+The Markdown file a root Session manages across turns and resumes. Starting another draft or accepting a build ends its active status and keeps the file.
+_Avoid_: Todo List, checklist.
+
+**Plan Review**:
+A pending request for a human decision on the displayed version of the Active Plan. Only a build choice on the current version approves it. Feedback resumes planning and dismissal ends the turn.
+_Avoid_: Permission Prompt, tool approval.
+
 **Prompt**:
-What is waiting on the user, read from the Session and nothing else: the Tool Items awaiting approval that are not `Reviewing` (both `Manual` and `Escalated`), or asked Questionnaires. A Session is prompted once its Assistant Turn is `AwaitingToolResponse` and every call in the response is prepared. What waits changes through Commands (`ToolApproval`, `QuestionResponse`), each taking effect on its own (approving a call starts it, denying settles it), through a Permission Rule that clears a waiting call (never an Unsandboxed Request), through a Review that begins or escalates, and through an interrupt that withdraws it. Tools supply canonical arguments and approval facts; Shell Calls include the command, timeout, Workspace Root, and resolved interpreter.
+What is waiting on the user, read from the Session and nothing else: the Tool Items awaiting approval that are not `Reviewing` (both `Manual` and `Escalated`), asked Questionnaires or a Plan Review. A Session is prompted once its Assistant Turn is `AwaitingToolResponse` and every call in the response is prepared. What waits changes through Commands (`ToolApproval`, `QuestionResponse`, `PlanDecision`), each taking effect on its own (approving a call starts it, denying settles it), through a Permission Rule that clears a waiting call (never an Unsandboxed Request), through a Review that begins or escalates, and through an interrupt that withdraws it. Tools supply canonical arguments and approval facts; Shell Calls include the command, timeout, Workspace Root, and resolved interpreter.
 _Avoid_: Approval Batch, Provider stream, permission policy.
 
 **Permission Rule**:

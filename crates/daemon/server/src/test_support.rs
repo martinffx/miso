@@ -146,13 +146,14 @@ pub(super) async fn model(script: Script) -> MockServer {
             let (events, delay) = match &script {
                 Script::Plan { fail_build } => {
                     let events = match root_requests.fetch_add(1, Ordering::SeqCst) {
-                        0 => function_call(
+                        0 => function_call("enter", "plan", json!({"action":"enter"})),
+                        1 => function_call(
                             "draft",
                             "plan",
                             json!({"action":"start","topic":"demo","markdown":"first"}),
                         ),
-                        1 => function_call("review", "plan", json!({"action":"request_approval"})),
-                        2 if *fail_build => {
+                        2 => function_call("review", "plan", json!({"action":"request_approval"})),
+                        3 if *fail_build => {
                             return ResponseTemplate::new(400).set_body_json(json!({
                                 "error": {
                                     "message":"context too long",

@@ -397,6 +397,7 @@ Known limits:
 | `skill` | Load a skill's instructions | All |
 | `todo` | Replace or clear the Session checklist | All |
 | `question` | Ask you structured questions | All |
+| `plan` | [Draft a plan and request review](#review-a-plan) (root only) | Code for entry, Plan for drafts and review |
 | `subagent` | Start, message and stop child agents (root only) | All |
 | `mcp__<server>__<tool>` | A tool of an [MCP server](#mcp-servers) you configured | Code and custom; Plan only for tools the server marks read-only |
 
@@ -1036,8 +1037,9 @@ A Mode chooses the system prompt for future provider calls. The active Mode is
 runtime state and is not stored in the Session.
 
 - `code` (default): coding behavior.
-- `plan`: planning only. File mutations and `shell` are unavailable. An MCP tool is offered only
-  when its server marks it read-only, and its calls still need approval.
+- `plan`: planning only. Only the `plan` tool can write a draft. Project edits and
+  `shell` are unavailable. An MCP tool is offered only when its server marks it
+  read-only, and its calls still need approval.
 
 Set the startup Mode with `mode = "plan"`; use `/mode` to pick one at runtime, or
 Shift+Tab to cycle.
@@ -1048,8 +1050,7 @@ Shift+Tab to cycle.
   the file's first `# ` heading, else the id.
 - `prompts/code.md` and `prompts/plan.md` replace the built-in `code` and `plan`
   prompts. Any other file adds a custom Mode.
-- Only `plan` restricts tools. A custom Mode gets the Code-mode tools (see
-  [Tools](#tools)).
+- Custom Modes get the Code tools except for `plan` (see [Tools](#tools)).
 - `prompts/` and the files in it may be symlinks.
 - A prompt file that cannot be read or is invalid is skipped with a warning (see
   [Warnings and logs](#warnings-and-logs)). Startup fails only when `mode` names a
@@ -1061,6 +1062,41 @@ Shift+Tab to cycle.
 
 Review the code for correctness, maintainability, and missing tests.
 ````
+
+### Review a plan
+
+Ask Miso to plan a change in Code Mode or select Plan with `/mode`. The built-in
+Code prompt tells the model to enter Plan Mode only on explicit request. A custom
+prompt replaces the whole built-in prompt. Miso enforces the review rules even
+if the prompt says to skip them.
+
+Only the root agent can call `plan`. In Code, `enter` changes the next provider
+call to Plan Mode and keeps your saved default. In Plan, `start` creates a Markdown
+file from a topic and text. `read` returns the latest draft and path. `update`
+replaces the full text, including external edits. `request_approval` opens the
+review in a connected terminal that supports it.
+
+Miso stores drafts in `~/.miso/plans/<project>/`. Resuming a Session restores
+its active filename. Each draft can hold up to 1 MiB of UTF-8 Markdown. If an external edit
+exceeds that limit, shorten it on disk or start a new draft. Starting another
+draft keeps the old file.
+
+Use Ctrl+↑/↓ to scroll, then choose with Enter.
+
+- **Build here** continues in Code Mode with the conversation.
+- **Build with clean context** moves only your terminal to a new Code Session
+  in the same workspace. It starts with the approved path and literal Markdown.
+  Other terminals stay in the original Session. If startup fails before the
+  new Session accepts the task, retry from review. Later model errors appear
+  in the new Session.
+- **Send feedback** returns your comments to the model in Plan Mode.
+- **Esc** dismisses the review and keeps the draft. Manually switching to Code
+  also stops planning and waits for your next instruction.
+
+Only a build choice approves the displayed text. Chat replies, Auto Approval and
+Yolo Mode cannot approve it. Miso rereads the file before building. Changed text
+needs another decision. If the file is missing, unreadable or oversized, Miso
+returns to planning with the error. Both build choices keep the file on disk.
 
 ## Subagents
 

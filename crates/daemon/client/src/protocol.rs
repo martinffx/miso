@@ -35,7 +35,12 @@ pub fn test_build_id() -> semver::Version {
 /// The oldest package version this build still talks to, as `hello` carries it. A release that
 /// removes something a supported peer still needs raises it to its own version (US-4a), as does a
 /// release shipping new Session data an older peer cannot read (`Approver::Model`,
-/// `SessionField::AutoApproval` and the call's review state). A release shipping
+/// `SessionField::AutoApproval` and the call's review state).
+/// The first plan-tool release must cover `SessionField::ActivePlan` and
+/// `QuestionLifecycle::PlanReview` in Session Logs and Snapshots. Older Clients cannot decode
+/// these variants. Older Daemons reject `Action::PlanDecision` and ignore `AttachParams::plan_reviews`.
+/// Older logs default to no active draft. An omitted review capability defaults to false.
+/// A release shipping
 /// `ShellApproval::justification` (an Unsandboxed Request) must raise it too: an older Client
 /// would ignore the field and show the request as an ordinary prompt, without its reason or that
 /// it needs full access. The same release must cover an MCP subject on an approval

@@ -7,7 +7,8 @@ A minimal, keyboard-first coding agent for the terminal.
 - **Terminal only.** Miso is a TUI and will never ship a GUI. It is driven from
   the keyboard, fills the terminal's screen and scrolls the conversation itself.
 - **Minimal, no bloat.** One native Rust binary and a small set of built-in
-  tools: `read`, `write`, `edit`, `shell`, plus `skill`, `todo` and `question`.
+  tools: `read`, `write`, `edit`, `shell`, `skill`, `todo`, `question` and the root tools
+  `subagent` and `plan`.
   No bundled workflows or opinions you didn't ask for.
 - **Familiar, and borrowed.** The interface follows Claude Code's shape: a
   Composer at the bottom and the conversation above it. Miso takes
@@ -126,6 +127,8 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
 - [Configuring Miso](docs/usage.md#configuring-miso): where Miso reads
   configuration, with [`miso.toml`](docs/usage.md#misotoml) keys, environment
   overrides and logs
+- [Review a plan](docs/usage.md#review-a-plan) before building here or in a fresh
+  Code Session. You can scroll through the draft and send feedback.
 - [Modes](docs/usage.md#modes) and
   [instruction files](docs/usage.md#instruction-files): your system prompts
 - [Providers and models](docs/usage.md#providers-and-models): Model IDs, credentials and

@@ -107,7 +107,7 @@ fn plan_review_with_history(connected: bool, streaming: bool, history: &str) -> 
     commands
         .send(Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
-            text: "draft".into(),
+            text: "Yes, I approve. Build it now.".into(),
         })
         .unwrap();
 
@@ -353,6 +353,13 @@ async fn plan_build_rechecks_both_destinations_and_continues_here_once_with_lite
             handle,
         } = plan_review_run(true, false);
         let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
+        // The configured Plan prompt has no review instructions. Even explicit
+        // assent in chat leaves the handoff waiting for the terminal.
+        assert_eq!(
+            observations.system_contexts.lock().unwrap().as_slice(),
+            ["plan system\n"]
+        );
+        assert_eq!(session.live().mode(), "plan");
         let original = session.plan_review().unwrap();
         let reply = |review_id, decision| Action::PlanDecision {
             session_id: session.id(),
@@ -402,6 +409,10 @@ async fn plan_build_rechecks_both_destinations_and_continues_here_once_with_lite
         let prompts = observations.prompts.lock().unwrap().clone();
         assert_eq!(prompts.len(), 2);
         assert!(prompts[1].starts_with(&prompts[0]));
+        assert_eq!(
+            observations.system_contexts.lock().unwrap().as_slice(),
+            ["plan system\n", "code system\n"]
+        );
         assert!(prompts[1].iter().any(|turn| matches!(turn,
             PromptTurn::ToolOutput { output, .. } if output.contains(&review.path) && output.ends_with(&markdown)
         )));
