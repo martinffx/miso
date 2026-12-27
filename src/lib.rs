@@ -26,8 +26,23 @@ pub use miso_core::project;
 pub use miso_core::prompt;
 pub(crate) mod protocol;
 pub mod provider;
-pub mod session_store;
+pub mod session_store {
+    pub(crate) use miso_core::session_log::ListedSession;
+    pub use miso_session::{SessionStore, SessionStoreError};
+    #[cfg(test)]
+    pub(crate) use miso_session::{StoredSession, seed_record, test_origin};
+    pub(crate) mod log {
+        pub(crate) use miso_core::session_log::{LogLine, Seq};
+        pub(crate) use miso_session::{LogError, read_log};
+        #[cfg(test)]
+        pub(crate) use miso_session::{
+            SessionLog, WriterFaults, WriterPause, replay_log, seed_log,
+        };
+    }
+}
 pub use miso_core::skills;
-pub mod startup;
+pub mod startup {
+    pub use miso_session::{Startup, StartupError, map_live_session_error, resolve_startup};
+}
 pub mod tool;
 pub mod ui;

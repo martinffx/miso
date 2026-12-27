@@ -1,0 +1,421 @@
+//! Following a Live Session: a snapshot or the logged lines to start from, then every committed
+//! line and live delta as it happens. The feed is reachable through a cloneable `FeedHandle`, so a
+//! client attaches while the loop that owns the Live Session is busy or suspended.
+
+use super::{LiveSession, lock};
+use crate::session_store::log::{LogError, LogFlusher, LogLine, Seq, SessionLog, read_log};
+use miso_core::identity::Same;
+pub(crate) use miso_core::session_log::SessionUpdate;
+use miso_core::types::Session;
+use miso_core::types::event::{DraftDelta, DraftUpdate};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tokio::sync::broadcast;
+use tokio::sync::broadcast::error::RecvError;
+use uuid::Uuid;
+
+/// How many updates a receiver may fall behind before it is told it lagged.
+pub(super) const UPDATE_CAPACITY: usize = 1024;
+
+/// The sending half of a feed's broadcast, behind a trait object so that `LiveSession`'s auto
+/// traits (`Send` in the loop's spawned futures) are not derived through `SessionUpdate`'s whole
+/// Session graph, which overflows the compiler's recursion limit. The Live Session alone holds it,
+/// so the feed ends when the Live Session drops it.
+pub(super) trait Followers: Send + Sync {
+    fn send(&self, update: SessionUpdate);
+    fn count(&self) -> usize;
+}
+
+/// The subscribing half of a feed's broadcast: it never keeps the feed open.
+pub(super) trait Subscribe: Send + Sync {
+    fn subscribe(&self) -> broadcast::Receiver<SessionUpdate>;
+}
+
+impl Followers for broadcast::Sender<SessionUpdate> {
+    fn send(&self, update: SessionUpdate) {
+        let _ = broadcast::Sender::send(self, update);
+    }
+    fn count(&self) -> usize {
+        self.receiver_count()
+    }
+}
+
+impl Subscribe for broadcast::WeakSender<SessionUpdate> {
+    /// A receiver of the feed; once the feed has ended, one that is already closed.
+    fn subscribe(&self) -> broadcast::Receiver<SessionUpdate> {
+        self.upgrade().map_or_else(
+            || broadcast::channel::<SessionUpdate>(1).1,
+            |sender| sender.subscribe(),
+        )
+    }
+}
+
+/// Both halves of one broadcast channel: the strong half sends and counts, the weak half
+/// subscribes.
+pub(super) fn followers() -> (Box<dyn Followers>, Box<dyn Subscribe>) {
+    let sender = broadcast::channel::<SessionUpdate>(UPDATE_CAPACITY).0;
+    let weak = sender.downgrade();
+    (Box::new(sender), Box::new(weak))
+}
+
+/// What a Live Session holds of its feed: the sending half, whose drop ends the feed, and the
+/// handle clients follow through.
+pub(super) struct Feed {
+    pub(super) followers: Box<dyn Followers>,
+    pub(super) handle: FeedHandle,
+}
+
+impl Feed {
+    pub(super) fn new(
+        flusher: Arc<Mutex<Option<LogFlusher>>>,
+        log: Option<&SessionLog>,
+        session: &Session,
+    ) -> Self {
+        let (followers, subscribe) = followers();
+        Self {
+            followers,
+            handle: FeedHandle::new(flusher, log, session, subscribe),
+        }
+    }
+}
+
+/// What a client needs to start from, kept in step with the log by the Live Session. It changes
+/// under the same lock as the broadcast, so a client that subscribes and reads it never misses a
+/// line between the two.
+struct FeedState {
+    followers: Box<dyn Subscribe>,
+    /// The seq of the last line handed to the log; 0 with no log.
+    seq: Seq,
+    /// The Session as of that line: while a request holds commits, the Session before them.
+    session: Session,
+    /// The open log, if there is one.
+    path: Option<PathBuf>,
+}
+
+/// A cloneable way to follow one Live Session without a command to its loop. It sees the Session
+/// as of the last written line, and subscribes followers to what is written next. A handle never
+/// keeps the feed open: the feed ends when its Live Session drops or closes its log.
+#[derive(Clone)]
+pub struct FeedHandle {
+    state: Arc<Mutex<FeedState>>,
+    /// The Live Session's barrier on whichever log is open.
+    flusher: Arc<Mutex<Option<LogFlusher>>>,
+    /// The feeds of the children this root is running; empty for a child's own feed.
+    children: ChildFeeds,
+}
+
+/// The feeds of the children a root is running, by session id. A clone sees the same children,
+/// so a server follows a child without a command to any loop. A child's entry is removed when its
+/// loop ends: a settled child is read from its log.
+#[derive(Clone, Default)]
+pub struct ChildFeeds(Arc<Mutex<HashMap<Uuid, FeedHandle>>>);
+
+impl ChildFeeds {
+    /// The feed of running child `id`; `None` for a child that has ended or is unknown.
+    pub fn get(&self, id: Uuid) -> Option<FeedHandle> {
+        lock(&self.0).get(&id).cloned()
+    }
+
+    pub fn insert(&self, id: Uuid, feed: FeedHandle) {
+        lock(&self.0).insert(id, feed);
+    }
+
+    pub fn remove(&self, id: Uuid) {
+        lock(&self.0).remove(&id);
+    }
+}
+
+impl FeedHandle {
+    fn new(
+        flusher: Arc<Mutex<Option<LogFlusher>>>,
+        log: Option<&SessionLog>,
+        session: &Session,
+        followers: Box<dyn Subscribe>,
+    ) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(FeedState {
+                followers,
+                seq: log.map_or(0, |log| log.next_seq() - 1),
+                session: session.clone(),
+                path: log.map(|log| log.path().to_path_buf()),
+            })),
+            flusher,
+            children: ChildFeeds::default(),
+        }
+    }
+
+    /// The feeds of the children running under this feed's Live Session, shared by every clone.
+    pub fn children(&self) -> ChildFeeds {
+        self.children.clone()
+    }
+
+    /// Subscribes first, then starts the client: a snapshot when `since` is `None` or beyond the
+    /// last written seq (a client of an older log), else the lines after `since`, read off the
+    /// runtime's threads. Lines the receiver also carries are dropped by `Attachment::recv`.
+    pub async fn attach(&self, since: Option<Seq>) -> Result<Attachment, LogError> {
+        let (updates, current, session, path) = {
+            let state = lock(&self.state);
+            (
+                state.followers.subscribe(),
+                state.seq,
+                state.session.clone(),
+                state.path.clone(),
+            )
+        };
+        let session_id = session.id();
+        let start = match since {
+            Some(since) if since <= current => {
+                Start::Events(self.lines_after(since, current, path).await?)
+            }
+            _ => Start::Snapshot {
+                seq: current,
+                session: Box::new(session),
+            },
+        };
+        let seen = match &start {
+            Start::Snapshot { seq, .. } => *seq,
+            Start::Events(lines) => lines.last().map_or(since.unwrap_or(0), |line| line.seq),
+        };
+        Ok(Attachment {
+            session_id,
+            start,
+            updates,
+            seen,
+        })
+    }
+
+    /// The written lines after `since`, which is at most the last written seq `current`.
+    async fn lines_after(
+        &self,
+        since: Seq,
+        current: Seq,
+        path: Option<PathBuf>,
+    ) -> Result<Vec<LogLine>, LogError> {
+        let Some(path) = path.filter(|_| since < current) else {
+            return Ok(Vec::new());
+        };
+        let flusher = lock(&self.flusher).clone().ok_or(LogError::Poisoned)?;
+        tokio::task::spawn_blocking(move || {
+            // Lines handed to the writer may not be readable yet.
+            flusher.flush()?;
+            let lines = read_log(&path)?;
+            Ok(lines
+                .into_iter()
+                .filter(|line| line.seq > since && line.seq <= current)
+                .collect())
+        })
+        .await
+        .map_err(super::join_error)?
+    }
+}
+
+/// Where an attached client starts.
+#[derive(Debug, Clone)]
+pub enum Start {
+    /// The Session as of the last written line `seq`. A request's held commits are not in it
+    /// until the request finishes, so `session` and `seq` always agree; a delta may then touch
+    /// something the snapshot lacks, and a client skips a delta it cannot apply.
+    Snapshot { seq: Seq, session: Box<Session> },
+    /// The lines after the client's last seq, in order; empty when it is up to date. Streaming
+    /// state is not in lines: it arrives as deltas from here on.
+    Events(Vec<LogLine>),
+}
+
+/// The receiver fell behind and missed updates. Deltas are never logged, so they cannot be
+/// replayed: attach again with no seq, for a snapshot, not with the last seq seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the client fell {0} updates behind")]
+pub struct Lagged(pub u64);
+
+pub struct Attachment {
+    /// The Session followed. Seqs are positions in its log only: a client that sees another id on
+    /// a later attach holds nothing of this one.
+    pub session_id: Uuid,
+    pub start: Start,
+    pub updates: broadcast::Receiver<SessionUpdate>,
+    /// The last seq the start covered: lines at or below it are the overlap.
+    seen: Seq,
+}
+
+impl Attachment {
+    /// The next update, with lines the start already covered dropped. `Lagged` is a gap: attach
+    /// again with `None`. `None` means the Live Session closed its log (a new Session, or a
+    /// turnless root's log deleted) or ended: attach again with `attach(None)`, not with the last
+    /// seq, which may belong to another log; compare `session_id` to see whether the Session
+    /// changed.
+    pub async fn recv(&mut self) -> Result<Option<SessionUpdate>, Lagged> {
+        loop {
+            match self.updates.recv().await {
+                Ok(SessionUpdate::Committed(mut lines)) => {
+                    lines.retain(|line| line.seq > self.seen);
+                    if let Some(last) = lines.last() {
+                        self.seen = last.seq;
+                        return Ok(Some(SessionUpdate::Committed(lines)));
+                    }
+                }
+                Ok(delta) => return Ok(Some(delta)),
+                Err(RecvError::Lagged(skipped)) => return Err(Lagged(skipped)),
+                Err(RecvError::Closed) => return Ok(None),
+            }
+        }
+    }
+}
+
+impl LiveSession {
+    /// A handle that follows this Live Session without a command to its loop. Take it before the
+    /// Live Session moves into the loop.
+    pub fn feed_handle(&self) -> FeedHandle {
+        self.feed.handle.clone()
+    }
+
+    /// Starts a client on this Live Session's feed (see `FeedHandle::attach`).
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn attach(&self, since: Option<Seq>) -> Result<Attachment, LogError> {
+        self.feed.handle.attach(since).await
+    }
+
+    /// The seq of the last line handed to the log; 0 with no log.
+    fn written_seq(&self) -> Seq {
+        self.log().map_or(0, |log| log.next_seq() - 1)
+    }
+
+    /// The Session as of the last written line: while a request holds commits, the Session before
+    /// them.
+    fn written_session(&self) -> &Session {
+        match self
+            .open_request
+            .as_ref()
+            .and_then(|open| open.before.as_ref())
+        {
+            Some(before) => before,
+            None => &self.session,
+        }
+    }
+
+    /// Brings the feed's start state up to what the log and the Session are now.
+    fn sync_state(&self, state: &mut FeedState) {
+        state.seq = self.written_seq();
+        let session = self.written_session();
+        if !state.session.same(session) {
+            state.session = session.clone();
+        }
+        let path = self.log().map(SessionLog::path);
+        if state.path.as_deref() != path {
+            state.path = path.map(std::path::Path::to_path_buf);
+        }
+    }
+
+    /// Brings the feed's start state up to what the log and the Session are now, then lets `then`
+    /// act on the followers under the same lock.
+    fn with_feed(&self, then: impl FnOnce(&dyn Followers)) {
+        let mut state = lock(&self.feed.handle.state);
+        self.sync_state(&mut state);
+        then(self.feed.followers.as_ref());
+    }
+
+    /// Records what the log and the Session are now for the clients that attach next.
+    pub(super) fn sync_feed(&self) {
+        self.with_feed(|_| {});
+    }
+
+    /// Tells followers what a write put in the log, with the draft's streaming and live changes
+    /// between the lines they follow, in the order the draft applied them. `created` says the
+    /// first line is the `Created` the commit opened the log with, ahead of the draft's own
+    /// events.
+    pub(super) fn broadcast_batch(
+        &self,
+        lines: &[LogLine],
+        created: bool,
+        deltas: Vec<DraftDelta>,
+    ) {
+        let own_start = usize::from(created);
+        let written = self.written_seq();
+        self.with_feed(|followers| {
+            if followers.count() == 0 {
+                return;
+            }
+            let mut sent = 0;
+            for DraftDelta {
+                after_events,
+                update,
+            } in deltas
+            {
+                let upto = (own_start + after_events).min(lines.len());
+                if upto > sent {
+                    followers.send(SessionUpdate::Committed(lines[sent..upto].to_vec()));
+                    sent = upto;
+                }
+                let after_seq = match sent {
+                    0 => lines.first().map_or(written, |line| line.seq - 1),
+                    sent => lines[sent - 1].seq,
+                };
+                followers.send(SessionUpdate::from_draft(after_seq, update));
+            }
+            if sent < lines.len() {
+                followers.send(SessionUpdate::Committed(lines[sent..].to_vec()));
+            }
+        });
+    }
+
+    /// Closes the followers' channel: they see the end and attach again to the log that follows.
+    pub(super) fn restart_followers(&mut self) {
+        let (strong, weak) = followers();
+        let mut state = lock(&self.feed.handle.state);
+        self.sync_state(&mut state);
+        state.followers = weak;
+        // The old strong half drops here, so the old followers see the end.
+        self.feed.followers = strong;
+    }
+
+    /// Sends one streaming or live change after the last written line.
+    pub(super) fn broadcast_update(&self, update: &DraftUpdate) {
+        let after_seq = self.written_seq();
+        self.with_feed(|followers| {
+            if followers.count() > 0 {
+                followers.send(SessionUpdate::from_draft(after_seq, update.clone()));
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use miso_core::types::event::{Rejection, SessionEvent};
+
+    fn line(seq: Seq) -> LogLine {
+        LogLine {
+            seq,
+            at: chrono::Utc::now(),
+            request_id: None,
+            event: SessionEvent::Rejected {
+                reason: Rejection::TurnMoved,
+            },
+            end: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_attachment_drops_the_lines_its_start_already_covered_and_sees_the_feed_end() {
+        let (feed, updates) = broadcast::channel(8);
+        let mut attached = Attachment {
+            session_id: Uuid::nil(),
+            start: Start::Events(vec![line(1), line(2)]),
+            updates,
+            seen: 2,
+        };
+
+        // A commit racing the attach reaches the receiver once, even if the start also read it.
+        feed.send(SessionUpdate::Committed(vec![line(2), line(3)]))
+            .unwrap();
+        feed.send(SessionUpdate::Committed(vec![line(1)])).unwrap();
+        drop(feed);
+
+        let Some(SessionUpdate::Committed(lines)) = attached.recv().await.unwrap() else {
+            panic!("expected the new line");
+        };
+        assert_eq!(lines.iter().map(|l| l.seq).collect::<Vec<_>>(), [3]);
+        assert!(attached.recv().await.unwrap().is_none());
+    }
+}

@@ -5,7 +5,20 @@ pub mod command;
 pub(crate) mod config_owner;
 pub use miso_core::definitions;
 pub mod file_reference;
-pub mod live_session;
+pub mod live_session {
+    pub(crate) use miso_core::session_log::{LOG_WRITE_FAILED, stored_model};
+    #[cfg(test)]
+    pub(crate) use miso_session::add_turn;
+    pub(crate) use miso_session::{FlushHandle, SharedReplies, SuspendedRequest};
+    pub use miso_session::{
+        LiveSession, LiveSessionError, StartupSession, StartupSessionMode, StartupTarget,
+        resolve_stored_model,
+    };
+    pub(crate) mod attach {
+        pub(crate) use miso_core::session_log::SessionUpdate;
+        pub(crate) use miso_session::{Attachment, ChildFeeds, FeedHandle, Lagged, Start};
+    }
+}
 pub(crate) mod materialization;
 pub(crate) use miso_core::mcp_permissions;
 pub use miso_core::projection;

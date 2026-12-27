@@ -1,0 +1,34 @@
+[package]
+name = "miso-session"
+version.workspace = true
+edition.workspace = true
+description = "Miso's Live Session, Session Store and startup composition."
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+test-support = ["dep:tempfile", "miso-core/test-support"]
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+libc = "0.2"
+miso-core = { path = "../../core" }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+tempfile = { version = "3.14", optional = true }
+thiserror = "2.0"
+tokio = { version = "1.44", features = ["macros", "rt", "sync"] }
+tracing = "0.1"
+uuid = { version = "1.15", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tempfile = "3.14"
+imbl = { version = "7", features = ["serde"] }
+miso-core = { path = "../../core", features = ["test-support"] }
+tokio = { version = "1.44", features = ["rt-multi-thread", "test-util", "time"] }
+toml = "1.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[lints]
+workspace = true

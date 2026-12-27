@@ -8,7 +8,7 @@ repository.workspace = true
 readme = "README.md"
 
 [workspace]
-members = ["crates/claude-agent", "crates/core"]
+members = ["crates/agent/session", "crates/claude-agent", "crates/core"]
 exclude = [".worktrees"]
 
 # The release workflow stamps `version`, which must stay the first key.
@@ -72,6 +72,7 @@ imbl = { version = "7", features = ["serde"] }
 semver = { version = "1", features = ["serde"] }
 claude-agent = { path = "crates/claude-agent" }
 miso-core = { path = "crates/core" }
+miso-session = { path = "crates/agent/session" }
 agent-client-protocol = { version = "=5.9.0", features = ["stdio"] }
 rmcp = { version = "3.15", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 
@@ -79,6 +80,7 @@ rmcp = { version = "3.15", default-features = false, features = ["client", "tran
 vt100 = "0.18.1"
 wiremock = "0.6"
 miso-core = { path = "crates/core", features = ["test-support"] }
+miso-session = { path = "crates/agent/session", features = ["test-support"] }
 tokio = { version = "1.44", features = ["test-util"] }
 
 [lints.clippy]
