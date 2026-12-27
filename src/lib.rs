@@ -1,13 +1,11 @@
 #[cfg(not(unix))]
 compile_error!("miso supports Unix targets only");
 
-pub mod acp;
 pub(crate) mod agent;
 pub mod app;
 pub mod auth {
     #[cfg(test)]
     pub(crate) use miso_core::config::{OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
-    pub(crate) use miso_core::credentials::CredentialStatus;
     pub use miso_provider_http::{
         AuthError, AuthRecord, AuthStore, OAuthCredentials, ResolvedAuth, SecretValue,
         auth_store_path, load_auth_store, load_auth_store_for, remove_auth_records,
@@ -22,17 +20,13 @@ pub mod cli;
 pub(crate) mod client {
     #[cfg(test)]
     pub(crate) use miso_client::Launcher;
-    pub(crate) use miso_client::{
-        Client, ConnectError, DetachedDaemon, Inbound, Receiving, Seated, Sending,
-    };
+    pub(crate) use miso_client::{Client, DetachedDaemon, Inbound, Seated};
     pub(crate) mod hello {
         pub(crate) use miso_client::{Standing, Target};
     }
 }
-pub(crate) use miso_core::command;
 pub use miso_core::config;
 pub use miso_core::identity;
-pub(crate) use miso_core::input_limits;
 pub use miso_core::instructions;
 pub use miso_core::keymap;
 pub mod logging;
@@ -42,22 +36,19 @@ pub use miso_core::project;
 pub use miso_core::prompt;
 pub(crate) mod protocol {
     pub(crate) use miso_client::{
-        AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, MAX_TITLE_CHARS,
-        OpenParams, OpenStart, RequestParams, RpcError, SandboxStatus, ServerError, ServerMessage,
-        ServerResult, SessionEntry, Snapshot, Unfollowable, Update,
+        Catalogs, ClientMessage, OpenParams, OpenStart, SandboxStatus, Snapshot,
     };
     #[cfg(test)]
-    pub(crate) use miso_client::{HelloResult, Opened, SandboxBackend, SessionsParams};
+    pub(crate) use miso_client::{HelloResult, Opened, SandboxBackend};
     #[cfg(test)]
     pub(crate) use miso_client::{Incoming, test_build_id};
+    #[cfg(test)]
+    pub(crate) use miso_client::{RpcError, ServerError, ServerMessage, ServerResult, Update};
 }
 pub mod session_store {
     #[cfg(test)]
     pub(crate) use miso_session::test_origin;
     pub use miso_session::{SessionStore, SessionStoreError};
-    pub(crate) mod log {
-        pub(crate) use miso_core::session_log::{LogLine, Seq};
-    }
 }
 pub use miso_core::skills;
 pub mod startup {

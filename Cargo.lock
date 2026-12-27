@@ -2403,6 +2403,7 @@ dependencies = [
  "futures",
  "imbl",
  "libc",
+ "miso-acp",
  "miso-agent",
  "miso-client",
  "miso-core",
@@ -2428,6 +2429,28 @@ dependencies = [
  "url",
  "uuid",
  "wiremock",
+]
+
+[[package]]
+name = "miso-acp"
+version = "1.0.0"
+dependencies = [
+ "agent-client-protocol",
+ "chrono",
+ "imbl",
+ "miso-agent",
+ "miso-client",
+ "miso-core",
+ "miso-session",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
 ]
 
 [[package]]
@@ -2509,7 +2532,6 @@ dependencies = [
 name = "miso-daemon"
 version = "1.0.0"
 dependencies = [
- "chrono",
  "futures",
  "libc",
  "miso-agent",

@@ -8,7 +8,7 @@ repository.workspace = true
 readme = "README.md"
 
 [workspace]
-members = ["crates/agent/loop", "crates/agent/session", "crates/agent/tools", "crates/claude-agent", "crates/core", "crates/daemon/client", "crates/daemon/server", "crates/provider/claude", "crates/provider/http", "crates/ui/app", "crates/ui/components", "crates/ui/store", "crates/ui/views"]
+members = ["crates/agent/loop", "crates/agent/session", "crates/agent/tools", "crates/claude-agent", "crates/core", "crates/daemon/acp", "crates/daemon/client", "crates/daemon/server", "crates/provider/claude", "crates/provider/http", "crates/ui/app", "crates/ui/components", "crates/ui/store", "crates/ui/views"]
 exclude = [".worktrees"]
 
 # The release workflow stamps `version`, which must stay the first key.
@@ -49,6 +49,7 @@ tracing-appender = "0.2"
 libc = "0.2"
 imbl = { version = "7", features = ["serde"] }
 semver = { version = "1", features = ["serde"] }
+miso-acp = { path = "crates/daemon/acp" }
 miso-agent = { path = "crates/agent/loop" }
 miso-client = { path = "crates/daemon/client" }
 miso-core = { path = "crates/core" }
