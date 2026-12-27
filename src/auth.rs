@@ -6,7 +6,7 @@ use crate::config::{
 };
 pub use crate::config::{OPENAI_API_KEY_PROVIDER, OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
 use crate::fs_private::{absolute, read_private_file, replace_private_file};
-pub use crate::miso_core::credentials::{CredentialStatus, Readiness};
+pub use miso_core::credentials::{CredentialStatus, Readiness};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

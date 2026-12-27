@@ -6,11 +6,11 @@ use crate::agent::types::event::{
 use crate::agent::types::{Session, SessionKind, TurnId};
 use crate::config::ModelId;
 use crate::identity::Same;
-pub use crate::miso_core::session_log::stored_model;
 use crate::project::SessionOrigin;
 use crate::session_store::log::{LogError, LogFlusher, RequestId, Seq, SessionLog};
 use crate::session_store::{SessionStore, SessionStoreError};
 use chrono::Utc;
+pub use miso_core::session_log::stored_model;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

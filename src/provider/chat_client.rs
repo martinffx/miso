@@ -11,19 +11,19 @@ mod request;
 use crate::agent::projection::PromptProjection;
 use crate::agent::types::CallSettings;
 use crate::config::ProviderDefinition;
-pub use crate::miso_core::provider::ReasoningField;
 use crate::provider::http_errors;
 use crate::provider::types::{ProviderError, ProviderEvent};
 use futures::{Stream, StreamExt};
+pub use miso_core::provider::ReasoningField;
 use reqwest::header::{ACCEPT, CONTENT_TYPE, HeaderName, HeaderValue};
 use reqwest_middleware::ClientWithMiddleware;
 use serde_json::{Map, Value};
 use std::pin::Pin;
 use uuid::Uuid;
 
-#[cfg(test)]
-pub(crate) use crate::miso_core::provider::CHAT_OWNED_BODY_FIELDS;
 pub(crate) use events::ChatStreamDecoder;
+#[cfg(test)]
+pub(crate) use miso_core::provider::CHAT_OWNED_BODY_FIELDS;
 pub(crate) use request::build_request;
 
 /// One Backend's Chat Completions URL plus the labels used in logs and error text.

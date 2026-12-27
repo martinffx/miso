@@ -4,8 +4,8 @@
 use super::LiveSession;
 use crate::agent::protocol::AgentError;
 use crate::agent::types::LiveChange;
-pub(crate) use crate::miso_core::session_log::LOG_WRITE_FAILED;
 use crate::session_store::log::LogError;
+pub(crate) use miso_core::session_log::LOG_WRITE_FAILED;
 use tokio::sync::watch;
 use uuid::Uuid;
 

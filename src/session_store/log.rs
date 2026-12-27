@@ -27,7 +27,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 pub(crate) use crate::agent::protocol::RequestId;
-pub(crate) use crate::miso_core::session_log::{LogLine, Seq};
+pub(crate) use miso_core::session_log::{LogLine, Seq};
 
 mod probe;
 pub(super) use probe::{ListingProbe, probe_log};

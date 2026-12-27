@@ -1,6 +1,6 @@
 use crate::config::{DirectoryTrust, ToolLimits};
-use crate::miso_core::shell::JUSTIFICATION_MAX_CHARS;
-pub use crate::miso_core::shell::{Justification, JustificationError, ShellErrorCode, ShellResult};
+use miso_core::shell::JUSTIFICATION_MAX_CHARS;
+pub use miso_core::shell::{Justification, JustificationError, ShellErrorCode, ShellResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
