@@ -15,22 +15,22 @@ fn flush_tracing() {
 
 #[derive(Debug, PartialEq)]
 struct StartupConfig {
-    prompt_modes: miso::prompt::PromptModeRegistry,
+    prompt_modes: miso_core::prompt::PromptModeRegistry,
     load: ConfigLoad,
 }
 
 /// How the config load went: fully loaded, or failed in a way only auth commands survive.
 #[derive(Debug, PartialEq)]
 enum ConfigLoad {
-    Loaded(Box<miso::config::LoadedConfig>),
+    Loaded(Box<miso_core::config::LoadedConfig>),
     Deferred {
-        config: Box<miso::config::Config>,
+        config: Box<miso_core::config::Config>,
         error: String,
     },
 }
 
 impl StartupConfig {
-    fn config(&self) -> &miso::config::Config {
+    fn config(&self) -> &miso_core::config::Config {
         match &self.load {
             ConfigLoad::Loaded(loaded) => &loaded.config,
             ConfigLoad::Deferred { config, .. } => config,
@@ -66,7 +66,7 @@ enum Launch {
 enum AuthCommand {
     OpenAi,
     OpenRouter,
-    Logout(miso::config::ProviderId),
+    Logout(miso_core::config::ProviderId),
 }
 
 /// A command, sorted before any startup work.
@@ -86,9 +86,9 @@ fn command_defers_config_errors(command: &miso::cli::Command) -> bool {
 
 fn resolve_startup_config(
     command: &miso::cli::Command,
-    config_result: Result<miso::config::LoadedConfig, miso::config::ConfigError>,
-) -> Result<StartupConfig, miso::config::ConfigError> {
-    let prompt_modes = miso::prompt::PromptModeRegistry::built_in();
+    config_result: Result<miso_core::config::LoadedConfig, miso_core::config::ConfigError>,
+) -> Result<StartupConfig, miso_core::config::ConfigError> {
+    let prompt_modes = miso_core::prompt::PromptModeRegistry::built_in();
     match config_result {
         Ok(loaded) => Ok(StartupConfig {
             prompt_modes,
@@ -97,7 +97,7 @@ fn resolve_startup_config(
         Err(err) if command_defers_config_errors(command) => Ok(StartupConfig {
             prompt_modes,
             load: ConfigLoad::Deferred {
-                config: Box::new(miso::config::Config::default()),
+                config: Box::new(miso_core::config::Config::default()),
                 error: err.to_string(),
             },
         }),
@@ -108,11 +108,11 @@ fn resolve_startup_config(
 fn load_startup_config(
     command: &miso::cli::Command,
     config_path: &std::path::Path,
-    model_names: &miso::config::ModelNames,
-) -> Result<StartupConfig, miso::config::ConfigError> {
+    model_names: &miso_core::config::ModelNames,
+) -> Result<StartupConfig, miso_core::config::ConfigError> {
     let mut startup = resolve_startup_config(
         command,
-        miso::config::Config::load_with_state_from(config_path, model_names),
+        miso_core::config::Config::load_with_state_from(config_path, model_names),
     )?;
     startup.load = match startup.load {
         ConfigLoad::Loaded(loaded) => match loaded.config.load_prompt_mode_registry(config_path) {
@@ -131,9 +131,9 @@ fn load_startup_config(
     Ok(startup)
 }
 
-fn init_tracing(config: &miso::config::Config, command: &miso::cli::Command) {
+fn init_tracing(config: &miso_core::config::Config, command: &miso::cli::Command) {
     let (log_level, _) =
-        miso::config::effective_log_filter(&config.log_level, |key| std::env::var(key).ok());
+        miso_core::config::effective_log_filter(&config.log_level, |key| std::env::var(key).ok());
 
     let env_filter = EnvFilter::new(&log_level);
     let (filter_layer, filter_handle) = tracing_subscriber::reload::Layer::new(env_filter);
@@ -141,7 +141,7 @@ fn init_tracing(config: &miso::config::Config, command: &miso::cli::Command) {
         let _ = filter_handle.modify(|current| *current = EnvFilter::new(filter));
     });
 
-    let log_path = miso::config::log_path();
+    let log_path = miso_core::config::log_path();
     if let Some(dir) = log_path.parent() {
         std::fs::create_dir_all(dir).expect("Failed to create log directory");
     }
@@ -163,7 +163,7 @@ fn init_tracing(config: &miso::config::Config, command: &miso::cli::Command) {
             _ => "tui",
         }))
         // rmcp's events can quote URLs and header values, so no log level turns them on.
-        .with_filter(miso::mcp::without_library_logs());
+        .with_filter(miso_tools::without_library_logs());
     tracing_subscriber::registry()
         .with(filter_layer)
         .with(layer)
@@ -227,7 +227,7 @@ fn run() -> std::io::Result<()> {
         }),
         miso::cli::Command::Daemon => Plan::Launch(Launch::Daemon(
             miso_daemon::acquire_lock().inspect_err(|e| {
-                init_tracing(&miso::config::Config::default(), &command);
+                init_tracing(&miso_core::config::Config::default(), &command);
                 tracing::error!(error = %e, "could not take the daemon instance lock");
             })?,
         )),
@@ -238,12 +238,12 @@ fn run() -> std::io::Result<()> {
             Plan::Auth(AuthCommand::Logout(provider.clone()))
         }
     };
-    let config_path = miso::config::config_path();
-    let model_names = miso::model_catalog::fetch::read_model_names();
+    let config_path = miso_core::config::config_path();
+    let model_names = miso_core::model_catalog::fetch::read_model_names();
     let startup_config = match load_startup_config(&command, &config_path, &model_names) {
         Ok(startup_config) => startup_config,
         Err(err) => {
-            init_tracing(&miso::config::Config::default(), &command);
+            init_tracing(&miso_core::config::Config::default(), &command);
             tracing::error!(config_path = %config_path.display(), error = %err, "failed to load config");
             return Err(startup_error(std::io::ErrorKind::InvalidData, err));
         }
@@ -280,13 +280,13 @@ fn run() -> std::io::Result<()> {
             return Err(startup_error(std::io::ErrorKind::InvalidData, error));
         }
     };
-    let miso::config::LoadedConfig {
+    let miso_core::config::LoadedConfig {
         config,
         saved,
         env_locks,
         warnings: _,
     } = *loaded;
-    let config_state = miso::config::ConfigState::new(saved, env_locks, &config_path);
+    let config_state = miso_core::config::ConfigState::new(saved, env_locks, &config_path);
     let version = build_id();
     let lock = match launch {
         // Miso as a Client of the Daemon: the Daemon holds the credentials and runs the Session,
@@ -311,7 +311,7 @@ fn run() -> std::io::Result<()> {
 }
 
 fn resolve_auth_path() -> std::io::Result<std::path::PathBuf> {
-    miso::auth::auth_store_path().map_err(|e| {
+    miso_provider_http::auth_store_path().map_err(|e| {
         tracing::error!(error = %e, "failed to resolve auth store path");
         startup_error(std::io::ErrorKind::InvalidData, e)
     })
@@ -322,7 +322,7 @@ fn run_auth(command: AuthCommand, version: semver::Version) -> std::io::Result<(
     let auth_path = resolve_auth_path()?;
     match command {
         AuthCommand::OpenAi => miso::cli::run_openai_auth_command(auth_path, |auth_path| {
-            miso::auth::openai_oauth::authorize_and_store(auth_path)
+            miso_provider_http::authorize_and_store(auth_path)
         })
         .map_err(|e| {
             tracing::error!(error = %e, "openai auth command failed");
@@ -337,7 +337,7 @@ fn run_auth(command: AuthCommand, version: semver::Version) -> std::io::Result<(
             std::io::Error::other(e.to_string())
         })?,
         AuthCommand::Logout(provider) => {
-            miso::auth::remove_auth_records(auth_path, &provider).map_err(|e| {
+            miso_provider_http::remove_auth_records(auth_path, &provider).map_err(|e| {
                 tracing::error!(error = %e, "auth logout command failed");
                 std::io::Error::other(e.to_string())
             })?;
@@ -362,8 +362,8 @@ fn launch_directory() -> std::io::Result<std::path::PathBuf> {
 
 /// Runs `miso`, `miso --continue` and `miso --resume <id>` as a Client of the Daemon.
 fn run_client(
-    config: &miso::config::Config,
-    model_names: &miso::config::ModelNames,
+    config: &miso_core::config::Config,
+    model_names: &miso_core::config::ModelNames,
     start: StartupSessionMode,
     yolo: bool,
     version: semver::Version,
@@ -376,13 +376,13 @@ fn run_client(
     runtime
         .block_on(miso::app::remote::run(
             miso::app::remote::ClientInputs {
-                theme: miso::config::ThemeName::parse(&config.theme),
+                theme: miso_core::config::ThemeName::parse(&config.theme),
                 config,
                 model_names,
                 start,
                 yolo,
                 cwd,
-                env: miso::project::ClientEnv::capture(),
+                env: miso_core::project::ClientEnv::capture(),
             },
             version,
         ))
@@ -391,14 +391,16 @@ fn run_client(
 
 /// The Model Catalog handle the daemon's Agent loops read: it resolves each Provider Profile's
 /// models.dev mapping from the config's provider table. Child loops clone the same handle.
-fn build_model_catalog(config: &miso::config::Config) -> miso::model_catalog::ModelCatalog {
-    miso::model_catalog::ModelCatalog::with_providers(config.providers.clone())
+fn build_model_catalog(
+    config: &miso_core::config::Config,
+) -> miso_core::model_catalog::ModelCatalog {
+    miso_core::model_catalog::ModelCatalog::with_providers(config.providers.clone())
 }
 
 /// Runs `miso acp`: the ACP agent on stdio, until stdin closes.
 fn run_acp(
-    providers: miso::config::ProviderTable,
-    model_names: miso::config::ModelNames,
+    providers: miso_core::config::ProviderTable,
+    model_names: miso_core::config::ModelNames,
     version: semver::Version,
 ) -> std::io::Result<()> {
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
@@ -413,11 +415,11 @@ fn run_acp(
 /// Runs `miso daemon`: the Agent daemon in the foreground, until it idles out or is signalled.
 fn run_daemon(
     lock: miso_daemon::InstanceLock,
-    config: miso::config::Config,
-    prompt_modes: miso::prompt::PromptModeRegistry,
+    config: miso_core::config::Config,
+    prompt_modes: miso_core::prompt::PromptModeRegistry,
     config_path: std::path::PathBuf,
-    config_state: miso::config::ConfigState,
-    model_names: miso::config::ModelNames,
+    config_state: miso_core::config::ConfigState,
+    model_names: miso_core::config::ModelNames,
     version: semver::Version,
 ) -> std::io::Result<()> {
     let auth_path = resolve_auth_path()?;
@@ -427,7 +429,7 @@ fn run_daemon(
     })?;
     let stopped = runtime.block_on(async {
         let models = build_model_catalog(&config);
-        miso::model_catalog::fetch::spawn_refresh(models.clone());
+        miso_core::model_catalog::fetch::spawn_refresh(models.clone());
         miso_daemon::run_foreground(
             &lock,
             miso_daemon::DaemonInputs {
@@ -448,7 +450,7 @@ fn run_daemon(
     // idleness or a failure) ends the MCP servers here. A signal exits with no destructors, and
     // the runtime may drop before a task of `rmcp` runs. This signals each server's process group
     // and does not wait for it.
-    miso::mcp::stop_all_servers();
+    miso_tools::stop_all_servers();
     let stopped = stopped.inspect_err(|e| tracing::error!(error = %e, "daemon failed"));
     if let Ok(miso_daemon::Stop::Signal(signal)) = stopped {
         // A crash-only stop: no drain, no waiting for the runtime's tasks. `lock` stays held
@@ -466,14 +468,14 @@ fn run_daemon(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use miso::auth::{AuthRecord, AuthStore, SecretValue};
-    use miso::config::Config;
+    use miso_core::config::Config;
+    use miso_provider_http::{AuthRecord, AuthStore, SecretValue};
 
     #[test]
     fn auth_command_config_failures_fall_back_to_default_tracing_config() {
         let startup = resolve_startup_config(
             &miso::cli::Command::AuthOpenAi,
-            Err(miso::config::ConfigError::Validation(
+            Err(miso_core::config::ConfigError::Validation(
                 "bad config".to_string(),
             )),
         )
@@ -487,7 +489,7 @@ mod tests {
     fn run_command_config_failures_remain_fatal() {
         let err = resolve_startup_config(
             &miso::cli::Command::Run { yolo: false },
-            Err(miso::config::ConfigError::Validation(
+            Err(miso_core::config::ConfigError::Validation(
                 "bad config".to_string(),
             )),
         )
@@ -500,7 +502,7 @@ mod tests {
     fn continue_command_config_failures_remain_fatal() {
         let err = resolve_startup_config(
             &miso::cli::Command::Continue { yolo: false },
-            Err(miso::config::ConfigError::Validation(
+            Err(miso_core::config::ConfigError::Validation(
                 "bad config".to_string(),
             )),
         )
@@ -516,7 +518,7 @@ mod tests {
                 id: uuid::Uuid::new_v4(),
                 yolo: false,
             },
-            Err(miso::config::ConfigError::Validation(
+            Err(miso_core::config::ConfigError::Validation(
                 "bad config".to_string(),
             )),
         )
@@ -528,8 +530,8 @@ mod tests {
     /// The default config started on OpenAI, whose credentials these tests resolve.
     fn openai_config() -> Config {
         Config {
-            model: miso::config::ModelId::from_legacy(
-                miso::config::ProviderId::new("openai").unwrap(),
+            model: miso_core::config::ModelId::from_legacy(
+                miso_core::config::ProviderId::new("openai").unwrap(),
                 "gpt-6.2-sol",
             ),
             ..Config::default()
@@ -543,7 +545,7 @@ mod tests {
         let path = dir.path().join("auth.json");
         let mut auth_store = AuthStore::default();
         auth_store.insert(
-            miso::config::OPENAI_OAUTH_PROVIDER,
+            miso_core::config::OPENAI_OAUTH_PROVIDER,
             AuthRecord::OAuth {
                 access: SecretValue::from("access"),
                 refresh: SecretValue::from("refresh"),
@@ -552,18 +554,18 @@ mod tests {
             },
         );
 
-        let err = miso::auth::resolve_credentials_for_startup_with(
+        let err = miso_provider_http::resolve_credentials_for_startup_with(
             &config,
             &auth_store,
             &path,
             |_| None,
             || {
-                Err(miso::auth::AuthError::OAuth(
+                Err(miso_provider_http::AuthError::OAuth(
                     "system clock error".to_string(),
                 ))
             },
             |_refresh| async {
-                Ok(miso::auth::openai_oauth::RefreshTokenResponse {
+                Ok(miso_provider_http::RefreshTokenResponse {
                     id_token: None,
                     access_token: "new-access".to_string(),
                     refresh_token: Some("new-refresh".to_string()),
@@ -586,7 +588,7 @@ mod tests {
         let err = load_startup_config(
             &miso::cli::Command::Run { yolo: false },
             &config_path,
-            &miso::config::ModelNames::default(),
+            &miso_core::config::ModelNames::default(),
         )
         .unwrap_err();
 
@@ -605,7 +607,7 @@ mod tests {
         let startup = load_startup_config(
             &miso::cli::Command::AuthOpenAi,
             &config_path,
-            &miso::config::ModelNames::default(),
+            &miso_core::config::ModelNames::default(),
         )
         .unwrap();
 

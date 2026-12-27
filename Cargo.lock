@@ -2397,18 +2397,13 @@ dependencies = [
 name = "miso"
 version = "1.0.0"
 dependencies = [
- "agent-client-protocol",
  "chrono",
  "clap",
- "futures",
- "imbl",
  "libc",
  "miso-acp",
- "miso-agent",
  "miso-client",
  "miso-core",
  "miso-daemon",
- "miso-provider-claude",
  "miso-provider-http",
  "miso-session",
  "miso-tools",
@@ -2417,18 +2412,14 @@ dependencies = [
  "ratatui",
  "rpassword",
  "semver",
- "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "toml",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
- "url",
  "uuid",
- "wiremock",
 ]
 
 [[package]]

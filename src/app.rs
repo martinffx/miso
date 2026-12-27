@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use tokio::task::JoinHandle;
 
-use crate::agent::definitions::AgentCatalog;
-use crate::agent::shell_permissions::PermissionsOverview;
-use crate::config::{Config, ModelNames};
-use crate::prompt::ModeCatalogEntry;
-use crate::protocol::SandboxStatus;
-use crate::skills::SkillCatalog;
+use miso_client::SandboxStatus;
 use miso_core::config::ThemeName;
+use miso_core::config::{Config, ModelNames};
+use miso_core::definitions::AgentCatalog;
+use miso_core::prompt::ModeCatalogEntry;
+use miso_core::shell_permissions::PermissionsOverview;
+use miso_core::skills::SkillCatalog;
 use miso_ui::{AtQuit, LoadWarning, Options, StartupSelectionMetadata};
 use miso_ui_store::AgentStore;
 use miso_ui_store::ui::DisplayMode;
