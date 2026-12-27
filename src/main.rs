@@ -183,6 +183,15 @@ fn main() -> std::process::ExitCode {
     }
 }
 
+/// What `hello` carries as `version`: the package version, `+`, the git commit the build was
+/// made from (`unknown` outside a repository). It is for information: only the package version is
+/// compared. Only the binary reads the commit, so no library code is rebuilt when it changes.
+fn build_id() -> semver::Version {
+    concat!(env!("CARGO_PKG_VERSION"), "+", env!("MISO_BUILD_COMMIT"))
+        .parse()
+        .expect("the build id is a semver version")
+}
+
 fn run() -> std::io::Result<()> {
     let command = match miso::cli::parse_from(std::env::args_os()) {
         Ok(command) => command,
@@ -260,7 +269,7 @@ fn run() -> std::io::Result<()> {
             "skipped prompt file");
     }
     let launch = match plan {
-        Plan::Auth(auth) => return run_auth(auth),
+        Plan::Auth(auth) => return run_auth(auth, build_id()),
         Plan::Launch(launch) => launch,
     };
 
@@ -278,23 +287,26 @@ fn run() -> std::io::Result<()> {
         warnings: _,
     } = *loaded;
     let config_state = miso::config::ConfigState::new(saved, env_locks, &config_path);
+    let version = build_id();
     let lock = match launch {
         // Miso as a Client of the Daemon: the Daemon holds the credentials and runs the Session,
         // so nothing below (auth, provider, Agent) is needed.
-        Launch::Client { start, yolo } => return run_client(&config, &model_names, start, yolo),
+        Launch::Client { start, yolo } => {
+            return run_client(&config, &model_names, start, yolo, version);
+        }
         // Nothing but ACP reaches stdout: the handshake needs no credential, and the Daemon is
         // started only when a thread opens or the editor lists Sessions.
-        Launch::Acp => return run_acp(config.providers.clone(), model_names),
+        Launch::Acp => return run_acp(config.providers.clone(), model_names, version),
         Launch::Daemon(lock) => lock,
     };
     run_daemon(
         lock,
         config,
         prompt_modes,
-        resolve_auth_path()?,
         config_path,
         config_state,
         model_names,
+        version,
     )
 }
 
@@ -306,7 +318,7 @@ fn resolve_auth_path() -> std::io::Result<std::path::PathBuf> {
 }
 
 /// Runs a `miso auth` command, then restarts the Daemon so it reads the new credentials.
-fn run_auth(command: AuthCommand) -> std::io::Result<()> {
+fn run_auth(command: AuthCommand, version: semver::Version) -> std::io::Result<()> {
     let auth_path = resolve_auth_path()?;
     match command {
         AuthCommand::OpenAi => miso::cli::run_openai_auth_command(auth_path, |auth_path| {
@@ -332,7 +344,7 @@ fn run_auth(command: AuthCommand) -> std::io::Result<()> {
             println!("Logged out of {provider}.");
         }
     }
-    miso::cli::restart_daemon_for_new_credentials()?;
+    miso::cli::restart_daemon_for_new_credentials(version)?;
     Ok(())
 }
 
@@ -354,6 +366,7 @@ fn run_client(
     model_names: &miso::config::ModelNames,
     start: StartupSessionMode,
     yolo: bool,
+    version: semver::Version,
 ) -> std::io::Result<()> {
     let cwd = launch_directory()?;
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
@@ -361,15 +374,18 @@ fn run_client(
         startup_error(std::io::ErrorKind::Other, e)
     })?;
     runtime
-        .block_on(miso::app::remote::run(miso::app::remote::ClientInputs {
-            theme: miso::ui::theme::resolve(&config.theme),
-            config,
-            model_names,
-            start,
-            yolo,
-            cwd,
-            env: miso::project::ClientEnv::capture(),
-        }))
+        .block_on(miso::app::remote::run(
+            miso::app::remote::ClientInputs {
+                theme: miso::ui::theme::resolve(&config.theme),
+                config,
+                model_names,
+                start,
+                yolo,
+                cwd,
+                env: miso::project::ClientEnv::capture(),
+            },
+            version,
+        ))
         .inspect_err(|e| tracing::error!(error = %e, "client exited with error"))
 }
 
@@ -383,13 +399,14 @@ fn build_model_catalog(config: &miso::config::Config) -> miso::model_catalog::Mo
 fn run_acp(
     providers: miso::config::ProviderTable,
     model_names: miso::config::ModelNames,
+    version: semver::Version,
 ) -> std::io::Result<()> {
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
         startup_error(std::io::ErrorKind::Other, e)
     })?;
     runtime
-        .block_on(miso::acp::run_stdio(providers, model_names))
+        .block_on(miso::acp::run_stdio(providers, model_names, version))
         .inspect_err(|e| tracing::error!(error = %e, "acp exited with error"))
 }
 
@@ -398,11 +415,12 @@ fn run_daemon(
     lock: miso::daemon::InstanceLock,
     config: miso::config::Config,
     prompt_modes: miso::prompt::PromptModeRegistry,
-    auth_path: std::path::PathBuf,
     config_path: std::path::PathBuf,
     config_state: miso::config::ConfigState,
     model_names: miso::config::ModelNames,
+    version: semver::Version,
 ) -> std::io::Result<()> {
+    let auth_path = resolve_auth_path()?;
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
         startup_error(std::io::ErrorKind::Other, e)
@@ -420,6 +438,7 @@ fn run_daemon(
                 config_state,
                 model_names,
                 models,
+                version,
             },
         )
         .await

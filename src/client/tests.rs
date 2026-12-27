@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::test_build_id;
 use crate::protocol::{
     ClientCall, HelloParams, HelloResult, OpenParams, OpenStart, RpcError, ServerError,
     ServerResult, SessionEntry, SessionsParams, Update,
@@ -51,7 +52,7 @@ fn socket_in(dir: &tempfile::TempDir) -> PathBuf {
 fn hello(id: Uuid) -> ClientMessage {
     ClientMessage {
         id,
-        call: ClientCall::Hello(HelloParams::ours()),
+        call: ClientCall::Hello(HelloParams::ours(test_build_id())),
     }
 }
 
@@ -315,7 +316,10 @@ fn daemon_answering(
             ClientMessage::parse(&line).unwrap()
         };
         let hello = next();
-        let greeting = ServerMessage::ok(hello.id, ServerResult::Hello(HelloResult::ours()));
+        let greeting = ServerMessage::ok(
+            hello.id,
+            ServerResult::Hello(HelloResult::ours(test_build_id())),
+        );
         writeln!(stream, "{}", serde_json::to_string(&greeting).unwrap()).unwrap();
         let asked = next();
         let answer = match answer {
@@ -329,6 +333,7 @@ fn daemon_answering(
         socket,
         launcher: Arc::new(Untouched),
         patience: PATIENCE,
+        version: test_build_id(),
     };
     (target, daemon)
 }
@@ -402,7 +407,10 @@ fn a_daemon_lost_while_listing_says_it_could_not_list() {
         let mut line = String::new();
         lines.read_line(&mut line).unwrap();
         let hello = ClientMessage::parse(&line).unwrap();
-        let greeting = ServerMessage::ok(hello.id, ServerResult::Hello(HelloResult::ours()));
+        let greeting = ServerMessage::ok(
+            hello.id,
+            ServerResult::Hello(HelloResult::ours(test_build_id())),
+        );
         writeln!(stream, "{}", serde_json::to_string(&greeting).unwrap()).unwrap();
         lines.read_line(&mut line).unwrap();
     });
@@ -410,6 +418,7 @@ fn a_daemon_lost_while_listing_says_it_could_not_list() {
         socket,
         launcher: Arc::new(Untouched),
         patience: PATIENCE,
+        version: test_build_id(),
     };
 
     let error = Client::list_sessions(&target, None)
@@ -440,7 +449,10 @@ fn daemon_writing(
         let hello = next();
         say(
             &mut stream,
-            &ServerMessage::ok(hello.id, ServerResult::Hello(HelloResult::ours())),
+            &ServerMessage::ok(
+                hello.id,
+                ServerResult::Hello(HelloResult::ours(test_build_id())),
+            ),
         );
         for line in answer(next().id) {
             writeln!(stream, "{line}").unwrap();
@@ -451,6 +463,7 @@ fn daemon_writing(
         socket,
         launcher: Arc::new(Untouched),
         patience: PATIENCE,
+        version: test_build_id(),
     }
 }
 

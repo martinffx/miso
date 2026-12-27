@@ -9,7 +9,7 @@ const LIMIT: usize = 64 * 1024;
 impl Fixture {
     /// A Client of a Server that writes no line over `LIMIT`, with `id` open.
     async fn open_limited(&self, start: OpenStart) -> (Client, Uuid) {
-        let server = Server::with_max_line(self.registry.clone(), LIMIT);
+        let server = Server::with_max_line(self.registry.clone(), LIMIT, test_build_id());
         let mut client = self.connect_to(server, 1 << 20);
         client.hello().await;
         let id = client.open(start).await;

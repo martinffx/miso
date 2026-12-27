@@ -24,8 +24,9 @@ mod threads;
 pub async fn run_stdio(
     providers: crate::config::ProviderTable,
     model_names: crate::config::ModelNames,
+    version: semver::Version,
 ) -> std::io::Result<()> {
-    let target = Target::current(Arc::new(DetachedDaemon));
+    let target = Target::current(version, Arc::new(DetachedDaemon));
     agent::serve(
         agent_client_protocol::Stdio::new(),
         Threads::new(target).with_models(Models {

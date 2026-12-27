@@ -6,11 +6,11 @@ use crate::daemon::test_support::{
 use crate::git_snapshot::GitSnapshot;
 use crate::protocol::FilesParams;
 use crate::protocol::GitParams;
-use crate::protocol::HelloParams;
 use crate::protocol::OpenParams;
 use crate::protocol::OpenStart;
 use crate::protocol::ShutdownParams;
 use crate::protocol::Update;
+use crate::protocol::{HelloParams, test_build_id};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
@@ -33,7 +33,7 @@ impl Fixture {
     /// A Client whose pipe holds `buffer` bytes each way, so a Client that does not read soon
     /// holds the Server up.
     fn connect_with(&self, buffer: usize) -> Client {
-        self.connect_to(Server::new(self.registry.clone()), buffer)
+        self.connect_to(Server::new(self.registry.clone(), test_build_id()), buffer)
     }
 
     /// A Client on a duplex pipe to `server`, which the test may hold a clone of.
@@ -134,7 +134,9 @@ impl Client {
     }
 
     async fn hello(&mut self) {
-        let result = self.call(ClientCall::Hello(HelloParams::ours())).await;
+        let result = self
+            .call(ClientCall::Hello(HelloParams::ours(test_build_id())))
+            .await;
         assert!(matches!(result, Ok(ServerResult::Hello(_))), "{result:?}");
     }
 
@@ -374,7 +376,7 @@ async fn hello_answers_its_versions_whatever_the_clients_and_the_calls_that_need
     let Ok(ServerResult::Hello(answer)) = other else {
         panic!("expected hello to answer, got {other:?}");
     };
-    assert_eq!(answer, HelloResult::ours());
+    assert_eq!(answer, HelloResult::ours(test_build_id()));
     assert!(matches!(opened, Ok(ServerResult::Opened(_))), "{opened:?}");
     client.hang_up().await;
 }
@@ -382,7 +384,7 @@ async fn hello_answers_its_versions_whatever_the_clients_and_the_calls_that_need
 #[tokio::test(flavor = "multi_thread")]
 async fn shutdown_needs_hello_then_answers_and_only_then_asks_the_daemon_to_stop() {
     let f = Fixture::new(instant("answer")).await;
-    let server = Server::new(f.registry.clone());
+    let server = Server::new(f.registry.clone(), test_build_id());
     let mut client = f.connect_to(server.clone(), 1 << 20);
     let stopping = || tokio::time::timeout(Duration::from_millis(300), server.shutdown_requested());
 
@@ -481,7 +483,7 @@ async fn a_request_from_a_newer_client_with_extra_fields_is_served() {
         .writer
         .send(&json!({
             "jsonrpc": "2.0", "id": id, "method": "hello", "trace": "t",
-            "params": {"version": HelloParams::ours().version, "features": ["more"]},
+            "params": {"version": HelloParams::ours(test_build_id()).version, "features": ["more"]},
         }))
         .await
         .unwrap();

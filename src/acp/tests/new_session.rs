@@ -151,6 +151,7 @@ async fn a_daemon_that_does_not_start_is_an_error_naming_the_log() {
         socket: dir.path().join("daemon.sock"),
         launcher: Arc::new(Silent),
         patience: Duration::from_millis(100),
+        version: crate::protocol::test_build_id(),
     };
     let editor = Editor::connect(&Threads::new(target)).await;
 
@@ -175,6 +176,7 @@ async fn a_daemon_that_cannot_be_launched_is_an_error_naming_the_log() {
         socket: dir.path().join("daemon.sock"),
         launcher: Arc::new(Broken),
         patience: Duration::from_millis(100),
+        version: crate::protocol::test_build_id(),
     };
     let editor = Editor::connect(&Threads::new(target)).await;
 

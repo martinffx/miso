@@ -282,8 +282,8 @@ impl Launcher for NoLaunch {
 
 /// Asks the running Daemon to shut down, as `/restart` does, and never starts one. It does so
 /// whatever the Daemon's version: replacing one this build cannot talk to starts with stopping it.
-pub fn shutdown_daemon() -> Result<(), ConnectError> {
-    shutdown_daemon_at(&Target::current(Arc::new(NoLaunch)))
+pub fn shutdown_daemon(version: Version) -> Result<(), ConnectError> {
+    shutdown_daemon_at(&Target::current(version, Arc::new(NoLaunch)))
 }
 
 fn shutdown_daemon_at(target: &Target) -> Result<(), ConnectError> {

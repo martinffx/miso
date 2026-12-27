@@ -13,6 +13,7 @@ use crate::agent::types::event::{SessionEvent, SessionField};
 use crate::agent::types::{LiveChange, Session};
 use crate::client::Launcher;
 use crate::config::{ProviderId, ProviderTable};
+use crate::protocol::test_build_id;
 use crate::protocol::{
     Catalogs, HelloResult, Incoming, Opened, RpcError, ServerError, ServerMessage, ServerResult,
     Snapshot, Update,
@@ -59,7 +60,7 @@ impl Conn {
     }
 
     fn greet(&mut self) {
-        self.greet_as(HelloResult::ours());
+        self.greet_as(HelloResult::ours(test_build_id()));
     }
 
     /// Answers `hello` as a Daemon with these versions.
@@ -163,6 +164,7 @@ impl FakeDaemon {
             socket: self.dir.path().join("daemon.sock"),
             launcher: Arc::new(Never),
             patience: PATIENCE,
+            version: test_build_id(),
         }
     }
 

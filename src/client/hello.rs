@@ -37,15 +37,18 @@ pub struct Target {
     pub launcher: Arc<dyn Launcher + Send + Sync>,
     /// How long a Daemon this Client starts gets to listen.
     pub patience: Duration,
+    /// This build's id, which `hello` carries.
+    pub version: Version,
 }
 
 impl Target {
     /// The current user's Daemon, with the usual wait.
-    pub fn current(launcher: Arc<dyn Launcher + Send + Sync>) -> Self {
+    pub fn current(version: Version, launcher: Arc<dyn Launcher + Send + Sync>) -> Self {
         Self {
             socket: super::socket_path(),
             launcher,
             patience: super::START_PATIENCE,
+            version,
         }
     }
 }
@@ -62,8 +65,8 @@ pub enum Standing {
 
 impl Standing {
     /// What `daemon`'s answer means for this build, comparing package versions only.
-    fn of(daemon: &HelloResult) -> Result<Self, ConnectError> {
-        let ours = HelloParams::ours();
+    fn of(daemon: &HelloResult, version: &Version) -> Result<Self, ConnectError> {
+        let ours = HelloParams::ours(version.clone());
         if daemon.version.cmp_precedence(&ours.min_supported) == Ordering::Less {
             return Err(ConnectError::DaemonTooOld);
         }
@@ -114,7 +117,7 @@ impl Client {
         target: &Target,
     ) -> Result<(Self, Standing, Version), ConnectError> {
         let (client, daemon) = Self::connect_hello(target)?;
-        let standing = Standing::of(&daemon)?;
+        let standing = Standing::of(&daemon, &target.version)?;
         Ok((client, standing, daemon.version))
     }
 
@@ -130,7 +133,7 @@ impl Client {
         loop {
             let patience = target.patience.saturating_sub(started.elapsed());
             let mut client = Self::connect(&target.socket, &launcher, patience)?;
-            match client.greet(HELLO_PATIENCE)? {
+            match client.greet(&target.version, HELLO_PATIENCE)? {
                 Greeting::Answered(daemon) => return Ok((client, daemon)),
                 Greeting::Closed if started.elapsed() < target.patience => {
                     thread::sleep(super::RETRY_INTERVAL);
@@ -143,12 +146,12 @@ impl Client {
     }
 
     /// Sends `hello` and reads its answer, waiting `patience` for it.
-    fn greet(&mut self, patience: Duration) -> Result<Greeting, ConnectError> {
+    fn greet(&mut self, version: &Version, patience: Duration) -> Result<Greeting, ConnectError> {
         let id = Uuid::new_v4();
         if self
             .send(&ClientMessage {
                 id,
-                call: ClientCall::Hello(HelloParams::ours()),
+                call: ClientCall::Hello(HelloParams::ours(version.clone())),
             })
             .is_err()
         {

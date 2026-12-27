@@ -7,6 +7,7 @@ use crate::agent::types::Session;
 use crate::agent::types::event::LiveDelta;
 use crate::file_search::FileReference;
 use crate::git_snapshot::GitSnapshot;
+use crate::protocol::test_build_id;
 use crate::session_store::ListedSession;
 use crate::session_store::log::LogLine;
 use crate::session_store::test_origin;
@@ -35,7 +36,7 @@ fn message(call: ClientCall) -> ClientMessage {
 }
 
 fn hello() -> ClientMessage {
-    message(ClientCall::Hello(HelloParams::ours()))
+    message(ClientCall::Hello(HelloParams::ours(test_build_id())))
 }
 
 fn a_line() -> LogLine {
@@ -117,7 +118,7 @@ fn server_messages() -> Vec<ServerMessage> {
     let session_id = Uuid::new_v4();
     let child = Session::default();
     let results = vec![
-        ServerResult::Hello(HelloResult::ours()),
+        ServerResult::Hello(HelloResult::ours(test_build_id())),
         ServerResult::Opened(Opened {
             session_id,
             origin: test_origin(),
@@ -563,7 +564,7 @@ fn shutdown_takes_an_empty_object_and_answers_a_unit() {
 fn the_method_list_matches_the_calls() {
     let id = Uuid::nil();
     let calls = [
-        ClientCall::Hello(HelloParams::ours()),
+        ClientCall::Hello(HelloParams::ours(test_build_id())),
         ClientCall::Open(OpenParams {
             start: OpenStart::New,
             cwd: "/".into(),
@@ -854,7 +855,7 @@ fn a_config_state_from_an_older_daemon_without_projects_still_decodes() {
 
 #[test]
 fn this_build_is_at_or_above_its_own_minimum_supported() {
-    let ours = HelloParams::ours();
+    let ours = HelloParams::ours(test_build_id());
 
     assert_ne!(
         ours.min_supported.cmp_precedence(&ours.version),

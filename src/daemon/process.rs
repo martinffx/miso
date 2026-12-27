@@ -15,6 +15,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use semver::Version;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
@@ -66,6 +67,8 @@ pub struct DaemonInputs {
     pub model_names: ModelNames,
     /// The Model Catalog the caller refreshes; the Daemon never fetches it itself.
     pub models: ModelCatalog,
+    /// This build's id, which `hello` answers with.
+    pub version: Version,
 }
 
 /// The exclusive hold that makes this process the one Daemon of its runtime directory. The OS lets
@@ -148,6 +151,7 @@ pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Re
         config_state,
         model_names,
         models,
+        version,
     } = inputs;
     let store_root = config_path
         .parent()
@@ -172,6 +176,7 @@ pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Re
         &runtime_dir(),
         IDLE_GRACE,
         SessionRegistry::new(host, store_root, user),
+        version,
     )
     .await
 }
@@ -183,12 +188,13 @@ pub(crate) async fn run(
     dir: &Path,
     grace: Duration,
     registry: SessionRegistry,
+    version: Version,
 ) -> io::Result<Stop> {
     let socket = dir.join(SOCKET_FILE);
     let listener = bind(&socket)?;
     tracing::info!(pid = std::process::id(), socket = %socket.display(), "daemon listening");
 
-    let server = Server::new(registry.clone());
+    let server = Server::new(registry.clone(), version);
     let mut connections = JoinSet::new();
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
