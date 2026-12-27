@@ -3,9 +3,7 @@
 //! `LICENSE-CODEX`). Modified for Miso: they draw logical lines behind the answer gutter, two cells
 //! wider than Codex's rooms, and cells wrap at spaces only.
 
-use super::super::table_width::{
-    Cell, Kind, Metrics, column_widths, metrics, preferred_floor, shrink_columns,
-};
+use super::super::table_width::{Cell, column_widths, metrics};
 use crate::markdown::{HighlightCache, render};
 use crate::projection::LogicalLine;
 use crate::theme::default_theme;
@@ -430,94 +428,110 @@ fn other_fences_stay_code() {
     );
 }
 
-#[test]
-fn a_column_of_prose_is_told_from_compact_ones_and_long_tokens() {
-    let column = |texts: &[&str]| {
-        let cell = |text: &str| Cell {
-            spans: vec![Span::raw(text.to_string())],
-            ..Cell::default()
-        };
-        let header = vec![cell("Head")];
-        let rows: Vec<_> = texts.iter().map(|text| vec![cell(text)]).collect();
-        metrics(&header, &rows)[0].kind
+/// A header and the cells under it.
+type Column<'a> = (&'a str, &'a [&'a str]);
+
+/// The widths of columns that each have a header and cells, in `available` cells for their text.
+fn widths(columns: &[Column], available: usize) -> Option<Vec<usize>> {
+    let cell = |text: &str| Cell {
+        spans: vec![Span::raw(text.to_string())],
+        ..Cell::default()
     };
-    assert_eq!(column(&["ok", "42"]), Kind::Compact);
-    assert_eq!(column(&["a long description of the item"]), Kind::Narrative);
-    assert_eq!(
-        column(&["https://example.com/very/long/path"]),
-        Kind::TokenHeavy
-    );
-    assert_eq!(
-        column(&["codex-rs/core/src/suggestion.rs:1, codex-rs/core/src/suggestion_tests.rs:1"]),
-        Kind::TokenHeavy
-    );
+    let header: Vec<_> = columns.iter().map(|(header, _)| cell(header)).collect();
+    let height = columns.iter().map(|(_, cells)| cells.len()).max();
+    let rows: Vec<Vec<_>> = (0..height.unwrap_or(0))
+        .map(|row| {
+            let texts = columns.iter().map(|(_, cells)| cells.get(row));
+            texts.map(|text| cell(text.unwrap_or(&""))).collect()
+        })
+        .collect();
+    column_widths(&metrics(&header, &rows), available)
 }
 
-fn column(kind: Kind, max: usize, header_token: usize, body_token: usize) -> Metrics {
-    Metrics {
-        max_width: max,
-        header_token_width: header_token,
-        body_token_width: body_token,
-        kind,
-    }
+const PROSE: Column = ("Head", &["a long description of the item"]);
+const COMPACT: Column = ("Head", &["twelve-chars and-some more-now", "ok"]);
+
+#[test]
+fn long_tokens_give_up_width_before_prose_and_prose_before_compact_columns() {
+    let short: Column = ("Head", &["ok", "42"]);
+    let url: Column = ("Head", &["https://example.com/very/long/path"]);
+    let paths: Column = (
+        "Head",
+        &["codex-rs/core/src/suggestion.rs:1, codex-rs/core/src/suggestion_tests.rs:1"],
+    );
+    assert_eq!(widths(&[COMPACT, PROSE], 50), Some(vec![30, 20]));
+    assert_eq!(widths(&[short, PROSE], 24), Some(vec![4, 20]));
+    assert_eq!(widths(&[PROSE, url], 50), Some(vec![30, 20]));
+    assert_eq!(widths(&[PROSE, paths], 50), Some(vec![30, 20]));
 }
 
 #[test]
 fn a_columns_preferred_floor_keeps_it_readable() {
-    assert_eq!(preferred_floor(&column(Kind::Narrative, 40, 15, 8)), 16);
-    assert_eq!(preferred_floor(&column(Kind::Narrative, 12, 6, 8)), 12);
-    assert_eq!(preferred_floor(&column(Kind::TokenHeavy, 80, 5, 60)), 16);
-    assert_eq!(preferred_floor(&column(Kind::Compact, 30, 5, 12)), 12);
-    assert_eq!(preferred_floor(&column(Kind::Compact, 30, 5, 20)), 16);
+    let token = "x".repeat(60);
+    let long = format!("{token} {}", "y".repeat(19));
+    let columns: [Column; 5] = [
+        (
+            "fifteen letters",
+            &["the prose of a cell of forty characters."],
+        ),
+        ("Header", &["a b c d efgh"]),
+        ("Token", &[&long]),
+        ("Limit", &["twelve-chars and-some more-now", "ok"]),
+        ("Limit", &["twenty-characters-xx nine-more", "ok", "ok"]),
+    ];
+    // As wide as their floors together, so each is at its own.
+    assert_eq!(widths(&columns, 72), Some(vec![16, 12, 16, 12, 16]));
 }
 
 #[test]
-fn shrinking_in_bulk_matches_one_cell_at_a_time() {
-    let priority = |kind| match kind {
-        Kind::TokenHeavy => 0,
-        Kind::Narrative => 1,
-        Kind::Compact => 2,
-    };
-    for case in 0..64usize {
-        let kinds = [Kind::TokenHeavy, Kind::Narrative, Kind::Compact];
-        let columns: Vec<_> = (0..5)
-            .map(|index| column(kinds[(case + index) % 3], 100, 8, 8))
-            .collect();
-        let floors: Vec<usize> = (0..5).map(|i| 3 + (case * (i + 1) + i) % 14).collect();
-        let initial: Vec<usize> = (0..5)
-            .map(|i| floors[i] + (case * (i + 3) + i * 7) % 41)
-            .collect();
-        let slack: usize = initial.iter().zip(&floors).map(|(w, f)| w - f).sum();
-        for amount in 0..=slack + 1 {
-            let (mut expected, mut remaining) = (initial.clone(), amount);
-            while remaining > 0 {
-                let Some(index) = (0..5)
-                    .filter(|i| expected[*i] > floors[*i])
-                    .min_by_key(|i| {
-                        let slack = expected[*i] - floors[*i];
-                        (priority(columns[*i].kind), usize::MAX - slack)
-                    })
-                else {
-                    break;
-                };
-                expected[index] -= 1;
-                remaining -= 1;
+fn a_grid_gives_up_one_cell_at_a_time() {
+    let prose = "words ".repeat(20);
+    let token = "t".repeat(90);
+    let other = "u".repeat(61);
+    // Each column's header and cell, the order it gives way in, its width and its floor.
+    let columns: [(Column, usize, usize, usize); 6] = [
+        (("Head", &[&prose[..53]]), 1, 53, 16),
+        (("Head", &[&token]), 0, 90, 16),
+        (("Compact header", &["ok"]), 2, 14, 7),
+        (("Head", &[&prose[..47]]), 1, 47, 16),
+        (("Head", &[&other]), 0, 61, 16),
+        (("Id", &["ok"]), 2, 3, 2),
+    ];
+    for turn in 0..columns.len() {
+        let mut columns = columns;
+        columns.rotate_left(turn);
+        let texts = columns.map(|(text, ..)| text);
+        let mut expected = columns.map(|(_, _, width, _)| width);
+        let mut floors = columns.map(|(.., floor)| floor);
+        for available in (3 * columns.len()..=expected.iter().sum()).rev() {
+            assert_eq!(
+                widths(&texts, available),
+                Some(expected.to_vec()),
+                "{turn}, {available}"
+            );
+            let next = |floors: &[usize; 6], expected: &[usize; 6]| {
+                (0..6)
+                    .filter(|&at| expected[at] > floors[at])
+                    .min_by_key(|&at| (columns[at].1, usize::MAX - (expected[at] - floors[at])))
+            };
+            let at = next(&floors, &expected).or_else(|| {
+                floors = [3; 6];
+                next(&floors, &expected)
+            });
+            if let Some(at) = at {
+                expected[at] -= 1;
             }
-            let mut actual = initial.clone();
-            let left = shrink_columns(&mut actual, &floors, &columns, amount);
-            assert_eq!((actual, left), (expected, remaining));
         }
+        assert_eq!(widths(&texts, 3 * columns.len() - 1), None);
     }
 }
 
 #[test]
 fn a_huge_token_column_gives_up_its_width_at_once() {
-    let columns = [
-        column(Kind::TokenHeavy, 1_000_000, 4, 1_000_000),
-        column(Kind::Compact, 8, 5, 8),
-    ];
-    assert_eq!(column_widths(&columns, 24), Some(vec![16, 8]));
-    assert_eq!(column_widths(&columns, 5), None);
+    let huge = "x".repeat(1_000_000);
+    let columns: [Column; 2] = [("Head", &[&huge]), ("Limit", &["eight-ch"])];
+    assert_eq!(widths(&columns, 24), Some(vec![16, 8]));
+    assert_eq!(widths(&columns, 5), None);
 }
 
 #[test]

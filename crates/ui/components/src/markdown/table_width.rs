@@ -89,7 +89,7 @@ pub(super) fn wrap(cell: &[Span<'_>], max: usize) -> Vec<(usize, Vec<Span<'stati
 
 /// What a column holds, which decides which gives up width first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Kind {
+enum Kind {
     /// Long tokens, such as paths, URLs and hashes.
     TokenHeavy,
     /// Prose.
@@ -101,10 +101,10 @@ pub(super) enum Kind {
 #[derive(Clone, Debug)]
 pub(super) struct Metrics {
     /// The widest cell, the header's included.
-    pub(super) max_width: usize,
-    pub(super) header_token_width: usize,
-    pub(super) body_token_width: usize,
-    pub(super) kind: Kind,
+    max_width: usize,
+    header_token_width: usize,
+    body_token_width: usize,
+    kind: Kind,
 }
 
 impl Metrics {
@@ -163,7 +163,7 @@ pub(super) fn metrics(header: &[Cell], rows: &[Vec<Cell>]) -> Vec<Metrics> {
 }
 
 /// The width a column keeps while others can still give some up.
-pub(super) fn preferred_floor(column: &Metrics) -> usize {
+fn preferred_floor(column: &Metrics) -> usize {
     let target = match column.kind {
         Kind::Narrative | Kind::TokenHeavy => 16,
         Kind::Compact => column
@@ -198,7 +198,7 @@ pub(super) fn column_widths(columns: &[Metrics], available: usize) -> Option<Vec
 
 /// Takes `amount` cells from `widths` down to `floors`, token-heavy columns first and compact ones
 /// last, the columns with most to spare before the others. Returns what it could not take.
-pub(super) fn shrink_columns(
+fn shrink_columns(
     widths: &mut [usize],
     floors: &[usize],
     columns: &[Metrics],
