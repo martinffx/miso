@@ -1,0 +1,578 @@
+{
+  "feature": "miso-print",
+  "spec": "docs/specs/2026-12-27-miso-print/design.md",
+  "goal": "Answer one prompt from the shell with `miso -p`, with the answer on stdout, activity on stderr, reliable exit codes and no Daemon left behind",
+  "preserved_behavior": [
+    "TUI and ACP behaviour is unchanged, apart from the new piped-text note in the TUI",
+    "Existing Session Logs load without migration",
+    "miso, --continue, --resume, daemon, acp and auth launch as before",
+    "Prompts without piped text still use Action::SubmitComposer"
+  ],
+  "delivery": [
+    { "branch": "feat/print-follow", "base": "main", "tasks": ["T1", "T2"] },
+    { "branch": "feat/print-piped-text", "base": "feat/print-follow", "tasks": ["T3", "T4", "T5"] },
+    { "branch": "feat/print-hosted", "base": "feat/print-piped-text", "tasks": ["T6", "T7"] },
+    { "branch": "feat/print", "base": "feat/print-hosted", "tasks": ["T8", "T9", "T10", "T11", "T12", "T13"] }
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Share the follow rules",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Move the follow rules from miso-acp to miso-client",
+          "depends_on": [],
+          "inputs": [
+            "Context table in design.md",
+            "Module comment in crates/daemon/acp/src/prompt.rs, which explains each timing gap",
+            "Start from current main, which is ahead of feat/prompt"
+          ],
+          "description": "Move PromptCalls, Replicas, Gap, Waiting, UserKey (with its Display), Work and REASON_GRACE into a follow module of miso-client, with no behaviour change. Requests and Failure stay in miso-acp because they hold SDK handles and ACP wording. Waiting exposes the root's waiting questions to Requests. No ACP SDK type enters miso-client.",
+          "files": {
+            "reuse": ["crates/core/src/replica.rs"],
+            "create": [
+              "crates/daemon/client/src/follow.rs",
+              "crates/daemon/client/src/follow/prompt.rs",
+              "crates/daemon/client/src/follow/prompt/read.rs",
+              "crates/daemon/client/src/follow/prompt/stops.rs",
+              "crates/daemon/client/src/follow/prompt/tests.rs",
+              "crates/daemon/client/src/follow/replicas.rs",
+              "crates/daemon/client/src/follow/waiting.rs"
+            ],
+            "modify": [
+              "crates/daemon/client/Cargo.toml",
+              "crates/daemon/client/src/lib.rs",
+              "crates/daemon/acp/src/lib.rs",
+              "crates/daemon/acp/src/requests.rs",
+              "crates/daemon/acp/src/sent.rs",
+              "crates/daemon/acp/src/sent/tests.rs",
+              "crates/daemon/acp/src/convert.rs",
+              "crates/daemon/acp/src/convert/subagent.rs",
+              "crates/daemon/acp/src/thread.rs",
+              "crates/daemon/acp/src/thread/children.rs",
+              "crates/daemon/acp/src/thread/recover.rs",
+              "crates/daemon/acp/src/threads.rs",
+              "Cargo.lock"
+            ],
+            "delete": [
+              "crates/daemon/acp/src/prompt.rs",
+              "crates/daemon/acp/src/prompt/read.rs",
+              "crates/daemon/acp/src/prompt/stops.rs",
+              "crates/daemon/acp/src/prompt/tests.rs",
+              "crates/daemon/acp/src/replicas.rs"
+            ]
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "miso-client",
+              "gains": "The rules that decide when a prompt has ended and which calls wait on the user",
+              "why_here": "miso-acp and miso-print both need them, and miso-client is the crate every Client shares"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "The moved prompt tests keep their assertions and pass in miso-client",
+              "All remaining miso-acp tests pass with unchanged assertions"
+            ],
+            "acceptance": [
+              "miso-client does not depend on agent-client-protocol",
+              "miso-acp holds no second copy of the moved rules",
+              "make lint passes"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Give both Clients one way to fold updates",
+          "depends_on": ["T1"],
+          "inputs": [
+            "Thread::session_update in crates/daemon/acp/src/thread.rs",
+            "resnapshot in crates/daemon/acp/src/thread/recover.rs"
+          ],
+          "description": "Add Follow, which owns Replicas and PromptCalls and applies updates and fresh Snapshots in the order miso-acp uses now: fold, then committed lines, then a new error; for a Snapshot, reattach, then match prompts to it. miso-acp uses it in place of its own sequence.",
+          "files": {
+            "reuse": [
+              "crates/daemon/client/src/follow/prompt.rs",
+              "crates/daemon/client/src/follow/replicas.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/daemon/client/src/follow.rs",
+              "crates/daemon/client/src/lib.rs",
+              "crates/daemon/acp/src/thread.rs",
+              "crates/daemon/acp/src/thread/recover.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Follow",
+              "requirement": "Both Clients must apply updates in the same order, or a prompt can settle too early",
+              "consumers": ["miso-acp Thread owner", "miso-print run loop (T9)"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "A prompt settles only after the last piece of a split commit",
+              "An error that follows an interrupt becomes the prompt's failure",
+              "A Snapshot that replaces missed lines matches the open prompt by its text",
+              "Existing miso-acp lag and reconnect tests pass unchanged"
+            ],
+            "acceptance": [
+              "miso-acp no longer sequences Replicas and PromptCalls itself",
+              "make lint and make test pass for PR 1"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Piped Text",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Store Piped Text and send it to the model",
+          "depends_on": [],
+          "inputs": [
+            "Domain model and Data Model sections of design.md",
+            "append_pending_user_turn in crates/agent/loop/src/agent_loop/submission.rs, which creates or joins a User Turn"
+          ],
+          "description": "Add PipedText, which guarantees non-empty UTF-8 of at most 262,144 bytes and applies the same check when decoded. Add an optional piped field to User Items. Creating a User Turn and joining a queued one use the same UserMessage to UserItem conversion. UserMessage carries piped text in memory only, outside its serde form, because it is also the payload of Action::ToolResponse. The projection emits the turn's text, then each item's piped text as its own user message labelled `Piped input (data):`, then tool calls. Titles, restorations and the Auto Approval review leave it out. Define the term in the root CONTEXT.md.",
+          "files": {
+            "reuse": ["crates/core/src/input_limits.rs"],
+            "create": ["crates/core/src/types/piped_text.rs"],
+            "modify": [
+              "crates/core/src/types.rs",
+              "crates/core/src/types/user_turn.rs",
+              "crates/core/src/types/user_turn/shell.rs",
+              "crates/core/src/projection.rs",
+              "crates/agent/loop/src/agent_loop/child_run.rs",
+              "CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "PipedText",
+              "requirement": "Piped input is parsed once into a bounded, non-empty value (ADR-0003)",
+              "consumers": ["Action::SubmitPiped (T4)", "UserItem", "stdin reading in src/print.rs (T12)"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Accepts 262,144 bytes and refuses one more, on construction and on decoding",
+              "Refuses empty text",
+              "Piped text survives a Session Log round trip, and a log without the field loads",
+              "Piped text survives joining a queued User Turn and recovery from the log",
+              "Projection order is text, piped text, then tool calls, with contents unchanged",
+              "The wire form of Action::ToolResponse is unchanged",
+              "The Auto Approval review does not show piped text as the user's request"
+            ],
+            "acceptance": [
+              "UserTurn::text() never includes piped text",
+              "Creating and joining a User Turn share one conversion"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Accept Action::SubmitPiped",
+          "depends_on": ["T3"],
+          "inputs": [
+            "Protocol section of design.md",
+            "handle_submission in crates/agent/loop/src/agent_loop/submission.rs"
+          ],
+          "description": "Add Action::SubmitPiped { submission_id, text, piped }. Resolve text exactly as SubmitComposer does, and never scan the piped text for commands, Skills or File References. Refuse a built-in with the existing Reply::Failed before clearing earlier errors or preparation failures; add no Rejection variant, because an older Miso could not read it from a log. Classify the Action in the UI Store without changing what the TUI sends. Record the costs with older versions beside MIN_SUPPORTED: an older Daemon refuses the Action, and an older Miso ignores the piped field.",
+          "files": {
+            "reuse": ["crates/agent/loop/src/command/submission.rs"],
+            "create": [],
+            "modify": [
+              "crates/core/src/protocol.rs",
+              "crates/agent/loop/src/agent_loop/command.rs",
+              "crates/agent/loop/src/agent_loop/submission.rs",
+              "crates/ui/store/src/agent/replies.rs",
+              "crates/ui/store/src/agent/remote.rs",
+              "crates/daemon/client/src/protocol.rs",
+              "crates/daemon/client/src/protocol/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/agent/loop/src/agent_loop/submission.rs",
+              "gains": "Attaching piped text to a submission and refusing built-ins that carry it",
+              "why_here": "It is the one place a submission is resolved, so both Actions keep the same meaning"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "A diff with @@ and /clear lines reaches the model unchanged and loads nothing",
+              "@file and Skills in the prompt text still load",
+              "A built-in is refused, and earlier errors and preparation failures stay in place",
+              "Text over 32,000 characters is refused",
+              "Oversized piped text is refused when the message is decoded"
+            ],
+            "acceptance": [
+              "SubmitPiped is answered like SubmitComposer",
+              "No Rejection variant is added"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Show a note in the TUI where a prompt had piped text",
+          "depends_on": ["T3"],
+          "inputs": [
+            "project_user_blocks in crates/ui/components/src/projection/item.rs",
+            "The design names miso-ui-views, but this block is built in miso-ui-components"
+          ],
+          "description": "Show one line on a User Turn that had piped text. It never shows the contents.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "crates/ui/components/src/projection/item.rs",
+              "crates/ui/components/src/projection/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "The note shows only on a turn with piped text",
+              "The contents never appear in the transcript",
+              "The note fits narrow widths",
+              "Drawing twice gives the same buffer"
+            ],
+            "acceptance": ["make lint and make test pass for PR 2"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Run without a Daemon",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Connect without launching a Daemon",
+          "depends_on": [],
+          "inputs": [
+            "Connection rule in design.md",
+            "Client::connect_hello, Client::from_stream and NoLaunch in miso-client"
+          ],
+          "description": "Add two ways to open and attach to a Session: on a Daemon that is already running, and over a given UnixStream. A missing socket, a refused connection, or a Daemon that idles out during hello means none is running. Any other error, including an unsupported version, fails.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "crates/daemon/client/src/client.rs",
+              "crates/daemon/client/src/client/hello.rs",
+              "crates/daemon/client/src/client/tests.rs",
+              "crates/daemon/client/src/lib.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/daemon/client/src/client.rs",
+              "gains": "Opening a Session without launching, and over a given stream",
+              "why_here": "It owns the one path a Client takes to a Daemon: hello, open and attach"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "A missing socket reports none running",
+              "A refused connection reports none running",
+              "A Daemon that closes during hello and is then gone reports none running",
+              "An unsupported version is an error",
+              "A Session opens and attaches over one end of a UnixStream pair"
+            ],
+            "acceptance": [
+              "Neither path launches a Daemon",
+              "Existing callers of open_session behave as before"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Host one Client in process",
+          "depends_on": ["T6"],
+          "inputs": [
+            "In-process hosting and Shutdown rules in design.md",
+            "run_foreground in crates/daemon/server/src/process.rs",
+            "Attached::move_to in crates/daemon/server/src/sessions.rs, which stops a root it leaves",
+            "docs/adr/0015-agent-daemon-and-client-protocol.md",
+            "Shell commands and claude lead their own process groups and are killed only when dropped"
+          ],
+          "description": "Share the Host and registry setup with run_foreground, and serve one end of a UnixStream pair with no Instance Lock and no socket. On shutdown, tell any live root to stop, wait up to 5 seconds for it to close, end the runtime so shell commands and claude are dropped and killed, then stop MCP servers. A fast exit takes the same path with a much shorter wait. If the wait runs out, report that the Session may not be fully saved. Amend ADR-0015 to allow in-process hosting for -p only.",
+          "files": {
+            "reuse": [
+              "crates/daemon/server/src/server.rs",
+              "crates/agent/tools/src/mcp/process_group.rs"
+            ],
+            "create": [
+              "crates/daemon/server/src/hosted.rs",
+              "crates/daemon/server/src/hosted/tests.rs"
+            ],
+            "modify": [
+              "crates/daemon/server/src/lib.rs",
+              "crates/daemon/server/src/process.rs",
+              "crates/daemon/server/src/sessions.rs",
+              "docs/adr/0015-agent-daemon-and-client-protocol.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "hosted",
+              "requirement": "US-6: run without a Daemon and leave no process behind",
+              "consumers": ["src/print.rs (T12)"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/daemon/server/src/sessions.rs",
+              "gains": "Stopping every live root",
+              "why_here": "Only the registry can close a root under its lock"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "A prompt is answered through the real Server with a fake provider",
+              "The saved Session reopens with its answer",
+              "No lock file or socket is created",
+              "MCP servers and a long sleep are gone after a normal exit and after a fast exit",
+              "Old work restarted by opening a Session stops at once on shutdown",
+              "A shutdown that runs out of time is reported"
+            ],
+            "acceptance": [
+              "miso daemon behaves as before",
+              "Confirmed by hand: a claude process ends on a normal exit and on a second Ctrl-C",
+              "make lint and make test pass for PR 3"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "The command",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Choose the answer and the activity lines",
+          "depends_on": [],
+          "inputs": [
+            "US-1, US-3 and the stderr format in design.md",
+            "AssistantTurn::final_answer() falls back to earlier text, so it must not be used"
+          ],
+          "description": "Create the miso-print crate, depending only on miso-core and miso-client among Miso crates, with two pure functions. answer returns the text after the last tool call of the final Assistant Turn, or nothing. activity returns the stderr lines not yet printed, for the root and its Subagents: tool calls, text between them and denied calls.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/daemon/print/Cargo.toml",
+              "crates/daemon/print/src/lib.rs",
+              "crates/daemon/print/src/answer.rs",
+              "crates/daemon/print/src/activity.rs"
+            ],
+            "modify": ["Cargo.toml", "Cargo.lock"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "miso-print",
+              "requirement": "A Client that runs one prompt, with crate boundaries enforcing the layers (ADR-0025)",
+              "consumers": ["src/print.rs (T12)"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "The answer is only the text after the last tool call",
+              "No text after the last tool call gives no answer",
+              "Each call and each denial is printed once",
+              "Turns from before this prompt are never printed",
+              "Subagents' calls are included"
+            ],
+            "acceptance": ["Neither function does IO"]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Run a prompt to its answer",
+          "depends_on": ["T2", "T4", "T6", "T8"],
+          "inputs": [
+            "Rules and Protocol sections of design.md",
+            "miso-client Follow and the split Client",
+            "Scripted Daemon harness in crates/daemon/acp/src/tests/harness"
+          ],
+          "description": "A blocking loop on one channel. Check on the Snapshot that the Session is not busy, submit, follow until the prompt settles, acknowledge the restorations that hold only its own input, then print the answer and the resume line. A busy Session, including one with a queued prompt left by a failed call, submits nothing and names `miso --resume <uuid>`. Without piped text it sends SubmitComposer. If an older Daemon refuses SubmitPiped, tell the user to run /restart. A failure prints its reason on stderr and nothing on stdout.",
+          "files": {
+            "reuse": ["crates/daemon/client/src/follow.rs"],
+            "create": [
+              "crates/daemon/print/src/run.rs",
+              "crates/daemon/print/src/tests.rs",
+              "crates/daemon/print/src/tests/harness.rs"
+            ],
+            "modify": ["crates/daemon/print/src/lib.rs", "crates/daemon/print/Cargo.toml"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Success prints only the answer on stdout and ends stderr with the resume line",
+              "The run waits for Subagents before it prints the answer",
+              "No answer fails with a reason on stderr",
+              "A busy Session fails and no request is submitted",
+              "A failed model call fails with its reason and an empty stdout",
+              "An older Daemon that refuses SubmitPiped gives the /restart message"
+            ],
+            "acceptance": [
+              "Tests drive a scripted Daemon and assert on stdout, stderr, sent requests and the result"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Never wait for a person",
+          "depends_on": ["T9"],
+          "inputs": [
+            "US-4 in design.md",
+            "Approved plan decision 1, which replaces the design's rule for a race after the busy check and its wait for an attached TUI's plan review"
+          ],
+          "description": "Deny each waiting approval once, with a note that nobody is available to approve, and decline questions. Leave calls under Auto Approval review alone. Everything the root runs belongs to this run from when its prompt is taken up until an Assistant Turn starts only from other people's User Turns, so a turn that follows a Subagent's result still belongs to it. At a takeover, or when a plan review waits in an attached TUI, fail with the `miso --resume <uuid>` line and leave the work running. Subagents already unfinished when the prompt is taken up do not belong to this run.",
+          "files": {
+            "reuse": ["crates/daemon/client/src/follow/waiting.rs"],
+            "create": [],
+            "modify": ["crates/daemon/print/src/run.rs", "crates/daemon/print/src/tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "A call on the root is denied with the note, and the run can still succeed",
+              "A Subagent's call is denied",
+              "A call in the turn that follows a Subagent's result is denied",
+              "A question is declined",
+              "A call under Auto Approval review is not denied",
+              "Another Client's prompt that joins the same turn does not end the run",
+              "A takeover fails, decides none of the other Client's calls and sends no Cancel",
+              "A pending plan review fails with the resume line"
+            ],
+            "acceptance": ["No Session state leaves the run waiting for a person"]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Stop and recover",
+          "depends_on": ["T9"],
+          "inputs": ["US-7, US-8, and the Lag and Lost Daemon rules in design.md"],
+          "description": "The first Ctrl-C cancels the root's work, waits for the cancel to settle and reports an interrupted run; a second returns at once. A cancel by another Client is a failure. Falling behind attaches again for a fresh Snapshot. A lost Daemon fails the run without reconnecting or resending. A closed stdout ends the run quietly as a success.",
+          "files": {
+            "reuse": ["crates/daemon/client/src/follow/prompt.rs"],
+            "create": [],
+            "modify": ["crates/daemon/print/src/run.rs", "crates/daemon/print/src/tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Ctrl-C before the prompt is taken up",
+              "Ctrl-C during a turn waits for the cancel to settle",
+              "A second Ctrl-C returns at once",
+              "A cancel by another Client is a failure",
+              "A lag attaches again and the run still finishes",
+              "A lost Daemon fails and nothing is sent again",
+              "A closed stdout ends without a panic"
+            ],
+            "acceptance": ["Interrupted, failed and finished runs are distinct results"]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Add -p to the binary",
+          "depends_on": ["T3", "T7", "T10", "T11"],
+          "inputs": [
+            "Command line section of design.md",
+            "src/main.rs runs every launch and maps errors to exit code 1"
+          ],
+          "description": "Parse -p/--print <PROMPT>, alone or with --yolo and either --continue or --resume, and reject it with subcommands. Read stdin when it is not a terminal, stopping once it is over the limit; empty input counts as no piped text. Refuse blank or oversized prompts and built-ins before connecting. Use a running Daemon, or host in process when none is running. Log with the role `print`. Exit 0, 1 or 130. When hosting, SIGTERM, SIGHUP and a second Ctrl-C take the fast exit.",
+          "files": {
+            "reuse": ["tests/daemon/harness.rs"],
+            "create": ["src/print.rs", "tests/print.rs"],
+            "modify": ["src/cli.rs", "src/main.rs", "src/lib.rs", "Cargo.toml", "Cargo.lock"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "src/main.rs",
+              "gains": "One more launch and an exit code of 130",
+              "why_here": "It sorts every launch; reading stdin and choosing the connection live in src/print.rs"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "-p parses with --yolo, --continue and --resume, and conflicts with subcommands",
+              "Piped text without a prompt is an error",
+              "Stdin over 256 KiB or not UTF-8 exits 1 and submits nothing",
+              "Blank prompts, oversized prompts and built-ins exit 1 before connecting",
+              "A missing login exits 1 with an empty stdout",
+              "Ctrl-C exits 130",
+              "A running Daemon is used and left running",
+              "With no Daemon, no process, lock or socket is left"
+            ],
+            "acceptance": [
+              "The alternate screen is never used",
+              "Other launches keep their exit codes"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Document miso -p",
+          "depends_on": ["T12"],
+          "inputs": [
+            "Known limits in design.md",
+            "Approved plan decision 2: an answer cut off by the token limit still exits 0 and is a Known Limit"
+          ],
+          "description": "Document usage, exit codes, `< /dev/null` and the known limits. Include that an answer cut off by the token limit exits 0, and that --continue is refused after a failed call until the queued prompt is finished or cleared in the TUI. Add miso-print to the crate maps.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "README.md",
+              "docs/usage.md",
+              "AGENTS.md",
+              "docs/adr/0025-workspace-crates.md",
+              ".agents/skills/miso-development/SKILL.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [],
+            "acceptance": [
+              "Examples match the behaviour covered by tests/print.rs",
+              "Links and anchors resolve",
+              "make lint and make test pass for PR 4"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
