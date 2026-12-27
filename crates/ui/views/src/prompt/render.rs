@@ -264,9 +264,12 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         let inner = width.saturating_sub(2 * PANEL_PADDING).max(1);
         let rows = |count: usize| u16::try_from(count).unwrap_or(u16::MAX);
         let editor = self.note_rows(inner);
+        let mut body_list = std::mem::take(&mut self.body_list);
+        let body_rows = body_list.fit(inner, |width| self.body_lines(width));
+        self.body_list = body_list;
         // Two borders, strip, three spacers and the footer.
         7u16.saturating_add(self.banner_height())
-            .saturating_add(rows(self.body_lines(inner).0.len()))
+            .saturating_add(rows(body_rows))
             .saturating_add(rows(self.option_lines(inner).0.len()))
             .saturating_add(editor)
             .saturating_add(rows(self.error_lines(inner).len()))

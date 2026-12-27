@@ -26,7 +26,6 @@ use miso_ui_views::PermissionPrompt;
 use miso_ui_views::PermissionsPanel;
 use miso_ui_views::Picker;
 use miso_ui_views::ProjectServersPrompt;
-use miso_ui_views::QuestionPrompt;
 use miso_ui_views::StartupSelectionMetadata;
 use miso_ui_views::StatusBar;
 use miso_ui_views::Transcript;
@@ -34,6 +33,7 @@ use miso_ui_views::WhichKey;
 use miso_ui_views::{Clock, WallClock, system_clock, system_wall_clock};
 use miso_ui_views::{Composer, GlobalEvents};
 use miso_ui_views::{Id, RealmApp};
+use miso_ui_views::{PlanReviewView, QuestionPrompt};
 use miso_ui_views::{TrustPrompt, asks_at_startup, trust_standing};
 use tuirealm::application::{Application, ApplicationResult};
 use tuirealm::event::NoUserEvent;
@@ -179,6 +179,15 @@ impl<T: MisoTerminal> Runtime<T> {
         // The approval, question, Config and Trust prompts: each is the prompt on screen while it is
         // shown, drawing itself, taking its keys and answering the layout's `Measure`.
         app.mount(Id::Approval, Box::new(permission_prompt), Vec::new())?;
+        app.mount(
+            Id::PlanReview,
+            Box::new(PlanReviewView::new(
+                agent.clone(),
+                ui.clone(),
+                opts.clock.clone(),
+            )),
+            Vec::new(),
+        )?;
         app.mount(Id::Question, Box::new(question_prompt), Vec::new())?;
         app.mount(Id::Config, Box::new(config_prompt), Vec::new())?;
         app.mount(Id::Trust, Box::new(trust_prompt), Vec::new())?;

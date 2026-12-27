@@ -14,6 +14,7 @@ pub enum Id {
     Picker,
     Approval,
     Question,
+    PlanReview,
     Permissions,
     Config,
     Trust,

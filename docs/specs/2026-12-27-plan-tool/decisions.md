@@ -1,3 +1,9 @@
+## T7: Mount the Plan Review beside the Question Prompt
+
+- **Answer:** Keep the View and its tests in miso-ui-views and register the View in miso-ui.
+- **Why:** ADR-0025 places Views in their own crate. The application owns focus, mounting and layout.
+- **Source:** Approved workspace path correction, batch 2
+
 ## T1: Dispatch plan actions through the Provider Call
 
 - **Answer:** Wire the tool through the crate roots. Queue eligible plan calls in start order and let the Agent apply them through Active Choice before turn settlement. Place the handler under agent_loop/plan.rs.
