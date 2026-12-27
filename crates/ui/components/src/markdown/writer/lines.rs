@@ -4,8 +4,9 @@
 //! 52baeae2e1 (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: it builds logical lines, which
 //! are wrapped later, with list markers in their source and indents and quote bars in prefixes.
 
-use super::Writer;
-use crate::markdown::copy::{CopyLine, Fragment, LineCopy, TableLine};
+use super::{Link, Writer};
+use crate::markdown::copy::{CopyLine, Fragment, LineCopy, Marks, Runs, TableLine, push_run};
+use crate::markdown::html::web_destination;
 use crate::markdown::table::DrawnLine;
 use crate::projection::{ANSWER_GUTTER, Content, Fill, LogicalLine, Wrap};
 use pulldown_cmark::Alignment;
@@ -37,20 +38,41 @@ pub(super) struct OpenLine {
     pub(super) text: Vec<Span<'static>>,
     wrap: Wrap,
     pub(super) copy: LineCopy,
+    /// How many spans of `text` are counted, and their bytes.
+    counted: (usize, usize),
 }
 
 impl OpenLine {
-    /// Adds a span of inline code.
-    pub(super) fn push_code(&mut self, span: Span<'static>) {
-        let start = self
-            .text
-            .iter()
-            .map(|span| span.content.len())
-            .sum::<usize>();
-        self.copy
-            .inline_code
-            .push(start..start + span.content.len());
+    /// The bytes of `text`.
+    fn len(&mut self) -> usize {
+        let (spans, bytes) = self.counted;
+        let added = self.text[spans..].iter().map(|span| span.content.len());
+        self.counted = (self.text.len(), bytes + added.sum::<usize>());
+        self.counted.1
+    }
+
+    /// Adds a span with its inline styles.
+    pub(super) fn push_marked(&mut self, span: Span<'static>, marks: &Marks) {
+        let start = self.len();
+        let range = start..start + span.content.len();
+        if marks.code {
+            self.copy.inline_code.push(range.clone());
+        }
+        push_run(&mut self.copy.runs, range, marks);
         self.text.push(span);
+    }
+
+    /// Adds spans whose inline styles are `runs`, by their own bytes.
+    pub(super) fn extend_marked(&mut self, spans: Vec<Span<'static>>, runs: Runs) {
+        let start = self.len();
+        for (range, marks) in runs {
+            push_run(
+                &mut self.copy.runs,
+                start + range.start..start + range.end,
+                &marks,
+            );
+        }
+        self.text.extend(spans);
     }
 
     fn into_parts(self) -> (Content, LineCopy) {
@@ -65,6 +87,52 @@ impl OpenLine {
 }
 
 impl Writer<'_> {
+    pub(super) fn style(&self) -> Style {
+        // A plain answer's text style.
+        let body = self.theme.item_card_body;
+        self.styles.last().map_or(body, |(style, _)| *style)
+    }
+
+    pub(super) fn marks(&self) -> Marks {
+        self.styles
+            .last()
+            .map_or_else(Marks::default, |(_, marks)| marks.clone())
+    }
+
+    pub(super) fn push_style(&mut self, style: Style) {
+        self.styles.push((self.style().patch(style), self.marks()));
+    }
+
+    /// Changes what the last pushed style copies as.
+    pub(super) fn mark(&mut self, change: impl FnOnce(&mut Marks)) {
+        if let Some((_, marks)) = self.styles.last_mut() {
+            change(marks);
+        }
+    }
+
+    pub(super) fn end_link(&mut self) {
+        let style = self.style();
+        self.styles.pop();
+        let Some(Link { url, label }) = self.links.pop() else {
+            return;
+        };
+        if url.is_empty() || url == label {
+            return;
+        }
+        let web = web_destination(&url).map(Into::into);
+        self.push_style(Style::default());
+        if label.is_empty() {
+            self.mark(|marks| marks.link = web);
+            self.text(&url, style);
+        } else {
+            self.mark(|marks| marks.destination = web);
+            self.text(" (", self.style());
+            self.text(&url, style);
+            self.text(")", self.style());
+        }
+        self.styles.pop();
+    }
+
     /// The open line, started if there is none.
     pub(super) fn open_line(&mut self, wrap: Wrap) -> &mut OpenLine {
         let line = match self.open.take() {
@@ -90,6 +158,7 @@ impl Writer<'_> {
             text: Vec::new(),
             wrap,
             copy: LineCopy::default(),
+            counted: (0, 0),
         };
         // Of the items, only the innermost indents.
         let innermost = self

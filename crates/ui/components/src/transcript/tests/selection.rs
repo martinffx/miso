@@ -1,7 +1,7 @@
 //! Cells in, copied text and highlighted rects out.
 
 use super::*;
-use crate::transcript::selection::{Selection, SelectionUnit};
+use crate::transcript::selection::{Copied, Selection, SelectionUnit};
 use SelectionUnit::{Character, Line as Lines, Word};
 use ratatui::layout::Rect;
 use unicode_width::UnicodeWidthStr;
@@ -564,4 +564,45 @@ fn a_drag_over_a_table_copies_a_pipe_table_whatever_its_layout() {
         let (from, to) = (view.cell("parser"), view.after("parser"));
         assert_eq!(view.copied(from, to, Character), some("parser"));
     }
+}
+
+/// Both forms of a drag from the first `from` to the end of `to`.
+#[track_caller]
+fn both(turns: Vec<Turn>, from: &str, to: &str) -> Copied {
+    let mut view = Selecting::new(turns);
+    let (from, to) = (view.cell(from), view.after(to));
+    let selection = view.drag(from, to, Character);
+    selection.copied(&mut view.view.cache).expect("a copy")
+}
+
+#[test]
+fn a_formatted_answer_copies_as_text_and_markdown() {
+    let copied = both(vec![answer("> **bold** and `code`")], "bold", "code");
+
+    assert_eq!(copied.text, "> bold and code");
+    assert_eq!(copied.markdown.as_deref(), Some("> **bold** and `code`"));
+}
+
+#[test]
+fn what_draws_as_typed_alone_has_no_markdown() {
+    let code = both(vec![answer("```\nvalue ** 2\n```")], "value", "** 2");
+    assert_eq!(code.markdown, None);
+
+    let typed = both(vec![user("*as typed*")], "*as", "typed*");
+    assert_eq!(typed.text, "*as typed*");
+    assert_eq!(typed.markdown, None);
+}
+
+#[test]
+fn what_draws_as_typed_beside_an_answer_stays_literal() {
+    let turns = vec![user("*log* <tag>\n- ```"), answer("**Answer**")];
+
+    let copied = both(turns, "*log*", "Answer");
+
+    let markdown = copied.markdown.expect("markdown");
+    assert_eq!(markdown, "````\n*log* <tag>\n- ```\n````\n\n**Answer**");
+    assert_eq!(
+        crate::markdown::render_html(&markdown),
+        "<pre><code>*log* &lt;tag&gt;\n- ```\n</code></pre>\n<p><strong>Answer</strong></p>\n"
+    );
 }

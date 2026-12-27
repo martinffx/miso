@@ -3,12 +3,14 @@
 pub(crate) mod copy;
 mod fences;
 pub(crate) mod highlight;
+mod html;
 mod inline;
 mod table;
 mod table_width;
 mod writer;
 
 pub(crate) use highlight::HighlightCache;
+pub use html::render_html;
 pub(crate) use inline::inline;
 
 use crate::projection::LogicalLine;
