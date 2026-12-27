@@ -1,4 +1,8 @@
-pub mod claude_agent;
+pub mod claude_agent {
+    pub use miso_provider_claude::ClaudeAgentProvider;
+}
+#[cfg(test)]
+mod claude_history_tests;
 pub mod factory;
 pub mod openai {
     pub use miso_provider_http::OpenAiProvider;

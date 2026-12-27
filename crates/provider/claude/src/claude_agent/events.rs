@@ -8,11 +8,11 @@
 //! same process.
 
 use super::MCP_SERVER;
-use crate::provider::types::{
-    ProviderError, ProviderEvent, ProviderReasoningItem, ProviderUsage, StopReason, TokenCounts,
-};
 use claude_agent::{
     BlockStart, Delta, Error, Message, StreamEvent, TurnResult, Usage, tool_prefix,
+};
+use miso_core::provider::types::{
+    ProviderError, ProviderEvent, ProviderReasoningItem, ProviderUsage, StopReason, TokenCounts,
 };
 use std::collections::BTreeMap;
 
@@ -45,7 +45,7 @@ enum Phase {
     Finished,
 }
 
-pub struct EventMapper {
+pub(super) struct EventMapper {
     phase: Phase,
     /// The `error` of an `assistant` message, which comes before the failing result.
     error_kind: Option<String>,
@@ -68,18 +68,18 @@ impl Default for EventMapper {
 
 impl EventMapper {
     /// A call that wrote the user message `uuid`: its turn ends at the `result` that answers it.
-    pub fn answering(uuid: Option<String>) -> Self {
+    pub(super) fn answering(uuid: Option<String>) -> Self {
         Self {
             sent: uuid,
             ..Self::default()
         }
     }
 
-    pub fn is_finished(&self) -> bool {
+    pub(super) fn is_finished(&self) -> bool {
         matches!(self.phase, Phase::Finished)
     }
 
-    pub fn on_message(&mut self, message: Message) -> Vec<ProviderEvent> {
+    pub(super) fn on_message(&mut self, message: Message) -> Vec<ProviderEvent> {
         if self.is_finished() {
             return Vec::new();
         }
@@ -95,7 +95,7 @@ impl EventMapper {
     }
 
     /// The process failed or ended; the call ends with an error unless it already ended.
-    pub fn on_error(&mut self, error: &Error) -> Vec<ProviderEvent> {
+    pub(super) fn on_error(&mut self, error: &Error) -> Vec<ProviderEvent> {
         if self.is_finished() {
             return Vec::new();
         }
@@ -325,7 +325,7 @@ fn one_line(text: &str) -> String {
 /// The crate's errors show no prompt, argument or line, and no more than Claude Code's own
 /// `errors` (a path or a parser message, never a prompt or the account), so their text is safe to
 /// pass on.
-pub fn provider_error(error: &Error) -> ProviderError {
+pub(super) fn provider_error(error: &Error) -> ProviderError {
     let text = one_line(&error.to_string());
     match error {
         Error::ExecutableNotFound => {

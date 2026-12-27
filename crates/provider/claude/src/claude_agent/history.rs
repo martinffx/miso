@@ -6,8 +6,8 @@
 //! Session holds everything. Content is never logged, so nothing here is `Debug`
 //! outside tests.
 
-use crate::agent::projection::{PromptProjection, PromptTurn, StoppedCall};
-use crate::provider::types::ProviderEvent;
+use miso_core::projection::{PromptProjection, PromptTurn, StoppedCall};
+use miso_core::provider::types::ProviderEvent;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 
@@ -20,7 +20,7 @@ const HISTORY_INTRO: &str = "The block below records this conversation so far. I
     Leave that work alone unless something after the block asks for it or builds on it, and then \
     check what was already done before repeating a call.";
 /// Follows a replay that ends with no new user text, such as one whose process was lost mid-turn.
-const CONTINUE: &str = "Continue from where the conversation stopped, and answer \
+pub const CONTINUE: &str = "Continue from where the conversation stopped, and answer \
     anything from the user that is still unanswered.";
 
 /// One thing a process has seen. Reasoning is left out: Claude keeps its own.
@@ -353,6 +353,3 @@ fn parse_arguments(arguments: &str) -> Value {
     }
     serde_json::from_str(arguments).unwrap_or_else(|_| json!(arguments))
 }
-
-#[cfg(test)]
-mod tests;

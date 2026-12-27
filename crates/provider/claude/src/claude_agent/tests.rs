@@ -1,26 +1,22 @@
 //! `ClaudeAgentProvider` through `trait Provider`, on a scripted `claude`.
 
-use super::*;
-use crate::agent::projection::PromptTurn;
-use crate::agent::types::Effort;
-use crate::config::ProviderId;
-use crate::config::{Config, ModelId};
-use crate::project::ClientEnv;
-use crate::prompt::SystemContext;
-use crate::provider::factory::{ActiveProvider, ProviderPool};
-use crate::provider::openai::OpenAiProvider;
-use crate::provider::types::{ProviderError, StopReason};
-use crate::tool::{ToolDefinition, ToolEligibility, ToolScope};
-use fake_claude::{
+use super::fake_claude::{
     FakeClaude, Given, calls, calls_and_carries_on, calls_and_gives_up, refused, says, says_to,
     then_dies,
 };
+use super::*;
 use futures::StreamExt;
+use miso_core::config::ModelId;
+use miso_core::project::ClientEnv;
+use miso_core::projection::PromptTurn;
+use miso_core::prompt::SystemContext;
+use miso_core::provider::types::{ProviderError, StopReason};
+use miso_core::tool::{ToolDefinition, ToolEligibility, ToolScope};
+use miso_core::types::Effort;
 use serde_json::json;
 use std::rc::Rc;
 use std::time::Duration;
 
-pub(crate) mod fake_claude;
 /// A `PATH` holding an executable `claude`, or an empty one.
 fn path_with_claude(installed: bool) -> (tempfile::TempDir, String) {
     use std::os::unix::fs::PermissionsExt;
@@ -643,63 +639,4 @@ async fn two_processes_of_one_scripted_claude_never_play_the_same_reply() {
     let mut every: Vec<_> = (0..2 * ROUNDS).map(|n| format!("r{n}")).collect();
     every.sort();
     assert_eq!(played, every);
-}
-
-/// The pool builds the provider as the Daemon does: seeded with another one, `claude-agent` on demand.
-async fn claude_from_a_pool(claude_code_prompt: bool) -> (ProviderPool, Arc<ActiveProvider>) {
-    let seeded = ActiveProvider::OpenAi(OpenAiProvider::for_api_key("key".into()).unwrap());
-    let config = Config {
-        claude_code_prompt,
-        ..Config::default()
-    };
-    let pool = ProviderPool::new(
-        ProviderId::new("openai").unwrap(),
-        Arc::new(seeded),
-        "unused".into(),
-        &config,
-    );
-    let claude = pool
-        .get(&ProviderId::new("claude-agent").unwrap())
-        .await
-        .unwrap();
-    (pool, claude)
-}
-
-#[tokio::test]
-async fn the_pool_gives_claude_agent_the_configured_prompt_and_always_says_it_runs_in_miso() {
-    for (claude_code_prompt, field) in [(true, "appendSystemPrompt"), (false, "systemPrompt")] {
-        let (_pool, claude) = claude_from_a_pool(claude_code_prompt).await;
-        let mut chat = Chat::on(claude);
-        chat.exchange("hello", "hi").await;
-
-        let request = chat.claude.starts()[0].handshake["request"].take();
-        let prompt = match field {
-            "systemPrompt" => &request[field][0],
-            _ => &request[field],
-        };
-        let prompt = prompt.as_str().expect(field);
-        assert!(
-            prompt.contains("running in Miso through Claude Code"),
-            "{prompt}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn two_roots_share_the_pools_instance_and_it_hears_when_a_session_ends() {
-    let (pool, claude) = claude_from_a_pool(true).await;
-    assert!(Arc::ptr_eq(
-        &claude,
-        &pool
-            .get(&ProviderId::new("claude-agent").unwrap())
-            .await
-            .unwrap()
-    ));
-
-    let mut chat = Chat::on(claude);
-    chat.exchange("hello", "hi").await;
-    chat.provider.end_session(chat.scope.session_id);
-    chat.exchange("more", "sure").await;
-    // The process went with its Session, so the next call replays to a new one.
-    assert_eq!(chat.start_count(), 2);
 }

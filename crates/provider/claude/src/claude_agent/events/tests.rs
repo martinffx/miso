@@ -1,12 +1,12 @@
 use super::*;
-use crate::provider::types::{ProviderReasoningItem, ProviderUsage, StopReason, TokenCounts};
+use miso_core::provider::types::{ProviderReasoningItem, ProviderUsage, StopReason, TokenCounts};
 use serde_json::Value;
 use std::path::Path;
 
 /// What Claude Code wrote in a recording of the crate's, parsed as the crate parses it.
 fn recorded(file: &str) -> Vec<Message> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("crates/claude-agent/tests/fixtures")
+        .join("../../claude-agent/tests/fixtures")
         .join(file);
     std::fs::read_to_string(path)
         .expect("fixture")

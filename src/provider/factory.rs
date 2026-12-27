@@ -6,13 +6,13 @@ use crate::config::{
 };
 #[cfg(test)]
 use crate::config::{CredentialHeader, Endpoint};
-use crate::provider::claude_agent::ClaudeAgentProvider;
 use crate::provider::trait_def::Provider;
 use crate::provider::types::{
     CallScope, DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent,
 };
 use futures::Stream;
 use miso_core::providers::{ProviderFuture, Providers};
+use miso_provider_claude::ClaudeAgentProvider;
 use miso_provider_http::{ConfiguredProvider, OpenAiProvider, OpenRouterProvider};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -306,7 +306,7 @@ pub(crate) fn credential_status(
     get_env: impl FnMut(&str) -> Option<String>,
 ) -> CredentialStatus {
     match kind {
-        ProviderKind::ClaudeAgent => crate::provider::claude_agent::credential_status(get_env),
+        ProviderKind::ClaudeAgent => miso_provider_claude::credential_status(get_env),
         ProviderKind::Http(provider) => {
             crate::auth::credential_status(provider, table, store, get_env)
         }
@@ -535,6 +535,8 @@ impl Provider for ActiveProvider {
     }
 }
 
+#[cfg(test)]
+mod claude_tests;
 #[cfg(test)]
 mod credential_tests;
 #[cfg(test)]

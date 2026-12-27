@@ -8,7 +8,7 @@ repository.workspace = true
 readme = "README.md"
 
 [workspace]
-members = ["crates/agent/session", "crates/claude-agent", "crates/provider/http", "crates/core", "crates/daemon/client", "crates/ui/components", "crates/ui/app", "crates/ui/store", "crates/ui/views"]
+members = ["crates/agent/session", "crates/claude-agent", "crates/provider/claude", "crates/provider/http", "crates/core", "crates/daemon/client", "crates/ui/components", "crates/ui/app", "crates/ui/store", "crates/ui/views"]
 exclude = [".worktrees"]
 
 # The release workflow stamps `version`, which must stay the first key.
@@ -39,7 +39,6 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 rpassword = "7.3"
 http = "1"
 async-trait = "0.1"
-async-stream = "0.3"
 
 futures = "0.3"
 tokio-util = { version = "0.7", features = ["codec"] }
@@ -58,9 +57,9 @@ libc = "0.2"
 process-wrap = { version = "11", default-features = false, features = ["tokio1", "process-group", "kill-on-drop"] }
 imbl = { version = "7", features = ["serde"] }
 semver = { version = "1", features = ["serde"] }
-claude-agent = { path = "crates/claude-agent" }
 miso-client = { path = "crates/daemon/client" }
 miso-core = { path = "crates/core" }
+miso-provider-claude = { path = "crates/provider/claude" }
 miso-provider-http = { path = "crates/provider/http" }
 miso-session = { path = "crates/agent/session" }
 miso-ui = { path = "crates/ui/app" }
@@ -70,8 +69,10 @@ rmcp = { version = "3.15", default-features = false, features = ["client", "tran
 
 [dev-dependencies]
 wiremock = "0.6"
+async-stream = "0.3"
 miso-client = { path = "crates/daemon/client", features = ["test-support"] }
 miso-core = { path = "crates/core", features = ["test-support"] }
+miso-provider-claude = { path = "crates/provider/claude", features = ["test-support"] }
 miso-provider-http = { path = "crates/provider/http", features = ["test-support"] }
 miso-session = { path = "crates/agent/session", features = ["test-support"] }
 miso-ui-store = { path = "crates/ui/store", features = ["test-support"] }

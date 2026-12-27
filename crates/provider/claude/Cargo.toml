@@ -1,0 +1,30 @@
+[package]
+name = "miso-provider-claude"
+version.workspace = true
+edition.workspace = true
+description = "Miso's provider over the user's own Claude Code."
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+test-support = ["dep:tempfile"]
+
+[dependencies]
+async-stream = "0.3"
+claude-agent = { path = "../../claude-agent" }
+futures = "0.3"
+miso-core = { path = "../../core" }
+serde_json = { version = "1.0", features = ["raw_value"] }
+tempfile = { version = "3.14", optional = true }
+tokio = { version = "1.44", features = ["macros", "rt", "sync", "time"] }
+tracing = "0.1"
+uuid = { version = "1.15", features = ["v4", "serde"] }
+
+[dev-dependencies]
+miso-core = { path = "../../core", features = ["test-support"] }
+tempfile = "3.14"
+tokio = { version = "1.44", features = ["rt-multi-thread", "test-util"] }
+
+[lints]
+workspace = true

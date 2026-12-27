@@ -2,11 +2,11 @@
 //! every projection here is what the loop sends a provider. `Chat` uses the module the way
 //! `ClaudeAgentProvider` does.
 
-use super::*;
 use crate::agent::agent_loop::{LoopConfig, run_agent_loop};
 use crate::agent::command::Command;
 use crate::agent::live_session::attach::{FeedHandle, Start};
 use crate::agent::live_session::{LiveSession, StartupSessionMode};
+use crate::agent::projection::{PromptProjection, PromptTurn};
 use crate::agent::protocol::{Action, AgentError};
 use crate::agent::tools::workspace_tools;
 use crate::agent::types::{
@@ -14,9 +14,12 @@ use crate::agent::types::{
 };
 use crate::config::ToolLimits;
 use crate::provider::trait_def::Provider;
+use crate::provider::types::ProviderEvent;
 use crate::provider::types::{CallScope, ProviderReasoningItem, StopReason};
 use crate::session_store::SessionStore;
 use crate::skills::SkillCatalog;
+use miso_provider_claude::{CONTINUE, Next, Seen, replay};
+use serde_json::{Value, json};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
