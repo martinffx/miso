@@ -2,15 +2,18 @@
 //! and committed to scrollback by the Runtime each frame.
 
 use crate::agent::types::Session;
+use crate::ui::components::StreamProps;
 use crate::ui::components::agent_header::TickReprojectionMemo;
 use crate::ui::components::projection::render_session_lines_with_style_and_tick;
 use crate::ui::components::theme::colors;
-use crate::ui::components::{StreamProps, StreamSection, SyncInputs};
 use crate::ui::store::turn::SessionTurns;
 use crate::ui::store::ui::active_theme;
 use crate::ui::store::{Shared, UiStore};
 use ratatui::text::Line;
+use section::{StreamSection, SyncInputs};
 use std::io;
+
+mod section;
 
 /// The Stream Section beside the UI Store it is planned from, shared by the Runtime, which commits
 /// it, and the Stream View, which draws its tail.

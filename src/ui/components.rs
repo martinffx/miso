@@ -47,6 +47,5 @@ pub(crate) use permissions::{
 };
 pub use scroll_list::ScrollList;
 pub(crate) use status_bar::StatusBarProps;
-pub(crate) use stream_section::{StreamProps, StreamSection, SyncInputs};
-#[cfg(test)]
+pub(crate) use stream_section::StreamProps;
 pub(crate) use tool_progress::tool_progress_output;
