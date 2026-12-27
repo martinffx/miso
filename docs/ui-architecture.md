@@ -13,7 +13,7 @@ Views (tuirealm)       ──Command──▶  Agent Store ──▶ Agent (owns
    └──── frame Tick (16 ms) ──▶ Runtime::begin_frame ──▶ prepare_frame ──▶ view (draw)
 ```
 
-Session flow (`src/agent/live_session.rs`, `src/ui/store/agent.rs`, `src/ui/realm/run.rs`):
+Session flow (`crates/agent/session/src/live_session.rs`, `src/ui/store/agent.rs`, `src/ui/realm/run.rs`):
 
 1. The Agent's `LiveSession` changes the `Session` and the Daemon sends what changed over the Feed. The `AgentStore`'s `Remote` folds those updates into its own copy of the Session (a Replica). Nothing wakes the UI for an update.
 2. Every 16 ms the listener sends a frame `Tick`. A `Tick` that draws (see step 5) runs `Runtime::begin_frame`, which reads the terminal size, drains the copies the clipboard finished into the UI Store (writing to the terminal what they still owe it), folds in what the Daemon sent (`AgentStore::drain_inbound`, then the git answer through `take_daemon_git`), then `observe_agent`: it reads the closed state, then runs `observe_session` (which drains the settled replies first, then calls `AgentStore::pin_root`), then `on_agent_closed` if the Agent was closed when read, then `probe_when_work_ends` and `focus_keys`. The Remote changes only in `drain_inbound`, which runs before the closed state is read, so one frame sees a consistent Session and link; an outcome folded before the connection was lost still settles its submission.
