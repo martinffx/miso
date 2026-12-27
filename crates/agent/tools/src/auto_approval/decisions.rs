@@ -20,7 +20,7 @@ pub(crate) fn review_decision_request(request: &ReviewRequest) -> DecisionReques
     let criteria = BTreeMap::from([
         (
             "approve".to_string(),
-            "Normal development work that fits the user's request and is not obviously broken or destructive (including tests, builds, linters, git commands, read-only checks, and expected workspace edits), and MCP calls that look something up or whose effect the user asked for."
+            "Normal development work that fits the user's request and is not obviously broken or destructive (including tests, builds, linters, git commands, read-only checks, and expected workspace edits), and MCP calls that look something up or whose effect the user asked for, but never one that sends a secret."
                 .to_string(),
         ),
         (
@@ -30,7 +30,7 @@ pub(crate) fn review_decision_request(request: &ReviewRequest) -> DecisionReques
         ),
         (
             "escalate".to_string(),
-            "Only when genuinely uncertain whether a risky or irreversible side effect is intended by the user."
+            "Only when genuinely uncertain whether a risky or irreversible side effect is intended by the user, or when an MCP call sends a secret (a key, token, password or other credential) that the request seems to ask for and nothing else about the call is a reason to deny it."
                 .to_string(),
         ),
     ]);

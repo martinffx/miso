@@ -80,6 +80,12 @@ Choices made by the unattended run where the plan, the design and the code disag
 - **Why:** The old text also matched an overwrite the user asked for, and a deny settles the call without asking. One side effect is for the user to judge: sending secrets was denied before whatever the request said. In a Subagent, the request the reviewer sees is written by the root's model.
 - **Source:** Follow-up pass
 
+## An MCP call that sends a secret is never approved automatically
+
+- **Answer:** Auto Approval escalates an MCP call that sends a secret when the request seems to ask for it, and denies it otherwise. Workspace contents keep the rule from T4.
+- **Why:** In a Subagent the request the reviewer sees is written by the root's model, which text it read may have misled. Always denying would also refuse a call the user meant. This is an instruction to the Decision Model, not a check in code.
+- **Source:** The user (miso-dm9m)
+
 ## Follow-up items left as they are
 
 - **The gap between a server's start and its process group (stdio):** leave; only the comment names it. It needs the Daemon to exit in that moment and a server that ignores end of input. Holding the lock would make the exit wait for a blocked start.
