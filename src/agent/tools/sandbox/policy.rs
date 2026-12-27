@@ -190,12 +190,9 @@ impl SandboxPolicy {
     /// root, make the folder again.
     pub(crate) fn without_removed_checkouts(&self) -> Self {
         let mut policy = self.clone();
-        policy.protected.retain_absent_dirs(|path| {
-            !self
-                .checkouts
-                .iter()
-                .any(|checkout| path.starts_with(checkout) && !checkout.is_dir())
-        });
+        policy
+            .protected
+            .drop_absent_dirs_of_removed(&self.checkouts);
         policy
     }
 

@@ -3,7 +3,7 @@ mod launch;
 mod state;
 
 use crate::agent::agent_loop::ChildAutoApproval;
-use crate::agent::child_settings::ResolveDefinition;
+use crate::agent::child_settings::resolve_definition;
 use crate::agent::command::Command;
 use crate::agent::definitions::AgentCatalog;
 use crate::agent::live_session::SharedReplies;
@@ -560,7 +560,8 @@ async fn coordinate<P, F, Fut>(
                         let _ = reply.send(Err(AgentError::Config("assignment must not be empty".into())));
                         continue;
                     }
-                    let settings = definition.resolve(
+                    let settings = resolve_definition(
+                        definition,
                         &context.settings, &context.mode,
                         &context.instructions, &context.tools,
                     );

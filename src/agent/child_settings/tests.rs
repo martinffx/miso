@@ -1,4 +1,4 @@
-use super::ResolveDefinition;
+use super::resolve_definition;
 use crate::agent::definitions::{AgentCatalog, AgentDefinition};
 use crate::agent::types::{CallSettings, Effort};
 use crate::config::{ModelId, ProviderId};
@@ -33,10 +33,13 @@ fn child_settings_inherit_and_snapshot_without_parent_history() {
                 .unwrap(),
         )
         .unwrap();
-    let child = catalog
-        .get("general")
-        .unwrap()
-        .resolve(&settings, &mode, &instructions, &registry);
+    let child = resolve_definition(
+        catalog.get("general").unwrap(),
+        &settings,
+        &mode,
+        &instructions,
+        &registry,
+    );
     assert_eq!(child.call_settings.model.provider().as_str(), "openai");
     assert_eq!(child.call_settings, settings);
     assert_eq!(child.mode, mode);
@@ -48,8 +51,7 @@ fn child_settings_inherit_and_snapshot_without_parent_history() {
     let mut restricted = catalog.get("general").unwrap().clone();
     restricted.tools = Some(vec![]);
     assert_eq!(
-        restricted
-            .resolve(&settings, &mode, &instructions, &registry)
+        resolve_definition(&restricted, &settings, &mode, &instructions, &registry)
             .tools
             .definitions()
             .count(),
@@ -90,7 +92,13 @@ fn custom_settings_override_only_supplied_values_and_keep_plan_ceiling() {
         "---\ndescription: review\nmodel: child-model\n---\ncustom prompt",
     )
     .unwrap();
-    let child = definition.resolve(&settings, &mode, &instructions, &ToolRegistry::default());
+    let child = resolve_definition(
+        &definition,
+        &settings,
+        &mode,
+        &instructions,
+        &ToolRegistry::default(),
+    );
     assert_eq!(child.call_settings.model.provider().as_str(), "openai");
     assert_eq!(
         child.call_settings.model,
@@ -105,7 +113,13 @@ fn custom_settings_override_only_supplied_values_and_keep_plan_ceiling() {
     assert!(context.rendered().contains("planning-only"));
     assert!(!context.rendered().contains("parent mode text"));
     let definition = AgentDefinition::parse("review", &YAML.replace("high", "low")).unwrap();
-    let child = definition.resolve(&settings, &mode, &instructions, &ToolRegistry::default());
+    let child = resolve_definition(
+        &definition,
+        &settings,
+        &mode,
+        &instructions,
+        &ToolRegistry::default(),
+    );
     assert_eq!(child.call_settings.model.provider().as_str(), "openrouter");
     assert_eq!(
         child.call_settings.model,
@@ -123,7 +137,8 @@ fn model_resolves_from_combined_or_provider_plus_bare_forms() {
     .unwrap();
     let paired = AgentDefinition::parse("review", YAML).unwrap();
     assert_eq!(combined.model, paired.model);
-    let child = combined.resolve(
+    let child = resolve_definition(
+        &combined,
         &CallSettings {
             model: "openai/parent-model".parse().unwrap(),
             reasoning_effort: None,
@@ -149,7 +164,8 @@ fn bare_model_inherits_the_parent_provider() {
         ProviderId::new("openai").unwrap(),
         ProviderId::new("openrouter").unwrap(),
     ] {
-        let child = definition.resolve(
+        let child = resolve_definition(
+            &definition,
             &CallSettings {
                 model: ModelId::from_legacy(parent.clone(), "parent-model"),
                 reasoning_effort: None,
@@ -170,12 +186,12 @@ fn combined_model_pins_its_provider_under_an_openrouter_parent() {
     // Deliberate: a combined `<provider>/<model>` ID pins its provider,
     // while a bare slashless model inherits the parent's.
     let resolve = |model: &str| {
-        AgentDefinition::parse(
-            "review",
-            &format!("---\ndescription: d\nmodel: {model}\n---\nbody"),
-        )
-        .unwrap()
-        .resolve(
+        resolve_definition(
+            &AgentDefinition::parse(
+                "review",
+                &format!("---\ndescription: d\nmodel: {model}\n---\nbody"),
+            )
+            .unwrap(),
             &CallSettings {
                 model: "openrouter/parent-model".parse().unwrap(),
                 reasoning_effort: None,
@@ -205,7 +221,8 @@ fn claude_agent_provider_with_its_own_prefixed_model_is_not_doubled() {
         "---\ndescription: d\nprovider: claude-agent\nmodel: claude-agent/opus\n---\nbody",
     )
     .unwrap();
-    let child = definition.resolve(
+    let child = resolve_definition(
+        &definition,
         &CallSettings {
             model: "openai/parent-model".parse().unwrap(),
             reasoning_effort: None,
@@ -224,7 +241,8 @@ fn openrouter_model_named_openrouter_auto_is_kept_whole() {
         "---\ndescription: d\nprovider: openrouter\nmodel: openrouter/auto\n---\nbody",
     )
     .unwrap();
-    let child = definition.resolve(
+    let child = resolve_definition(
+        &definition,
         &CallSettings {
             model: "openai/parent-model".parse().unwrap(),
             reasoning_effort: None,
