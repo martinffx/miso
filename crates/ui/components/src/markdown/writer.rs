@@ -4,11 +4,13 @@
 //! 52baeae2e1 (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: it builds logical lines, which
 //! are wrapped later, with list markers in their source and indents and quote bars in prefixes; it
 //! runs on pulldown-cmark 0.13, hides HTML comments and sanitizes decoded text. Tables are drawn by
-//! `table`. Its copy annotations say what `copy` needs, so math, images, task lists and file
-//! links are left out.
+//! `table`. Its copy annotations say what `copy` needs; math, images, task lists and file links
+//! are left out.
 
 mod lines;
 
+use super::copy::Marks;
+use super::html::web_destination;
 use super::table::{Part, Table};
 use super::{HighlightCache, without_comments};
 use crate::projection::{LogicalLine, Wrap};
@@ -20,6 +22,7 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 use ratatui::style::Style;
 use ratatui::text::Span;
 use std::ops::Range;
+use std::sync::Arc;
 
 struct List {
     /// The next number of an ordered list.
@@ -62,8 +65,8 @@ pub(super) struct Writer<'t> {
     open: Option<OpenLine>,
     containers: Vec<Container>,
     lists: Vec<List>,
-    /// Each includes those before it.
-    styles: Vec<Style>,
+    /// Each includes those before it, as drawn and as copied.
+    styles: Vec<(Style, Marks)>,
     /// The open links, outermost first: a label can hold an autolink.
     links: Vec<Link>,
     block: Option<Block>,
@@ -129,11 +132,18 @@ impl<'t> Writer<'t> {
                         self.text(&html, self.style());
                     }
                 }
-                Event::SoftBreak | Event::HardBreak => self.flush(),
+                Event::SoftBreak => self.flush(),
+                Event::HardBreak => {
+                    if let Some(line) = &mut self.open {
+                        line.copy.hard_break = true;
+                    }
+                    self.flush();
+                }
                 Event::Rule => {
                     self.start_block();
                     self.blank();
                     self.text("———", self.style());
+                    self.open_line(Wrap::Word).copy.rule = true;
                     self.flush();
                     self.needs_blank = true;
                 }
@@ -190,13 +200,26 @@ impl<'t> Writer<'t> {
                 });
             }
             Tag::Item => self.start_item(),
-            Tag::Emphasis => self.push_style(markdown.emphasis),
-            Tag::Strong => self.push_style(markdown.strong),
-            Tag::Strikethrough => self.push_style(markdown.strikethrough),
+            Tag::Emphasis => {
+                self.push_style(markdown.emphasis);
+                self.mark(|marks| marks.emphasis = true);
+            }
+            Tag::Strong => {
+                self.push_style(markdown.strong);
+                self.mark(|marks| marks.strong = true);
+            }
+            Tag::Strikethrough => {
+                self.push_style(markdown.strikethrough);
+                self.mark(|marks| marks.strikethrough = true);
+            }
             Tag::Link { dest_url, .. } => {
                 self.push_style(markdown.link);
+                let url = one_line(&dest_url);
+                // A link inside a link's label is part of the outer one.
+                let web = web_destination(&url).map(Into::into);
+                self.mark(|marks| marks.link = marks.link.take().or(web));
                 self.links.push(Link {
-                    url: one_line(&dest_url),
+                    url,
                     label: String::new(),
                 });
             }
@@ -255,18 +278,6 @@ impl<'t> Writer<'t> {
         }
     }
 
-    fn style(&self) -> Style {
-        // A plain answer's text style.
-        self.styles
-            .last()
-            .copied()
-            .unwrap_or(self.theme.item_card_body)
-    }
-
-    fn push_style(&mut self, style: Style) {
-        self.styles.push(self.style().patch(style));
-    }
-
     fn start_block(&mut self) {
         self.flush();
         if std::mem::take(&mut self.needs_blank) {
@@ -284,6 +295,7 @@ impl<'t> Writer<'t> {
         self.push_style(self.theme.markdown.headings[level as usize - 1]);
         let marker = format!("{} ", "#".repeat(level as usize));
         self.text(&marker, self.style());
+        self.open_line(Wrap::Word).copy.heading = marker.len();
     }
 
     fn start_item(&mut self) {
@@ -345,26 +357,16 @@ impl<'t> Writer<'t> {
         }
     }
 
-    fn end_link(&mut self) {
-        let style = self.style();
-        self.styles.pop();
-        let Some(Link { url, label }) = self.links.pop() else {
-            return;
-        };
-        if url.is_empty() || url == label {
-            return;
-        }
-        if label.is_empty() {
-            self.text(&url, style);
-        } else {
-            self.text(" (", self.style());
-            self.text(&url, style);
-            self.text(")", self.style());
-        }
-    }
-
     fn end_code_block(&mut self, info: Option<&str>, code: &str) {
         let style = self.style().patch(self.theme.pre_text);
+        // The first word of a fence names its language.
+        let language: Arc<str> = info
+            .unwrap_or_default()
+            .split([' ', ',', '\t'])
+            .next()
+            .unwrap_or_default()
+            .replace('`', "")
+            .into();
         let theme = self.theme.markdown.code_theme;
         let lines = self.code.highlight(code, info.unwrap_or_default(), theme);
         let plain = || {
@@ -374,7 +376,7 @@ impl<'t> Writer<'t> {
         for spans in lines.unwrap_or_else(plain) {
             let spans = spans.into_iter();
             let line = self.open_line(Wrap::Character);
-            line.copy.code = true;
+            line.copy.code = Some(Arc::clone(&language));
             line.text
                 .extend(spans.map(|span| Span::styled(span.content, style.patch(span.style))));
             self.flush();
@@ -427,8 +429,8 @@ impl<'t> Writer<'t> {
                 Part::Rule(line) => self.push_unwrapped(line, &alignments, row),
             }
         }
-        for line in drawn.prose {
-            self.open_line(Wrap::Word).text.extend(line);
+        for (line, runs) in drawn.prose {
+            self.open_line(Wrap::Word).extend_marked(line, runs);
             self.flush();
         }
         self.needs_blank = true;
@@ -436,9 +438,14 @@ impl<'t> Writer<'t> {
 
     fn inline_code(&mut self, code: &str) {
         let style = self.style().patch(self.theme.markdown.code);
-        // A table's cells copy as their text.
-        if self.table.is_some() {
-            return self.text(code, style);
+        let mut marks = self.marks();
+        marks.code = true;
+        if let Some(table) = &mut self.table {
+            let code = sanitize_terminal_text(code);
+            for link in &mut self.links {
+                link.label.push_str(&code);
+            }
+            return table.text(&code, style, &marks);
         }
         let code = sanitize_terminal_text(code);
         for link in &mut self.links {
@@ -447,7 +454,7 @@ impl<'t> Writer<'t> {
         // Code spans have spaces for their line endings.
         if !code.is_empty() {
             self.open_line(Wrap::Word)
-                .push_code(Span::styled(code.to_string(), style));
+                .push_marked(Span::styled(code.to_string(), style), &marks);
             self.needs_blank = false;
         }
     }
@@ -458,8 +465,9 @@ impl<'t> Writer<'t> {
         for link in &mut self.links {
             link.label.push_str(&text);
         }
+        let marks = self.marks();
         if let Some(table) = &mut self.table {
-            table.text(&text, style);
+            table.text(&text, style, &marks);
             return;
         }
         for (index, part) in text.split('\n').enumerate() {
@@ -468,8 +476,7 @@ impl<'t> Writer<'t> {
             }
             if !part.is_empty() {
                 self.open_line(Wrap::Word)
-                    .text
-                    .push(Span::styled(part.to_string(), style));
+                    .push_marked(Span::styled(part.to_string(), style), &marks);
                 self.needs_blank = false;
             }
         }

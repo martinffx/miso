@@ -2,10 +2,10 @@
 //!
 //! Derived from OpenAI Codex, `codex-rs/tui/src/markdown_copy/table.rs` at commit 52baeae2e1
 //! (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: a drawn line says where its cells' bytes
-//! are, a pipe is escaped, and rules selected alone copy nothing. Markdown output, rectangles and
-//! right-to-left layout are left out.
+//! are, a pipe is escaped, and rules selected alone copy nothing. Rectangles and right-to-left
+//! layout are left out.
 
-use super::{CopyLine, LineCopy, SelectedLine};
+use super::{CopyLine, LineCopy, Runs, SelectedLine, rebuild};
 use pulldown_cmark::Alignment;
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -28,13 +28,19 @@ pub(crate) struct Fragment {
     pub(crate) row: usize,
     pub(crate) column: usize,
     /// The whole cell, unwrapped.
-    pub(crate) cell: Arc<str>,
+    pub(crate) cell: Arc<CellText>,
     /// Where in `cell` the piece starts.
     pub(crate) at: usize,
 }
 
+/// A cell's text and its inline styles.
+pub(crate) struct CellText {
+    pub(crate) text: String,
+    pub(crate) runs: Runs,
+}
+
 /// What the selected lines of one table copy as.
-pub(super) enum Copied {
+pub(super) enum TableCopy {
     /// The text of the only cell selected.
     Cell(String),
     /// A pipe table, whose header cells are empty unless they were selected.
@@ -42,9 +48,13 @@ pub(super) enum Copied {
 }
 
 /// The text of each selected cell, by row and column, with the selected ranges of it.
-type Cells<'a> = BTreeMap<(usize, usize), (&'a str, Vec<Range<usize>>)>;
+type Cells<'a> = BTreeMap<(usize, usize), (&'a CellText, Vec<Range<usize>>)>;
 
-pub(super) fn copied(table: &TableLine, lines: &[&SelectedLine<'_>]) -> Option<Copied> {
+pub(super) fn copied(
+    table: &TableLine,
+    lines: &[&SelectedLine<'_>],
+    markdown: bool,
+) -> Option<TableCopy> {
     let mut cells = Cells::new();
     let mut rule = false;
     for line in lines {
@@ -65,18 +75,33 @@ pub(super) fn copied(table: &TableLine, lines: &[&SelectedLine<'_>]) -> Option<C
             }
         }
     }
-    let mut cells = cells
-        .into_iter()
-        .map(|(key, (text, ranges))| (key, join(text, ranges)));
+    let mut cells = cells.into_iter().map(|(key, (cell, ranges))| {
+        let parts: Vec<_> = join(&cell.text, ranges)
+            .into_iter()
+            .map(|range| {
+                if markdown {
+                    rebuild::inline(&cell.text, &cell.runs, range, true)
+                } else {
+                    cell.text[range].to_string()
+                }
+            })
+            .collect();
+        (key, parts.join(" "))
+    });
     if cells.len() == 1 && !rule {
         let (_, text) = cells.next()?;
-        return (!text.is_empty()).then_some(Copied::Cell(text));
+        return (!text.is_empty()).then_some(TableCopy::Cell(text));
     }
     let columns = table.alignments.len();
     let mut rows = BTreeMap::new();
     for ((row, column), text) in cells {
         rows.entry(row)
-            .or_insert_with(|| vec![String::new(); columns])[column] = text.replace('|', "\\|");
+            .or_insert_with(|| vec![String::new(); columns])[column] = if markdown {
+            // Already escaped.
+            text
+        } else {
+            text.replace('|', "\\|")
+        };
     }
     if rows.is_empty() {
         return None;
@@ -98,12 +123,12 @@ pub(super) fn copied(table: &TableLine, lines: &[&SelectedLine<'_>]) -> Option<C
         .map(|cells| format!("| {} |", cells.join(" | ")))
         .collect();
     out.insert(1, format!("|{delimiter}"));
-    Some(Copied::Table(out.join("\n")))
+    Some(TableCopy::Table(out.join("\n")))
 }
 
 /// The selected parts of a cell. Parts with only the spaces a wrap dropped between them, and the
 /// repeats of a record's label, join into one; nothing unselected comes back.
-fn join(cell: &str, mut ranges: Vec<Range<usize>>) -> String {
+fn join(cell: &str, mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
     ranges.sort_by_key(|range| range.start);
     ranges.dedup_by(|next, last| {
         let joins = next.start <= last.end || cell[last.end..next.start].trim().is_empty();
@@ -112,8 +137,7 @@ fn join(cell: &str, mut ranges: Vec<Range<usize>>) -> String {
         }
         joins
     });
-    let parts: Vec<_> = ranges.into_iter().map(|range| &cell[range]).collect();
-    parts.join(" ")
+    ranges
 }
 
 #[cfg(test)]

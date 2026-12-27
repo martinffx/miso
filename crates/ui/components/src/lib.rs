@@ -39,6 +39,7 @@ pub use agent_rows::{AgentRow, AgentRowsProps, AgentRowsView};
 pub use checklist::content_lines;
 pub use checklist::{ChecklistProps, ChecklistView, lines_over};
 pub use footer::ModeLineKeys;
+pub use markdown::render_html;
 pub use mcp_status::McpStatusView;
 pub use memo::Memo;
 pub use mode_line::ModeLineProps;

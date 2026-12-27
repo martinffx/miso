@@ -11,7 +11,7 @@
 use super::cache::{TranscriptCache, TranscriptProps};
 use super::position::{Placed, Position, TranscriptLayout};
 use super::text::TextLayout;
-use crate::markdown::copy::plain_text;
+use crate::markdown::copy::{markdown, plain_text};
 use ratatui::layout::Rect;
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
@@ -52,6 +52,15 @@ impl End {
             .layout
             .in_table(self.line)
     }
+}
+
+/// What a selection puts on the clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Copied {
+    /// The words as drawn, with list and quote markers and pipe tables.
+    pub text: String,
+    /// The same selection with its formatting. `None` for code alone and for what draws as typed.
+    pub markdown: Option<String>,
 }
 
 pub struct Selection {
@@ -155,10 +164,15 @@ impl Selection {
             .collect()
     }
 
+    /// The text of [`Self::copied`].
+    pub fn text(&self, cache: &mut TranscriptCache) -> Option<String> {
+        self.copied(cache).map(|copied| copied.text)
+    }
+
     /// The selected source: no gutters, padding or soft wraps, and a newline for each hard break
     /// and blank row, with the list and quote markers of an answer. `None` when that leaves
     /// nothing but newlines.
-    pub fn text(&self, cache: &mut TranscriptCache) -> Option<String> {
+    pub fn copied(&self, cache: &mut TranscriptCache) -> Option<Copied> {
         let span = self.span();
         let layout = self.lay_out(cache);
         let mut lines = Vec::new();
@@ -178,9 +192,14 @@ impl Selection {
                 line.newlines = 1 + gap;
             }
         }
-        let text = plain_text(&lines);
-        let text = text.trim_matches('\n');
-        (!text.is_empty()).then(|| text.to_string())
+        let trimmed = |text: String| {
+            let text = text.trim_matches('\n');
+            (!text.is_empty()).then(|| text.to_string())
+        };
+        Some(Copied {
+            text: trimmed(plain_text(&lines))?,
+            markdown: markdown(&lines).and_then(trimmed),
+        })
     }
 
     fn span(&self) -> Range<End> {
