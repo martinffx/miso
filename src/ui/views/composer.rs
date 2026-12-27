@@ -1,6 +1,7 @@
 use crate::command::registry::{SlashCommandId, commands};
 use crate::input_limits::{INPUT_LIMIT_ERROR, input_fits};
 use crate::keymap::{Chord, EditCommand, KeyAction, Keymap, PickerKind as OpenerKind, Resolution};
+use crate::ui::components::theme::colors;
 use crate::ui::components::transcript::position::Position;
 use crate::ui::realm::interrupt::{InterruptSource, Interrupter};
 use crate::ui::realm::layout::Measure;
@@ -12,8 +13,8 @@ use crate::ui::store::composer::DraftKind;
 use crate::ui::store::screen::{Keys, current};
 use crate::ui::store::turn::SessionTurnMemo;
 use crate::ui::store::ui::{
-    ActiveTheme, DisplayMode, Pending, PickerKey, PickerKind, PickerRequest, TranscriptMode,
-    UiAction, display_mode, keymap, modal_picker_open, pending, picker_open, picker_opens,
+    DisplayMode, Pending, PickerKey, PickerKind, PickerRequest, TranscriptMode, UiAction,
+    active_theme, display_mode, keymap, modal_picker_open, pending, picker_open, picker_opens,
     transcript_held, transcript_mode, transcript_selected,
 };
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
@@ -22,6 +23,7 @@ use crate::ui::views::prompt::Clock;
 use crate::ui::views::text_editor::{EditAction, TextEditor};
 use crate::ui::views::transcript::{FindKey, SelectKey};
 use crate::ui::views::viewed_agent::{ViewedAgent, agent_list_key};
+use miso_core::config::ThemeName;
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult, Direction};
 use tuirealm::component::{AppComponent, Component};
@@ -47,7 +49,7 @@ pub struct Composer {
     /// The draft the editor last matched.
     synced: Arc<str>,
     /// The theme the editor is styled in, by its canonical name.
-    theme_name: &'static str,
+    theme_name: ThemeName,
     /// The turn scan a submission reads to tell whether an interruption or error is on show.
     turn: Shared<SessionTurnMemo>,
     /// Carries out an interrupt key.
@@ -69,9 +71,9 @@ impl Composer {
         turn: Shared<SessionTurnMemo>,
         interrupter: Interrupter,
     ) -> Self {
-        let ActiveTheme { name, theme } = ui.borrow().select(|ui| ui.theme.clone());
+        let name = ui.borrow().select(active_theme);
         Self {
-            editor: TextEditor::new(theme),
+            editor: TextEditor::new(colors(name).clone()),
             agent,
             ui,
             store,
@@ -332,10 +334,10 @@ impl Composer {
 
     /// Takes the editor's theme from the UI Store's active one.
     fn restyle(&mut self) {
-        let active = self.ui.borrow().select(|ui| ui.theme.clone());
-        if active.name != self.theme_name {
-            self.theme_name = active.name;
-            self.editor.set_theme(active.theme);
+        let active = self.ui.borrow().select(active_theme);
+        if active != self.theme_name {
+            self.theme_name = active;
+            self.editor.set_theme(colors(active).clone());
         }
     }
 

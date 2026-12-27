@@ -4,21 +4,19 @@
 //! Confirmation, whether to quit, the active theme), each written by the event that changes it.
 
 use crate::agent::protocol::ProviderStatus;
+use crate::agent::types::Session;
 use crate::config::{DirectoryTrust, ModelNames, ProviderTable, SpinnerVerbs, TrustKey};
 use crate::keymap::{Chord, KeyAction, Keymap};
-use crate::ui::components::agent_header::TickReprojectionMemo;
-use crate::ui::components::footer::{ExitConfirmation, GitSnapshot};
-use crate::ui::components::theme::{self, UiTheme};
-use crate::ui::components::transcript::position::Position;
-use crate::ui::components::{StreamSection, Verbosity};
 use crate::ui::store::turn::{TurnAction, TurnState};
 use chrono::{DateTime, Utc};
+use miso_core::config::ThemeName;
+use miso_core::git_snapshot::GitSnapshot;
+use miso_core::view_state::{ExitConfirmation, Position, Verbosity};
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
 mod picker;
-mod stream_section;
 mod transcript;
 
 pub use picker::PickerKind;
@@ -35,30 +33,6 @@ pub(crate) use transcript::{
 
 /// The size used until the terminal has been read, and when it cannot be.
 pub(crate) const FALLBACK_TERMINAL_SIZE: (u16, u16) = (0, 24);
-
-/// The active theme: its canonical name and the resolved colours, shared by every themed
-/// Component.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct ActiveTheme {
-    pub name: &'static str,
-    pub theme: UiTheme,
-}
-
-impl ActiveTheme {
-    /// The theme `name` resolves to, under its canonical name.
-    pub(crate) fn named(name: &str) -> Self {
-        Self {
-            name: theme::canonical_name(name),
-            theme: theme::resolve(name),
-        }
-    }
-}
-
-impl Default for ActiveTheme {
-    fn default() -> Self {
-        Self::named("default")
-    }
-}
 
 /// The chords of a Key Sequence pressed so far, which the Composer is waiting to finish. Never
 /// empty: no chords pressed is no `Pending`.
@@ -168,7 +142,7 @@ pub(crate) struct UiState {
     /// The history-dependent state of the turn summary.
     pub turn: TurnState,
     /// The active theme, written by `/theme`, the Themes picker and `/config`.
-    pub theme: ActiveTheme,
+    pub theme: ThemeName,
     /// The child being viewed, `None` for main.
     pub inspected: Option<Uuid>,
     /// Where the Transcript is read from.
@@ -226,7 +200,7 @@ impl Default for UiState {
             exit: ExitConfirmation::Disarmed,
             quit: false,
             turn: TurnState::default(),
-            theme: ActiveTheme::default(),
+            theme: ThemeName::default(),
             inspected: None,
             transcript: TranscriptState::default(),
             copy: None,
@@ -278,7 +252,7 @@ pub(crate) enum UiAction {
     /// The turn summary's history changed.
     Turn(TurnAction),
     /// This theme is now active.
-    Theme(Box<ActiveTheme>),
+    Theme(ThemeName),
     /// These are the user's key bindings.
     Keymap(Arc<Keymap>),
     /// The startup Provider Table and the models.dev model names.
@@ -474,10 +448,7 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             turn: state.turn.reduce(action),
             ..state
         },
-        UiAction::Theme(theme) => UiState {
-            theme: *theme,
-            ..state
-        },
+        UiAction::Theme(theme) => UiState { theme, ..state },
         UiAction::Keymap(keymap) => UiState {
             key_hints: KeyHints::of(&keymap),
             keymap,
@@ -581,14 +552,9 @@ pub(crate) fn verbosity(state: &UiState) -> Verbosity {
     state.verbosity
 }
 
-/// Selector: the active theme, name and colours.
-pub(crate) fn active_theme(state: &UiState) -> ActiveTheme {
-    state.theme.clone()
-}
-
-/// Selector: the resolved theme.
-pub(crate) fn theme(state: &UiState) -> UiTheme {
-    state.theme.theme.clone()
+/// Selector: the active theme.
+pub(crate) fn active_theme(state: &UiState) -> ThemeName {
+    state.theme
 }
 
 /// Selector: the user's key bindings.
@@ -681,22 +647,23 @@ pub(crate) fn project_servers_opens(state: &UiState) -> u64 {
     state.project_servers_opens
 }
 
-/// The reducer state, and the Stream Section beside it: it renders at the state's
-/// width, theme and phase, and tracks what is in scrollback.
-#[derive(Default)]
+/// The reducer state.
+#[derive(Debug, Default)]
 pub struct UiStore {
     state: UiState,
-    stream_section: StreamSection,
-    /// Whether the root Session has a running reasoning item, so the Stream Section reads the
-    /// animation phase; scanned once per root turns vector, not once per frame.
-    root_needs_tick: TickReprojectionMemo,
 }
 
-impl std::fmt::Debug for UiStore {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("UiStore")
-            .field("state", &self.state)
-            .finish_non_exhaustive()
+impl UiState {
+    /// The frame's clock in whole seconds while a shell call of `session` runs, else `None`. Only a
+    /// running shell publishes a start time, and settling removes it, so a Session with none leaves
+    /// the Stream Section unplanned for the clock.
+    pub(crate) fn shell_clock_secs(&self, session: &Session) -> Option<i64> {
+        session
+            .live()
+            .tool_progress()
+            .values()
+            .any(|progress| progress.started_at.is_some())
+            .then(|| self.now.timestamp())
     }
 }
 

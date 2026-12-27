@@ -45,7 +45,6 @@ pub(crate) use permissions::lines as permissions_lines;
 pub(crate) use permissions::{
     PermissionsData, PermissionsProps, PermissionsSources, PermissionsView, SessionRules,
 };
-pub(crate) use projection::Verbosity;
 pub use scroll_list::ScrollList;
 pub(crate) use status_bar::StatusBarProps;
 pub(crate) use stream_section::{StreamProps, StreamSection, SyncInputs};

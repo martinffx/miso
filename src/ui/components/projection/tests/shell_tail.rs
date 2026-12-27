@@ -262,10 +262,7 @@ fn finished_user_shell(status: ToolItemStatus, result: crate::tool::ToolResult) 
 }
 
 fn shell_result(result: ShellResult) -> crate::tool::ToolResult {
-    crate::tool::ToolResult::from_execution(
-        crate::agent::tools::shell::shell_execution_result(result),
-        true,
-    )
+    crate::tool::ToolResult::from_execution(miso_core::shell::shell_execution_result(result), true)
 }
 
 #[test]

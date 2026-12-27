@@ -1,4 +1,4 @@
-use crate::agent::types::{Turn, TurnId, TurnStatus};
+use crate::types::{Turn, TurnId, TurnStatus};
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
 
@@ -11,14 +11,14 @@ use std::sync::Arc;
 /// Session), so steering, which appends to the run, moves neither. A Delegated Result, Delegated Message or Summary Turn neither starts, ends nor joins a run. `assistant` is
 /// the run's open Assistant Turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CurrentRun {
+pub struct CurrentRun {
     pub first: TurnId,
     pub started_at: DateTime<Utc>,
     pub assistant: Option<TurnId>,
 }
 
 impl CurrentRun {
-    pub(crate) fn of(turns: &imbl::Vector<Arc<Turn>>) -> Option<Self> {
+    pub fn of(turns: &imbl::Vector<Arc<Turn>>) -> Option<Self> {
         let mut run: Option<Self> = None;
         // When the run's latest Assistant Turn ended, until a turn joins or ends the run.
         let mut ended: Option<DateTime<Utc>> = None;
@@ -58,8 +58,8 @@ impl CurrentRun {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::types::{Session, UserTurnStatus};
-    use crate::ui::store::turn::SessionTurn;
+    use crate::turn::SessionTurn;
+    use crate::types::{Session, UserTurnStatus};
     use uuid::Uuid;
 
     /// A Session whose turns are `turns`, oldest first.
@@ -77,12 +77,12 @@ mod tests {
 
     fn user(at: chrono::DateTime<chrono::Utc>, status: UserTurnStatus) -> (Turn, uuid::Uuid) {
         let id = Uuid::new_v4();
-        let turn = crate::agent::types::UserTurn::for_test(id, at, &["hi"], status);
+        let turn = crate::types::UserTurn::for_test(id, at, &["hi"], status);
         (Turn::User(turn), id)
     }
 
     fn assistant(status: TurnStatus, at: chrono::DateTime<chrono::Utc>) -> (Turn, uuid::Uuid) {
-        let turn = crate::agent::types::AssistantTurn::for_test(status, at, vec![]);
+        let turn = crate::types::AssistantTurn::for_test(status, at, vec![]);
         let id = Turn::Assistant(turn.clone()).id();
         (Turn::Assistant(turn), id)
     }
@@ -94,14 +94,14 @@ mod tests {
         started: chrono::DateTime<chrono::Utc>,
         ended: chrono::DateTime<chrono::Utc>,
     ) -> Turn {
-        let mut turn = crate::agent::types::AssistantTurn::for_test(status, ended, vec![]);
+        let mut turn = crate::types::AssistantTurn::for_test(status, ended, vec![]);
         turn.set_started_at_for_test(started);
         Turn::Assistant(turn)
     }
 
     #[test]
     fn a_delegated_message_neither_starts_ends_nor_joins_a_run() {
-        use crate::agent::types::{DelegatedMessageStatus, DelegatedMessageTurn, MessageContent};
+        use crate::types::{DelegatedMessageStatus, DelegatedMessageTurn, MessageContent};
         let message = || {
             Turn::DelegatedMessage(DelegatedMessageTurn::for_test(
                 MessageContent::Stop,
@@ -218,7 +218,7 @@ mod tests {
     }
 
     fn delegated_result(at: chrono::DateTime<chrono::Utc>) -> Turn {
-        use crate::agent::types::{
+        use crate::types::{
             DelegatedResultTurn, ResultAttribution, ResultDeliveryState, RunOutcome,
         };
         Turn::DelegatedResult(DelegatedResultTurn::for_test(
@@ -239,7 +239,7 @@ mod tests {
     }
 
     fn summary(at: chrono::DateTime<chrono::Utc>) -> Turn {
-        Turn::Summary(crate::agent::types::SummaryTurn::for_test(at, "earlier"))
+        Turn::Summary(crate::types::SummaryTurn::for_test(at, "earlier"))
     }
 
     #[test]
@@ -337,7 +337,7 @@ mod tests {
 
     /// A User Turn holding a Completed user-context `shell` Tool Item: a settled User Shell Call.
     fn shell_turn(at: chrono::DateTime<chrono::Utc>, status: UserTurnStatus) -> Turn {
-        use crate::agent::types::{
+        use crate::types::{
             ToolItem, ToolItemOrigin, ToolItemStatus, UserTurn, fixture_tool_result,
         };
         let tool = ToolItem::fixture(

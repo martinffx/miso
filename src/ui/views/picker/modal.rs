@@ -19,10 +19,9 @@ use crate::ui::realm::slash::{
 };
 use crate::ui::store::agent::{ChildrenSlice, children_slice, mode, model_name};
 use crate::ui::store::turn::{TurnSummary, write_turn};
-use crate::ui::store::ui::{
-    ActiveTheme, PickerKind, UiAction, model_names, picker_providers, provider_table,
-};
+use crate::ui::store::ui::{PickerKind, UiAction, model_names, picker_providers, provider_table};
 use crate::ui::views::text_editor::EditAction;
+use miso_core::config::ThemeName;
 use std::sync::Arc;
 use tuirealm::event::KeyEvent;
 
@@ -122,7 +121,7 @@ impl Picker {
                 Modal::Catalog(PickerState::new(kind, items))
             }
             PickerKind::Themes => {
-                let name = self.ui.borrow().select(|ui| ui.theme.name);
+                let name = self.ui.borrow().select(|ui| ui.theme.as_str());
                 Modal::Catalog(PickerState::new(kind, theme_catalog(name)))
             }
             PickerKind::Providers => {
@@ -215,10 +214,8 @@ impl Picker {
                 }
             }
             (PickerKind::Themes, Some(item)) => {
-                let active = ActiveTheme::named(&item.value);
-                self.ui
-                    .borrow_mut()
-                    .dispatch(UiAction::Theme(Box::new(active)));
+                let active = ThemeName::parse(&item.value);
+                self.ui.borrow_mut().dispatch(UiAction::Theme(active));
                 let mut agent = self.agent.borrow_mut();
                 if agent.saves_default(SettingKey::Theme) {
                     agent.set_setting(Setting::Theme(item.value));

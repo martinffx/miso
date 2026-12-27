@@ -6,8 +6,8 @@ use crate::ui::components::StatusBarProps;
 use crate::ui::components::theme::UiTheme;
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::model_name;
-use crate::ui::store::ui::theme;
 use crate::ui::store::{AgentStore, Shared, UiStore};
+use crate::ui::views::theme;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
@@ -119,7 +119,8 @@ mod tests {
     use crate::git_snapshot::DiffStat;
     use crate::ui::components::footer::GitSnapshot;
     use crate::ui::store::test_support::LiveFixture;
-    use crate::ui::store::ui::{ActiveTheme, UiAction};
+    use crate::ui::store::ui::UiAction;
+    use miso_core::config::ThemeName;
 
     fn branch(diff: Option<(u32, u32)>) -> GitSnapshot {
         GitSnapshot::Branch {
@@ -246,7 +247,7 @@ mod tests {
         );
 
         ui.borrow_mut()
-            .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("dracula"))));
+            .dispatch(UiAction::Theme(ThemeName::Dracula));
         assert_eq!(drawn(&mut bar), "  gpt-6   ⎇ main  (+3,-1)");
         assert!(
             !Arc::ptr_eq(&bar.current_line(40), &after_git),

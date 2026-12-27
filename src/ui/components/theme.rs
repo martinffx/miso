@@ -1,6 +1,9 @@
 #[cfg(test)]
 use ratatui::style::ParseColorError;
 use ratatui::style::{Color, Modifier, Style};
+use std::sync::LazyLock;
+
+pub use miso_core::config::ThemeName;
 
 /// A UI theme defining semantic color roles for the realm UI.
 ///
@@ -79,42 +82,47 @@ impl Default for UiTheme {
     }
 }
 
+/// The colours of `name`, built once per theme.
+pub fn colors(name: ThemeName) -> &'static UiTheme {
+    static THEMES: LazyLock<[UiTheme; 5]> = LazyLock::new(|| {
+        [
+            default_theme(),
+            catppuccin_theme(),
+            dracula_theme(),
+            gruvbox_theme(),
+            solarized_theme(),
+        ]
+    });
+    match name {
+        ThemeName::Default => &THEMES[0],
+        ThemeName::Catppuccin => &THEMES[1],
+        ThemeName::Dracula => &THEMES[2],
+        ThemeName::Gruvbox => &THEMES[3],
+        ThemeName::Solarized => &THEMES[4],
+    }
+}
+
 /// Resolve a theme name to a UiTheme instance.
 pub fn resolve(name: &str) -> UiTheme {
-    match name {
-        "catppuccin" => catppuccin_theme(),
-        "dracula" => dracula_theme(),
-        "gruvbox" => gruvbox_theme(),
-        "solarized" => solarized_theme(),
-        _ => default_theme(),
-    }
+    colors(ThemeName::parse(name)).clone()
 }
 
-/// The built-in theme name a configured name selects; unknown names fall back to `default`.
-pub fn canonical_name(theme_name: &str) -> &'static str {
-    match theme_name {
-        "catppuccin" => "catppuccin",
-        "dracula" => "dracula",
-        "gruvbox" => "gruvbox",
-        "solarized" => "solarized",
-        _ => "default",
-    }
-}
-
-/// The built-in theme name `theme` is, falling back to the configured name's, then `default`.
-pub fn name_for(theme: &UiTheme, configured_name: &str) -> &'static str {
-    let canonical = canonical_name(configured_name);
-    if *theme == resolve(canonical) {
-        return canonical;
+/// The built-in theme `theme` is, falling back to the configured name's, then `default`.
+pub fn name_for(theme: &UiTheme, configured_name: &str) -> ThemeName {
+    let configured = ThemeName::parse(configured_name);
+    if theme == colors(configured) {
+        return configured;
     }
 
-    for candidate in ["catppuccin", "dracula", "gruvbox", "solarized"] {
-        if *theme == resolve(candidate) {
-            return candidate;
-        }
-    }
-
-    "default"
+    [
+        ThemeName::Catppuccin,
+        ThemeName::Dracula,
+        ThemeName::Gruvbox,
+        ThemeName::Solarized,
+    ]
+    .into_iter()
+    .find(|name| theme == colors(*name))
+    .unwrap_or_default()
 }
 
 /// Parse a user-provided `#RRGGBB` color for custom themes.

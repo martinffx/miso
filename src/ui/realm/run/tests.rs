@@ -14,7 +14,6 @@ use crate::ui::realm::layout::{MIN_COMPOSER_HEIGHT, MIN_STREAM_HEIGHT, STATUS_HE
 use crate::ui::realm::types::{Id, UiMsg};
 use crate::ui::store::agent::SubmissionSource;
 use crate::ui::store::agent::WaitingKind;
-use crate::ui::store::ui::ActiveTheme;
 use crate::ui::store::ui::PickerKind;
 use crate::ui::store::ui::modal_picker_open;
 use crate::ui::store::ui::terminal_size;
@@ -26,6 +25,7 @@ use crate::ui::views::prompt::{WallClock, system_clock};
 use crate::ui::views::status_bar::StatusBar;
 use crate::ui::views::stream_section::Stream;
 use chrono::{DateTime, Utc};
+use miso_core::config::ThemeName;
 use ratatui::Frame;
 use ratatui::text::Line;
 use std::path::PathBuf;
@@ -141,4 +141,29 @@ fn present_question<T: MisoTerminal>(model: &mut Runtime<T>) -> crate::agent::pr
     };
     model.publish(session);
     id
+}
+
+#[test]
+fn the_banner_names_the_sandbox_state_the_daemon_reported() {
+    use crate::protocol::{SandboxBackend, SandboxStatus};
+    use crate::ui::components::banner::SandboxNotice;
+
+    for (status, backend) in [
+        (SandboxBackend::Seatbelt, "seatbelt"),
+        (SandboxBackend::Bubblewrap, "bubblewrap"),
+    ] {
+        assert!(matches!(
+            super::sandbox_notice(&SandboxStatus::On(status)),
+            SandboxNotice::On(name) if name == backend
+        ));
+    }
+    let unavailable = SandboxStatus::Unavailable("no bwrap".into());
+    assert!(matches!(
+        super::sandbox_notice(&unavailable),
+        SandboxNotice::Unavailable("no bwrap")
+    ));
+    assert!(matches!(
+        super::sandbox_notice(&SandboxStatus::Off),
+        SandboxNotice::Off
+    ));
 }

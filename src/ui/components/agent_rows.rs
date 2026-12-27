@@ -2,7 +2,7 @@
 //! whatever its state, within the rows the layout can spare. With no child rows nothing shows,
 //! `main` included. [`columns`] lines the rows up.
 //!
-//! [`AgentRowsProps`] carries the rows [`agent_rows`](crate::ui::realm::agents::agent_rows) chose;
+//! [`AgentRowsProps`] carries the rows the application's `agent_rows` chose;
 //! [`AgentRowsView`] projects each child's transcript at most once per change and keeps only its
 //! last activity line.
 

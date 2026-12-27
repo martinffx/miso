@@ -39,10 +39,8 @@ impl<T> RuntimeOpts<T> {
 impl<T: MisoTerminal> Runtime<T> {
     /// Makes `name` the active theme, as the Config Prompt does when one is chosen.
     pub(super) fn apply_theme(&mut self, name: &str) {
-        let active = ActiveTheme::named(name);
-        self.ui
-            .borrow_mut()
-            .dispatch(UiAction::Theme(Box::new(active)));
+        let active = ThemeName::parse(name);
+        self.ui.borrow_mut().dispatch(UiAction::Theme(active));
     }
 
     pub(super) fn close_picker(&mut self) {
@@ -382,7 +380,7 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     pub(super) fn theme(&self) -> UiTheme {
-        self.ui.borrow().select(crate::ui::store::ui::theme)
+        self.ui.borrow().select(crate::ui::views::theme)
     }
 
     /// The animation phase of the current frame, read once in `begin_frame`: whole `PHASE_PERIOD`s

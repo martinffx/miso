@@ -877,7 +877,7 @@ fn the_banner_is_the_first_entry_and_outlives_a_change_of_width() {
     let held = view.hold(&session, "banner");
 
     view.width = 10;
-    view.theme = crate::ui::store::ui::ActiveTheme::named("dracula").theme;
+    view.theme = crate::ui::components::theme::resolve("dracula");
     view.assert_top(&session, held, "a banner");
     // Still one row, which the draw clips as scrollback clips it.
     assert_eq!(view.all(&session)[2], "");

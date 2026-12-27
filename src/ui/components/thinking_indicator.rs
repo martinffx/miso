@@ -1,7 +1,7 @@
 use super::footer::format_tokens;
 use crate::agent::types::Session;
-use crate::ui::store::turn::CurrentRun;
 use chrono::{DateTime, Utc};
+use miso_core::turn::CurrentRun;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 

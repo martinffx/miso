@@ -254,17 +254,15 @@ fn no_running_model_shell_line_is_committed_and_finishing_leaves_one_line() {
 /// The user's `!bd ready`, which exited non-zero.
 fn failed_user_shell(id: Uuid) -> Turn {
     let result = crate::tool::ToolResult::from_execution(
-        crate::agent::tools::shell::shell_execution_result(
-            crate::agent::shell::ShellResult::completed(
-                "",
-                "operation not permitted\n",
-                Some(1),
-                None,
-                false,
-                false,
-                false,
-            ),
-        ),
+        miso_core::shell::shell_execution_result(crate::agent::shell::ShellResult::completed(
+            "",
+            "operation not permitted\n",
+            Some(1),
+            None,
+            false,
+            false,
+            false,
+        )),
         true,
     );
     let tool = ToolItem::fixture(

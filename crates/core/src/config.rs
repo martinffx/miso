@@ -17,6 +17,7 @@ mod providers;
 mod sandbox;
 mod settings;
 mod spinner_verbs;
+mod theme_name;
 mod trust;
 pub use edit::save;
 pub use mcp::{MAX_ECHO_CHARS, McpConfig, McpProblem, ResolvedMcpServer, ResolvedTransport};
@@ -34,6 +35,7 @@ pub use sandbox::SandboxMode;
 use settings::default_fullscreen;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
 pub use spinner_verbs::SpinnerVerbs;
+pub use theme_name::ThemeName;
 pub use trust::{DirectoryTrust, Projects, TrustKey, TrustStanding, home_of};
 
 pub const OPENAI_OAUTH_PROVIDER: &str = "openai_oauth";

@@ -116,7 +116,7 @@ fn theme_change_preserves_borderless_separator_chrome() {
     composer
         .ui
         .borrow_mut()
-        .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("catppuccin"))));
+        .dispatch(UiAction::Theme(ThemeName::Catppuccin));
 
     let buffer = render_composer_buffer(&mut composer, 12, 3);
 
@@ -198,7 +198,7 @@ fn every_line_of_the_draft_is_drawn_in_one_style() {
 
 #[test]
 fn a_shell_draft_shows_a_bang_glyph_and_an_accent_border() {
-    let accent = ActiveTheme::named("default").theme.accent;
+    let accent = crate::ui::components::theme::resolve("default").accent;
     let mut composer = Composer::detached();
 
     let prompt = render_composer_buffer(&mut composer, 12, 3);
@@ -219,7 +219,7 @@ fn a_shell_draft_shows_a_bang_glyph_and_an_accent_border() {
 
 #[test]
 fn closing_a_shell_draft_restores_the_prompt_glyph_and_border() {
-    let accent = ActiveTheme::named("default").theme.accent;
+    let accent = crate::ui::components::theme::resolve("default").accent;
     let mut composer = Composer::detached();
     composer.on(&key(Key::Char('!')));
     composer.on(&key(Key::Backspace));

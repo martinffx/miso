@@ -11,11 +11,10 @@ use crate::ui::realm::types::UiMsg;
 use crate::ui::store::agent::{auto_approval, mode, yolo};
 use crate::ui::store::composer::DraftKind;
 use crate::ui::store::screen::{Keys, current};
-use crate::ui::store::ui::{
-    TranscriptMode, copy_notice, exit_armed, key_hints, theme, transcript_mode,
-};
+use crate::ui::store::ui::{TranscriptMode, copy_notice, exit_armed, key_hints, transcript_mode};
 use crate::ui::store::{AgentStore, ComposerStore, Shared, UiStore};
 use crate::ui::views::prompt::Clock;
+use crate::ui::views::theme;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
@@ -205,9 +204,10 @@ impl AppComponent<UiMsg, NoUserEvent> for ModeLine {
 mod tests {
     use super::*;
     use crate::ui::store::ui::{
-        ActiveTheme, COPY_NOTICE_WINDOW, CopyId, CopyNotice, CopyResult, TranscriptMode, UiAction,
+        COPY_NOTICE_WINDOW, CopyId, CopyNotice, CopyResult, TranscriptMode, UiAction,
     };
     use crate::ui::views::prompt::system_clock;
+    use miso_core::config::ThemeName;
     use std::sync::Mutex;
     use std::time::Duration;
 
@@ -282,7 +282,7 @@ mod tests {
         );
 
         ui.borrow_mut()
-            .dispatch(UiAction::Theme(Box::new(ActiveTheme::named("dracula"))));
+            .dispatch(UiAction::Theme(ThemeName::Dracula));
         assert_eq!(drawn(&mut line), "  Press ctrl+c again to exit");
         assert!(
             !Arc::ptr_eq(&line.current_line(), &armed),

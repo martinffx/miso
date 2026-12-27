@@ -50,7 +50,7 @@ mod tests {
     use crate::agent::types::{
         CallCost, CallUsage, ContextFill, Turn, UserTurn, UserTurnStatus, apply_certain_decider,
     };
-    use crate::ui::store::test_support::child_with_outcome;
+    use miso_core::test_support::child_with_outcome;
 
     const ID: &str = "123e4567-e89b-12d3-a456-426614174000";
 

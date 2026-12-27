@@ -27,10 +27,11 @@ use crate::keymap::Keymap;
 use crate::ui::realm::slash::{ModeCatalogEntry, theme_catalog};
 use crate::ui::realm::types::UiMsg;
 use crate::ui::store::ui::{
-    ActiveTheme, ConfigTab as TabKey, UiAction, active_theme, config_opening, keymap, model_names,
+    ConfigTab as TabKey, UiAction, active_theme, config_opening, keymap, model_names,
     provider_table,
 };
 use crate::ui::store::{AgentStore, Shared, UiStore};
+use miso_core::config::ThemeName;
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -230,7 +231,7 @@ impl ConfigPrompt {
         }
     }
 
-    fn fresh_panel(theme: ActiveTheme, clock: Clock, keymap: Arc<Keymap>) -> PromptPanel<TabKey> {
+    fn fresh_panel(theme: ThemeName, clock: Clock, keymap: Arc<Keymap>) -> PromptPanel<TabKey> {
         PromptPanel::new(theme, clock)
             .with_keymap(keymap)
             .staying_on_commit()
@@ -833,10 +834,8 @@ impl ConfigPrompt {
         };
         self.agent.borrow_mut().set_setting(setting);
         if let Some(name) = theme {
-            let active = ActiveTheme::named(&name);
-            self.ui
-                .borrow_mut()
-                .dispatch(UiAction::Theme(Box::new(active)));
+            let active = ThemeName::parse(&name);
+            self.ui.borrow_mut().dispatch(UiAction::Theme(active));
         }
     }
 }

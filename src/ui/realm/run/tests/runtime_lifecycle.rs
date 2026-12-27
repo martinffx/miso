@@ -86,7 +86,7 @@ fn current_theme_name_tracks_configured_theme() {
     })
     .unwrap();
 
-    assert_eq!(model.ui.borrow().select(|ui| ui.theme.name), "dracula");
+    assert_eq!(model.ui.borrow().select(|ui| ui.theme.as_str()), "dracula");
 }
 
 #[test]

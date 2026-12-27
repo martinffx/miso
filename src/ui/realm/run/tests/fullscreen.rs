@@ -202,9 +202,7 @@ fn a_redraw_that_brings_no_output_is_not_new_activity() {
         .model
         .ui
         .borrow_mut()
-        .dispatch(crate::ui::store::ui::UiAction::Theme(Box::new(
-            ActiveTheme::named("dracula"),
-        )));
+        .dispatch(crate::ui::store::ui::UiAction::Theme(ThemeName::Dracula));
     assert!(harness.frame().contains(BACK));
     // A Daemon sends this as a Live Update, which leaves the turns as they were.
     harness

@@ -1,6 +1,6 @@
 //! The Stream Component: the live tail of the stream section, the lines not yet in scrollback.
 //!
-//! The UI Store plans the section and commits stable lines to scrollback
+//! The Runtime's `StreamPlanner` plans the section and commits stable lines to scrollback
 //! (ADR-0009); this Component selects its live tail, draws what fits its area and keeps the tail
 //! in a `Memo`.
 
@@ -9,9 +9,10 @@ use crate::ui::components::Memo;
 use crate::ui::components::StreamProps;
 use crate::ui::components::projection::visible_tail;
 use crate::ui::realm::layout::Measure;
+use crate::ui::realm::stream_section::StreamPlanner;
 use crate::ui::realm::types::UiMsg;
-use crate::ui::store::ui::theme;
 use crate::ui::store::{Shared, UiStore};
+use crate::ui::views::theme;
 use ratatui::text::{Line, Text};
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
@@ -41,13 +42,15 @@ impl Same for TailKey {
 /// uncommitted.
 pub(crate) struct Stream {
     ui: Shared<UiStore>,
+    section: Shared<StreamPlanner>,
     tail: Memo<TailKey, Arc<[Line<'static>]>>,
 }
 
 impl Stream {
-    pub fn new(ui: Shared<UiStore>) -> Self {
+    pub fn new(ui: Shared<UiStore>, section: Shared<StreamPlanner>) -> Self {
         Self {
             ui,
+            section,
             tail: Memo::new(),
         }
     }
@@ -57,7 +60,7 @@ impl Stream {
     /// tail is the same `Arc`.
     pub(crate) fn tail(&mut self, height: u16) -> Arc<[Line<'static>]> {
         let key = TailKey {
-            props: self.ui.borrow().live_tail(),
+            props: self.section.borrow().live_tail(),
             height,
         };
         Arc::clone(self.tail.get(key, |key| {
@@ -74,7 +77,7 @@ impl Stream {
 impl Measure for Stream {
     /// The lines not yet in scrollback, which the layout reserves room for.
     fn desired_height(&mut self, _width: u16) -> u16 {
-        u16::try_from(self.ui.borrow().live_line_count()).unwrap_or(u16::MAX)
+        u16::try_from(self.section.borrow().live_line_count()).unwrap_or(u16::MAX)
     }
 }
 
@@ -111,7 +114,8 @@ mod tests {
     use super::*;
     use crate::ui::components::projection::RenderedSession;
     use crate::ui::components::theme::UiTheme;
-    use crate::ui::store::ui::{ActiveTheme, UiAction};
+    use crate::ui::store::ui::UiAction;
+    use miso_core::config::ThemeName;
     use ratatui::{Terminal, backend::TestBackend};
 
     fn rendered(count: usize, stable: usize) -> Arc<RenderedSession> {
@@ -123,23 +127,20 @@ mod tests {
         Arc::new(rendered)
     }
 
-    fn component(rendered: Arc<RenderedSession>, cursor: usize, theme: UiTheme) -> Stream {
+    fn component(rendered: Arc<RenderedSession>, cursor: usize, theme: ThemeName) -> Stream {
         let ui = Shared::<UiStore>::default();
-        ui.borrow_mut()
+        let section = Shared::new(StreamPlanner::new(ui.clone()));
+        section
+            .borrow_mut()
             .show_stream_section_for_test(rendered, cursor);
-        let mut component = Stream::new(ui);
+        let mut component = Stream::new(ui, section);
         component.set_theme(theme);
         component
     }
 
     impl Stream {
-        fn set_theme(&mut self, theme: UiTheme) {
-            self.ui
-                .borrow_mut()
-                .dispatch(UiAction::Theme(Box::new(ActiveTheme {
-                    name: "test",
-                    theme,
-                })));
+        fn set_theme(&mut self, theme: ThemeName) {
+            self.ui.borrow_mut().dispatch(UiAction::Theme(theme));
         }
     }
 
@@ -152,11 +153,7 @@ mod tests {
     }
 
     fn draw(rendered: Arc<RenderedSession>, cursor: usize, height: u16) -> Vec<String> {
-        let mut component = component(
-            rendered,
-            cursor,
-            crate::ui::components::theme::default_theme(),
-        );
+        let mut component = component(rendered, cursor, ThemeName::Default);
         let buffer = draw_buffer(&mut component, height);
         (0..height)
             .map(|y| {
@@ -177,11 +174,7 @@ mod tests {
     }
 
     fn component_of(count: usize, cursor: usize) -> Stream {
-        component(
-            rendered(count, 0),
-            cursor,
-            crate::ui::components::theme::default_theme(),
-        )
+        component(rendered(count, 0), cursor, ThemeName::Default)
     }
 
     #[test]
@@ -216,7 +209,7 @@ mod tests {
         assert!(cell.modifier.contains(ratatui::style::Modifier::BOLD));
     }
 
-    fn one_line(lines: Vec<Line<'static>>, theme: UiTheme) -> Stream {
+    fn one_line(lines: Vec<Line<'static>>, theme: ThemeName) -> Stream {
         component(Arc::new(RenderedSession::from_lines(lines)), 0, theme)
     }
 
@@ -228,7 +221,7 @@ mod tests {
                 ratatui::text::Span::styled("ab", style),
                 ratatui::text::Span::raw("cd"),
             ])],
-            crate::ui::components::theme::default_theme(),
+            ThemeName::Default,
         );
         let buffer = draw_buffer(&mut component, 1);
         assert_eq!(buffer[(0, 0)].fg, ratatui::style::Color::Red);
@@ -238,7 +231,7 @@ mod tests {
     #[test]
     fn an_unstyled_cell_has_the_primary_bold_style() {
         let theme = crate::ui::components::theme::default_theme();
-        let mut component = one_line(vec![Line::from("plain")], theme.clone());
+        let mut component = one_line(vec![Line::from("plain")], ThemeName::Default);
         assert_is_primary_bold(&draw_buffer(&mut component, 1)[(0, 0)], &theme);
     }
 
@@ -247,9 +240,9 @@ mod tests {
         let before = crate::ui::components::theme::default_theme();
         let after = crate::ui::components::theme::dracula_theme();
         assert_ne!(before.primary_bold, after.primary_bold);
-        let mut component = one_line(vec![Line::from("plain")], before.clone());
+        let mut component = one_line(vec![Line::from("plain")], ThemeName::Default);
         let first = draw_buffer(&mut component, 1);
-        component.set_theme(after.clone());
+        component.set_theme(ThemeName::Dracula);
         let second = draw_buffer(&mut component, 1);
         assert_is_primary_bold(&first[(0, 0)], &before);
         assert_is_primary_bold(&second[(0, 0)], &after);
@@ -270,11 +263,7 @@ mod tests {
 
     #[test]
     fn the_tail_is_cut_again_only_when_the_rendering_cursor_theme_or_height_change() {
-        let mut component = component(
-            rendered(5, 0),
-            0,
-            crate::ui::components::theme::default_theme(),
-        );
+        let mut component = component(rendered(5, 0), 0, ThemeName::Default);
         let first_draw = draw_buffer(&mut component, 2);
         let first = component.tail(2);
         assert_eq!(draw_buffer(&mut component, 2), first_draw);
@@ -293,7 +282,7 @@ mod tests {
             "a new height cuts the tail again"
         );
 
-        component.set_theme(crate::ui::components::theme::dracula_theme());
+        component.set_theme(ThemeName::Dracula);
         draw_buffer(&mut component, 3);
         let themed = component.tail(3);
         assert!(
@@ -302,7 +291,7 @@ mod tests {
         );
 
         component
-            .ui
+            .section
             .borrow_mut()
             .set_committed_line_cursor_for_test(3);
         assert_eq!(

@@ -1,19 +1,14 @@
 use crate::config::{DirectoryTrust, ToolLimits};
 use miso_core::shell::JUSTIFICATION_MAX_CHARS;
-pub use miso_core::shell::{Justification, JustificationError, ShellErrorCode, ShellResult};
+pub use miso_core::shell::{
+    Justification, JustificationError, ShellErrorCode, ShellOutputChunk, ShellResult,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 
 #[cfg(test)]
 pub const DEFAULT_TIMEOUT_MS: u64 = 120_000;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ShellOutputChunk {
-    Stdout(String),
-    Stderr(String),
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ShellInput {

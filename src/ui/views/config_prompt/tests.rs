@@ -281,7 +281,7 @@ fn choosing_a_theme_saves_it_and_applies_it_locally() {
     rig.tap(Key::Enter);
 
     assert_eq!(rig.sent(), vec![Setting::Theme("dracula".into())]);
-    assert_eq!(rig.ui.borrow().select(|ui| ui.theme.name), "dracula");
+    assert_eq!(rig.ui.borrow().select(|ui| ui.theme.as_str()), "dracula");
     assert!(shows(&rig.draw(), "max agents"));
 }
 

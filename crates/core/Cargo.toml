@@ -33,6 +33,7 @@ toml_edit = "0.25"
 tracing = "0.1"
 tuirealm = "4"
 url = "2.5"
+unicode-width = "0.2"
 uuid = { version = "1.15", features = ["v4", "serde"] }
 
 [dev-dependencies]

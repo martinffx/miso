@@ -6,17 +6,7 @@ use std::sync::Arc;
 
 pub(crate) type RenderedLine = Line<'static>;
 
-/// How much of each tool card and delegated result is drawn. Applied at draw time only:
-/// projection yields the same blocks in both modes, so a `CommitBoundary` names the same block
-/// whichever is chosen.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Verbosity {
-    /// Tool cards and delegated results show their header line only.
-    #[default]
-    Quiet,
-    /// Tool cards and delegated results also show their body.
-    Verbose,
-}
+pub(crate) use miso_core::view_state::Verbosity;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct RenderedSession {

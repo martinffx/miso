@@ -24,11 +24,12 @@ use crate::ui::store::agent::{SubmissionSource, awaiting, child};
 use crate::ui::store::screen::{Keys, Screen, current};
 use crate::ui::store::turn::SessionTurns;
 use crate::ui::store::ui::{
-    DisplayMode, UiAction, display_mode, inspected, phase, terminal_size, theme, transcript_mode,
+    DisplayMode, UiAction, display_mode, inspected, phase, terminal_size, transcript_mode,
     transcript_position, verbosity,
 };
 use crate::ui::store::{AgentStore, Shared, UiStore};
 use crate::ui::views::prompt::{Clock, system_clock};
+use crate::ui::views::theme;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use std::sync::Arc;
@@ -294,7 +295,7 @@ fn transcript_props(
         }
         None => {
             let root = agent.root()?;
-            (root, false, ui.shell_clock_secs(root))
+            (root, false, ui.select(|ui| ui.shell_clock_secs(root)))
         }
     };
     let animates = !settled

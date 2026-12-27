@@ -1,4 +1,5 @@
 use super::*;
+use miso_core::config::ThemeName;
 
 #[test]
 fn size_is_the_fallback_until_resized() {
@@ -135,12 +136,12 @@ fn quit_is_off_until_asked_then_stays_on_until_withdrawn() {
 #[test]
 fn theme_defaults_then_is_replaced() {
     let mut store = UiStore::default();
-    assert_eq!(store.select(|ui| ui.theme.name), "default");
-    assert_eq!(store.select(theme), theme::resolve("default"));
-    store.dispatch(UiAction::Theme(Box::new(ActiveTheme::named("dracula"))));
+    assert_eq!(store.select(|ui| ui.theme.as_str()), "default");
+    assert_eq!(store.select(active_theme), ThemeName::Default);
+    store.dispatch(UiAction::Theme(ThemeName::Dracula));
     store.dispatch(UiAction::Resized(10, 10));
-    assert_eq!(store.select(|ui| ui.theme.name), "dracula");
-    assert_eq!(store.select(theme), theme::resolve("dracula"));
+    assert_eq!(store.select(|ui| ui.theme.as_str()), "dracula");
+    assert_eq!(store.select(active_theme), ThemeName::Dracula);
 }
 
 #[test]

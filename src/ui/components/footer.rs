@@ -2,6 +2,7 @@
 //! and the Exit Confirmation window. Nothing here does IO or reads the clock.
 
 use std::sync::Arc;
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
 use ratatui::style::Style;
@@ -11,36 +12,10 @@ use crate::agent::types::SessionUsage;
 use crate::ui::components::text::SafeText;
 use crate::ui::components::theme::UiTheme;
 
-pub const EXIT_CONFIRMATION_WINDOW: Duration = Duration::from_millis(1500);
-
 pub use crate::git_snapshot::GitSnapshot;
-
-/// The window after a first Ctrl-C on an idle, empty Composer in which a
-/// second Ctrl-C quits. It is armed on one draft: any other draft cancels it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum ExitConfirmation {
-    #[default]
-    Disarmed,
-    Armed {
-        until: Instant,
-        draft: Arc<str>,
-    },
-}
-
-impl ExitConfirmation {
-    pub fn arm(&mut self, now: Instant, draft: Arc<str>) {
-        *self = Self::Armed {
-            until: now + EXIT_CONFIRMATION_WINDOW,
-            draft,
-        };
-    }
-
-    /// Armed at `now` and `draft` is the very draft it was armed on.
-    pub fn is_armed_on(&self, now: Instant, draft: &Arc<str>) -> bool {
-        matches!(self, Self::Armed { until, draft: armed_on }
-            if now < *until && Arc::ptr_eq(armed_on, draft))
-    }
-}
+pub use miso_core::view_state::CopyOutcome;
+#[cfg(test)]
+use miso_core::view_state::{EXIT_CONFIRMATION_WINDOW, ExitConfirmation};
 
 /// The Status Bar for a row `width` cells wide: the model's own name (the Model ID's last `/`
 /// segment) and git on the left, the usage right-aligned. When both don't fit, the least useful
@@ -269,17 +244,6 @@ pub struct ModeLineKeys {
     pub exit: Option<Arc<str>>,
     /// The key that cycles the mode.
     pub cycle: Option<Arc<str>>,
-}
-
-/// How a copy ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CopyOutcome {
-    /// The system's clipboard has the text.
-    Copied,
-    /// Only the terminal, or tmux, was given it, and neither says whether it took it.
-    SentToTerminal,
-    /// Nothing was given the text, for this reason.
-    Failed(String),
 }
 
 /// The Mode Line for a moment after a copy.
