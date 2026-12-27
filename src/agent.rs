@@ -20,7 +20,7 @@ pub mod live_session {
     pub(crate) use miso_session::{FlushHandle, SharedReplies, SuspendedRequest};
     pub use miso_session::{
         LiveSession, LiveSessionError, StartupSession, StartupSessionMode, StartupTarget,
-        resolve_stored_model,
+        map_live_session_error, resolve_stored_model,
     };
     pub(crate) mod attach {
         pub(crate) use miso_core::session_log::SessionUpdate;
@@ -33,6 +33,7 @@ pub use miso_core::projection;
 pub use miso_core::protocol;
 pub use miso_core::question;
 pub(crate) mod reload;
+pub(crate) mod root;
 pub(crate) use miso_core::replica;
 pub(crate) use miso_core::shell_permissions;
 pub(crate) mod shell {

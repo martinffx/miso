@@ -66,7 +66,7 @@ use work::{StopPoint, TurnActivity, Work};
 /// Everything one agent loop needs to run. Tests build it with `LoopConfig::new` and override
 /// fields; production builds the root's through `agent_task_with_subagents` and a child's
 /// through `child_task`.
-pub struct LoopConfig<P> {
+pub(crate) struct LoopConfig<P> {
     pub commands: mpsc::UnboundedReceiver<Command>,
     pub provider: P,
     pub settings: CallSettings,
@@ -84,7 +84,7 @@ pub struct LoopConfig<P> {
 /// tree and its shell rules. Opaque outside the loop except `config`, `models`, `env`, `mcp` and
 /// (with the daemon) `close`, which the Host sets; `Default` is a loop with no children, no config,
 /// no MCP servers and no close.
-pub struct LoopWiring<P> {
+pub(crate) struct LoopWiring<P> {
     admission: Option<crate::tool::SharedAdmission>,
     catalog: Option<Arc<AgentCatalog>>,
     subagents: Option<RootSubagents>,
@@ -311,7 +311,7 @@ struct LoopState<P> {
 /// Spawned once when the session starts. It owns the session as a stack local and runs until
 /// the command channel closes, using `tokio::select!` to process commands and stream events
 /// concurrently, so cancellation can be handled mid-stream.
-pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
+pub(crate) async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     config: LoopConfig<P>,
 ) -> Result<Session, AgentError> {
     let LoopConfig {

@@ -57,7 +57,7 @@ fn resolve_initial_auto_approval(
 /// credential status, the same lookup later operations use.
 pub(crate) fn initial_auto_approval(
     saved: &SavedDefaults,
-    providers: &impl Providers,
+    providers: &(impl Providers + ?Sized),
 ) -> (bool, Option<AgentError>) {
     resolve_initial_auto_approval(saved, |provider| providers.credential_status(&provider))
 }

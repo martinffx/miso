@@ -10,34 +10,22 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use tokio::task::JoinHandle;
-
-use crate::agent::agent_loop::RootClose;
-use crate::agent::agent_loop::{
-    LoopConfig, LoopWiring, RootServers, agent_task_with_subagents, initial_auto_approval,
-};
-use crate::agent::command::Command;
-use crate::agent::config_owner::{ConfigFollow, ConfigOwner};
-use crate::agent::live_session::{LiveSession, StartupSession};
+use crate::agent::config_owner::ConfigOwner;
 use crate::agent::mcp_permissions::McpRules;
-use crate::agent::protocol::AgentError;
-use crate::agent::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
+use crate::agent::root::{self, RootSpec};
 use crate::agent::tools::sandbox::launch::ShellSandbox;
 use crate::agent::tools::sandbox::plan::Backend;
-use crate::agent::tools::sandbox::probe;
-use crate::agent::types::{CallSettings, LiveChange};
-use crate::agent::workspace_scope::{ReadRoot, WorkspaceScope};
-use crate::config::{
-    Config, ConfigState, LoadedConfig, McpConfig, ModelNames, ProviderId, ToolLimits,
-};
+use crate::agent::types::CallSettings;
+use crate::agent::workspace_scope::ReadRoot;
+use crate::config::{Config, ConfigState, LoadedConfig, McpConfig, ModelNames, ProviderId};
 use crate::model_catalog::ModelCatalog;
 use crate::project::ProjectContext;
 use crate::prompt::PromptModeRegistry;
 use crate::protocol::{SandboxBackend, SandboxStatus};
 use crate::provider::factory::{ActiveProvider, ProviderPool};
-use crate::provider::trait_def::Provider;
-use crate::provider::types::ProviderError;
-use crate::startup::{Startup, map_live_session_error};
+use crate::startup::Startup;
+#[cfg(test)]
+use crate::{agent::command::Command, agent::tools::sandbox::probe};
 
 /// What the process was launched with.
 pub(crate) struct HostInputs<'a> {
@@ -259,170 +247,25 @@ impl Host {
             Some(folder) => session_store.keeping(folder),
             None => session_store,
         };
-        let mut live_session =
-            LiveSession::start(session_store, target.session).map_err(map_live_session_error)?;
-        let mut config = self.config_owner.follow();
-        // The Session the loop starts from: its settings (the model is set before the log's
-        // `Created`) and the shared config, committed once before the first Client can attach.
-        let mut initial = live_session.draft();
-        initial.replace_settings(settings.clone());
-        let config_state = config.current();
-        let saved = &config_state.saved;
-        let workspace_root = context.origin.workspace_root();
-        let root_path = workspace_root
-            .canonicalize()
-            .unwrap_or_else(|_| workspace_root.to_path_buf());
-        let servers = RootServers::read(self.mcp.clone(), root_path, &context.env, saved);
-        let trust = servers.trust().effective();
-        // Set on the draft, not emitted: the first Snapshot carries it.
-        if let Some(summary) = servers.summary() {
-            initial
-                .live_mut()
-                .set_project_servers(Arc::new(summary.clone()));
-        }
-        if target.session == StartupSession::New {
-            let (auto_approval, error) =
-                initial_auto_approval(&config_state.saved, &self.providers);
-            if let Some(error) = error {
-                initial.emit(LiveChange::Error(Some(error)));
-            }
-            let _ = initial.apply_decider(|s| s.set_auto_approval(auto_approval));
-        }
-        if let Some(reason) = provider.unavailable() {
-            let reason = ProviderError::Credential(reason.into());
-            initial.emit(LiveChange::Error(Some(reason.into())));
-        }
-        initial.emit(LiveChange::Config(config_state.clone()));
-        live_session
-            .commit(initial)
-            .map_err(|error| map_live_session_error(error.into()))?;
-        let read_roots = ReadRoot::resolve_all(&saved.read_roots, &context.env);
-        let (shell_permissions, rule_writer) = ShellPermissions::new(
-            ShellRules::lenient(saved.shell_rules.clone()),
-            live_session.session().shell_rules().clone(),
-            WorkspaceScope::new(context.origin.workspace_root().to_path_buf())
-                .with_read_roots(&read_roots),
-        );
-        let shell_permissions = shell_permissions.with_config_mcp(self.config_mcp_rules.clone());
-        let shell_sandbox = Arc::new(probe::shell_sandbox(
-            saved.sandbox_mode,
-            context.origin.workspace_root(),
-            &context.env,
-            &self.auth_path,
-            &crate::fs_private::runtime_dir(),
-            trust,
-        )?);
-        Ok(Root {
-            provider,
-            providers: self.providers.clone(),
-            initial_settings: settings,
-            live_session,
-            prompt_modes: self.prompt_modes(),
-            initial_mode_id: saved.mode.clone(),
+        root::start_root(RootSpec {
+            session_store,
+            session: target.session,
             context,
-            tool_limits: saved.tool_limits.clone(),
-            shell_permissions,
-            shell_sandbox,
-            read_roots,
-            rule_writer,
-            max_children: saved.max_concurrent_agents.get(),
-            config,
+            settings,
+            provider,
+            providers: Arc::new(self.providers.clone()),
+            config: &self.config_owner,
+            config_mcp_rules: self.config_mcp_rules.clone(),
+            mcp: self.mcp.clone(),
+            prompt_modes: self.prompt_modes(),
             models: self.models.clone(),
-            mcp: servers,
-            close: None,
+            auth_path: &self.auth_path,
         })
     }
 }
 
-/// One started root: its Live Session and everything its Agent loop needs, ready to `spawn`.
-pub(crate) struct Root {
-    provider: Arc<ActiveProvider>,
-    providers: ProviderPool,
-    initial_settings: CallSettings,
-    pub(crate) live_session: LiveSession,
-    prompt_modes: PromptModeRegistry,
-    initial_mode_id: String,
-    /// The Workspace Root, Instruction Set, Skill Catalog and Agent Catalog the Session runs in.
-    pub(crate) context: Arc<ProjectContext>,
-    tool_limits: ToolLimits,
-    /// Read handle on Default, Config and Session shell rules; cloned into the shell tool.
-    shell_permissions: ShellPermissions,
-    /// The Sandbox every Shell Call of this Session (children included) runs under.
-    pub(crate) shell_sandbox: Arc<ShellSandbox>,
-    /// Read-only workspaces from config; the `read` tool may open files there.
-    pub(crate) read_roots: Vec<ReadRoot>,
-    /// The only write access to the Session rules; held by the root loop.
-    rule_writer: SessionRuleWriter,
-    max_children: usize,
-    config: ConfigFollow,
-    models: ModelCatalog,
-    /// The MCP servers the loop connects before it serves commands.
-    mcp: RootServers,
-    /// How the root's loop closes itself; the daemon's registry sets it; a root spawned
-    /// outside the registry (host tests) has none.
-    pub(crate) close: Option<RootClose>,
-}
-
-impl Root {
-    /// The tools the Agent loop runs, scoped to the Session's Workspace Root and Client Environment.
-    fn tool_registry(&self) -> Result<crate::tool::ToolRegistry, AgentError> {
-        crate::agent::tools::runtime_tools(
-            self.context.origin.workspace_root().to_path_buf(),
-            self.context.env.shell(),
-            self.context.env.clone(),
-            &self.tool_limits,
-            self.context.skills.clone(),
-            &self.read_roots,
-            crate::agent::tools::ShellGate {
-                permissions: self.shell_permissions.clone(),
-                sandbox: Arc::clone(&self.shell_sandbox),
-            },
-        )
-    }
-
-    /// Starts the Agent loop and hands back its task. The loop first connects the root's MCP
-    /// servers: commands sent meanwhile wait in the channel, and the servers end with the task.
-    pub(crate) fn spawn(
-        self,
-        command_rx: tokio::sync::mpsc::UnboundedReceiver<Command>,
-    ) -> JoinHandle<Result<(), AgentError>> {
-        let registry = self.tool_registry();
-        tokio::spawn(async move {
-            let mut wiring = LoopWiring::default();
-            wiring.config = Some(self.config);
-            wiring.models = self.models;
-            wiring.env = self.context.env.clone();
-            wiring.mcp = self.mcp;
-            {
-                wiring.close = self.close;
-            }
-            let config = LoopConfig {
-                settings: self.initial_settings,
-                prompt_modes: self.prompt_modes,
-                mode_id: self.initial_mode_id,
-                instructions: self.context.instructions.clone(),
-                limits: self.tool_limits,
-                skills: self.context.skills.clone(),
-                wiring,
-                ..LoopConfig::new(
-                    command_rx,
-                    self.provider,
-                    self.live_session,
-                    Arc::new(registry?),
-                )
-            };
-            agent_task_with_subagents(
-                config,
-                Arc::new(self.providers),
-                self.context.agents.clone(),
-                self.max_children,
-                self.shell_permissions,
-                self.rule_writer,
-            )
-            .await
-        })
-    }
-}
+/// One started root, over the shared Provider pool's providers.
+pub(crate) type Root = root::Root<Arc<ActiveProvider>>;
 
 #[cfg(test)]
 mod mcp_control_tests;
