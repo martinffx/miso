@@ -19,6 +19,7 @@ mod settings;
 mod spinner_verbs;
 mod theme_name;
 mod trust;
+mod unknown_keys;
 pub use edit::save;
 pub use mcp::{MAX_ECHO_CHARS, McpConfig, McpProblem, ResolvedMcpServer, ResolvedTransport};
 pub use mcp_json::{ProjectServerSummary, ProjectServersSummary, ServerTarget};
