@@ -276,8 +276,7 @@ fn a_drag_copies_and_two_clicks_toggle_once_and_copy_a_word() {
     assert_eq!(copies.0.borrow().as_slice(), ["read", "read"]);
 }
 
-#[test]
-fn a_level_change_closes_both_panes_even_when_the_root_is_hidden() {
+fn both_panes_open_with_the_root_hidden() -> Viewer {
     let mut viewer = root(Verbosity::Normal, 0);
     let mut child = child_with_outcome(viewer.fixture.live.session(), "general", None);
     child.turns_mut_for_test().push(work());
@@ -298,9 +297,28 @@ fn a_level_change_closes_both_panes_even_when_the_root_is_hidden() {
     assert!(shows(&viewer.body(20), "first result"));
     viewer.open(child.id());
     assert!(shows(&viewer.body(20), "first result"));
+    viewer
+}
+
+#[test]
+fn a_level_change_closes_both_panes_even_when_the_root_is_hidden() {
+    let mut viewer = both_panes_open_with_the_root_hidden();
     for _ in 0..3 {
         viewer.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
         viewer.body(20);
+    }
+    assert!(shows(&viewer.body(20), "×2"));
+    viewer.ui.borrow_mut().dispatch(UiAction::Inspect(None));
+    assert!(shows(&viewer.body(20), "×2"));
+}
+
+#[test]
+fn cycling_back_before_the_next_draw_still_closes_both_panes() {
+    let mut viewer = both_panes_open_with_the_root_hidden();
+    let toggle = Event::Keyboard(KeyEvent::new(Key::Char('o'), KeyModifiers::CONTROL));
+    for _ in 0..3 {
+        viewer.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
+        viewer.transcript.on(&toggle);
     }
     assert!(shows(&viewer.body(20), "×2"));
     viewer.ui.borrow_mut().dispatch(UiAction::Inspect(None));
