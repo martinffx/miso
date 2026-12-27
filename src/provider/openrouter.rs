@@ -322,7 +322,7 @@ mod tests {
         let client = responses_client();
         let projection = PromptProjection::new(SystemContext::from_prompt_body(""), Vec::new())
             .with_tool_definitions(
-                crate::agent::projection::test_registry()
+                crate::agent::tools::test_registry()
                     .definitions()
                     .cloned()
                     .collect(),

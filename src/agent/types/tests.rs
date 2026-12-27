@@ -161,19 +161,3 @@ fn session_asking(input: &str) -> (Session, ItemId) {
     apply_decider(&mut session, |s| s.ask_provider_question(id)).unwrap();
     (session, id)
 }
-
-#[test]
-fn session_events_commands_and_settings_stay_within_their_size_class() {
-    assert!(
-        std::mem::size_of::<crate::agent::types::event::SessionEvent>() <= 256,
-        "SessionEvent grew past its size class"
-    );
-    assert!(
-        std::mem::size_of::<crate::agent::command::Command>() <= 128,
-        "Command grew past its size class"
-    );
-    assert!(
-        std::mem::size_of::<CallSettings>() <= 48,
-        "CallSettings grew past its size class"
-    );
-}

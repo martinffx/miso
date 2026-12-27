@@ -102,7 +102,7 @@ fn skill_registry(root: &std::path::Path) -> ToolRegistry {
         "---\nname: review\ndescription: Review\n---\nInstructions",
     )
     .unwrap();
-    let mut registry = crate::agent::projection::test_registry_at(root);
+    let mut registry = crate::agent::tools::test_registry_at(root);
     registry
         .register(std::sync::Arc::new(crate::tool::SkillTool::new(
             std::sync::Arc::new(crate::skills::SkillCatalog::discover(
@@ -287,7 +287,7 @@ fn configured_preparation_uses_read_defaults_and_shared_output_budget() {
 #[test]
 fn prepare_without_references_succeeds_without_tool_items() {
     let workspace = tempdir().unwrap();
-    let resolver = crate::agent::projection::test_registry_at(workspace.path());
+    let resolver = crate::agent::tools::test_registry_at(workspace.path());
     let turn = user_turn(&["hello"]);
     let mut coordinator = MaterializationCoordinator::new(turn.id());
 
@@ -306,7 +306,7 @@ fn settled_reads_become_completed_snapshots_in_textual_order() {
     let workspace = tempdir().unwrap();
     fs::write(workspace.path().join("first.txt"), "first").unwrap();
     fs::write(workspace.path().join("second.txt"), "second").unwrap();
-    let resolver = crate::agent::projection::test_registry_at(workspace.path());
+    let resolver = crate::agent::tools::test_registry_at(workspace.path());
     let turn = user_turn(&["@first.txt @second.txt"]);
     let mut coordinator = MaterializationCoordinator::new(turn.id());
     let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
@@ -354,7 +354,7 @@ async fn scheduled_invocation_uses_existing_bounded_read_behavior() {
         (0..2_001).map(|_| "x").collect::<Vec<_>>().join("\n"),
     )
     .unwrap();
-    let resolver = crate::agent::projection::test_registry_at(workspace.path());
+    let resolver = crate::agent::tools::test_registry_at(workspace.path());
     let turn = user_turn(&["@many.txt"]);
     let mut coordinator = MaterializationCoordinator::new(turn.id());
     let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
@@ -395,7 +395,7 @@ fn prepare_deduplicates_stored_and_in_flight_paths_across_user_items() {
     let workspace = tempdir().unwrap();
     fs::write(workspace.path().join("a.txt"), "a").unwrap();
     fs::write(workspace.path().join("b.txt"), "b").unwrap();
-    let resolver = crate::agent::projection::test_registry_at(workspace.path());
+    let resolver = crate::agent::tools::test_registry_at(workspace.path());
     let mut turn = user_turn(&["@a.txt"]);
     let mut coordinator = MaterializationCoordinator::new(turn.id());
 
@@ -444,7 +444,7 @@ fn distinct_lexical_aliases_are_scheduled_independently() {
     fs::write(workspace.path().join("file.txt"), "contents").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink("file.txt", workspace.path().join("alias.txt")).unwrap();
-    let resolver = crate::agent::projection::test_registry_at(workspace.path());
+    let resolver = crate::agent::tools::test_registry_at(workspace.path());
     let turn = user_turn(&["@file.txt @alias.txt"]);
     let mut coordinator = MaterializationCoordinator::new(turn.id());
 
@@ -456,7 +456,7 @@ fn distinct_lexical_aliases_are_scheduled_independently() {
 #[test]
 fn rejection_collects_parser_and_read_failures_in_textual_order() {
     let workspace = tempdir().unwrap();
-    let resolver = crate::agent::projection::test_registry_at(workspace.path());
+    let resolver = crate::agent::tools::test_registry_at(workspace.path());
     let turn = user_turn(&["@../bad @missing.txt @directory @bytes.bin"]);
     let mut coordinator = MaterializationCoordinator::new(turn.id());
     let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
@@ -506,7 +506,7 @@ async fn canonical_workspace_escape_is_rejected_before_gate_admission() {
     let outside = tempdir().unwrap();
     fs::write(outside.path().join("secret.txt"), "secret").unwrap();
     std::os::unix::fs::symlink(outside.path(), workspace.path().join("escape")).unwrap();
-    let resolver = crate::agent::projection::test_registry_at(workspace.path());
+    let resolver = crate::agent::tools::test_registry_at(workspace.path());
     let turn = user_turn(&["@escape/secret.txt"]);
     let mut coordinator = MaterializationCoordinator::new(turn.id());
 
@@ -537,7 +537,7 @@ async fn canonical_workspace_escape_is_rejected_before_gate_admission() {
 fn call_limit_rejects_excess_unique_paths_without_partial_snapshots() {
     let workspace = tempdir().unwrap();
     fs::write(workspace.path().join("a.txt"), "a").unwrap();
-    let resolver = crate::agent::projection::test_registry_at(workspace.path());
+    let resolver = crate::agent::tools::test_registry_at(workspace.path());
     let turn = user_turn(&["@a.txt @b.txt"]);
     let mut coordinator = MaterializationCoordinator::new(turn.id());
     let update = coordinator.prepare(&turn, &resolver, &limits(1));
@@ -564,7 +564,7 @@ fn aggregate_limit_accepts_exact_limit_and_rejects_first_crossing_reference() {
     let workspace = tempdir().unwrap();
     fs::write(workspace.path().join("a.txt"), "a").unwrap();
     fs::write(workspace.path().join("b.txt"), "b").unwrap();
-    let resolver = crate::agent::projection::test_registry_at(workspace.path());
+    let resolver = crate::agent::tools::test_registry_at(workspace.path());
     let mut turn = user_turn(&["@a.txt"]);
     let mut coordinator = MaterializationCoordinator::new(turn.id());
     let first = coordinator.prepare(&turn, &resolver, &ToolLimits::default());
@@ -594,7 +594,7 @@ fn aggregate_limit_accepts_exact_limit_and_rejects_first_crossing_reference() {
 #[test]
 fn cancellation_wins_over_other_failures_without_rejecting_the_turn() {
     let workspace = tempdir().unwrap();
-    let resolver = crate::agent::projection::test_registry_at(workspace.path());
+    let resolver = crate::agent::tools::test_registry_at(workspace.path());
     let turn = user_turn(&["@missing.txt @cancelled.txt"]);
     let mut coordinator = MaterializationCoordinator::new(turn.id());
     let update = coordinator.prepare(&turn, &resolver, &ToolLimits::default());

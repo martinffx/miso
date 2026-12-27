@@ -286,6 +286,22 @@ mod tests {
     }
 
     #[test]
+    fn blank_cached_model_names_produce_no_model_picker_rows() {
+        let config: Config = toml::from_str(
+            "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"dev\"]\n",
+        )
+        .unwrap();
+        let names = ModelNames::new(std::collections::BTreeMap::from([(
+            "dev".to_string(),
+            vec!["".to_string(), "   ".to_string()],
+        )]));
+
+        let rows = model_picker_items(&provider_id("cf"), &config.providers, &names, "");
+
+        assert!(rows.is_empty());
+    }
+
+    #[test]
     fn an_empty_cache_gives_an_empty_list_and_the_configured_default() {
         let config: Config = toml::from_str(
             "provider = \"cf\"\n\n[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\n",

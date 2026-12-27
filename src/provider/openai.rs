@@ -474,7 +474,7 @@ fn build_request(
 ) -> responses_client::ResponsesRequest {
     let projection = PromptProjection::new(SystemContext::from_prompt_body(""), prompt.to_vec())
         .with_tool_definitions(
-            crate::agent::projection::test_registry()
+            crate::agent::tools::test_registry()
                 .definitions()
                 .cloned()
                 .collect(),
@@ -494,7 +494,7 @@ fn build_request_with_system_context(
         prompt.to_vec(),
     )
     .with_tool_definitions(
-        crate::agent::projection::test_registry()
+        crate::agent::tools::test_registry()
             .definitions()
             .cloned()
             .collect(),

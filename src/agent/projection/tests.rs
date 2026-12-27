@@ -5,7 +5,6 @@ use crate::agent::types::{
 };
 use crate::prompt::PromptMode;
 use chrono::{DateTime, Utc};
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -104,11 +103,9 @@ fn projected_outputs(turns: Vec<Turn>) -> Vec<String> {
 
 mod delegated_messages;
 mod file_snapshots;
-mod prompt_projection;
 mod provider_tool_items_and_reasoning;
 mod skill_and_todo_context;
 mod turn_projection;
-mod user_shell_calls;
 
 #[test]
 fn runtime_checklist_message_is_sent_with_todos_or_to_close_a_request() {

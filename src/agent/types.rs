@@ -529,9 +529,6 @@ mod delegation_tests;
 mod transition_guard_tests;
 
 #[cfg(test)]
-mod baseline_tests;
-
-#[cfg(test)]
 mod same_tests;
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 use crate::agent::projection::{
-    PromptProjection, PromptTurn, RuntimeContext, prompt_turns_for_pending_call, test_registry,
+    PromptProjection, PromptTurn, RuntimeContext, prompt_turns_for_pending_call,
 };
+use crate::agent::tools::test_registry;
 use crate::agent::types::{
     AssistantTurn, CallSettings, Item, ReasoningItem, ReasoningItemStatus, ResponseItem, Session,
     ToolItem, ToolItemOrigin, ToolItemStatus, Turn, TurnStatus, UserTurn, UserTurnStatus,

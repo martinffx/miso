@@ -113,3 +113,29 @@ pub fn shell_tools(
         crate::agent::shell_permissions::ShellPermissions::prompt_always(),
     ))]
 }
+
+#[cfg(test)]
+pub(crate) fn test_registry() -> crate::tool::ToolRegistry {
+    test_registry_at(std::path::Path::new("."))
+}
+
+#[cfg(test)]
+pub(crate) fn test_registry_at(root: &std::path::Path) -> crate::tool::ToolRegistry {
+    let mut registry = crate::tool::ToolRegistry::default();
+    registry
+        .register_all(crate::tool::file_tools(root, &crate::config::ToolLimits::default()).unwrap())
+        .unwrap();
+    registry
+        .register_all(shell_tools(
+            std::env::current_dir().unwrap(),
+            crate::project::ClientEnv::capture().shell(),
+        ))
+        .unwrap();
+    registry
+        .register(std::sync::Arc::new(todo::TodoTool::default()))
+        .unwrap();
+    registry
+}
+
+#[cfg(test)]
+mod projection_tests;

@@ -2,10 +2,13 @@
 //! `cargo test baseline -- --ignored --nocapture` and compare before and
 //! after the `Session` representation changes.
 
-use super::*;
-use crate::agent::types::{apply_certain_decider, apply_decider};
+use crate::agent::types::{
+    Session, UserMessage, apply_certain_decider, apply_decider, apply_response_text,
+    apply_start_assistant_turn,
+};
 use crate::project::Project;
 use crate::session_store::{SessionStore, StoredSession};
+use chrono::Utc;
 use std::time::Instant;
 
 const TURNS: usize = 300;

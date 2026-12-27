@@ -44,3 +44,85 @@ impl Command {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::protocol::{Decision, McpServerChange, Sender};
+    use crate::agent::types::{CallSettings, UserMessage};
+    use crate::config::ModelId;
+
+    #[test]
+    fn command_variants_exist() {
+        let _ = Action::SubmitComposer {
+            submission_id: Uuid::nil(),
+            text: "/help".to_string(),
+        };
+        let _ = Action::SubmitShell {
+            submission_id: Uuid::nil(),
+            command: "ls".to_string(),
+        };
+        let _ = Action::ToolResponse {
+            tool_item_id: Uuid::nil(),
+            response: UserMessage::new("hello"),
+        };
+        let _ = Action::ToolApproval {
+            tool_item_id: Uuid::nil(),
+            decision: Decision::Approve { note: None },
+        };
+        let _ = Action::Cancel {
+            turn_id: Uuid::nil(),
+        };
+        let _ = Action::SetModel(ModelId::from_legacy(
+            crate::config::ProviderId::new("openai").unwrap(),
+            "gpt-test",
+        ));
+        let _ = Action::SetMode("plan".to_string());
+        let _ = Action::SetSetting(crate::config::Setting::Theme("dracula".to_string()));
+        let _ = Action::SetAutoApproval(true);
+        let _ = Action::SetAutoApproval(false);
+        let rule =
+            crate::agent::shell_permissions::PermissionRule::try_from("ls *".to_owned()).unwrap();
+        let _ = Action::AddSessionShellRules(vec![rule.clone()]);
+        let _ = Action::RemoveSessionShellRule(rule);
+        let _ = Action::RemoveSessionMcpRule(
+            crate::agent::mcp_permissions::McpRule::try_from("docs/search".to_owned()).unwrap(),
+        );
+        let _ = Action::McpServer {
+            name: "docs".to_owned().try_into().unwrap(),
+            change: McpServerChange::Reconnect,
+        };
+        let _ = Action::SetYolo(true);
+        let (reply, _receiver) = ReplySender::channel();
+        let _ = Command::Request {
+            request_id: Uuid::nil(),
+            session_id: Uuid::nil(),
+            reply,
+            action: Action::Cancel {
+                turn_id: Uuid::nil(),
+            },
+        };
+        let _ = Command::Deliver(Message {
+            id: Uuid::nil(),
+            text: "hello".into(),
+            from: Sender::User { skill: None },
+        });
+        let _ = Command::Shutdown;
+    }
+
+    #[test]
+    fn session_events_commands_and_settings_stay_within_their_size_class() {
+        assert!(
+            std::mem::size_of::<crate::agent::types::event::SessionEvent>() <= 256,
+            "SessionEvent grew past its size class"
+        );
+        assert!(
+            std::mem::size_of::<crate::agent::command::Command>() <= 128,
+            "Command grew past its size class"
+        );
+        assert!(
+            std::mem::size_of::<CallSettings>() <= 48,
+            "CallSettings grew past its size class"
+        );
+    }
+}

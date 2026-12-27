@@ -573,29 +573,4 @@ fn bounded_tool_text(text: &str, max_chars: usize) -> String {
 }
 
 #[cfg(test)]
-pub(crate) fn test_registry() -> ToolRegistry {
-    test_registry_at(std::path::Path::new("."))
-}
-
-#[cfg(test)]
-pub(crate) fn test_registry_at(root: &std::path::Path) -> ToolRegistry {
-    let mut registry = ToolRegistry::default();
-    registry
-        .register_all(crate::tool::file_tools(root, &crate::config::ToolLimits::default()).unwrap())
-        .unwrap();
-    registry
-        .register_all(crate::agent::tools::shell_tools(
-            std::env::current_dir().unwrap(),
-            crate::project::ClientEnv::capture().shell(),
-        ))
-        .unwrap();
-    registry
-        .register(std::sync::Arc::new(
-            crate::agent::tools::todo::TodoTool::default(),
-        ))
-        .unwrap();
-    registry
-}
-
-#[cfg(test)]
 mod tests;
