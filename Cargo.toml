@@ -8,7 +8,7 @@ repository.workspace = true
 readme = "README.md"
 
 [workspace]
-members = ["crates/agent/session", "crates/claude-agent", "crates/core", "crates/daemon/client", "crates/ui/components", "crates/ui/app", "crates/ui/store", "crates/ui/views"]
+members = ["crates/agent/session", "crates/claude-agent", "crates/provider/http", "crates/core", "crates/daemon/client", "crates/ui/components", "crates/ui/app", "crates/ui/store", "crates/ui/views"]
 exclude = [".worktrees"]
 
 # The release workflow stamps `version`, which must stay the first key.
@@ -33,21 +33,16 @@ tokio = { version = "1.44", features = ["io-util", "macros", "net", "process", "
 # Shared
 serde = { version = "1.0", features = ["derive", "rc"] }
 toml = "1.2"
-base64 = "0.23"
 sha2 = "0.11"
 chrono = { version = "0.4", features = ["serde"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "rustls", "stream"] }
-reqwest-middleware = { version = "0.5", features = ["json", "rustls"] }
-reqwest-tracing = "0.7"
 rpassword = "7.3"
-secrecy = "0.10"
 http = "1"
 async-trait = "0.1"
 async-stream = "0.3"
 
 futures = "0.3"
 tokio-util = { version = "0.7", features = ["codec"] }
-jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 jsonschema = { version = "0.66", default-features = false }
 thiserror = "2.0"
@@ -56,7 +51,6 @@ url = "2.5"
 uuid = { version = "1.15", features = ["v4", "serde"] }
 
 # UI / tracing
-dirs = "7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tracing-appender = "0.2"
@@ -67,6 +61,7 @@ semver = { version = "1", features = ["serde"] }
 claude-agent = { path = "crates/claude-agent" }
 miso-client = { path = "crates/daemon/client" }
 miso-core = { path = "crates/core" }
+miso-provider-http = { path = "crates/provider/http" }
 miso-session = { path = "crates/agent/session" }
 miso-ui = { path = "crates/ui/app" }
 miso-ui-store = { path = "crates/ui/store" }
@@ -77,6 +72,7 @@ rmcp = { version = "3.15", default-features = false, features = ["client", "tran
 wiremock = "0.6"
 miso-client = { path = "crates/daemon/client", features = ["test-support"] }
 miso-core = { path = "crates/core", features = ["test-support"] }
+miso-provider-http = { path = "crates/provider/http", features = ["test-support"] }
 miso-session = { path = "crates/agent/session", features = ["test-support"] }
 miso-ui-store = { path = "crates/ui/store", features = ["test-support"] }
 tokio = { version = "1.44", features = ["test-util"] }

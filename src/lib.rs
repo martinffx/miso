@@ -4,7 +4,21 @@ compile_error!("miso supports Unix targets only");
 pub mod acp;
 pub mod agent;
 pub mod app;
-pub mod auth;
+pub mod auth {
+    #[cfg(test)]
+    pub(crate) use miso_core::config::{OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER};
+    pub(crate) use miso_core::credentials::{CredentialStatus, Readiness};
+    pub(crate) use miso_provider_http::credential_status;
+    pub use miso_provider_http::{
+        AuthError, AuthRecord, AuthStore, OAuthCredentials, ResolvedAuth, SecretValue,
+        auth_store_path, load_auth_store, load_auth_store_for, remove_auth_records,
+        resolve_credentials_for_provider, resolve_credentials_for_startup,
+        resolve_credentials_for_startup_with, store_openai_oauth_record, store_openrouter_api_key,
+    };
+    pub mod openai_oauth {
+        pub use miso_provider_http::{RefreshTokenResponse, authorize_and_store};
+    }
+}
 pub mod cli;
 pub(crate) mod client {
     #[cfg(test)]

@@ -1,0 +1,46 @@
+[package]
+name = "miso-provider-http"
+version.workspace = true
+edition.workspace = true
+description = "Miso's HTTP providers and their credentials."
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+test-support = []
+
+[dependencies]
+async-stream = "0.3"
+async-trait = "0.1"
+base64 = "0.23"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "7"
+futures = "0.3"
+http = "1"
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
+libc = "0.2"
+miso-core = { path = "../../core" }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "rustls", "stream"] }
+reqwest-middleware = { version = "0.5", features = ["json", "rustls"] }
+reqwest-tracing = "0.7"
+secrecy = "0.10"
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+sha2 = "0.11"
+tempfile = "3.14"
+thiserror = "2.0"
+tokio = { version = "1.44", features = ["macros", "rt", "sync", "time"] }
+tracing = "0.1"
+url = "2.5"
+uuid = { version = "1.15", features = ["v4", "serde"] }
+
+[dev-dependencies]
+miso-core = { path = "../../core", features = ["test-support"] }
+tokio = { version = "1.44", features = ["rt-multi-thread", "test-util"] }
+toml = "1.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+wiremock = "0.6"
+
+[lints]
+workspace = true
