@@ -327,6 +327,7 @@ fn shell_item<'a>(session: &'a Session, command: &str) -> Option<&'a miso_core::
 mod child_session_rules;
 mod mcp_calls;
 mod mixed_shell_calls;
+mod plan_mode;
 mod remember_decisions;
 mod rule_commands_and_resync;
 mod rule_writes;

@@ -76,7 +76,7 @@ impl ShellTool {
                 name: "shell".into(),
                 description: definition["description"].as_str().unwrap().into(),
                 parameters: definition["parameters"].clone(),
-                eligibility: ToolEligibility::NonPlanModes,
+                eligibility: ToolEligibility::AllModes,
                 scope: ToolScope::AllSessions,
             },
             workspace_root,

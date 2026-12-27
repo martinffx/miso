@@ -115,8 +115,8 @@ UI-only metadata. Domain error codes are owned by implementations.
 
 The Agent snapshots eligible definitions from its Tool Registry for each Provider
 call. Every Provider backend serializes those definitions in registration order;
-they do not construct their own catalog. Plan Mode advertises `read`; code and
-custom Modes advertise all current built-ins through registration metadata.
+they do not construct their own catalog. Plan Mode advertises every built-in but
+`write` and `edit`; code and custom Modes advertise them too, through registration metadata.
 
 **Responses Reasoning Item**:
 An OpenAI Responses native reasoning output item retained for future provider calls. It may carry encrypted reasoning content for continuity plus visible summary text for UI display.
