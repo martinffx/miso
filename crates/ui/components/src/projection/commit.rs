@@ -10,6 +10,7 @@ use super::logical::LogicalLine;
 use super::render::{
     ANSWER_GUTTER, block_lines, content_width, display_width, prepend_blank_lines,
 };
+use crate::markdown;
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
 use miso_core::types::{
@@ -263,9 +264,11 @@ pub fn turn_blocks(
     live_shell_output: &HashMap<ItemId, LiveOutput>,
 ) -> Vec<TurnBlock> {
     match turn {
-        Turn::Assistant(assistant) => assistant_blocks(assistant, ctx, live_shell_output)
-            .map(|assistant| assistant.block)
-            .collect(),
+        Turn::Assistant(assistant) => {
+            assistant_blocks(assistant, ctx, live_shell_output, Markup::Markdown)
+                .map(|assistant| assistant.block)
+                .collect()
+        }
         Turn::User(_) | Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
             unstreamed_blocks(turn, ctx, live_shell_output)
         }
@@ -340,10 +343,19 @@ struct AssistantBlock {
     folded: bool,
 }
 
+/// How an Assistant Turn's text is drawn: as Markdown in the Transcript, as typed in scrollback,
+/// which is frozen (ADR-0024).
+#[derive(Clone, Copy)]
+enum Markup {
+    Plain,
+    Markdown,
+}
+
 fn assistant_blocks<'a>(
     assistant: &AssistantTurn,
     ctx: RenderContext<'a>,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
+    markup: Markup,
 ) -> impl Iterator<Item = AssistantBlock> + use<'a> {
     project_assistant_blocks_with_live_shell_output(
         assistant.items(),
@@ -358,7 +370,16 @@ fn assistant_blocks<'a>(
                   streaming,
               }| AssistantBlock {
             folded: matches!(&block, RenderBlock::ItemCard(card) if card.repeat == Repeat::Folded),
-            block: turn_block(Some(item), &block, ctx, false),
+            block: match (markup, &streaming) {
+                (Markup::Markdown, AssistantBlockStreaming::Answer { response_text }) => {
+                    TurnBlock {
+                        item: Some(item),
+                        lines: markdown::render(response_text, ctx.theme),
+                        joined: false,
+                    }
+                }
+                _ => turn_block(Some(item), &block, ctx, false),
+            },
             streaming,
         },
     )
@@ -573,9 +594,8 @@ fn draft_turn(
             }
         }
         Turn::Assistant(assistant) => {
-            for (block_index, projected) in
-                assistant_blocks(assistant, ctx, live_shell_output).enumerate()
-            {
+            let blocks = assistant_blocks(assistant, ctx, live_shell_output, Markup::Plain);
+            for (block_index, projected) in blocks.enumerate() {
                 let AssistantBlock {
                     block,
                     streaming,

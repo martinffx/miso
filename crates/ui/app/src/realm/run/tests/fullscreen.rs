@@ -1,6 +1,7 @@
 //! Fullscreen Mode: the root Transcript, keyboard scrolling and the follow control.
 
 use super::child_inspector::key_in_view;
+use super::rendering::inserted_text;
 use super::*;
 use miso_ui_components::transcript::position::Position;
 use miso_ui_store::agent::awaiting;
@@ -382,6 +383,49 @@ fn viewing_a_child(mode: DisplayMode) -> UiHarness {
     harness.child(root_id, child);
     harness.inspect_first_agent();
     harness
+}
+
+/// A list the plain projection draws as typed.
+const MARKDOWN: &str = "**bold** and `code`\n\n- one";
+
+#[test]
+fn fullscreen_and_a_subagents_transcript_draw_formatted_answers() {
+    for mode in [DisplayMode::Fullscreen, DisplayMode::Scrollback] {
+        let mut harness = harness(mode, 20);
+        let mut root = Session::new();
+        root.turns_mut_for_test()
+            .push(assistant_turn(MARKDOWN, TurnStatus::Finalized));
+        let root_id = harness.root(root.clone());
+        if mode == DisplayMode::Fullscreen {
+            let frame = harness.frame();
+            assert!(frame.contains("⏺ bold and code"), "{frame}");
+            assert!(frame.contains("  • one"), "{frame}");
+        }
+        let mut child = viewport_child(&root, "Reviewer");
+        child
+            .turns_mut_for_test()
+            .push(assistant_turn("**child** answer", TurnStatus::Finalized));
+        harness.child(root_id, child);
+        harness.inspect_first_agent();
+
+        let frame = harness.frame();
+
+        assert!(frame.contains("⏺ child answer"), "{mode:?}: {frame}");
+    }
+}
+
+#[test]
+fn scrollback_mode_draws_plain_answers() {
+    let mut harness = harness(DisplayMode::Scrollback, 20);
+    let mut root = Session::new();
+    root.turns_mut_for_test()
+        .push(assistant_turn(MARKDOWN, TurnStatus::Finalized));
+    harness.root(root);
+    harness.frame();
+
+    let inserted = inserted_text(&harness.model);
+    assert!(inserted.contains("⏺ **bold** and `code`"), "{inserted}");
+    assert!(inserted.contains("  - one"), "{inserted}");
 }
 
 #[test]

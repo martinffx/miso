@@ -19,9 +19,11 @@ use ratatui::text::Line;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod markdown;
 mod search;
 mod select_mode;
 mod selection;
+mod speed;
 
 fn at() -> DateTime<Utc> {
     DateTime::from_timestamp(1_700_000_000, 0).unwrap()
