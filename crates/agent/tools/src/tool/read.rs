@@ -249,7 +249,7 @@ mod tests {
                     workspace.path(),
                     &ToolLimits::default(),
                     &[global.path().to_path_buf()],
-                    Default::default(),
+                    crate::tools::sandbox::hooks_read::FileProtection::none(),
                 )
                 .unwrap(),
             )

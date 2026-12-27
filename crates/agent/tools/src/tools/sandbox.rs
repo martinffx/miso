@@ -6,6 +6,7 @@
 use std::ffi::OsString;
 
 pub(crate) mod bwrap;
+pub(crate) mod hooks_read;
 pub(crate) mod launch;
 pub(crate) mod plan;
 pub(crate) mod policy;

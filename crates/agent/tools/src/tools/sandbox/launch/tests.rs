@@ -2,6 +2,10 @@ use super::*;
 use crate::tools::sandbox::policy::SecretKind;
 use std::ffi::OsString;
 
+fn session(policy: SandboxPolicy) -> Arc<SessionPolicy> {
+    Arc::new(SessionPolicy::new(policy))
+}
+
 fn env() -> ClientEnv {
     ClientEnv::from_vars([("FOO_TOKEN", "s3"), ("HOME", "/home/u"), ("KEEP", "1")])
 }
@@ -19,7 +23,7 @@ fn policy() -> SandboxPolicy {
 fn active(backend: Backend) -> ShellSandbox {
     ShellSandbox::Active {
         backend,
-        policy: Box::new(policy()),
+        policy: session(policy()),
     }
 }
 
@@ -91,7 +95,7 @@ fn a_non_utf8_path_fails_the_seatbelt_call_instead_of_running_it_unsandboxed() {
     let bad = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b"/work/\xff"));
     let sandbox = ShellSandbox::Active {
         backend: Backend::Seatbelt,
-        policy: Box::new(
+        policy: session(
             SandboxPolicy::for_test("/work", &["/work"], &[], &[], None)
                 .with_write_root_for_test(bad),
         ),
@@ -145,7 +149,7 @@ fn an_active_sandbox_reports_its_trust_and_an_inactive_one_has_none() {
 fn untrusted(backend: Backend) -> ShellSandbox {
     ShellSandbox::Active {
         backend,
-        policy: Box::new(policy().untrusted_for_test()),
+        policy: session(policy().untrusted_for_test()),
     }
 }
 

@@ -274,3 +274,38 @@ async fn a_command_cannot_undo_a_mount() {
     let (code, _, _) = rig.run("umount -l scripts; mv scripts gone").await;
     assert_ne!(code, 0);
 }
+
+#[tokio::test]
+async fn a_repo_whose_config_git_cannot_read_is_read_only_until_it_can() {
+    if !enabled() {
+        return;
+    }
+    let (_base, rig) = repo_rig(&[".githooks"]);
+    test_git::git(&rig.root, &["config", "core.hooksPath", ".githooks"]);
+    let config = rig.root.join(".git/config");
+    let good = std::fs::read(&config).unwrap();
+    std::fs::write(&config, "[broken\n").unwrap();
+    let rig = Rig::new(Some(rig.root.clone()), &[]);
+
+    let (code, out, err) = rig.run("cat marker.txt && echo x > \"$TMPDIR/t\"").await;
+    assert_eq!((code, out.as_str()), (0, "marker"), "{err}");
+    assert!(err.contains("git config --get-all core.hooksPath"), "{err}");
+    let shared = rig.home.join(".cache");
+    std::fs::create_dir_all(&shared).unwrap();
+    for file in [
+        rig.root.join("f"),
+        rig.root.join(".githooks/h"),
+        shared.join("f"),
+    ] {
+        let (code, _, _) = rig.run(&format!("echo x > '{}'", file.display())).await;
+        assert_ne!(code, 0, "{file:?}");
+    }
+    let (code, _, err) = rig.run_as("echo x > f", Run::Unsandboxed).await;
+    assert_eq!((code, err.as_str()), (0, ""));
+
+    std::fs::write(&config, good).unwrap();
+    let (code, _, err) = rig.run("echo x > g").await;
+    assert_eq!((code, err.as_str()), (0, ""));
+    let (code, _, _) = rig.run("echo x > .githooks/pre-commit").await;
+    assert_ne!(code, 0);
+}

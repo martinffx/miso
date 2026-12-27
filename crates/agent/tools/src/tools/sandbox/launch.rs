@@ -1,7 +1,8 @@
 //! The Sandbox a Session's Shell Tool runs under, and how a call's `Run` becomes a command.
 
+use super::hooks_read::{FileProtection, HooksUnreadable, SessionPolicy};
 use super::plan::{Availability, Backend, Run, plan_call};
-use super::policy::{ProtectedPaths, SandboxPolicy, protected_paths_for_file_tools, scrub_env};
+use super::policy::{SandboxPolicy, scrub_env};
 use super::seatbelt::NonUtf8Path;
 use super::{bwrap, seatbelt};
 use crate::tools::shell_input::{Containment, ShellParseError};
@@ -9,6 +10,7 @@ use miso_core::config::{DirectoryTrust, SandboxMode};
 use miso_core::project::ClientEnv;
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 use tokio::process::Command;
 
 /// The Sandbox of one Session. A policy exists only while a backend is active.
@@ -20,7 +22,7 @@ pub enum ShellSandbox {
     Unavailable(String),
     Active {
         backend: Backend,
-        policy: Box<SandboxPolicy>,
+        policy: Arc<SessionPolicy>,
     },
 }
 
@@ -38,7 +40,7 @@ impl ShellSandbox {
             Availability::Unavailable(reason) => Ok(Self::Unavailable(reason)),
             Availability::Available(backend) => Ok(Self::Active {
                 backend,
-                policy: Box::new(policy()?),
+                policy: Arc::new(SessionPolicy::new(policy()?)),
             }),
         }
     }
@@ -46,19 +48,28 @@ impl ShellSandbox {
     /// The Directory Trust the policy was built with, while a Sandbox is active.
     pub(crate) fn active_trust(&self) -> Option<DirectoryTrust> {
         match self {
-            Self::Active { policy, .. } => Some(policy.trust()),
+            Self::Active { policy, .. } => Some(policy.current().trust()),
             Self::Off | Self::Unavailable(_) => None,
         }
     }
 
     /// What the `write` and `edit` tools must refuse in `root`, whatever the Sandbox: a hook they
     /// changed would run with the user's authority. A trusted policy has worked it out already.
-    pub(crate) fn protected_from_file_tools(&self, root: &Path, env: &ClientEnv) -> ProtectedPaths {
+    pub(crate) fn protected_from_file_tools(&self, root: &Path, env: &ClientEnv) -> FileProtection {
         match self {
-            Self::Active { policy, .. } if policy.trust() == DirectoryTrust::Trusted => {
-                policy.protected().clone()
+            Self::Active { policy, .. } if policy.current().trust() == DirectoryTrust::Trusted => {
+                FileProtection::of_policy(policy)
             }
-            _ => protected_paths_for_file_tools(root, env),
+            _ => FileProtection::of_root(root, env),
+        }
+    }
+
+    /// Why the next Sandboxed call can write nothing though the root is trusted. Asks git again
+    /// first.
+    pub(crate) async fn read_only_because(&self) -> Option<HooksUnreadable> {
+        match self {
+            Self::Active { policy, .. } => policy.refresh().await,
+            Self::Off | Self::Unavailable(_) => None,
         }
     }
 
@@ -74,7 +85,7 @@ impl ShellSandbox {
     }
 }
 
-/// A call's private temp dir (untrusted root): held until the child exits, then removed.
+/// A call's private temp dir (read-only policy): held until the child exits, then removed.
 pub(crate) type Scratch = Option<tempfile::TempDir>;
 
 /// A fresh 0700 dir under the canonical system temp dir, so its path is canonical too.
@@ -92,7 +103,7 @@ impl Run {
     /// (ADR-0001); Sandboxed goes through the backend with credentials scrubbed. A Sandboxed run
     /// that cannot be built is an error, never an unsandboxed command.
     ///
-    /// In an untrusted root a Sandboxed call writes only a private temp dir, and TMPDIR names it:
+    /// Under a read-only policy a Sandboxed call writes only a private temp dir, and TMPDIR names it:
     /// a fresh 0700 dir under the system temp dir, bound or allowed by the backend, and returned
     /// as the `Scratch` that the caller keeps until the child has exited; dropping it removes it. (TMPPREFIX points zsh's here-documents at it too.)
     pub(crate) fn command(
@@ -115,10 +126,11 @@ impl Run {
                 else {
                     return Err(io::Error::other("no sandbox is active"));
                 };
+                let policy = policy.current();
                 let (shell, cmd) = (shell.as_os_str(), cmd.as_ref());
-                let scratch = (policy.trust() == DirectoryTrust::Untrusted)
-                    .then(private_temp_dir)
-                    .transpose()?;
+                let read_only =
+                    policy.trust() == DirectoryTrust::Untrusted || policy.write_roots().is_empty();
+                let scratch = read_only.then(private_temp_dir).transpose()?;
                 let tmpdir = scratch.as_ref().map(tempfile::TempDir::path);
                 let argv = match backend {
                     Backend::Seatbelt => seatbelt::argv(policy, tmpdir, shell, cmd).map_err(

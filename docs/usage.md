@@ -462,6 +462,9 @@ as is the folder git runs hooks from (`core.hooksPath`). A missing `.git/`, `.mi
 folder cannot be created, so `git init` needs an unsandboxed request (on Linux an empty one may
 appear, and it hides a real one created later until the root restarts). The root and its parent
 directories under a writable root such as `/tmp` cannot be renamed.
+If git cannot say where the hooks folder is (git is missing for the daemon, or the config is
+broken), sandboxed commands can write only a private temp folder and `write` and `edit` are
+refused. The error says what to check, and Miso asks git again on the next call.
 The `write` and `edit` tools refuse the same paths inside the folder in every mode
 (`.git` and `.miso` in any letter case); use the shell tool, with `unsandboxed` when a sandbox is active. While a sandbox is active, Miso's own git calls (branch, diff, file search) run only in a trusted folder and never look above the root, so a repo planted in a parent folder cannot run code through them; a git command you run yourself in a parent folder is not covered. It has no
 network except localhost in a trusted folder (on macOS the host's loopback, so local services are

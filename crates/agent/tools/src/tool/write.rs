@@ -3,8 +3,8 @@ use crate::tool::{
     ToolScope, WorkspaceResolver,
 };
 use crate::tool::{ResolvedPath, ToolCancellation, ToolFailure};
+use crate::tools::sandbox::hooks_read::FileProtection;
 use miso_core::config::ToolLimits;
-use miso_core::protected_paths::ProtectedPaths;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
@@ -30,6 +30,7 @@ impl WriteArguments {
 pub(crate) struct WriteTool {
     definition: ToolDefinition,
     resolver: WorkspaceResolver,
+    protected: Option<FileProtection>,
     content_bytes: usize,
 }
 
@@ -42,11 +43,12 @@ impl WriteTool {
             definition: write_definition(limits),
             content_bytes: limits.write_content_bytes.get(),
             resolver: WorkspaceResolver::new(root)?,
+            protected: None,
         })
     }
 
-    pub(crate) fn protecting(mut self, protected: ProtectedPaths) -> Self {
-        self.resolver = self.resolver.protecting(protected);
+    pub(crate) fn protecting(mut self, protected: FileProtection) -> Self {
+        self.protected = Some(protected);
         self
     }
 }
@@ -84,7 +86,11 @@ impl Tool for WriteTool {
             .map_err(|_| ToolError::failure("invalid_arguments", "invalid write arguments"))?;
         arguments.validate(self.content_bytes)?;
         context.check_cancelled()?;
-        let path = self.resolver.resolve_for_mutation(&arguments.path)?;
+        let mut resolver = self.resolver.clone();
+        if let Some(protected) = &self.protected {
+            resolver = resolver.protecting(protected.paths().await?);
+        }
+        let path = resolver.resolve_for_mutation(&arguments.path)?;
         let mut gate = GateRequest::new(json!(arguments));
         gate.exclusive_resource = Some(path.mutation_key().to_path_buf());
         context.permission(gate).await?;
