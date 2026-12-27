@@ -922,7 +922,8 @@ value saved in `/config` during the run counts.
 ### Warnings and logs
 
 **Logs** go to `$XDG_STATE_HOME/miso/miso.log`, or `~/.local/state/miso/miso.log`.
-Skipped permission rules and read roots are logged there as warnings. An [MCP server's](#mcp-servers)
+Skipped permission rules and read roots are logged there as warnings, and so is a key in
+`miso.toml` that Miso does not know. An [MCP server's](#mcp-servers)
 stderr is logged there too, one line at a time, tagged with the server's name.
 
 At `trace` level (`log_level = "trace"` or `RUST_LOG=miso=trace`) the log also holds

@@ -500,6 +500,7 @@ impl LoadedConfig {
         let saved = SavedDefaults::from_file(&table, &file_providers, model_names);
         let warnings = super::sandbox::unknown_mode_warning(&table)
             .into_iter()
+            .chain(super::unknown_keys::warnings(&table))
             .collect();
         let mut config =
             Config::parse_table(path, contents, &mut table, &mut get_env, model_names)?;
