@@ -394,3 +394,22 @@ fn tool_gate_approval_and_clearance_serialization_unchanged() {
         );
     }
 }
+
+#[test]
+fn a_new_input_replaces_the_parsed_question() {
+    let input = |question: &str| {
+        json!({"questions": [{
+            "id": "q",
+            "question": question,
+            "options": [{"label": "Yes"}],
+        }]})
+        .to_string()
+    };
+    let mut item = ToolItem::fixture("question", input("Old?"), ToolItemStatus::Pending, None);
+    let old = item.question_request().expect("a valid question");
+
+    item.set_input_for_test(input("New?"));
+
+    let new = item.question_request().expect("a valid question");
+    assert_ne!(new, old);
+}

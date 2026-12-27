@@ -17,7 +17,7 @@ impl ToolHeader {
     /// The header for a tool that names a key argument, or `None` for a tool
     /// whose header is built elsewhere (shell, todo, skill, unknown tools).
     pub(super) fn from_tool(tool: &ToolItem) -> Option<Self> {
-        let input: serde_json::Value = serde_json::from_str(&tool.input).unwrap_or_default();
+        let input: serde_json::Value = serde_json::from_str(tool.input()).unwrap_or_default();
         let field = |key: &str| input.get(key).and_then(|v| v.as_str()).and_then(one_line);
         let (title, key) = match (tool.kind(), tool.name.as_str()) {
             (ToolKind::Read | ToolKind::Write | ToolKind::Edit, name) => {
@@ -44,7 +44,7 @@ impl ToolHeader {
         };
         Some(Self {
             title: one_line(&title).unwrap_or_else(|| tool.name.clone()),
-            summary: key.or_else(|| summarize_tool_input(&tool.input)),
+            summary: key.or_else(|| summarize_tool_input(tool.input())),
         })
     }
 
@@ -102,7 +102,7 @@ pub(super) struct SkillFields {
 
 impl SkillFields {
     pub(super) fn from_tool(tool: &ToolItem) -> Self {
-        let input: serde_json::Value = serde_json::from_str(&tool.input).unwrap_or_default();
+        let input: serde_json::Value = serde_json::from_str(tool.input()).unwrap_or_default();
         let data = tool
             .result()
             .and_then(|r| r.output())
@@ -133,7 +133,7 @@ pub(super) struct QuestionPayload {
 impl QuestionPayload {
     pub(super) fn from_tool(tool: &ToolItem) -> Option<Self> {
         use miso_core::question::{QuestionRequest, QuestionResult};
-        let request: QuestionRequest = serde_json::from_str(&tool.input).ok()?;
+        let request: QuestionRequest = serde_json::from_str(tool.input()).ok()?;
         request.validate_structure().ok()?;
         let result = tool.result();
         let batch = if tool.status() == ToolItemStatus::Completed {

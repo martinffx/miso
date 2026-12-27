@@ -184,7 +184,7 @@ fn provider_tool_items_can_be_found_and_updated_by_provider_item_id() {
         .provider_tool_item_by_provider_item_id("fc_1")
         .unwrap();
     assert_eq!(tool.id, tool_id);
-    assert_eq!(tool.input, "{\"path\":\"src/lib.rs\"}");
+    assert_eq!(tool.input(), "{\"path\":\"src/lib.rs\"}");
 }
 
 #[test]
