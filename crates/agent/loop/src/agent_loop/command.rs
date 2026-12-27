@@ -232,17 +232,26 @@ pub(super) async fn dispatch_command<P: Provider>(
             }
         }
     }
-    if dismiss
-        || (leaving_plan
-            && choice.mode().id() == "code"
-            && TurnActivity::of(live.session(), work, call) == TurnActivity::Running)
-    {
+    if dismiss || (leaving_plan && choice.mode().id() == "code") {
+        stop_planning(live, work, call, stage).await?;
+    }
+    Ok(Next::Continue)
+}
+
+/// A manual exit keeps the draft and stops the turn before Code can continue it.
+pub(super) async fn stop_planning(
+    live: &mut LiveSession,
+    work: &mut Work,
+    call: &mut ProviderCall,
+    stage: CallStage,
+) -> Result<(), AgentError> {
+    if TurnActivity::of(live.session(), work, call) == TurnActivity::Running {
         call.stop();
         let before = live.session().pending_restorations().len();
         work.stop(live, StopPoint::Cancel(stage)).await?;
         record_restored(live, before);
     }
-    Ok(Next::Continue)
+    Ok(())
 }
 
 async fn acknowledge_restorations(

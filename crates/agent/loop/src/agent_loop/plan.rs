@@ -64,6 +64,7 @@ fn handle<P>(
             }
         }
     }
+    let reading = matches!(action, Ok(PlanAction::Read {}));
     let started = action.is_ok();
     if let Ok(action) = &action {
         let request =
@@ -108,12 +109,40 @@ fn handle<P>(
             "Only enter is available in Code Mode. Other actions require Plan Mode.",
         )),
     });
-    live.change(|draft| {
-        draft.apply_decider(|s| {
-            s.settle_provider_tool(id, ToolResult::from_execution(result, started))
-        })
+    let check_size = reading && result.is_ok();
+    let mut draft = live.draft();
+    draft.apply_decider(|s| {
+        s.settle_provider_tool(id, ToolResult::from_execution(result, started))
     })?;
+    if check_size && !fits_transport(draft.session(), PlanFile::MAX_BYTES) {
+        let error = ToolError::failure("plan_too_large", "Shorten the plan before reading it.");
+        draft = live.draft();
+        draft.apply_decider(|s| {
+            s.settle_provider_tool(id, ToolResult::from_execution(Err(error), started))
+        })?;
+    }
+    live.commit_or_report(draft);
     Ok(())
+}
+
+// Count the escaped Session without allocating a second copy of the encoded draft.
+// Leave room for the JSON-RPC envelope on reconnect.
+fn fits_transport(session: &(impl serde::Serialize + ?Sized), limit: usize) -> bool {
+    struct Budget(usize);
+    impl io::Write for Budget {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 = self
+                .0
+                .checked_sub(bytes.len())
+                .ok_or_else(|| io::Error::other("plan too large"))?;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(Budget(limit.saturating_sub(1024)), session).is_ok()
 }
 
 fn file_error(error: io::Error) -> ToolError {

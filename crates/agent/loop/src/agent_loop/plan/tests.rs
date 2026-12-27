@@ -47,3 +47,10 @@ async fn plan_drafts_resume_with_latest_text_and_keep_old_files() {
     assert!(draft_action(&mut live, &files, update()).is_err());
     assert!(!std::path::Path::new(&current).exists());
 }
+
+#[test]
+fn plan_transport_counts_escaped_text_and_reserves_framing() {
+    assert_eq!(PlanFile::MAX_BYTES, miso_client::MAX_LINE_BYTES);
+    assert!(fits_transport("hello", 1024 + 8));
+    assert!(!fits_transport("\0\0", 1024 + 8));
+}

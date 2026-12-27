@@ -158,7 +158,8 @@ async fn startup_mode_controls_future_request_projection() {
             "read".to_string(),
             "skill".to_string(),
             "todo".to_string(),
-            "question".to_string()
+            "question".to_string(),
+            "plan".to_string()
         ]]
     );
 }
@@ -223,7 +224,7 @@ async fn set_mode_changes_future_projection_without_session_turn() {
     );
     assert_eq!(
         observations.tool_names.lock().unwrap().as_slice(),
-        &[vec!["read", "skill", "todo", "question"]]
+        &[vec!["read", "skill", "todo", "question", "plan"]]
     );
     let json = serde_json::to_string(&session).unwrap();
     assert!(!json.contains("plan"));

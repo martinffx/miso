@@ -1,9 +1,9 @@
 //! Markdown drafts scoped to a Project, shared by its worktrees.
 
-use miso_core::fs_private::{read_private_file, repair_private_directory, replace_private_file};
+use miso_core::fs_private::{repair_open_file, repair_private_directory, replace_private_file};
 use miso_core::project::ProjectKey;
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -20,6 +20,9 @@ pub struct PlanFile {
 }
 
 impl PlanFile {
+    /// A larger draft cannot fit even by itself on the daemon connection.
+    pub const MAX_BYTES: usize = 64 * 1024 * 1024;
+
     pub fn new(home: &Path, project: &ProjectKey) -> io::Result<Self> {
         if !home.is_absolute() {
             return Err(io::Error::other("plans need an absolute home directory"));
@@ -108,7 +111,29 @@ impl PlanFile {
     }
 
     pub fn read(&self, name: &str) -> io::Result<String> {
-        read_private_file(&self.path(name)?)
+        let file = File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self.path(name)?)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(io::Error::other(
+                "expected a regular plan file with a single link",
+            ));
+        }
+        repair_open_file(&file)?;
+        let too_large = || io::Error::other("Shorten the plan before reading or reviewing it.");
+        if metadata.len() >= Self::MAX_BYTES as u64 {
+            return Err(too_large());
+        }
+        // The file can grow after the metadata check. Refuse a partial draft.
+        let mut text = String::new();
+        file.take(Self::MAX_BYTES as u64)
+            .read_to_string(&mut text)?;
+        if text.len() >= Self::MAX_BYTES {
+            return Err(too_large());
+        }
+        Ok(text)
     }
 
     pub fn update(&self, name: &str, markdown: &str) -> io::Result<()> {
