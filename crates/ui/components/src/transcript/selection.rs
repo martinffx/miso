@@ -164,11 +164,6 @@ impl Selection {
             .collect()
     }
 
-    /// The text of [`Self::copied`].
-    pub fn text(&self, cache: &mut TranscriptCache) -> Option<String> {
-        self.copied(cache).map(|copied| copied.text)
-    }
-
     /// The selected source: no gutters, padding or soft wraps, and a newline for each hard break
     /// and blank row, with the list and quote markers of an answer. `None` when that leaves
     /// nothing but newlines.

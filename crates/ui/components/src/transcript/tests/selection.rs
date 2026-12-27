@@ -72,7 +72,8 @@ impl Selecting {
     }
 
     fn text(&mut self, selection: &Selection) -> Option<String> {
-        selection.text(&mut self.view.cache)
+        let copied = selection.copied(&mut self.view.cache);
+        copied.map(|copied| copied.text)
     }
 
     fn highlighted(&mut self, selection: &Selection) -> Vec<Rect> {

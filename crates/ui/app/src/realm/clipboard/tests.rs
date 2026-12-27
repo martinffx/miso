@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 struct Log {
     copied: Vec<String>,
+    /// The HTML that came with each copy.
+    html: Vec<Option<String>>,
     tmux: Vec<(Vec<String>, String)>,
     handed_over: bool,
 }
@@ -54,11 +56,14 @@ impl FakeSystem {
 }
 
 impl System for FakeSystem {
-    fn set_text(&mut self, text: &str) -> Result<(), String> {
+    fn set_text(&mut self, text: &str, html: Option<&str>) -> Result<(), String> {
         if let Some(stuck) = &self.stuck {
             let _ = stuck.recv();
         }
-        self.log.lock().unwrap().copied.push(text.into());
+        let mut log = self.log.lock().unwrap();
+        log.copied.push(text.into());
+        log.html.push(html.map(String::from));
+        drop(log);
         self.native.clone()
     }
 
@@ -96,10 +101,22 @@ fn next(worker: &mut ClipboardWorker) -> Vec<Delivery> {
     }
 }
 
+/// A copy of what has no formatting.
+fn plain(text: &str) -> Copied {
+    Copied {
+        text: text.into(),
+        markdown: None,
+    }
+}
+
 /// How copying `text` on `route` ended, and what the terminal was sent.
 fn copy(route: Route, system: FakeSystem, text: &str) -> (CopyOutcome, Vec<String>) {
+    copy_of(route, system, plain(text))
+}
+
+fn copy_of(route: Route, system: FakeSystem, copied: Copied) -> (CopyOutcome, Vec<String>) {
     let mut worker = ClipboardWorker::new(route, system);
-    let id = worker.copy(text.into());
+    let id = worker.copy(copied);
     let delivery = next(&mut worker).remove(0);
     let mut written = Vec::new();
     let result = delivery.settle(|sequence| {
@@ -147,6 +164,50 @@ fn a_local_copy_goes_to_the_system_clipboard_alone() {
     assert_eq!(ended, (CopyOutcome::Copied, vec![]));
     assert_eq!(log.lock().unwrap().copied, ["hello"]);
     assert!(log.lock().unwrap().tmux.is_empty());
+}
+
+#[test]
+fn markdown_is_written_as_html_beside_the_text_and_plain_text_alone() {
+    let (system, log) = FakeSystem::new();
+    let mut worker = ClipboardWorker::new(Route::Local, system);
+
+    worker.copy(Copied {
+        text: "bold".into(),
+        markdown: Some("**bold**".into()),
+    });
+    next(&mut worker);
+    worker.copy(plain("**typed**"));
+    next(&mut worker);
+
+    let log = log.lock().unwrap();
+    assert_eq!(log.copied, ["bold", "**typed**"]);
+    assert_eq!(
+        log.html,
+        [Some("<p><strong>bold</strong></p>\n".to_string()), None]
+    );
+}
+
+#[test]
+fn over_ssh_and_in_tmux_only_the_text_is_sent_and_only_it_counts_to_the_limit() {
+    let formatted = || Copied {
+        text: "hello".into(),
+        markdown: Some(format!(
+            "**hello**\n\n<!--{}-->",
+            "x".repeat(TERMINAL_LIMIT)
+        )),
+    };
+
+    let (system, _log) = without_display();
+    let ended = copy_of(Route::Ssh, system, formatted());
+    assert_eq!(
+        ended,
+        (CopyOutcome::SentToTerminal, vec![OSC52_HELLO.to_string()])
+    );
+
+    let (system, log) = without_display();
+    let ended = copy_of(tmux(), system.with_tmux(), formatted());
+    assert_eq!(ended, (CopyOutcome::SentToTerminal, vec![]));
+    assert_eq!(log.lock().unwrap().tmux.last().unwrap().1, "hello");
 }
 
 #[test]
@@ -305,9 +366,9 @@ fn a_stuck_copy_holds_nothing_up_and_quit_waits_only_so_long() {
     system.stuck = Some(stuck);
     let mut worker = ClipboardWorker::new(Route::Local, system);
 
-    let first = worker.copy("first".into());
+    let first = worker.copy(plain("first"));
     assert_eq!(worker.finished(), []);
-    let second = worker.copy("second".into());
+    let second = worker.copy(plain("second"));
     assert_ne!(first, second);
     assert_eq!(
         worker.finished(),
@@ -332,9 +393,9 @@ fn the_next_copy_goes_through_once_the_last_has_ended() {
     let (system, log) = FakeSystem::new();
     let mut worker = ClipboardWorker::new(Route::Local, system);
 
-    worker.copy("first".into());
+    worker.copy(plain("first"));
     next(&mut worker);
-    worker.copy("second".into());
+    worker.copy(plain("second"));
     assert_eq!(next(&mut worker)[0].native, Ok(()));
 
     assert_eq!(log.lock().unwrap().copied, ["first", "second"]);
@@ -345,7 +406,7 @@ fn a_finished_copy_is_handed_over_before_quit_goes_on() {
     let (system, log) = FakeSystem::new();
     let mut worker = ClipboardWorker::new(Route::Local, system);
     // Not waited for: quit may come before a frame has drained it.
-    worker.copy("hello".into());
+    worker.copy(plain("hello"));
 
     drop(worker);
 
@@ -358,7 +419,7 @@ fn a_finished_copy_is_handed_over_before_quit_goes_on() {
 struct Panics;
 
 impl System for Panics {
-    fn set_text(&mut self, _text: &str) -> Result<(), String> {
+    fn set_text(&mut self, _text: &str, _html: Option<&str>) -> Result<(), String> {
         std::panic::resume_unwind(Box::new("boom"))
     }
 
@@ -372,7 +433,7 @@ fn a_clipboard_thread_that_dies_fails_every_copy() {
     let mut worker = ClipboardWorker::new(Route::Local, Panics);
 
     for _ in 0..2 {
-        let id = worker.copy("hello".into());
+        let id = worker.copy(plain("hello"));
         assert_eq!(
             next(&mut worker),
             [Delivery {

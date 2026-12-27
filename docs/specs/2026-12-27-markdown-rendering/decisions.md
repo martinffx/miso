@@ -25,3 +25,9 @@ What the unattended run decided where `plan.json` or `design.md` left a gap or w
 - **Answer:** `Place` in `crates/core/src/view_state.rs`, which `plan.json` lists as reuse only, gains `TableRow { row, character, width }`. At its own width it names the exact line, at another the row's start.
 - **Why:** The width could otherwise only hide inside the character count, which ADR-0003 forbids. A place that always names the row's start would stop the wheel from scrolling through a tall record. `Place` is neither saved nor sent, and the UI Store gains no field.
 - **Source:** Loop batch 2
+
+## T11: `transcript/tests/resize.rs` also called `Selection::text`
+
+- **Answer:** Its four calls use `Selection::copied`, and `Selection::text` is removed as planned. The expected values stay.
+- **Why:** T7 created the file, so `plan.json` could not list it for T11.
+- **Source:** Loop batch 3

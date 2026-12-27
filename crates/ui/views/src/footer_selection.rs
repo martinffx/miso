@@ -4,6 +4,7 @@
 use crate::SharedClipboard;
 use crate::types::UiMsg;
 use miso_ui_components::footer::CopyOutcome;
+use miso_ui_components::transcript::selection::Copied;
 use miso_ui_store::screen::{Base, PromptKind, current};
 use miso_ui_store::ui::{CopyId, PickerKind, UiAction, footer_selected, last_copy, picker_open};
 use miso_ui_store::{AgentStore, Shared, UiStore};
@@ -214,7 +215,11 @@ impl FooterSelection {
         if !text.trim().is_empty()
             && let Some(clipboard) = self.clipboard.borrow_mut().as_mut()
         {
-            self.gesture = Some(Gesture::Copying(range, clipboard.copy(text)));
+            let copied = Copied {
+                text,
+                markdown: None,
+            };
+            self.gesture = Some(Gesture::Copying(range, clipboard.copy(copied)));
             return;
         }
         self.clear();
