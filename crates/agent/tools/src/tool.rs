@@ -292,7 +292,7 @@ mod builtin_tests {
                 .eligible_definitions("plan")
                 .map(|d| d.name.as_str())
                 .collect::<Vec<_>>(),
-            ["read"]
+            ["read", "shell"]
         );
         assert!(
             registry

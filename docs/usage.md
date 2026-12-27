@@ -1078,6 +1078,10 @@ Code prompt tells the model to enter Plan Mode only on explicit request. A custo
 prompt replaces the whole built-in prompt. Miso enforces the review rules even
 if the prompt says to skip them.
 
+In Plan Mode the model has no `write` or `edit` tool. It can still run shell commands,
+under the same permission rules as in any Mode, to search and read history. The prompt
+tells it not to change files that way, but a command you allow can.
+
 Only the root agent can call `plan`. In Code, `enter` changes the next provider
 call to Plan Mode and keeps your saved default. In Plan, `start` creates a Markdown
 file from a topic and text. `read` returns the latest draft and path. `update`

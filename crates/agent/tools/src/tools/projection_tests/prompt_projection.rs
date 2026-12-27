@@ -18,7 +18,7 @@ fn prompt_projection_contains_rendered_system_context() {
 }
 
 #[test]
-fn prompt_projection_limits_plan_mode_to_read_and_todo_and_keeps_custom_modes_full_access() {
+fn prompt_projection_leaves_write_and_edit_out_of_plan_mode_and_keeps_custom_modes_full_access() {
     let session = Session::default();
     let instructions = InstructionSet::default();
     let plan = PromptMode::new("plan", "Plan", "plan").unwrap();
@@ -32,7 +32,7 @@ fn prompt_projection_limits_plan_mode_to_read_and_todo_and_keeps_custom_modes_fu
             &test_registry()
         )
         .tool_names(),
-        ["read", "todo"]
+        ["read", "shell", "todo"]
     );
     assert_eq!(
         prompt_projection_for_pending_call_with_instructions(

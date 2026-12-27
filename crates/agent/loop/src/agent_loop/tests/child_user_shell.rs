@@ -395,7 +395,8 @@ async fn a_command_runs_in_plan_mode_without_approval_and_the_models_tools_do_no
         .eligible_definitions("plan")
         .map(|definition| definition.name.clone())
         .collect();
-    assert!(!offered.iter().any(|name| name == "shell"), "{offered:?}");
+    assert!(offered.iter().any(|name| name == "shell"), "{offered:?}");
+    assert!(!offered.iter().any(|name| name == "write"), "{offered:?}");
     let child = rig.spawn_with("general", context).await;
     let ran = rig.dir.path().join("ran");
     until("the model to be called", || calls(&rig) == 1).await;

@@ -23,7 +23,14 @@ verified path and text. The Daemon moves the requesting Client once a fresh
 Code Session accepts the task. Approval through the terminal works independently
 of prompts, chat assent and tool permissions.
 
+Plan Mode leaves out only the tools made to change files, `write` and `edit`. The
+shell stays under its usual permission rules, because a plan needs search, history
+and issue commands.
+
 ## Consequences
+
+A shell command that a rule, Yolo Mode, Auto Approval or the user lets through can
+change project files in Plan Mode. Only the prompt asks the model not to.
 
 The file remains available after building. Users manage old drafts themselves.
 A whole-file update can replace concurrent edits. A crash during handoff can
