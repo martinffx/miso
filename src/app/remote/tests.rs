@@ -703,13 +703,11 @@ fn left_behind() -> ResumableSession {
 fn quitting_fullscreen_prints_the_exit_summary() {
     let session = left_behind();
 
+    let header = vec![Line::from("header")];
+
     assert_eq!(
-        exit_text(DisplayMode::Fullscreen, &session),
-        miso_ui::exit_summary::lines(&session).join("\n")
-    );
-    assert!(
-        exit_text(DisplayMode::Fullscreen, &session)
-            .ends_with(&format!("\n\nResume    miso --resume {}", session.id))
+        exit_text(DisplayMode::Fullscreen, header.clone(), &session),
+        miso_ui::exit_summary::lines(header, &session)
     );
 }
 
@@ -717,10 +715,16 @@ fn quitting_fullscreen_prints_the_exit_summary() {
 fn quitting_scrollback_mode_prints_the_resume_hint_alone() {
     let session = left_behind();
 
-    assert_eq!(
-        exit_text(DisplayMode::Scrollback, &session),
-        resume_hint(session.id)
-    );
+    let text: Vec<String> = exit_text(
+        DisplayMode::Scrollback,
+        vec![Line::from("header")],
+        &session,
+    )
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+
+    assert_eq!(text.join("\n"), resume_hint(session.id));
 }
 
 fn shown_error(app: &ClientApp) -> Option<String> {

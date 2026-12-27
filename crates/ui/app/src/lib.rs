@@ -31,6 +31,8 @@ pub struct Options {
 pub struct AtQuit {
     /// The rows of the transcript, when `flush_on_exit` asks for them.
     pub transcript: Vec<Line<'static>>,
+    /// The banner's header with the selection in force at quit.
+    pub header: Vec<Line<'static>>,
     /// The root Session that can be resumed.
     pub session: Option<ResumableSession>,
 }
@@ -50,6 +52,7 @@ pub fn run(agent: AgentStore, options: Options) -> io::Result<AtQuit> {
     runtime.run()?;
     Ok(AtQuit {
         transcript: runtime.exit_transcript(),
+        header: runtime.exit_header(),
         session: runtime.resumable_session(),
     })
 }

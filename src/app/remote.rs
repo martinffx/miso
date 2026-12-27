@@ -30,6 +30,7 @@ use miso_ui::{CrashReports, LoadWarning};
 use miso_ui_store::AgentStore;
 use miso_ui_store::agent::remote::DaemonConnection;
 use miso_ui_store::ui::DisplayMode;
+use ratatui::text::Line;
 use uuid::Uuid;
 
 /// What the daemon-build startup is given.
@@ -162,9 +163,15 @@ impl ClientApp {
         let crash_reports = CrashReports::install(mode);
         let signals = shutdown_on_signals(quit.clone(), move || hard_exit(mode))?;
         let result = ui.run(store, quit).await;
-        let (transcript, session, result) = match result {
-            Ok(at_quit) => (at_quit.transcript, at_quit.session, Ok(())),
-            Err(error) => (Vec::new(), None, Err(error)),
+        let (transcript, summary, result) = match result {
+            Ok(at_quit) => {
+                let header = at_quit.header;
+                let summary = at_quit
+                    .session
+                    .map(|session| exit_text(mode, header, &session));
+                (at_quit.transcript, summary.unwrap_or_default(), Ok(()))
+            }
+            Err(error) => (Vec::new(), Vec::new(), Err(error)),
         };
         // The terminal is restored by now, so this is seen.
         let mut out = io::stdout();
@@ -175,7 +182,7 @@ impl ClientApp {
             styled,
             &transcript,
             ended.reason(),
-            session.map(|session| exit_text(mode, &session)),
+            &summary,
         );
         // The reports of panics that left the UI running come last, where they are seen.
         drop(crash_reports);
@@ -185,12 +192,19 @@ impl ClientApp {
     }
 }
 
-/// What quitting prints about the Session it leaves in the Daemon.
-fn exit_text(mode: DisplayMode, session: &ResumableSession) -> String {
+/// What quitting prints about the Session it leaves in the Daemon, under `header`.
+fn exit_text(
+    mode: DisplayMode,
+    header: Vec<Line<'static>>,
+    session: &ResumableSession,
+) -> Vec<Line<'static>> {
     match mode {
-        DisplayMode::Fullscreen => exit_summary::lines(session).join("\n"),
+        DisplayMode::Fullscreen => exit_summary::lines(header, session),
         // The startup banner is still in the terminal's scrollback.
-        DisplayMode::Scrollback => resume_hint(session.id),
+        DisplayMode::Scrollback => resume_hint(session.id)
+            .split('\n')
+            .map(|line| Line::from(line.to_owned()))
+            .collect(),
     }
 }
 

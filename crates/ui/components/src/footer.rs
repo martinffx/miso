@@ -10,6 +10,7 @@ use ratatui::text::{Line, Span};
 
 use crate::text::SafeText;
 use crate::theme::UiTheme;
+use miso_core::provider::types::{MicroUsd, TokenCounts};
 use miso_core::types::SessionUsage;
 
 pub use miso_core::git_snapshot::GitSnapshot;
@@ -75,10 +76,10 @@ impl StatusParts {
             branch,
             diff,
             context: has_usage.then(|| context_span(usage, theme)).flatten(),
-            totals: has_usage.then(|| Span::styled(format_totals(usage), theme.primary)),
-            cached: has_usage.then(|| Span::styled(format_cached(usage), theme.secondary)),
+            totals: has_usage.then(|| Span::styled(format_totals(usage.tokens), theme.primary)),
+            cached: has_usage.then(|| Span::styled(format_cached(usage.tokens), theme.secondary)),
             cost: has_usage
-                .then(|| format_cost(usage))
+                .then(|| format_cost(usage.cost, usage.cost_incomplete))
                 .flatten()
                 .map(|cost| Span::styled(cost, Style::from(theme.accent))),
         }
@@ -195,17 +196,17 @@ fn shorten(text: &str, room: usize) -> String {
 }
 
 /// The input and output totals, as `↑12.3k ↓4.1k`.
-pub(super) fn format_totals(usage: &SessionUsage) -> String {
+pub(super) fn format_totals(tokens: TokenCounts) -> String {
     format!(
         "↑{} ↓{}",
-        format_tokens(usage.tokens.input),
-        format_tokens(usage.tokens.output)
+        format_tokens(tokens.input),
+        format_tokens(tokens.output)
     )
 }
 
 /// The cached input tokens, as `⟳8.0k`.
-pub(super) fn format_cached(usage: &SessionUsage) -> String {
-    format!("⟳{}", format_tokens(usage.tokens.cached))
+pub(super) fn format_cached(tokens: TokenCounts) -> String {
+    format!("⟳{}", format_tokens(tokens.cached))
 }
 
 /// A token count as `999`, `1.2k` or `3.4M`, truncated to one decimal.
@@ -217,15 +218,15 @@ pub fn format_tokens(count: u64) -> String {
     }
 }
 
-/// The Session's cost as `$0.42`, `<$0.01` for a non-zero cost under a cent, and a `+` suffix
-/// when some call's cost is unknown. `None` when no cost is known at all.
-pub fn format_cost(usage: &SessionUsage) -> Option<String> {
+/// A cost as `$0.42`, `<$0.01` for a non-zero cost under a cent, and a `+` suffix when some
+/// call's cost is unknown. `None` when no cost is known at all.
+pub(super) fn format_cost(cost: MicroUsd, incomplete: bool) -> Option<String> {
     const MICRO_PER_CENT: u64 = 10_000;
-    let micro = usage.cost.0;
-    if micro == 0 && usage.cost_incomplete {
+    let micro = cost.0;
+    if micro == 0 && incomplete {
         return None;
     }
-    let suffix = if usage.cost_incomplete { "+" } else { "" };
+    let suffix = if incomplete { "+" } else { "" };
     if micro > 0 && micro < MICRO_PER_CENT {
         return Some(format!("<$0.01{suffix}"));
     }
@@ -629,11 +630,7 @@ mod tests {
 
     #[test]
     fn format_cost_shows_cents_a_floor_and_a_plus_when_incomplete() {
-        let cost = |micro, incomplete| {
-            let mut usage = usage(1, 0, 1, micro);
-            usage.cost_incomplete = incomplete;
-            format_cost(&usage)
-        };
+        let cost = |micro, incomplete| format_cost(MicroUsd(micro), incomplete);
         assert_eq!(cost(420_000, false).as_deref(), Some("$0.42"));
         assert_eq!(cost(0, false).as_deref(), Some("$0.00"));
         assert_eq!(cost(9_999, false).as_deref(), Some("<$0.01"));

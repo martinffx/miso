@@ -184,6 +184,46 @@ fn a_root_without_turns_is_not_resumable_on_exit() {
 }
 
 #[test]
+fn the_exit_header_shows_the_selection_in_force_at_quit() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(user_turn("hello"));
+    miso_core::types::apply_certain_decider(&mut session, |session| {
+        session.set_model(&"openrouter/vendor/next".parse().unwrap())
+    });
+    harness.root(session);
+    harness
+        .model
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::Theme(miso_core::config::ThemeName::Dracula));
+    harness.model.selection_metadata.sandbox = SandboxStatus::On(SandboxBackend::Bubblewrap);
+
+    let header = harness.model.exit_header();
+
+    let text: Vec<String> = header.iter().map(ToString::to_string).collect();
+    let text = text.join("\n");
+    for expected in [
+        "provider: openrouter",
+        "model: vendor/next",
+        "theme: dracula",
+        "sandbox: bubblewrap (on)",
+    ] {
+        assert!(text.contains(expected), "{expected}: {text}");
+    }
+    let dracula = miso_ui_components::theme::colors(miso_core::config::ThemeName::Dracula);
+    assert!(
+        header
+            .iter()
+            .flat_map(|line| &line.spans)
+            .any(|span| span.style.fg == dracula.primary.fg),
+        "{header:?}"
+    );
+}
+
+#[test]
 fn startup_keymap_reaches_the_ui_store() {
     let table: toml::Table = r#"leader = "ctrl+y""#.parse().unwrap();
     let custom = Arc::new(miso_core::keymap::Keymap::parse(Some(&table)).unwrap());

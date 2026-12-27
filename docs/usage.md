@@ -259,24 +259,36 @@ miso --resume <session-id>
 ```
 
 From [the fullscreen transcript](#the-fullscreen-transcript), which by itself leaves nothing
-in the terminal, it prints the Miso logo, the command and the Session's token
-usage, Subagents included, as plain text:
+in the terminal, it prints the startup banner's header (the cat, version, provider, model,
+working directory, theme and sandbox state, as they are when you quit), the command and the
+Session's usage by model:
 
 ```text
-███╗   ███╗██╗███████╗ ██████╗
-████╗ ████║██║██╔════╝██╔═══██╗
-██╔████╔██║██║███████╗██║   ██║
-██║╚██╔╝██║██║╚════██║██║   ██║
-██║ ╚═╝ ██║██║███████║╚██████╔╝
-╚═╝     ╚═╝╚═╝╚══════╝ ╚═════╝
+ ▄▄       ▄▄                          │  version: 1.0.0
+ █ ▀▄▄▄▄▄▀ █    ▄   ▄ ▄▄▄  ▄▄▄  ▄▄    │  provider: opencode-go
+▄▀         ▀▄   █▀▄▀█  █  █    █  █   │  model: deepseek-v4.1-flash
+█ ▄▄▄   ▄▄▄ █   █   █  █   ▀▀▄ █  █   │  cwd: /Users/me/code/miso
+▀▄    ▀    ▄▀   █   █ ▄█▄ ▄▄▄▀ ▀▄▄▀   │  theme: catppuccin
+  ▀▄▄   ▄▄▀                           │
+     ▀▀▀                              │
+sandbox: seatbelt (on)
 
 Resume    miso --resume 123e4567-e89b-12d3-a456-426614174000
-Usage     ↑27.5k ↓200 · ⟳45.5k · $0.42
+
+Usage
+  opencode-go/deepseek-v4.1-flash  ↑53.1k ↓797 · ⟳34.5k · <$0.01
+  openai/gpt-5                     ↑12.0k ↓1.2k · ⟳8.0k · $0.03
+  total                            ↑65.1k ↓1.9k · ⟳42.5k · $0.04
 ```
 
-The usage reads as in the Status Bar: input and output tokens, cached tokens,
-then the cost. A `+` marks a cost that is missing some calls, an unknown cost is
-left out, and with no usage there is no `Usage` line.
+In a terminal it is coloured in your theme; output that is not a terminal gets plain text.
+
+There is a row for each model the Session used, in order of first use, Subagents
+included. A row reads as in the Status Bar: input and output tokens, cached tokens,
+then the cost. A `+` marks a cost that is missing some calls, and an unknown cost is
+left out. `unattributed` is usage recorded without a model, as by an older Miso.
+`total` shows when there are two or more rows to add up. With no usage there is no
+`Usage` block.
 
 A Session with no turns cannot be reopened, so quitting it prints nothing. A
 forced exit (a second SIGHUP or SIGTERM) prints nothing either.
