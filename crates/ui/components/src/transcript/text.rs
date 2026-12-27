@@ -38,8 +38,7 @@ struct SourceLine {
     start: usize,
     /// Never lower than the line before's.
     number: usize,
-    table_row: bool,
-    copy: Option<CopyLine>,
+    copy: Option<Box<CopyLine>>,
 }
 
 struct RowSource {
@@ -63,7 +62,6 @@ impl TextLayout {
             source_lines.push(SourceLine {
                 start,
                 number: line.number(index),
-                table_row: line.is_table_row(),
                 copy: line.copy.take(),
             });
             text.push_str(&line.source());
@@ -117,7 +115,7 @@ impl TextLayout {
                 newlines: usize::from(index > first),
                 source: &self.text[line.start..end],
                 range: range.start.saturating_sub(line.start)..range.end.min(end) - line.start,
-                copy: line.copy.as_ref(),
+                copy: line.copy.as_deref(),
             }
         })
     }
@@ -268,9 +266,16 @@ impl TextLayout {
 
     /// Whether the lines numbered `number` are a table row's, which another width draws anew.
     pub(super) fn in_table(&self, number: usize) -> bool {
+        self.lines.get(self.first_of(number)).is_some_and(|line| {
+            line.number == number && matches!(line.copy.as_deref(), Some(CopyLine::Table(_)))
+        })
+    }
+
+    /// The number of the line holding `offset`.
+    pub(super) fn number_at(&self, offset: usize) -> usize {
         self.lines
-            .get(self.first_of(number))
-            .is_some_and(|line| line.number == number && line.table_row)
+            .get(self.line_at(offset))
+            .map_or(0, |line| line.number)
     }
 
     fn line_at(&self, offset: usize) -> usize {
@@ -545,7 +550,7 @@ mod tests {
 
     #[test]
     fn each_drawn_line_of_a_table_row_is_an_offset_and_back() {
-        let row = |text, number| spans("> ", text).of_table_row(number);
+        let row = |text, number| spans("> ", text).with_number(number);
         let lines = || {
             vec![
                 spans("> ", &["above"]).with_number(0),

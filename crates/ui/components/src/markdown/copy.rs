@@ -33,17 +33,33 @@ pub(crate) struct LineCopy {
     pub(crate) item_prefix: String,
     /// `prefix` without a marker, for the lines that follow this one.
     pub(crate) continuation: String,
-    /// The language of the code block it is a line of. The lines of one block share it.
-    pub(crate) code: Option<Arc<str>>,
-    /// Where the source is inline code.
-    pub(crate) inline_code: Vec<Range<usize>>,
+    pub(crate) kind: LineKind,
     /// The inline styles of the source.
     pub(crate) runs: Runs,
-    /// The bytes of a heading's `#`s and their space, behind the marker.
-    pub(crate) heading: usize,
-    pub(crate) rule: bool,
     /// It ends in a line break, not only where the source wraps.
     pub(crate) hard_break: bool,
+}
+
+/// What a line's source is.
+#[derive(Default)]
+pub(crate) enum LineKind {
+    #[default]
+    Prose,
+    /// With the bytes of its `#`s and their space, behind the marker.
+    Heading(usize),
+    Rule,
+    /// A line of a code block, with its language. The lines of one block share it.
+    Code(Arc<str>),
+}
+
+impl LineCopy {
+    /// The language of the code block it is a line of.
+    fn code(&self) -> Option<&Arc<str>> {
+        match &self.kind {
+            LineKind::Code(language) => Some(language),
+            _ => None,
+        }
+    }
 }
 
 /// A line of a selection.
@@ -64,7 +80,8 @@ enum Format {
 }
 
 /// The words of the selected lines as they are drawn, behind their list and quote markers, and
-/// the selected cells of each table as [`table`] copies them. A selection of code alone, or within one piece of inline code, is only what it holds.
+/// the selected cells of each table as [`table`] copies them. A selection of code alone, or within one
+/// piece of inline code, is only what it holds.
 pub(crate) fn plain_text(lines: &[SelectedLine<'_>]) -> String {
     if let [line] = lines
         && line.is_inline_code()
@@ -79,7 +96,7 @@ pub(crate) fn plain_text(lines: &[SelectedLine<'_>]) -> String {
 pub(crate) fn markdown(lines: &[SelectedLine<'_>]) -> Option<String> {
     let formatted = lines.iter().any(|line| {
         line.prefixes()
-            .is_some_and(|copy| copy.code.is_none() && !line.body().1.is_empty())
+            .is_some_and(|copy| copy.code().is_none() && !line.body().1.is_empty())
     });
     if !formatted || matches!(lines, [line] if line.is_inline_code()) {
         return None;
@@ -91,7 +108,7 @@ pub(crate) fn markdown(lines: &[SelectedLine<'_>]) -> Option<String> {
 fn walk(lines: &[SelectedLine<'_>], format: Format) -> Option<String> {
     let marked = lines.iter().any(|line| {
         line.prefixes()
-            .is_some_and(|copy| copy.code.is_none() && !line.body().1.is_empty())
+            .is_some_and(|copy| copy.code().is_none() && !line.body().1.is_empty())
     });
     let mut out = String::new();
     // The fewest spaces in front of a marker so far, which every prefix loses.
@@ -185,7 +202,7 @@ fn walk(lines: &[SelectedLine<'_>], format: Format) -> Option<String> {
             }
             let prefix = dedent(prefix, indentation.unwrap_or_default());
             // A marker that opens a fence keeps its space.
-            let fenced = format == Format::Markdown && copy.code.is_some();
+            let fenced = format == Format::Markdown && copy.code().is_some();
             if body.is_empty() {
                 lead = if fenced {
                     prefix
@@ -218,12 +235,16 @@ fn walk(lines: &[SelectedLine<'_>], format: Format) -> Option<String> {
         }
         match line.copy {
             // Code, and what is drawn as typed, stays literal in a fence.
-            Some(CopyLine::Text(copy)) if copy.code.is_some() => {
-                let language = copy.code.as_ref();
+            Some(CopyLine::Text(
+                copy @ LineCopy {
+                    kind: LineKind::Code(language),
+                    ..
+                },
+            )) => {
                 let mut code = vec![&body[range]];
                 while let Some(next) = lines.next_if(|next| {
-                    let next = next.prefixes().and_then(|copy| copy.code.as_ref());
-                    matches!((language, next), (Some(a), Some(b)) if Arc::ptr_eq(a, b))
+                    let next = next.prefixes().and_then(LineCopy::code);
+                    next.is_some_and(|next| Arc::ptr_eq(language, next))
                 }) {
                     code.push(&next.body().0[next.body().1]);
                 }
@@ -232,7 +253,6 @@ fn walk(lines: &[SelectedLine<'_>], format: Format) -> Option<String> {
                 } else {
                     dedent(&copy.continuation, indentation.unwrap_or_default())
                 };
-                let language = language.map_or("", |language| language);
                 push_fence(&mut out, &lead, &continuation, language, &code.join("\n"));
             }
             None if !body.is_empty() => {
@@ -248,14 +268,18 @@ fn walk(lines: &[SelectedLine<'_>], format: Format) -> Option<String> {
             Some(CopyLine::Text(copy)) => {
                 out.push_str(&lead);
                 broken = copy.hard_break && range.end == body.len();
-                if copy.rule && range == (0..body.len()) {
+                if matches!(copy.kind, LineKind::Rule) && range == (0..body.len()) {
                     out.push_str("***");
                     continue;
                 }
                 let start = copy.marker + range.start;
                 let end = copy.marker + range.end;
                 // A heading's `#`s are markup, and stay as they are.
-                let words = (copy.marker + copy.heading).clamp(start, end);
+                let heading = match copy.kind {
+                    LineKind::Heading(bytes) => bytes,
+                    _ => 0,
+                };
+                let words = (copy.marker + heading).clamp(start, end);
                 out.push_str(&line.source[start..words]);
                 let inline = rebuild::inline(line.source, &copy.runs, words..end, false);
                 if words == start {
@@ -317,9 +341,9 @@ impl<'a> SelectedLine<'a> {
         let Range { start, end } = self.range;
         start < end
             && copy
-                .inline_code
+                .runs
                 .iter()
-                .any(|code| code.start <= start && end <= code.end)
+                .any(|(run, marks)| marks.code && run.start <= start && end <= run.end)
     }
 }
 

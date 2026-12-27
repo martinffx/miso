@@ -37,7 +37,7 @@ fn copy(lines: &[LogicalLine], range: Range<usize>) -> String {
                 newlines: usize::from(!selected.is_empty()),
                 source,
                 range: range.start.saturating_sub(start)..range.end.min(end) - start,
-                copy: line.copy.as_ref(),
+                copy: line.copy.as_deref(),
             });
         }
         start = end + 1;
@@ -230,4 +230,48 @@ fn rules_and_padding_alone_copy_nothing() {
     let lines = lines(TABLE, 80);
     let gap = drawn(&lines).find("Status").unwrap();
     assert_eq!(copy(&lines, gap - 2..gap), "");
+}
+
+#[test]
+fn a_word_with_no_width_after_a_dropped_space_draws_and_copies() {
+    for (source, width) in [
+        ("| h |\n|---|\n| abc \u{200b} ééé |", 7),
+        ("| abc &#8203; def |\n|---|", 7),
+        ("| h |\n|---|\n| 中文中 \u{2060} 中文 |", 10),
+    ] {
+        all_at(source, width);
+    }
+}
+
+/// Cells that wrap awkwardly: characters with no width, marks, wide characters and joined emoji.
+const AWKWARD: [&str; 8] = [
+    "abc \u{200b} ééé",
+    "中文中 \u{2060} 中文",
+    "e\u{301}e\u{301}e\u{301} a\u{301} \u{301} x",
+    "\u{26a0}\u{fe0f} 1\u{fe0f}\u{20e3} ⚠**\u{fe0f}**",
+    "👨\u{200d}👩\u{200d}👧 👨**\u{200d}👩** family",
+    "ab \u{200b}\u{200b} \u{2060} cd &#32; `x \u{200b} y`",
+    "\u{200b}",
+    "averyveryverylongword \u{200b}and more words after it",
+];
+
+#[test]
+fn awkward_cells_copy_the_same_at_every_width() {
+    for (index, cell) in AWKWARD.iter().enumerate() {
+        let next = AWKWARD[(index + 1) % AWKWARD.len()];
+        for source in [
+            format!("| h |\n|---|\n| {cell} |\n| {next} |"),
+            format!("| {cell} | b |\n|---|---|\n| {next} | {cell} |\n| abcdefghijklmno | {next} |"),
+        ] {
+            let wide = all_at(&source, 0);
+            for width in 1..=40 {
+                let lines = lines(&source, width);
+                for line in &lines {
+                    line.rows(width);
+                }
+                let copied = copy(&lines, 0..drawn(&lines).len());
+                assert_eq!(copied, wide, "{width}: {source:?}");
+            }
+        }
+    }
 }

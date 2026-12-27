@@ -507,3 +507,18 @@ fn text_that_changes_after_a_step_keeps_the_matches_it_still_holds() {
     replace(&mut finding.session, "a needle", "a thread");
     assert!(finding.lit().is_empty(), "{:?}", finding.lit());
 }
+
+#[test]
+fn a_width_that_redraws_a_table_keeps_the_current_match_on_its_line() {
+    let source = "| Name | Owner |\n|---|---|\n| alpha | ann |\n| beta | bob |\n\nthe name below";
+    let mut finding = Finding::new("name", vec![answer(source)]);
+    finding.finish();
+    // The header, and the prose under the table.
+    assert_eq!(finding.count(), (Some(2), 2));
+
+    // Records repeat the header as a label on each row.
+    finding.view.width = 14;
+    finding.finish();
+
+    assert_eq!(finding.count(), (Some(3), 3));
+}

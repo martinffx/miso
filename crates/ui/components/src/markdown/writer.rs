@@ -9,7 +9,7 @@
 
 mod lines;
 
-use super::copy::Marks;
+use super::copy::{LineKind, Marks};
 use super::html::web_destination;
 use super::table::{Part, Table};
 use super::{HighlightCache, without_comments};
@@ -143,7 +143,7 @@ impl<'t> Writer<'t> {
                     self.start_block();
                     self.blank();
                     self.text("———", self.style());
-                    self.open_line(Wrap::Word).copy.rule = true;
+                    self.open_line(Wrap::Word).copy.kind = LineKind::Rule;
                     self.flush();
                     self.needs_blank = true;
                 }
@@ -295,7 +295,7 @@ impl<'t> Writer<'t> {
         self.push_style(self.theme.markdown.headings[level as usize - 1]);
         let marker = format!("{} ", "#".repeat(level as usize));
         self.text(&marker, self.style());
-        self.open_line(Wrap::Word).copy.heading = marker.len();
+        self.open_line(Wrap::Word).copy.kind = LineKind::Heading(marker.len());
     }
 
     fn start_item(&mut self) {
@@ -359,14 +359,14 @@ impl<'t> Writer<'t> {
 
     fn end_code_block(&mut self, info: Option<&str>, code: &str) {
         let style = self.style().patch(self.theme.pre_text);
-        // The first word of a fence names its language.
-        let language: Arc<str> = info
-            .unwrap_or_default()
-            .split([' ', ',', '\t'])
-            .next()
-            .unwrap_or_default()
-            .replace('`', "")
-            .into();
+        // The first word of a fence names its language. The fence is not drawn, so a word holding
+        // more than a language's name can is not copied from it.
+        let word = info.unwrap_or_default().split([' ', ',', '\t']).next();
+        let named = |word: &&str| {
+            word.chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "+-#._".contains(ch))
+        };
+        let language: Arc<str> = word.filter(named).unwrap_or_default().into();
         let theme = self.theme.markdown.code_theme;
         let lines = self.code.highlight(code, info.unwrap_or_default(), theme);
         let plain = || {
@@ -376,7 +376,7 @@ impl<'t> Writer<'t> {
         for spans in lines.unwrap_or_else(plain) {
             let spans = spans.into_iter();
             let line = self.open_line(Wrap::Character);
-            line.copy.code = Some(Arc::clone(&language));
+            line.copy.kind = LineKind::Code(Arc::clone(&language));
             line.text
                 .extend(spans.map(|span| Span::styled(span.content, style.patch(span.style))));
             self.flush();

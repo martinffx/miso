@@ -34,6 +34,9 @@ pub struct Search {
     current: Option<(EntryKey, usize)>,
     /// The width of the view last stepped over.
     width: u16,
+    /// The current match before another width drew its entry's text anew, until it is chosen
+    /// again: its line's number, and its place among that line's matches.
+    moved: Option<(EntryKey, usize, usize)>,
 }
 
 impl Search {
@@ -92,6 +95,7 @@ impl Search {
     }
 
     fn walk(&mut self, newer: bool) {
+        self.moved = None;
         let Some((index, nth)) = self.place() else {
             return;
         };
@@ -212,6 +216,16 @@ impl Search {
         if unchanged {
             return;
         }
+        // A table is drawn anew at another width, so a match's place in the entry may name
+        // other text there; its line's number does not change.
+        if old_width != width && self.moved.is_none() {
+            self.moved = self.place().map(|(index, nth)| {
+                let entry = &self.entries[index];
+                let line = entry.line(nth);
+                let of_line = (0..nth).filter(|&at| entry.line(at) == line).count();
+                (entry.key, line, of_line)
+            });
+        }
         let mut old: HashMap<EntryKey, Searched> = std::mem::take(&mut self.entries)
             .into_iter()
             .map(|searched| (searched.key, searched))
@@ -253,6 +267,13 @@ impl Search {
             if !entry.finished() {
                 return false;
             }
+            if let Some((moved, line, of_line)) = self.moved.take()
+                && moved == key
+                && let Some(nth) = entry.nearest(line, of_line)
+            {
+                self.current = Some((key, nth));
+                return false;
+            }
             if let Some(last) = entry.matches.len().checked_sub(1) {
                 self.current = Some((key, nth.min(last)));
                 return nth > last;
@@ -284,6 +305,22 @@ impl Searched {
         self.scanned == source(&self.layout).len()
     }
 
+    /// The number of the line of the `nth` match.
+    fn line(&self, nth: usize) -> usize {
+        self.layout.number_at(self.matches[nth].start)
+    }
+
+    /// The `of_line`th match, or the last, of those on the lines nearest to the one numbered
+    /// `line`.
+    fn nearest(&self, line: usize, of_line: usize) -> Option<usize> {
+        let away = |nth: &usize| self.line(*nth).abs_diff(line);
+        let least = (0..self.matches.len()).map(|nth| away(&nth)).min()?;
+        (0..self.matches.len())
+            .filter(|nth| away(nth) == least)
+            .take(of_line + 1)
+            .last()
+    }
+
     /// Whether the match at `range` still reads the same in `layout`, which text streamed since
     /// the step may have replaced.
     fn holds(&self, layout: &Arc<TextLayout>, range: &Range<usize>) -> bool {
@@ -298,7 +335,8 @@ impl Searched {
             return;
         }
         let (old, new) = (source(&self.layout), source(layout));
-        // Another width or theme gives equal text, which this compares far faster than bytes.
+        // A theme, and a width for all but tables, gives equal text, which this compares far faster
+        // than bytes.
         if old != new {
             let same = old
                 .bytes()

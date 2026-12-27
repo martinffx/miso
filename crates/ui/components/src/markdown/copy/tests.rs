@@ -30,7 +30,7 @@ fn copy(lines: &[LogicalLine], range: Range<usize>) -> String {
                 newlines: usize::from(!selected.is_empty()),
                 source,
                 range: range.start.saturating_sub(start)..range.end.min(end) - start,
-                copy: line.copy.as_ref(),
+                copy: line.copy.as_deref(),
             });
         }
         start = end + 1;

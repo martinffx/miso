@@ -516,3 +516,9 @@ fn a_huge_token_column_gives_up_its_width_at_once() {
     assert_eq!(column_widths(&columns, 24), Some(vec![16, 8]));
     assert_eq!(column_widths(&columns, 5), None);
 }
+
+#[test]
+fn a_label_split_by_styles_is_measured_as_it_is_drawn() {
+    let source = "| ⚠**\u{fe0f}** | b |\n|---|---|\n| abcdefghijklmno | abcdefghijklmno |\n";
+    assert!(!is_grid(&drawn(source, 20)));
+}
