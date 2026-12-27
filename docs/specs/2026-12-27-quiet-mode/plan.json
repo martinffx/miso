@@ -1,0 +1,563 @@
+{
+  "feature": "quiet-mode",
+  "spec": "docs/specs/2026-12-27-quiet-mode/design.md",
+  "goal": "Let users summarise Agent work, choose their starting Verbosity and inspect individual groups and calls in Fullscreen Mode.",
+  "preserved_behavior": [
+    "Normal remains the default with existing repeated-call folding. Verbose retains existing card bodies.",
+    "Agent Rows, User Turns, User Shell Calls, answered questions and Delegated Results keep their existing presentation.",
+    "Scrollback preserves commit boundaries and its normal/verbose toggle.",
+    "Selection, clipboard gestures and custom verbose.toggle bindings keep working.",
+    "Session data, Session Logs and miso acp keep their existing contracts."
+  ],
+  "delivery": [
+    {
+      "branch": "feat/verbose-quite",
+      "base": "main",
+      "tasks": [
+        "T1",
+        "T2",
+        "T3",
+        "T4",
+        "T5",
+        "T6",
+        "T7",
+        "T8"
+      ]
+    }
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Choose the detail level",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Cycle through three levels",
+          "depends_on": [],
+          "inputs": [
+            "US-3 and ADR-0024",
+            "Existing Quiet means normal. The Composer dispatches ToggleVerbosity during find too."
+          ],
+          "description": "Make Verbosity a serializable three-level choice with config names and Normal as default. Rename old Quiet references, including Agent Rows, card flags and fixtures, to Normal. Add UiAction::Verbosity and cycle quiet → normal → verbose → quiet from the effective level. Scrollback selects normal for quiet. Keep verbose.toggle and Ctrl+O, updating help.",
+          "files": {
+            "reuse": [
+              "crates/ui/views/src/composer.rs",
+              "crates/ui/app/src/realm/stream_section/section.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/core/src/view_state.rs",
+              "crates/core/src/keymap/action.rs",
+              "crates/ui/app/src/realm/run/tests/fixtures.rs",
+              "crates/ui/app/src/realm/run/tests/fullscreen.rs",
+              "crates/ui/app/src/realm/run/tests/fullscreen/find.rs",
+              "crates/ui/app/src/realm/run/tests/stream_replanning.rs",
+              "crates/ui/app/src/realm/run/tests/verbose_mode.rs",
+              "crates/ui/app/src/realm/stream_section/section/clock_tests.rs",
+              "crates/ui/app/src/realm/stream_section/section/toggle_tests.rs",
+              "crates/ui/components/src/agent_rows.rs",
+              "crates/ui/components/src/projection/block.rs",
+              "crates/ui/components/src/projection/commit.rs",
+              "crates/ui/components/src/projection/item.rs",
+              "crates/ui/components/src/projection/render.rs",
+              "crates/ui/components/src/projection/tests/item_cards_and_blocks.rs",
+              "crates/ui/components/src/projection/tests/logical_lines.rs",
+              "crates/ui/components/src/projection/tests/repeated_calls.rs",
+              "crates/ui/components/src/projection/tests/shell_tail.rs",
+              "crates/ui/components/src/projection/tests/streaming_stability_and_card_rendering.rs",
+              "crates/ui/components/src/projection/tests/verbosity.rs",
+              "crates/ui/components/src/tool_progress.rs",
+              "crates/ui/components/src/transcript/tests.rs",
+              "crates/ui/components/src/transcript/tests/search.rs",
+              "crates/ui/store/src/ui.rs",
+              "crates/ui/store/src/ui/tests.rs",
+              "crates/ui/views/src/composer/tests/key_mapping.rs",
+              "crates/ui/components/src/projection/runs.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "Verbosity",
+              "gains": "Level spellings, values and default",
+              "why_here": "Config, the prompt and the UI Store share one typed choice."
+            },
+            {
+              "module": "UI Store",
+              "gains": "Starting level and display-aware cycle",
+              "why_here": "The store owns the current level and mode for both renderers."
+            },
+            {
+              "module": "Keymap action",
+              "gains": "Three-level description",
+              "why_here": "The action registry owns key help and preserves remaps."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Drive the store from each level in both modes and exercise remapped Ctrl+O while finding.",
+              "Run existing projection, Agent Row and Scrollback repeat and commit tests with the old detail level renamed."
+            ],
+            "acceptance": [
+              "An unconfigured launch uses normal. Scrollback alternates normal and verbose on every press.",
+              "Normal and verbose output, running Subagent detail and commit boundaries match prior expectations."
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Save the starting level",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "US-2, client protocol compatibility and the fullscreen setting",
+            "The General tab displays saved values and reports save errors by SettingKey."
+          ],
+          "description": "Carry verbosity through RawConfig, Config, SavedDefaults, Setting and SettingKey. Default an omitted value to normal. Save through the comment-preserving editor, treat the setting as restart-only and document older peers beside MIN_SUPPORTED. Add the General row and all three choices, keeping new prompt tests in their own file.",
+          "files": {
+            "reuse": [
+              "crates/ui/views/src/config_prompt/rows.rs",
+              "crates/agent/loop/src/config_owner.rs"
+            ],
+            "create": [
+              "crates/ui/views/src/config_prompt/tests/verbosity.rs"
+            ],
+            "modify": [
+              "crates/core/src/config.rs",
+              "crates/core/src/config/settings.rs",
+              "crates/core/src/config/edit.rs",
+              "crates/core/src/config/tests/config_state.rs",
+              "crates/core/src/config/tests/startup.rs",
+              "crates/core/src/config/tests/loading.rs",
+              "crates/core/src/config/tests/editing.rs",
+              "crates/core/src/config/tests/limits_and_defaults.rs",
+              "crates/agent/loop/src/agent_loop/active_choice.rs",
+              "crates/daemon/client/src/protocol.rs",
+              "crates/ui/store/src/agent/remote/tests.rs",
+              "crates/ui/views/src/config_prompt.rs",
+              "crates/ui/views/src/config_prompt/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "Config, settings and edit",
+              "gains": "A typed start preference, saved value, setting and key",
+              "why_here": "The loader owns validation, settings define the shared wire contract and the editor owns TOML changes."
+            },
+            {
+              "module": "Active choice",
+              "gains": "Saved-only handling for verbosity",
+              "why_here": "The exhaustive setting match determines which saves affect the current Session."
+            },
+            {
+              "module": "Config Prompt",
+              "gains": "General tab row, choices and error routing",
+              "why_here": "This view owns the existing General choices and focus. Its 980-line test file registers a separate test module."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Load all three spellings and missing, invalid and wrong-type values. Round-trip a commented file and older Daemon defaults without verbosity.",
+              "Navigate the row at narrow widths, choose each value and check the emitted setting and save-error focus."
+            ],
+            "acceptance": [
+              "Invalid input names quiet, normal and verbose. Missing config or wire values select normal.",
+              "Saving preserves comments. A save or /reload leaves current detail alone. Keep files under 1000 lines."
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Override verbosity at launch",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "US-2 and the yolo launch path",
+            "The Client reads local Config and passes StartupSelectionMetadata to the UI."
+          ],
+          "description": "Accept mutually exclusive --quiet and --verbose for Run, Continue and Resume alongside --yolo. Resolve the optional choice through Launch::Client and ClientInputs into startup metadata. Dispatch the resolved level once at UI construction. Explain the Fullscreen requirement for quiet in help.",
+          "files": {
+            "reuse": [
+              "crates/ui/store/src/ui.rs"
+            ],
+            "create": [],
+            "modify": [
+              "src/cli.rs",
+              "src/main.rs",
+              "src/app.rs",
+              "src/app/remote.rs",
+              "src/app/remote/tests.rs",
+              "crates/ui/views/src/startup.rs",
+              "crates/ui/app/src/realm/run.rs",
+              "crates/ui/app/src/realm/run/build.rs",
+              "crates/ui/app/src/realm/run/tests/runtime_lifecycle.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Launch options",
+              "requirement": "Share yolo and one optional typed verbosity across interactive launches.",
+              "consumers": [
+                "Run",
+                "Continue",
+                "Resume"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "CLI and Launch::Client",
+              "gains": "Parse and carry a one-launch override",
+              "why_here": "The existing parser owns conflicts and the client branch alone consumes these options."
+            },
+            {
+              "module": "ClientInputs and StartupSelectionMetadata",
+              "gains": "Resolve the starting level from the override and client config",
+              "why_here": "Client startup already combines local display settings with Session metadata before building the UI."
+            },
+            {
+              "module": "Realm run builder",
+              "gains": "Initial level dispatch",
+              "why_here": "The builder sets initial UI Store facts before the first frame."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Parse each flag alone, with --continue, --resume and --yolo, against its opposite and on both sides of subcommands.",
+              "Check each override against a conflicting config, config alone and neither through startup."
+            ],
+            "acceptance": [
+              "Launch flags take precedence over config, which defaults to normal. Flags never save.",
+              "CLI help explains quiet in Fullscreen Mode. Conflicts fail before starting a Client."
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Summarise work in quiet",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Render Work Groups and preserve reading position",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "US-1, US-3 and ADR-0024",
+            "Projected cards can omit empty completed thoughts and collapse different statuses into one colour. EntryKey identifies the first Item."
+          ],
+          "description": "Group alternating thoughts and calls in the quiet Transcript path of turn_blocks before line rendering. Use typed times and outcomes. End groups at answers, answered questions and turn boundaries. Draw a single compact entry with optional duration, individual call count before folding, and a named line for each failure, denial, cancellation or interruption. Give summaries distinct keys and covered Items for held positions across levels.",
+          "files": {
+            "reuse": [
+              "crates/ui/components/src/projection/runs.rs",
+              "crates/ui/components/src/projection/tool_input.rs",
+              "crates/ui/components/src/thinking_indicator.rs",
+              "crates/core/src/types/assistant_turn.rs"
+            ],
+            "create": [
+              "crates/ui/components/src/projection/work_group.rs",
+              "crates/ui/components/src/transcript/tests/work_group.rs"
+            ],
+            "modify": [
+              "crates/ui/components/src/projection.rs",
+              "crates/ui/components/src/projection/commit.rs",
+              "crates/ui/components/src/projection/item.rs",
+              "crates/ui/components/src/projection/block.rs",
+              "crates/core/src/view_state.rs",
+              "crates/ui/components/src/transcript/cache.rs",
+              "crates/ui/components/src/transcript/position.rs",
+              "crates/ui/components/src/transcript/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Work Group projection",
+              "requirement": "Summarise the work between answers in one Assistant Turn.",
+              "consumers": [
+                "Transcript turn_blocks"
+              ]
+            },
+            {
+              "name": "Work Group EntryKey and covered Items",
+              "requirement": "Distinguish a summary from its first member and resolve hidden anchors.",
+              "consumers": [
+                "Transcript cache",
+                "Transcript position lookup"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "Projection item and block",
+              "gains": "Retain typed source timing and outcomes for summaries",
+              "why_here": "This boundary still knows about omitted reasoning and original statuses before badge formatting."
+            },
+            {
+              "module": "Projection commit",
+              "gains": "Choose quiet grouping for Transcript turns",
+              "why_here": "turn_blocks is where the Transcript diverges from shared Scrollback rendering."
+            },
+            {
+              "module": "Transcript cache and position",
+              "gains": "Carry group coverage and resolve anchors in either direction",
+              "why_here": "Layout owns entry placement and row lookup across redraws."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Draw Sessions with alternating thoughts and calls, timed empty thoughts, absent timestamps, thought-only and call-only groups, one call, repeated calls with mixed outcomes and pending approvals.",
+              "Exercise answer and question boundaries, steering, User Shell Calls and Delegated Results at narrow and wide widths. Change level while holding a middle member in a long turn."
+            ],
+            "acceptance": [
+              "Summary lines are contiguous. Completed thoughts show + Thought with duration when known. Counts use 1 tool called or N tools called and identify each unsuccessful call.",
+              "A held view stays on the same work through grouping and unfolding. Shared Scrollback commit tests pass."
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Advance live thinking duration",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "US-1 and ADR-0013",
+            "Transcript pane running-thought memo, UI frame clock and CachedTurn reuse"
+          ],
+          "description": "Pass whole seconds to quiet Work Groups only while reasoning runs. Add a thinking clock separate from shell time to TranscriptProps and the relevant cached turn. Sum completed thinking intervals and the active interval. Keep the existing animation tick for visible animated content.",
+          "files": {
+            "reuse": [
+              "crates/ui/components/src/agent_header.rs",
+              "crates/ui/store/src/ui.rs",
+              "crates/ui/components/src/thinking_indicator.rs",
+              "crates/core/src/turn.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/ui/views/src/transcript.rs",
+              "crates/ui/components/src/transcript/cache.rs",
+              "crates/ui/components/src/projection/work_group.rs",
+              "crates/ui/components/src/projection/commit.rs",
+              "crates/ui/components/src/transcript/tests.rs",
+              "crates/ui/components/src/transcript/tests/work_group.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "Transcript View",
+              "gains": "Select live seconds for quiet reasoning",
+              "why_here": "The pane already memoizes reasoning activity and selects time for root and Subagent views."
+            },
+            {
+              "module": "Transcript cache",
+              "gains": "Compare thought time in props and the running turn",
+              "why_here": "The outer memo and per-turn layout each decide whether time affects drawn rows."
+            },
+            {
+              "module": "Work Group projection",
+              "gains": "Account for active thinking time",
+              "why_here": "It owns group totals and the running label."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Advance a controlled clock during a group with recorded and running thoughts. Finish the thought and advance again.",
+              "Compare repeated frames and reused completed layouts across second boundaries. Exercise a Subagent with a running shell."
+            ],
+            "acceptance": [
+              "Thinking… counts total thinking time in whole seconds and stops at completion. Idle frames reuse layouts. Subagent shells keep their existing timer behaviour."
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Inspect individual groups and calls",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Render opened groups, calls and repeated runs",
+          "depends_on": [
+            "T5"
+          ],
+          "inputs": [
+            "US-4 and the existing Repeat markers",
+            "A group and its first call can share an ItemId. The last call owns a folded run."
+          ],
+          "description": "Keep typed open sets in the Transcript panes and include them in TranscriptProps and cache reuse. Append normal members under open quiet summaries. Show verbose input and output for individually opened calls and every member of an opened run. Associate summary rows and eligible headers with their targets. Keep bodies and cards with no hidden detail inert.",
+          "files": {
+            "reuse": [
+              "crates/ui/components/src/projection/runs.rs",
+              "crates/ui/components/src/transcript/search.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/ui/views/src/transcript.rs",
+              "crates/ui/components/src/projection.rs",
+              "crates/ui/components/src/projection/work_group.rs",
+              "crates/ui/components/src/projection/commit.rs",
+              "crates/ui/components/src/projection/render.rs",
+              "crates/ui/components/src/transcript/cache.rs",
+              "crates/ui/components/src/transcript/position.rs",
+              "crates/ui/components/src/transcript/tests.rs",
+              "crates/ui/components/src/transcript/tests/work_group.rs",
+              "crates/ui/components/src/transcript/tests/search.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Opened::Group(ItemId) and Opened::Call(ItemId)",
+              "requirement": "Distinguish a summary from its first call and identify folded runs by their last call.",
+              "consumers": [
+                "Transcript panes",
+                "Transcript cache",
+                "Work Group projection",
+                "Call header targets"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "Transcript pane",
+              "gains": "Own its open set",
+              "why_here": "Only this pane needs local expansion state for display and exit rows."
+            },
+            {
+              "module": "Transcript cache and position",
+              "gains": "Track open inputs and expose row targets",
+              "why_here": "The layout knows which headers, summary lines and bodies occupy each row."
+            },
+            {
+              "module": "Work Group projection and card renderer",
+              "gains": "Draw local detail in quiet and normal",
+              "why_here": "The projection owns group membership and the renderer knows the available card detail and repeat status."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Render a group starting with a call, nested calls, folded and unfolded runs, empty cards, independent panes and unchanged open sets.",
+              "Search before and after opening a group. Verify only drawn text matches."
+            ],
+            "acceptance": [
+              "Open groups keep their summary and show normal contents. Each expanded run shows all calls and any header closes the run. Only eligible rows expose click targets."
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Toggle detail without losing the reader’s place",
+          "depends_on": [
+            "T6"
+          ],
+          "inputs": [
+            "US-4 and mouse_selection.rs release",
+            "The last drawn layout maps pointer rows. Pane hold and Follow Control already distinguish a deliberate hold at the end."
+          ],
+          "description": "Toggle on plain Fullscreen clicks in the last drawn layout. Hold the clicked line under the pointer when opening, even if all rows fit. Reuse follow-at-end after closing. Reset both panes on level changes and each affected pane on Session replacement. Preserve clipboard gestures and click counts.",
+          "files": {
+            "reuse": [
+              "crates/ui/components/src/transcript/selection.rs",
+              "crates/ui/store/src/ui.rs"
+            ],
+            "create": [
+              "crates/ui/views/src/transcript/tests/verbosity.rs"
+            ],
+            "modify": [
+              "crates/ui/views/src/transcript/mouse_selection.rs",
+              "crates/ui/views/src/transcript.rs",
+              "crates/ui/views/src/transcript/tests.rs",
+              "crates/ui/components/src/transcript/position.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "Transcript mouse selection",
+              "gains": "Use a plain release for expandable rows",
+              "why_here": "The gesture owner distinguishes clicks from drags, wheel movement and word selection."
+            },
+            {
+              "module": "Transcript View",
+              "gains": "Hold the pointer row and clear stale expansions",
+              "why_here": "It owns both panes, last drawn props, Session identity and follow rules."
+            },
+            {
+              "module": "Transcript position",
+              "gains": "Identify the target at a viewport row",
+              "why_here": "Only the layout can relate the held position and wrapped rows to drawn entries."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Send clicks to every closed summary row including failures, nested headers, folded runs and their expanded headers. Check body, empty card and verbose clicks.",
+              "Exercise short and long views, a drag, double click, wheel during a press and release outside. Switch panes and Sessions, then cycle Ctrl+O while the root is hidden."
+            ],
+            "acceptance": [
+              "Opening holds the clicked row under the pointer and shows the Follow Control. Closing at the bottom follows again.",
+              "Dragging copies, double click toggles once and selects a word, interrupted gestures do nothing and stale expansions stay cleared."
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Verify integration and document usage",
+          "depends_on": [
+            "T3",
+            "T7"
+          ],
+          "inputs": [
+            "US-1 through US-4",
+            "Runtime harness, exit flush, Scrollback tests and UI glossary"
+          ],
+          "description": "Exercise startup, timer, expansion, visible search and exit through the existing harness. Document flags, setting, precedence, restart, Ctrl+O, pointer actions, selection, find and Scrollback fallback. Update Verbosity, Work Group, ItemCard and Transcript terminology.",
+          "files": {
+            "reuse": [
+              "crates/ui/app/src/realm/run/tests/harness.rs",
+              "crates/ui/app/src/realm/run/tests/fixtures.rs",
+              "crates/ui/app/src/realm/stream_section/section/toggle_tests.rs"
+            ],
+            "create": [
+              "crates/ui/app/src/realm/run/tests/fullscreen/verbosity.rs"
+            ],
+            "modify": [
+              "crates/ui/app/src/realm/run/tests/fullscreen.rs",
+              "crates/ui/app/src/realm/run/tests/fullscreen/find.rs",
+              "crates/ui/app/src/realm/run/tests/fullscreen/exit_flush.rs",
+              "crates/ui/app/src/realm/run/tests/scrollback.rs",
+              "crates/ui/CONTEXT.md",
+              "docs/usage.md",
+              "README.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Drive startup through first frame, advance time and compare idle frames. Search closed and opened text, then flush the root while a child is viewed.",
+              "Verify quiet matches normal in Scrollback and existing commit boundaries hold. Run make lint and make test."
+            ],
+            "acceptance": [
+              "flush_on_exit reproduces root detail including local expansions. Search matches visible text only. Unchanged frames reuse layout.",
+              "Usage, help, README and glossary agree. Workspace lint and tests pass."
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
