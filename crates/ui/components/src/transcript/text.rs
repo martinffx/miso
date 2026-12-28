@@ -13,12 +13,17 @@
 //! that number. A table row is drawn in other lines there, so a `Place` inside one holds its width.
 
 use crate::markdown::copy::{CopyLine, SelectedLine};
-use crate::projection::{LogicalLine, is_plain};
+use crate::projection::LogicalLine;
 use ratatui::text::Line;
 use std::ops::Range;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+
+/// Whether each byte of `text` is a character of one cell.
+fn is_plain(text: &str) -> bool {
+    text.bytes().all(|byte| matches!(byte, b' '..=b'~'))
+}
 
 /// Logical lines wrapped to one width. A copy shares its rows, so copying costs little.
 #[derive(Clone)]

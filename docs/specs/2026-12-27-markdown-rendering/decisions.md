@@ -97,6 +97,7 @@ Left as they are:
 ## 120 fps
 
 - **An answer is laid out whole only when the parser finds a link definition in it, not whenever it holds `]:`:** Code such as `x[1]:` is common and would lose the reuse. An unfinished definition is always in the part that is drawn again.
+- **A resize may take two frames:** It lays the whole answer out again, 8.4 ms for 2,000 lines.
 - **Tool cards are not kept between updates:** A turn with 100 finished cards fits the budget without it.
 - **Codex's fast path for an open code fence is left out:** An open 64 KB block fits without it.
 - **Source:** measured on `feat/120fps`

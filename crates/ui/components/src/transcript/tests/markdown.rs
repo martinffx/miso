@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::transcript::search::Search;
+use crate::transcript::selection::{Selection, SelectionUnit};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::widgets::{Paragraph, Widget};
@@ -334,5 +335,52 @@ fn a_mark_in_another_style_than_its_letter_is_drawn() {
         let drawn = on_screen(source);
 
         assert!(drawn.contains(expected), "{source:?}: {drawn:?}");
+    }
+}
+
+#[test]
+fn an_answer_shows_and_copies_no_control_character() {
+    // A title change, a colour, and bare control characters of both ranges.
+    let bad = "\u{1b}]0;t\u{7}\u{1b}[31m\u{1}\u{9b}";
+    let source = format!(
+        "prose {bad}end `inline {bad}code`\n\n```text\nfence {bad}end\n```\n\n\
+         <div>\nhtml {bad}end\n</div>\n\n| a |\n|---|\n| cell {bad}end |\n"
+    );
+    let assert_clean = |view: &mut View, session: &Session| {
+        let clean = |text: &str| !text.chars().any(|c| c.is_control() && c != '\n');
+        let props = view.props(session);
+        let rows = view.cache.lay_out(props).rows(Position::Latest, u16::MAX);
+        for row in &rows {
+            assert!(clean(&row.to_string()), "{row:?}");
+        }
+        let pinned = view.props(session);
+        let (top, height) = (Position::Latest, u16::MAX);
+        let unit = SelectionUnit::Character;
+        let selection = Selection::start(&mut view.cache, pinned, top, height, (0, 0), unit);
+        let mut selection = selection?;
+        let last = (rows.len() as u16 - 1, view.width - 1);
+        selection.extend(&mut view.cache, top, height, last);
+        let copied = selection.copied(&mut view.cache)?;
+        assert!(clean(&copied.text), "{copied:?}");
+        assert!(copied.markdown.as_deref().is_none_or(clean), "{copied:?}");
+        Some(copied)
+    };
+
+    let session = session_of(vec![answer(&source)]);
+    let copied = assert_clean(&mut View::new(u16::MAX), &session).expect("a copy");
+    let markdown = copied.markdown.expect("Markdown");
+    for word in ["prose", "inline", "fence", "html", "cell"] {
+        assert!(copied.text.contains(word), "{word}: {}", copied.text);
+        assert!(markdown.contains(word), "{word}: {markdown}");
+    }
+
+    let chars: Vec<char> = source.chars().collect();
+    for length in [1, 3, 7] {
+        let mut session = session_of(vec![assistant(TurnStatus::Streaming, vec![says("")])]);
+        let mut view = View::new(u16::MAX);
+        for piece in chars.chunks(length) {
+            append_text(&mut session, 0, 0, &piece.iter().collect::<String>());
+            assert_clean(&mut view, &session);
+        }
     }
 }

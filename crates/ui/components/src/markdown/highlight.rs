@@ -43,7 +43,7 @@ type Spans = Vec<Span<'static>>;
 /// the theme changes.
 #[derive(Default)]
 pub(crate) struct HighlightCache {
-    /// From before the last sweep.
+    /// From earlier passes.
     kept: Vec<Block>,
     /// Asked for since.
     used: Vec<Block>,
@@ -134,15 +134,12 @@ impl HighlightCache {
         Some(block)
     }
 
-    /// Ends a pass that asked for a part of the blocks: all are kept, and may be built on. One that
-    /// a later block begins with is built on too, and then coloured again when next asked for.
+    /// Ends a pass: every block is kept, asked for or not, and may be built on. One that a later
+    /// block begins with is built on too, and then coloured again when next asked for. A block that
+    /// grows replaces itself, but a rewritten answer may leave its old colours until the turn or
+    /// theme goes.
     pub(crate) fn keep(&mut self) {
         self.kept.append(&mut self.used);
-    }
-
-    /// Drops the blocks that nothing asked for since the last sweep.
-    pub(crate) fn sweep(&mut self) {
-        self.kept = std::mem::take(&mut self.used);
     }
 }
 

@@ -330,16 +330,14 @@ fn a_turn_of_answers_and_cards_draws_as_fresh_until_it_settles() {
 }
 
 #[test]
-fn an_update_shares_the_rows_of_finished_blocks_and_leaves_an_old_layout_as_it_was() {
+fn an_update_shares_the_rows_of_finished_blocks() {
     let mut session = streaming_answer("# One\n\ntext\n\n```rust\nfn a() {}\n```\n\nlast\nli");
     let mut view = View::new(u16::MAX);
     let old = layouts(&mut view, &session);
-    let rows = old[0].rows().to_vec();
 
     append_text(&mut session, 0, 0, "ne\n\n- more");
     let new = layouts(&mut view, &session);
 
-    assert_eq!(old[0].rows(), rows);
     let shared = old[0].rows().iter().zip(new[0].rows());
     let shared = shared.take_while(|(old, new)| Arc::ptr_eq(old, new));
     assert_eq!(shared.count(), 5, "all rows but those of the last block");

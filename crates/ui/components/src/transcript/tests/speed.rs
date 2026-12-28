@@ -5,7 +5,7 @@ use crate::markdown::HighlightCache;
 use std::fmt::Write;
 use std::time::{Duration, Instant};
 
-const FRAME: Duration = Duration::from_millis(16);
+const FRAME: Duration = Duration::from_nanos(8_333_333);
 /// What one update may take of a frame at 120 fps.
 const UPDATE: Duration = Duration::from_millis(3);
 const UPDATES: usize = 200;
@@ -134,8 +134,9 @@ fn one_streaming_update_fits_a_frame() {
     );
     if !cfg!(debug_assertions) {
         assert!(p95 < UPDATE, "p95 {p95:?} misses {UPDATE:?}");
-        // It colours no code again, though the updates did not ask for the finished blocks'.
-        assert!(resize < FRAME, "width change {resize:?} misses {FRAME:?}");
+        // All of it is laid out again, which may cost a second frame, but no code is coloured
+        // again, though the updates did not ask for the finished blocks'.
+        assert!(resize < FRAME * 2, "width change {resize:?}");
     }
 }
 
@@ -146,12 +147,6 @@ fn prose(lines: usize) -> String {
             let end = if line % 5 == 4 { "\n\n" } else { "\n" };
             format!("Line {line} says that the **cache** keeps `every` finished turn.{end}")
         })
-        .collect()
-}
-
-fn list(items: usize) -> String {
-    (0..items)
-        .map(|item| format!("- item {item} has some **words** in it\n"))
         .collect()
 }
 
@@ -170,38 +165,24 @@ fn other_streaming_updates_fit_a_frame() {
         format!("some *more* words {update}{end}")
     };
     let code_line = |update: usize| format!("    let next_{update} = 0;\n");
-    let item = |update: usize| format!("- next {update}\n");
     type More<'a> = &'a dyn Fn(usize) -> String;
-    let cases: [(&str, Vec<Item>, More<'_>, bool); 4] = [
+    let cases: [(&str, Vec<Item>, More<'_>); 3] = [
         (
             "2,000 lines of prose",
             vec![says(&prose(2_000))],
             &prose_line,
-            true,
         ),
-        ("100 tool cards", cards, &prose_line, true),
-        (
-            "a 64 KB code block",
-            vec![says(&code(1_350))],
-            &code_line,
-            true,
-        ),
-        // One block, so all of it is drawn again.
-        (
-            "a list of 2,000 items",
-            vec![says(&list(2_000))],
-            &item,
-            false,
-        ),
+        ("100 tool cards", cards, &prose_line),
+        ("a 64 KB code block", vec![says(&code(1_350))], &code_line),
     ];
     let mut missed = Vec::new();
-    for (name, items, more, fits) in cases {
+    for (name, items, more) in cases {
         let open = items.len() - 1;
         let mut session = session_of(vec![assistant(TurnStatus::Streaming, items)]);
         let (_, mut times) = stream(&mut session, open, more);
         let (median, p95, worst) = summary(&mut times);
         println!("{name}: median {median:?}, p95 {p95:?}, max {worst:?}");
-        if fits && p95 >= UPDATE {
+        if p95 >= UPDATE {
             missed.push(name);
         }
     }
