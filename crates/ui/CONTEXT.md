@@ -44,7 +44,7 @@ A function from the Stores' state to the value a View needs; it caches any scan 
 _Avoid_: Getter, mapper.
 
 **Frame**:
-One pass of the UI: it reads the Replica, applies it through the Frame Steps, and draws the Viewport. A Frame is made on the 16 ms Tick, and Ticks that stack up behind a slow Frame are merged into it; a keypress or a publish shows up in the next one.
+One pass of the UI: it reads the Replica, applies it through the Frame Steps, and draws the Viewport. A Frame is made on the Tick, which comes less often while nothing changes, and Ticks that stack up behind a slow Frame are merged into it; a keypress or a publish shows up in the next one.
 _Avoid_: Redraw, wake.
 
 **Frame Step**:

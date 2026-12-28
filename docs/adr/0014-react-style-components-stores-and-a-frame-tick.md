@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Refines [ADR-0008](0008-event-driven-layered-architecture.md) and amends [ADR-0013](0013-lazy-typed-views-over-the-published-session.md) (the blocking wake and `WatchPort` go; typed access and `Same`-gated change detection stand). Amended 2026-11-28 (leaf stores, no root Model), 2026-12-23 (the scroll position is a UI Store fact) and 2026-12-27 (Component and View). Builds on [ADR-0003](0003-type-driven-simplification-and-file-size.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). An earlier draft of this ADR, "Elm Architecture for UI Components", was never merged and is replaced by this text.
+Accepted. Refines [ADR-0008](0008-event-driven-layered-architecture.md) and amends [ADR-0013](0013-lazy-typed-views-over-the-published-session.md) (the blocking wake and `WatchPort` go; typed access and `Same`-gated change detection stand). Amended 2026-11-28 (leaf stores, no root Model), 2026-12-23 (the scroll position is a UI Store fact) 2026-12-27 (Component and View) and 2026-12-28 (the frame clock). Builds on [ADR-0003](0003-type-driven-simplification-and-file-size.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). An earlier draft of this ADR, "Elm Architecture for UI Components", was never merged and is replaced by this text.
 
 ## Context
 
@@ -14,7 +14,7 @@ ADR-0008 says `update` is the one place UI state changes, but a draw also record
 
 **Shared state lives in three stores.** The Agent Store (`crates/ui/store/src/agent.rs`) is the UI's one seam to the Agent: it pins one root Session per frame, sends `Command`s, and records when the Agent is gone. The UI Store (`crates/ui/store/src/ui.rs`) is a concrete reducer for UI facts. The Composer Store (`crates/ui/store/src/composer.rs`) holds the draft, its cursor and Composer History. All are held through `Shared<S>` handles. A selector is a function from the stores' state to the value a component needs; a scan goes through a `Memo` it is handed. Selectors belong to no component. The Screen (what is shown and who has the keys) is derived from them, never stored.
 
-**The UI renders on a 16 ms frame tick.** Only the frame `Tick` draws. Each frame reads the terminal size, drains background results, observes the Agent (Agent-closed flag first, then the Session, then focus), and draws. Observing the Session runs named steps, each gated on whether its slice moved between the previous and the new root, so a publish repeats only the steps whose slice moved. Effects are not a primitive.
+**The UI renders on a 16 ms frame tick.** Only the frame `Tick` draws. Each frame reads the terminal size, drains background results, observes the Agent (Agent-closed flag first, then the Session, then focus), and draws. Observing the Session runs named steps, each gated on whether its slice moved between the previous and the new root, so a publish repeats only the steps whose slice moved. Effects are not a primitive. *Amended 2026-12-28: the Tick is no longer every 16 ms; see the frame clock amendment below.*
 
 ## Considered Options
 
@@ -25,11 +25,11 @@ ADR-0008 says `update` is the one place UI state changes, but a draw also record
 
 ## Consequences
 
-- Idle CPU runs at the frame rate: the loop wakes 60 times a second even when nothing changed.
-- An unchanged draw is not free: ratatui writes no cells, but each draw still writes about 25 bytes (SGR reset, cursor hide) and flushes the tty, so an idle Miso writes to the terminal about 60 times a second (before this ADR, about 4). Accepted.
+- Idle CPU runs at the frame rate: the loop wakes 60 times a second even when nothing changed. *Amended 2026-12-28: replaced; see the frame clock amendment below.*
+- An unchanged draw is not free: ratatui writes no cells, but each draw still writes about 25 bytes (SGR reset, cursor hide) and flushes the tty, so an idle Miso writes to the terminal about 60 times a second (before this ADR, about 4). Accepted. *Amended 2026-12-28: an unchanged frame now writes nothing.*
 - Component handlers are no longer pure: state changes in `on`, in the frame steps and in a component's own draw.
 - Layout depends on state lifted into the UI Store (checklist expansion, the frame phase, the inspected child), and the open picker lives there too. The Screen reads the stores only, with no component or root object holding state for it (delivered by the amendment below).
-- A keypress or a publish shows up to one frame (16 ms) later; each event is still handled fully, one per `app.tick`, before the next.
+- A keypress or a publish shows up to one frame (16 ms) later; each event is still handled fully, one per `app.tick`, before the next. *Amended 2026-12-28: a frame is 8.33 ms, or 33 ms after a rest.*
 - A component acts on the stores it holds and returns no message for state it can reach; `UiMsg` narrows to `Tick` and background results only (see the 2026-11-28 amendment).
 - Resolves miso-tksp by ownership, not by rule: the prompt's arming (`Arming` in `src/ui/realm/components/prompt.rs`) is the prompt component's own state.
 
@@ -55,3 +55,16 @@ The Transcript replaced the Agent Inspector, and its scroll, named above as comp
 What this ADR calls a component is now a View: state ownership, Selectors, `Memo`, stores and the frame tick apply to Views unchanged. Component now means the reusable part that draws Props, as in tuirealm.
 
 The Runtime now owns the Stream Section, in Scrollback Mode only. The UI Store held it before, but it caches drawn lines, and the Stores and the Components no longer know each other ([ADR-0025](0025-workspace-crates.md)).
+
+## Amendment 2026-12-28: the frame clock
+
+**Decision.** One frame clock port (`crates/ui/app/src/realm/frame_clock.rs`) waits for terminal input until the next frame is due, then sends the `Tick`. A due `Tick` goes before waiting input. The clock beats every 8.33 ms (120 a second) while input comes or frames change the screen, and every 33 ms after 50 ms without either; a Find that is still searching counts as a changed screen. `Tick`s queued behind a slow frame merge into it: one dispatched within a sixteenth of the interval of its end does not draw. An unchanged frame writes nothing to the terminal.
+
+**Why.** The separate waits for input and for the `Tick` added up to about 24 ms a frame. A higher rate that never rested would spend idle CPU for nothing.
+
+**Consequences.** These replace the 60 wakes and the writes of an idle Miso above.
+
+- An idle Miso wakes about 30 times a second, and more for a moment after each screen change, such as a cursor blink.
+- An unchanged frame still runs the frame's steps and draws into the buffer, so idle CPU is not zero.
+- Input ends a rest, so what it changes is drawn within 8.33 ms. New output after a rest is drawn within 33 ms.
+- A `Tick` is not a unit of time. Anything that moves by itself goes by the clock: edge scrolling moves at most one row every 16 ms.
