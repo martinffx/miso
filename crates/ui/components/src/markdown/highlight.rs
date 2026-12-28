@@ -3,28 +3,41 @@
 //! Derived from OpenAI Codex, `codex-rs/tui/src/render/highlight.rs` and
 //! `render/highlight_streaming.rs` at commit 52baeae2e1 (Apache-2.0, see `LICENSE-CODEX`).
 //! Modified for Miso: the theme is an argument, not a global, and one cache holds the parser state
-//! of every block of a turn, found again by its language and text. A long line is coloured in
-//! pieces instead of leaving its block plain (a line comment keeps its colour across them), and a
-//! block may hold 64 KB, not 512 KB. Theme choice, custom themes, diff colours and shell commands
-//! are left out.
+//! of every block of a turn, found again by its language and text. A line too costly to parse is
+//! parsed in part instead of leaving its block plain, and a block may hold 64 KB, not 512 KB.
+//! Theme choice, custom themes, diff colours and shell commands are left out.
 
 use ratatui::style::{Color, Style};
 use ratatui::text::Span;
 use std::sync::LazyLock;
 use syntect::highlighting::{self, FontStyle, HighlightIterator, HighlightState, Highlighter};
-use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
+use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 use syntect::util::LinesWithEndings;
 use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
 
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_LINES: usize = 10_000;
-/// Some grammars take the square of what they are given, and the open line is coloured again on
-/// each update, so a longer line is fed to them in pieces of at most this many bytes.
-const MAX_PIECE_BYTES: usize = 120;
+// Some grammars take the square of a line's length, so not every line is parsed to its end. What
+// is parsed depends on the line alone, so a streamed block is coloured as a fresh one.
+/// The most parsed of the open line, which is parsed again on each update.
+///
+/// shortcut: the rest of a longer one has one colour until it ends, resume the parser inside a line
+/// when a grammar library can.
+const MAX_OPEN: usize = 120;
+/// The longest line that is parsed to its end once it has ended.
+///
+/// shortcut: a longer one that opens a string, brace or comment can leave wrong colours below it,
+/// and the last line of an unclosed fence never ends; raise when parsing gets cheaper.
+const MAX_LINE: usize = 512;
+/// The most like characters in a row, all letters and digits being alike, of a line parsed to its
+/// end: parsing costs the square of a run's length.
+///
+/// shortcut: a line with a longer run is treated as one past `MAX_LINE`, and runs of one non-ASCII
+/// character go unseen; count characters if such a line stalls a frame.
+const MAX_RUN: usize = 64;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 static THEMES: LazyLock<EmbeddedLazyThemeSet> = LazyLock::new(two_face::theme::extra);
-static LINE_COMMENT: LazyLock<Option<Scope>> = LazyLock::new(|| Scope::new("comment.line").ok());
 
 type Spans = Vec<Span<'static>>;
 
@@ -38,23 +51,21 @@ pub(crate) struct HighlightCache {
     used: Vec<Block>,
 }
 
-/// The pieces of a block that can no longer change, coloured, and the parser as they left it.
+/// The lines of a block that can no longer change, coloured, and the parser as they left it.
 struct Block {
     syntax: &'static SyntaxReference,
-    /// Ends after a line, or after a piece of one that has more to come.
+    /// Whole lines only.
     source: String,
-    /// One for each line of `source`, the last unfinished if `source` does not end it.
+    /// One for each line of `source`.
     lines: Vec<Spans>,
     state: State,
 }
 
-/// Where the highlighter stands after a piece.
+/// Where the highlighter stands after a line.
 #[derive(Clone)]
 struct State {
     highlight: HighlightState,
     parse: ParseState,
-    /// The rest of the line is a comment, to draw in this style without parsing it.
-    comment: Option<Style>,
 }
 
 impl HighlightCache {
@@ -70,10 +81,8 @@ impl HighlightCache {
             return None;
         }
         let highlighter = Highlighter::new(THEMES.get(theme));
-        // The last piece of an open block may still grow, so the parser must see it again later.
-        let last_line = code.rfind('\n').map_or(0, |at| at + 1);
-        let growing = pieces(&code[last_line..]).last().map_or(0, str::len);
-        let (settled, growing) = code.split_at(code.len() - growing);
+        // The open line may still grow, so the parser must see it again later.
+        let (settled, open) = code.split_at(code.rfind('\n').map_or(0, |at| at + 1));
         let same = |block: &Block| std::ptr::eq(block.syntax, syntax) && block.source == settled;
         let at = match self.used.iter().position(same) {
             Some(at) => at,
@@ -85,9 +94,8 @@ impl HighlightCache {
         };
         let block = &self.used[at];
         let mut lines = block.lines.clone();
-        if !growing.is_empty() {
-            let mut state = block.state.clone();
-            state.append(&highlighter, &mut lines, settled, growing)?;
+        if !open.is_empty() {
+            block.state.clone().append(&highlighter, &mut lines, open)?;
         }
         Some(lines)
     }
@@ -104,9 +112,7 @@ impl HighlightCache {
             .iter()
             .enumerate()
             .filter(|(_, block)| {
-                std::ptr::eq(block.syntax, syntax)
-                    && source.starts_with(&block.source)
-                    && cuts_at(source, block.source.len())
+                std::ptr::eq(block.syntax, syntax) && source.starts_with(&block.source)
             })
             .max_by_key(|(_, block)| block.source.len())
             .map(|(at, _)| at);
@@ -119,7 +125,6 @@ impl HighlightCache {
                 state: State {
                     highlight: HighlightState::new(highlighter, ScopeStack::new()),
                     parse: ParseState::new(syntax),
-                    comment: None,
                 },
             },
         };
@@ -127,7 +132,7 @@ impl HighlightCache {
         if !appended.is_empty() {
             block
                 .state
-                .append(highlighter, &mut block.lines, &block.source, appended)?;
+                .append(highlighter, &mut block.lines, appended)?;
             block.source.push_str(appended);
         }
         Some(block)
@@ -163,90 +168,61 @@ fn syntax_for(info: &str) -> Option<&'static SyntaxReference> {
         })
 }
 
-/// `code` as the highlighter is fed it: line by line, a long line cut after the last space that
-/// fits, or mid-word where there is none. A cut depends on the line alone, never the screen.
-fn pieces(code: &str) -> impl Iterator<Item = &str> {
-    LinesWithEndings::from(code).flat_map(|mut line| {
-        std::iter::from_fn(move || {
-            let mut end = line.len();
-            if line.trim_end_matches(['\n', '\r']).len() > MAX_PIECE_BYTES {
-                let fits = line.floor_char_boundary(MAX_PIECE_BYTES);
-                end = line[..fits].rfind(' ').map_or(fits, |space| space + 1);
-            }
-            let (piece, rest) = line.split_at(end);
-            line = rest;
-            (!piece.is_empty()).then_some(piece)
-        })
-    })
-}
-
-/// Whether `source` too is cut after `at` bytes, where the kept block that it begins with stops:
-/// two lines that begin alike may be cut differently.
-fn cuts_at(source: &str, at: usize) -> bool {
-    let mut end = source[..at].rfind('\n').map_or(0, |newline| newline + 1);
-    end == at
-        || pieces(&source[end..]).any(|piece| {
-            end += piece.len();
-            end == at
-        })
+/// How many bytes of `line` to parse: all of it, or what fits `MAX_OPEN`, up to a space if it can.
+fn parsed(line: &str) -> usize {
+    let kind = |byte: &u8| match byte {
+        b'_' | b'$' => b'a',
+        byte if byte.is_ascii_alphanumeric() => b'a',
+        &byte => byte,
+    };
+    let start = line.as_bytes()[..line.len().min(MAX_LINE)].trim_ascii_start();
+    let cheap = start
+        .chunk_by(|a, b| kind(a) == kind(b))
+        .all(|run| run.len() <= MAX_RUN);
+    let max = if line.ends_with('\n') && cheap {
+        MAX_LINE
+    } else {
+        MAX_OPEN
+    };
+    if line.trim_end_matches(['\n', '\r']).len() <= max {
+        return line.len();
+    }
+    let fits = line.floor_char_boundary(max);
+    line[..fits].rfind(' ').map_or(fits, |space| space + 1)
 }
 
 impl State {
-    /// Colours `text`, which follows `before`, onto the lines of `before`.
+    /// Colours `text`, which starts a line, onto `lines`. A line that is not parsed to its end has
+    /// the rest in its last colour, and leaves the parser as it found it.
     fn append(
         &mut self,
         highlighter: &Highlighter<'_>,
         lines: &mut Vec<Spans>,
-        before: &str,
         text: &str,
     ) -> Option<()> {
-        let mut unfinished = !before.ends_with('\n');
-        for piece in pieces(text) {
-            let spans = self.spans(highlighter, piece)?;
-            match lines.last_mut() {
-                Some(line) if unfinished => line.extend(spans),
-                _ => lines.push(spans),
+        for line in LinesWithEndings::from(text) {
+            let (head, tail) = line.split_at(parsed(line));
+            let began = (!tail.is_empty()).then(|| self.clone());
+            let mut spans = self.spans(highlighter, head)?;
+            if let Some(began) = began {
+                let mut last = spans.pop().unwrap_or_default();
+                let rest = tail.trim_end_matches(['\n', '\r']);
+                last.content.to_mut().push_str(rest);
+                spans.push(last);
+                *self = began;
             }
-            unfinished = !piece.ends_with('\n');
+            lines.push(spans);
         }
         Some(())
     }
 
-    fn spans(&mut self, highlighter: &Highlighter<'_>, piece: &str) -> Option<Spans> {
-        let ends_line = piece.ends_with('\n');
-        if let Some(style) = self.comment {
-            if ends_line {
-                self.comment = None;
-            }
-            return Some(span(piece, style).into_iter().collect());
-        }
-        let ops = self.parse.parse_line(piece, &SYNTAXES).ok()?;
-        // The grammar takes the end of a cut piece for the end of its line, and closes a line
-        // comment there. The state after that is right for the next line, but not for the rest of
-        // this one.
-        let mut in_comment = false;
-        if !ends_line {
-            let mut path = self.highlight.path.clone();
-            for (_, op) in ops.iter().take_while(|(at, _)| *at < piece.len()) {
-                path.apply(op).ok()?;
-            }
-            in_comment = is_line_comment(&path);
-        }
-        let spans: Spans = HighlightIterator::new(&mut self.highlight, &ops, piece, highlighter)
+    fn spans(&mut self, highlighter: &Highlighter<'_>, text: &str) -> Option<Spans> {
+        let ops = self.parse.parse_line(text, &SYNTAXES).ok()?;
+        let spans = HighlightIterator::new(&mut self.highlight, &ops, text, highlighter)
             .filter_map(|(style, text)| span(text, convert(style)))
             .collect();
-        if in_comment && !is_line_comment(&self.highlight.path) {
-            self.comment = spans.last().map(|span| span.style);
-        }
         Some(spans)
     }
-}
-
-fn is_line_comment(path: &ScopeStack) -> bool {
-    LINE_COMMENT.is_some_and(|comment| {
-        let mut scopes = path.as_slice().iter();
-        scopes.any(|scope| comment.is_prefix_of(*scope))
-    })
 }
 
 /// `text` without its line ending, unless that leaves nothing.
