@@ -123,7 +123,7 @@ impl Owner {
 
     /// A root with no turns and no restorations has no log, so it cannot be resumed.
     fn resumable(&self) -> Result<(), Stop> {
-        let root = self.replicas.root();
+        let root = self.follow.replicas().root();
         if root.is_root_without_turns() && root.pending_restorations().is_empty() {
             return Err(Failure::NoTurns.into());
         }
@@ -154,16 +154,13 @@ impl Owner {
         self.outbox =
             write_daemon(sending).map_err(|error| Failure::Reconnect(error.to_string()))?;
         self.resnapshot(*seated.snapshot)?;
-        self.prompts.unreached(&lost);
+        self.follow.prompts().unreached(&lost);
         Ok(())
     }
 
     /// Follows `snapshot` instead, and sends the editor what it lacks.
     fn resnapshot(&mut self, snapshot: Snapshot) -> Result<(), Stop> {
-        let before = self.replicas.root().clone();
-        self.replicas.reattach(snapshot);
-        self.prompts
-            .snapshotted(&before, self.replicas.root(), self.replicas.seq());
+        self.follow.resnapshot(snapshot);
         self.recovery = Recovery::Following;
         self.send_updates()?;
         self.acknowledge();
