@@ -5,13 +5,15 @@
 //! the scrollback render cache is, so nothing is weighed or evicted. Images and history pages
 //! are left out.
 
+use super::answer::Answer;
 use super::position::{Entry, EntryKey, TranscriptLayout};
 use super::text::TextLayout;
 use crate::Memo;
 use crate::markdown::HighlightCache;
 use crate::projection::{
-    BlockItems, Content, Fill, LiveOutput, LogicalLine, Opened, RenderContext, TurnBlock,
-    Verbosity, Wrap, assignment_block, text_lines, turn_blocks, turn_reads_shell_output, turn_tick,
+    BlockItems, Content, Fill, LiveOutput, LogicalLine, Opened, RenderContext, TranscriptBlock,
+    TurnBlock, Verbosity, Wrap, assignment_block, text_lines, turn_blocks, turn_reads_shell_output,
+    turn_tick,
 };
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
@@ -94,8 +96,14 @@ impl TranscriptCache {
             .entries()
             .iter()
             .flat_map(|placed| {
-                std::iter::repeat_n(Line::default(), placed.gap)
-                    .chain(placed.entry.layout.rows().iter().cloned())
+                std::iter::repeat_n(Line::default(), placed.gap).chain(
+                    placed
+                        .entry
+                        .layout
+                        .rows()
+                        .iter()
+                        .map(|row| Line::clone(row)),
+                )
             })
             .collect()
     }
@@ -118,11 +126,16 @@ struct Blocks {
     error: Option<(Arc<AgentError>, Block)>,
 }
 
-#[derive(Clone)]
 struct Block {
     items: BlockItems,
     joined: bool,
-    layout: Arc<TextLayout>,
+    laid: Laid,
+}
+
+enum Laid {
+    Once(Arc<TextLayout>),
+    /// Kept for its next update to build on.
+    Answer(Answer),
 }
 
 impl Block {
@@ -130,7 +143,7 @@ impl Block {
         Self {
             items: block.items,
             joined: block.joined,
-            layout: Arc::new(TextLayout::new(block.lines, width)),
+            laid: Laid::Once(Arc::new(TextLayout::new(block.lines, width))),
         }
     }
 
@@ -141,7 +154,10 @@ impl Block {
             turn_index,
             movable,
             joined: self.joined,
-            layout: Arc::clone(&self.layout),
+            layout: Arc::clone(match &self.laid {
+                Laid::Once(layout) => layout,
+                Laid::Answer(answer) => answer.layout(),
+            }),
         }
     }
 }
@@ -175,8 +191,10 @@ impl CachedTurn {
             .all(|target| before.contains(&target) == after.contains(&target))
     }
 
+    /// Lays `turn` out, its answers building on those of `earlier`, the blocks of its last layout.
     fn new(
         turn: &Arc<Turn>,
+        earlier: Vec<Block>,
         ctx: RenderContext<'_>,
         live_shell_output: &HashMap<ItemId, LiveOutput>,
         thinking_clock_secs: Option<i64>,
@@ -184,18 +202,36 @@ impl CachedTurn {
         code: &mut HighlightCache,
     ) -> Self {
         let reads_shell_output = turn_reads_shell_output(turn, live_shell_output);
-        let blocks = turn_blocks(
-            turn,
-            ctx,
-            live_shell_output,
-            thinking_clock_secs,
-            code,
-            opened,
-        )
-        .into_iter()
-        .map(|block| Block::new(block, ctx.width))
-        .collect();
-        code.sweep();
+        let mut earlier = earlier.into_iter();
+        // Whether every code block was asked for its colours.
+        let mut whole = true;
+        let blocks = turn_blocks(turn, ctx, live_shell_output, thinking_clock_secs, opened)
+            .into_iter()
+            .map(|block| match block {
+                TranscriptBlock::Lines(block) => Block::new(block, ctx.width),
+                TranscriptBlock::Answer { item, source } => {
+                    let earlier = earlier
+                        .find(|block| matches!(block.items, BlockItems::Item(of) if of == item));
+                    let earlier = match earlier.map(|block| block.laid) {
+                        Some(Laid::Answer(answer)) => Some(answer),
+                        _ => None,
+                    };
+                    let (answer, built_on) =
+                        Answer::new(&source, earlier, ctx.theme, ctx.width, code);
+                    whole &= !built_on;
+                    Block {
+                        items: BlockItems::Item(item),
+                        joined: false,
+                        laid: Laid::Answer(answer),
+                    }
+                }
+            })
+            .collect();
+        if whole {
+            code.sweep();
+        } else {
+            code.keep();
+        }
         Self {
             turn: (!reads_shell_output).then(|| Arc::clone(turn)),
             tick: ctx.thinking_tick,
@@ -268,25 +304,28 @@ impl Blocks {
                     ..ctx
                 };
                 let mut highlighted = earlier.remove(&turn.id()).unwrap_or_default();
-                let laid = cached
-                    .next()
-                    .filter(|cached| {
-                        cached.turn.as_ref().is_some_and(|of| Arc::ptr_eq(of, turn))
-                            && cached.tick == ctx.thinking_tick
-                            && cached.thinking_clock_secs == thinking_clock_secs
-                            && cached.same_detail(&self.opened, &props.opened)
-                            && !turn_reads_shell_output(turn, &live_shell_output)
-                    })
-                    .unwrap_or_else(|| {
+                let unchanged = |cached: &CachedTurn| {
+                    cached.turn.as_ref().is_some_and(|of| Arc::ptr_eq(of, turn))
+                        && cached.tick == ctx.thinking_tick
+                        && cached.thinking_clock_secs == thinking_clock_secs
+                        && cached.same_detail(&self.opened, &props.opened)
+                        && !turn_reads_shell_output(turn, &live_shell_output)
+                };
+                let laid = match cached.next() {
+                    Some(cached) if unchanged(&cached) => cached,
+                    earlier => {
+                        let earlier = earlier.map(|cached| cached.blocks).unwrap_or_default();
                         CachedTurn::new(
                             turn,
+                            earlier,
                             ctx,
                             &live_shell_output,
                             thinking_clock_secs,
                             props.opened.as_deref(),
                             &mut highlighted,
                         )
-                    });
+                    }
+                };
                 code.insert(turn.id(), highlighted);
                 laid
             })

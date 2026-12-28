@@ -668,7 +668,10 @@ fn find_is_searching_until_it_has_been_through_all_the_text() {
         .borrow_mut()
         .dispatch(UiAction::TranscriptMode(Some(TranscriptMode::Find)));
     viewer.body(12);
-    assert!(!viewer.transcript.is_searching(), "nothing is asked for yet");
+    assert!(
+        !viewer.transcript.is_searching(),
+        "nothing is asked for yet"
+    );
     viewer.transcript.on(&Event::Paste("words".into()));
 
     viewer.body(12);

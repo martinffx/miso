@@ -8,7 +8,7 @@ mod tool_input;
 mod work_group;
 
 pub use block::{CommitBoundary, LiveOutput, RenderedSession, Verbosity};
-pub(crate) use commit::{BlockItems, turn_blocks};
+pub(crate) use commit::{BlockItems, TranscriptBlock, turn_blocks};
 pub use commit::{
     Opened, RenderContext, TurnBlock, TurnRenderCache, assignment_block,
     committed_prefix_line_count, plan_line_commit, render_session_cached,
@@ -17,7 +17,7 @@ pub use commit::{
 };
 pub use logical::{Content, Fill, LogicalLine, Wrap};
 pub(crate) use logical::{joined, push_merged};
-pub(crate) use render::{ANSWER_GUTTER, text_lines};
+pub(crate) use render::{ANSWER_GUTTER, is_plain, text_lines};
 pub use render::{split_and_wrap_lines, truncate_to_display_width};
 
 #[cfg(any(test, feature = "test-support"))]

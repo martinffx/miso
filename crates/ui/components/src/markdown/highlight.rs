@@ -134,6 +134,12 @@ impl HighlightCache {
         Some(block)
     }
 
+    /// Ends a pass that asked for a part of the blocks: all are kept, and may be built on. One that
+    /// a later block begins with is built on too, and then coloured again when next asked for.
+    pub(crate) fn keep(&mut self) {
+        self.kept.append(&mut self.used);
+    }
+
     /// Drops the blocks that nothing asked for since the last sweep.
     pub(crate) fn sweep(&mut self) {
         self.kept = std::mem::take(&mut self.used);

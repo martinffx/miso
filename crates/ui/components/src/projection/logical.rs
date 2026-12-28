@@ -162,15 +162,22 @@ fn wrapped_rows(
     width: u16,
     fill: Fill,
 ) -> Vec<Row> {
-    let source = joined(text);
-    let wrapped = |part: &str, prefix_width: usize| {
-        let room = content_width(usize::from(width), prefix_width);
-        match wrap {
-            Wrap::Word => wrap_words(part, room),
-            Wrap::Character => wrap_logical_line(part, room),
-        }
-    };
     let (first_width, rest_width) = (prefix_width(first), prefix_width(rest));
+    let room = |prefix_width| content_width(usize::from(width), prefix_width);
+    // Most lines fit, and need no wrap.
+    if prefix_width(text) <= room(first_width) {
+        return vec![Row {
+            line: filled(row_line(first, text, text), width, fill),
+            gutter_width: first_width,
+            source: 0..text.iter().map(|span| span.content.len()).sum(),
+        }];
+    }
+
+    let source = joined(text);
+    let wrapped = |part: &str, prefix_width: usize| match wrap {
+        Wrap::Word => wrap_words(part, room(prefix_width)),
+        Wrap::Character => wrap_logical_line(part, room(prefix_width)),
+    };
     let mut chunks = wrapped(&source, first_width);
     // The wraps are greedy, so what follows the first row wraps again on its own, at its own room.
     if first_width != rest_width
@@ -201,27 +208,34 @@ fn wrapped_rows(
             } else {
                 (rest, rest_width)
             };
-            let mut spans = Vec::new();
-            for span in prefix.iter().filter(|span| !span.content.is_empty()) {
-                push_merged(&mut spans, &span.content, span.style);
-            }
+            let mut shown = Vec::new();
             for ch in chunk.text.chars() {
                 if let Some((_, style)) = styled.by_ref().find(|(of, _)| *of == ch) {
-                    push_merged(&mut spans, ch.encode_utf8(&mut [0; 4]), style);
+                    push_merged(&mut shown, ch.encode_utf8(&mut [0; 4]), style);
                 }
             }
-            // A row keeps a span, for its fill to join.
-            if spans.is_empty() {
-                let style = text.first().map_or_else(Style::default, |span| span.style);
-                spans.push(Span::styled(String::new(), style));
-            }
             Row {
-                line: filled(Line::from(spans), width, fill),
+                line: filled(row_line(prefix, &shown, text), width, fill),
                 gutter_width,
                 source: chunk.source,
             }
         })
         .collect()
+}
+
+/// `shown`, a part of `text`, behind `prefix`.
+fn row_line(prefix: &[Span<'_>], shown: &[Span<'_>], text: &[Span<'_>]) -> RenderedLine {
+    let mut spans = Vec::with_capacity(prefix.len() + shown.len() + 1);
+    let written = |span: &&Span<'_>| !span.content.is_empty();
+    for span in prefix.iter().chain(shown).filter(written) {
+        push_merged(&mut spans, &span.content, span.style);
+    }
+    // A row keeps a span, for its fill to join.
+    if spans.is_empty() {
+        let style = text.first().map_or_else(Style::default, |span| span.style);
+        spans.push(Span::styled(String::new(), style));
+    }
+    Line::from(spans)
 }
 
 /// Adds `text` to the last span when that has the same style, so a grapheme is not split.

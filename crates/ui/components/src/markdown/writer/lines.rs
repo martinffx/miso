@@ -144,10 +144,10 @@ impl Writer<'_> {
         let body = self.theme.item_card_body;
         let quote = body.patch(self.theme.markdown.quote);
         let indent = " ".repeat(ANSWER_GUTTER.width());
-        let gutter = if self.lines.is_empty() {
-            ANSWER_GUTTER.to_string()
-        } else {
+        let gutter = if self.place.drawn {
             indent.clone()
+        } else {
+            ANSWER_GUTTER.to_string()
         };
         let mut line = OpenLine {
             first: vec![Span::styled(gutter, body)],
@@ -232,8 +232,8 @@ impl Writer<'_> {
     }
 
     pub(super) fn take_number(&mut self) -> usize {
-        self.next_number += 1;
-        self.next_number - 1
+        self.place.next_number += 1;
+        self.place.next_number - 1
     }
 
     /// Adds a line of a table that is already laid out for the width, so it is never wrapped.
@@ -285,7 +285,7 @@ impl Writer<'_> {
             alignments: Arc::clone(alignments),
             fragments,
         })));
-        self.lines.push(line.with_number(row));
+        self.push_line(line.with_number(row));
         self.ends_blank = false;
     }
 
@@ -297,7 +297,7 @@ impl Writer<'_> {
 
     /// A blank line between blocks: never the first, and never two together.
     pub(super) fn blank(&mut self) {
-        if self.lines.is_empty() || self.ends_blank {
+        if !self.place.drawn || self.ends_blank {
             return;
         }
         let quoted = self
@@ -332,6 +332,11 @@ impl Writer<'_> {
         let number = self.take_number();
         let mut line = LogicalLine::new(content, Fill::After(Style::default()));
         line.copy = copy.map(Box::new);
-        self.lines.push(line.with_number(number));
+        self.push_line(line.with_number(number));
+    }
+
+    fn push_line(&mut self, line: LogicalLine) {
+        self.lines.push(line);
+        self.place.drawn = true;
     }
 }

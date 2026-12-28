@@ -13,34 +13,38 @@
 //! that number. A table row is drawn in other lines there, so a `Place` inside one holds its width.
 
 use crate::markdown::copy::{CopyLine, SelectedLine};
-use crate::projection::LogicalLine;
+use crate::projection::{LogicalLine, is_plain};
 use ratatui::text::Line;
 use std::ops::Range;
+use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-/// Logical lines wrapped to one width.
+/// Logical lines wrapped to one width. A copy shares its rows, so copying costs little.
+#[derive(Clone)]
 pub(crate) struct TextLayout {
     /// The lines' source, a hard break between each two.
     text: String,
     lines: Vec<SourceLine>,
     /// The width they are wrapped to.
     width: u16,
-    rows: Vec<Line<'static>>,
+    rows: Vec<Arc<Line<'static>>>,
     /// What each row of `rows` shows.
     sources: Vec<RowSource>,
     /// The cells the longest row takes, gutter included.
     widest: usize,
 }
 
+#[derive(Clone)]
 struct SourceLine {
     /// Where it starts in `text`.
     start: usize,
     /// Never lower than the line before's.
     number: usize,
-    copy: Option<Box<CopyLine>>,
+    copy: Option<Arc<CopyLine>>,
 }
 
+#[derive(Clone)]
 struct RowSource {
     /// The cell where the source starts, after the gutter.
     column: usize,
@@ -49,50 +53,53 @@ struct RowSource {
 
 impl TextLayout {
     pub(crate) fn new(lines: Vec<LogicalLine>, width: u16) -> Self {
-        let mut text = String::new();
-        let mut source_lines = Vec::with_capacity(lines.len());
-        let mut rows = Vec::new();
-        let mut sources = Vec::new();
-        let mut widest = 0;
-        for (index, mut line) in lines.into_iter().enumerate() {
+        let mut layout = Self {
+            text: String::new(),
+            lines: Vec::new(),
+            width,
+            rows: Vec::new(),
+            sources: Vec::new(),
+            widest: 0,
+        };
+        layout.append(lines);
+        layout
+    }
+
+    /// Adds `lines` under those it has, as if all were laid out together.
+    pub(super) fn append(&mut self, lines: impl IntoIterator<Item = LogicalLine>) {
+        for mut line in lines {
+            let index = self.lines.len();
             if index > 0 {
-                text.push('\n');
+                self.text.push('\n');
             }
-            let start = text.len();
-            source_lines.push(SourceLine {
+            let start = self.text.len();
+            self.lines.push(SourceLine {
                 start,
                 number: line.number(index),
-                copy: line.copy.take(),
+                copy: line.copy.take().map(Arc::from),
             });
-            text.push_str(&line.source());
-            for row in line.mapped_rows(width) {
+            self.text.push_str(&line.source());
+            for row in line.mapped_rows(self.width) {
                 // Grapheme by grapheme, as the cells are drawn: a whole string's width joins
                 // some pairs, such as Arabic lam-alef, into one cell.
-                let cells = row.gutter_width
-                    + text[start..][row.source.clone()]
-                        .graphemes(true)
-                        .map(UnicodeWidthStr::width)
-                        .sum::<usize>();
-                widest = widest.max(cells);
-                sources.push(RowSource {
+                let shown = &self.text[start..][row.source.clone()];
+                let cells = if is_plain(shown) {
+                    shown.len()
+                } else {
+                    shown.graphemes(true).map(UnicodeWidthStr::width).sum()
+                };
+                self.widest = self.widest.max(row.gutter_width + cells);
+                self.sources.push(RowSource {
                     column: row.gutter_width,
                     range: start + row.source.start..start + row.source.end,
                 });
-                rows.push(row.line);
+                self.rows.push(Arc::new(row.line));
             }
-        }
-        Self {
-            text,
-            lines: source_lines,
-            width,
-            rows,
-            sources,
-            widest,
         }
     }
 
     /// The drawn rows.
-    pub(crate) fn rows(&self) -> &[Line<'static>] {
+    pub(crate) fn rows(&self) -> &[Arc<Line<'static>>] {
         &self.rows
     }
 
@@ -385,7 +392,8 @@ mod tests {
         for width in 0..=40 {
             let logical = || line("> ", true, text, Wrap::Word);
             let layout = TextLayout::new(vec![logical()], width);
-            assert_eq!(layout.rows(), logical().rows(width), "width {width}");
+            let expected: Vec<_> = logical().rows(width).into_iter().map(Arc::new).collect();
+            assert_eq!(layout.rows(), expected, "width {width}");
             // What an anchor relies on.
             for row in 0..layout.rows().len() {
                 let start = layout.offset_at(row, 0);
@@ -515,7 +523,11 @@ mod tests {
             .join("\n");
         for width in 0..=40 {
             let layout = TextLayout::new(lines(), width);
-            let expected: Vec<_> = lines().iter().flat_map(|line| line.rows(width)).collect();
+            let expected: Vec<_> = lines()
+                .iter()
+                .flat_map(|line| line.rows(width))
+                .map(Arc::new)
+                .collect();
             assert_eq!(layout.rows(), expected, "width {width}");
 
             // Every position the layout reports maps back to itself or earlier in the text.
