@@ -20,10 +20,10 @@ struct AssistantProjectionState {
     empty_response_before: bool,
 }
 
-/// A User Turn's text, then its Skill receipts and User Shell Calls. Its other user-requested
-/// context, such as File Reference reads, stays hidden. A User Shell Call is the standard shell
-/// card, so its turn shows no separate text. A card comes with its Item's id; the text is the
-/// turn's own.
+/// A User Turn's text, a note if it had Piped Text, then its Skill receipts and User Shell Calls.
+/// Its other user-requested context, such as File Reference reads, stays hidden. A User Shell Call
+/// is the standard shell card, so its turn shows no separate text. A card comes with its Item's id
+/// and the note with the turn's; the text has none.
 pub(super) fn project_user_blocks(
     user: &UserTurn,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
@@ -40,6 +40,10 @@ pub(super) fn project_user_blocks(
             UserTurnStatus::Pending | UserTurnStatus::Ready | UserTurnStatus::Submitting
         );
         blocks.push((None, RenderBlock::UserBlock(UserBlock { text, queued })));
+    }
+    if user.items().iter().any(|item| item.piped().is_some()) {
+        // Named by the turn's id: a second block without one would share the text's scroll anchor.
+        blocks.push((Some(user.id()), RenderBlock::ItemCard(piped_text_note())));
     }
     for tool in user.tool_items() {
         let card = match tool.kind() {
@@ -93,6 +97,21 @@ pub(super) fn project_delegated_message_blocks(message: &DelegatedMessageTurn) -
         repeat: Repeat::Single,
     };
     vec![RenderBlock::ItemCard(card)]
+}
+
+/// Says that a prompt had Piped Text, never what it holds.
+fn piped_text_note() -> ItemCard {
+    ItemCard {
+        marker: CardMarker::Item,
+        kind: ItemKind::Unknown,
+        title: "Piped text".into(),
+        summary: None,
+        badge: None,
+        body: Vec::new(),
+        tail: None,
+        body_in_quiet: false,
+        repeat: Repeat::Single,
+    }
 }
 
 fn skill_receipt(tool: &miso_core::types::ToolItem) -> ItemCard {
