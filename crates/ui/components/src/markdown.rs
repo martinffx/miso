@@ -1,7 +1,6 @@
 //! Markdown answers as logical lines. Pure: no IO.
 
 pub(crate) mod copy;
-mod fences;
 pub(crate) mod highlight;
 mod html;
 mod inline;
@@ -16,10 +15,12 @@ pub(crate) use inline::inline;
 use crate::projection::LogicalLine;
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
-use pulldown_cmark::{Event, Options, Parser, Tag, TextMergeWithOffset};
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 use std::borrow::Cow;
 use std::collections::HashSet;
 use writer::Writer;
+
+const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES);
 
 /// The most passes of [`show_unused_definitions`], each of which parses the whole source.
 const DEFINITION_PASSES: usize = 8;
@@ -34,12 +35,20 @@ pub(crate) fn render(
     code: &mut HighlightCache,
 ) -> Vec<LogicalLine> {
     let source = sanitize_terminal_text(source);
-    let source = fences::unwrap_tables(&source);
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
-    let source = show_unused_definitions(source, options);
-    let events = Parser::new_ext(&source, options).into_offset_iter();
-    // Decoded pieces join, so that an escape sequence an entity spells is stripped whole.
-    Writer::new(&source, theme, width, code).run(TextMergeWithOffset::new(events))
+    Writer::new(theme, width, code).run(&source)
+}
+
+/// Whether a code block is to be drawn as Markdown: a closed `markdown` fence that holds a table,
+/// which models often send as if it were code. `block` is what it spans in the source.
+fn is_table_fence(info: &str, text: &str, block: &str) -> bool {
+    let language = highlight::language(info);
+    let markdown = ["md", "markdown"]
+        .iter()
+        .any(|name| language.eq_ignore_ascii_case(name));
+    // A closed block spans its two fences and its text; an open one has no closing fence.
+    markdown
+        && block.lines().count() == text.lines().count() + 2
+        && Parser::new_ext(text, OPTIONS).any(|event| matches!(event, Event::Start(Tag::Table(_))))
 }
 
 /// `source` with the `[` of each link definition that no link or image uses escaped, so that it
@@ -47,18 +56,31 @@ pub(crate) fn render(
 /// escaping can make a repeat read as a link. The parser knows only the first definition of a
 /// label, so a repeat shows up in the next pass; after the last pass, the repeats left stay hidden
 /// and a line that refers to one draws as a link.
-fn show_unused_definitions(mut source: Cow<'_, str>, options: Options) -> Cow<'_, str> {
+fn show_unused_definitions(mut source: Cow<'_, str>) -> Cow<'_, str> {
     if !source.contains("]:") {
         return source;
     }
-    let used: HashSet<String> = Parser::new_ext(&source, options)
-        .filter_map(|event| match event {
+    let parser = Parser::new_ext(&source, OPTIONS);
+    if parser.reference_definitions().iter().next().is_none() {
+        return source;
+    }
+    let used: HashSet<String> = parser
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            // A line such as `[INFO]: two words` is no definition, so it reads as a link that
+            // uses one. It is meant as typed.
+            Event::Start(Tag::Link {
+                link_type: LinkType::Shortcut,
+                ..
+            }) if source[range.end..].starts_with(':') && starts_line(&source[..range.start]) => {
+                None
+            }
             Event::Start(Tag::Link { id, .. } | Tag::Image { id, .. }) => Some(id.into_string()),
             _ => None,
         })
         .collect();
     for _ in 0..DEFINITION_PASSES {
-        let parser = Parser::new_ext(&source, options);
+        let parser = Parser::new_ext(&source, OPTIONS);
         let definitions = parser.reference_definitions();
         // Where the used definitions start.
         let used_starts: HashSet<usize> = used
@@ -97,6 +119,17 @@ fn show_unused_definitions(mut source: Cow<'_, str>, options: Options) -> Cow<'_
         source = Cow::Owned(shown);
     }
     source
+}
+
+/// Whether only quote markers, list markers and spaces are on the last line of `before`.
+fn starts_line(before: &str) -> bool {
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    line.split_whitespace().all(|word| {
+        let word = word.trim_start_matches('>');
+        let number = word.strip_suffix(['.', ')']);
+        matches!(word, "" | "-" | "*" | "+")
+            || number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    })
 }
 
 /// `html` without its comments, an unfinished one included, or the lines that held nothing else.

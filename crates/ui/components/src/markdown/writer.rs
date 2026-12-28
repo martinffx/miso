@@ -5,23 +5,28 @@
 //! are wrapped later, with list markers in their source and indents and quote bars in prefixes; it
 //! runs on pulldown-cmark 0.13, hides HTML comments and sanitizes decoded text. Tables are drawn by
 //! `table`. Its copy annotations say what `copy` needs; math, images, task lists and file links
-//! are left out.
+//! are left out. Like Codex's `markdown.rs`, it draws a `markdown` fence that holds a table as
+//! Markdown.
 
 mod lines;
 
 use super::copy::{LineKind, Marks};
 use super::html::web_destination;
 use super::table::{Part, Table};
-use super::{HighlightCache, without_comments};
+use super::{
+    HighlightCache, OPTIONS, highlight, is_table_fence, show_unused_definitions, without_comments,
+};
 use crate::projection::{LogicalLine, Wrap};
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
 use lines::{Container, OpenLine};
 use miso_core::text::one_line;
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
+use pulldown_cmark::{
+    CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd, TextMergeWithOffset,
+};
 use ratatui::style::Style;
 use ratatui::text::Span;
-use std::ops::Range;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 struct List {
@@ -55,7 +60,6 @@ impl Block {
 }
 
 pub(super) struct Writer<'t> {
-    source: &'t str,
     theme: &'t UiTheme,
     /// The columns the lines are drawn in.
     width: u16,
@@ -76,17 +80,13 @@ pub(super) struct Writer<'t> {
     needs_blank: bool,
     /// The last line is such a blank one.
     ends_blank: bool,
+    /// The text of a `markdown` fence is being drawn: a fence inside it stays code.
+    unwrapping: bool,
 }
 
 impl<'t> Writer<'t> {
-    pub(super) fn new(
-        source: &'t str,
-        theme: &'t UiTheme,
-        width: u16,
-        code: &'t mut HighlightCache,
-    ) -> Self {
+    pub(super) fn new(theme: &'t UiTheme, width: u16, code: &'t mut HighlightCache) -> Self {
         Self {
-            source,
             theme,
             width,
             lines: Vec::new(),
@@ -101,21 +101,45 @@ impl<'t> Writer<'t> {
             code,
             needs_blank: false,
             ends_blank: false,
+            unwrapping: false,
         }
     }
 
-    pub(super) fn run<'a>(
-        mut self,
-        events: impl Iterator<Item = (Event<'a>, Range<usize>)>,
-    ) -> Vec<LogicalLine> {
-        for (event, range) in events {
+    /// The lines that draw `source`.
+    pub(super) fn run(mut self, source: &str) -> Vec<LogicalLine> {
+        self.draw(source);
+        self.flush();
+        if self.ends_blank {
+            self.lines.pop();
+        }
+        self.lines
+    }
+
+    fn draw(&mut self, source: &str) {
+        let source = show_unused_definitions(Cow::Borrowed(source));
+        let events = Parser::new_ext(&source, OPTIONS).into_offset_iter();
+        // Decoded pieces join, so that an escape sequence an entity spells is stripped whole.
+        for (event, range) in TextMergeWithOffset::new(events) {
             match event {
                 Event::Start(Tag::TableRow) => {
                     if let Some(table) = &mut self.table {
-                        table.start_row(&self.source[range]);
+                        table.start_row(&source[range]);
                     }
                 }
                 Event::Start(tag) => self.start(tag),
+                Event::End(TagEnd::CodeBlock) => match &mut self.block {
+                    Some(Block::Code {
+                        info: Some(info),
+                        text,
+                    }) if !self.unwrapping && is_table_fence(info, text, &source[range]) => {
+                        let text = std::mem::take(text);
+                        self.block = None;
+                        self.unwrapping = true;
+                        self.draw(&text);
+                        self.unwrapping = false;
+                    }
+                    _ => self.end(TagEnd::CodeBlock),
+                },
                 Event::End(tag) => self.end(tag),
                 Event::Text(text) => match &mut self.block {
                     Some(block) => block.text_mut().push_str(&text),
@@ -151,11 +175,6 @@ impl<'t> Writer<'t> {
                 _ => {}
             }
         }
-        self.flush();
-        if self.ends_blank {
-            self.lines.pop();
-        }
-        self.lines
     }
 
     fn start(&mut self, tag: Tag<'_>) {
@@ -170,8 +189,6 @@ impl<'t> Writer<'t> {
             }
             Tag::CodeBlock(kind) => {
                 self.flush();
-                self.blank();
-                self.needs_blank = false;
                 let info = match kind {
                     CodeBlockKind::Indented => {
                         self.containers.push(Container::IndentedCode);
@@ -358,15 +375,16 @@ impl<'t> Writer<'t> {
     }
 
     fn end_code_block(&mut self, info: Option<&str>, code: &str) {
+        self.blank();
         let style = self.style().patch(self.theme.pre_text);
-        // The first word of a fence names its language. The fence is not drawn, so a word holding
-        // more than a language's name can is not copied from it.
-        let word = info.unwrap_or_default().split([' ', ',', '\t']).next();
-        let named = |word: &&str| {
+        // The fence is not drawn, so a word holding more than a language's name can is not copied
+        // from it.
+        let word = highlight::language(info.unwrap_or_default());
+        let named = |word: &str| {
             word.chars()
                 .all(|ch| ch.is_ascii_alphanumeric() || "+-#._".contains(ch))
         };
-        let language: Arc<str> = word.filter(named).unwrap_or_default().into();
+        let language: Arc<str> = if named(word) { word } else { "" }.into();
         let theme = self.theme.markdown.code_theme;
         let lines = self.code.highlight(code, info.unwrap_or_default(), theme);
         let plain = || {
@@ -441,16 +459,12 @@ impl<'t> Writer<'t> {
         let style = self.style().patch(self.theme.markdown.code);
         let mut marks = self.marks();
         marks.code = true;
-        if let Some(table) = &mut self.table {
-            let code = sanitize_terminal_text(code);
-            for link in &mut self.links {
-                link.label.push_str(&code);
-            }
-            return table.text(&code, style, &marks);
-        }
         let code = sanitize_terminal_text(code);
         for link in &mut self.links {
             link.label.push_str(&code);
+        }
+        if let Some(table) = &mut self.table {
+            return table.text(&code, style, &marks);
         }
         // Code spans have spaces for their line endings.
         if !code.is_empty() {
