@@ -1,5 +1,5 @@
 //! The Runtime: owns the terminal, the tuirealm Application, the store handles, the clock, the
-//! previous root Session, the git probe schedule and the Daemon connection, and runs the 16 ms
+//! previous root Session, the git probe schedule and the Daemon connection, and runs the 120 Hz
 //! frame loop. It holds no UI state: what the UI knows lives in the stores and the Views.
 
 mod build;
@@ -51,7 +51,7 @@ use miso_ui_views::{TrustPrompt, asks_at_startup, trust_standing};
 use tuirealm::application::PollStrategy;
 
 /// The frame clock: the Tick that draws.
-const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const FRAME_INTERVAL: Duration = Duration::from_nanos(8_333_333);
 /// How long one animation phase lasts: one spinner frame, one half of the thinking title pulse.
 const PHASE_PERIOD: Duration = Duration::from_millis(250);
 
@@ -577,11 +577,11 @@ impl<T: MisoTerminal> Runtime<T> {
     /// One event's messages: apply them, and draw only if one is the frame Tick. Every event
     /// queued before the Tick is handled first, so a burst costs one draw, not one per event.
     ///
-    /// The listener sends a Tick every `FRAME_INTERVAL` whether or not the last was consumed, so
-    /// frames slower than that leave Ticks queued, interleaved with keys. A Tick that comes less
-    /// than a quarter interval after the last Tick's frame finished is merged into that frame: a
-    /// backlog then drains at dispatch speed and the keys queued in it are handled promptly,
-    /// while a frame that fits in the interval still leaves the next Tick room to draw.
+    /// The frame clock sends a Tick every `FRAME_INTERVAL` whether or not the last was consumed,
+    /// so frames slower than that leave Ticks queued, interleaved with keys. A Tick dispatched
+    /// less than a sixteenth of the interval (0.5 ms) after the last Tick's frame finished is
+    /// merged into that frame: a backlog then drains at dispatch speed and the keys queued in it
+    /// are handled promptly, while a draw of up to 7.8 ms still leaves the next Tick to draw.
     fn frame_or_wake(&mut self, messages: Vec<UiMsg>) -> io::Result<()> {
         let frame = messages.contains(&UiMsg::Tick) && self.tick_frame_due();
         self.handle_event(messages);
@@ -593,10 +593,10 @@ impl<T: MisoTerminal> Runtime<T> {
         Ok(())
     }
 
-    /// Whether a frame Tick draws: the first always, later ones a quarter interval after the last.
+    /// Whether a frame Tick draws: the first always, later ones unless they queued behind the last.
     fn tick_frame_due(&self) -> bool {
         self.last_tick_frame
-            .is_none_or(|last| self.now().saturating_duration_since(last) >= FRAME_INTERVAL / 4)
+            .is_none_or(|last| self.now().saturating_duration_since(last) >= FRAME_INTERVAL / 16)
     }
 
     /// Puts the startup banner first: in scrollback, or over main's Transcript.

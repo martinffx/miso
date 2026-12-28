@@ -29,6 +29,10 @@ impl Screen {
 pub(super) struct ScreenBackend<W: Write> {
     inner: CrosstermBackend<W>,
     screen: Screen,
+    /// The cursor was hidden and nothing has reached the terminal since that could show it.
+    cursor_hidden: bool,
+    /// Something was written since the last flush.
+    unflushed: bool,
 }
 
 impl<W: Write> ScreenBackend<W> {
@@ -36,20 +40,39 @@ impl<W: Write> ScreenBackend<W> {
         Self {
             inner: CrosstermBackend::new(writer),
             screen,
+            cursor_hidden: false,
+            unflushed: false,
         }
+    }
+
+    /// For every operation but an unchanged frame's: it writes, and may leave the cursor shown.
+    fn touch(&mut self) -> &mut CrosstermBackend<W> {
+        self.cursor_hidden = false;
+        self.unflushed = true;
+        &mut self.inner
+    }
+
+    fn flush_written(&mut self) -> io::Result<()> {
+        if self.unflushed {
+            Backend::flush(&mut self.inner)?;
+            self.unflushed = false;
+        }
+        Ok(())
     }
 }
 
 impl<W: Write> Write for ScreenBackend<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.inner.write(buf)
+        self.touch().write(buf)
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Write::flush(&mut self.inner)
+        self.flush_written()
     }
 }
 
+/// An unchanged frame is an empty diff, a `hide_cursor` and a flush, and writes nothing: ratatui
+/// asks for all three on every frame.
 impl<W: Write> Backend for ScreenBackend<W> {
     type Error = io::Error;
 
@@ -57,19 +80,29 @@ impl<W: Write> Backend for ScreenBackend<W> {
     where
         I: Iterator<Item = (u16, u16, &'a Cell)>,
     {
-        self.inner.draw(content)
+        let mut content = content.peekable();
+        if content.peek().is_none() {
+            return Ok(());
+        }
+        // A changed frame hides the cursor again, whoever else may have shown it.
+        self.touch().draw(content)
     }
 
     fn append_lines(&mut self, n: u16) -> io::Result<()> {
-        self.inner.append_lines(n)
+        self.touch().append_lines(n)
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
-        self.inner.hide_cursor()
+        if self.cursor_hidden {
+            return Ok(());
+        }
+        self.touch().hide_cursor()?;
+        self.cursor_hidden = true;
+        Ok(())
     }
 
     fn show_cursor(&mut self) -> io::Result<()> {
-        self.inner.show_cursor()
+        self.touch().show_cursor()
     }
 
     fn get_cursor_position(&mut self) -> io::Result<Position> {
@@ -78,15 +111,15 @@ impl<W: Write> Backend for ScreenBackend<W> {
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
-        self.inner.set_cursor_position(position)
+        self.touch().set_cursor_position(position)
     }
 
     fn clear(&mut self) -> io::Result<()> {
-        self.inner.clear()
+        self.touch().clear()
     }
 
     fn clear_region(&mut self, clear_type: ClearType) -> io::Result<()> {
-        self.inner.clear_region(clear_type)
+        self.touch().clear_region(clear_type)
     }
 
     fn size(&self) -> io::Result<Size> {
@@ -95,18 +128,22 @@ impl<W: Write> Backend for ScreenBackend<W> {
     }
 
     fn window_size(&mut self) -> io::Result<WindowSize> {
+        // It only reads.
         self.inner.window_size()
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        Backend::flush(&mut self.inner)
+        self.flush_written()
     }
 
     fn scroll_region_up(&mut self, region: std::ops::Range<u16>, amount: u16) -> io::Result<()> {
-        self.inner.scroll_region_up(region, amount)
+        self.touch().scroll_region_up(region, amount)
     }
 
     fn scroll_region_down(&mut self, region: std::ops::Range<u16>, amount: u16) -> io::Result<()> {
-        self.inner.scroll_region_down(region, amount)
+        self.touch().scroll_region_down(region, amount)
     }
 }
+
+#[cfg(test)]
+mod tests;
