@@ -5,6 +5,8 @@
 mod client;
 mod follow;
 mod protocol;
+#[cfg(any(test, feature = "test-support"))]
+mod test_support;
 
 pub use client::hello::{Standing, Target};
 pub use client::{
@@ -25,3 +27,5 @@ pub use protocol::{
 
 #[cfg(any(test, feature = "test-support"))]
 pub use protocol::test_build_id;
+#[cfg(any(test, feature = "test-support"))]
+pub use test_support::feed_commit;

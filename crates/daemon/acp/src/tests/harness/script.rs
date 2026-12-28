@@ -2,10 +2,10 @@
 
 use chrono::Utc;
 
-use miso_client::Update;
+use miso_client::{Update, feed_commit};
 use miso_core::protocol::RequestId;
 use miso_core::session_log::LogLine;
-use miso_core::types::event::{DraftUpdate, SessionDraft, SessionEvent};
+use miso_core::types::event::{SessionDraft, SessionEvent};
 use miso_core::types::{Session, UserMessage};
 use miso_session::test_origin;
 
@@ -97,50 +97,6 @@ impl Script {
         request: Option<RequestId>,
         steps: impl FnOnce(&mut SessionDraft),
     ) -> Vec<Update> {
-        let mut draft = SessionDraft::new(self.session.clone());
-        steps(&mut draft);
-        let (after, events, deltas) = draft.into_parts();
-        self.session = after;
-        let last = events.len().saturating_sub(1);
-        let lines: Vec<LogLine> = events
-            .into_iter()
-            .enumerate()
-            .map(|(index, event)| LogLine {
-                seq: self.seq + 1 + index as u64,
-                at: Utc::now(),
-                request_id: request,
-                event,
-                end: index == last,
-            })
-            .collect();
-        let after_seq = |sent: usize| self.seq + sent as u64;
-        let mut out = Vec::new();
-        let mut sent = 0;
-        for delta in deltas {
-            let upto = delta.after_events.min(lines.len());
-            if upto > sent {
-                out.push(Update::Committed {
-                    lines: lines[sent..upto].to_vec(),
-                });
-                sent = upto;
-            }
-            out.push(match delta.update {
-                DraftUpdate::Delta(delta) => Update::Delta {
-                    after_seq: after_seq(sent),
-                    delta,
-                },
-                DraftUpdate::Live(change) => Update::Live {
-                    after_seq: after_seq(sent),
-                    change,
-                },
-            });
-        }
-        if sent < lines.len() {
-            out.push(Update::Committed {
-                lines: lines[sent..].to_vec(),
-            });
-        }
-        self.seq += lines.len() as u64;
-        out
+        feed_commit(&mut self.session, &mut self.seq, request, steps)
     }
 }

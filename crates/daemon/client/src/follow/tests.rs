@@ -2,13 +2,13 @@
 //! commit is in, an error that follows an interrupt is the prompt's failure, and a Snapshot that
 //! replaces lines the Client missed matches the open prompt by its text.
 
-use chrono::Utc;
 use uuid::Uuid;
 
 use super::*;
+use crate::feed_commit;
 use miso_core::protocol::{AgentError, RequestId};
 use miso_core::session_log::{LogLine, Seq};
-use miso_core::types::event::{DraftDelta, DraftUpdate, SessionDraft};
+use miso_core::types::event::SessionDraft;
 use miso_core::types::{InterruptCause, LiveChange, Session, TurnId, UserMessage};
 
 /// A root Session as the Daemon writes it, and the Client following it one commit at a time.
@@ -50,49 +50,7 @@ impl Scene {
         request: Option<RequestId>,
         steps: impl FnOnce(&mut SessionDraft),
     ) -> Vec<Update> {
-        let mut draft = SessionDraft::new(self.daemon.clone());
-        steps(&mut draft);
-        let (after, events, deltas) = draft.into_parts();
-        let last = events.len().saturating_sub(1);
-        let lines: Vec<LogLine> = events
-            .into_iter()
-            .enumerate()
-            .map(|(index, event)| LogLine {
-                seq: self.seq + 1 + index as Seq,
-                at: Utc::now(),
-                request_id: request,
-                event,
-                end: index == last,
-            })
-            .collect();
-        let mut out = Vec::new();
-        let mut sent = 0;
-        for DraftDelta {
-            after_events,
-            update,
-        } in deltas
-        {
-            let upto = after_events.min(lines.len());
-            if upto > sent {
-                out.push(Update::Committed {
-                    lines: lines[sent..upto].to_vec(),
-                });
-                sent = upto;
-            }
-            let after_seq = self.seq + sent as Seq;
-            out.push(match update {
-                DraftUpdate::Delta(delta) => Update::Delta { after_seq, delta },
-                DraftUpdate::Live(change) => Update::Live { after_seq, change },
-            });
-        }
-        if sent < lines.len() {
-            out.push(Update::Committed {
-                lines: lines[sent..].to_vec(),
-            });
-        }
-        self.seq += lines.len() as Seq;
-        self.daemon = after;
-        out
+        feed_commit(&mut self.daemon, &mut self.seq, request, steps)
     }
 
     /// Sends one update of the root's feed.
