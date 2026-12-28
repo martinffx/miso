@@ -14,9 +14,9 @@ use miso_core::config::{McpProblem, ProjectServerSummary, ServerAnswer, ServerTa
 use miso_core::types::{McpServerState, McpStatus};
 use unicode_width::UnicodeWidthChar;
 
-/// The most bytes a word has without quotes. At 80 columns such a word fits a row of its own, so a
-/// word that is cut always has an open quote.
-const LONG_WORD: usize = 64;
+/// The most bytes a word has without quotes. Such a word fits a row of its own from about 50
+/// columns, so a word that is cut has an open quote.
+const LONG_WORD: usize = 32;
 
 /// The lines that say what one server would run or connect to, each word as `quoted` shows it.
 pub fn server_lines(server: &ProjectServerSummary) -> Vec<String> {
@@ -179,8 +179,8 @@ mod tests {
 
     /// A row can be cut inside a long word, so it needs quotes to show where it ends.
     #[test]
-    fn a_word_is_bare_up_to_64_characters() {
-        let (short, long) = ("x".repeat(64), "x".repeat(65));
+    fn a_word_is_bare_up_to_32_characters() {
+        let (short, long) = ("x".repeat(32), "x".repeat(33));
         assert_eq!(
             server_lines(&command(&short)),
             [format!("srv: runs node {short}")]
