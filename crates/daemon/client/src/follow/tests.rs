@@ -2,12 +2,14 @@
 //! commit is in, an error that follows an interrupt is the prompt's failure, and a Snapshot that
 //! replaces lines the Client missed matches the open prompt by its text.
 
+use std::collections::HashSet;
+
 use uuid::Uuid;
 
 use super::*;
 use crate::feed_commit;
 use miso_core::protocol::{AgentError, RequestId};
-use miso_core::session_log::{LogLine, Seq};
+use miso_core::session_log::Seq;
 use miso_core::types::event::SessionDraft;
 use miso_core::types::{InterruptCause, LiveChange, Session, TurnId, UserMessage};
 
@@ -134,28 +136,29 @@ fn a_prompt_settles_only_after_the_last_piece_of_a_split_commit() {
     scene.start_reply("done");
     assert!(scene.answers().is_empty(), "the reply is still streaming");
 
-    // The commit that ends the reply is sent in two pieces: the first leaves the Session settled,
-    // and only the last carries `end`.
-    let mut updates = scene.commit(None, |draft| {
+    // The loop makes no such commit today, but the Feed would split one like this: the first
+    // piece leaves the Session settled, a live change follows, and only the last line has `end`.
+    let updates = scene.commit(None, |draft| {
         draft
             .apply_decider(Session::finalize_assistant_turn)
             .unwrap();
+        draft.emit(LiveChange::Mode("plan".into()));
+        draft.apply_decider(|s| s.set_auto_approval(true)).unwrap();
     });
-    let [Update::Committed { lines }] = updates.as_mut_slice() else {
-        panic!("the commit is one piece of lines: {updates:?}");
+    let Ok([first, live, last]) = <[Update; 3]>::try_from(updates) else {
+        panic!("the commit is lines, a live change, then a line");
     };
-    let last = lines.pop().expect("the commit has lines");
-    assert!(last.end, "the last line of the commit ends it");
-    let rest = LogLine { end: true, ..last };
-    scene.apply(Update::Committed {
-        lines: lines.clone(),
-    });
+    scene.apply(first);
     assert!(
         scene.answers().is_empty(),
-        "the Session looks settled, but the rest of the commit is still on its way"
+        "the rest of the commit is still on its way"
     );
-
-    scene.apply(Update::Committed { lines: vec![rest] });
+    scene.apply(live);
+    assert!(
+        scene.answers().is_empty(),
+        "a live change does not end the commit"
+    );
+    scene.apply(last);
     assert_eq!(scene.answers(), [(id, Answer::Finished)]);
 }
 
@@ -201,6 +204,22 @@ fn an_error_that_follows_an_interrupt_is_the_prompts_failure() {
         "the prompt waits for the reason of the interrupt"
     );
 
+    let after_seq = scene.seq;
+    scene
+        .follow
+        .apply(
+            Uuid::new_v4(),
+            Update::Live {
+                after_seq,
+                change: LiveChange::Error(Some(AgentError::Other("another session broke".into()))),
+            },
+        )
+        .expect("a feed nobody announced is ignored");
+    assert!(
+        scene.answers().is_empty(),
+        "another Session's error is not the prompt's"
+    );
+
     let error = AgentError::Other("the stream broke".into());
     let after_seq = scene.seq;
     scene.apply(Update::Live {
@@ -238,24 +257,12 @@ fn a_snapshot_that_replaces_missed_lines_matches_the_open_prompt_by_its_text() {
         [(id, Answer::Finished)],
         "our prompt is matched to the item with its own text"
     );
-    // Only the item with our text is ours; the other turn's item is left to whoever sent it.
-    let (replicas, prompts) = scene.follow.split();
-    let claimed: Vec<bool> = replicas
-        .root()
-        .turns()
-        .iter()
-        .filter(|turn| turn.as_user().is_some())
-        .map(|turn| {
-            let key = UserKey {
-                turn: turn.id(),
-                index: 0,
-            };
-            prompts.ours().contains(&key)
-        })
-        .collect();
     assert_eq!(
-        claimed,
-        [false, true],
+        scene.follow.prompts().ours(),
+        &HashSet::from([UserKey {
+            turn: ours,
+            index: 0
+        }]),
         "only the item of the matching text is claimed"
     );
 }

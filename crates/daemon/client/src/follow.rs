@@ -44,7 +44,8 @@ impl Follow {
 
     /// Folds `update`, an update of the feed of Session `session_id`, and whether anything the
     /// Client shows changed. The root's committed lines, then its new error, reach the prompts
-    /// once it is folded. A gap is the caller's to recover from.
+    /// once it is folded. After a `Gap` the caller asks for a Snapshot and drops every update until
+    /// it has called `resnapshot`: a later line can fold over the missing ones without an error.
     pub fn apply(&mut self, session_id: Uuid, update: Update) -> Result<bool, Gap> {
         let before = self.replicas.root().clone();
         let root = session_id == before.id();
