@@ -11,8 +11,7 @@ use ratatui::crossterm::event as crossterm;
 use tuirealm::event::{Event, NoUserEvent};
 use tuirealm::listener::{Poll, PortError, PortResult};
 
-/// How long without input or a busy frame before the clock rests. Short, as each blink of an idle
-/// cursor is a busy frame.
+/// How long without input or a busy frame before the clock rests.
 const REST_AFTER: Duration = Duration::from_millis(50);
 /// The beat of a resting clock: the longest new output waits to be drawn.
 const REST_INTERVAL: Duration = Duration::from_millis(33);
@@ -64,7 +63,9 @@ pub(super) struct FrameClock<S> {
     /// When the next Tick is due.
     due: Instant,
     busy: FrameBusy,
-    /// When input last came or a busy frame was last seen.
+    /// Whether the frame before the last Tick was busy.
+    was_busy: bool,
+    /// When input last came or a busy frame last kept the clock awake.
     active: Instant,
 }
 
@@ -77,6 +78,7 @@ impl<S: InputSource> FrameClock<S> {
             interval,
             due: now,
             busy,
+            was_busy: false,
             active: now,
         }
     }
@@ -88,10 +90,14 @@ impl<S: InputSource> FrameClock<S> {
         if now < self.due {
             return None;
         }
-        if self.busy.take() {
+        let resting = |active: Instant| now.saturating_duration_since(active) >= REST_AFTER;
+        // One busy frame does not end a rest: an idle screen has one at each blink of its cursor.
+        let busy = self.busy.take();
+        if busy && (self.was_busy || !resting(self.active)) {
             self.active = now;
         }
-        let interval = if now.saturating_duration_since(self.active) >= REST_AFTER {
+        self.was_busy = busy;
+        let interval = if resting(self.active) {
             REST_INTERVAL
         } else {
             self.interval
