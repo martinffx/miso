@@ -2,6 +2,9 @@
 
 use super::*;
 use crate::transcript::search::Search;
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::widgets::{Paragraph, Widget};
 
 #[test]
 fn an_answer_is_formatted_under_the_answer_gutter() {
@@ -297,4 +300,49 @@ fn assert_fits(rows: &[Line<'static>], width: u16) {
 /// `text` without its white space, which wrapping moves.
 fn squash(text: &str) -> String {
     text.split_whitespace().collect()
+}
+
+/// What the terminal holds after drawing `answer(source)`, without white space, as a wide character
+/// leaves a blank cell behind it.
+fn on_screen(source: &str) -> String {
+    let session = session_of(vec![answer(source)]);
+    let mut view = View::new(u16::MAX);
+    view.width = 200;
+    let rows = styled(&mut view, &session);
+    let area = Rect::new(0, 0, view.width, u16::try_from(rows.len()).unwrap());
+    let mut buffer = Buffer::empty(area);
+    Paragraph::new(rows).render(area, &mut buffer);
+    squash(
+        &buffer
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>(),
+    )
+}
+
+#[test]
+fn a_mark_in_another_style_than_its_letter_is_drawn() {
+    for (source, expected) in [
+        ("**e**\u{301} x", "e\u{301}x"),
+        ("**क**\u{941} x", "क\u{941}x"),
+        ("| a |\n|---|\n| **e**\u{301}x |", "e\u{301}x"),
+        // A variation selector and a joiner are lost in the same way.
+        ("`☺`\u{fe0f} x", "☺\u{fe0f}x"),
+        ("`👩`\u{200d}👧 x", "👩\u{200d}👧x"),
+    ] {
+        let drawn = on_screen(source);
+
+        assert!(drawn.contains(expected), "{source:?}: {drawn:?}");
+    }
+}
+
+#[test]
+fn thai_marks_in_coloured_code_are_drawn() {
+    let phrase = "ที่นี่มีปุ่มสีน้ำเงินอยู่ที่พื้น";
+    // Long enough that parsing it stops inside the string.
+    let long = phrase.repeat(3);
+    let drawn = on_screen(&format!("```ts\nlet a = \"{long}\"\n```"));
+
+    assert!(drawn.contains(&long), "{drawn:?}");
 }

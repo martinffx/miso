@@ -9,6 +9,8 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::borrow::Cow;
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthChar;
 
 pub struct LogicalLine {
     pub(crate) content: Content,
@@ -234,11 +236,30 @@ fn wrapped_rows(
 }
 
 /// Adds `text` to the last span when that has the same style, so a grapheme is not split.
-pub(crate) fn push_merged(spans: &mut Vec<Span<'static>>, text: &str, style: Style) {
-    match spans.last_mut() {
-        Some(last) if last.style == style => last.content.to_mut().push_str(text),
-        _ => spans.push(Span::styled(text.to_string(), style)),
+/// Otherwise the last span still takes the marks that lead `text`: ratatui draws nothing of no
+/// width that starts a span.
+pub(crate) fn push_merged(spans: &mut Vec<Span<'static>>, mut text: &str, style: Style) {
+    if let Some(last) = spans.last_mut() {
+        let end = if last.style == style {
+            text.len()
+        } else {
+            text.find(|ch| !is_mark(ch)).unwrap_or(text.len())
+        };
+        let (joining, rest) = text.split_at(end);
+        if !joining.is_empty() {
+            last.content.to_mut().push_str(joining);
+        }
+        text = rest;
+        if text.is_empty() {
+            return;
+        }
     }
+    spans.push(Span::styled(text.to_string(), style));
+}
+
+/// Whether `ch` takes no cell and belongs to the grapheme before it, unlike a zero-width space.
+fn is_mark(ch: char) -> bool {
+    ch.width() == Some(0) && format!("a{ch}").graphemes(true).count() == 1
 }
 
 fn prefix_width(prefix: &[Span<'_>]) -> usize {
