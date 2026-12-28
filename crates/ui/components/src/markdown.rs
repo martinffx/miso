@@ -56,7 +56,8 @@ fn is_table_fence(info: &str, text: &str, block: &str) -> bool {
 /// escaping can make a repeat read as a link. The parser knows only the first definition of a
 /// label, so a repeat shows up in the next pass; after the last pass, the repeats left stay hidden
 /// and a line that refers to one draws as a link.
-fn show_unused_definitions(mut source: Cow<'_, str>) -> Cow<'_, str> {
+fn show_unused_definitions(source: &str) -> Cow<'_, str> {
+    let mut source = Cow::Borrowed(source);
     if !source.contains("]:") {
         return source;
     }
@@ -121,15 +122,11 @@ fn show_unused_definitions(mut source: Cow<'_, str>) -> Cow<'_, str> {
     source
 }
 
-/// Whether only quote markers, list markers and spaces are on the last line of `before`.
+/// Whether only what quote and list markers are made of is on the last line of `before`. It reads
+/// back from the end, as one line can hold many labels.
 fn starts_line(before: &str) -> bool {
-    let line = before.rsplit('\n').next().unwrap_or_default();
-    line.split_whitespace().all(|word| {
-        let word = word.trim_start_matches('>');
-        let number = word.strip_suffix(['.', ')']);
-        matches!(word, "" | "-" | "*" | "+")
-            || number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-    })
+    let line = before.trim_end_matches(|c: char| c.is_ascii_digit() || " >-*+.)".contains(c));
+    line.is_empty() || line.ends_with('\n')
 }
 
 /// `html` without its comments, an unfinished one included, or the lines that held nothing else.

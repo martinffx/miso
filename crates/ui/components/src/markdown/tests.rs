@@ -1,4 +1,4 @@
-use super::copy::{SelectedLine, plain_text};
+use super::copy::{plain_text, with_selected};
 use super::{HighlightCache, inline, render};
 use crate::projection::{Content, Fill, LogicalLine, Wrap};
 use crate::theme::{UiTheme, colors, default_theme};
@@ -395,19 +395,7 @@ fn inline_leaves_no_terminal_escape() {
 /// What copying all of `source` puts in the plain text.
 fn copied(source: &str) -> String {
     let lines = render(source, &default_theme(), 80, &mut HighlightCache::default());
-    let sources: Vec<_> = lines.iter().map(LogicalLine::source).collect();
-    let selected: Vec<_> = lines
-        .iter()
-        .zip(&sources)
-        .enumerate()
-        .map(|(at, (line, source))| SelectedLine {
-            newlines: usize::from(at > 0),
-            source,
-            range: 0..source.len(),
-            copy: line.copy.as_deref(),
-        })
-        .collect();
-    plain_text(&selected)
+    with_selected(&lines, 0..usize::MAX, plain_text)
 }
 
 const TABLE: &str = "| A | B |\n|---|---|\n| 1 | 2 |";
