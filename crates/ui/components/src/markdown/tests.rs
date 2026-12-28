@@ -1,10 +1,12 @@
-use super::copy::{SelectedLine, markdown, plain_text};
-use super::{HighlightCache, inline, render, render_html};
+use super::copy::{SelectedLine, plain_text};
+use super::{HighlightCache, inline, render};
 use crate::projection::{Content, Fill, LogicalLine, Wrap};
 use crate::theme::{UiTheme, colors, default_theme};
 use miso_core::config::ThemeName;
 use ratatui::style::Style;
 use ratatui::text::Line;
+
+mod definitions;
 
 /// The drawn rows of `source` at `width`, without their padding.
 fn drawn_at(source: &str, width: u16) -> Vec<String> {
@@ -390,119 +392,8 @@ fn inline_leaves_no_terminal_escape() {
     }
 }
 
-#[test]
-fn a_definition_no_link_uses_is_drawn_as_typed() {
-    let cases: &[(&str, &[&str])] = &[
-        ("[INFO]: started", &["⏺ [INFO]: started"]),
-        ("[1]: https://a.b", &["⏺ [1]: https://a.b"]),
-        (
-            "[a]: https://a.b \"The title\"",
-            &["⏺ [a]: https://a.b \"The title\""],
-        ),
-        (
-            "[a]: one\n[b]: two\n[c]: three",
-            &["⏺ [a]: one", "  [b]: two", "  [c]: three"],
-        ),
-        (
-            "[INFO]: a\n\n[INFO]: b\n\n[info]: c",
-            &["⏺ [INFO]: a", "", "  [INFO]: b", "", "  [info]: c"],
-        ),
-        ("- [INFO]: started", &["⏺ • [INFO]: started"]),
-        ("> [INFO]: started", &["⏺ > [INFO]: started"]),
-    ];
-    for (source, expected) in cases {
-        assert_eq!(drawn(source), *expected, "{source:?}");
-    }
-}
-
-#[test]
-fn a_used_definition_stays_hidden() {
-    for (source, expected) in [
-        ("[x][r]", "⏺ x (https://a.b)"),
-        ("[r][]", "⏺ r (https://a.b)"),
-        ("[r]", "⏺ r (https://a.b)"),
-        ("[R]", "⏺ R (https://a.b)"),
-        ("![r]", "⏺ r"),
-    ] {
-        let source = format!("{source}\n\n[r]: https://a.b");
-        assert_eq!(drawn(&source), [expected], "{source:?}");
-    }
-}
-
-#[test]
-fn used_and_unused_definitions_mix() {
-    assert_eq!(
-        drawn("[INFO]: up\n[docs]: https://a.dev\n\nSee [docs]."),
-        ["⏺ [INFO]: up", "", "  See docs (https://a.dev)."]
-    );
-    assert_eq!(
-        drawn("> [INFO]: up\n> [docs]: https://a.dev\n>\n> See [docs]."),
-        ["⏺ > [INFO]: up", "  >", "  > See docs (https://a.dev)."]
-    );
-    assert_eq!(
-        drawn("[docs]: https://a.dev\n[INFO]: up\n\nSee [docs]."),
-        ["⏺ [INFO]: up", "", "  See docs (https://a.dev)."]
-    );
-}
-
-#[test]
-fn what_only_looks_like_a_definition_in_code_is_untouched() {
-    assert_eq!(
-        drawn("```\n[x]: y\n```\n\n    [x]: y\n\n`[x]: y`\n\n[z]: w"),
-        [
-            "⏺ [x]: y",
-            "",
-            "      [x]: y",
-            "",
-            "  [x]: y",
-            "",
-            "  [z]: w"
-        ]
-    );
-}
-
-#[test]
-fn a_repeat_read_as_a_link_to_a_later_one_uses_neither() {
-    let typed = "[INFO]: started\n[INFO]: listening\n\n[INFO]: stopped";
-    for source in [
-        typed.to_string(),
-        typed.replace("\n[INFO]: l", "\n[WARN]: slow\n[INFO]: l"),
-        typed.replace("\n\n", "\n\n- "),
-        typed.replace("\n\n", "\n\n> "),
-    ] {
-        let mut rows = drawn(&source).join("\n");
-        for mark in ["⏺ ", "  ", "• "] {
-            rows = rows.replace(mark, "");
-        }
-        assert_eq!(rows, source.replace("- ", ""), "{source:?}");
-    }
-    for end in 0..=typed.len() {
-        let (finished, tail) = typed[..end].rsplit_once('\n').unwrap_or_default();
-        // As typed, a bare `[INFO]` or `[INFO]:` below a finished line is a link that uses it.
-        if matches!(tail.trim_end(), "[INFO]" | "[INFO]:") {
-            continue;
-        }
-        let rows = drawn(&typed[..end]);
-        let rows: Vec<_> = rows
-            .iter()
-            .map(|r| r.trim_start_matches(['⏺', ' ']))
-            .collect();
-        let lines: Vec<_> = finished.trim_end().lines().collect();
-        assert_eq!(rows.get(..lines.len()), Some(&lines[..]), "{end}");
-    }
-}
-
-#[test]
-fn repeated_definitions_cannot_stall_a_render() {
-    for separator in ["\n", "\n\n"] {
-        let source = format!("[a]: b{separator}").repeat(10_000);
-        assert_eq!(drawn(&source)[0], "⏺ [a]: b", "{separator:?}");
-    }
-}
-
-#[test]
-fn a_copy_keeps_an_unused_definition() {
-    let source = "**Log**\n\n[INFO]: started";
+/// What copying all of `source` puts in the plain text.
+fn copied(source: &str) -> String {
     let lines = render(source, &default_theme(), 80, &mut HighlightCache::default());
     let sources: Vec<_> = lines.iter().map(LogicalLine::source).collect();
     let selected: Vec<_> = lines
@@ -516,15 +407,105 @@ fn a_copy_keeps_an_unused_definition() {
             copy: line.copy.as_deref(),
         })
         .collect();
+    plain_text(&selected)
+}
 
-    assert_eq!(plain_text(&selected), "Log\n\n[INFO]: started");
-    let html = render_html(&markdown(&selected).expect("formatted"));
-    assert!(html.contains("[INFO]: started"), "{html}");
+const TABLE: &str = "| A | B |\n|---|---|\n| 1 | 2 |";
+
+/// `TABLE` in a markdown fence, each line behind `prefix` and the first behind `first`.
+fn fenced(first: &str, prefix: &str) -> String {
+    let lines = ["```md"].into_iter().chain(TABLE.lines()).chain(["```"]);
+    let lines: Vec<_> = lines.collect();
+    format!("{first}{}", lines.join(&format!("\n{prefix}")))
 }
 
 #[test]
-fn inline_keeps_a_definition() {
-    for source in ["[INFO]: started", "see\n\n[1]: https://a.b"] {
-        assert_eq!(inline(source), source);
+fn a_fence_inside_lists_and_quotes_is_unwrapped_in_them() {
+    assert_eq!(
+        drawn(&fenced("- ", "  ")),
+        ["⏺ •  A      B", "    ━━━━━  ━━━━━", "     1      2"]
+    );
+    assert_eq!(
+        drawn(&fenced("- a\n  - ", "    ")),
+        [
+            "⏺ • a",
+            "      •  A      B",
+            "        ━━━━━  ━━━━━",
+            "         1      2"
+        ]
+    );
+    assert_eq!(
+        drawn(&fenced("> - ", ">   ")),
+        ["⏺ > •  A      B", "  >   ━━━━━  ━━━━━", "  >    1      2"]
+    );
+}
+
+#[test]
+fn an_unwrapped_table_stands_apart_as_a_bare_one_does() {
+    let bare = format!("intro\n\n{TABLE}\n\nafter");
+    for source in [
+        format!("intro\n{}\nafter", fenced("", "")),
+        format!("intro\n\n{}\n\nafter", fenced("", "")),
+    ] {
+        assert_eq!(drawn(&source), drawn(&bare), "{source:?}");
     }
+    assert_eq!(
+        drawn(&format!("- a\n  {}\n- b", fenced("", "  ")))[..2],
+        ["⏺ • a", "     A      B"]
+    );
+    assert_eq!(
+        drawn(&format!("```md\nSome *prose*.\n\n{TABLE}\n```")),
+        [
+            "⏺ Some prose.",
+            "",
+            "   A      B",
+            "  ━━━━━  ━━━━━",
+            "   1      2"
+        ]
+    );
+}
+
+#[test]
+fn only_a_closed_fence_is_unwrapped() {
+    let code = ["⏺ | A | B |", "  |---|---|"];
+    for source in [
+        "```md\n| A | B |\n|---|---|",
+        "~~~md\n| A | B |\n|---|---|\n```",
+        "````md\n| A | B |\n|---|---|\n```",
+    ] {
+        assert_eq!(drawn(source)[..2], code, "{source:?}");
+    }
+    // The end of its quote leaves a fence open.
+    assert_eq!(
+        drawn("> ```md\n> | A | B |\n> |---|---|\n\nb")[..2],
+        ["⏺ > | A | B |", "  > |---|---|"]
+    );
+    // As do blank lines and another item.
+    assert_eq!(
+        drawn("- ```md\n  | A | B |\n  |---|---|\n\n- b")[..2],
+        ["⏺ • | A | B |", "    |---|---|"]
+    );
+    assert_eq!(drawn("```md\n```\n\nb"), ["⏺ b"]);
+}
+
+#[test]
+fn a_fence_inside_an_unwrapped_one_stays_code() {
+    let rows = drawn(&format!("````md\n{TABLE}\n\n{}\n````", fenced("", "")));
+    assert_eq!(rows[4..], ["  | A | B |", "  |---|---|", "  | 1 | 2 |"]);
+}
+
+#[test]
+fn a_backtick_in_the_info_makes_no_fence_and_loses_no_line() {
+    let rows = drawn("```md `x`\nkept\n```");
+    assert!(rows.join("\n").contains("md x"), "{rows:?}");
+    assert!(rows.iter().any(|row| row.ends_with("kept")), "{rows:?}");
+}
+
+#[test]
+fn an_unwrapped_table_copies_as_a_table() {
+    assert_eq!(copied(&fenced("", "")), TABLE);
+    assert_eq!(
+        copied(&fenced("> ", "> ")),
+        format!("> {}", TABLE.replace('\n', "\n> "))
+    );
 }
