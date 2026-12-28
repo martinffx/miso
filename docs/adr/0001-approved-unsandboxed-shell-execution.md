@@ -4,6 +4,7 @@
 
 Accepted. Amended by [ADR-0017](0017-yolo-mode.md): with Yolo Mode on, shell calls run without approval (except a program run by a path outside the workspace, which follows the rules), and the setting is restored on resume.
 Also amended by [ADR-0018](0018-os-native-shell-sandbox.md): Shell Calls run in an OS sandbox by default, and only an approved Unsandboxed Request and a User Shell Call (or `off` mode, or an unavailable sandbox) run with the full authority described here. The startup banner now shows the sandbox state, and warns about unsandboxed execution only when no sandbox is active.
+A `!` command the user types needs no approval: see [ADR-0001: prioritize user-requested tool work](0001-prioritize-user-requested-tool-work.md).
 
 ## Context
 
