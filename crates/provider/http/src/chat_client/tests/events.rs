@@ -541,33 +541,49 @@ fn a_stream_without_usage_emits_no_usage_event() {
 }
 
 #[test]
-fn a_stream_emits_exactly_one_usage_event() {
+fn usage_on_the_error_chunk_itself_counts() {
     let stream = [
+        sse(json!({"choices": [], "usage": usage(100, None, 50)})),
+        sse(json!({"error": {"message": "overloaded"}, "usage": usage(200, None, 60)})),
+    ]
+    .concat();
+
+    let events = decode(&stream);
+
+    assert_eq!(events[0], usage_event(200, 0, 60), "{events:?}");
+    assert!(matches!(events[1], ProviderEvent::Error(_)), "{events:?}");
+}
+
+/// Some providers send a running total with every chunk.
+#[test]
+fn the_last_usage_is_the_one_reported_just_before_the_end() {
+    let chunks = [
         delta(json!({"content": "hi"})),
         sse(json!({"choices": [], "usage": usage(100, None, 50)})),
         sse(json!({"choices": [], "usage": usage(200, None, 60)})),
-        finish("stop"),
+        // Not a whole usage, so it does not replace one.
+        sse(json!({"choices": [], "usage": {"prompt_tokens": 300}})),
     ]
     .concat();
-    let usages: Vec<_> = decode(&stream)
-        .into_iter()
-        .filter_map(|event| match event {
-            ProviderEvent::Usage(usage) => Some(usage),
-            _ => None,
-        })
-        .collect();
+    for (end, last) in [
+        (finish("stop"), Some(done(StopReason::EndTurn))),
+        (
+            [finish("stop"), "data: [DONE]\n\n".to_string()].concat(),
+            Some(done(StopReason::EndTurn)),
+        ),
+        (sse(json!({"error": {"message": "overloaded"}})), None),
+        (String::new(), None),
+    ] {
+        let events = decode(&format!("{chunks}{end}"));
 
-    assert_eq!(
-        usages,
-        vec![ProviderUsage {
-            tokens: TokenCounts {
-                input: 100,
-                cached: 0,
-                output: 50,
-            },
-            billed: None,
-        }]
-    );
+        assert_eq!(events[0], ProviderEvent::TextDelta("hi".into()));
+        assert_eq!(events[1], usage_event(200, 0, 60), "{events:?}");
+        assert_eq!(events.len(), 3, "{events:?}");
+        match last {
+            Some(last) => assert_eq!(events[2], last),
+            None => assert!(matches!(events[2], ProviderEvent::Error(_)), "{events:?}"),
+        }
+    }
 }
 
 #[test]
