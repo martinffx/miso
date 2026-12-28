@@ -36,6 +36,7 @@ impl Owner {
                 (session.id(), tool.id(), kind, request)
             })
             .collect();
+        let questions = self.requests.unasked_questions(&waiting);
         for (session, item, kind, request) in approvals {
             let Kind::Approval(approval) = &kind else {
                 continue;
@@ -49,10 +50,7 @@ impl Owner {
                 })
             });
         }
-        for (item, request) in self
-            .requests
-            .unasked_questions(self.follow.replicas().root())
-        {
+        for (item, request) in questions {
             match self.forms {
                 Forms::Supported => {
                     let form = convert::question_form(&self.id, item, &request);
@@ -107,10 +105,8 @@ impl Owner {
     /// whoever shows it: declining it would take the answer from them. Decided once, when the
     /// questions are first seen.
     fn leave_or_decline(&mut self, item: ItemId, request: ValidatedQuestionRequest) {
-        let running_ours = {
-            let (replicas, prompts) = self.follow.split();
-            prompts.running_ours(replicas.root())
-        };
+        let (replicas, prompts) = self.follow.split();
+        let running_ours = prompts.running_ours(replicas.root());
         if running_ours {
             let session_id = self.follow.replicas().root().id();
             self.decide(
