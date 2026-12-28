@@ -563,6 +563,38 @@ fn a_result_that_arrives_after_the_selection_is_gone_does_nothing() {
     assert_eq!(position(&harness), Position::Latest);
 }
 
+/// The time one row of edge scrolling takes.
+const SCROLL_STEP: Duration = Duration::from_millis(16);
+
+#[test]
+fn edge_scrolling_moves_a_row_each_16_ms_whatever_the_tick_rate() {
+    let (mut harness, _) = selectable();
+    let from = at(&harness, "line 35");
+    press(&mut harness, from);
+    drag(&mut harness, (0, 0));
+    harness.frame();
+    let first = top_line(&harness.last_frame());
+    let moved_after = |harness: &mut UiHarness, ms| {
+        harness.advance(Duration::from_millis(ms));
+        harness.tick();
+        harness.frame();
+        first - top_line(&harness.last_frame())
+    };
+
+    assert_eq!(
+        moved_after(&mut harness, 8),
+        1,
+        "the first Tick on the edge"
+    );
+    assert_eq!(moved_after(&mut harness, 8), 1, "half a step later");
+    assert_eq!(moved_after(&mut harness, 8), 2);
+    assert_eq!(
+        moved_after(&mut harness, 100),
+        3,
+        "a late Tick moves one row"
+    );
+}
+
 #[test]
 fn a_still_pointer_on_an_edge_scrolls_until_the_end() {
     let (mut harness, _) = selectable();
@@ -573,6 +605,7 @@ fn a_still_pointer_on_an_edge_scrolls_until_the_end() {
     let first = top_line(&harness.last_frame());
 
     for moved in 1..=3 {
+        harness.advance(SCROLL_STEP);
         harness.tick();
         harness.frame();
         assert_eq!(top_line(&harness.last_frame()), first - moved);
@@ -581,11 +614,13 @@ fn a_still_pointer_on_an_edge_scrolls_until_the_end() {
     assert!(highlighted(&harness).starts_with(&format!("line {}", first - 3)));
 
     for _ in 0..80 {
+        harness.advance(SCROLL_STEP);
         harness.tick();
     }
     let at_top = harness.frame();
     assert!(at_top.contains("version: "), "{at_top}");
     let held_at = position(&harness);
+    harness.advance(SCROLL_STEP);
     harness.tick();
     assert_eq!(position(&harness), held_at);
     assert_eq!(harness.frame(), at_top);
@@ -594,6 +629,7 @@ fn a_still_pointer_on_an_edge_scrolls_until_the_end() {
     let last = row_of(&at_top, BACK.split(' ').next().unwrap()) - 1;
     drag(&mut harness, (40, last));
     for _ in 0..80 {
+        harness.advance(SCROLL_STEP);
         harness.tick();
         harness.frame();
     }
@@ -613,6 +649,7 @@ fn a_drag_along_an_edge_row_or_a_wheel_turn_does_not_scroll() {
     press(&mut harness, (2, 0));
     drag(&mut harness, (6, 0));
     harness.frame();
+    harness.advance(SCROLL_STEP);
     harness.tick();
     harness.frame();
     assert_eq!(top_line(&harness.last_frame()), shown);
@@ -621,6 +658,7 @@ fn a_drag_along_an_edge_row_or_a_wheel_turn_does_not_scroll() {
     drag(&mut harness, (6, 1));
     drag(&mut harness, (6, 0));
     harness.frame();
+    harness.advance(SCROLL_STEP);
     harness.tick();
     harness.frame();
     assert_eq!(top_line(&harness.last_frame()), shown - 1);
@@ -628,12 +666,14 @@ fn a_drag_along_an_edge_row_or_a_wheel_turn_does_not_scroll() {
     // The wheel stops it until the pointer is dragged again, and keeps the selection.
     wheel_up(&mut harness, 0);
     harness.frame();
+    harness.advance(SCROLL_STEP);
     harness.tick();
     harness.frame();
     assert_eq!(top_line(&harness.last_frame()), shown - 4);
     assert_ne!(highlighted(&harness), "");
 
     drag(&mut harness, (6, 0));
+    harness.advance(SCROLL_STEP);
     harness.tick();
     harness.frame();
     assert_eq!(top_line(&harness.last_frame()), shown - 5);

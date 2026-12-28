@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::{FRAME_INTERVAL, Runtime};
 use crate::realm::clipboard::{ClipboardWorker, Native, Route};
-use crate::realm::frame_clock::{FrameClock, TerminalInput};
+use crate::realm::frame_clock::{FrameBusy, FrameClock, TerminalInput};
 use crate::realm::git_probe::ProbeSchedule;
 use crate::realm::stream_section::Stream;
 use crate::realm::stream_section::StreamPlanner;
@@ -97,12 +97,16 @@ impl Runtime<RealmTerminal> {
 
 impl<T: MisoTerminal> Runtime<T> {
     pub(super) fn new(opts: RuntimeOpts<T>) -> io::Result<Self> {
+        let frame_busy = FrameBusy::default();
         let parts = RuntimeParts {
-            listener_cfg: Self::event_listener_config(),
+            listener_cfg: Self::event_listener_config(frame_busy.clone()),
             #[cfg(test)]
             publisher: None,
         };
-        Self::build(opts, parts).map_err(|err| io::Error::other(err.to_string()))
+        let mut runtime =
+            Self::build(opts, parts).map_err(|err| io::Error::other(err.to_string()))?;
+        runtime.frame_busy = frame_busy;
+        Ok(runtime)
     }
 
     /// The one place a Runtime is put together; `new` and `new_test` differ only in `parts`.
@@ -228,6 +232,7 @@ impl<T: MisoTerminal> Runtime<T> {
             clock: opts.clock.clone(),
             wall_clock: opts.wall_clock.clone(),
             last_tick_frame: None,
+            frame_busy: FrameBusy::default(),
             external_quit: None,
             selection_metadata: opts.selection_metadata,
             startup_banner_inserted: false,
@@ -381,8 +386,8 @@ impl<T: MisoTerminal> Runtime<T> {
     /// Terminal input and the frame Tick, both from the one frame clock. Nothing else wakes the UI:
     /// the Agent's Session, what the Daemon sent and its closing are read at the start of each
     /// frame.
-    fn event_listener_config() -> EventListenerCfg<NoUserEvent> {
-        let clock = FrameClock::new(TerminalInput, FRAME_INTERVAL);
+    fn event_listener_config(frame_busy: FrameBusy) -> EventListenerCfg<NoUserEvent> {
+        let clock = FrameClock::new(TerminalInput, FRAME_INTERVAL, frame_busy);
         // The clock's own wait paces the worker, so it is polled again at once, for one event.
         EventListenerCfg::default().add_port(Box::new(clock), Duration::ZERO, 1)
     }

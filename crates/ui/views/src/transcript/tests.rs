@@ -656,6 +656,31 @@ fn drawing_twice_gives_the_same_buffer_and_writes_nothing() {
 }
 
 #[test]
+fn find_is_searching_until_it_has_been_through_all_the_text() {
+    let mut viewer = viewer();
+    // More than one Tick's share of the search.
+    let long = "plenty of words to look through ".repeat(100);
+    let child = viewer.list(&long, 20);
+    viewer.open(child.id());
+    viewer.body(12);
+    viewer
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::TranscriptMode(Some(TranscriptMode::Find)));
+    viewer.body(12);
+    assert!(!viewer.transcript.is_searching(), "nothing is asked for yet");
+    viewer.transcript.on(&Event::Paste("words".into()));
+
+    viewer.body(12);
+    assert!(viewer.transcript.is_searching());
+
+    for _ in 0..20 {
+        viewer.body(12);
+    }
+    assert!(!viewer.transcript.is_searching());
+}
+
+#[test]
 fn a_tick_follows_again_once_a_held_views_last_draw_reached_the_end() {
     let mut viewer = on_a_long_transcript();
     viewer.body(12);

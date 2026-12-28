@@ -65,8 +65,30 @@ impl InputSource for Fake {
 }
 
 fn clock() -> (Fake, FrameClock<Fake>) {
+    let (fake, clock, _) = clock_with_busy();
+    (fake, clock)
+}
+
+fn clock_with_busy() -> (Fake, FrameClock<Fake>, FrameBusy) {
     let fake = Fake::new();
-    (fake.clone(), FrameClock::new(fake, INTERVAL))
+    let busy = FrameBusy::default();
+    let clock = FrameClock::new(fake.clone(), INTERVAL, busy.clone());
+    (fake, clock, busy)
+}
+
+/// Polls up to the Tick sent at `ms`.
+fn tick_until(fake: &Fake, clock: &mut FrameClock<Fake>, ms: u128) {
+    while next(clock) != Event::Tick || fake.ms() < ms {}
+    assert_eq!(fake.ms(), ms);
+}
+
+fn tick_times(fake: &Fake, clock: &mut FrameClock<Fake>, count: usize) -> Vec<u128> {
+    (0..count)
+        .map(|_| {
+            assert_eq!(next(clock), Event::Tick);
+            fake.ms()
+        })
+        .collect()
 }
 
 fn key(ch: char) -> io::Result<crossterm::Event> {
@@ -130,8 +152,9 @@ fn a_flood_of_input_does_not_starve_the_ticks() {
 
 #[test]
 fn a_long_stall_sends_one_tick_and_restarts_the_beat_from_then() {
-    let (fake, mut clock) = clock();
+    let (fake, mut clock, busy) = clock_with_busy();
     next(&mut clock);
+    busy.mark();
     fake.pass(105);
 
     assert_eq!(next(&mut clock), Event::Tick);
@@ -152,4 +175,66 @@ fn a_failing_input_source_is_reported_and_the_clock_carries_on() {
     );
     assert_eq!(next(&mut clock), Event::Tick);
     assert_eq!(fake.ms(), 10);
+}
+
+#[test]
+fn the_clock_rests_once_no_frame_has_been_busy_for_50_ms() {
+    let (fake, mut clock) = clock();
+    tick_until(&fake, &mut clock, 40);
+
+    assert_eq!(tick_times(&fake, &mut clock, 3), [50, 83, 116]);
+}
+
+#[test]
+fn a_busy_frame_keeps_the_clock_from_resting() {
+    let (fake, mut clock, busy) = clock_with_busy();
+    for _ in 0..50 {
+        busy.mark();
+        next(&mut clock);
+    }
+
+    assert_eq!(fake.ms(), 490);
+}
+
+#[test]
+fn a_resting_beat_stays_steady_however_late_each_poll_is() {
+    let (fake, mut clock) = clock();
+    tick_until(&fake, &mut clock, 50);
+    let mut ticks = Vec::new();
+    for _ in 0..3 {
+        fake.pass(3);
+        ticks.extend(tick_times(&fake, &mut clock, 1));
+    }
+
+    assert_eq!(ticks, [83, 116, 149]);
+}
+
+#[test]
+fn input_ends_the_rest_with_the_next_tick_one_interval_later() {
+    let (fake, mut clock) = clock();
+    fake.arrives(60, key('a'));
+    tick_until(&fake, &mut clock, 50);
+
+    assert_eq!(next(&mut clock), pressed('a'));
+    assert_eq!(fake.ms(), 60);
+    assert_eq!(tick_times(&fake, &mut clock, 3), [70, 80, 90]);
+}
+
+#[test]
+fn input_never_puts_off_a_tick_that_is_due_sooner() {
+    let (fake, mut clock) = clock();
+    fake.arrives(78, key('a'));
+    tick_until(&fake, &mut clock, 50);
+
+    assert_eq!(next(&mut clock), pressed('a'));
+    assert_eq!(tick_times(&fake, &mut clock, 2), [83, 93]);
+}
+
+#[test]
+fn a_busy_frame_ends_the_rest_from_the_next_tick_without_a_burst() {
+    let (fake, mut clock, busy) = clock_with_busy();
+    tick_until(&fake, &mut clock, 50);
+    busy.mark();
+
+    assert_eq!(tick_times(&fake, &mut clock, 4), [83, 93, 103, 113]);
 }

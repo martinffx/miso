@@ -183,6 +183,11 @@ impl Transcript {
         self.doing = Doing::Finding(Box::new(find));
     }
 
+    /// Whether find has text left to search, which it does a share of on each Tick.
+    pub fn is_searching(&self) -> bool {
+        matches!(&self.doing, Doing::Finding(find) if !find.search.finished())
+    }
+
     /// One frame's share of the search, over the layout on screen.
     pub(super) fn tick_find(&mut self) {
         let Some((viewed, width)) = self
