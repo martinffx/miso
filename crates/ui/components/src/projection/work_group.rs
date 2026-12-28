@@ -241,14 +241,14 @@ fn summary<'a>(
 }
 
 fn line(gutter: &'static str, text: String, style: Style) -> LogicalLine {
-    LogicalLine {
-        content: Content::Text {
+    LogicalLine::new(
+        Content::Text {
             gutter,
             shows_gutter: true,
             text,
             style,
             wrap: Wrap::Word,
         },
-        fill: Fill::After(Style::default()),
-    }
+        Fill::After(Style::default()),
+    )
 }
