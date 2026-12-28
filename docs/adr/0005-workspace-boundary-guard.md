@@ -11,6 +11,7 @@ Amended by [ADR-0017](0017-yolo-mode.md): under Yolo Mode the guard refuses inst
 Amended by [ADR-0018](0018-os-native-shell-sandbox.md): in `on` mode the guard is skipped for
 sandboxed calls, which are not gated. [ADR-0023](0023-permissions-decide-the-sandbox-contains.md)
 reverses that: the guard applies in every mode.
+A `!` command the user types is never prompted for: see [ADR-0001: prioritize user-requested tool work](0001-prioritize-user-requested-tool-work.md).
 
 ## Context
 
