@@ -15,6 +15,9 @@ use tuirealm::listener::{Poll, PortError, PortResult};
 const REST_AFTER: Duration = Duration::from_millis(50);
 /// The beat of a resting clock: the longest new output waits to be drawn.
 const REST_INTERVAL: Duration = Duration::from_millis(33);
+/// Two busy frames this close end a rest. It spans frames that take up to 66 ms, and no two
+/// blinks of a cursor or steps of a spinner.
+const BUSY_PAIR: Duration = Duration::from_millis(100);
 
 /// Set by the Runtime for a frame that changed the screen or left work for the next Tick, and
 /// taken by the clock, on the listener's thread.
@@ -63,8 +66,8 @@ pub(super) struct FrameClock<S> {
     /// When the next Tick is due.
     due: Instant,
     busy: FrameBusy,
-    /// Whether the frame before the last Tick was busy.
-    was_busy: bool,
+    /// When a busy frame was last seen.
+    busy_seen: Option<Instant>,
     /// When input last came or a busy frame last kept the clock awake.
     active: Instant,
 }
@@ -78,7 +81,7 @@ impl<S: InputSource> FrameClock<S> {
             interval,
             due: now,
             busy,
-            was_busy: false,
+            busy_seen: None,
             active: now,
         }
     }
@@ -92,11 +95,13 @@ impl<S: InputSource> FrameClock<S> {
         }
         let resting = |active: Instant| now.saturating_duration_since(active) >= REST_AFTER;
         // One busy frame does not end a rest: an idle screen has one at each blink of its cursor.
-        let busy = self.busy.take();
-        if busy && (self.was_busy || !resting(self.active)) {
-            self.active = now;
+        if self.busy.take() {
+            let recent = |seen| now.saturating_duration_since(seen) < BUSY_PAIR;
+            if !resting(self.active) || self.busy_seen.is_some_and(recent) {
+                self.active = now;
+            }
+            self.busy_seen = Some(now);
         }
-        self.was_busy = busy;
         let interval = if resting(self.active) {
             REST_INTERVAL
         } else {

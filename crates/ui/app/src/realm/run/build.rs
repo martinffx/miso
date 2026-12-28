@@ -58,6 +58,8 @@ pub(super) struct RuntimeOpts<T = RealmTerminal> {
     pub(super) clock: Clock,
     /// The wall clock the Activity Row measures elapsed time on; tests fix it.
     pub(super) wall_clock: WallClock,
+    /// Shared by the Runtime, which marks it, and the frame clock, which takes it.
+    pub(super) frame_busy: FrameBusy,
 }
 
 impl RuntimeOpts<RealmTerminal> {
@@ -73,6 +75,7 @@ impl RuntimeOpts<RealmTerminal> {
             selection_metadata,
             clock: system_clock(),
             wall_clock: system_wall_clock(),
+            frame_busy: FrameBusy::default(),
         })
     }
 }
@@ -97,16 +100,12 @@ impl Runtime<RealmTerminal> {
 
 impl<T: MisoTerminal> Runtime<T> {
     pub(super) fn new(opts: RuntimeOpts<T>) -> io::Result<Self> {
-        let frame_busy = FrameBusy::default();
         let parts = RuntimeParts {
-            listener_cfg: Self::event_listener_config(frame_busy.clone()),
+            listener_cfg: Self::event_listener_config(opts.frame_busy.clone()),
             #[cfg(test)]
             publisher: None,
         };
-        let mut runtime =
-            Self::build(opts, parts).map_err(|err| io::Error::other(err.to_string()))?;
-        runtime.frame_busy = frame_busy;
-        Ok(runtime)
+        Self::build(opts, parts).map_err(|err| io::Error::other(err.to_string()))
     }
 
     /// The one place a Runtime is put together; `new` and `new_test` differ only in `parts`.
@@ -232,7 +231,7 @@ impl<T: MisoTerminal> Runtime<T> {
             clock: opts.clock.clone(),
             wall_clock: opts.wall_clock.clone(),
             last_tick_frame: None,
-            frame_busy: FrameBusy::default(),
+            frame_busy: opts.frame_busy,
             external_quit: None,
             selection_metadata: opts.selection_metadata,
             startup_banner_inserted: false,

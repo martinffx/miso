@@ -58,7 +58,7 @@ The Runtime now owns the Stream Section, in Scrollback Mode only. The UI Store h
 
 ## Amendment 2026-12-28: the frame clock
 
-**Decision.** One frame clock port (`crates/ui/app/src/realm/frame_clock.rs`) waits for terminal input until the next frame is due, then sends the `Tick`. A due `Tick` goes before waiting input. The clock beats every 8.33 ms (120 a second) while input comes or frames change the screen, and every 33 ms after 50 ms without either. Two changed frames in a row end a rest, so a blinking cursor does not; a Find that is still searching counts as a changed screen. `Tick`s queued behind a slow frame merge into it: one dispatched within a sixteenth of the interval of its end does not draw. An unchanged frame writes nothing to the terminal.
+**Decision.** One frame clock port (`crates/ui/app/src/realm/frame_clock.rs`) waits for terminal input until the next frame is due, then sends the `Tick`. A due `Tick` goes before waiting input. The clock beats every 8.33 ms (120 a second) while input comes or frames change the screen, and every 33 ms after 50 ms without either. Two changed frames within 100 ms end a rest, so frames of up to 66 ms do and a blinking cursor does not; a Find that is still searching counts as a changed screen. `Tick`s queued behind a slow frame merge into it: one dispatched within a sixteenth of the interval of its end does not draw. An unchanged frame writes nothing to the terminal.
 
 **Why.** The separate waits for input and for the `Tick` added up to about 24 ms a frame. A higher rate that never rested would spend idle CPU for nothing.
 
@@ -67,4 +67,4 @@ The Runtime now owns the Stream Section, in Scrollback Mode only. The UI Store h
 - An idle Miso wakes about 30 times a second.
 - An unchanged frame still runs the frame's steps and draws into the buffer, so idle CPU is not zero.
 - Input ends a rest, so what it changes is drawn within 8.33 ms. New output after a rest is drawn within 33 ms.
-- A `Tick` is not a unit of time. Anything that moves by itself goes by the clock: edge scrolling moves at most one row every 16 ms.
+- A `Tick` is not a unit of time. Anything that moves by itself goes by the clock: edge scrolling moves at most one row every 12 ms, which is every second `Tick`, about 60 rows a second.

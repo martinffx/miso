@@ -28,8 +28,10 @@ use uuid::Uuid;
 const WHEEL_ROWS: isize = 3;
 /// The longest between two presses on one cell for the second to count as a repeat.
 const CLICK_INTERVAL: Duration = Duration::from_millis(400);
-/// The time one row of edge scrolling takes, however often the Tick comes.
-const EDGE_SCROLL_INTERVAL: Duration = Duration::from_millis(16);
+/// The least time between two rows of edge scrolling, however often the Tick comes. It is under
+/// two Tick intervals (16.67 ms), so a late Tick does not make the next one wait, and over one,
+/// so about 60 rows a second move.
+const EDGE_SCROLL_INTERVAL: Duration = Duration::from_millis(12);
 
 #[derive(Clone, Copy)]
 pub(super) struct Click {

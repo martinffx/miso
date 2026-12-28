@@ -41,6 +41,7 @@ fn a_frame_reports_a_finished_copy_and_quit_lets_the_clipboard_go() {
             selection_metadata: StartupSelectionMetadata::default(),
             clock: Arc::new(move || now),
             wall_clock: Arc::new(|| chrono::DateTime::UNIX_EPOCH),
+            frame_busy: Default::default(),
         },
         RuntimeParts {
             listener_cfg: Default::default(),

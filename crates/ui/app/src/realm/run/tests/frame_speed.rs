@@ -3,17 +3,14 @@
 //! `cargo test --release --locked -p miso-ui frame_speed -- --ignored --nocapture`
 
 use super::*;
+use crate::realm::terminal::Screen;
 use miso_core::types::event::LiveDelta;
 use miso_core::types::fixture_tool_result;
 use miso_ui_store::ui::DisplayMode;
-use ratatui::backend::CrosstermBackend;
-use ratatui::layout::Rect;
-use ratatui::{Terminal, TerminalOptions, Viewport};
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::num::NonZeroU16;
-use std::rc::Rc;
 
 const WIDTH: u16 = 200;
 const HEIGHT: u16 = 60;
@@ -27,12 +24,19 @@ const FRAMES: usize = 200;
 const LINES: usize = 20;
 const LINE_BYTES: usize = 500;
 
-#[derive(Clone, Default)]
-struct Sink(Rc<RefCell<Vec<u8>>>);
+/// The composer's cursor shows and hides once a period.
+const BLINK: Duration = Duration::from_millis(500);
+
+thread_local! {
+    static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Keeps what the terminal writes until the frame that wrote it is measured.
+struct Sink;
 
 impl Write for Sink {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.borrow_mut().extend_from_slice(bytes);
+        OUTPUT.with(|out| out.borrow_mut().extend_from_slice(bytes));
         Ok(bytes.len())
     }
 
@@ -41,43 +45,16 @@ impl Write for Sink {
     }
 }
 
-/// `RealmTerminal` in Fullscreen Mode, whose constructors are private to its module: the same
-/// ratatui Terminal over a crossterm backend, so the diff and the bytes are the real ones.
-struct SinkTerminal(Terminal<CrosstermBackend<Sink>>);
-
-impl MisoTerminal for SinkTerminal {
-    fn draw<F>(&mut self, render: F) -> io::Result<()>
-    where
-        F: FnOnce(&mut Frame<'_>),
-    {
-        self.0.draw(render).map(drop)
-    }
-
-    fn draw_with_height<F>(&mut self, _height: u16, render: F) -> io::Result<()>
-    where
-        F: FnOnce(&mut Frame<'_>),
-    {
-        self.draw(render)
-    }
-
-    fn size(&self) -> io::Result<(u16, u16)> {
-        Ok((WIDTH, HEIGHT))
-    }
-
-    fn insert_history(&mut self, _lines: Vec<Line<'static>>) -> io::Result<()> {
-        Err(io::Error::other("Fullscreen Mode has no Native Scrollback"))
-    }
-
-    fn restore(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
+/// A screen of the benchmark's size, whose cursor no frame asks for.
+const SINK_SCREEN: Screen = Screen {
+    size: || Ok((WIDTH, HEIGHT)),
+    cursor: || Ok((0, 0)),
+};
 
 /// A Runtime on an open response, the screen its bytes draw, and the frames timed so far.
 struct Bench {
-    model: Runtime<SinkTerminal>,
+    model: Runtime<RealmTerminal<Sink>>,
     clock: FakeClock,
-    out: Sink,
     screen: vt100::Parser,
     response: uuid::Uuid,
     times: Vec<Duration>,
@@ -87,17 +64,11 @@ struct Bench {
 impl Bench {
     /// A user turn, then a turn of `items` still in `status`.
     fn new(status: TurnStatus, items: Vec<Item>) -> Self {
-        let out = Sink::default();
-        let terminal = Terminal::with_options(
-            CrosstermBackend::new(out.clone()),
-            TerminalOptions {
-                viewport: Viewport::Fixed(Rect::new(0, 0, WIDTH, HEIGHT)),
-            },
-        )
-        .unwrap();
+        OUTPUT.with(|out| out.borrow_mut().clear());
+        let terminal = RealmTerminal::fullscreen(|| Sink, SINK_SCREEN, false).unwrap();
         let clock = FakeClock::new();
         let mut opts = RuntimeOpts::test(ThemeName::Default)
-            .with_terminal(SinkTerminal(terminal))
+            .with_terminal(terminal)
             .with_clock(clock.clock());
         opts.selection_metadata.display_mode = DisplayMode::Fullscreen;
         let mut model = Runtime::new_test(opts).unwrap();
@@ -110,7 +81,6 @@ impl Bench {
         Self {
             model,
             clock,
-            out,
             screen: vt100::Parser::new(SCREEN.0, SCREEN.1, 0),
             response: uuid::Uuid::new_v4(),
             times: Vec::new(),
@@ -139,9 +109,7 @@ impl Bench {
         let start = Instant::now();
         self.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
         let taken = start.elapsed();
-        let written = std::mem::take(&mut *self.out.0.borrow_mut());
-        // Every frame hides or moves the cursor, so a silent one was not drawn.
-        assert!(!written.is_empty(), "the Tick drew nothing");
+        let written = OUTPUT.with(|out| std::mem::take(&mut *out.borrow_mut()));
         self.screen.process(&written);
         (taken, written.len())
     }
@@ -152,10 +120,11 @@ impl Bench {
         }
     }
 
-    fn timed(&mut self) {
+    fn timed(&mut self) -> usize {
         let (taken, bytes) = self.frame();
         self.times.push(taken);
         self.bytes.push(bytes);
+        bytes
     }
 
     fn shows(&self, text: &str) {
@@ -235,7 +204,10 @@ fn chunk(update: usize) -> &'static str {
 fn grow(bench: &mut Bench) {
     for update in 0..FRAMES {
         bench.stream(chunk(update));
-        bench.timed();
+        assert!(
+            bench.timed() > 0,
+            "update {update} never reached the screen"
+        );
     }
     bench.shows("let next = compute(x)?;");
 }
@@ -262,9 +234,12 @@ fn a_frame_fits_the_budget() {
     let answer = Item::Response(ResponseItem::for_test(&markdown(200)));
     let mut idle = Bench::new(TurnStatus::Finalized, vec![answer]);
     idle.warm_up();
-    for _ in 0..FRAMES {
-        idle.timed();
-    }
+    let written = (0..FRAMES).filter(|_| idle.timed() > 0).count();
+    // Only the blink writes, which also shows that the Ticks were drawn.
+    let elapsed = |frames: usize| FRAME_INTERVAL * u32::try_from(frames).unwrap();
+    let blinks = elapsed(WARM_UP + FRAMES).as_millis() / BLINK.as_millis()
+        - elapsed(WARM_UP).as_millis() / BLINK.as_millis();
+    assert_eq!(written as u128, blinks, "an unchanged frame wrote");
     idle.shows("fn lay_out");
     worst.push(("idle", idle.row("idle, unchanged")));
 

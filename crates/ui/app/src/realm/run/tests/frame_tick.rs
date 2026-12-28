@@ -1,4 +1,5 @@
 use super::*;
+use crate::realm::frame_clock::FrameBusy;
 
 #[test]
 fn the_cursor_cell_alternates_every_500_ms_of_clock_time() {
@@ -205,11 +206,20 @@ fn a_polled_event_without_a_message_still_moves_focus_to_the_derived_screen() {
 
 #[test]
 fn only_a_frame_that_changed_the_screen_is_busy() {
-    let mut harness = UiHarness::new();
+    let busy = FrameBusy::default();
+    let clock = FakeClock::new();
+    let terminal = FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    };
+    let mut harness = UiHarness::build_with(terminal, clock.clock(), |mut opts| {
+        opts.frame_busy = busy.clone();
+        opts
+    });
     let frame = |harness: &mut UiHarness| {
-        harness.advance(FRAME_INTERVAL);
+        clock.advance(FRAME_INTERVAL);
         harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
-        harness.model.frame_busy.take()
+        busy.take()
     };
     assert!(frame(&mut harness), "the first frame");
     assert!(!frame(&mut harness), "an unchanged frame");

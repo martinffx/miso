@@ -239,7 +239,7 @@ fn a_lone_busy_frame_does_not_end_the_rest() {
 }
 
 #[test]
-fn two_busy_frames_in_a_row_end_the_rest_without_a_burst() {
+fn two_busy_frames_close_together_end_the_rest_without_a_burst() {
     let (fake, mut clock, busy) = clock_with_busy();
     tick_until(&fake, &mut clock, 50);
     busy.mark();
@@ -247,4 +247,43 @@ fn two_busy_frames_in_a_row_end_the_rest_without_a_burst() {
     busy.mark();
 
     assert_eq!(tick_times(&fake, &mut clock, 4), [116, 126, 136, 146]);
+}
+
+#[test]
+fn frames_slower_than_the_beat_end_the_rest() {
+    let (fake, mut clock, busy) = clock_with_busy();
+    tick_until(&fake, &mut clock, 50);
+    // A frame starts on a Tick, unless one is still drawing, and marks as it ends 40 ms later.
+    let mut ends = None;
+    while fake.ms() < 400 {
+        assert_eq!(next(&mut clock), Event::Tick);
+        if ends.is_some_and(|ends| fake.ms() >= ends) {
+            busy.mark();
+            ends = None;
+        }
+        ends.get_or_insert(fake.ms() + 40);
+    }
+    let from = fake.ms();
+
+    assert_eq!(
+        tick_times(&fake, &mut clock, 3),
+        [from + 10, from + 20, from + 30]
+    );
+}
+
+#[test]
+fn a_lone_change_every_250_ms_leaves_the_clock_resting() {
+    let (fake, mut clock, busy) = clock_with_busy();
+    tick_until(&fake, &mut clock, 50);
+    let mut ticks = 0;
+    for change in 1..=8 {
+        while fake.ms() < 50 + change * 250 {
+            next(&mut clock);
+            ticks += 1;
+        }
+        busy.mark();
+    }
+
+    // Two seconds of 33 ms beats.
+    assert!((60..=62).contains(&ticks), "{ticks} ticks");
 }

@@ -12,6 +12,7 @@ impl<T> RuntimeOpts<T> {
             selection_metadata: StartupSelectionMetadata::default(),
             clock: frozen_clock(),
             wall_clock: fixed_wall_clock(),
+            frame_busy: Default::default(),
         }
     }
 

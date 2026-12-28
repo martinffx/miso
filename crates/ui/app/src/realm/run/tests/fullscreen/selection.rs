@@ -567,7 +567,7 @@ fn a_result_that_arrives_after_the_selection_is_gone_does_nothing() {
 const SCROLL_STEP: Duration = Duration::from_millis(16);
 
 #[test]
-fn edge_scrolling_moves_a_row_each_16_ms_whatever_the_tick_rate() {
+fn edge_scrolling_moves_a_row_every_second_tick_however_often_it_comes() {
     let (mut harness, _) = selectable();
     let from = at(&harness, "line 35");
     press(&mut harness, from);
@@ -593,6 +593,28 @@ fn edge_scrolling_moves_a_row_each_16_ms_whatever_the_tick_rate() {
         3,
         "a late Tick moves one row"
     );
+}
+
+#[test]
+fn a_late_tick_does_not_make_edge_scrolling_skip_the_next_row() {
+    let (mut harness, _) = selectable();
+    let from = at(&harness, "line 35");
+    press(&mut harness, from);
+    drag(&mut harness, (0, 0));
+    harness.frame();
+    let first = top_line(&harness.last_frame());
+    let moved_after = |harness: &mut UiHarness, by| {
+        harness.advance(by);
+        harness.tick();
+        harness.frame();
+        first - top_line(&harness.last_frame())
+    };
+    assert_eq!(moved_after(&mut harness, FRAME_INTERVAL), 1);
+
+    // The row's first Tick ran 1 ms late, so the second comes only 15.7 ms after it.
+    assert_eq!(moved_after(&mut harness, FRAME_INTERVAL), 1);
+    let early = FRAME_INTERVAL - Duration::from_millis(1);
+    assert_eq!(moved_after(&mut harness, early), 2);
 }
 
 #[test]
