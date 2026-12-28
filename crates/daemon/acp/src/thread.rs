@@ -71,8 +71,8 @@ mod recover;
 mod trust;
 
 pub(super) use children::{Children, Subagents};
+use recover::{Failure, Recovery, read_daemon, write_daemon};
 pub(super) use recover::{Link, Reach};
-use recover::{Recovery, read_daemon, write_daemon};
 pub(super) use trust::{Settled, settle};
 
 /// What the owner of a thread is told.
@@ -117,21 +117,6 @@ impl From<&ClientCapabilities> for Forms {
             _ => Self::Unsupported,
         }
     }
-}
-
-/// Why a thread ended.
-#[derive(Debug, thiserror::Error)]
-enum Failure {
-    #[error("lost the connection to the daemon")]
-    Lost,
-    #[error("the daemon would not reopen the session: {0}")]
-    Reopen(String),
-    #[error("lost the daemon and could not connect again: {0}")]
-    Reconnect(String),
-    #[error(
-        "the daemon lost this session before it had any turns, so it cannot be resumed; start a new thread"
-    )]
-    NoTurns,
 }
 
 /// Why the owner stopped.
@@ -468,10 +453,8 @@ impl Owner {
         }
         // A refused Cancel waits for the lines that moved its turn, which may come after the refusal.
         let again = RequestId::new_v4();
-        let retried = {
-            let (replicas, prompts) = self.follow.split();
-            prompts.retry(again, replicas.root())
-        };
+        let (replicas, prompts) = self.follow.split();
+        let retried = prompts.retry(again, replicas.root());
         if let Some(turn_id) = retried {
             self.send_cancel(again, turn_id);
         }
@@ -496,10 +479,8 @@ impl Owner {
     /// Submits the editor's text as a Composer Submission, as the TUI does.
     fn prompt(&mut self, text: String, responder: Responder<PromptResponse>) -> Result<(), Stop> {
         let id = RequestId::new_v4();
-        {
-            let (replicas, prompts) = self.follow.split();
-            prompts.begin(id, &text, replicas.root());
-        }
+        let (replicas, prompts) = self.follow.split();
+        prompts.begin(id, &text, replicas.root());
         self.answers.insert(id, responder);
         let action = Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
@@ -515,16 +496,14 @@ impl Owner {
     /// this thread knows, so a prompt sent just before it, whose turn is not here yet, is stopped
     /// too: the Daemon applies requests in the order they were sent.
     fn cancel(&mut self) {
-        let (id, turn_id) = {
-            let (replicas, prompts) = self.follow.split();
-            let root = replicas.root();
-            if !prompts.is_open() && !running(root) {
-                tracing::info!(session = %self.id, "cancel with nothing running");
-                return;
-            }
-            let id = RequestId::new_v4();
-            (id, prompts.cancelling(id, root))
-        };
+        let (replicas, prompts) = self.follow.split();
+        let root = replicas.root();
+        if !prompts.is_open() && !running(root) {
+            tracing::info!(session = %self.id, "cancel with nothing running");
+            return;
+        }
+        let id = RequestId::new_v4();
+        let turn_id = prompts.cancelling(id, root);
         self.send_cancel(id, turn_id);
     }
 
@@ -537,11 +516,10 @@ impl Owner {
     /// Acknowledges the Pending Restorations that hold only what this thread sent, so that they do
     /// not wait for a TUI that would never show them.
     fn acknowledge(&mut self) {
-        let (session_id, turn_ids) = {
-            let (replicas, prompts) = self.follow.split();
-            let root = replicas.root();
-            (root.id(), prompts.acknowledgeable(root))
-        };
+        let (replicas, prompts) = self.follow.split();
+        let root = replicas.root();
+        let session_id = root.id();
+        let turn_ids = prompts.acknowledgeable(root);
         if !turn_ids.is_empty() {
             let action = Action::AcknowledgeRestoration {
                 session_id,
@@ -572,10 +550,8 @@ impl Owner {
     /// Answers the prompts that have ended. The updates that belong to them were sent by this task
     /// before, so they reach the editor first.
     fn answer(&mut self) -> Result<(), Stop> {
-        let ended = {
-            let (replicas, prompts) = self.follow.split();
-            prompts.settle(replicas.root(), || replicas.subagents_unfinished())
-        };
+        let (replicas, prompts) = self.follow.split();
+        let ended = prompts.settle(replicas.root(), || replicas.subagents_unfinished());
         for (id, answer) in ended {
             if let Some(responder) = self.answers.remove(&id) {
                 respond(responder, answer).map_err(|_| Stop::Quiet)?;

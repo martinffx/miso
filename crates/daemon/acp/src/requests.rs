@@ -77,9 +77,9 @@ impl Requests {
     /// The sets of questions that wait on the user and that the editor has not been asked about.
     pub(super) fn unasked_questions(
         &self,
-        root: &Session,
+        waiting: &Waiting,
     ) -> Vec<(ItemId, ValidatedQuestionRequest)> {
-        let mut questions = root.asked_questions();
+        let mut questions = waiting.questions();
         questions.retain(|(item, _)| !self.open.contains_key(item));
         questions
     }

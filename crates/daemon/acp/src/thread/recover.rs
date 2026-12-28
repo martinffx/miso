@@ -14,7 +14,7 @@ use std::thread;
 use tokio::sync::mpsc;
 
 use super::options::Read;
-use super::{Failure, Input, Owner, Stop};
+use super::{Input, Owner, Stop};
 use crate::threads::off_thread;
 use miso_client::{
     AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, ServerResult, Snapshot,
@@ -22,6 +22,21 @@ use miso_client::{
 use miso_client::{Client as Daemon, Receiving};
 use miso_client::{Gap, Target};
 use miso_core::protocol::RequestId;
+
+/// Why a thread ended.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Failure {
+    #[error("lost the connection to the daemon")]
+    Lost,
+    #[error("the daemon would not reopen the session: {0}")]
+    Reopen(String),
+    #[error("lost the daemon and could not connect again: {0}")]
+    Reconnect(String),
+    #[error(
+        "the daemon lost this session before it had any turns, so it cannot be resumed; start a new thread"
+    )]
+    NoTurns,
+}
 
 /// How to connect to the Daemon and open the thread's Session again.
 pub(crate) struct Reach {
