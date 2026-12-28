@@ -87,7 +87,7 @@ appear in the picker; see [Skills](#skills).
 | Alt+D | Delete next word |
 | Ctrl+D, Delete | Delete the character under the cursor |
 | Ctrl+T | Show or hide the full [checklist](#checklist) |
-| Ctrl+O | Cycle through [quiet, normal and verbose](#how-much-detail-to-show) for this run |
+| Ctrl+O | [Toggle detail](#how-much-detail-to-show) and press again to return to the starting level |
 | `@` | Open the [file picker](#file-references) |
 | Ctrl+Space | [Select text with the keyboard](#the-fullscreen-transcript) in the fullscreen transcript |
 | F3 | [Find text](#the-fullscreen-transcript) in the fullscreen transcript |
@@ -520,8 +520,11 @@ running Miso. Limits and design: [ADR-0018](adr/0018-os-native-shell-sandbox.md)
 
 ## How much detail to show
 
-Press Ctrl+O to move from quiet to normal to verbose and back to quiet. Miso
-keeps your place in the conversation. The choice lasts for this run.
+In fullscreen, Ctrl+O switches between quiet and normal if you start in quiet.
+If you start in normal or verbose, it switches between those two levels.
+Press it again to return to your starting level.
+Miso keeps your place and remembers what you opened at each level in the
+main and Subagent transcripts separately.
 
 | Level | What you see |
 | --- | --- |
@@ -531,12 +534,18 @@ keeps your place in the conversation. The choice lasts for this run.
 
 Miso shows thinking time, tool counts, input and output when available.
 
-In [fullscreen](#the-fullscreen-transcript), click any line of a quiet summary
-to see the work below it at normal detail. If a call has hidden detail, click
-its header to reveal it. A header such as `read(a.rs) ×4` opens all four calls.
-Click any of their headers to fold them again. Click the summary again to
-close the group. Ctrl+O closes everything you opened in both the main and
-Subagent transcripts. In verbose, all calls already show their detail.
+In [fullscreen](#the-fullscreen-transcript), you can open thoughts and tool
+calls independently.
+
+- In quiet, click `13 tools called` to replace the count and failure lines with
+  all 13 calls. Each repeat gets its own header. Click a header to show or hide
+  just that call's input and output.
+- In quiet, click `+ Thought for 5s` to replace the summary with the thoughts.
+- Click the `−` at the far left of the first row of either open section to
+  restore just that summary.
+- In normal, click a header with hidden detail to show or hide it. A folded
+  header such as `read(a.rs) ×4` opens all four calls. Click any of their
+  headers to fold them again. In verbose, all calls already show their detail.
 
 Opening detail holds the clicked row in place. Press Esc to follow new output
 again. Dragging selects and copies text. Double-clicking a header toggles it

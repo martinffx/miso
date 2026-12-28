@@ -108,10 +108,12 @@ their share of all input tokens, for example `⟳99.2M (97.7%)`.
 To keep the conversation in your terminal's own scrollback instead, set
 `fullscreen = false` in `miso.toml`.
 
-Press Ctrl+O to cycle through [quiet, normal and verbose](docs/usage.md#how-much-detail-to-show).
-In fullscreen, click a summary to see the calls, then click a call to see its
-output. Scrollback uses normal detail for quiet. Choose a starting level in
-`/config` under General. A launch flag overrides it for that run.
+Ctrl+O switches between [normal and verbose](docs/usage.md#how-much-detail-to-show)
+by default. Start in quiet with `miso --quiet` in fullscreen and Ctrl+O switches
+between quiet and normal. Click the tool count to see each call or the thinking
+time to read the thoughts. Click `−` beside the first row to fold just that
+section. Choose a starting level in `/config` under General. A launch flag
+overrides it for that run.
 
 Type `/` for commands (including `/auto` to toggle automated approval review and `/trust` to trust or distrust the folder for the shell sandbox), `@` to
 attach a file, and `?` for help.

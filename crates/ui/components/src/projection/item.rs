@@ -131,7 +131,13 @@ pub(super) fn project_assistant_blocks_with_live_shell_output(
     thinking_tick: usize,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
 ) -> Vec<ProjectedAssistantBlock> {
-    project_assistant_blocks(items, thinking_tick, live_shell_output, str::to_owned, false)
+    project_assistant_blocks(
+        items,
+        thinking_tick,
+        live_shell_output,
+        str::to_owned,
+        false,
+    )
 }
 
 /// As above, with `thought` making the text a Thought's title shows out of what the model wrote.
@@ -140,7 +146,7 @@ pub(super) fn project_assistant_blocks(
     thinking_tick: usize,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
     thought: fn(&str) -> String,
-    include_empty_thoughts: bool,
+    quiet: bool,
 ) -> Vec<ProjectedAssistantBlock> {
     let mut blocks = Vec::new();
     let mut response_start = None;
@@ -165,12 +171,14 @@ pub(super) fn project_assistant_blocks(
             thinking_tick,
             live_shell_output,
             thought,
-            include_empty_thoughts,
+            quiet,
         ));
     }
 
     flush_response(&mut blocks, &mut response_start, &mut response_buffer);
-    mark_runs(&mut blocks);
+    if !quiet {
+        mark_runs(&mut blocks);
+    }
     blocks
 }
 
@@ -203,14 +211,14 @@ fn project_assistant_item_block(
     thinking_tick: usize,
     live_shell_output: &HashMap<miso_core::types::ItemId, LiveOutput>,
     thought: fn(&str) -> String,
-    include_empty_thoughts: bool,
+    quiet: bool,
 ) -> Option<ProjectedAssistantBlock> {
     match item {
         Item::Response(_) => None,
         Item::Reasoning(thinking) => {
             // What shows decides emptiness: a Thought may be nothing but a comment.
             let text = thought(&thinking.text());
-            if !include_empty_thoughts && text.is_empty() && thinking.status() == ReasoningItemStatus::Completed {
+            if !quiet && text.is_empty() && thinking.status() == ReasoningItemStatus::Completed {
                 return None;
             }
             let title = match thinking.status() {

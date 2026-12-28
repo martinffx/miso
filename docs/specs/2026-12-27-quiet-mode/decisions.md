@@ -113,3 +113,13 @@
 - **Answer** — Keep the second pass when silent thoughts are removed.
 - **Why** — Calls separated by a silent thought become adjacent. The test for opened groups verifies that they fold as in Normal.
 - **Source** — `feat/verbose-quite`, follow-up pass.
+
+## US-3 and US-4 — Return to the starting level and open sections independently
+
+This revision supersedes the Ctrl+O cycle and shared group click target in
+[US-3 and US-4](design.md#us-3-must-ctrlo), including T6's repeat folding in open Quiet groups.
+
+- **Answer** — Ctrl+O pairs Quiet with Normal for a Quiet start in Fullscreen Mode. Every other start pairs Normal with Verbose. Each Transcript remembers opened detail per level.
+- **Answer** — In Quiet, replace the clicked summary in place. Show just the thoughts or replace the count and failure lines with one header per call, including repeats. Each header toggles its own detail. The `−` at the left of the first expanded row closes only that section. Normal keeps its folded runs.
+- **Why** — A user who clicks `13 tools called` expects 13 calls and wants to read thoughts separately. A second Ctrl+O should restore the view they left.
+- **Source** — User feedback on draft PR #188.

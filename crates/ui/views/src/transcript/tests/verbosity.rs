@@ -97,21 +97,24 @@ fn click(viewer: &mut Viewer, row: u16, column: u16) {
 }
 
 #[test]
-fn each_summary_line_opens_in_place_and_closing_at_the_end_follows_again() {
+fn each_section_replaces_its_summary_in_place_and_closing_at_the_end_follows_again() {
     for before in [0, 40] {
-        for line in ["+ Thought", "4 tools called", "failed"] {
+        for (line, first, other) in [
+            ("+ Thought", "my plan", "4 tools called"),
+            ("4 tools called", "read(file.rs)", "+ Thought"),
+        ] {
             let mut viewer = root(Verbosity::Quiet, before);
             let closed = viewer.body(18);
             let row = row_of(&closed, line);
-            click(&mut viewer, row, 0);
+            click(&mut viewer, row, 2);
             let opened = viewer.body(18);
-            assert_eq!(row_of(&opened, line), row);
-            if before == 0 {
-                assert!(shows(&opened, "my plan"), "{opened:?}");
-            }
+            assert_eq!(row_of(&opened, first), row);
+            assert!(opened[usize::from(row)].starts_with('−'), "{opened:?}");
+            assert!(!shows(&opened, line), "{opened:?}");
+            assert!(shows(&opened, other), "{opened:?}");
             assert_eq!(viewer.body(18), opened);
             assert!(shows(&opened, "Back to bottom"), "{opened:?}");
-            click(&mut viewer, row, 1);
+            click(&mut viewer, row, 0);
             viewer.body(18);
             assert_eq!(viewer.body(18), closed);
             assert_eq!(position(&viewer), Position::Latest);
@@ -120,34 +123,69 @@ fn each_summary_line_opens_in_place_and_closing_at_the_end_follows_again() {
 }
 
 #[test]
-fn a_nested_run_folds_from_either_header_and_its_body_does_nothing() {
-    for index in [0, 1] {
-        let mut viewer = root(Verbosity::Quiet, 0);
-        let row = row_of(&viewer.body(28), "tools called");
-        click(&mut viewer, row, 0);
-        let folded = viewer.body(28);
-        let header = row_of(&folded, "×2");
-        click(&mut viewer, header, 0);
-        let opened = viewer.body(28);
-        let headers: Vec<_> = opened
+fn quiet_sections_and_repeated_calls_toggle_independently() {
+    let mut viewer = root(Verbosity::Quiet, 0);
+    let closed = viewer.body(28);
+    click(&mut viewer, row_of(&closed, "failed"), 2);
+    let calls = viewer.body(28);
+    assert_eq!(
+        calls
             .iter()
-            .enumerate()
-            .filter(|(_, row)| row.contains("read(file.rs)"))
-            .map(|(row, _)| row as u16)
-            .collect();
-        assert_eq!(headers.len(), 2, "{opened:?}");
-        assert!(shows(&opened, "last result"));
-        for inert in ["first result", "todo"] {
-            click(&mut viewer, row_of(&opened, inert), 0);
-            assert_eq!(viewer.body(28), opened);
-        }
-        click(&mut viewer, headers[index], 1);
-        let closed = viewer.body(28);
-        assert!(
-            shows(&closed, "×2") && !shows(&closed, "first result"),
-            "{closed:?}"
-        );
+            .filter(|row| row.contains("read(file.rs)"))
+            .count(),
+        2
+    );
+    assert!(!shows(&calls, "my plan"));
+    let first = row_of(&calls, "read(file.rs)");
+    click(&mut viewer, first, 3);
+    let opened = viewer.body(28);
+    assert!(shows(&opened, "first result"));
+    assert!(!shows(&opened, "last result"));
+    for inert in ["first result", "todo"] {
+        click(&mut viewer, row_of(&opened, inert), 0);
+        assert_eq!(viewer.body(28), opened);
     }
+    let second = opened
+        .iter()
+        .rposition(|row| row.contains("read(file.rs)"))
+        .unwrap() as u16;
+    click(&mut viewer, second, 2);
+    let both = viewer.body(28);
+    assert!(shows(&both, "last result") && shows(&both, "first result"));
+    click(&mut viewer, first, 1);
+    let last = viewer.body(28);
+    assert!(shows(&last, "last result") && !shows(&last, "first result"));
+    click(&mut viewer, row_of(&last, "+ Thought"), 2);
+    let together = viewer.body(28);
+    assert!(shows(&together, "my plan") && shows(&together, "last result"));
+    click(&mut viewer, row_of(&together, "read(file.rs)"), 0);
+    let thought = viewer.body(28);
+    assert!(shows(&thought, "my plan") && shows(&thought, "4 tools called"));
+    click(&mut viewer, row_of(&thought, "tools called"), 2);
+    assert_eq!(viewer.body(28), together);
+    click(&mut viewer, row_of(&together, "my plan"), 0);
+    assert_eq!(viewer.body(28), last);
+}
+
+#[test]
+fn quiet_and_normal_restore_their_own_open_headers() {
+    let mut viewer = root(Verbosity::Quiet, 0);
+    let quiet = viewer.body(28);
+    click(&mut viewer, row_of(&quiet, "tools called"), 2);
+    let tools = viewer.body(28);
+    click(&mut viewer, row_of(&tools, "read(file.rs)"), 3);
+    let detail = viewer.body(28);
+    assert!(shows(&detail, "first result") && !shows(&detail, "last result"));
+    viewer.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
+    let normal = viewer.body(28);
+    assert!(shows(&normal, "×2") && !shows(&normal, "first result"));
+    click(&mut viewer, row_of(&normal, "shell(false)"), 2);
+    let shell = viewer.body(28);
+    assert!(shows(&shell, "oops"));
+    viewer.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
+    assert_eq!(viewer.body(28), detail);
+    viewer.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
+    assert_eq!(viewer.body(28), shell);
 }
 
 #[test]
@@ -206,6 +244,21 @@ fn switching_the_view_or_the_level_during_a_press_abandons_it() {
     viewer.body(20);
     mouse(&mut viewer, UP, row, 3);
     assert_eq!(viewer.body(20), root(Verbosity::Verbose, 0).body(20));
+}
+
+#[test]
+fn returning_to_the_same_level_before_release_cancels_the_press() {
+    let mut viewer = root(Verbosity::Quiet, 0);
+    let closed = viewer.body(18);
+    let row = row_of(&closed, "tools called");
+    mouse(&mut viewer, DOWN, row, 2);
+    let toggle = Event::Keyboard(KeyEvent::new(Key::Char('o'), KeyModifiers::CONTROL));
+    for _ in 0..2 {
+        viewer.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
+        viewer.transcript.on(&toggle);
+    }
+    mouse(&mut viewer, UP, row, 2);
+    assert_eq!(viewer.body(18), closed);
 }
 
 #[test]
@@ -317,28 +370,28 @@ fn both_panes_open_with_the_root_hidden() -> Viewer {
 }
 
 #[test]
-fn a_level_change_closes_both_panes_even_when_the_root_is_hidden() {
+fn a_round_trip_restores_both_panes_even_when_the_root_is_hidden() {
     let mut viewer = both_panes_open_with_the_root_hidden();
-    for _ in 0..3 {
+    for _ in 0..2 {
         viewer.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
         viewer.body(20);
     }
-    assert!(shows(&viewer.body(20), "×2"));
+    assert!(shows(&viewer.body(20), "first result"));
     viewer.ui.borrow_mut().dispatch(UiAction::Inspect(None));
-    assert!(shows(&viewer.body(20), "×2"));
+    assert!(shows(&viewer.body(20), "first result"));
 }
 
 #[test]
-fn cycling_back_before_the_next_draw_still_closes_both_panes() {
+fn toggling_back_before_the_next_draw_keeps_both_panes_open() {
     let mut viewer = both_panes_open_with_the_root_hidden();
     let toggle = Event::Keyboard(KeyEvent::new(Key::Char('o'), KeyModifiers::CONTROL));
-    for _ in 0..3 {
+    for _ in 0..2 {
         viewer.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
         viewer.transcript.on(&toggle);
     }
-    assert!(shows(&viewer.body(20), "×2"));
+    assert!(shows(&viewer.body(20), "first result"));
     viewer.ui.borrow_mut().dispatch(UiAction::Inspect(None));
-    assert!(shows(&viewer.body(20), "×2"));
+    assert!(shows(&viewer.body(20), "first result"));
 }
 
 #[test]

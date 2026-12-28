@@ -3,7 +3,7 @@ use super::*;
 use std::sync::Mutex;
 use tuirealm::event::{MouseButton, MouseEventKind};
 
-fn quiet(wall_clock: WallClock) -> UiHarness {
+fn launch(level: Verbosity, wall_clock: WallClock) -> UiHarness {
     UiHarness::build_with(
         FakeTerminal {
             screen_height: Some(24),
@@ -12,7 +12,7 @@ fn quiet(wall_clock: WallClock) -> UiHarness {
         frozen_clock(),
         |mut opts| {
             opts.selection_metadata.display_mode = DisplayMode::Fullscreen;
-            opts.selection_metadata.verbosity = Verbosity::Quiet;
+            opts.selection_metadata.verbosity = level;
             opts.wall_clock = wall_clock;
             opts
         },
@@ -33,17 +33,31 @@ pub(super) fn tool_turn(output: &str) -> Turn {
 }
 
 pub(super) fn with_read() -> UiHarness {
-    let mut harness = quiet(fixed_wall_clock());
+    read_at(Verbosity::Quiet)
+}
+
+fn read_at(level: Verbosity) -> UiHarness {
+    let mut harness = launch(level, fixed_wall_clock());
     let mut root = Session::new();
     root.turns_mut_for_test().push(tool_turn("hidden needle"));
     harness.root(root);
     harness
 }
 
+fn toggle(harness: &mut UiHarness) -> String {
+    harness.key_with_modifiers(Key::Char('o'), KeyModifiers::CONTROL);
+    harness.frame()
+}
+
 pub(super) fn click(harness: &mut UiHarness, text: &str) -> String {
-    let row = row_of(&harness.last_frame(), text);
-    mouse(harness, LEFT, 3, row);
-    mouse(harness, MouseEventKind::Up(MouseButton::Left), 3, row);
+    let frame = harness.last_frame();
+    let row = row_of(&frame, text);
+    let (before, _) = frame.lines().nth(row).unwrap().split_once(text).unwrap();
+    // Click the middle of the label. The first header replaces the count on
+    // the same row, so two taps in one cell would select a word.
+    let column = (before.chars().count() + text.chars().count() / 2) as u16;
+    mouse(harness, LEFT, column, row);
+    mouse(harness, MouseEventKind::Up(MouseButton::Left), column, row);
     harness.frame()
 }
 
@@ -64,22 +78,38 @@ fn startup_verbosity_reaches_the_ui_store_once() {
 }
 
 #[test]
-fn quiet_starts_with_a_count_and_ctrl_o_cycles_back_to_it() {
+fn ctrl_o_returns_to_quiet_with_only_its_own_opened_detail() {
     let mut harness = with_read();
     let quiet = harness.frame();
     assert!(quiet.contains("1 tool called"), "{quiet}");
     assert!(!quiet.contains("read(a.rs)"), "{quiet}");
     assert_eq!(harness.frame(), quiet);
-    let cycle = |harness: &mut UiHarness| {
-        harness.key_with_modifiers(Key::Char('o'), KeyModifiers::CONTROL);
-        harness.frame()
-    };
-    let normal = cycle(&mut harness);
+    let normal = toggle(&mut harness);
     assert!(normal.contains("read(a.rs)"), "{normal}");
     assert!(!normal.contains("hidden needle"), "{normal}");
-    let verbose = cycle(&mut harness);
-    assert!(verbose.contains("hidden needle"), "{verbose}");
-    assert_eq!(cycle(&mut harness), quiet);
+    assert_eq!(toggle(&mut harness), quiet);
+    let tools = click(&mut harness, "1 tool called");
+    assert!(!tools.contains("1 tool called"), "{tools}");
+    let opened = click(&mut harness, "read(a.rs)");
+    assert!(opened.contains("hidden needle"), "{opened}");
+    assert!(!toggle(&mut harness).contains("hidden needle"));
+    assert_eq!(toggle(&mut harness), opened);
+}
+
+#[test]
+fn normal_and_verbose_switch_back_and_forth_without_folding_the_call() {
+    for level in [Verbosity::Normal, Verbosity::Verbose] {
+        let mut harness = read_at(level);
+        let first = harness.frame();
+        let second = toggle(&mut harness);
+        for frame in [&first, &second] {
+            assert!(frame.contains("read(a.rs)"), "{frame}");
+            assert!(!frame.contains("1 tool called"), "{frame}");
+        }
+        assert_eq!(first.contains("hidden needle"), level == Verbosity::Verbose);
+        assert_eq!(second.contains("hidden needle"), level == Verbosity::Normal);
+        assert_eq!(toggle(&mut harness), first);
+    }
 }
 
 #[test]
@@ -88,7 +118,7 @@ fn quiet_counts_seconds_without_a_publish_or_a_change_of_animation_phase() {
     let start = DateTime::<Utc>::from(thinking.started_at().unwrap());
     let now = Arc::new(Mutex::new(start + chrono::Duration::seconds(2)));
     let clock = now.clone();
-    let mut harness = quiet(Arc::new(move || *clock.lock().unwrap()));
+    let mut harness = launch(Verbosity::Quiet, Arc::new(move || *clock.lock().unwrap()));
     let mut root = Session::new();
     root.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,

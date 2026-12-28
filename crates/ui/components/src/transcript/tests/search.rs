@@ -107,7 +107,7 @@ fn find_counts_only_drawn_parts_of_a_work_group_and_its_calls() {
     let group = finding.view.open(&finding.session, 0);
     finding.finish();
     assert_eq!(finding.count(), (Some(1), 1));
-    finding.view.open(&finding.session, 2);
+    finding.view.open(&finding.session, 0);
     finding.finish();
     // The path is in the header and the full input, then the output matches too.
     assert_eq!(finding.search.total(), 3);
