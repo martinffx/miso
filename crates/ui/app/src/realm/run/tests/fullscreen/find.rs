@@ -408,7 +408,7 @@ fn find_only_counts_output_after_the_group_and_call_are_open() {
 }
 
 #[test]
-fn a_remapped_verbose_toggle_cycles_while_finding() {
+fn a_remapped_verbose_toggle_returns_to_quiet_while_finding() {
     let mut harness = verbosity::with_read();
     harness.frame();
     ctrl(&mut harness, 'o');
@@ -417,17 +417,15 @@ fn a_remapped_verbose_toggle_cycles_while_finding() {
     assert!(normal.contains("read(a.rs)"), "{normal}");
     assert!(!normal.contains("hidden needle"), "{normal}");
     assert_eq!(ctrl(&mut harness, 'o'), normal);
-    let mut cycle = || {
+    let mut toggle = || {
         let frame = ctrl(&mut harness, 'g');
         assert!(frame.contains("Find: "), "{frame}");
         frame
     };
-    let verbose = cycle();
-    assert!(verbose.contains("hidden needle"), "{verbose}");
-    let quiet = cycle();
+    let quiet = toggle();
     assert!(quiet.contains("1 tool called"), "{quiet}");
     assert!(!quiet.contains("read(a.rs)"), "{quiet}");
-    assert_eq!(cycle(), normal);
+    assert_eq!(toggle(), normal);
     assert!(finding(&harness));
 }
 

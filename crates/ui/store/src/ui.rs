@@ -112,6 +112,16 @@ pub enum DisplayMode {
     Fullscreen,
 }
 
+/// Normal can lead back to Quiet or show more detail in Verbose.
+#[derive(Debug, Clone, Copy, Default)]
+enum Detail {
+    Quiet,
+    NormalFromQuiet,
+    #[default]
+    Normal,
+    Verbose,
+}
+
 /// What the UI Store knows.
 #[derive(Debug, Clone)]
 pub struct UiState {
@@ -122,8 +132,7 @@ pub struct UiState {
     /// The Checklist shows every todo instead of the compact few. The root layout needs it to
     /// size the Checklist, so it lives here.
     pub checklist_expanded: bool,
-    /// The level chosen at startup or with Ctrl-O.
-    pub verbosity: Verbosity,
+    detail: Detail,
     /// The animation phase of the current frame, written once at the start of each frame; 0
     /// before the first.
     pub phase: usize,
@@ -201,7 +210,7 @@ impl Default for UiState {
             display_mode: DisplayMode::default(),
             size: FALLBACK_TERMINAL_SIZE,
             checklist_expanded: false,
-            verbosity: Verbosity::default(),
+            detail: Detail::default(),
             phase: 0,
             now: DateTime::UNIX_EPOCH,
             // Only config defaults to verbs on, so a UI that was told nothing says `working...`.
@@ -245,7 +254,7 @@ pub enum UiAction {
     ToggleChecklist,
     /// The starting level for this launch.
     Verbosity(Verbosity),
-    /// Ctrl-O: cycle through the levels this display mode supports.
+    /// Ctrl-O: switch between the starting level and its neighbour.
     ToggleVerbosity,
     /// The Checklist goes back to compact (a new Session, no todos, or a permission prompt).
     CollapseChecklist,
@@ -346,12 +355,20 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             checklist_expanded: !state.checklist_expanded,
             ..state
         },
-        UiAction::Verbosity(verbosity) => UiState { verbosity, ..state },
+        UiAction::Verbosity(level) => UiState {
+            detail: match (state.display_mode, level) {
+                (DisplayMode::Fullscreen, Verbosity::Quiet) => Detail::Quiet,
+                (_, Verbosity::Verbose) => Detail::Verbose,
+                _ => Detail::Normal,
+            },
+            ..state
+        },
         UiAction::ToggleVerbosity => UiState {
-            verbosity: match verbosity(&state) {
-                Verbosity::Quiet => Verbosity::Normal,
-                Verbosity::Normal => Verbosity::Verbose,
-                Verbosity::Verbose => Verbosity::Quiet,
+            detail: match state.detail {
+                Detail::Quiet => Detail::NormalFromQuiet,
+                Detail::NormalFromQuiet => Detail::Quiet,
+                Detail::Normal => Detail::Verbose,
+                Detail::Verbose => Detail::Normal,
             },
             ..state
         },
@@ -572,11 +589,12 @@ pub fn checklist_expanded(state: &UiState) -> bool {
     state.checklist_expanded
 }
 
-/// Selector: Scrollback Mode shows normal detail when quiet is selected.
+/// Selector: the level drawn in the Transcript.
 pub fn verbosity(state: &UiState) -> Verbosity {
-    match (state.display_mode, state.verbosity) {
-        (DisplayMode::Scrollback, Verbosity::Quiet) => Verbosity::Normal,
-        _ => state.verbosity,
+    match state.detail {
+        Detail::Quiet => Verbosity::Quiet,
+        Detail::NormalFromQuiet | Detail::Normal => Verbosity::Normal,
+        Detail::Verbose => Verbosity::Verbose,
     }
 }
 

@@ -76,23 +76,27 @@ fn the_checklist_toggles_and_collapses() {
 }
 
 #[test]
-fn fullscreen_cycles_through_all_three_levels_from_normal() {
+fn fullscreen_toggles_between_the_launch_level_and_its_neighbour() {
     use Verbosity::{Normal, Quiet, Verbose};
 
     let mut store = UiStore::default();
     store.dispatch(UiAction::DisplayMode(DisplayMode::Fullscreen));
     assert_eq!(store.select(verbosity), Normal);
-    for (start, next) in [(Normal, Verbose), (Verbose, Quiet), (Quiet, Normal)] {
+    for (start, next) in [(Normal, Verbose), (Verbose, Normal), (Quiet, Normal)] {
         store.dispatch(UiAction::Verbosity(start));
         assert_eq!(store.select(verbosity), start);
         store.dispatch(UiAction::ToggleVerbosity);
         store.dispatch(UiAction::Resized(10, 10));
         assert_eq!(store.select(verbosity), next);
+        store.dispatch(UiAction::ToggleVerbosity);
+        assert_eq!(store.select(verbosity), start);
+        store.dispatch(UiAction::ToggleVerbosity);
+        assert_eq!(store.select(verbosity), next);
     }
 }
 
 #[test]
-fn scrollback_cycles_from_the_level_it_draws() {
+fn scrollback_toggles_from_the_level_it_draws() {
     use Verbosity::{Normal, Quiet, Verbose};
 
     let mut store = UiStore::default();

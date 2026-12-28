@@ -10,9 +10,10 @@ mod work_group;
 pub use block::{CommitBoundary, LiveOutput, RenderedSession, Verbosity};
 pub(crate) use commit::{BlockItems, turn_blocks};
 pub use commit::{
-    Opened, RenderContext, TurnBlock, TurnRenderCache, assignment_block, committed_prefix_line_count,
-    plan_line_commit, render_session_cached, render_session_lines_with_style_and_tick,
-    separator_rows, turn_reads_shell_output, turn_tick, visible_tail,
+    Opened, RenderContext, TurnBlock, TurnRenderCache, assignment_block,
+    committed_prefix_line_count, plan_line_commit, render_session_cached,
+    render_session_lines_with_style_and_tick, separator_rows, turn_reads_shell_output, turn_tick,
+    visible_tail,
 };
 pub use logical::{Content, Fill, LogicalLine, Wrap};
 pub(crate) use logical::{joined, push_merged};

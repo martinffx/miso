@@ -10,8 +10,8 @@ use super::text::TextLayout;
 use crate::Memo;
 use crate::markdown::HighlightCache;
 use crate::projection::{
-    BlockItems, Content, Fill, LiveOutput, LogicalLine, Opened, RenderContext, TurnBlock, Verbosity, Wrap,
-    assignment_block, text_lines, turn_blocks, turn_reads_shell_output, turn_tick,
+    BlockItems, Content, Fill, LiveOutput, LogicalLine, Opened, RenderContext, TurnBlock,
+    Verbosity, Wrap, assignment_block, text_lines, turn_blocks, turn_reads_shell_output, turn_tick,
 };
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
@@ -163,7 +163,7 @@ impl CachedTurn {
             || self
                 .blocks
                 .iter()
-                .filter_map(|block| block.items.target())
+                .flat_map(|block| block.items.targets())
                 .all(|target| before.contains(&target) == after.contains(&target))
     }
 
@@ -176,10 +176,17 @@ impl CachedTurn {
         code: &mut HighlightCache,
     ) -> Self {
         let reads_shell_output = turn_reads_shell_output(turn, live_shell_output);
-        let blocks = turn_blocks(turn, ctx, live_shell_output, thinking_clock_secs, opened, code)
-            .into_iter()
-            .map(|block| Block::new(block, ctx.width))
-            .collect();
+        let blocks = turn_blocks(
+            turn,
+            ctx,
+            live_shell_output,
+            thinking_clock_secs,
+            opened,
+            code,
+        )
+        .into_iter()
+        .map(|block| Block::new(block, ctx.width))
+        .collect();
         code.sweep();
         Self {
             turn: (!reads_shell_output).then(|| Arc::clone(turn)),
@@ -331,13 +338,15 @@ impl Blocks {
                     let turn = turn.id();
                     let key = match &block.items {
                         BlockItems::Turn => EntryKey::Turn { turn, item: None },
-                        BlockItems::Item(item) | BlockItems::Call { item, .. } => EntryKey::Turn {
+                        BlockItems::Item(item)
+                        | BlockItems::Call { item, .. }
+                        | BlockItems::Expanded { item, .. } => EntryKey::Turn {
                             turn,
                             item: Some(*item),
                         },
-                        BlockItems::WorkGroup { first, .. } => EntryKey::WorkGroup {
+                        BlockItems::WorkGroup { section, .. } => EntryKey::WorkGroup {
                             turn,
-                            first: *first,
+                            first: section.first(),
                         },
                     };
                     block.entry(key, index, movable)

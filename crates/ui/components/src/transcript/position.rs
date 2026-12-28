@@ -83,9 +83,15 @@ impl TranscriptLayout {
         (index, (row - top).checked_sub(gap))
     }
 
-    /// The detail toggled by a row in the viewport. A card's header occupies one
-    /// fitted row, while every wrapped row of a Work Group belongs to its summary.
-    pub fn target(&self, position: Position, height: u16, row: u16) -> Option<Opened> {
+    /// The detail toggled by a cell in the viewport. A summary includes all its
+    /// wrapped rows. Only the first cell of the first open card folds the section.
+    pub fn target_at(
+        &self,
+        position: Position,
+        height: u16,
+        row: u16,
+        column: u16,
+    ) -> Option<Opened> {
         if row >= height {
             return None;
         }
@@ -94,11 +100,7 @@ impl TranscriptLayout {
             return None;
         }
         let (index, within) = self.locate(row);
-        match (self.entries[index].entry.items.target(), within?) {
-            (Some(group @ Opened::Group(_)), _) => Some(group),
-            (Some(call @ Opened::Call(_)), 0) => Some(call),
-            _ => None,
-        }
+        self.entries[index].entry.items.target_at(within?, column)
     }
 
     /// Pin the top as drawn, even when the view follows or a resize clamped an old anchor.
@@ -321,11 +323,9 @@ impl TranscriptLayout {
                     && matches!(&placed.entry.items, BlockItems::WorkGroup { cards, .. } if cards.contains(&item))
             }),
             EntryKey::WorkGroup { turn, first } => self.entries.iter().position(|placed| {
-                placed.entry.key
-                    == EntryKey::Turn {
-                        turn,
-                        item: Some(first),
-                    }
+                placed.entry.key == EntryKey::Turn { turn, item: Some(first) }
+                    || matches!(&placed.entry.items, BlockItems::Expanded { section, .. } if section.first() == first
+                        && matches!(placed.entry.key, EntryKey::Turn { turn: of, .. } if of == turn))
             }),
             _ => None,
         }

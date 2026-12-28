@@ -127,7 +127,8 @@ impl Panes {
 struct Pane {
     cache: TranscriptCache,
     session: Option<Uuid>,
-    opened: Arc<HashSet<Opened>>,
+    /// Each level remembers its own clicks until the pane changes Session.
+    opened: [Arc<HashSet<Opened>>; Verbosity::ALL.len()],
     /// Whether a reasoning item is running, scanned once per turns vector.
     needs_tick: TickReprojectionMemo,
     /// What the view showed when it was held: more than that is new activity.
@@ -199,20 +200,17 @@ impl Transcript {
     /// All of main's rows, under the banner as it was first drawn, at the width and Verbosity in
     /// force, whatever the view shows: what `flush_on_exit` prints.
     pub fn exit_rows(&mut self) -> Vec<Line<'static>> {
-        self.reset_detail();
         let root = &mut self.panes.root;
         transcript_props(&self.agent, &self.ui, None, root)
             .map(|props| root.cache.every_row(props))
             .unwrap_or_default()
     }
 
-    /// Changing the level closes both panes, even the one hidden by the inspector.
-    fn reset_detail(&mut self) {
+    /// A release after a level change can land on a different header.
+    fn observe_level(&mut self) {
         let level = self.ui.borrow().select(verbosity);
         if self.panes.level != level {
             self.panes.level = level;
-            self.panes.root.opened = Arc::default();
-            self.panes.child.opened = Arc::default();
             self.last_click = None;
         }
     }
@@ -325,7 +323,7 @@ fn transcript_props(
     };
     if pane.session != Some(session.id()) {
         pane.session = Some(session.id());
-        pane.opened = Arc::default();
+        pane.opened = Default::default();
         pane.stayed = None;
     }
     let animates = !settled
@@ -338,7 +336,7 @@ fn transcript_props(
         width,
         thinking_tick: if animates { phase } else { 0 },
         verbosity,
-        opened: pane.opened.clone(),
+        opened: pane.opened[verbosity as usize].clone(),
         clock_secs,
         thinking_clock_secs: (animates && verbosity == Verbosity::Quiet)
             .then(|| ui.select(|ui| ui.now.timestamp())),
@@ -347,7 +345,7 @@ fn transcript_props(
 
 impl Component for Transcript {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        self.reset_detail();
+        self.observe_level();
         let previous = self.drawn.take();
         let screen = self.screen();
         self.had_keys = screen.keys == Keys::Transcript;
@@ -514,8 +512,8 @@ impl Component for Transcript {
 
 impl AppComponent<UiMsg, NoUserEvent> for Transcript {
     fn on(&mut self, ev: &Event<NoUserEvent>) -> Option<UiMsg> {
-        // Several key events can cycle back to the same level before the next draw.
-        self.reset_detail();
+        // Two key events can restore the same level before the next draw.
+        self.observe_level();
         self.settle_mode();
         if matches!(ev, Event::Keyboard(_) | Event::Paste(_)) {
             if self.screen().keys == Keys::Transcript

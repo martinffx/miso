@@ -244,8 +244,17 @@ impl TurnRenderCache {
 /// Detail opened locally in one Transcript pane. The last call names a repeated run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Opened {
-    Group(ItemId),
+    Thoughts(ItemId),
+    Tools(ItemId),
     Call(ItemId),
+}
+
+impl Opened {
+    pub(crate) fn first(self) -> ItemId {
+        match self {
+            Self::Tools(id) | Self::Thoughts(id) | Self::Call(id) => id,
+        }
+    }
 }
 
 /// What a Transcript block stands for. A Work Group has its own identity even if its first
@@ -259,17 +268,46 @@ pub(crate) enum BlockItems {
         /// The header that would be drawn with this call closed.
         owner: ItemId,
     },
+    /// The first expanded card carries the section switch in its gutter.
+    Expanded {
+        section: Opened,
+        item: ItemId,
+        clickable: bool,
+    },
     WorkGroup {
-        first: ItemId,
+        section: Opened,
         /// Members with a card in Normal or Verbose, including folded repeats.
         cards: Arc<[ItemId]>,
     },
 }
 
 impl BlockItems {
+    pub(crate) fn target_at(&self, row: usize, column: u16) -> Option<Opened> {
+        match self {
+            Self::Expanded { section, .. } if row == 0 && column == 0 => Some(*section),
+            Self::WorkGroup { .. } => self.target(),
+            _ if row == 0 => self.target(),
+            _ => None,
+        }
+    }
+
+    /// Both switches on an expanded header affect whether this turn can be reused.
+    pub(crate) fn targets(&self) -> impl Iterator<Item = Opened> {
+        let section = match self {
+            Self::Expanded { section, .. } => Some(*section),
+            _ => None,
+        };
+        section.into_iter().chain(self.target())
+    }
+
     pub(crate) fn target(&self) -> Option<Opened> {
         match self {
-            Self::WorkGroup { first, cards } if !cards.is_empty() => Some(Opened::Group(*first)),
+            Self::WorkGroup { section, cards } if !cards.is_empty() => Some(*section),
+            Self::Expanded {
+                item,
+                clickable: true,
+                ..
+            } => Some(Opened::Call(*item)),
             Self::Call { owner, .. } => Some(Opened::Call(*owner)),
             _ => None,
         }

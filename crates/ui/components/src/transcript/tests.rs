@@ -199,7 +199,7 @@ impl View {
         let props = self.props(session);
         self.cache
             .lay_out(props)
-            .target(Position::Latest, u16::MAX, row as u16)
+            .target_at(Position::Latest, u16::MAX, row as u16, 1)
     }
 
     fn open(&mut self, session: &Session, row: usize) -> Opened {

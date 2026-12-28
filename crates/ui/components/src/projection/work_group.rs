@@ -5,12 +5,11 @@ use super::block::{
 };
 use super::commit::{BlockItems, Opened, RenderContext, TurnBlock, turn_block};
 use super::item::project_assistant_blocks;
-use crate::markdown::{self, HighlightCache};
 use super::logical::{Content, Fill, LogicalLine, Wrap};
 use super::render::{
     ANSWER_GUTTER, content_width, display_width, hides_detail, summarize_tool_input,
 };
-use super::runs::mark_runs;
+use crate::markdown::{self, HighlightCache};
 use crate::text::sanitize_terminal_text;
 use crate::thinking_indicator::{format_duration, thinking_pulse_frame};
 use miso_core::types::{AssistantTurn, ItemId, ToolItemStatus};
@@ -27,48 +26,96 @@ pub(super) fn transcript_blocks(
     code: &mut HighlightCache,
 ) -> Vec<TurnBlock> {
     let quiet = ctx.verbosity == Verbosity::Quiet;
-    let mut blocks = project_assistant_blocks(turn.items(), ctx.thinking_tick, output, markdown::inline, quiet);
+    let blocks = project_assistant_blocks(
+        turn.items(),
+        ctx.thinking_tick,
+        output,
+        markdown::inline,
+        quiet,
+    );
     let mut drawn = Vec::new();
-    for mut group in blocks.chunk_by_mut(|a, b| a.work.is_some() && b.work.is_some()) {
-        if quiet && group[0].work.is_some() {
-            let header = summary(group, ctx, thinking_clock_secs);
-            let expanded = header
-                .items
-                .target()
-                .is_some_and(|target| opened.contains(&target));
-            drawn.push(header);
-            if !expanded {
-                continue;
+    for group in blocks.chunk_by(|a, b| a.work.is_some() && b.work.is_some()) {
+        if !quiet || group[0].work.is_none() {
+            if let super::block::AssistantBlockStreaming::Answer { response_text } =
+                &group[0].streaming
+            {
+                drawn.push(TurnBlock {
+                    items: BlockItems::Item(group[0].item),
+                    lines: markdown::render(response_text, ctx.theme, ctx.width, code),
+                    joined: false,
+                });
+            } else {
+                draw_members(group, ctx, opened, &mut drawn);
             }
-            group = visible_cards(group);
+            continue;
         }
-        if let super::block::AssistantBlockStreaming::Answer { response_text } = &group[0].streaming {
-            drawn.push(TurnBlock {
-                items: BlockItems::Item(group[0].item),
-                lines: markdown::render(response_text, ctx.theme, ctx.width, code),
-                joined: false,
-            });
-        } else {
-            draw_members(group, ctx, opened, &mut drawn);
+
+        // Each section keeps the identity of its first member as the turn streams.
+        let start = drawn.len();
+        let thoughts = group
+            .iter()
+            .find(|m| !is_call(m))
+            .map(|m| Opened::Thoughts(m.item));
+        let tools = group
+            .iter()
+            .find(|m| is_call(m))
+            .map(|m| Opened::Tools(m.item));
+        for section in thoughts.into_iter().chain(tools) {
+            let before = drawn.len();
+            let members = group
+                .iter()
+                .filter(|m| is_call(m) == matches!(section, Opened::Tools(_)));
+            if opened.contains(&section) {
+                for member in members.clone().filter(|member| visible(member)) {
+                    let mut block = draw_card(member, member, ctx, opened);
+                    if drawn.len() == before {
+                        mark_first(&mut block, section, member.item, ctx.thinking_tick);
+                    }
+                    block.joined = drawn.len() > start;
+                    drawn.push(block);
+                }
+            }
+            // A running thought can finish without ever receiving text. In that
+            // case keep the elapsed time as an inert summary.
+            if drawn.len() == before {
+                let mut header = summary(members, section, ctx, thinking_clock_secs);
+                header.joined = drawn.len() > start;
+                drawn.push(header);
+            }
         }
     }
     drawn
 }
 
-/// Silent thoughts contribute time but never split a run in Normal. Keep the
-/// visible cards in order and mark the runs that joined when the thoughts went.
-fn visible_cards(group: &mut [ProjectedAssistantBlock]) -> &mut [ProjectedAssistantBlock] {
-    let mut visible = 0;
-    for i in 0..group.len() {
-        if !matches!(group[i].work, Some(Work::Thought { empty: true, .. })) {
-            group.swap(visible, i);
-            visible += 1;
+fn is_call(member: &ProjectedAssistantBlock) -> bool {
+    matches!(member.work, Some(Work::Call(_)))
+}
+
+fn visible(member: &ProjectedAssistantBlock) -> bool {
+    !matches!(member.work, Some(Work::Thought { empty: true, .. }))
+}
+
+/// The first card's marker closes its section. The rest of a call's header still
+/// controls its own output. Leave the marker out of the searchable source text.
+fn mark_first(block: &mut TurnBlock, section: Opened, item: ItemId, tick: usize) {
+    block.items = BlockItems::Expanded {
+        section,
+        item,
+        clickable: block.items.target().is_some(),
+    };
+    match &mut block.lines[0].content {
+        Content::Spans { prefix, .. } => prefix[0].content = "−".into(),
+        Content::Text { gutter, text, .. } => {
+            let pulse = thinking_pulse_frame(tick);
+            if let Some(title) = text
+                .strip_prefix("+ ")
+                .or_else(|| text.strip_prefix(pulse)?.strip_prefix(' '))
+            {
+                *text = title.to_owned();
+            }
+            *gutter = "− ";
         }
     }
-    if visible < group.len() {
-        mark_runs(&mut group[..visible]);
-    }
-    &mut group[..visible]
 }
 
 /// The projection marks every call before the last as folded. Read up to and including
@@ -83,24 +130,40 @@ fn draw_members(
         matches!(&previous.block, RenderBlock::ItemCard(card) if card.repeat == Repeat::Folded)
     }) {
         let last = run.last().expect("a run has a last card");
-        let eligible = matches!(&last.block, RenderBlock::ItemCard(card) if hides_detail(card));
-        let verbosity = if eligible && opened.contains(&Opened::Call(last.item)) {
-            Verbosity::Verbose
-        } else {
-            Verbosity::Normal
-        };
-        for member in run {
-            let mut block = turn_block(Some(member.item), &member.block, RenderContext { verbosity, ..ctx }, false);
-            if eligible {
-                block.items = BlockItems::Call { item: member.item, owner: last.item };
-            }
-            drawn.push(block);
-        }
+        drawn.extend(run.iter().map(|member| draw_card(member, last, ctx, opened)));
     }
 }
 
-fn summary(
-    group: &[ProjectedAssistantBlock],
+fn draw_card(
+    member: &ProjectedAssistantBlock,
+    owner: &ProjectedAssistantBlock,
+    ctx: RenderContext<'_>,
+    opened: &HashSet<Opened>,
+) -> TurnBlock {
+    let eligible = matches!(&owner.block, RenderBlock::ItemCard(card) if hides_detail(card));
+    let verbosity = if eligible && opened.contains(&Opened::Call(owner.item)) {
+        Verbosity::Verbose
+    } else {
+        Verbosity::Normal
+    };
+    let mut block = turn_block(
+        Some(member.item),
+        &member.block,
+        RenderContext { verbosity, ..ctx },
+        false,
+    );
+    if eligible {
+        block.items = BlockItems::Call {
+            item: member.item,
+            owner: owner.item,
+        };
+    }
+    block
+}
+
+fn summary<'a>(
+    members: impl Iterator<Item = &'a ProjectedAssistantBlock>,
+    section: Opened,
     ctx: RenderContext<'_>,
     thinking_clock_secs: Option<i64>,
 ) -> TurnBlock {
@@ -109,7 +172,11 @@ fn summary(
     let mut duration = None;
     let mut calls = 0;
     let mut failures = Vec::new();
-    for member in group {
+    let mut cards = Vec::new();
+    for member in members {
+        if visible(member) {
+            cards.push(member.item);
+        }
         let elapsed = match member.work {
             Some(Work::Thinking { since }) => {
                 running = true;
@@ -180,12 +247,8 @@ fn summary(
     }
     TurnBlock {
         items: BlockItems::WorkGroup {
-            first: group[0].item,
-            cards: group
-                .iter()
-                .filter(|member| !matches!(member.work, Some(Work::Thought { empty: true, .. })))
-                .map(|member| member.item)
-                .collect(),
+            section,
+            cards: cards.into(),
         },
         lines,
         joined: false,
