@@ -69,6 +69,7 @@ fn assert_as_fresh(view: &mut View, session: &Session, of: &str) {
     fresh.width = view.width;
     fresh.theme = view.theme.clone();
     fresh.verbosity = view.verbosity;
+    fresh.opened = view.opened.clone();
     let (kept, fresh) = (layouts(view, session), layouts(&mut fresh, session));
     assert_eq!(kept.len(), fresh.len(), "{of}");
     for (kept, fresh) in kept.iter().zip(&fresh) {
@@ -286,6 +287,35 @@ fn a_changed_width_theme_or_verbosity_draws_as_a_fresh_answer() {
             assert_as_fresh(&mut view, &session, piece);
         }
     }
+}
+
+#[test]
+fn an_answer_below_a_group_that_opens_draws_as_fresh_in_quiet_mode() {
+    let mut session = session_of(vec![assistant(
+        TurnStatus::Streaming,
+        vec![
+            says(DOCUMENTS[5]),
+            call("read", "a.rs", ToolItemStatus::Completed, "one\ntwo"),
+            says("# Answer\n\ntext\n\n"),
+        ],
+    )]);
+    let mut view = View::new(u16::MAX);
+    view.verbosity = Verbosity::Quiet;
+    assert_as_fresh(&mut view, &session, "closed");
+    let all = view.all(&session);
+    let header = all.iter().position(|row| row.contains("1 tool called"));
+    view.open(&session, header.expect("a group"));
+
+    let old = layouts(&mut view, &session);
+    append_text(&mut session, 0, 2, "- a\n\nend");
+    assert_as_fresh(&mut view, &session, "open");
+
+    let new = layouts(&mut view, &session);
+    let (old, new) = (old.last().unwrap(), new.last().unwrap());
+    assert!(
+        Arc::ptr_eq(&old.rows()[0], &new.rows()[0]),
+        "it is built on"
+    );
 }
 
 #[test]

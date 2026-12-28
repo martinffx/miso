@@ -181,7 +181,7 @@ fn the_clock_rests_once_no_frame_has_been_busy_for_50_ms() {
     let (fake, mut clock) = clock();
     tick_until(&fake, &mut clock, 40);
 
-    assert_eq!(tick_times(&fake, &mut clock, 3), [50, 83, 116]);
+    assert_eq!(tick_times(&fake, &mut clock, 3), [50, 90, 130]);
 }
 
 #[test]
@@ -205,7 +205,7 @@ fn a_resting_beat_stays_steady_however_late_each_poll_is() {
         ticks.extend(tick_times(&fake, &mut clock, 1));
     }
 
-    assert_eq!(ticks, [83, 116, 149]);
+    assert_eq!(ticks, [90, 130, 170]);
 }
 
 #[test]
@@ -222,11 +222,11 @@ fn input_ends_the_rest_with_the_next_tick_one_interval_later() {
 #[test]
 fn input_never_puts_off_a_tick_that_is_due_sooner() {
     let (fake, mut clock) = clock();
-    fake.arrives(78, key('a'));
+    fake.arrives(85, key('a'));
     tick_until(&fake, &mut clock, 50);
 
     assert_eq!(next(&mut clock), pressed('a'));
-    assert_eq!(tick_times(&fake, &mut clock, 2), [83, 93]);
+    assert_eq!(tick_times(&fake, &mut clock, 2), [90, 100]);
 }
 
 #[test]
@@ -235,7 +235,7 @@ fn a_lone_busy_frame_does_not_end_the_rest() {
     tick_until(&fake, &mut clock, 50);
     busy.mark();
 
-    assert_eq!(tick_times(&fake, &mut clock, 3), [83, 116, 149]);
+    assert_eq!(tick_times(&fake, &mut clock, 3), [90, 130, 170]);
 }
 
 #[test]
@@ -243,10 +243,10 @@ fn two_busy_frames_close_together_end_the_rest_without_a_burst() {
     let (fake, mut clock, busy) = clock_with_busy();
     tick_until(&fake, &mut clock, 50);
     busy.mark();
-    assert_eq!(tick_times(&fake, &mut clock, 1), [83]);
+    assert_eq!(tick_times(&fake, &mut clock, 1), [90]);
     busy.mark();
 
-    assert_eq!(tick_times(&fake, &mut clock, 4), [116, 126, 136, 146]);
+    assert_eq!(tick_times(&fake, &mut clock, 4), [130, 140, 150, 160]);
 }
 
 #[test]
@@ -284,6 +284,6 @@ fn a_lone_change_every_250_ms_leaves_the_clock_resting() {
         busy.mark();
     }
 
-    // Two seconds of 33 ms beats.
-    assert!((60..=62).contains(&ticks), "{ticks} ticks");
+    // Two seconds of 40 ms beats.
+    assert!((50..=52).contains(&ticks), "{ticks} ticks");
 }
