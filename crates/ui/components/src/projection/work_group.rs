@@ -3,13 +3,13 @@
 use super::block::{
     BadgeRender, LiveOutput, ProjectedAssistantBlock, RenderBlock, Repeat, Verbosity, Work,
 };
-use super::commit::{BlockItems, Opened, RenderContext, TurnBlock, turn_block};
+use super::commit::{BlockItems, Opened, RenderContext, TranscriptBlock, TurnBlock, turn_block};
 use super::item::project_assistant_blocks;
 use super::logical::{Content, Fill, LogicalLine, Wrap};
 use super::render::{
     content_width, display_width, hides_detail, item_card_lines, summarize_tool_input,
 };
-use crate::markdown::{self, HighlightCache};
+use crate::markdown;
 use crate::text::sanitize_terminal_text;
 use crate::thinking_indicator::{format_duration, thinking_pulse_frame};
 use miso_core::types::{AssistantTurn, ItemId, ToolItemStatus};
@@ -23,8 +23,7 @@ pub(super) fn transcript_blocks(
     output: &HashMap<ItemId, LiveOutput>,
     thinking_clock_secs: Option<i64>,
     opened: &HashSet<Opened>,
-    code: &mut HighlightCache,
-) -> Vec<TurnBlock> {
+) -> Vec<TranscriptBlock> {
     let quiet = ctx.verbosity == Verbosity::Quiet;
     let blocks = project_assistant_blocks(
         turn.items(),
@@ -39,10 +38,9 @@ pub(super) fn transcript_blocks(
             if let super::block::AssistantBlockStreaming::Answer { response_text } =
                 &group[0].streaming
             {
-                drawn.push(TurnBlock {
-                    items: BlockItems::Item(group[0].item),
-                    lines: markdown::render(response_text, ctx.theme, ctx.width, code),
-                    joined: false,
+                drawn.push(TranscriptBlock::Answer {
+                    item: group[0].item,
+                    source: response_text.clone(),
                 });
             } else {
                 draw_members(group, ctx, opened, &mut drawn);
@@ -67,10 +65,11 @@ pub(super) fn transcript_blocks(
                 .filter(|m| is_call(m) == matches!(section, Opened::Tools(_)));
             let mut header = summary(members.clone(), section, ctx, thinking_clock_secs, expanded);
             header.joined = drawn.len() > start;
-            drawn.push(header);
+            drawn.push(TranscriptBlock::Lines(header));
             if expanded {
                 for member in members.filter(|member| visible(member)) {
-                    drawn.push(draw_card(member, member, ctx, opened));
+                    let card = draw_card(member, member, ctx, opened);
+                    drawn.push(TranscriptBlock::Lines(card));
                 }
             }
         }
@@ -95,13 +94,14 @@ fn draw_members(
     group: &[ProjectedAssistantBlock],
     ctx: RenderContext<'_>,
     opened: &HashSet<Opened>,
-    drawn: &mut Vec<TurnBlock>,
+    drawn: &mut Vec<TranscriptBlock>,
 ) {
     for run in group.chunk_by(|previous, _| {
         matches!(&previous.block, RenderBlock::ItemCard(card) if card.repeat == Repeat::Folded)
     }) {
         let last = run.last().expect("a run has a last card");
-        drawn.extend(run.iter().map(|member| draw_card(member, last, ctx, opened)));
+        let cards = run.iter().map(|member| draw_card(member, last, ctx, opened));
+        drawn.extend(cards.map(TranscriptBlock::Lines));
     }
 }
 

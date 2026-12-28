@@ -12,6 +12,7 @@ mod lines;
 
 use super::copy::{LineKind, Marks};
 use super::html::web_destination;
+use super::streaming::{BlockStart, Place};
 use super::table::{Part, Table};
 use super::{
     HighlightCache, OPTIONS, highlight, is_table_fence, show_unused_definitions, without_comments,
@@ -63,8 +64,8 @@ pub(super) struct Writer<'t> {
     /// The columns the lines are drawn in.
     width: u16,
     lines: Vec<LogicalLine>,
-    /// The number of the next line, or table row, of the source. Every width numbers alike.
-    next_number: usize,
+    place: Place,
+    blocks: Vec<BlockStart>,
     open: Option<OpenLine>,
     containers: Vec<Container>,
     lists: Vec<List>,
@@ -75,19 +76,23 @@ pub(super) struct Writer<'t> {
     block: Option<Block>,
     table: Option<Table>,
     code: &'t mut HighlightCache,
-    /// A block ended: the next one stands a blank line apart.
-    needs_blank: bool,
-    /// The last line is such a blank one.
+    /// The last line is a blank one between blocks.
     ends_blank: bool,
 }
 
 impl<'t> Writer<'t> {
-    pub(super) fn new(theme: &'t UiTheme, width: u16, code: &'t mut HighlightCache) -> Self {
+    pub(super) fn new(
+        theme: &'t UiTheme,
+        width: u16,
+        code: &'t mut HighlightCache,
+        place: Place,
+    ) -> Self {
         Self {
             theme,
             width,
             lines: Vec::new(),
-            next_number: 0,
+            place,
+            blocks: Vec::new(),
             open: None,
             containers: Vec::new(),
             lists: Vec::new(),
@@ -96,27 +101,37 @@ impl<'t> Writer<'t> {
             block: None,
             table: None,
             code,
-            needs_blank: false,
             ends_blank: false,
         }
     }
 
-    /// The lines that draw `source`.
-    pub(super) fn run(mut self, source: &str) -> Vec<LogicalLine> {
+    /// The lines that draw `source`, and where each of its blocks starts.
+    pub(super) fn run(mut self, source: &str) -> (Vec<LogicalLine>, Vec<BlockStart>) {
         self.draw(source, false);
         self.flush();
         if self.ends_blank {
             self.lines.pop();
         }
-        self.lines
+        (self.lines, self.blocks)
     }
 
     /// `in_markdown_fence` is set for the text of one, where a fence stays code.
     fn draw(&mut self, source: &str, in_markdown_fence: bool) {
         let source = show_unused_definitions(source);
         let events = Parser::new_ext(&source, OPTIONS).into_offset_iter();
+        let mut depth = 0;
         // Decoded pieces join, so that an escape sequence an entity spells is stripped whole.
         for (event, range) in TextMergeWithOffset::new(events) {
+            match event {
+                Event::End(_) => depth -= 1,
+                _ if depth == 0 && !in_markdown_fence => self.blocks.push(BlockStart {
+                    source: range.start,
+                    lines: self.lines.len(),
+                    place: (!self.ends_blank).then_some(self.place),
+                }),
+                _ => {}
+            }
+            depth += usize::from(matches!(event, Event::Start(_)));
             match event {
                 Event::Start(Tag::TableRow) => {
                     if let Some(table) = &mut self.table {
@@ -164,7 +179,7 @@ impl<'t> Writer<'t> {
                     self.text("———", self.style());
                     self.open_line(Wrap::Word).copy.kind = LineKind::Rule;
                     self.flush();
-                    self.needs_blank = true;
+                    self.place.needs_blank = true;
                 }
                 // Their options are off.
                 _ => {}
@@ -292,14 +307,14 @@ impl<'t> Writer<'t> {
 
     fn start_block(&mut self) {
         self.flush();
-        if std::mem::take(&mut self.needs_blank) {
+        if std::mem::take(&mut self.place.needs_blank) {
             self.blank();
         }
     }
 
     fn end_block(&mut self) {
         self.flush();
-        self.needs_blank = true;
+        self.place.needs_blank = true;
     }
 
     fn start_heading(&mut self, level: HeadingLevel) {
@@ -342,7 +357,7 @@ impl<'t> Writer<'t> {
         if spaced {
             self.spacer();
         }
-        self.needs_blank = false;
+        self.place.needs_blank = false;
         // Numbers line up on their dots, four cells further in at each depth.
         let pad = (depth * 4 - 1).saturating_sub(marker.chars().count().max(3));
         self.containers.push(Container::Item {
@@ -397,7 +412,7 @@ impl<'t> Writer<'t> {
         if info.is_none() {
             self.containers.pop();
         }
-        self.needs_blank = true;
+        self.place.needs_blank = true;
     }
 
     fn end_html_block(&mut self, html: &str) {
@@ -413,7 +428,7 @@ impl<'t> Writer<'t> {
                 .push(Span::styled(line.to_string(), style));
             self.flush();
         }
-        self.needs_blank = true;
+        self.place.needs_blank = true;
     }
 
     fn end_table(&mut self) {
@@ -447,7 +462,7 @@ impl<'t> Writer<'t> {
                 .extend_marked(cell.spans, cell.runs);
             self.flush();
         }
-        self.needs_blank = true;
+        self.place.needs_blank = true;
     }
 
     fn inline_code(&mut self, code: &str) {
@@ -465,7 +480,7 @@ impl<'t> Writer<'t> {
         if !code.is_empty() {
             self.open_line(Wrap::Word)
                 .push_marked(Span::styled(code.to_string(), style), &marks);
-            self.needs_blank = false;
+            self.place.needs_blank = false;
         }
     }
 
@@ -487,7 +502,7 @@ impl<'t> Writer<'t> {
             if !part.is_empty() {
                 self.open_line(Wrap::Word)
                     .push_marked(Span::styled(part.to_string(), style), &marks);
-                self.needs_blank = false;
+                self.place.needs_blank = false;
             }
         }
     }

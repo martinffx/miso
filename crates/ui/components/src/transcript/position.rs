@@ -120,7 +120,7 @@ impl TranscriptLayout {
     pub fn rows(&self, position: Position, height: u16) -> Vec<Line<'static>> {
         let top = self.top(position, height);
         let first = self.index_at(top);
-        let blank = Line::default();
+        let blank = Arc::new(Line::default());
         let skipped = self.entries.get(first).map_or(0, |placed| top - placed.top);
         self.entries[first..]
             .iter()
@@ -129,7 +129,7 @@ impl TranscriptLayout {
             })
             .skip(skipped)
             .take(usize::from(height))
-            .cloned()
+            .map(|row| Line::clone(row))
             .collect()
     }
 

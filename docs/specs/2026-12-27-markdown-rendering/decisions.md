@@ -93,3 +93,10 @@ Left as they are:
 - **A `markdown` fence that holds a fence of the same length ends at the inner one:** The parser follows CommonMark, so the text after it can draw as code.
 - **A list of links written `- [docs]: some words` draws as typed:** It cannot be told from a log line.
 - **Source:** Finish follow-up pass
+
+## 120 fps
+
+- **An answer is laid out whole only when the parser finds a link definition in it, not whenever it holds `]:`:** Code such as `x[1]:` is common and would lose the reuse. An unfinished definition is always in the part that is drawn again.
+- **Tool cards are not kept between updates:** A turn with 100 finished cards fits the budget without it.
+- **Codex's fast path for an open code fence is left out:** An open 64 KB block fits without it.
+- **Source:** measured on `feat/120fps`

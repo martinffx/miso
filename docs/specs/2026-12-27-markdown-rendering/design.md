@@ -72,7 +72,7 @@ No new store state, `UiMsg` or Runtime field.
 
 **Resizing.** At a fixed width, each drawn line of a table record stays distinct for selection and navigation. Only when translating positions between widths do those lines share a source row number. A held view stays on the same table row. Outside tables, positions keep their exact place. On resize, drop a mouse selection with either end in a table. Keep Select Mode active, move a cursor in a table to the start of its row, and clear the mark if either end was in a table.
 
-**Streaming cost.** Each update parses the whole answer again; unchanged turns stay cached. Colouring is the expensive part, so the cache keeps finished code blocks, and for the open one keeps the parser state and colours only what is new. If parsing alone misses the budget below, add Codex's reuse of finished blocks.
+**Streaming cost.** An update lays out only the answer's last block; the finished blocks before it, and unchanged turns, are kept. A block is finished once a later top-level block has started, counting whole lines only: a half-typed `2` can still become `2. b` and join the list above it. An answer that defines a link is laid out whole, as a definition can change earlier text. The colour cache keeps finished code blocks, and for the open one keeps the parser state and colours only what is new. So a very long single list or table still costs its whole length on each update.
 
 **Long code lines.** Some grammars take the square of a line's length: a 4,000-byte TypeScript line took about 300 ms on every update. So a line that is still arriving is parsed for its first 120 bytes, and the rest takes the last colour. When it ends, it is parsed whole, once, if it has at most 512 bytes and no run of more than 64 like characters. A longer line stops at 512 bytes and one with such a run at 120, and the next line then starts from the state that line began with, so a cut never colours the lines below. What is parsed depends on the line alone, so a finished answer looks the same as a reloaded one.
 
@@ -118,6 +118,6 @@ fn copy(&mut self, copied: Copied) -> CopyId;
 - **Copying:** port Codex's list, table, code and quote cases. Assert text and optional Markdown through a fake `Clipboard`, then text and optional HTML through a fake `System`.
 - **Resizing:** existing selection and Position tests, plus a table above, around and below the selection.
 - **Scrollback:** existing `projection/tests` pass unchanged.
-- **Speed:** release build, 2,000-line answer ending in an open 500-line code block; one update must fit the 16 ms frame.
+- **Speed:** release build, 2,000-line answer ending in an open 500-line code block; a whole frame must fit 8.3 ms, at the 95th percentile.
 - **By hand:** each theme in Fullscreen Mode; paste into a terminal and a rich-text app; repeat inside tmux.
 - `make lint` and `make test`.

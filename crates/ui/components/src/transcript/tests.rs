@@ -26,6 +26,7 @@ mod search;
 mod select_mode;
 mod selection;
 mod speed;
+mod streaming;
 mod work_group;
 
 fn at() -> DateTime<Utc> {

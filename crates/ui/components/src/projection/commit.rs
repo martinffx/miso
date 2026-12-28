@@ -10,7 +10,7 @@ use super::logical::LogicalLine;
 use super::render::{
     ANSWER_GUTTER, block_lines, content_width, display_width, prepend_blank_lines,
 };
-use crate::markdown::{self, HighlightCache};
+use crate::markdown;
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
 use miso_core::types::{
@@ -307,15 +307,25 @@ pub fn separator_rows(joined: bool, drawn_above: bool, rows: usize) -> usize {
     usize::from(!joined && drawn_above && rows > 0)
 }
 
-/// The blocks of `turn` in drawn order, its code coloured through `code`.
+/// A block of a turn in the Transcript, which draws answers from their Markdown.
+pub(crate) enum TranscriptBlock {
+    Lines(TurnBlock),
+    /// An answer, not yet drawn: the Transcript keeps what it drew of a streaming one.
+    Answer {
+        /// Its first Item.
+        item: ItemId,
+        source: String,
+    },
+}
+
+/// The Transcript's blocks of `turn` in drawn order.
 pub(crate) fn turn_blocks(
     turn: &Turn,
     ctx: RenderContext<'_>,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
     thinking_clock_secs: Option<i64>,
-    code: &mut HighlightCache,
     opened: Option<&HashSet<Opened>>,
-) -> Vec<TurnBlock> {
+) -> Vec<TranscriptBlock> {
     match turn {
         Turn::Assistant(assistant) => {
             if ctx.verbosity != Verbosity::Verbose
@@ -327,15 +337,33 @@ pub(crate) fn turn_blocks(
                     live_shell_output,
                     thinking_clock_secs,
                     opened,
-                    code,
                 );
             }
-            assistant_blocks(assistant, ctx, live_shell_output, Markup::Markdown(code))
-                .map(|assistant| assistant.block)
-                .collect()
+            project_assistant_blocks(
+                assistant.items(),
+                ctx.thinking_tick,
+                live_shell_output,
+                markdown::inline,
+                false,
+            )
+            .into_iter()
+            .map(|projected| match projected.streaming {
+                AssistantBlockStreaming::Answer { response_text } => TranscriptBlock::Answer {
+                    item: projected.item,
+                    source: response_text,
+                },
+                AssistantBlockStreaming::ItemCard { .. } => {
+                    let item = Some(projected.item);
+                    TranscriptBlock::Lines(turn_block(item, &projected.block, ctx, false))
+                }
+            })
+            .collect()
         }
         Turn::User(_) | Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
             unstreamed_blocks(turn, ctx, live_shell_output)
+                .into_iter()
+                .map(TranscriptBlock::Lines)
+                .collect()
         }
     }
 }
@@ -408,29 +436,19 @@ struct AssistantBlock {
     folded: bool,
 }
 
-/// How an Assistant Turn's answers and Thoughts are drawn: as Markdown in the Transcript, as typed
-/// in scrollback, which is frozen (ADR-0024).
-enum Markup<'c> {
-    Plain,
-    Markdown(&'c mut HighlightCache),
-}
-
-fn assistant_blocks<'a, 'c>(
+/// The blocks scrollback draws, answers and Thoughts as typed: it is frozen (ADR-0024).
+fn assistant_blocks(
     assistant: &AssistantTurn,
-    ctx: RenderContext<'a>,
+    ctx: RenderContext<'_>,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
-    mut markup: Markup<'c>,
-) -> impl Iterator<Item = AssistantBlock> + use<'a, 'c> {
-    let (items, tick) = (assistant.items(), ctx.thinking_tick);
-    let blocks = match markup {
-        Markup::Plain => {
-            project_assistant_blocks_with_live_shell_output(items, tick, live_shell_output)
-        }
-        Markup::Markdown(_) => {
-            project_assistant_blocks(items, tick, live_shell_output, markdown::inline, false)
-        }
-    };
-    blocks.into_iter().map(
+) -> impl Iterator<Item = AssistantBlock> {
+    project_assistant_blocks_with_live_shell_output(
+        assistant.items(),
+        ctx.thinking_tick,
+        live_shell_output,
+    )
+    .into_iter()
+    .map(
         move |ProjectedAssistantBlock {
                   item,
                   block,
@@ -438,16 +456,7 @@ fn assistant_blocks<'a, 'c>(
                   ..
               }| AssistantBlock {
             folded: matches!(&block, RenderBlock::ItemCard(card) if card.repeat == Repeat::Folded),
-            block: match (&mut markup, &streaming) {
-                (Markup::Markdown(code), AssistantBlockStreaming::Answer { response_text }) => {
-                    TurnBlock {
-                        items: BlockItems::Item(item),
-                        lines: markdown::render(response_text, ctx.theme, ctx.width, code),
-                        joined: false,
-                    }
-                }
-                _ => turn_block(Some(item), &block, ctx, false),
-            },
+            block: turn_block(Some(item), &block, ctx, false),
             streaming,
         },
     )
@@ -662,7 +671,7 @@ fn draft_turn(
             }
         }
         Turn::Assistant(assistant) => {
-            let blocks = assistant_blocks(assistant, ctx, live_shell_output, Markup::Plain);
+            let blocks = assistant_blocks(assistant, ctx, live_shell_output);
             for (block_index, projected) in blocks.enumerate() {
                 let AssistantBlock {
                     block,

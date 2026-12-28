@@ -6,6 +6,8 @@ use std::fmt::Write;
 use std::time::{Duration, Instant};
 
 const FRAME: Duration = Duration::from_millis(16);
+/// What one update may take of a frame at 120 fps.
+const UPDATE: Duration = Duration::from_millis(3);
 const UPDATES: usize = 200;
 const WIDTH: u16 = 120;
 const HEIGHT: u16 = 50;
@@ -78,35 +80,42 @@ fn streaming() -> Session {
     session_of(vec![assistant(TurnStatus::Streaming, items)])
 }
 
-#[test]
-#[ignore = "benchmark: cargo test --release --locked -p miso-ui-components \
-            one_streaming_update_fits_a_frame -- --ignored --nocapture"]
-fn one_streaming_update_fits_a_frame() {
-    let mut session = streaming();
-    let open = FINISHED_ANSWERS * 2;
+/// The cost of each update that streams `more(update)` onto item `open` of the only turn, after a
+/// first layout.
+fn stream(
+    session: &mut Session,
+    open: usize,
+    more: impl Fn(usize) -> String,
+) -> (View, Vec<Duration>) {
     let mut view = View::new(HEIGHT);
     view.width = WIDTH;
-    // The first use loads the grammars and the theme; run alone, nothing has loaded them yet.
-    let start = Instant::now();
-    let theme = view.theme.markdown.code_theme;
-    HighlightCache::default().highlight("fn a() {}\n", "rust", theme);
-    let load = start.elapsed();
-    view.all(&session);
-
-    let mut times: Vec<Duration> = (0..UPDATES)
+    view.all(session);
+    let times = (0..UPDATES)
         .map(|update| {
-            append_text(
-                &mut session,
-                0,
-                open,
-                &format!("    let next_{update} = 0;\n"),
-            );
-            let props = view.props(&session);
+            append_text(session, 0, open, &more(update));
+            let props = view.props(session);
             let start = Instant::now();
             std::hint::black_box(view.cache.lay_out(props));
             start.elapsed()
         })
         .collect();
+    (view, times)
+}
+
+#[test]
+#[ignore = "benchmark: cargo test --release --locked -p miso-ui-components \
+            one_streaming_update_fits_a_frame -- --ignored --nocapture"]
+fn one_streaming_update_fits_a_frame() {
+    let mut session = streaming();
+    // The first use loads the grammars and the theme; run alone, nothing has loaded them yet.
+    let start = Instant::now();
+    let theme = default_theme().markdown.code_theme;
+    HighlightCache::default().highlight("fn a() {}\n", "rust", theme);
+    let load = start.elapsed();
+
+    let (mut view, mut times) = stream(&mut session, FINISHED_ANSWERS * 2, |update| {
+        format!("    let next_{update} = 0;\n")
+    });
     let last = format!("let next_{} = 0;", UPDATES - 1);
     let rows = view.rows(&session, Position::Latest);
     assert!(rows.iter().any(|row| row.contains(&last)), "{rows:?}");
@@ -124,8 +133,80 @@ fn one_streaming_update_fits_a_frame() {
         view.all(&session).len()
     );
     if !cfg!(debug_assertions) {
-        assert!(median < FRAME, "median {median:?} misses {FRAME:?}");
-        assert!(p95 < FRAME, "p95 {p95:?} misses {FRAME:?}");
+        assert!(p95 < UPDATE, "p95 {p95:?} misses {UPDATE:?}");
+        // It colours no code again, though the updates did not ask for the finished blocks'.
+        assert!(resize < FRAME, "width change {resize:?} misses {FRAME:?}");
+    }
+}
+
+/// `lines` lines of paragraphs, five to each.
+fn prose(lines: usize) -> String {
+    (0..lines)
+        .map(|line| {
+            let end = if line % 5 == 4 { "\n\n" } else { "\n" };
+            format!("Line {line} says that the **cache** keeps `every` finished turn.{end}")
+        })
+        .collect()
+}
+
+fn list(items: usize) -> String {
+    (0..items)
+        .map(|item| format!("- item {item} has some **words** in it\n"))
+        .collect()
+}
+
+#[test]
+#[ignore = "benchmark: cargo test --release --locked -p miso-ui-components \
+            other_streaming_updates_fit_a_frame -- --ignored --nocapture"]
+fn other_streaming_updates_fit_a_frame() {
+    let cards = (0..100).map(|card| {
+        let (path, output) = (format!("{card}.rs"), numbered("output", 200));
+        call("read", &path, ToolItemStatus::Completed, &output)
+    });
+    let cards = cards.chain([says(&prose(50))]).collect();
+    let code = |lines| format!("```rust\n{}", format!("{}\n", LANGUAGES[0].1).repeat(lines));
+    let prose_line = |update: usize| {
+        let end = if update % 5 == 4 { "\n\n" } else { " " };
+        format!("some *more* words {update}{end}")
+    };
+    let code_line = |update: usize| format!("    let next_{update} = 0;\n");
+    let item = |update: usize| format!("- next {update}\n");
+    type More<'a> = &'a dyn Fn(usize) -> String;
+    let cases: [(&str, Vec<Item>, More<'_>, bool); 4] = [
+        (
+            "2,000 lines of prose",
+            vec![says(&prose(2_000))],
+            &prose_line,
+            true,
+        ),
+        ("100 tool cards", cards, &prose_line, true),
+        (
+            "a 64 KB code block",
+            vec![says(&code(1_350))],
+            &code_line,
+            true,
+        ),
+        // One block, so all of it is drawn again.
+        (
+            "a list of 2,000 items",
+            vec![says(&list(2_000))],
+            &item,
+            false,
+        ),
+    ];
+    let mut missed = Vec::new();
+    for (name, items, more, fits) in cases {
+        let open = items.len() - 1;
+        let mut session = session_of(vec![assistant(TurnStatus::Streaming, items)]);
+        let (_, mut times) = stream(&mut session, open, more);
+        let (median, p95, worst) = summary(&mut times);
+        println!("{name}: median {median:?}, p95 {p95:?}, max {worst:?}");
+        if fits && p95 >= UPDATE {
+            missed.push(name);
+        }
+    }
+    if !cfg!(debug_assertions) {
+        assert!(missed.is_empty(), "over {UPDATE:?}: {missed:?}");
     }
 }
 

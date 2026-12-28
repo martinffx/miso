@@ -4,6 +4,7 @@ pub(crate) mod copy;
 pub(crate) mod highlight;
 mod html;
 mod inline;
+mod streaming;
 mod table;
 mod table_width;
 mod writer;
@@ -11,31 +12,37 @@ mod writer;
 pub(crate) use highlight::HighlightCache;
 pub use html::render_html;
 pub(crate) use inline::inline;
+pub(crate) use streaming::{Place, draw_on};
 
-use crate::projection::LogicalLine;
-use crate::text::sanitize_terminal_text;
-use crate::theme::UiTheme;
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
 use std::borrow::Cow;
 use std::collections::HashSet;
-use writer::Writer;
 
 const OPTIONS: Options = Options::ENABLE_STRIKETHROUGH.union(Options::ENABLE_TABLES);
 
 /// The most passes of [`show_unused_definitions`], each of which parses the whole source.
 const DEFINITION_PASSES: usize = 8;
 
-/// The lines that draw `source` in `width` columns, the answer gutter on the first. `source` is
-/// untrusted. `code` keeps the colours of its code blocks. Only tables are laid out for the width,
-/// which is unlimited when 0; the other lines wrap as they are drawn.
+/// The lines that draw a whole answer. `source` is untrusted.
+#[cfg(test)]
 pub(crate) fn render(
     source: &str,
-    theme: &UiTheme,
+    theme: &crate::theme::UiTheme,
     width: u16,
     code: &mut HighlightCache,
-) -> Vec<LogicalLine> {
-    let source = sanitize_terminal_text(source);
-    Writer::new(theme, width, code).run(&source)
+) -> Vec<crate::projection::LogicalLine> {
+    let source = crate::text::sanitize_terminal_text(source);
+    draw_on(&source, Place::default(), theme, width, code).lines
+}
+
+/// Whether `source` defines a link, which any of its text may then use.
+pub(crate) fn has_definitions(source: &str) -> bool {
+    source.contains("]:")
+        && Parser::new_ext(source, OPTIONS)
+            .reference_definitions()
+            .iter()
+            .next()
+            .is_some()
 }
 
 /// Whether a code block is to be drawn as Markdown: a closed `markdown` fence that holds a table,
@@ -58,14 +65,10 @@ fn is_table_fence(info: &str, text: &str, block: &str) -> bool {
 /// and a line that refers to one draws as a link.
 fn show_unused_definitions(source: &str) -> Cow<'_, str> {
     let mut source = Cow::Borrowed(source);
-    if !source.contains("]:") {
+    if !has_definitions(&source) {
         return source;
     }
-    let parser = Parser::new_ext(&source, OPTIONS);
-    if parser.reference_definitions().iter().next().is_none() {
-        return source;
-    }
-    let used: HashSet<String> = parser
+    let used: HashSet<String> = Parser::new_ext(&source, OPTIONS)
         .into_offset_iter()
         .filter_map(|(event, range)| match event {
             // A line such as `[INFO]: two words` is no definition, so it reads as a link that
