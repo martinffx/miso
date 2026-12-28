@@ -1,4 +1,4 @@
-//! The Sessions a thread follows: the root, each Subagent, and which Subagents are unfinished.
+//! The Sessions a Client follows: the root, each Subagent, and which Subagents are unfinished.
 //! No IO: what a failure means is the owner's.
 
 use std::collections::HashSet;
@@ -24,13 +24,13 @@ pub enum Work<'a> {
     Idle(Option<&'a RunOutcome>),
 }
 
-/// Why the root's feed cannot be followed: the thread asks the Daemon for a Snapshot.
+/// Why the root's feed cannot be followed: the Client asks the Daemon for a Snapshot.
 #[derive(Debug, thiserror::Error)]
 pub enum Gap {
     /// The Daemon closed the root: it has to be opened again.
     #[error("the daemon closed this session")]
     Closed,
-    #[error("this thread fell behind the daemon's updates")]
+    #[error("this client fell behind the daemon's updates")]
     Lagged,
     #[error(transparent)]
     Fold(#[from] NeedsAttach),
@@ -46,7 +46,7 @@ struct Child {
     outcome: Option<RunOutcome>,
 }
 
-/// A Subagent as the thread shows it.
+/// A Subagent as the Client shows it.
 pub struct Subagent<'a> {
     pub id: Uuid,
     pub delegation: &'a DelegationMetadata,
@@ -54,7 +54,7 @@ pub struct Subagent<'a> {
     pub work: Work<'a>,
 }
 
-/// The Sessions a thread follows: the root, each Subagent, and which Subagents are unfinished,
+/// The Sessions a Client follows: the root, each Subagent, and which Subagents are unfinished,
 /// from the Daemon's updates. No IO: what a failure means is the owner's.
 pub struct Replicas {
     root_id: Uuid,
@@ -64,9 +64,9 @@ pub struct Replicas {
     /// Every Subagent the root has announced or ended, or the Snapshot listed.
     seen: HashSet<Uuid>,
     /// The Subagents the root's Session already named when it was opened. A loaded Session can
-    /// name an old one whose log the Snapshot does not hold, which this thread never sees.
+    /// name an old one whose log the Snapshot does not hold, which this Client never sees.
     named: HashSet<Uuid>,
-    /// The Subagents the thread follows, in the order they were seen.
+    /// The Subagents the Client follows, in the order they were seen.
     children: Vec<Child>,
 }
 
@@ -159,7 +159,7 @@ impl Replicas {
         !self.unfinished.is_empty() || self.unannounced_spawn()
     }
 
-    /// Whether a `subagent` call that settled in this thread's time names a Subagent the root
+    /// Whether a `subagent` call that settled in this Client's time names a Subagent the root
     /// has not announced, ended, or imported the result of.
     fn unannounced_spawn(&self) -> bool {
         let imported = imported_results(self.root());
@@ -170,7 +170,7 @@ impl Replicas {
         })
     }
 
-    /// The Subagents, which the thread shows however they ended, in the order they were seen.
+    /// The Subagents, which the Client shows however they ended, in the order they were seen.
     pub fn subagents(&self) -> impl Iterator<Item = Subagent<'_>> {
         self.children.iter().map(|child| Subagent {
             id: child.id,
@@ -196,10 +196,10 @@ impl Replicas {
         Waiting::new(self.root(), children)
     }
 
-    /// Folds an update of the feed of Session `id`, and whether anything the thread shows changed.
-    /// A Subagent's feed that lags or does not fold is a gap like the root's, so the thread
-    /// attaches again and every Subagent is rebuilt from the Snapshot; a feed nobody announced is
-    /// ignored.
+    /// Folds an update of the feed of Session `id`, and whether anything the Client shows
+    /// changed. A Subagent's feed that lags or does not fold is a gap like the root's, so the
+    /// Client attaches again and every Subagent is rebuilt from the Snapshot; a feed nobody
+    /// announced is ignored.
     pub fn apply(&mut self, id: Uuid, update: Update) -> Result<bool, Gap> {
         if id != self.root_id {
             return self.apply_to_child(id, update);
@@ -234,7 +234,7 @@ impl Replicas {
     }
 
     /// The root announced or ended a Subagent; whether that changed which are unfinished or
-    /// which the thread follows.
+    /// which the Client follows.
     fn announced(&mut self, change: &LiveChange) -> bool {
         match change {
             LiveChange::ChildStarted {

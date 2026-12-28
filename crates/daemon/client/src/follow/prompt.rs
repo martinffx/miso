@@ -69,7 +69,7 @@ const NOT_PREPARED: &str = "the message could not be prepared";
 pub enum Answer {
     Finished,
     Cancelled,
-    /// A JSON-RPC error with this message.
+    /// It failed, with this message.
     Failed(String),
 }
 
@@ -119,11 +119,11 @@ enum Verdict {
     Unexplained,
 }
 
-/// The prompts of one thread: those open, and every item they ever sent.
+/// The prompts of one Client: those open, and every item they ever sent.
 #[derive(Default)]
 pub struct PromptCalls {
     open: Vec<PromptCall>,
-    /// Every request id this thread sent as a prompt, for lines that arrive after it has ended.
+    /// Every request id this Client sent as a prompt, for lines that arrive after it has ended.
     requests: HashSet<RequestId>,
     ours: HashSet<UserKey>,
     /// The last line seen did not end its commit.
@@ -176,7 +176,7 @@ impl PromptCalls {
         !self.open.is_empty()
     }
 
-    /// The user items the editor sent itself, which are never echoed back.
+    /// The user items this Client sent itself, which are never echoed back.
     pub fn ours(&self) -> &HashSet<UserKey> {
         &self.ours
     }
@@ -385,7 +385,7 @@ impl PromptCalls {
             })
     }
 
-    /// Whether the loop is working on a prompt of this thread.
+    /// Whether the loop is working on a prompt of this Client.
     pub fn running_ours(&self, root: &Session) -> bool {
         self.taken_up(root).next().is_some()
     }
@@ -590,7 +590,7 @@ impl PromptCalls {
         answers
     }
 
-    /// Ends every prompt open with `reason`, as a thread that failed does.
+    /// Ends every prompt open with `reason`, as when the Client can no longer follow the Session.
     pub fn fail_all(&mut self, reason: &str) -> Vec<(RequestId, Answer)> {
         self.open
             .drain(..)
