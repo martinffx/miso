@@ -108,7 +108,8 @@ src/main.rs: reads the prompt and stdin, picks a connection, maps the exit code
 - **In-process hosting.** It takes no Instance Lock and opens no socket, so nothing else can attach.
 - **Shutdown in process.** Disconnect, wait up to 5 seconds for the Session to close and save, then stop MCP servers.
 - **Busy check.** Made on the Snapshot, before anything is submitted. A Session whose queued or cut-off turn restarts on opening counts as busy. The error names `miso --resume <uuid>`, so the user can finish that work in the TUI.
-- **Race after the busy check.** Everything the root runs belongs to this run from when its prompt is taken up until an Assistant Turn starts only from other people's User Turns, which is a takeover. A turn that takes up this prompt together with other people's belongs to this run. Before the prompt is taken up, any Assistant Turn that starts without it is a takeover too, whether another Client's User Turn or an older Subagent's result started it. Subagents already unfinished when the prompt is taken up do not belong to this run. At a takeover, `-p` decides none of the other work's calls, sends no Cancel, fails with the `miso --resume <uuid>` line and leaves the work running. A prompt not yet taken up stays queued and runs later in that Session, because the Protocol cannot withdraw it alone. stderr says so, so that the user does not send it again.
+- **Takeover.** Until the prompt is taken up, any open Assistant Turn is a takeover, whether an update or a fresh Snapshot shows it. Once the prompt is taken up, alone or together with other people's, everything the root runs belongs to this run, until an Assistant Turn starts only from other people's User Turns, which is a takeover too. Subagents already unfinished when the prompt is taken up do not belong to this run. At a takeover, `-p` decides none of that work's calls, sends no Cancel and leaves the work running. Once its submission has been answered, it fails with the `miso --resume <uuid>` line. If the submission was refused, the refusal is the reason given. If the prompt was accepted but not taken up, stderr says that it may still run in that Session and should not be sent again, because the Protocol cannot withdraw it alone.
+- **Ctrl-C** always exits 130, whatever follows. It sends nothing before the prompt is submitted or after a takeover is seen. Otherwise it cancels the root's work, as Stop does in the TUI. If the prompt has not been stopped once the Cancel is answered and its updates have arrived, stderr says the same as at a takeover.
 - **Denials** carry a note that nobody is available to approve, so the model does not read them as an objection.
 - **Lag.** If `-p` falls behind while connected, it attaches again for a fresh Snapshot, as `miso acp` does.
 - **Lost Daemon.** The run fails. It does not reconnect or resend.
@@ -175,7 +176,8 @@ miso --resume 123e4567-e89b-12d3-a456-426614174000
 
 - The answer appears all at once, because `-p` cannot tell which text is final until the run ends.
 - An answer cut off by the token limit still exits 0.
-- If other work starts in the Session before the prompt is taken up, the run fails but the prompt stays queued there and runs later.
+- If other work starts in the Session before the prompt is taken up, the run fails, but the prompt stays there and normally runs later.
+- Ctrl-C stops everything the root is running, another Client's work included. If the prompt was queued behind that work, it may still run.
 - There is no timeout. A hung model call waits until Ctrl-C.
 - Stdin left open with nothing sent makes `-p` wait. `< /dev/null` avoids it.
 - With a Daemon running, its environment decides `MISO_MODEL` and API keys. Without one, the current shell's does.
