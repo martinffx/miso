@@ -463,9 +463,9 @@
           "depends_on": ["T9"],
           "inputs": [
             "US-4 in design.md",
-            "Approved plan decision 1, which replaces the design's rule for a race after the busy check and its wait for an attached TUI's plan review"
+            "The Takeover rule and the plan-review Gotcha in design.md"
           ],
-          "description": "Deny each waiting approval once, with a note that nobody is available to approve, and decline questions. Leave calls under Auto Approval review alone. Follow the Takeover rule in design.md: until the prompt is taken up, any open Assistant Turn is a takeover; after that, one started only by other people's User Turns is. A turn that follows a Subagent's result after take-up belongs to this run. Report a takeover once the submission has been answered: a refusal is the reason given, and an accepted prompt not yet taken up is reported on stderr as one that may still run there and should not be sent again. At a takeover, or when a plan review waits in an attached TUI, fail with the `miso --resume <uuid>` line and leave the work running. Subagents already unfinished when the prompt is taken up do not belong to this run.",
+          "description": "Deny each waiting approval once, with a note that nobody is available to approve, and decline questions. Leave calls under Auto Approval review alone. Follow the Takeover rule in design.md. A turn that follows a Subagent's result after take-up belongs to this run. If a plan review waits in an attached TUI, fail with the `miso --resume <uuid>` line and leave the work running.",
           "files": {
             "reuse": ["crates/daemon/client/src/follow/waiting.rs"],
             "create": [],
@@ -485,7 +485,6 @@
               "A takeover fails, decides none of the other Client's calls and sends no Cancel",
               "A turn another Client starts before this prompt is taken up is a takeover: the run fails, stderr says the prompt may still run there, and no decision or Cancel is sent",
               "A takeover seen before the submission is answered waits for the answer, and a refusal is the reason given",
-              "After a lag, an open turn that may have been started by another Client's queued prompt is a takeover, and none of its calls is decided",
               "A turn an older Subagent's result starts before this prompt is taken up is a takeover",
               "A pending plan review fails with the resume line"
             ],
@@ -509,14 +508,15 @@
           "validation": {
             "tests": [
               "Ctrl-C before the prompt is submitted sends nothing",
-              "Ctrl-C while only this prompt is queued or Submitting withdraws it",
-              "Ctrl-C that stops another Client's turn and leaves this prompt queued is an interrupted run, and stderr says the prompt may still run",
-              "Ctrl-C while another Client's `!` command runs ahead of the prompt is an interrupted run, and stderr says the prompt may still run",
-              "A refused Cancel with the prompt still queued ends the run the same way",
+              "Ctrl-C while only this run's User Turn is queued or Submitting withdraws it",
+              "Ctrl-C that stops another Client's turn and leaves this run's User Turn queued is an interrupted run, and stderr says the prompt may still run",
+              "Ctrl-C while another Client's `!` command runs ahead of this run's User Turn is an interrupted run, and stderr says the prompt may still run",
+              "A refused Cancel with this run's User Turn still queued ends the run the same way",
               "A takeover while the Cancel is in flight is still an interrupted run",
               "Ctrl-C after a takeover sends no Cancel",
-              "A fresh Snapshot that shows an open turn while the prompt is queued is a takeover",
-              "An accepted prompt missing from a fresh Snapshot fails the run instead of leaving it waiting",
+              "A fresh Snapshot that shows an open turn while this run's User Turn is queued is a takeover",
+              "After take-up, a fresh Snapshot that leaves unclear whether another Client's User Turn started the open turn is a takeover, and none of its calls is decided",
+              "An accepted User Turn missing from a fresh Snapshot fails the run instead of leaving it waiting",
               "Ctrl-C during a turn waits for the cancel to settle",
               "A second Ctrl-C returns at once",
               "A cancel by another Client is a failure",
@@ -573,7 +573,7 @@
           "depends_on": ["T12"],
           "inputs": [
             "Known limits in design.md",
-            "Approved plan decision 2: an answer cut off by the token limit still exits 0 and is a Known Limit"
+            "An answer cut off by the token limit still exits 0 (Known limits in design.md)"
           ],
           "description": "Document usage, exit codes, `< /dev/null` and the known limits. Include that an answer cut off by the token limit exits 0, and that after a model call that failed before it started, --continue is refused until the queued prompt is finished or cleared in the TUI. Add miso-print to the crate maps.",
           "files": {
