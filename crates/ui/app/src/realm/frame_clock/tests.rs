@@ -152,15 +152,14 @@ fn a_flood_of_input_does_not_starve_the_ticks() {
 
 #[test]
 fn a_long_stall_sends_one_tick_and_restarts_the_beat_from_then() {
-    let (fake, mut clock, busy) = clock_with_busy();
+    let (fake, mut clock) = clock();
     next(&mut clock);
-    busy.mark();
-    fake.pass(105);
+    fake.pass(45);
 
     assert_eq!(next(&mut clock), Event::Tick);
-    assert_eq!(fake.ms(), 105);
+    assert_eq!(fake.ms(), 45);
     assert_eq!(next(&mut clock), Event::Tick);
-    assert_eq!(fake.ms(), 115);
+    assert_eq!(fake.ms(), 55);
 }
 
 #[test]
@@ -231,10 +230,21 @@ fn input_never_puts_off_a_tick_that_is_due_sooner() {
 }
 
 #[test]
-fn a_busy_frame_ends_the_rest_from_the_next_tick_without_a_burst() {
+fn a_lone_busy_frame_does_not_end_the_rest() {
     let (fake, mut clock, busy) = clock_with_busy();
     tick_until(&fake, &mut clock, 50);
     busy.mark();
 
-    assert_eq!(tick_times(&fake, &mut clock, 4), [83, 93, 103, 113]);
+    assert_eq!(tick_times(&fake, &mut clock, 3), [83, 116, 149]);
+}
+
+#[test]
+fn two_busy_frames_in_a_row_end_the_rest_without_a_burst() {
+    let (fake, mut clock, busy) = clock_with_busy();
+    tick_until(&fake, &mut clock, 50);
+    busy.mark();
+    assert_eq!(tick_times(&fake, &mut clock, 1), [83]);
+    busy.mark();
+
+    assert_eq!(tick_times(&fake, &mut clock, 4), [116, 126, 136, 146]);
 }
