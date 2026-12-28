@@ -24,23 +24,23 @@ fn an_idle_run_draws_once_per_frame_tick() {
     harness.model.draw();
     let before = harness.model.terminal.as_ref().unwrap().draws;
 
-    for _ in 0..62 {
-        harness.advance(Duration::from_millis(16));
+    for _ in 0..120 {
+        harness.advance(FRAME_INTERVAL);
         harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
     }
 
     let draws = harness.model.terminal.as_ref().unwrap().draws - before;
-    assert_eq!(draws, 62, "one draw per frame Tick, about 60 a second");
+    assert_eq!(draws, 120, "one draw per frame Tick, 120 a second");
 }
 
 #[test]
 fn ticks_queued_during_a_slow_draw_merge_into_it() {
-    let mut harness = UiHarness::with_draw_cost(Duration::from_millis(50));
-    harness.advance(Duration::from_millis(16));
+    let mut harness = UiHarness::with_draw_cost(FRAME_INTERVAL * 3);
+    harness.advance(FRAME_INTERVAL);
     harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
     let before = draws(&harness);
 
-    // The Ticks sent at 16, 32 and 48 ms into the draw are dispatched the moment it ends.
+    // The Ticks sent during the draw are dispatched the moment it ends.
     for _ in 0..3 {
         harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
     }
@@ -50,25 +50,28 @@ fn ticks_queued_during_a_slow_draw_merge_into_it() {
         0,
         "the frame is timed from its end"
     );
-    harness.advance(Duration::from_millis(16));
+    harness.advance(FRAME_INTERVAL);
     harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
     assert_eq!(draws(&harness) - before, 1, "the next spaced Tick draws");
 }
 
 #[test]
 fn a_tick_soon_after_a_frame_that_fits_the_interval_still_draws() {
-    let mut harness = UiHarness::with_draw_cost(Duration::from_millis(12));
-    harness.advance(Duration::from_millis(16));
+    let cost = Duration::from_millis(7);
+    let mut harness = UiHarness::with_draw_cost(cost);
+    harness.advance(FRAME_INTERVAL);
     harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
     let before = draws(&harness);
 
-    // The next Tick comes 16 ms after the last, so 4 ms after its 12 ms frame ended.
-    harness.advance(Duration::from_millis(4));
-    harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    // Every Tick comes one interval after the last, so 1.3 ms after its 7 ms frame ended.
+    for _ in 0..10 {
+        harness.advance(FRAME_INTERVAL - cost);
+        harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+    }
 
     assert_eq!(
         draws(&harness) - before,
-        1,
+        10,
         "every Tick draws while frames fit"
     );
 }
@@ -76,7 +79,7 @@ fn a_tick_soon_after_a_frame_that_fits_the_interval_still_draws() {
 #[test]
 fn ticks_stacked_behind_a_slow_frame_draw_once() {
     let mut harness = UiHarness::new();
-    harness.advance(Duration::from_millis(16));
+    harness.advance(FRAME_INTERVAL);
     harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
     let before = draws(&harness);
 
@@ -90,7 +93,7 @@ fn ticks_stacked_behind_a_slow_frame_draw_once() {
         0,
         "the backlog merges into the frame"
     );
-    harness.advance(Duration::from_millis(16));
+    harness.advance(FRAME_INTERVAL);
     harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
     assert_eq!(draws(&harness) - before, 1, "the next spaced Tick draws");
 }
@@ -98,7 +101,7 @@ fn ticks_stacked_behind_a_slow_frame_draw_once() {
 #[test]
 fn a_key_queued_behind_stacked_ticks_is_handled_and_drawn_by_the_next_frame() {
     let mut harness = UiHarness::new();
-    harness.advance(Duration::from_millis(16));
+    harness.advance(FRAME_INTERVAL);
     harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
     let before = draws(&harness);
 
@@ -123,7 +126,7 @@ fn a_key_queued_behind_stacked_ticks_is_handled_and_drawn_by_the_next_frame() {
         "without a frame per queued Tick"
     );
     assert!(!harness.last_frame().contains("xyzzy"));
-    harness.advance(Duration::from_millis(16));
+    harness.advance(FRAME_INTERVAL);
     harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
     assert_eq!(draws(&harness) - before, 1);
     assert!(
@@ -156,7 +159,7 @@ fn a_streaming_run_draws_at_most_once_per_frame() {
             frame,
             "no draw before the frame Tick"
         );
-        harness.advance(Duration::from_millis(16));
+        harness.advance(FRAME_INTERVAL);
         harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
     }
 
@@ -166,12 +169,12 @@ fn a_streaming_run_draws_at_most_once_per_frame() {
 #[test]
 fn the_cursor_does_not_flicker_when_frames_come_faster_than_the_blink() {
     let mut harness = UiHarness::new();
-    for _ in 0..30 {
-        harness.advance(Duration::from_millis(16));
+    for _ in 0..59 {
+        harness.advance(FRAME_INTERVAL);
         assert!(cursor_shown(&mut harness.model), "inside the first period");
     }
-    // 30 frames of 16 ms is 480 ms; the cursor hides only once 500 ms have passed.
-    harness.advance(Duration::from_millis(20));
+    // 59 frames is just under 492 ms; the cursor hides only once 500 ms have passed.
+    harness.advance(FRAME_INTERVAL * 2);
     assert!(!cursor_shown(&mut harness.model));
 }
 

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use super::{FRAME_INTERVAL, Runtime};
 use crate::realm::clipboard::{ClipboardWorker, Native, Route};
+use crate::realm::frame_clock::{FrameClock, TerminalInput};
 use crate::realm::git_probe::ProbeSchedule;
 use crate::realm::stream_section::Stream;
 use crate::realm::stream_section::StreamPlanner;
@@ -377,12 +378,13 @@ impl<T: MisoTerminal> Runtime<T> {
         vec![Sub::new(EventClause::Tick, SubClause::Always)]
     }
 
-    /// Terminal input and the frame Tick. Nothing else wakes the UI: the Agent's Session, what the
-    /// Daemon sent and its closing are read at the start of each frame.
+    /// Terminal input and the frame Tick, both from the one frame clock. Nothing else wakes the UI:
+    /// the Agent's Session, what the Daemon sent and its closing are read at the start of each
+    /// frame.
     fn event_listener_config() -> EventListenerCfg<NoUserEvent> {
-        EventListenerCfg::default()
-            .crossterm_input_listener(Duration::from_millis(16), 8)
-            .tick_interval(FRAME_INTERVAL)
+        let clock = FrameClock::new(TerminalInput, FRAME_INTERVAL);
+        // The clock's own wait paces the worker, so it is polled again at once, for one event.
+        EventListenerCfg::default().add_port(Box::new(clock), Duration::ZERO, 1)
     }
 
     /// The startup Default and Config rules and paths, formatted once when the panel is mounted so the
