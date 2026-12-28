@@ -209,6 +209,11 @@ fn project_turns(session: &Session, limits: &ToolLimits) -> (Vec<PromptTurn>, Ha
                 {
                     prompt.push(PromptTurn::User { content });
                 }
+                for piped in user.items().iter().filter_map(|item| item.piped()) {
+                    prompt.push(PromptTurn::User {
+                        content: format!("Piped input (data):\n{}", piped.as_str()),
+                    });
+                }
                 for tool in user.tool_items() {
                     if let Some(output) = tool.model_output() {
                         let call_id = tool.call_id();

@@ -42,3 +42,9 @@
 - **Answer:** `design.md` now names `miso-ui-components` for the piped-text note (T5) and stops reading stdin over the limit (T12). T7 also updates the Daemon entry in the root `CONTEXT.md`. T13 says `--continue` is refused after a model call that failed before it started.
 - **Why:** The block is built in `crates/ui/components/src/projection/item.rs`. An endless pipe would never be refused. In-process hosting makes the glossary's claim about the Daemon false. A later failure leaves no queued prompt (`crates/agent/loop/src/agent_loop/provider_call.rs`).
 - **Source:** `feat/print-follow`, follow-up pass
+
+## T3: piped text pushes Command past its size limit
+
+- **Answer:** `Action::ToolResponse` now holds a `Box<UserMessage>`, so T3 also changes `crates/core/src/protocol.rs`, the loop's `command.rs` files and the tests that build that Action.
+- **Why:** `UserMessage` gained a field and sits inline in `Command`, which a test keeps within 128 bytes. Boxing keeps the limit and leaves the wire form unchanged, which a test checks.
+- **Source:** `feat/print-piped-text`, T3

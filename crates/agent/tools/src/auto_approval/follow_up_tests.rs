@@ -164,3 +164,55 @@ fn a_queued_turn_of_many_messages_does_not_push_out_what_came_before_it() {
         assert!(shown.starts_with("Assistant: Running it now."));
     }
 }
+
+const PIPED: &str = "PIPED_DATA_MUST_NOT_APPEAR_AS_THE_REQUEST";
+
+#[test]
+fn the_review_never_shows_piped_text_as_the_users_request() {
+    let mut session = Session::default();
+    let turn = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage {
+            content: "Run the tests".into(),
+            skill_request: None,
+            piped: Some(miso_core::types::PipedText::parse(PIPED).unwrap()),
+        })
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(turn)).unwrap();
+    let ids = apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
+    apply_decider(&mut session, |s| s.mark_submitting_user_turns_done(&ids)).unwrap();
+    let gated = ToolItem::fixture_gated(
+        "shell",
+        json!({ "command": "cargo test" }).to_string(),
+        ToolItemStatus::AwaitingApproval,
+        json!({ "command": "cargo test" }),
+        ApprovalRequest {
+            title: "Run shell command".into(),
+            details: json!({ "command": "cargo test" }),
+            subject: crate::tool::ApprovalSubject::Shell(ShellApproval {
+                justification: None,
+                command: "cargo test".into(),
+                offer: Vec::new(),
+            }),
+        },
+    );
+    let gated_id = gated.id();
+    session
+        .turns_mut_for_test()
+        .push(Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::AwaitingToolResponse,
+            Utc::now(),
+            vec![Item::Tool(gated)],
+        )));
+
+    let request = ReviewRequest::from_session(&session, gated_id).unwrap();
+
+    assert_eq!(request.user_request, "Run the tests");
+    assert!(!request.user_request.contains(PIPED));
+    assert!(!request.recent_conversation.contains(PIPED));
+    let rendered = review_projection(&request);
+    let shown = format!("{:?}", rendered.turns());
+    assert!(shown.contains("Run the tests"), "{shown}");
+    assert!(!shown.contains(PIPED), "{shown}");
+    assert!(!review_decision_request(&request).state.contains(PIPED));
+}

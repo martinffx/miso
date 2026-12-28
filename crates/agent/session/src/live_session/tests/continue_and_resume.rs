@@ -1,5 +1,5 @@
 use super::*;
-use miso_core::types::{apply_certain_decider, apply_decider};
+use miso_core::types::{PipedText, apply_certain_decider, apply_decider};
 
 #[test]
 fn start_new_does_not_create_session_file() {
@@ -383,5 +383,103 @@ async fn a_saved_resumed_session_keeps_the_stored_origin() {
     assert_eq!(
         store.read(session.id()).unwrap().origin,
         crate::session_store::test_origin()
+    );
+}
+
+const DIFF: &str = "@@ -1 +1 @@\n-/clear\n+ kept\n";
+
+fn piped_message(content: &str, piped: &str) -> UserMessage {
+    UserMessage {
+        content: content.into(),
+        skill_request: None,
+        piped: Some(PipedText::parse(piped).unwrap()),
+    }
+}
+
+fn piped_texts(turn: &Turn) -> Option<Vec<&str>> {
+    turn.as_user().map(|user| {
+        user.items()
+            .iter()
+            .map(|item| item.piped().map(PipedText::as_str).unwrap_or_default())
+            .collect()
+    })
+}
+
+#[tokio::test]
+async fn piped_text_survives_a_session_log_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().to_path_buf(), project());
+    let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let turn_id = runtime.change(|draft| {
+        draft
+            .apply_decider(|s| s.create_pending_user_turn(piped_message("review this", DIFF)))
+            .unwrap()
+    });
+    runtime.flush().await.unwrap();
+    let id = runtime.session().id();
+    drop(runtime);
+
+    let live = LiveSession::start_mode(store, StartupSessionMode::Resume(id)).unwrap();
+    let resumed = live.session().clone();
+
+    assert_eq!(
+        piped_texts(&resumed.turns()[0]),
+        Some(vec![DIFF]),
+        "the piped text came back from the log"
+    );
+    assert_eq!(
+        resumed.user_turn(turn_id).unwrap().text(),
+        "review this",
+        "and is never part of the turn's text"
+    );
+}
+
+#[test]
+fn a_log_written_without_a_piped_field_loads_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().to_path_buf(), project());
+    let mut session = Session::default();
+    apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("hello"))
+    })
+    .unwrap();
+    seed(&store, &session);
+    let path = store.log_path(session.id());
+
+    let written = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        !written.contains("piped"),
+        "an item without piped text is written as before"
+    );
+    let replayed = crate::session_store::log::replay_log(&path)
+        .unwrap()
+        .expect("the log holds a Session");
+    assert_eq!(replayed.turns(), session.turns());
+    assert_eq!(piped_texts(&replayed.turns()[0]), Some(vec![""]));
+}
+
+#[test]
+fn piped_text_survives_joining_a_queued_turn_and_recovery_from_the_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().to_path_buf(), project());
+    let mut session = Session::default();
+    let turn = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(piped_message("review this", DIFF))
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.append_to_user_turn(turn, piped_message("and the tests", "SECOND\n"))
+    })
+    .unwrap();
+    seed(&store, &session);
+
+    let live = LiveSession::start_mode(store, StartupSessionMode::Resume(session.id())).unwrap();
+    let resumed = live.session().clone();
+    let user = resumed.user_turn(turn).unwrap();
+
+    assert_eq!(user.text(), "review this\n\nand the tests");
+    assert_eq!(
+        piped_texts(&resumed.turns()[0]),
+        Some(vec![DIFF, "SECOND\n"])
     );
 }

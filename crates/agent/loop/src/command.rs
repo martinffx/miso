@@ -79,7 +79,7 @@ mod tests {
         };
         let _ = Action::ToolResponse {
             tool_item_id: Uuid::nil(),
-            response: UserMessage::new("hello"),
+            response: Box::new(UserMessage::new("hello")),
         };
         let _ = Action::ToolApproval {
             tool_item_id: Uuid::nil(),
