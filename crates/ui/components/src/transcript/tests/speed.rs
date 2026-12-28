@@ -17,8 +17,10 @@ const BLOCKS_PER_ANSWER: usize = 5;
 const BLOCK_LINES: usize = 40;
 /// A block of the rust line just within the 64 KB the highlighter colours.
 const LARGE_BLOCK_LINES: usize = 1_450;
-/// The line that the long-line benchmark grows to.
-const LONG_LINE_BYTES: usize = 4_000;
+/// The lengths that the long-line benchmark grows a line to: one parsed whole when it ends, and
+/// one that is not.
+const LONG_LINE_BYTES: [usize; 2] = [500, 4_000];
+const LONG_LINES: usize = 20;
 
 /// At least `lines` source lines of prose, lists, emphasis, inline code, tables and fenced code.
 fn markdown(lines: usize) -> String {
@@ -150,32 +152,46 @@ const STRINGS: [(&str, &str); 4] = [
 #[ignore = "benchmark: cargo test --release --locked -p miso-ui-components \
             a_long_code_line_fits_a_frame -- --ignored --nocapture"]
 fn a_long_code_line_fits_a_frame() {
-    // As base64 reads: no space to cut at.
+    // As base64 reads: no space, and no long run of like characters.
     let chunk = "Zm9vYmFy+/";
     for (language, opening) in STRINGS {
-        let open = says(&format!("```{language}\n{opening}"));
-        let mut session = session_of(vec![assistant(TurnStatus::Streaming, vec![open])]);
-        let mut view = View::new(HEIGHT);
-        view.width = WIDTH;
-        view.all(&session);
+        for length in LONG_LINE_BYTES {
+            let mut growing = Vec::new();
+            let mut ending = Vec::new();
+            // Each line in a block of its own, so that none is coloured before it is timed.
+            for _ in 0..LONG_LINES {
+                let open = says(&format!("```{language}\n{opening}"));
+                let mut session = session_of(vec![assistant(TurnStatus::Streaming, vec![open])]);
+                let mut view = View::new(HEIGHT);
+                view.width = WIDTH;
+                view.all(&session);
 
-        let updates = (LONG_LINE_BYTES - opening.len()).div_ceil(chunk.len());
-        let mut times: Vec<Duration> = (0..updates)
-            .map(|_| {
-                append_text(&mut session, 0, 0, chunk);
-                let props = view.props(&session);
-                let start = Instant::now();
-                std::hint::black_box(view.cache.lay_out(props));
-                start.elapsed()
-            })
-            .collect();
-        let rows = view.rows(&session, Position::Latest);
-        assert!(rows.iter().any(|row| row.contains(chunk)), "{rows:?}");
+                let mut update = |text: &str| {
+                    append_text(&mut session, 0, 0, text);
+                    let props = view.props(&session);
+                    let start = Instant::now();
+                    std::hint::black_box(view.cache.lay_out(props));
+                    start.elapsed()
+                };
+                for _ in 0..(length - opening.len()).div_ceil(chunk.len()) {
+                    growing.push(update(chunk));
+                }
+                ending.push(update("\";\n"));
+                let rows = view.rows(&session, Position::Latest);
+                assert!(rows.iter().any(|row| row.contains("\";")), "{rows:?}");
+            }
 
-        let (median, p95, worst) = summary(&mut times);
-        println!("{language}: {updates} updates: median {median:?}, p95 {p95:?}, max {worst:?}");
-        if !cfg!(debug_assertions) {
-            assert!(p95 < FRAME, "{language}: p95 {p95:?} misses {FRAME:?}");
+            for (kind, times) in [("growing", &mut growing), ("ending", &mut ending)] {
+                let (median, p95, worst) = summary(times);
+                println!(
+                    "{language} to {length} bytes, {kind}: {} updates: median {median:?}, \
+                     p95 {p95:?}, max {worst:?}",
+                    times.len()
+                );
+                if !cfg!(debug_assertions) && kind == "growing" {
+                    assert!(p95 < FRAME, "{language}: p95 {p95:?} misses {FRAME:?}");
+                }
+            }
         }
     }
 }

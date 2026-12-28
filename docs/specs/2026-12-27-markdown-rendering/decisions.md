@@ -56,18 +56,19 @@ What the unattended run decided where `plan.json` or `design.md` left a gap or w
 - **Why:** The user chose it. The restated tests caught 12 of 13 mutations of the algorithm, the ported ones 9.
 - **Source:** the user, 2026-12-27
 
-## f1: long code lines are coloured in pieces of 120 bytes
+## f1: a long code line is coloured whole once it ends
 
-- **Answer:** A line over 120 bytes goes to the highlighter in pieces, and an update recolours only the last one. The 4 KB line limit is gone, and a block may hold 64 KB instead of 512 KB. Text always wraps to the screen.
-- **Why:** The user chose it. Some grammars take the square of a line's length, so one update took up to 328 ms. In pieces, a string growing to 4,000 bytes has a p95 of 1.5 ms in TypeScript, the slowest of four languages timed.
-- **Known costs:** The rest of a long line can get a wrong colour after a cut. A C# name followed by dozens of spaces still takes about 35 ms, and a run of backslashes in a Markdown fence about 14 ms, whatever the size of the pieces.
-- **Source:** the user, 2026-12-27
+- **Answer:** While a line arrives, its first 120 bytes are parsed and the rest takes the last colour. When it ends, it is parsed whole, once, up to 512 bytes. A longer line, or one with a run of more than 64 like characters, stops at 120 bytes, and the next line starts from the state that line began with. A block may hold 64 KB instead of 512 KB. Text always wraps to the screen.
+- **Why:** Some grammars take the square of a line's length, so one update took up to 328 ms. The user first chose pieces of 120 bytes. Review round 2 showed that a cut inside a string gives wrong colours to the lines below in TypeScript, JSON, C# and YAML, so the user chose this instead. Of 2,880 windows of real code, 2 had a later line wrong, against 36 for pieces.
+- **Known costs:** The rest of a line over 120 bytes has one colour until the line ends. A finished line over 512 bytes that opens a brace, tag or comment can leave wrong colours below it. The update that ends a line took at most 17 ms on realistic lines and 44 ms on artificial ones, once per line.
+- **Source:** the user, 2026-12-28
 
-## f1: a line comment stays one across a cut
+## Review round 2: a mark joins the letter before it, whatever its style
 
-- **Answer:** When the end of a piece closes a line comment, the rest of the line is drawn in its colour without being parsed.
-- **Why:** The grammar takes the end of a piece for the end of the line. A quote in the tail of a long comment then coloured the lines below as a string.
-- **Source:** Finish review round 1
+- **Answer:** `push_merged` puts the combining marks that lead a text on the span before it.
+- **Why:** ratatui draws nothing of no width that starts a span, so accents and Thai or Hindi vowel signs vanished where the colour changed.
+- **Known limit:** A table cell or label that itself starts with a mark still loses it.
+- **Source:** Finish review round 2
 
 ## f15: a link definition that no link uses is drawn as typed
 
