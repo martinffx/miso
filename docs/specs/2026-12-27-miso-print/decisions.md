@@ -17,3 +17,21 @@
 - **Answer:** Both now call `feed_commit`, in a new file the plan does not list, `crates/daemon/client/src/test_support.rs`, behind the `test-support` feature. `crates/daemon/acp/src/tests/harness/script.rs` changes to use it.
 - **Why:** Both helpers held the same rules for turning a commit into the Feed's updates. ADR-0025 puts test helpers shared between crates behind `test-support`. The production code that splits a commit is private to `miso-session` and sends to followers, so using it would mean changing production code for a test. `miso-print`'s scripted Daemon (T9) can use the same helper.
 - **Source:** `feat/print-follow`, review round 1
+
+## T10: work that starts between the busy check and the prompt being taken up
+
+- **Answer:** Changes the approved contract. The original rule looked for a takeover only once the prompt was taken up. Now any Assistant Turn that starts without the prompt before then is a takeover too: the run fails, decides nothing and sends no Cancel. The prompt stays queued and runs later in that Session, and stderr says so. T10 gains two tests, and `design.md` a known limit.
+- **Why:** The prompt queues behind such a turn, and a call in it can wait for a person, which US-4 forbids. The Protocol cannot withdraw one queued prompt, and Cancel would stop the other Client's work (`crates/agent/CONTEXT.md`). Not verified in code until T10 is built.
+- **Source:** `feat/print-follow`, follow-up pass
+
+## T9: Follow gives its own root to the prompt calls
+
+- **Answer:** Left out of PR 1 and added to T9, with its files. Each prompt call moves onto `Follow`, which passes its own root, and `split` goes.
+- **Why:** No current caller passes the wrong Session, and T10 needs a different Subagent check from `miso-acp`, so the shape is clearer with the second caller.
+- **Source:** `feat/print-follow`, follow-up pass
+
+## T5, T7, T12 and T13: spec text that disagreed with the plan or the code
+
+- **Answer:** `design.md` now names `miso-ui-components` for the piped-text note (T5) and stops reading stdin over the limit (T12). T7 also updates the Daemon entry in the root `CONTEXT.md`. T13 says `--continue` is refused only after a model call that failed before it started.
+- **Why:** The block is built in `crates/ui/components/src/projection/item.rs`. An endless pipe would never be refused. In-process hosting makes the glossary's claim about the Daemon false. A later failure leaves no queued prompt (`crates/agent/loop/src/agent_loop/provider_call.rs`).
+- **Source:** `feat/print-follow`, follow-up pass
