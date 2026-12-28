@@ -73,7 +73,7 @@ fn user_block_lines(user: &UserBlock, theme: &UiTheme) -> Vec<LogicalLine> {
 }
 
 /// One block of source lines, whose first row alone carries the `gutter`.
-fn text_lines(
+pub(crate) fn text_lines(
     lines: impl Iterator<Item = (String, Style)>,
     gutter: &'static str,
     wrap: Wrap,

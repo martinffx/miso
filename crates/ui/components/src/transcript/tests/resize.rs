@@ -254,6 +254,19 @@ fn a_resize_clears_the_mark_when_either_end_is_in_the_table() {
 }
 
 #[test]
+fn a_resize_clears_a_mark_set_on_the_row_records_do_not_draw() {
+    let mut cursor = Cursor::new(WIDE);
+    cursor.up_to("Name");
+    // The cursor keeps the header's number, which no record line has.
+    cursor.resize(NARROW);
+    cursor.mark();
+
+    cursor.resize(WIDE);
+
+    assert!(!cursor.mode.has_mark());
+}
+
+#[test]
 fn home_and_end_take_the_drawn_line_of_a_record() {
     let mut cursor = Cursor::new(NARROW);
     let second = cell(&mut cursor.view, &cursor.session, "alphabetical").0;

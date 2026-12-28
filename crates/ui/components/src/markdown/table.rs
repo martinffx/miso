@@ -178,10 +178,9 @@ impl Table {
         header.resize(columns, Cell::default());
         let mut rows = Vec::new();
         let mut spilled = Vec::new();
-        let mut body = self.rows.into_iter().peekable();
-        while let Some(mut row) = body.next() {
+        for mut row in self.rows {
             row.cells.resize(columns, Cell::default());
-            if columns > 1 && is_spillover(&row, body.peek()) {
+            if columns > 1 && is_spillover(&row) {
                 spilled.push(row.cells.swap_remove(0));
             } else {
                 rows.push(row.cells);
@@ -398,42 +397,15 @@ fn pipes(header: &[Cell], alignments: &[Alignment], theme: &UiTheme) -> Vec<Draw
     vec![row, DrawnLine::rule(delimiter_row(alignments), body)]
 }
 
-/// Whether a row is a paragraph or HTML that the parser took into the table: only its first cell
-/// has text, and it was written without pipes or reads like HTML.
-fn is_spillover(row: &BodyRow, next: Option<&BodyRow>) -> bool {
-    let Some(text) = only_first(&row.cells) else {
-        return false;
-    };
-    if !row.piped || looks_like_html(&text) {
-        return true;
-    }
-    let text = text.trim();
-    if !text.ends_with(':') {
-        return false;
-    }
-    // A label that introduces the HTML after it.
-    match next {
-        Some(next) => only_first(&next.cells).is_some_and(|text| looks_like_html(&text)),
-        None => text
-            .trim_end_matches(':')
-            .split_whitespace()
-            .any(|word| word.eq_ignore_ascii_case("html")),
-    }
-}
-
-/// The first cell's text, when it alone has any.
-fn only_first(cells: &[Cell]) -> Option<String> {
-    let (first, rest) = cells.split_first()?;
+/// Whether a row is a line that the parser took into the table: it was written without pipes and
+/// only its first cell has text.
+fn is_spillover(row: &BodyRow) -> bool {
     let blank = |cell: &Cell| joined(&cell.spans).trim().is_empty();
-    (!blank(first) && rest.iter().all(blank)).then(|| joined(&first.spans))
-}
-
-fn looks_like_html(text: &str) -> bool {
-    text.match_indices('<').any(|(at, _)| {
-        let tag = &text[at + 1..];
-        let tag = tag.strip_prefix(['/', '!']).unwrap_or(tag);
-        tag.starts_with(|c: char| c.is_ascii_alphabetic()) && tag.contains('>')
-    })
+    !row.piped
+        && row
+            .cells
+            .split_first()
+            .is_some_and(|(first, rest)| !blank(first) && rest.iter().all(blank))
 }
 
 #[cfg(test)]

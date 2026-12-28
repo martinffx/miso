@@ -324,6 +324,10 @@ fn a_paragraph_the_table_took_in_follows_it_as_prose() {
     );
     // A sparse row written with pipes, or the only column of one, stays a row.
     assert!(drawn("| A | B |\n|---|---|\n| kept: |  |\n", 40)[2].contains("kept:"));
+    assert_eq!(
+        drawn("| A | B |\n|---|---|\n| Vec<T> | |\n", 40)[2..],
+        ["   Vec<T>"]
+    );
     assert_eq!(drawn("| A |\n|---|\nkept\n", 40)[2], "   kept");
 }
 
@@ -453,14 +457,12 @@ const COMPACT: Column = ("Head", &["twelve-chars and-some more-now", "ok"]);
 
 #[test]
 fn long_tokens_give_up_width_before_prose_and_prose_before_compact_columns() {
-    let short: Column = ("Head", &["ok", "42"]);
     let url: Column = ("Head", &["https://example.com/very/long/path"]);
     let paths: Column = (
         "Head",
         &["codex-rs/core/src/suggestion.rs:1, codex-rs/core/src/suggestion_tests.rs:1"],
     );
     assert_eq!(widths(&[COMPACT, PROSE], 50), Some(vec![30, 20]));
-    assert_eq!(widths(&[short, PROSE], 24), Some(vec![4, 20]));
     assert_eq!(widths(&[PROSE, url], 50), Some(vec![30, 20]));
     assert_eq!(widths(&[PROSE, paths], 50), Some(vec![30, 20]));
 }

@@ -595,7 +595,8 @@ over SSH with the OSC 52 sequence, and in tmux through a tmux buffer (tmux's
 `set-clipboard` must not be `off`), falling back to OSC 52 passed through tmux
 (`allow-passthrough on`). Some terminals need clipboard access turned on for
 OSC 52. The terminal and tmux get the text alone, never the HTML. If you run
-ssh inside a tmux on your own machine, that tmux needs `set-clipboard on`. At
+ssh inside a tmux on your own machine, that tmux needs `set-clipboard on`. In a
+tmux on your own machine, the plain text sent with OSC 52 may replace the HTML. At
 most 100 kB is sent this way. `Copied to clipboard` means that the clipboard of
 the machine Miso runs on took the text. Over SSH that is usually the remote
 machine, so it does not say whether your own clipboard has the text, and a copy

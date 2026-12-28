@@ -75,12 +75,14 @@ pub(super) fn copied(
             }
         }
     }
+    // One cell copies as its own text, outside any pipe table.
+    let standalone = cells.len() == 1 && !rule;
     let mut cells = cells.into_iter().map(|(key, (cell, ranges))| {
         let parts: Vec<_> = join(&cell.text, ranges)
             .into_iter()
             .map(|range| {
                 if markdown {
-                    rebuild::inline(&cell.text, &cell.runs, range, true)
+                    rebuild::inline(&cell.text, &cell.runs, range, !standalone)
                 } else {
                     cell.text[range].to_string()
                 }
@@ -88,7 +90,7 @@ pub(super) fn copied(
             .collect();
         (key, parts.join(" "))
     });
-    if cells.len() == 1 && !rule {
+    if standalone {
         let (_, text) = cells.next()?;
         return (!text.is_empty()).then_some(TableCopy::Cell(text));
     }

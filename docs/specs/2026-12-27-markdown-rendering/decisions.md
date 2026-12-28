@@ -58,9 +58,9 @@ What the unattended run decided where `plan.json` or `design.md` left a gap or w
 
 ## f1: a long code line is coloured whole once it ends
 
-- **Answer:** While a line arrives, its first 120 bytes are parsed and the rest takes the last colour. When it ends, it is parsed whole, once, up to 512 bytes. A longer line, or one with a run of more than 64 like characters, stops at 120 bytes, and the next line starts from the state that line began with. A block may hold 64 KB instead of 512 KB. Text always wraps to the screen.
+- **Answer:** While a line arrives, its first 120 bytes are parsed and the rest takes the last colour. When it ends, it is parsed whole, once, up to 512 bytes. A longer line stops at 512 bytes, and one with a run of more than 64 like characters at 120. The next line then starts from the state that line began with. A block may hold 64 KB instead of 512 KB. Text always wraps to the screen.
 - **Why:** Some grammars take the square of a line's length, so one update took up to 328 ms. The user first chose pieces of 120 bytes. Review round 2 showed that a cut inside a string gives wrong colours to the lines below in TypeScript, JSON, C# and YAML, so the user chose this instead. Of 2,880 windows of real code, 2 had a later line wrong, against 36 for pieces.
-- **Known costs:** The rest of a line over 120 bytes has one colour until the line ends. A finished line over 512 bytes that opens a brace, tag or comment can leave wrong colours below it. The update that ends a line took at most 17 ms on realistic lines and 44 ms on artificial ones, once per line.
+- **Known costs:** The rest of a line over 120 bytes has one colour until the line ends. A line that is not parsed to its end but opens a brace, tag or comment can leave wrong colours below it: one over 512 bytes, one with a long run, or the last of an unclosed fence. The update that ends a line took at most 17 ms on realistic lines and 48 ms on artificial ones, once per line, so a hostile 64 KB block that arrives at once can take seconds.
 - **Source:** the user, 2026-12-28
 
 ## Review round 2: a mark joins the letter before it, whatever its style
@@ -72,11 +72,22 @@ What the unattended run decided where `plan.json` or `design.md` left a gap or w
 
 ## f15: a link definition that no link uses is drawn as typed
 
-- **Answer:** `render` escapes the `[` of each unused definition before it draws.
+- **Answer:** `render` escapes the `[` of each unused definition before it draws. A label at the start of a line with a colon right after it is not a use, so `[INFO]: listening on port 80` below `[INFO]: started` leaves both as typed.
 - **Why:** The user chose it, so that a line such as `[INFO]: started` does not vanish from an answer. Codex hides them.
 - **Known limits:** The parser reports only the first definition of a label. A repeat stays hidden when the label is in use, or after eight repeats with blank lines between them.
   A line right below an escaped definition reads as if it followed a paragraph, so `---` there makes
   the definition a heading. A used definition indented four or more spaces below another becomes
-  code when any definition is unused. While `[INFO]` arrives below an `[INFO]: …` line it is a link,
-  so the line above hides until the `: ` and its text follow.
+  code when any definition is unused. While a bare `[INFO]` arrives below an `[INFO]: …` line it is a
+  link, so the line above hides until the colon follows.
 - **Source:** the user, 2026-12-27
+
+## Follow-up pass
+
+Fixed: `markdown` fences are read by the parser instead of a scanner of our own (f16, f20); sparse rows stay in their table (f7); a resize clears a mark in a table (f9); one table cell copied with other text gains no backslash (f11); the docs say that tmux can replace the HTML (f14); `jsx` has colours (f18); less repeated or dead code (f19, f21, f23 to f27).
+
+Left as they are:
+
+- **f8, hostile tables drawn as records are large, and f17, nesting has no depth limit:** Only hostile answers reach them, and a limit would add rules that real answers never use.
+- **f10, a held view inside a wrapped table row moves within that row while the table streams:** It stays on its row, as designed.
+- **f12 and f13, two rare nested lists rebuild to slightly different HTML:** The plain text is right.
+- **Source:** Finish follow-up pass

@@ -94,22 +94,23 @@ pub(crate) fn plain_text(lines: &[SelectedLine<'_>]) -> String {
 /// The selection as Markdown that formats what it holds as it was drawn. `None` when there is
 /// nothing to format: code alone, lines that draw as typed alone, or one table cell.
 pub(crate) fn markdown(lines: &[SelectedLine<'_>]) -> Option<String> {
-    let formatted = lines.iter().any(|line| {
-        line.prefixes()
-            .is_some_and(|copy| copy.code().is_none() && !line.body().1.is_empty())
-    });
-    if !formatted || matches!(lines, [line] if line.is_inline_code()) {
+    if !marked(lines) || matches!(lines, [line] if line.is_inline_code()) {
         return None;
     }
     walk(lines, Format::Markdown)
 }
 
-/// `None` for Markdown of a selection that is one table cell.
-fn walk(lines: &[SelectedLine<'_>], format: Format) -> Option<String> {
-    let marked = lines.iter().any(|line| {
+/// Whether the selection holds words of anything but code and lines that copy as drawn.
+fn marked(lines: &[SelectedLine<'_>]) -> bool {
+    lines.iter().any(|line| {
         line.prefixes()
             .is_some_and(|copy| copy.code().is_none() && !line.body().1.is_empty())
-    });
+    })
+}
+
+/// `None` for Markdown of a selection that is one table cell.
+fn walk(lines: &[SelectedLine<'_>], format: Format) -> Option<String> {
+    let marked = marked(lines);
     let mut out = String::new();
     // The fewest spaces in front of a marker so far, which every prefix loses.
     let mut indentation: Option<usize> = None;
@@ -365,6 +366,31 @@ fn dedent(prefix: &str, mut spaces: usize) -> String {
             &part[removed..]
         })
         .collect()
+}
+
+/// Gives `copy` what a range of the drawn words of `lines`, a newline between each two, selects.
+#[cfg(test)]
+pub(crate) fn with_selected<T>(
+    lines: &[crate::projection::LogicalLine],
+    range: Range<usize>,
+    copy: impl FnOnce(&[SelectedLine<'_>]) -> T,
+) -> T {
+    let sources: Vec<_> = lines.iter().map(|line| line.source()).collect();
+    let mut selected = Vec::new();
+    let mut start = 0;
+    for (line, source) in lines.iter().zip(&sources) {
+        let end = start + source.len();
+        if end >= range.start && start <= range.end {
+            selected.push(SelectedLine {
+                newlines: usize::from(!selected.is_empty()),
+                source,
+                range: range.start.saturating_sub(start)..range.end.min(end) - start,
+                copy: line.copy.as_deref(),
+            });
+        }
+        start = end + 1;
+    }
+    copy(&selected)
 }
 
 #[cfg(test)]

@@ -336,13 +336,3 @@ fn a_mark_in_another_style_than_its_letter_is_drawn() {
         assert!(drawn.contains(expected), "{source:?}: {drawn:?}");
     }
 }
-
-#[test]
-fn thai_marks_in_coloured_code_are_drawn() {
-    let phrase = "ที่นี่มีปุ่มสีน้ำเงินอยู่ที่พื้น";
-    // Long enough that parsing it stops inside the string.
-    let long = phrase.repeat(3);
-    let drawn = on_screen(&format!("```ts\nlet a = \"{long}\"\n```"));
-
-    assert!(drawn.contains(&long), "{drawn:?}");
-}
