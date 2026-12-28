@@ -89,13 +89,14 @@ struct OpenCall {
     arguments: String,
 }
 
-/// The live streaming state. `calls` are the tool calls opened so far, `usage_emitted` says
-/// whether a chunk's `usage` has already become a usage event, `stop_reason` is the
+/// The live streaming state. `calls` are the tool calls opened so far, `usage` is
+/// the latest complete one, reported just before the terminal event since a provider may send a
+/// running total with every chunk, `stop_reason` is the
 /// `finish_reason` whose `Done` waits for `[DONE]` or the body's end so a following usage
 /// chunk is still read, and `reasoning` is the text accumulated for the open reasoning item.
 struct StreamingState {
     calls: Vec<OpenCall>,
-    usage_emitted: bool,
+    usage: Option<ProviderUsage>,
     stop_reason: Option<StopReason>,
     reasoning: Option<String>,
 }
@@ -124,7 +125,7 @@ impl ChatStreamDecoder {
             sse: SseDecoder::default(),
             state: StreamState::Streaming(StreamingState {
                 calls: Vec::new(),
-                usage_emitted: false,
+                usage: None,
                 stop_reason: None,
                 reasoning: None,
             }),
@@ -167,17 +168,14 @@ impl ChatStreamDecoder {
         };
         match outcome {
             Outcome::Continue(events) => events,
-            Outcome::Terminal(events) => {
-                self.state = StreamState::Finished;
-                events
-            }
+            Outcome::Terminal(events) => self.end(events),
         }
     }
 
     /// The body ended: `Done` when a `finish_reason` was seen, else an error.
-    pub(crate) fn finish(&mut self) -> Option<ProviderEvent> {
+    pub(crate) fn finish(&mut self) -> Vec<ProviderEvent> {
         let StreamState::Streaming(state) = &mut self.state else {
-            return None;
+            return Vec::new();
         };
         let event = match state.stop_reason.take() {
             Some(stop_reason) => ProviderEvent::Done { stop_reason },
@@ -189,13 +187,23 @@ impl ChatStreamDecoder {
                 retryable: false,
             }),
         };
-        self.state = StreamState::Finished;
-        Some(event)
+        self.end(vec![event])
     }
 
-    fn fail(&mut self, err: ProviderError) -> Vec<ProviderEvent> {
-        self.state = StreamState::Finished;
-        vec![ProviderEvent::Error(err)]
+    /// The stream failed outside what it said.
+    pub(crate) fn fail(&mut self, err: ProviderError) -> Vec<ProviderEvent> {
+        self.end(vec![ProviderEvent::Error(err)])
+    }
+
+    /// Ends the stream with `events`, whose last is terminal, and the usage just before that one.
+    fn end(&mut self, mut events: Vec<ProviderEvent>) -> Vec<ProviderEvent> {
+        if let StreamState::Streaming(StreamingState {
+            usage: Some(usage), ..
+        }) = std::mem::replace(&mut self.state, StreamState::Finished)
+        {
+            events.insert(events.len().saturating_sub(1), ProviderEvent::Usage(usage));
+        }
+        events
     }
 }
 
@@ -211,7 +219,7 @@ fn apply_chunk(
 ) -> Outcome {
     let StreamingState {
         calls,
-        usage_emitted,
+        usage: latest_usage,
         stop_reason,
         reasoning,
     } = state;
@@ -220,14 +228,12 @@ fn apply_chunk(
         choices,
         usage,
     } = chunk;
+    if let Some(usage) = usage.and_then(Usage::into_provider_usage) {
+        *latest_usage = Some(usage);
+    }
     if let Some(error) = error {
         return Outcome::Terminal(vec![ProviderEvent::Error(api_error(&error))]);
     }
-    let usage = if *usage_emitted {
-        None
-    } else {
-        usage.and_then(Usage::into_provider_usage)
-    };
 
     let mut events = Vec::new();
     if stop_reason.is_none()
@@ -298,10 +304,6 @@ fn apply_chunk(
             }
             *stop_reason = Some(reason);
         }
-    }
-    if let Some(usage) = usage {
-        *usage_emitted = true;
-        events.push(ProviderEvent::Usage(usage));
     }
     Outcome::Continue(events)
 }

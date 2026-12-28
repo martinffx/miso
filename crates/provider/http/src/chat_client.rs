@@ -142,16 +142,18 @@ impl ChatClient {
                         }
                     }
                     Err(err) => {
-                        yield ProviderEvent::Error(ProviderError::Network {
+                        for event in decoder.fail(ProviderError::Network {
                             message: err.to_string(),
                             retryable: false,
-                        });
+                        }) {
+                            yield event;
+                        }
                         return;
                     }
                 }
             }
 
-            if let Some(event) = decoder.finish() {
+            for event in decoder.finish() {
                 yield event;
             }
         })

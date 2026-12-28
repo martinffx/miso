@@ -432,7 +432,8 @@ Rules applied when config loads:
 
 ### Chat Completions stream
 
-- The first chunk that carries `usage` becomes one usage event, sent before the stream ends.
+- The last chunk that carries a complete `usage` becomes one usage event, sent just before the
+  terminal event. Some providers send a running total with every chunk (owner decision, miso-ddca.16).
   Miso reads `prompt_tokens`, `completion_tokens` and `prompt_tokens_details.cached_tokens`.
   OpenAI sends usage in a final chunk with empty `choices`; a provider may send it in a chunk
   that also ends the message, so Miso does not require empty `choices`.
