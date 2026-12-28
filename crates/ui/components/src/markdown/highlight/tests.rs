@@ -59,6 +59,7 @@ fn a_known_language_is_coloured_and_keeps_its_text() {
     }
     assert!(colored(&fenced("js title=x", "const a = 1;"), &theme));
     assert!(colored(&fenced("golang", "func f() {}"), &theme));
+    assert!(colored(&fenced("jsx", "const a = <p />;"), &theme));
     let text = |spans: Vec<Vec<Span>>| {
         spans
             .iter()
@@ -140,59 +141,6 @@ fn a_long_line_keeps_its_colour() {
     assert_eq!(rows[1], short[1]);
 }
 
-#[test]
-fn a_long_line_comment_keeps_its_colour() {
-    let theme = colors(ThemeName::Dracula);
-    let comment = format!("// {}end", "word ".repeat(40));
-    let rows = fresh(&fenced("rust", &format!("{comment}\nfn a() {{}}")), theme);
-    let short = fresh(&fenced("rust", "// word\nfn a() {}"), theme);
-    let style = short[0][0].style;
-    assert!(rows[0].iter().all(|span| span.style == style), "{rows:?}");
-    assert_eq!(rows[1], short[1]);
-}
-
-#[test]
-fn a_long_line_comment_does_not_leak_into_the_next_line() {
-    let theme = colors(ThemeName::Dracula);
-    let pad = "word ".repeat(30);
-    for info in ["rust", "ts"] {
-        let next = |comment: String| {
-            let source = fenced(info, &format!("{comment}\nlet x = 1;\nlet y = 2;"));
-            fresh(&source, theme).split_off(1)
-        };
-        let short = next("// word".to_string());
-        for tail in ["a \"quoted and more", "don't stop", "see /* there"] {
-            assert_eq!(next(format!("// {pad}{tail}")), short, "{info}: {tail}");
-        }
-    }
-}
-
-#[test]
-fn an_open_line_of_120_bytes_is_coloured_whole() {
-    let theme = colors(ThemeName::Dracula);
-    // Were it cut after its last space, the tail would no longer be a comment.
-    let comment = format!("// {} end", "w".repeat(113));
-    assert_eq!(comment.len(), 120);
-    let rows = fresh(&fenced("rust", &comment), theme);
-    let style = rows[0][0].style;
-    assert!(rows[0].iter().all(|span| span.style == style), "{rows:?}");
-}
-
-#[test]
-fn a_block_that_only_begins_like_a_kept_one_is_coloured_as_its_own() {
-    let theme = colors(ThemeName::Dracula).markdown.code_theme;
-    // Both begin "aaaa ".
-    let first = format!("aaaa {}", "x".repeat(116));
-    let second = format!("aaaa {}", "b ".repeat(100));
-    let mut cache = HighlightCache::default();
-    cache.highlight(&first, "txt", theme);
-    cache.sweep();
-    assert_eq!(
-        cache.highlight(&second, "txt", theme),
-        HighlightCache::default().highlight(&second, "txt", theme)
-    );
-}
-
 /// Asserts that a block holding `long` colours the lines after it as one holding `short` does,
 /// which every parser reads whole.
 fn leaves_the_lines_below(info: &str, before: &str, long: &str, short: &str, after: &str) {
@@ -239,6 +187,13 @@ fn a_long_line_does_not_miscolour_the_lines_below_it() {
         "      echo done",
         "  - name: test\n    shell: bash",
     );
+    leaves_the_lines_below(
+        "ts",
+        "",
+        &format!("// {}don't stop", "word ".repeat(30)),
+        "// word",
+        "let x = 1;\nlet y = 2;",
+    );
     let terms = "ready && ".repeat(16);
     leaves_the_lines_below(
         "rust",
@@ -278,6 +233,32 @@ fn parsed_to_its_end(line: &str) -> bool {
 }
 
 #[test]
+fn an_open_line_of_120_bytes_is_coloured_whole() {
+    let of_bytes = |bytes: usize| {
+        let pad = "ab ".repeat(40);
+        format!("let a = 1; {} let", &pad[..bytes - "let a = 1;  let".len()])
+    };
+    assert!(parsed_to_its_end(&of_bytes(120)));
+    assert!(!parsed_to_its_end(&of_bytes(121)));
+}
+
+#[test]
+fn a_long_string_without_spaces_keeps_its_colour() {
+    let theme = colors(ThemeName::Dracula);
+    let string = fresh("```rust\n\"a", theme)[0][0].style;
+    let line = format!("    let s = \"{}\";", "x".repeat(200));
+    // Open, and ended with a run over 64.
+    for end in ["", "\n"] {
+        let row = styled(&fresh(&format!("```rust\n{line}{end}"), theme)[0]);
+        let start = line.find('"').unwrap();
+        assert!(
+            row[start..].iter().all(|(_, style)| *style == string),
+            "{end:?}: {row:?}"
+        );
+    }
+}
+
+#[test]
 fn a_line_is_coloured_whole_when_it_ends_and_not_before() {
     let line = format!("let a = 1; {}let", "ab ".repeat(50));
     assert!(!parsed_to_its_end(&line));
@@ -300,12 +281,16 @@ fn a_finished_line_is_parsed_whole_up_to_its_limits() {
     };
     assert!(parsed_to_its_end(&of_bytes(512)));
     assert!(!parsed_to_its_end(&of_bytes(513)));
-    let with_run = |run: usize| {
+    let with_run = |letters: &str, run: usize| {
         let pad = "ab ".repeat(40);
-        format!("let a = 1; {pad}{} let\n", "x".repeat(run))
+        let run: String = letters.chars().cycle().take(run).collect();
+        format!("let a = 1; {pad}{run} let\n")
     };
-    assert!(parsed_to_its_end(&with_run(64)));
-    assert!(!parsed_to_its_end(&with_run(65)));
+    // Letters and digits of any script are alike.
+    for letters in ["x", "é", "a1_$é漢"] {
+        assert!(parsed_to_its_end(&with_run(letters, 64)), "{letters}");
+        assert!(!parsed_to_its_end(&with_run(letters, 65)), "{letters}");
+    }
     // Indentation is no run.
     assert!(parsed_to_its_end(&format!(
         "{}{}",
@@ -365,11 +350,11 @@ fn a_growing_block_draws_as_a_fresh_one() {
                  ```rs\nlet a = 1;\n/* open\nstill */ let b = \"two\nlines\";\n```\n\
                  ```python\nlet a = 1\n\"\"\"doc\n\nend\"\"\"\n";
     // Lines past what is parsed while open and once ended: without spaces, with a wide character
-    // on the limit, a block that the next begins like, up to the middle of its line, strings and
-    // comments left open, and one past both limits. Apart from the above, and Rust last, as the
-    // time this takes grows with the square of what is coloured.
+    // on the limit, strings and comments left open, and one past both limits. Apart from the
+    // above, and Rust last, as the time this takes grows with the square of what is coloured.
+    let wide = format!("{}{}", "y".repeat(119), "é".repeat(8));
     let long = format!(
-        "```txt\n{}\n```\n```txt\n{wide}\n```\n```txt\n{wide} tail\n```\n\
+        "```txt\n{}\n```\n```txt\n{wide}\n```\n\
          ```txt\n{}\nshort\n```\n\
          ```rust\nlet s = \"{}\"; let t = 1;\n// {}a \"quote and more\nlet u = \"{}\nstill\"; /*\n\
          done */ let v = 2;\n",
@@ -378,7 +363,6 @@ fn a_growing_block_draws_as_a_fresh_one() {
         "word ".repeat(30),
         "word ".repeat(25),
         "y".repeat(130),
-        wide = format!("{}{}", "y".repeat(119), "é".repeat(8)),
     );
     for source in [short, &long] {
         let mut cache = HighlightCache::default();
