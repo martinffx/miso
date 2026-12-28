@@ -7,7 +7,7 @@
 //! `views::permissions` owns the entry state and the keys that change it.
 
 use crate::Memo;
-use crate::text::{escaped_line, sanitize_terminal_text, wrapped_rows};
+use crate::text::{approval_text, escaped_line, wrapped_rows};
 use crate::theme::UiTheme;
 use miso_core::identity::{Same, same_by_eq};
 use miso_core::mcp_permissions::{McpRule, McpRules};
@@ -255,7 +255,7 @@ pub fn lines(props: &PermissionsProps) -> (Vec<Line<'static>>, Option<usize>) {
     let config_source = if sources.config_path.is_empty() {
         String::new()
     } else {
-        format!(", from {}", sanitize_terminal_text(&sources.config_path))
+        format!(", from {}", approval_text(&sources.config_path))
     };
     section(
         &mut lines,
@@ -287,24 +287,21 @@ pub fn lines(props: &PermissionsProps) -> (Vec<Line<'static>>, Option<usize>) {
     if sources.read_roots.is_empty() {
         lines.push(Line::styled("    (none)", theme.secondary));
     }
-    lines.extend(sources.read_roots.iter().map(|root| {
-        Line::styled(
-            format!("    {}", sanitize_terminal_text(root)),
-            theme.secondary,
-        )
-    }));
+    lines.extend(
+        sources
+            .read_roots
+            .iter()
+            .map(|root| Line::styled(format!("    {}", approval_text(root)), theme.secondary)),
+    );
     lines.push(Line::default());
 
     if let Some(error) = &props.error {
-        lines.push(Line::styled(
-            sanitize_terminal_text(error),
-            theme.accent_bold,
-        ));
+        lines.push(Line::styled(approval_text(error), theme.accent_bold));
     }
     let footer = match &props.adding {
         Some(text) => format!(
             "Add rule: {}_   (Enter: add | Esc: cancel)",
-            sanitize_terminal_text(text)
+            approval_text(text)
         ),
         None if data.session.is_empty() => "A: add rule | Esc: close".to_string(),
         None => "Up/Down: select | A: add rule | D: remove selected | Esc: close".to_string(),

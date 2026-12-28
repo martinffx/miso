@@ -467,6 +467,15 @@ fn the_chip_names_the_session_and_its_place_in_the_queue() {
 }
 
 #[test]
+fn a_character_hidden_in_a_subagents_label_is_shown_in_the_chip() {
+    let mut waiting = waiting_undrawn(&[]);
+    let root = waiting.live.live.session().clone();
+    waiting.publish_children(vec![waiting_child(&root, "Re\u{200d}viewer")]);
+    let screen = draw(&mut waiting.prompt, 80, 30);
+    assert!(shows(&screen, "Re\\u{200D}viewer"), "{screen:#?}");
+}
+
+#[test]
 fn the_chip_counts_a_session_that_starts_waiting_behind_the_shown_one() {
     let mut waiting = waiting(&[shell_call("pwd", &[])]);
     assert!(!shows(&draw(&mut waiting.prompt, 80, 30), "1 of"));
@@ -894,7 +903,7 @@ fn arguments_of_wide_emoji_fold_at_12_drawn_rows_and_count_the_rest() {
     let call = mcp_call(
         "docs",
         "search",
-        serde_json::json!({"text": "\u{2764}\u{FE0F}".repeat(300)}),
+        serde_json::json!({"text": "\u{1F980}".repeat(300)}),
     );
     let mut waiting = waiting_undrawn(&[call]);
     let prompt = &mut waiting.prompt;
@@ -946,4 +955,36 @@ fn a_zero_width_character_in_an_argument_is_shown_as_an_escape() {
     );
     let screen = draw(&mut waiting(&[call]).prompt, 80, 30);
     assert!(shows(&screen, "a\\u{202E}b\\u{200B}c"), "{screen:#?}");
+}
+
+#[test]
+fn a_character_hidden_in_a_call_is_shown_in_its_tab_body_and_rule() {
+    let shell = shell_call("make\u{200d} lint\u{e0061}", &["make\u{200d} *"]);
+    let mcp = mcp_call(
+        "docs",
+        "se\u{fe0f}arch",
+        serde_json::json!({"q": "a\u{200d}b"}),
+    );
+    for (call, expected) in [
+        (
+            shell,
+            vec![
+                "$ make\\u{200D} lint\\u{E0061}",
+                "Also allows make\\u{200D} *",
+            ],
+        ),
+        (mcp, vec!["Tool: se\\u{FE0F}arch", "a\\u{200D}b"]),
+    ] {
+        let mut waiting = waiting(&[call]);
+        let screen = draw(&mut waiting.prompt, 100, 40);
+        for text in expected {
+            assert!(test_support::shows(&screen, text), "{text}: {screen:#?}");
+        }
+        assert!(
+            !screen
+                .concat()
+                .contains(['\u{200d}', '\u{fe0f}', '\u{e0061}']),
+            "{screen:#?}"
+        );
+    }
 }

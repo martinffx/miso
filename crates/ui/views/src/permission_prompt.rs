@@ -18,7 +18,7 @@ use miso_core::mcp_permissions::McpRule;
 use miso_core::protocol::Decision;
 use miso_core::tool::{ApprovalSubject, McpApproval};
 use miso_core::types::{ApprovalNote, ItemId};
-use miso_ui_components::text::{escaped_line, sanitize_terminal_text};
+use miso_ui_components::text::{approval_text, escaped_line};
 use miso_ui_store::agent::{ApprovalCall, ItemState, Owner};
 use miso_ui_store::agent::{prompt_head, session_label, sessions_waiting};
 use miso_ui_store::ui::{active_theme, keymap};
@@ -89,7 +89,7 @@ fn shown_tool(tool: &str) -> String {
 /// The pretty JSON of a call's arguments, cleaned, as logical lines. JSON escapes a newline or a
 /// control character inside a string, so one value stays on its line.
 fn argument_lines(arguments: &serde_json::Value) -> Vec<String> {
-    sanitize_terminal_text(&format!("{arguments:#}"))
+    approval_text(&format!("{arguments:#}"))
         .split('\n')
         .map(str::to_owned)
         .collect()
@@ -176,7 +176,7 @@ impl PermissionPrompt {
         let waiting_place = (waiting > 1).then(|| format!("1 of {waiting}"));
         self.chip = ["Approve".to_owned()]
             .into_iter()
-            .chain(owner.map(str::to_owned))
+            .chain(owner.map(escaped_line))
             .chain(waiting_place)
             .collect::<Vec<_>>()
             .join(" · ");
@@ -214,9 +214,9 @@ impl PermissionPrompt {
             return Self::cut_label(&escaped_line(&format!("{}/{}", mcp.server, mcp.tool)));
         }
         let Some(command) = command(call) else {
-            return sanitize_terminal_text(&call.request.title);
+            return approval_text(&call.request.title);
         };
-        let sanitized = sanitize_terminal_text(command);
+        let sanitized = approval_text(command);
         Self::cut_label(sanitized.split('\n').next().unwrap_or_default())
     }
 
@@ -289,7 +289,7 @@ impl PermissionPrompt {
             ApprovalSubject::Shell(shell) => shell
                 .offer
                 .iter()
-                .map(|rule| sanitize_terminal_text(&rule.to_string()))
+                .map(|rule| approval_text(&rule.to_string()))
                 .collect(),
             ApprovalSubject::Mcp(mcp) => McpRule::exact(&mcp.server, &mcp.tool)
                 .iter()
@@ -305,7 +305,7 @@ impl PermissionPrompt {
         let mut lines = Vec::new();
         let mut required_lines = 0;
         if let Some(reason) = &call.escalation_reason {
-            let text = format!("Escalated: {}", sanitize_terminal_text(reason.as_str()));
+            let text = format!("Escalated: {}", approval_text(reason.as_str()));
             required_lines += text.split('\n').count();
             lines.push(BodyLine::muted(text));
         }
@@ -314,20 +314,20 @@ impl PermissionPrompt {
             return (lines, required_lines);
         }
         let Some(command) = command(call) else {
-            let title = sanitize_terminal_text(&call.request.title);
-            let details = sanitize_terminal_text(&call.request.details.to_string());
+            let title = approval_text(&call.request.title);
+            let details = approval_text(&call.request.details.to_string());
             required_lines += title.split('\n').count() + details.split('\n').count();
             lines.push(BodyLine::strong(title));
             lines.push(BodyLine::strong(details));
             return (lines, required_lines);
         };
         if let Some(reason) = Self::full_access_reason(call) {
-            let reason = format!("Reason: {}", sanitize_terminal_text(reason));
+            let reason = format!("Reason: {}", approval_text(reason));
             required_lines += reason.split('\n').count() + 1;
             lines.push(BodyLine::strong(reason));
             lines.push(BodyLine::strong("Needs: full access to your machine"));
         }
-        let command_lines: Vec<String> = sanitize_terminal_text(command)
+        let command_lines: Vec<String> = approval_text(command)
             .split('\n')
             .enumerate()
             .map(|(index, line)| format!("{} {line}", if index == 0 { "$" } else { " " }))
@@ -366,11 +366,11 @@ impl PermissionPrompt {
         )));
         lines.push(BodyLine::muted(format!(
             "Workspace Root: {}",
-            sanitize_terminal_text(details["workspace_root"].as_str().unwrap_or_default())
+            approval_text(details["workspace_root"].as_str().unwrap_or_default())
         )));
         lines.push(BodyLine::muted(format!(
             "Shell: {} -c",
-            sanitize_terminal_text(details["shell"].as_str().unwrap_or_default())
+            approval_text(details["shell"].as_str().unwrap_or_default())
         )));
         (lines, required_lines)
     }
@@ -451,7 +451,7 @@ impl PermissionPrompt {
         let long = if matches!(call.request.subject, ApprovalSubject::Mcp(_)) {
             self.argument_rows(id).len() > COMMAND_CLIP_LINES
         } else {
-            sanitize_terminal_text(command(call)?).split('\n').count() > COMMAND_CLIP_LINES
+            approval_text(command(call)?).split('\n').count() > COMMAND_CLIP_LINES
         };
         long.then_some(id)
     }
