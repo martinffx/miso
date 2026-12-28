@@ -2,7 +2,7 @@
 name = "miso-client"
 version.workspace = true
 edition.workspace = true
-description = "Miso's Client and Daemon contract: the wire Protocol and the socket Client."
+description = "Miso's Client and Daemon contract: the wire Protocol, the socket Client and the rules for following a Session."
 license.workspace = true
 repository.workspace = true
 publish = false
