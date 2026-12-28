@@ -183,8 +183,8 @@ impl PromptCalls {
 
     /// Lines the root wrote, folded from `before` into `after`: the items that the lines of our
     /// requests add to a User Turn are ours, and what the lines of another request did to the
-    /// turns of an open prompt is a stop.
-    pub fn committed(&mut self, lines: &[LogLine], before: &Session, after: &Session) {
+    /// turns of an open prompt is a stop. `Follow` calls this once it has folded the lines.
+    pub(crate) fn committed(&mut self, lines: &[LogLine], before: &Session, after: &Session) {
         if let Some(last) = lines.last() {
             self.mid_commit = !last.end;
             self.seen = last.seq;
@@ -203,8 +203,9 @@ impl PromptCalls {
 
     /// The root was replaced by a Snapshot as of line `seq`, `after`, which is `before` plus lines
     /// that were never seen. A prompt none of whose lines came is matched by its text to the
-    /// user items that are new, which then count as ours.
-    pub fn snapshotted(&mut self, before: &Session, after: &Session, seq: Seq) {
+    /// user items that are new, which then count as ours. `Follow` calls this once it has
+    /// reattached the replicas.
+    pub(crate) fn snapshotted(&mut self, before: &Session, after: &Session, seq: Seq) {
         self.mid_commit = false;
         self.seen = seq;
         let mut new = Vec::new();
@@ -517,8 +518,8 @@ impl PromptCalls {
     /// stopped without a Cancel: their turn was taken back, fell back to the queue, or was
     /// interrupted. A prompt that runs on or is queued behind them is not told of it, and neither
     /// is one whose turn goes on after a refusal. A log that could not be written ends every
-    /// prompt, because it sends no more lines.
-    pub fn errored(&mut self, error: &AgentError, root: &Session) {
+    /// prompt, because it sends no more lines. `Follow` calls this once it has folded the error.
+    pub(crate) fn errored(&mut self, error: &AgentError, root: &Session) {
         let broken = matches!(error, AgentError::Other(text) if text == LOG_WRITE_FAILED);
         let message = error.to_string();
         let failed: Vec<bool> = self

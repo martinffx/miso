@@ -19,12 +19,12 @@ impl Owner {
     /// Called after the updates, which share the editor's queue, so it has seen a call before it
     /// is asked.
     pub(super) fn sync_requests(&mut self) {
-        let waiting = self.replicas.waiting();
+        let waiting = self.follow.replicas().waiting();
         self.requests.withdraw_settled(&waiting);
         let Some(feed) = self.feed.upgrade() else {
             return;
         };
-        let root = self.replicas.root().id();
+        let root = self.follow.replicas().root().id();
         let approvals: Vec<_> = self
             .requests
             .unasked(&waiting)
@@ -49,7 +49,10 @@ impl Owner {
                 })
             });
         }
-        for (item, request) in self.requests.unasked_questions(self.replicas.root()) {
+        for (item, request) in self
+            .requests
+            .unasked_questions(self.follow.replicas().root())
+        {
             match self.forms {
                 Forms::Supported => {
                     let form = convert::question_form(&self.id, item, &request);
@@ -104,8 +107,12 @@ impl Owner {
     /// whoever shows it: declining it would take the answer from them. Decided once, when the
     /// questions are first seen.
     fn leave_or_decline(&mut self, item: ItemId, request: ValidatedQuestionRequest) {
-        if self.prompts.running_ours(self.replicas.root()) {
-            let session_id = self.replicas.root().id();
+        let running_ours = {
+            let (replicas, prompts) = self.follow.split();
+            prompts.running_ours(replicas.root())
+        };
+        if running_ours {
+            let session_id = self.follow.replicas().root().id();
             self.decide(
                 session_id,
                 question_response(session_id, item, QuestionReply::Declined {}),
@@ -129,7 +136,7 @@ impl Owner {
     ) {
         if !self
             .requests
-            .answered(&self.replicas.waiting(), item, ticket)
+            .answered(&self.follow.replicas().waiting(), item, ticket)
         {
             tracing::info!(%item, "ignoring an answer to a request that is gone");
             return;

@@ -137,13 +137,14 @@ impl Replicas {
     }
 
     /// The last line of the root that was folded.
-    pub fn seq(&self) -> Seq {
+    pub(crate) fn seq(&self) -> Seq {
         self.root.seq()
     }
 
     /// Follows the Sessions of `snapshot` instead, which is as fresh as the Daemon has. The
     /// Subagents the Session named when it was opened, and those seen since, stay as they were.
-    pub fn reattach(&mut self, snapshot: Snapshot) {
+    /// `Follow` takes a fresh Snapshot, so that the prompts are matched to it after this.
+    pub(crate) fn reattach(&mut self, snapshot: Snapshot) {
         let mut next = Self::new(snapshot);
         next.named = std::mem::take(&mut self.named);
         next.seen.extend(self.seen.drain());

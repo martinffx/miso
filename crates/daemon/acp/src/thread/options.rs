@@ -27,7 +27,7 @@ impl Owner {
     /// failure: a submission clears them for every Client, and an error not shown is one that no
     /// one reads. The Agent answers it mid-turn and changes nothing else.
     pub(super) fn read_providers(&mut self) {
-        let live = self.replicas.root().live();
+        let live = self.follow.replicas().root().live();
         if !matches!(self.providers, Read::Wanted)
             || live.error().is_some()
             || !live.preparation_failures().is_empty()
@@ -67,7 +67,7 @@ impl Owner {
         if let Some(responder) = self.changes.remove(&id) {
             let answered = match reply {
                 Reply::Accepted { .. } => {
-                    let options = self.sent.options(self.replicas.root());
+                    let options = self.sent.options(self.follow.replicas().root());
                     responder.respond(SetSessionConfigOptionResponse::new(options))
                 }
                 Reply::Rejected { reason } => {
@@ -100,7 +100,7 @@ impl Owner {
             tracing::warn!(%message, "could not read the providers");
             self.providers = Read::Done;
         } else {
-            self.prompts.refused(id, message);
+            self.follow.prompts().refused(id, message);
         }
     }
 }

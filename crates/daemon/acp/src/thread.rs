@@ -53,12 +53,12 @@ use super::error::internal;
 use super::requests::Requests;
 use super::sent::Sent;
 use miso_client::{
-    Answer, ClientCall, ClientMessage, Inbound, PromptCalls, REASON_GRACE, Replicas, RequestParams,
+    Answer, ClientCall, ClientMessage, Follow, Inbound, REASON_GRACE, Replicas, RequestParams,
     ServerMessage, ServerResult, Update, running,
 };
 use miso_core::definitions::AgentCatalog;
 use miso_core::protocol::{Action, RequestId};
-use miso_core::types::{ItemId, LiveChange, TurnId};
+use miso_core::types::{ItemId, TurnId};
 use miso_core::workspace::WorkspaceResolver;
 
 /// Why a thread that the editor opened again has ended.
@@ -282,9 +282,8 @@ pub(super) struct Owner {
     reach: Reach,
     recovery: Recovery,
     inputs: mpsc::UnboundedReceiver<Input>,
-    replicas: Replicas,
+    follow: Follow,
     sent: Sent,
-    prompts: PromptCalls,
     /// What the editor is asked, by the tool item it is about.
     requests: Requests,
     forms: Forms,
@@ -333,9 +332,8 @@ impl Owner {
             reach,
             recovery: Recovery::Following,
             inputs,
-            replicas,
+            follow: Follow::new(replicas),
             sent,
-            prompts: PromptCalls::default(),
             requests: Requests::default(),
             forms,
             children,
@@ -396,12 +394,12 @@ impl Owner {
         // push it back.
         let mut deadline: Option<tokio::time::Instant> = None;
         loop {
-            let input = if self.prompts.awaiting_reason() {
+            let input = if self.follow.prompts().awaiting_reason() {
                 let at =
                     *deadline.get_or_insert_with(|| tokio::time::Instant::now() + REASON_GRACE);
                 let Ok(input) = tokio::time::timeout_at(at, self.inputs.recv()).await else {
                     deadline = None;
-                    self.prompts.quiet();
+                    self.follow.prompts().quiet();
                     self.answer()?;
                     continue;
                 };
@@ -445,7 +443,7 @@ impl Owner {
                 if self.settled(id, &reply)? {
                     self.send_updates()?;
                 } else {
-                    self.prompts.replied(id, &reply);
+                    self.follow.prompts().replied(id, &reply);
                 }
             }
             Inbound::Message(ServerMessage::Error {
@@ -470,7 +468,11 @@ impl Owner {
         }
         // A refused Cancel waits for the lines that moved its turn, which may come after the refusal.
         let again = RequestId::new_v4();
-        if let Some(turn_id) = self.prompts.retry(again, self.replicas.root()) {
+        let retried = {
+            let (replicas, prompts) = self.follow.split();
+            prompts.retry(again, replicas.root())
+        };
+        if let Some(turn_id) = retried {
             self.send_cancel(again, turn_id);
         }
         self.answer()
@@ -478,29 +480,10 @@ impl Owner {
 
     /// An update of the feed of Session `session_id`: the root's, or a Subagent's.
     fn session_update(&mut self, session_id: Uuid, update: Update) -> Result<(), Stop> {
-        let before = self.replicas.root().clone();
-        let lines = match &update {
-            Update::Committed { lines } if session_id == before.id() => Some(lines.clone()),
-            _ => None,
-        };
-        let error = match &update {
-            Update::Live {
-                change: LiveChange::Error(Some(error)),
-                ..
-            } if session_id == before.id() => Some(error.clone()),
-            _ => None,
-        };
-        let changed = match self.replicas.apply(session_id, update) {
+        let changed = match self.follow.apply(session_id, update) {
             Ok(changed) => changed,
             Err(gap) => return self.gap(gap),
         };
-        if let Some(lines) = lines {
-            self.prompts
-                .committed(&lines, &before, self.replicas.root());
-        }
-        if let Some(error) = error {
-            self.prompts.errored(&error, self.replicas.root());
-        }
         if changed {
             self.send_updates()?;
             self.acknowledge();
@@ -513,14 +496,17 @@ impl Owner {
     /// Submits the editor's text as a Composer Submission, as the TUI does.
     fn prompt(&mut self, text: String, responder: Responder<PromptResponse>) -> Result<(), Stop> {
         let id = RequestId::new_v4();
-        self.prompts.begin(id, &text, self.replicas.root());
+        {
+            let (replicas, prompts) = self.follow.split();
+            prompts.begin(id, &text, replicas.root());
+        }
         self.answers.insert(id, responder);
         let action = Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
             text,
         };
         if !self.send(id, action) {
-            self.prompts.refused(id, Failure::Lost.to_string());
+            self.follow.prompts().refused(id, Failure::Lost.to_string());
         }
         self.answer()
     }
@@ -529,13 +515,16 @@ impl Owner {
     /// this thread knows, so a prompt sent just before it, whose turn is not here yet, is stopped
     /// too: the Daemon applies requests in the order they were sent.
     fn cancel(&mut self) {
-        let root = self.replicas.root();
-        if !self.prompts.is_open() && !running(root) {
-            tracing::info!(session = %self.id, "cancel with nothing running");
-            return;
-        }
-        let id = RequestId::new_v4();
-        let turn_id = self.prompts.cancelling(id, root);
+        let (id, turn_id) = {
+            let (replicas, prompts) = self.follow.split();
+            let root = replicas.root();
+            if !prompts.is_open() && !running(root) {
+                tracing::info!(session = %self.id, "cancel with nothing running");
+                return;
+            }
+            let id = RequestId::new_v4();
+            (id, prompts.cancelling(id, root))
+        };
         self.send_cancel(id, turn_id);
     }
 
@@ -548,9 +537,11 @@ impl Owner {
     /// Acknowledges the Pending Restorations that hold only what this thread sent, so that they do
     /// not wait for a TUI that would never show them.
     fn acknowledge(&mut self) {
-        let root = self.replicas.root();
-        let session_id = root.id();
-        let turn_ids = self.prompts.acknowledgeable(root);
+        let (session_id, turn_ids) = {
+            let (replicas, prompts) = self.follow.split();
+            let root = replicas.root();
+            (root.id(), prompts.acknowledgeable(root))
+        };
         if !turn_ids.is_empty() {
             let action = Action::AcknowledgeRestoration {
                 session_id,
@@ -562,7 +553,7 @@ impl Owner {
 
     /// Sends `action` for the root as request `id`; whether the writer is still there.
     fn send(&self, id: RequestId, action: Action) -> bool {
-        self.send_to(self.replicas.root().id(), id, action)
+        self.send_to(self.follow.replicas().root().id(), id, action)
     }
 
     /// Sends `action` for Session `session`, the root or one of its Subagents, as request `id`.
@@ -581,10 +572,10 @@ impl Owner {
     /// Answers the prompts that have ended. The updates that belong to them were sent by this task
     /// before, so they reach the editor first.
     fn answer(&mut self) -> Result<(), Stop> {
-        let replicas = &self.replicas;
-        let ended = self
-            .prompts
-            .settle(replicas.root(), || replicas.subagents_unfinished());
+        let ended = {
+            let (replicas, prompts) = self.follow.split();
+            prompts.settle(replicas.root(), || replicas.subagents_unfinished())
+        };
         for (id, answer) in ended {
             if let Some(responder) = self.answers.remove(&id) {
                 respond(responder, answer).map_err(|_| Stop::Quiet)?;
@@ -595,7 +586,7 @@ impl Owner {
 
     /// Ends every prompt and change of an option that is open with `reason`.
     fn fail_running(&mut self, reason: &str) {
-        for (id, _) in self.prompts.fail_all(reason) {
+        for (id, _) in self.follow.prompts().fail_all(reason) {
             if let Some(responder) = self.answers.remove(&id) {
                 let _ = responder.respond_with_error(internal(reason));
             }
@@ -630,12 +621,12 @@ impl Owner {
 
     /// The id of the Session this thread follows.
     pub(super) fn session(&self) -> Uuid {
-        self.replicas.root().id()
+        self.follow.replicas().root().id()
     }
 
     /// The options the editor is answered a call that opens this thread with.
     pub(super) fn options(&mut self) -> Vec<SessionConfigOption> {
-        self.sent.options(self.replicas.root())
+        self.sent.options(self.follow.replicas().root())
     }
 
     /// Sends the editor all it lacks of the root, before the call that opened this thread is
@@ -651,9 +642,10 @@ impl Owner {
         if self.failure.get().is_some() {
             return Err(Stop::Replaced);
         }
-        let root = self.sent.compare(self.replicas.root(), self.prompts.ours());
+        let (replicas, prompts) = self.follow.split();
+        let root = self.sent.compare(replicas.root(), prompts.ours());
         let on_root = root.into_iter().map(|update| (None, update));
-        for (child, update) in on_root.chain(self.children.compare(&self.replicas)) {
+        for (child, update) in on_root.chain(self.children.compare(replicas)) {
             let session =
                 child.map_or_else(|| self.id.clone(), |id| SessionId::new(id.to_string()));
             self.cx
