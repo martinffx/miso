@@ -126,6 +126,7 @@ mod file_diffs;
 mod header_key_arguments;
 mod item_cards_and_blocks;
 mod logical_lines;
+mod piped_text;
 mod projection_cache;
 mod question_card_wrapping;
 mod question_history;
