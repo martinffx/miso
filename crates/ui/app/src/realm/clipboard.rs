@@ -270,7 +270,8 @@ impl ClipboardWorker {
                 while let Ok((id, Copied { text, markdown })) = incoming.recv() {
                     let html = markdown.as_deref().map(render_html);
                     let native = system.set_text(&text, html.as_deref());
-                    // After the system's: a terminal's write first can make X11 drop it.
+                    // After the system's: a terminal's write first can make X11 drop it. In a local tmux
+                    // what tmux forwards with OSC 52 may then replace the HTML with the text.
                     let terminal = route.forward(&text, &mut system);
                     // Nobody listens only while quitting, which the next `recv` ends on.
                     let _ = outgoing.send(Delivery {

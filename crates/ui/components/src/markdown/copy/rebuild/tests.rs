@@ -2,7 +2,7 @@
 //! `markdown_element_copy_tests.rs` at commit 52baeae2e1 (Apache-2.0, see `LICENSE-CODEX`).
 //! Modified for Miso: they run on Miso's lines and expected values follow what Miso draws.
 
-use crate::markdown::copy::{SelectedLine, markdown, plain_text};
+use crate::markdown::copy::{markdown, plain_text, with_selected};
 use crate::markdown::{HighlightCache, render, render_html};
 use crate::projection::LogicalLine;
 use crate::theme::colors;
@@ -22,26 +22,13 @@ fn drawn(lines: &[LogicalLine]) -> String {
 
 /// The plain text and the Markdown of a selection of a range of [`drawn`].
 fn copy(lines: &[LogicalLine], range: Range<usize>) -> (String, Option<String>) {
-    let sources: Vec<_> = lines.iter().map(LogicalLine::source).collect();
-    let mut selected = Vec::new();
-    let mut start = 0;
-    for (line, source) in lines.iter().zip(&sources) {
-        let end = start + source.len();
-        if end >= range.start && start <= range.end {
-            selected.push(SelectedLine {
-                newlines: usize::from(!selected.is_empty()),
-                source,
-                range: range.start.saturating_sub(start)..range.end.min(end) - start,
-                copy: line.copy.as_deref(),
-            });
-        }
-        start = end + 1;
-    }
     let trimmed = |text: String| text.trim_matches('\n').to_string();
-    (
-        trimmed(plain_text(&selected)),
-        markdown(&selected).map(trimmed),
-    )
+    with_selected(lines, range, |selected| {
+        (
+            trimmed(plain_text(selected)),
+            markdown(selected).map(trimmed),
+        )
+    })
 }
 
 /// The Markdown from the first `from` to the end of the last `to`, the same at every width.
@@ -274,6 +261,27 @@ fn code_inline_code_and_one_cell_alone_have_no_markdown() {
     assert_eq!(all("- ```\n  one\n  ```"), None);
     assert_eq!(between("before `something` after", "some", "some"), None);
     assert_eq!(between("| A |\n|---|\n| **cell** |", "cell", "cell"), None);
+}
+
+#[test]
+fn a_cell_copied_with_text_outside_its_table_is_not_escaped_for_one() {
+    let source = "| A |\n|---|\n| `ls \\| wc` |\n\nAfter";
+
+    assert_eq!(
+        between(source, "ls", "After").as_deref(),
+        Some("`ls | wc`\n\nAfter")
+    );
+}
+
+#[test]
+fn an_unused_link_definition_copies_as_typed() {
+    let source = "**Log**\n\n[INFO]: started";
+    let lines = lines(source, 80);
+
+    let copied = copy(&lines, 0..drawn(&lines).len()).0;
+
+    assert_eq!(copied, "Log\n\n[INFO]: started");
+    assert!(html(source).contains("[INFO]: started"), "{}", html(source));
 }
 
 #[test]

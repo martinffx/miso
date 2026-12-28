@@ -15,20 +15,12 @@ use unicode_width::UnicodeWidthChar;
 pub struct LogicalLine {
     pub(crate) content: Content,
     pub(crate) fill: Fill,
-    number: Number,
+    /// The number that finds a line again at another width, taken from the source for a block
+    /// that draws other lines at other widths; the drawn lines of one table row share theirs.
+    /// `None` for its place among the lines of its block, which are the same at every width.
+    number: Option<usize>,
     /// Boxed, as most lines of a transcript have none.
     pub(crate) copy: Option<Box<CopyLine>>,
-}
-
-/// The number that finds a line again at another width.
-#[derive(Clone, Copy, Default)]
-enum Number {
-    /// Its place among the lines of its block, which are the same at every width.
-    #[default]
-    Place,
-    /// Taken from the source, for a block that draws other lines at other widths. The drawn
-    /// lines of one table row share theirs.
-    Source(usize),
 }
 
 pub enum Content {
@@ -91,23 +83,20 @@ impl LogicalLine {
         Self {
             content,
             fill,
-            number: Number::default(),
+            number: None,
             copy: None,
         }
     }
 
     /// Numbers it from its source.
     pub(crate) fn with_number(mut self, number: usize) -> Self {
-        self.number = Number::Source(number);
+        self.number = Some(number);
         self
     }
 
     /// Its number, being the `place`th line of its block.
     pub(crate) fn number(&self, place: usize) -> usize {
-        match self.number {
-            Number::Place => place,
-            Number::Source(number) => number,
-        }
+        self.number.unwrap_or(place)
     }
 
     /// The text this line draws, without its gutter or padding.
@@ -238,6 +227,8 @@ fn wrapped_rows(
 /// Adds `text` to the last span when that has the same style, so a grapheme is not split.
 /// Otherwise the last span still takes the marks that lead `text`: ratatui draws nothing of no
 /// width that starts a span.
+// shortcut: a table cell or label that itself starts with a mark still loses it, move the mark
+// onto the padding before it when an answer needs that.
 pub(crate) fn push_merged(spans: &mut Vec<Span<'static>>, mut text: &str, style: Style) {
     if let Some(last) = spans.last_mut() {
         let end = if last.style == style {

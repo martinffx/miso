@@ -2,7 +2,7 @@
 //! 52baeae2e1 (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: they select byte ranges of the
 //! drawn words rather than drag over cells.
 
-use super::{SelectedLine, plain_text};
+use super::{plain_text, with_selected};
 use crate::markdown::{HighlightCache, render};
 use crate::projection::LogicalLine;
 use crate::theme::colors;
@@ -22,22 +22,7 @@ fn drawn(lines: &[LogicalLine]) -> String {
 
 /// What a selection of a range of [`drawn`] copies.
 fn copy(lines: &[LogicalLine], range: Range<usize>) -> String {
-    let sources: Vec<_> = lines.iter().map(LogicalLine::source).collect();
-    let mut selected = Vec::new();
-    let mut start = 0;
-    for (line, source) in lines.iter().zip(&sources) {
-        let end = start + source.len();
-        if end >= range.start && start <= range.end {
-            selected.push(SelectedLine {
-                newlines: usize::from(!selected.is_empty()),
-                source,
-                range: range.start.saturating_sub(start)..range.end.min(end) - start,
-                copy: line.copy.as_deref(),
-            });
-        }
-        start = end + 1;
-    }
-    plain_text(&selected)
+    with_selected(lines, range, plain_text)
 }
 
 /// What is copied from the first `from` to the end of the last `to`, at every width.

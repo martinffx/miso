@@ -11,7 +11,7 @@ use crate::Memo;
 use crate::markdown::HighlightCache;
 use crate::projection::{
     Content, Fill, LiveOutput, LogicalLine, RenderContext, TurnBlock, Verbosity, Wrap,
-    assignment_block, turn_blocks, turn_reads_shell_output, turn_tick,
+    assignment_block, text_lines, turn_blocks, turn_reads_shell_output, turn_tick,
 };
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
@@ -256,11 +256,12 @@ impl Blocks {
             return;
         }
         self.error = error.map(|error| {
-            let lines = sanitize_terminal_text(&error.to_string())
+            let text = sanitize_terminal_text(&error.to_string());
+            let lines = text
                 .trim_end()
                 .split('\n')
-                .map(wrapped)
-                .collect();
+                .map(|line| (line.to_string(), Style::default()));
+            let lines = text_lines(lines, "", Wrap::Word, Fill::None);
             let block = TurnBlock {
                 item: None,
                 lines,
@@ -312,18 +313,6 @@ fn clipped(spans: Vec<Span<'static>>) -> LogicalLine {
     let content = Content::Spans {
         prefix: Vec::new(),
         text: spans,
-    };
-    LogicalLine::new(content, Fill::None)
-}
-
-/// `text` wrapped by words, with nothing in front of it.
-fn wrapped(text: &str) -> LogicalLine {
-    let content = Content::Text {
-        gutter: "",
-        shows_gutter: false,
-        text: text.to_string(),
-        style: Style::default(),
-        wrap: Wrap::Word,
     };
     LogicalLine::new(content, Fill::None)
 }

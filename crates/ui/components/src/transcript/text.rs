@@ -266,9 +266,10 @@ impl TextLayout {
 
     /// Whether the lines numbered `number` are a table row's, which another width draws anew.
     pub(super) fn in_table(&self, number: usize) -> bool {
-        self.lines.get(self.first_of(number)).is_some_and(|line| {
-            line.number == number && matches!(line.copy.as_deref(), Some(CopyLine::Table(_)))
-        })
+        // A grid's header number has no line in records, whose first line then stands for it.
+        self.lines
+            .get(self.first_of(number))
+            .is_some_and(|line| matches!(line.copy.as_deref(), Some(CopyLine::Table(_))))
     }
 
     /// The number of the line holding `offset`.

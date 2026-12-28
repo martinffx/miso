@@ -49,10 +49,11 @@ answer text -> sanitize -> markdown::render -> Vec<LogicalLine> -> TextLayout ->
 
 | Module | Job |
 |---|---|
-| `writer` | Parser events to `LogicalLine`s: blocks, nesting, inline styles, comments |
-| `table`, `table_width` | Column widths, grid or records; unwrapping `markdown` fences |
+| `writer`, `writer/lines` | Parser events to `LogicalLine`s: blocks, nesting, inline styles, comments. A closed `markdown` fence that holds a table draws as Markdown |
+| `table`, `table_width` | Column widths, grid or records |
 | `highlight` | Code to coloured spans, for blocks of up to 64 KB and 10,000 lines |
-| `copy`, `copy/table` | `CopyLine` annotations, and rebuilding text and Markdown from a selection |
+| `inline` | A Thought's text without its inline markers and comments |
+| `copy`, `copy/table`, `copy/rebuild` | `CopyLine` annotations, and rebuilding text and Markdown from a selection |
 | `html` | Rebuilt Markdown to HTML; raw HTML escaped, images reduced to alt text |
 
 **Existing modules that grow:**
@@ -73,7 +74,7 @@ No new store state, `UiMsg` or Runtime field.
 
 **Streaming cost.** Each update parses the whole answer again; unchanged turns stay cached. Colouring is the expensive part, so the cache keeps finished code blocks, and for the open one keeps the parser state and colours only what is new. If parsing alone misses the budget below, add Codex's reuse of finished blocks.
 
-**Long code lines.** Some grammars take the square of a line's length: a 4,000-byte TypeScript line took about 300 ms on every update. So a line that is still arriving is parsed for its first 120 bytes, and the rest takes the last colour. When it ends, it is parsed whole, once, if it has at most 512 bytes and no run of more than 64 like characters. Otherwise it stops at 120 bytes too, and the next line starts from the state that line began with, so a cut never colours the lines below. What is parsed depends on the line alone, so a finished answer looks the same as a reloaded one.
+**Long code lines.** Some grammars take the square of a line's length: a 4,000-byte TypeScript line took about 300 ms on every update. So a line that is still arriving is parsed for its first 120 bytes, and the rest takes the last colour. When it ends, it is parsed whole, once, if it has at most 512 bytes and no run of more than 64 like characters. A longer line stops at 512 bytes and one with such a run at 120, and the next line then starts from the state that line began with, so a cut never colours the lines below. What is parsed depends on the line alone, so a finished answer looks the same as a reloaded one.
 
 **Colours.** Syntax themes bundled with `two-face`: Catppuccin Mocha, Dracula, Gruvbox Dark, Solarized Dark, and `Ansi` for `default`, so it follows the terminal's palette.
 
@@ -82,7 +83,7 @@ No new store state, `UiMsg` or Runtime field.
 ```rust
 // components: markdown
 pub(crate) fn render(source: &str, theme: &UiTheme, width: u16, code: &mut HighlightCache) -> Vec<LogicalLine>;
-pub(crate) fn inline(source: &str, base: Style) -> Vec<Span<'static>>;   // Thoughts
+pub(crate) fn inline(source: &str) -> String;   // Thoughts
 
 // components: transcript::selection, replacing Selection::text
 pub struct Copied { pub text: String, pub markdown: Option<String> }
@@ -106,7 +107,7 @@ fn copy(&mut self, copied: Copied) -> CopyId;
 - **Bringing Codex's files over whole** was rejected: it adds a second line model, and `markdown_render.rs` is 3,730 lines against our limit of 1,000.
 - Markdown syntax consumed by the parser can no longer be found or copied as text. Literal characters remain searchable and copyable.
 - A table's columns can shift while it streams.
-- The binary grows; by how much is not measured. The compressed `two-face` crate is 3.7 MB. Report the release size before and after.
+- The release binary grows by about 5% (33.9 to 35.9 MB on macOS, arm64), mostly grammars and themes.
 - Later Codex fixes do not arrive by themselves.
 
 ## Verification
