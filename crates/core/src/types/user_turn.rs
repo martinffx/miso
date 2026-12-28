@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use super::decider::Decided;
 use super::event::{SessionEvent, SessionField};
+use super::piped_text::PipedText;
 use super::tool_item::ToolItem;
 use super::{Item, Session, TurnHeader, TurnId, end_time_after};
 use std::collections::HashSet;
@@ -72,6 +73,8 @@ pub struct UserItem {
     pub(super) text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) skill_request: Option<SkillRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) piped: Option<PipedText>,
 }
 
 /// The status rules. A transition checks its status first and changes nothing when it refuses,
@@ -97,6 +100,7 @@ impl From<UserMessage> for UserItem {
         Self {
             text: message.content,
             skill_request: message.skill_request,
+            piped: message.piped,
         }
     }
 }
@@ -116,6 +120,7 @@ impl UserTurn {
                     Arc::new(UserItem {
                         text: (*text).to_string(),
                         skill_request: None,
+                        piped: None,
                     })
                 })
                 .collect(),
@@ -166,6 +171,7 @@ impl UserTurn {
         self.items.push_back(Arc::new(UserItem {
             text: text.to_string(),
             skill_request: None,
+            piped: None,
         }));
         self
     }
@@ -185,6 +191,11 @@ impl UserItem {
 
     pub fn skill_request(&self) -> Option<&SkillRequest> {
         self.skill_request.as_ref()
+    }
+
+    /// The Piped Text sent with this item, which no title, restoration or review shows.
+    pub fn piped(&self) -> Option<&PipedText> {
+        self.piped.as_ref()
     }
 }
 
@@ -218,6 +229,10 @@ pub struct SkillRequest {
 pub struct UserMessage {
     pub content: String,
     pub skill_request: Option<SkillRequest>,
+    /// Piped Text, in memory only: `UserMessage` is the payload of `Action::ToolResponse`, whose
+    /// wire form does not carry it.
+    #[serde(skip)]
+    pub piped: Option<PipedText>,
 }
 
 impl UserMessage {
@@ -225,6 +240,7 @@ impl UserMessage {
         Self {
             content: content.into(),
             skill_request: Some(skill_request),
+            piped: None,
         }
     }
 
@@ -232,6 +248,7 @@ impl UserMessage {
         Self {
             content: content.into(),
             skill_request: None,
+            piped: None,
         }
     }
 }
@@ -273,10 +290,7 @@ impl Session {
             id,
             started_at: now,
             ended_at: now,
-            items: imbl::Vector::unit(Arc::new(UserItem {
-                skill_request: message.skill_request,
-                text: message.content,
-            })),
+            items: imbl::Vector::unit(Arc::new(UserItem::from(message))),
             tool_items: imbl::Vector::new(),
             status: UserTurnStatus::Pending,
         };
@@ -303,10 +317,7 @@ impl Session {
                 )
             })?
             .clone();
-        user.items.push_back(Arc::new(UserItem {
-            skill_request: message.skill_request,
-            text: message.content,
-        }));
+        user.items.push_back(Arc::new(UserItem::from(message)));
         user.ended_at = end_time_after(user.started_at);
         Ok(Decided::new((), vec![user_header(self, user)]))
     }

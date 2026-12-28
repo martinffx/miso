@@ -22,6 +22,7 @@ pub mod event;
 mod executing;
 mod live;
 mod note;
+mod piped_text;
 mod recovery_deciders;
 mod rejection;
 mod session_deciders;
@@ -46,6 +47,7 @@ pub use durable::RawSession;
 pub use error::SessionValidationError;
 pub use note::normalize_note;
 pub use note::{ApprovalNote, NoteError};
+pub use piped_text::{PipedText, PipedTextError};
 
 pub use decider::apply_decider;
 #[cfg(any(test, feature = "test-support"))]

@@ -153,7 +153,7 @@ pub enum Action {
     /// Answer a tool or assistant user-input request explicitly.
     ToolResponse {
         tool_item_id: ItemId,
-        response: UserMessage,
+        response: Box<UserMessage>,
     },
     /// Decide one waiting call: approving starts it, denying settles it.
     ToolApproval {
@@ -341,7 +341,7 @@ mod tests {
             },
             Action::ToolResponse {
                 tool_item_id: Uuid::nil(),
-                response: UserMessage::new("hello"),
+                response: Box::new(UserMessage::new("hello")),
             }
         );
     }
@@ -350,7 +350,7 @@ mod tests {
     fn tool_response_command_carries_target_tool_item_id() {
         let command = Action::ToolResponse {
             tool_item_id: Uuid::nil(),
-            response: UserMessage::new("hello"),
+            response: Box::new(UserMessage::new("hello")),
         };
 
         let Action::ToolResponse {
@@ -517,7 +517,7 @@ mod wire_tests {
             },
             Action::ToolResponse {
                 tool_item_id: Uuid::new_v4(),
-                response: UserMessage::new("yes"),
+                response: Box::new(UserMessage::new("yes")),
             },
             Action::ToolApproval {
                 tool_item_id: Uuid::new_v4(),

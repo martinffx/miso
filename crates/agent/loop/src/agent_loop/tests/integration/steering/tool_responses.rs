@@ -28,7 +28,7 @@ async fn tool_response_completes_the_matching_tool_item_output() {
     cmd_tx
         .send(Action::ToolResponse {
             tool_item_id,
-            response: UserMessage::new("approved"),
+            response: Box::new(UserMessage::new("approved")),
         })
         .unwrap();
 
@@ -102,7 +102,7 @@ async fn tool_response_rejects_unknown_tool_item_ids() {
     cmd_tx
         .send(Action::ToolResponse {
             tool_item_id: Uuid::new_v4(),
-            response: UserMessage::new("approved"),
+            response: Box::new(UserMessage::new("approved")),
         })
         .unwrap();
 
@@ -131,7 +131,7 @@ async fn tool_response_rejects_terminal_tool_items() {
     cmd_tx
         .send(Action::ToolResponse {
             tool_item_id,
-            response: UserMessage::new("approved"),
+            response: Box::new(UserMessage::new("approved")),
         })
         .unwrap();
 
@@ -160,7 +160,7 @@ async fn tool_response_rejects_running_tool_items() {
     cmd_tx
         .send(Action::ToolResponse {
             tool_item_id,
-            response: UserMessage::new("approved"),
+            response: Box::new(UserMessage::new("approved")),
         })
         .unwrap();
 

@@ -213,6 +213,10 @@ _Avoid_: Previous session when the durable source relationship matters.
 The summary carried forward from a Parent Session into a compacted child Session.
 _Avoid_: System context, transcript.
 
+**Piped Text**:
+Literal text sent with a prompt, never read for commands, Skills or File References.
+_Avoid_: Stdin, attachment, pasted input.
+
 ## Diagrams
 
 ### Architecture
