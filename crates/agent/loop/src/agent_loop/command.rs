@@ -183,7 +183,7 @@ pub(super) async fn dispatch_command<P: Provider>(
             response,
         } => {
             if let Err(err) = live.change(|draft| {
-                draft.apply_decider(|s| s.complete_tool_item(tool_item_id, response))
+                draft.apply_decider(|s| s.complete_tool_item(tool_item_id, *response))
             }) {
                 send_error(live, AgentError::from(err));
                 live.record_rejection(Rejection::NotWaiting);

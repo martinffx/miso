@@ -155,7 +155,7 @@ async fn a_tool_response_during_a_turn_is_rejected_as_not_idle() {
     provider_called(&s).await;
     let action = Action::ToolResponse {
         tool_item_id: uuid::Uuid::new_v4(),
-        response: UserMessage::new("answer"),
+        response: Box::new(UserMessage::new("answer")),
     };
     assert_eq!(
         replied(&s.harness, action).await,
@@ -168,7 +168,7 @@ async fn a_tool_response_for_no_waiting_call_is_rejected() {
     let harness = plain_root();
     let action = Action::ToolResponse {
         tool_item_id: uuid::Uuid::new_v4(),
-        response: UserMessage::new("answer"),
+        response: Box::new(UserMessage::new("answer")),
     };
     assert_eq!(
         replied(&harness, action).await,

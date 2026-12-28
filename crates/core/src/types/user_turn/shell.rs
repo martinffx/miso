@@ -80,6 +80,7 @@ impl Session {
             items: imbl::Vector::unit(Arc::new(UserItem {
                 text: format!("!{command}"),
                 skill_request: None,
+                piped: None,
             })),
             tool_items: imbl::Vector::new(),
             status: UserTurnStatus::Materializing,
