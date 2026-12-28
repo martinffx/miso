@@ -229,8 +229,7 @@
           "name": "Show a note in the TUI where a prompt had piped text",
           "depends_on": ["T3"],
           "inputs": [
-            "project_user_blocks in crates/ui/components/src/projection/item.rs",
-            "The design names miso-ui-views, but this block is built in miso-ui-components"
+            "project_user_blocks in crates/ui/components/src/projection/item.rs"
           ],
           "description": "Show one line on a User Turn that had piped text. It never shows the contents.",
           "files": {
@@ -313,7 +312,7 @@
             "docs/adr/0015-agent-daemon-and-client-protocol.md",
             "Shell commands and claude lead their own process groups and are killed only when dropped"
           ],
-          "description": "Share the Host and registry setup with run_foreground, and serve one end of a UnixStream pair with no Instance Lock and no socket. On shutdown, tell any live root to stop, wait up to 5 seconds for it to close, end the runtime so shell commands and claude are dropped and killed, then stop MCP servers. A fast exit takes the same path with a much shorter wait. If the wait runs out, report that the Session may not be fully saved. Amend ADR-0015 to allow in-process hosting for -p only.",
+          "description": "Share the Host and registry setup with run_foreground, and serve one end of a UnixStream pair with no Instance Lock and no socket. On shutdown, tell any live root to stop, wait up to 5 seconds for it to close, end the runtime so shell commands and claude are dropped and killed, then stop MCP servers. A fast exit takes the same path with a much shorter wait. If the wait runs out, report that the Session may not be fully saved. Amend ADR-0015 to allow in-process hosting for -p only. Update the Daemon entry in the root CONTEXT.md: a `miso -p` run with no Daemon hosts its own Live Session.",
           "files": {
             "reuse": [
               "crates/daemon/server/src/server.rs",
@@ -327,7 +326,8 @@
               "crates/daemon/server/src/lib.rs",
               "crates/daemon/server/src/process.rs",
               "crates/daemon/server/src/sessions.rs",
-              "docs/adr/0015-agent-daemon-and-client-protocol.md"
+              "docs/adr/0015-agent-daemon-and-client-protocol.md",
+              "CONTEXT.md"
             ],
             "delete": []
           },
@@ -415,19 +415,33 @@
             "miso-client Follow and the split Client",
             "Scripted Daemon harness in crates/daemon/acp/src/tests/harness"
           ],
-          "description": "A blocking loop on one channel. Check on the Snapshot that the Session is not busy, submit, follow until the prompt settles, acknowledge the restorations that hold only its own input, then print the answer and the resume line. A busy Session, including one with a queued prompt left by a failed call, submits nothing and names `miso --resume <uuid>`. Without piped text it sends SubmitComposer. If an older Daemon refuses SubmitPiped, tell the user to run /restart. A failure prints its reason on stderr and nothing on stdout.",
+          "description": "A blocking loop on one channel. Check on the Snapshot that the Session is not busy, submit, follow until the prompt settles, acknowledge the restorations that hold only its own input, then print the answer and the resume line. A busy Session, including one with a queued prompt left by a failed call, submits nothing and names `miso --resume <uuid>`. Without piped text it sends SubmitComposer. If an older Daemon refuses SubmitPiped, tell the user to run /restart. A failure prints its reason on stderr and nothing on stdout. Follow gains begin, retry, cancelling, acknowledgeable, running_ours, settle and a read-only ours, each reading its own root, and split goes; miso-acp moves to them with no behaviour change. settle still takes the Subagent check, given the Replicas, because T10 leaves out Subagents already unfinished when the prompt is taken up.",
           "files": {
-            "reuse": ["crates/daemon/client/src/follow.rs"],
+            "reuse": [],
             "create": [
               "crates/daemon/print/src/run.rs",
               "crates/daemon/print/src/tests.rs",
               "crates/daemon/print/src/tests/harness.rs"
             ],
-            "modify": ["crates/daemon/print/src/lib.rs", "crates/daemon/print/Cargo.toml"],
+            "modify": [
+              "crates/daemon/print/src/lib.rs",
+              "crates/daemon/print/Cargo.toml",
+              "crates/daemon/client/src/follow.rs",
+              "crates/daemon/client/src/follow/prompt.rs",
+              "crates/daemon/client/src/follow/tests.rs",
+              "crates/daemon/acp/src/thread.rs",
+              "crates/daemon/acp/src/thread/editor.rs"
+            ],
             "delete": []
           },
           "new_abstractions": [],
-          "grown_modules": [],
+          "grown_modules": [
+            {
+              "module": "crates/daemon/client/src/follow.rs",
+              "gains": "The prompt calls that read the root",
+              "why_here": "It holds the root and the prompts, so no Client can pass another Session"
+            }
+          ],
           "validation": {
             "tests": [
               "Success prints only the answer on stdout and ends stderr with the resume line",
@@ -438,7 +452,8 @@
               "An older Daemon that refuses SubmitPiped gives the /restart message"
             ],
             "acceptance": [
-              "Tests drive a scripted Daemon and assert on stdout, stderr, sent requests and the result"
+              "Tests drive a scripted Daemon and assert on stdout, stderr, sent requests and the result",
+              "No Client passes a root Session to a prompt call, and miso-acp's tests pass with unchanged assertions"
             ]
           }
         },
@@ -450,7 +465,7 @@
             "US-4 in design.md",
             "Approved plan decision 1, which replaces the design's rule for a race after the busy check and its wait for an attached TUI's plan review"
           ],
-          "description": "Deny each waiting approval once, with a note that nobody is available to approve, and decline questions. Leave calls under Auto Approval review alone. Everything the root runs belongs to this run from when its prompt is taken up until an Assistant Turn starts only from other people's User Turns, so a turn that follows a Subagent's result still belongs to it. At a takeover, or when a plan review waits in an attached TUI, fail with the `miso --resume <uuid>` line and leave the work running. Subagents already unfinished when the prompt is taken up do not belong to this run.",
+          "description": "Deny each waiting approval once, with a note that nobody is available to approve, and decline questions. Leave calls under Auto Approval review alone. Everything the root runs belongs to this run from when its prompt is taken up until an Assistant Turn starts only from other people's User Turns, so a turn that follows a Subagent's result still belongs to it. Before the prompt is taken up, any Assistant Turn that starts without it is a takeover too, whether another Client's User Turn or an older Subagent's result started it; the prompt stays queued, and stderr says that it will still run in that Session and should not be sent again. At a takeover, or when a plan review waits in an attached TUI, fail with the `miso --resume <uuid>` line and leave the work running. Subagents already unfinished when the prompt is taken up do not belong to this run.",
           "files": {
             "reuse": ["crates/daemon/client/src/follow/waiting.rs"],
             "create": [],
@@ -468,6 +483,8 @@
               "A call under Auto Approval review is not denied",
               "Another Client's prompt that joins the same turn does not end the run",
               "A takeover fails, decides none of the other Client's calls and sends no Cancel",
+              "A turn another Client starts before this prompt is taken up is a takeover: the run fails, stderr says the prompt is still queued, and no decision or Cancel is sent",
+              "A turn an older Subagent's result starts before this prompt is taken up is a takeover",
               "A pending plan review fails with the resume line"
             ],
             "acceptance": ["No Session state leaves the run waiting for a person"]
@@ -548,7 +565,7 @@
             "Known limits in design.md",
             "Approved plan decision 2: an answer cut off by the token limit still exits 0 and is a Known Limit"
           ],
-          "description": "Document usage, exit codes, `< /dev/null` and the known limits. Include that an answer cut off by the token limit exits 0, and that --continue is refused after a failed call until the queued prompt is finished or cleared in the TUI. Add miso-print to the crate maps.",
+          "description": "Document usage, exit codes, `< /dev/null` and the known limits. Include that an answer cut off by the token limit exits 0, and that after a model call that failed before it started, --continue is refused until the queued prompt is finished or cleared in the TUI. Add miso-print to the crate maps.",
           "files": {
             "reuse": [],
             "create": [],

@@ -108,7 +108,7 @@ src/main.rs: reads the prompt and stdin, picks a connection, maps the exit code
 - **In-process hosting.** It takes no Instance Lock and opens no socket, so nothing else can attach.
 - **Shutdown in process.** Disconnect, wait up to 5 seconds for the Session to close and save, then stop MCP servers.
 - **Busy check.** Made on the Snapshot, before anything is submitted. A Session whose queued or cut-off turn restarts on opening counts as busy. The error names `miso --resume <uuid>`, so the user can finish that work in the TUI.
-- **Race after the busy check.** Everything the root runs belongs to this run from when its prompt is taken up until an Assistant Turn starts only from other people's User Turns. Subagents already unfinished when the prompt is taken up do not belong to it. At such a takeover, `-p` decides none of the other Client's calls, fails with the `miso --resume <uuid>` line and leaves the work running.
+- **Race after the busy check.** Everything the root runs belongs to this run from when its prompt is taken up until an Assistant Turn starts only from other people's User Turns, which is a takeover. A turn that takes up this prompt together with other people's belongs to this run. Before the prompt is taken up, any Assistant Turn that starts without it is a takeover too, whether another Client's User Turn or an older Subagent's result started it. Subagents already unfinished when the prompt is taken up do not belong to this run. At a takeover, `-p` decides none of the other work's calls, sends no Cancel, fails with the `miso --resume <uuid>` line and leaves the work running. A prompt not yet taken up stays queued and runs later in that Session, because the Protocol cannot withdraw it alone. stderr says so, so that the user does not send it again.
 - **Denials** carry a note that nobody is available to approve, so the model does not read them as an objection.
 - **Lag.** If `-p` falls behind while connected, it attaches again for a fresh Snapshot, as `miso acp` does.
 - **Lost Daemon.** The run fails. It does not reconnect or resend.
@@ -123,7 +123,7 @@ src/main.rs: reads the prompt and stdin, picks a connection, maps the exit code
 | `miso-core` `protocol.rs`, `types/user_turn.rs`, `projection.rs` | The new Action, the User Item field, sending it to the model |
 | `miso-agent` `agent_loop/submission.rs`, `agent_loop/command.rs` | Accepting the new Action and refusing built-ins |
 | `miso-daemon` `process.rs` | Host setup shared with `hosted` |
-| `miso-ui-views` | A one-line note where a prompt had piped text |
+| `miso-ui-components` | A one-line note where a prompt had piped text |
 
 `miso-acp` shrinks.
 
@@ -131,7 +131,7 @@ src/main.rs: reads the prompt and stdin, picks a connection, maps the exit code
 
 ### Command line
 
-`miso -p <PROMPT>` (long form `--print`), alone or with `--yolo` and either `--continue` or `--resume <uuid>`. It is rejected with subcommands. A prompt is always required, so piped text alone is an error. Stdin is read to its end whenever it is not a terminal.
+`miso -p <PROMPT>` (long form `--print`), alone or with `--yolo` and either `--continue` or `--resume <uuid>`. It is rejected with subcommands. A prompt is always required, so piped text alone is an error. Whenever stdin is not a terminal, it is read to its end or until it exceeds 256 KiB, which is an error.
 
 | Exit code | When |
 |---|---|
@@ -175,6 +175,7 @@ miso --resume 123e4567-e89b-12d3-a456-426614174000
 
 - The answer appears all at once, because `-p` cannot tell which text is final until the run ends.
 - An answer cut off by the token limit still exits 0.
+- If other work starts in the Session before the prompt is taken up, the run fails but the prompt stays queued there and runs later.
 - There is no timeout. A hung model call waits until Ctrl-C.
 - Stdin left open with nothing sent makes `-p` wait. `< /dev/null` avoids it.
 - With a Daemon running, its environment decides `MISO_MODEL` and API keys. Without one, the current shell's does.
@@ -195,7 +196,7 @@ Four PRs, in order:
 3. Add in-process hosting, and connecting without launching.
 4. Add `miso-print` and the `-p` flag, with the docs.
 
-**Documentation:** amend ADR-0015 (PR 3). Update the root `CONTEXT.md` with Piped Text (PR 2). Update `README.md`, `docs/usage.md`, the crate map in `AGENTS.md` and the `miso-development` skill (PR 4).
+**Documentation:** amend ADR-0015, and say in the root `CONTEXT.md` that a `miso -p` run with no Daemon hosts its own Live Session (PR 3). Update the root `CONTEXT.md` with Piped Text (PR 2). Update `README.md`, `docs/usage.md`, the crate map in `AGENTS.md` and the `miso-development` skill (PR 4).
 
 ## Verification
 
