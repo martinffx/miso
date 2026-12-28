@@ -178,7 +178,7 @@ fn a_reasoning_turn_replans_the_stream_at_most_four_times_a_second() {
     model.publish(session);
     model.prepare_frame();
 
-    // About a second of frames (62 x 16 ms = 992 ms).
+    // About a second, in 16 ms steps (62 x 16 ms = 992 ms).
     let mut plans = vec![Arc::as_ptr(&model.stream.borrow().live_tail().rendered)];
     for _ in 0..62 {
         clock.advance(Duration::from_millis(16));

@@ -452,3 +452,36 @@ fn history_inserted_with_one_row_above_the_live_area_does_not_scroll_the_live_ar
 
     assert_eq!(replay(11, 2, &ops), Ok(()));
 }
+
+/// The frame clock holds crossterm's reader while frames are drawn, so asking where the cursor
+/// is would wait for it.
+#[test]
+fn a_viewport_that_grows_shrinks_and_moves_redraws_without_asking_for_the_cursor() {
+    const NO_CURSOR: Screen = Screen {
+        size: fixed_size,
+        cursor: || Err(io::Error::other("the cursor was asked for")),
+    };
+    let numbered = |count: u16| -> Vec<String> {
+        (0..count)
+            .map(|line| format!("history {line:02}"))
+            .collect()
+    };
+    let mut replay = Replay::new(3);
+    replay.terminal = RealmTerminal::over(open_pipe, NO_CURSOR, Rect::new(0, 7, WIDTH, 3)).unwrap();
+    replay.draw_main(3);
+
+    replay.draw_main(6);
+    assert_eq!(replay.live_top(), Some(4), "grown, so moved up");
+    replay.assert_history(6, &numbered(12));
+
+    replay.draw_main(2);
+    assert_eq!(replay.live_top(), Some(4));
+    replay.assert_history(2, &numbered(12));
+
+    replay.history(&["pushed"]);
+    replay.draw_main(2);
+    assert_eq!(replay.live_top(), Some(5), "history moved it down");
+    let mut expected = numbered(12);
+    expected.push("pushed".to_string());
+    replay.assert_history(2, &expected);
+}

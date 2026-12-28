@@ -8,7 +8,8 @@ use inline::{
     initial_viewport_area, insert_history_lines, next_viewport_area,
     scroll_rows_for_viewport_growth, stale_rows_after_shrink,
 };
-use screen_backend::{Screen, ScreenBackend};
+pub(super) use screen_backend::Screen;
+use screen_backend::ScreenBackend;
 
 use super::herdr_status::{self, ProgramStatus};
 use miso_ui_store::ui::DisplayMode;
@@ -227,7 +228,7 @@ impl<W: Write> RealmTerminal<W> {
 
     /// Takes the alternate screen for the whole run, leaving raw mode to the caller. A step that
     /// fails drops the terminal, so what was done before it is undone.
-    fn fullscreen(open: fn() -> W, screen: Screen, keyboard: bool) -> io::Result<Self> {
+    pub(super) fn fullscreen(open: fn() -> W, screen: Screen, keyboard: bool) -> io::Result<Self> {
         let (width, height) = (screen.size)().unwrap_or((80, 24));
         let viewport_area = Rect::new(0, 0, width, height);
         let mut this = Self {
@@ -342,7 +343,6 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
             self.terminal
                 .resize(self.viewport_area)
                 .map_err(|err| io::Error::other(err.to_string()))?;
-            self.terminal.clear()?;
         }
         self.last_height = height;
         self.terminal.draw(render)?;

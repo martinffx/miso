@@ -10,7 +10,7 @@ use ratatui::layout::{Position, Size};
 
 /// What the backend reads back from the screen it draws on.
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Screen {
+pub(in crate::realm) struct Screen {
     /// Width and height in cells.
     pub size: fn() -> io::Result<(u16, u16)>,
     /// Column and row of the cursor.
