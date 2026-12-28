@@ -8,7 +8,7 @@ use miso_ui_store::test_support::{child_with_outcome, publish_child};
 use miso_ui_store::ui::CopyId;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tuirealm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 const DOWN: MouseEventKind = MouseEventKind::Down(MouseButton::Left);
@@ -97,24 +97,31 @@ fn click(viewer: &mut Viewer, row: u16, column: u16) {
 }
 
 #[test]
-fn each_section_replaces_its_summary_in_place_and_closing_at_the_end_follows_again() {
+fn clicking_the_same_label_twice_holds_the_header_then_resumes_following() {
     for before in [0, 40] {
         for (line, first, other) in [
-            ("+ Thought", "my plan", "4 tools called"),
-            ("4 tools called", "read(file.rs)", "+ Thought"),
+            ("Thought", "my plan", "▸ 4 tools called"),
+            ("4 tools called", "read(file.rs)", "▸ Thought"),
         ] {
             let mut viewer = root(Verbosity::Quiet, before);
+            let start = Instant::now();
+            let now = Arc::new(std::sync::Mutex::new(start));
+            let clock = now.clone();
+            viewer.transcript = Transcript::new(viewer.agent.clone(), viewer.ui.clone())
+                .with_clock(Arc::new(move || *clock.lock().unwrap()));
             let closed = viewer.body(18);
             let row = row_of(&closed, line);
-            click(&mut viewer, row, 2);
+            assert!(closed[usize::from(row)].starts_with('▸'), "{closed:?}");
+            click(&mut viewer, row, 6);
             let opened = viewer.body(18);
-            assert_eq!(row_of(&opened, first), row);
-            assert!(opened[usize::from(row)].starts_with('−'), "{opened:?}");
-            assert!(!shows(&opened, line), "{opened:?}");
+            assert_eq!(row_of(&opened, line), row);
+            assert!(opened[usize::from(row)].starts_with('▾'), "{opened:?}");
+            assert!(row_of(&opened, first) > row, "{opened:?}");
             assert!(shows(&opened, other), "{opened:?}");
             assert_eq!(viewer.body(18), opened);
             assert!(shows(&opened, "Back to bottom"), "{opened:?}");
-            click(&mut viewer, row, 0);
+            *now.lock().unwrap() = start + Duration::from_millis(400);
+            click(&mut viewer, row, 6);
             viewer.body(18);
             assert_eq!(viewer.body(18), closed);
             assert_eq!(position(&viewer), Position::Latest);
@@ -136,9 +143,19 @@ fn quiet_sections_and_repeated_calls_toggle_independently() {
         2
     );
     assert!(!shows(&calls, "my plan"));
+    assert!(shows(&calls, "▾ 4 tools called") && shows(&calls, "▸ Thought"));
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|row| row.contains("shell(false)"))
+            .count(),
+        1
+    );
+    assert!(shows(&calls, "▸ read(file.rs)"));
     let first = row_of(&calls, "read(file.rs)");
     click(&mut viewer, first, 3);
     let opened = viewer.body(28);
+    assert!(shows(&opened, "▾ read(file.rs)"));
     assert!(shows(&opened, "first result"));
     assert!(!shows(&opened, "last result"));
     for inert in ["first result", "todo"] {
@@ -155,15 +172,19 @@ fn quiet_sections_and_repeated_calls_toggle_independently() {
     click(&mut viewer, first, 1);
     let last = viewer.body(28);
     assert!(shows(&last, "last result") && !shows(&last, "first result"));
-    click(&mut viewer, row_of(&last, "+ Thought"), 2);
+    click(&mut viewer, row_of(&last, "▸ Thought"), 2);
     let together = viewer.body(28);
     assert!(shows(&together, "my plan") && shows(&together, "last result"));
-    click(&mut viewer, row_of(&together, "read(file.rs)"), 0);
+    assert!(shows(&together, "▾ Thought"));
+    click(&mut viewer, row_of(&together, "my plan"), 0);
+    assert_eq!(viewer.body(28), together);
+    click(&mut viewer, row_of(&together, "4 tools called"), 8);
     let thought = viewer.body(28);
-    assert!(shows(&thought, "my plan") && shows(&thought, "4 tools called"));
+    assert!(shows(&thought, "my plan") && shows(&thought, "▸ 4 tools called"));
+    assert!(!shows(&thought, "read(file.rs)"));
     click(&mut viewer, row_of(&thought, "tools called"), 2);
     assert_eq!(viewer.body(28), together);
-    click(&mut viewer, row_of(&together, "my plan"), 0);
+    click(&mut viewer, row_of(&together, "▾ Thought"), 8);
     assert_eq!(viewer.body(28), last);
 }
 
@@ -333,6 +354,7 @@ fn a_drag_copies_and_two_clicks_toggle_once_and_copy_a_word() {
         .with_clipboard(Shared::new(Some(Box::new(copies.clone()))));
     let closed = viewer.body(20);
     let row = row_of(&closed, "×2");
+    assert!(shows(&closed, "▸ read(file.rs)"));
     mouse(&mut viewer, DOWN, row, 2);
     mouse(&mut viewer, MouseEventKind::Drag(MouseButton::Left), row, 6);
     mouse(&mut viewer, UP, row, 6);
@@ -406,6 +428,7 @@ fn a_scrollback_child_ignores_clicks() {
     );
     viewer.open(child.id());
     let closed = viewer.body(18);
+    assert!(!shows(&closed, "▸") && !shows(&closed, "▾"), "{closed:?}");
     click(&mut viewer, row_of(&closed, "×2"), 3);
     assert_eq!(viewer.body(18), closed);
     assert_eq!(position(&viewer), Position::Latest);

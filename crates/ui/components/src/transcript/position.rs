@@ -83,15 +83,8 @@ impl TranscriptLayout {
         (index, (row - top).checked_sub(gap))
     }
 
-    /// The detail toggled by a cell in the viewport. A summary includes all its
-    /// wrapped rows. Only the first cell of the first open card folds the section.
-    pub fn target_at(
-        &self,
-        position: Position,
-        height: u16,
-        row: u16,
-        column: u16,
-    ) -> Option<Opened> {
+    /// A header toggles across its whole row, including wrapped summaries.
+    pub fn target_at(&self, position: Position, height: u16, row: u16) -> Option<Opened> {
         if row >= height {
             return None;
         }
@@ -100,7 +93,7 @@ impl TranscriptLayout {
             return None;
         }
         let (index, within) = self.locate(row);
-        self.entries[index].entry.items.target_at(within?, column)
+        self.entries[index].entry.items.target_at(within?)
     }
 
     /// Pin the top as drawn, even when the view follows or a resize clamped an old anchor.
@@ -324,8 +317,6 @@ impl TranscriptLayout {
             }),
             EntryKey::WorkGroup { turn, first } => self.entries.iter().position(|placed| {
                 placed.entry.key == EntryKey::Turn { turn, item: Some(first) }
-                    || matches!(&placed.entry.items, BlockItems::Expanded { section, .. } if section.first() == first
-                        && matches!(placed.entry.key, EntryKey::Turn { turn: of, .. } if of == turn))
             }),
             _ => None,
         }

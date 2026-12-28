@@ -297,7 +297,7 @@ impl Transcript {
                         .last_click
                         .is_some_and(|click| click.count == 1 && click.cell == (row, column))
                 {
-                    self.toggle_detail(row, column);
+                    self.toggle_detail(row);
                 }
                 return;
             }
@@ -311,7 +311,7 @@ impl Transcript {
         self.copy_selection();
     }
 
-    fn toggle_detail(&mut self, row: u16, column: u16) {
+    fn toggle_detail(&mut self, row: u16) {
         let Some(drawn) = self.drawn_view().cloned() else {
             return;
         };
@@ -326,12 +326,7 @@ impl Transcript {
         let Some(layout) = pane.cache.laid_out() else {
             return;
         };
-        let Some(target) = layout.target_at(
-            position,
-            drawn.height,
-            row - drawn.pointer.y,
-            column - drawn.pointer.x,
-        ) else {
+        let Some(target) = layout.target_at(position, drawn.height, row - drawn.pointer.y) else {
             return;
         };
         let opened = Arc::make_mut(&mut pane.opened[drawn.props.verbosity as usize]);

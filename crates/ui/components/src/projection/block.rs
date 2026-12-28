@@ -268,13 +268,8 @@ pub(super) struct ProjectedAssistantBlock {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Work {
-    Thinking {
-        since: Option<SystemTime>,
-    },
-    Thought {
-        elapsed: Option<Duration>,
-        empty: bool,
-    },
+    Thinking { since: Option<SystemTime> },
+    Thought { elapsed: Option<Duration> },
     Call(ToolItemStatus),
 }
 

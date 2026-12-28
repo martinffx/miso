@@ -405,6 +405,10 @@ fn find_only_counts_output_after_the_group_and_call_are_open() {
     assert_eq!(search(&mut harness), "no matches");
     verbosity::click(&mut harness, "read(a.rs)");
     assert_eq!(search(&mut harness), "1/1");
+    verbosity::click(&mut harness, "▾ 1 tool called");
+    assert_eq!(search(&mut harness), "no matches");
+    verbosity::click(&mut harness, "tool called");
+    assert_eq!(search(&mut harness), "1/1");
 }
 
 #[test]

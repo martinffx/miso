@@ -50,7 +50,14 @@ pub(super) fn block_lines(
 ) -> Vec<LogicalLine> {
     match block {
         RenderBlock::UserBlock(user) => user_block_lines(user, theme),
-        RenderBlock::ItemCard(card) => item_card_lines(card, theme, width, verbosity),
+        RenderBlock::ItemCard(card) => {
+            // Only cards inside an open Work Group get the extra indent.
+            let level = match verbosity {
+                Verbosity::Quiet => Verbosity::Normal,
+                other => other,
+            };
+            item_card_lines(card, theme, width, level, None)
+        }
         RenderBlock::AnswerBlock(answer) => answer_block_lines(answer, theme),
     }
 }
@@ -107,18 +114,20 @@ pub(super) fn hides_detail(card: &ItemCard) -> bool {
     matches!(card.repeat, Repeat::Last { .. }) || (!card.body_in_normal && !card.body.is_empty())
 }
 
-fn item_card_lines(
+pub(super) fn item_card_lines(
     card: &ItemCard,
     theme: &UiTheme,
     width: u16,
     verbosity: Verbosity,
+    disclosure: Option<bool>,
 ) -> Vec<LogicalLine> {
+    let nested = verbosity == Verbosity::Quiet;
     if card.kind == ItemKind::Thinking {
-        return thinking_card_lines(card, theme);
+        return thinking_card_lines(card, theme, nested);
     }
 
     // Only verbose draws every card of a run.
-    let verbose = verbosity == Verbosity::Verbose;
+    let verbose = verbosity == Verbosity::Verbose || disclosure == Some(true);
     let (tone, run_count) = match (&card.repeat, verbose) {
         (Repeat::Folded, false) => return Vec::new(),
         (Repeat::Last { count, tone }, false) => (Some(*tone), Some(*count)),
@@ -133,11 +142,19 @@ fn item_card_lines(
     let marker_style = tone
         .map(|tone| badge_style(tone, theme))
         .unwrap_or(theme.item_card_prefix);
-    let glyph = match card.marker {
-        CardMarker::Item => "⏺",
-        CardMarker::User => ">",
+    let glyph = match disclosure {
+        Some(true) => "▾",
+        Some(false) => "▸",
+        None => match card.marker {
+            CardMarker::Item => "⏺",
+            CardMarker::User => ">",
+        },
     };
-    let gutter = vec![Span::styled(glyph, marker_style), Span::raw(" ")];
+    let mut gutter = Vec::new();
+    if nested {
+        gutter.push(Span::raw("  "));
+    }
+    gutter.extend([Span::styled(glyph, marker_style), Span::raw(" ")]);
     let mut header = vec![Span::styled(
         sanitize_terminal_text(&card.title),
         item_kind_style(card.kind, theme),
@@ -154,19 +171,22 @@ fn item_card_lines(
     lines.push(fitted_line(gutter, header));
 
     if let Some(tail) = &card.tail {
-        lines.extend(shell_tail_lines(tail, theme, width));
+        lines.extend(shell_tail_lines(tail, theme, width, nested));
     }
 
     if !verbose && !card.body_in_normal {
         return lines;
     }
 
-    let (body_lines, hidden_line_count) = item_card_body_lines(card, theme);
+    let (body_lines, hidden_line_count) = item_card_body_lines(card, theme, nested);
     lines.extend(body_lines);
 
     if hidden_line_count > 0 {
         lines.push(fitted_line(
-            vec![Span::styled("    ", theme.muted)],
+            vec![Span::styled(
+                if nested { "      " } else { "    " },
+                theme.muted,
+            )],
             vec![Span::styled(
                 format!("... {hidden_line_count} lines hidden"),
                 theme.muted,
@@ -186,9 +206,17 @@ fn item_card_lines(
 /// ```
 ///
 /// The timer follows the last row, which stands alone as `⎿  (14s)` while there is no output.
-fn shell_tail_lines(tail: &ShellTail, theme: &UiTheme, width: u16) -> Vec<LogicalLine> {
-    const FIRST: &str = "  ⎿  ";
-    const REST: &str = "     ";
+fn shell_tail_lines(
+    tail: &ShellTail,
+    theme: &UiTheme,
+    width: u16,
+    nested: bool,
+) -> Vec<LogicalLine> {
+    let (first, rest) = if nested {
+        ("    ⎿  ", "       ")
+    } else {
+        ("  ⎿  ", "     ")
+    };
     let timer = tail
         .elapsed_secs
         .map(|secs| format!("({})", crate::thinking_indicator::format_duration(secs)));
@@ -205,7 +233,7 @@ fn shell_tail_lines(tail: &ShellTail, theme: &UiTheme, width: u16) -> Vec<Logica
             .iter()
             .map(|line| (sanitize_terminal_text(line), theme.pre_text)),
     );
-    let room = content_width(usize::from(width), display_width(FIRST));
+    let room = content_width(usize::from(width), display_width(first));
     let mut lines = Vec::with_capacity(rows.len().max(1));
     if rows.is_empty() {
         if timer.is_none() {
@@ -215,7 +243,7 @@ fn shell_tail_lines(tail: &ShellTail, theme: &UiTheme, width: u16) -> Vec<Logica
     }
     let last = rows.len() - 1;
     for (index, (text, style)) in rows.into_iter().enumerate() {
-        let prefix = if index == 0 { FIRST } else { REST };
+        let prefix = if index == 0 { first } else { rest };
         let mut spans = Vec::new();
         match (&timer, index == last) {
             (Some(timer), true) if text.is_empty() => {
@@ -238,12 +266,12 @@ fn shell_tail_lines(tail: &ShellTail, theme: &UiTheme, width: u16) -> Vec<Logica
     lines
 }
 
-fn thinking_card_lines(card: &ItemCard, theme: &UiTheme) -> Vec<LogicalLine> {
+fn thinking_card_lines(card: &ItemCard, theme: &UiTheme, nested: bool) -> Vec<LogicalLine> {
     text_lines(
         sanitize_terminal_text(&card.title)
             .split('\n')
             .map(|line| (line.to_string(), theme.thinking_accent)),
-        "",
+        if nested { "  " } else { "" },
         Wrap::Character,
         Fill::After(theme.thinking_accent),
     )
@@ -275,7 +303,11 @@ fn blank_line(style: Style, width: u16) -> RenderedLine {
     }
 }
 
-fn item_card_body_lines(card: &ItemCard, theme: &UiTheme) -> (Vec<LogicalLine>, usize) {
+fn item_card_body_lines(
+    card: &ItemCard,
+    theme: &UiTheme,
+    nested: bool,
+) -> (Vec<LogicalLine>, usize) {
     let mut lines = Vec::new();
     let mut remaining_logical_lines = 5;
     if card.kind == ItemKind::Question {
@@ -284,7 +316,12 @@ fn item_card_body_lines(card: &ItemCard, theme: &UiTheme) -> (Vec<LogicalLine>, 
     let mut hidden_logical_lines = 0;
 
     for block in &card.body {
-        let gutter = if lines.is_empty() { "  - " } else { "    " };
+        let gutter = match (nested, lines.is_empty()) {
+            (true, true) => "    - ",
+            (true, false) => "      ",
+            (false, true) => "  - ",
+            (false, false) => "    ",
+        };
         let (mut block_lines, used_logical_lines, total_logical_lines) =
             content_block_lines(block, theme, gutter, remaining_logical_lines);
         lines.append(&mut block_lines);

@@ -164,8 +164,7 @@ fn quitting_from_a_child_prints_the_groups_and_calls_opened_in_main() {
     assert!(harness.frame().contains("child answer"));
 
     let rows = printed(&mut harness).join("\n");
-    assert!(!rows.contains("1 tool called"), "{rows}");
-    assert_once_in_order(&rows, &["read(a.rs)", "hidden needle"]);
+    assert_once_in_order(&rows, &["▾ 1 tool called", "▾ read(a.rs)", "hidden needle"]);
     assert!(!rows.contains("child answer"), "{rows}");
 }
 

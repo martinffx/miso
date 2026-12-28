@@ -221,7 +221,9 @@ fn project_assistant_item_block(
             if !quiet && text.is_empty() && thinking.status() == ReasoningItemStatus::Completed {
                 return None;
             }
+            // Quiet draws the label, pulse and elapsed time once on the section header.
             let title = match thinking.status() {
+                _ if quiet => text,
                 ReasoningItemStatus::Running if text.is_empty() => {
                     crate::thinking_indicator::running_thinking_placeholder_title(thinking_tick)
                 }
@@ -247,7 +249,6 @@ fn project_assistant_item_block(
                             .started_at()
                             .zip(thinking.ended_at())
                             .and_then(|(start, end)| end.duration_since(start).ok()),
-                        empty: text.is_empty(),
                     },
                 }),
                 block: RenderBlock::ItemCard(ItemCard {

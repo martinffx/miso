@@ -268,12 +268,6 @@ pub(crate) enum BlockItems {
         /// The header that would be drawn with this call closed.
         owner: ItemId,
     },
-    /// The first expanded card carries the section switch in its gutter.
-    Expanded {
-        section: Opened,
-        item: ItemId,
-        clickable: bool,
-    },
     WorkGroup {
         section: Opened,
         /// Members with a card in Normal or Verbose, including folded repeats.
@@ -282,32 +276,17 @@ pub(crate) enum BlockItems {
 }
 
 impl BlockItems {
-    pub(crate) fn target_at(&self, row: usize, column: u16) -> Option<Opened> {
-        match self {
-            Self::Expanded { section, .. } if row == 0 && column == 0 => Some(*section),
-            Self::WorkGroup { .. } => self.target(),
-            _ if row == 0 => self.target(),
-            _ => None,
+    pub(crate) fn target_at(&self, row: usize) -> Option<Opened> {
+        if row == 0 || matches!(self, Self::WorkGroup { .. }) {
+            self.target()
+        } else {
+            None
         }
-    }
-
-    /// Both switches on an expanded header affect whether this turn can be reused.
-    pub(crate) fn targets(&self) -> impl Iterator<Item = Opened> {
-        let section = match self {
-            Self::Expanded { section, .. } => Some(*section),
-            _ => None,
-        };
-        section.into_iter().chain(self.target())
     }
 
     pub(crate) fn target(&self) -> Option<Opened> {
         match self {
             Self::WorkGroup { section, cards } if !cards.is_empty() => Some(*section),
-            Self::Expanded {
-                item,
-                clickable: true,
-                ..
-            } => Some(Opened::Call(*item)),
             Self::Call { owner, .. } => Some(Opened::Call(*owner)),
             _ => None,
         }
@@ -335,22 +314,23 @@ pub(crate) fn turn_blocks(
     live_shell_output: &HashMap<ItemId, LiveOutput>,
     thinking_clock_secs: Option<i64>,
     code: &mut HighlightCache,
-    opened: &HashSet<Opened>,
+    opened: Option<&HashSet<Opened>>,
 ) -> Vec<TurnBlock> {
     match turn {
-        Turn::Assistant(assistant) if ctx.verbosity != Verbosity::Verbose => {
-            super::work_group::transcript_blocks(
-                assistant,
-                ctx,
-                live_shell_output,
-                thinking_clock_secs,
-                opened,
-                code,
-            )
-        }
         Turn::Assistant(assistant) => {
-            let markup = Markup::Markdown(code);
-            assistant_blocks(assistant, ctx, live_shell_output, markup)
+            if ctx.verbosity != Verbosity::Verbose
+                && let Some(opened) = opened
+            {
+                return super::work_group::transcript_blocks(
+                    assistant,
+                    ctx,
+                    live_shell_output,
+                    thinking_clock_secs,
+                    opened,
+                    code,
+                );
+            }
+            assistant_blocks(assistant, ctx, live_shell_output, Markup::Markdown(code))
                 .map(|assistant| assistant.block)
                 .collect()
         }
