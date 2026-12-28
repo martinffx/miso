@@ -19,21 +19,19 @@ const MAX_BYTES: usize = 64 * 1024;
 const MAX_LINES: usize = 10_000;
 // Some grammars take the square of a line's length, so not every line is parsed to its end. What
 // is parsed depends on the line alone, so a streamed block is coloured as a fresh one.
-/// The most parsed of the open line, which is parsed again on each update.
+/// The most parsed of the open line, which is parsed again on each update, and of a line with a
+/// run over `MAX_RUN`.
 ///
-/// shortcut: the rest of a longer one has one colour until it ends, resume the parser inside a line
-/// when a grammar library can.
+/// shortcut: the rest of the open line has one colour until it ends, resume the parser inside a
+/// line when a grammar library can.
 const MAX_OPEN: usize = 120;
-/// The longest line that is parsed to its end once it has ended.
+/// The most parsed of a line that has ended.
 ///
-/// shortcut: a longer one that opens a string, brace or comment can leave wrong colours below it,
-/// and the last line of an unclosed fence never ends; raise when parsing gets cheaper.
+/// shortcut: the rest of a longer one has one colour, and what it opens does not reach the lines
+/// below; raise when parsing gets cheaper.
 const MAX_LINE: usize = 512;
-/// The most like characters in a row, all letters and digits being alike, of a line parsed to its
-/// end: parsing costs the square of a run's length.
-///
-/// shortcut: a line with a longer run is treated as one past `MAX_LINE`, and runs of one non-ASCII
-/// character go unseen; count characters if such a line stalls a frame.
+/// The most like characters in a row of a line parsed past `MAX_OPEN`, all letters and digits
+/// being alike: parsing costs the square of a run's length.
 const MAX_RUN: usize = 64;
 
 static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
@@ -129,12 +127,10 @@ impl HighlightCache {
             },
         };
         let appended = &source[block.source.len()..];
-        if !appended.is_empty() {
-            block
-                .state
-                .append(highlighter, &mut block.lines, appended)?;
-            block.source.push_str(appended);
-        }
+        block
+            .state
+            .append(highlighter, &mut block.lines, appended)?;
+        block.source.push_str(appended);
         Some(block)
     }
 
@@ -144,41 +140,40 @@ impl HighlightCache {
     }
 }
 
-/// The grammar of the first word of a fence's info, such as `rust,ignore` or `js title=x`.
+/// The first word of a fence's info, such as `rust` of `rust,ignore` or `js` of `js title=x`.
+pub(super) fn language(info: &str) -> &str {
+    info.split([',', ' ', '\t']).next().unwrap_or_default()
+}
+
 fn syntax_for(info: &str) -> Option<&'static SyntaxReference> {
-    let language = info
-        .split([',', ' ', '\t'])
-        .next()
-        .filter(|l| !l.is_empty())?;
+    let language = Some(language(info)).filter(|l| !l.is_empty())?;
     // Names that two-face does not resolve on its own.
     let token = match language.to_ascii_lowercase().as_str() {
         "csharp" | "c-sharp" => "c#",
         "cu" | "cuh" | "cppm" | "cxxm" | "ixx" => "cpp",
         "golang" => "go",
+        "jsx" => "tsx",
         "python3" => "python",
         "shell" => "bash",
         _ => language,
     };
-    SYNTAXES
-        .find_syntax_by_token(token)
-        .or_else(|| SYNTAXES.find_syntax_by_name(token))
-        .or_else(|| {
-            let mut syntaxes = SYNTAXES.syntaxes().iter();
-            syntaxes.find(|syntax| syntax.name.eq_ignore_ascii_case(token))
-        })
+    SYNTAXES.find_syntax_by_token(token)
 }
 
-/// How many bytes of `line` to parse: all of it, or what fits `MAX_OPEN`, up to a space if it can.
+/// How many bytes of `line` to parse: all of it, or what fits its limit.
 fn parsed(line: &str) -> usize {
-    let kind = |byte: &u8| match byte {
-        b'_' | b'$' => b'a',
-        byte if byte.is_ascii_alphanumeric() => b'a',
-        &byte => byte,
-    };
-    let start = line.as_bytes()[..line.len().min(MAX_LINE)].trim_ascii_start();
-    let cheap = start
-        .chunk_by(|a, b| kind(a) == kind(b))
-        .all(|run| run.len() <= MAX_RUN);
+    let start = line[..line.floor_char_boundary(MAX_LINE)].trim_ascii_start();
+    let (mut run, mut last) = (0, None);
+    let cheap = start.chars().all(|c| {
+        let kind = if c.is_alphanumeric() || matches!(c, '_' | '$') {
+            'a'
+        } else {
+            c
+        };
+        run = if last == Some(kind) { run + 1 } else { 1 };
+        last = Some(kind);
+        run <= MAX_RUN
+    });
     let max = if line.ends_with('\n') && cheap {
         MAX_LINE
     } else {
@@ -187,8 +182,7 @@ fn parsed(line: &str) -> usize {
     if line.trim_end_matches(['\n', '\r']).len() <= max {
         return line.len();
     }
-    let fits = line.floor_char_boundary(max);
-    line[..fits].rfind(' ').map_or(fits, |space| space + 1)
+    line.floor_char_boundary(max)
 }
 
 impl State {
