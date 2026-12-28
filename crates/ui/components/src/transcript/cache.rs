@@ -189,8 +189,8 @@ impl CachedTurn {
             ctx,
             live_shell_output,
             thinking_clock_secs,
-            opened,
             code,
+            opened,
         )
         .into_iter()
         .map(|block| Block::new(block, ctx.width))

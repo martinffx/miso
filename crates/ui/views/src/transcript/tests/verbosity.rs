@@ -4,6 +4,7 @@ use miso_core::types::{
     AssistantTurn, Item, ReasoningItem, ReasoningItemStatus, Session, ToolItem, ToolItemStatus,
     Turn, TurnStatus, fixture_tool_result,
 };
+use miso_ui_components::transcript::selection::Copied;
 use miso_ui_store::test_support::{child_with_outcome, publish_child};
 use miso_ui_store::ui::CopyId;
 use std::cell::RefCell;
@@ -334,8 +335,8 @@ fn a_wheel_drag_or_release_elsewhere_cancels_the_click() {
 struct Copies(Rc<RefCell<Vec<String>>>);
 
 impl Clipboard for Copies {
-    fn copy(&mut self, text: String) -> CopyId {
-        self.0.borrow_mut().push(text);
+    fn copy(&mut self, copied: Copied) -> CopyId {
+        self.0.borrow_mut().push(copied.text);
         CopyId(1)
     }
 
