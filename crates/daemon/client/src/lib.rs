@@ -1,5 +1,6 @@
 //! The one contract the Daemon and every Client share: the Protocol's messages and the Client's
-//! side of the socket. Among Miso crates it depends only on `miso-core`.
+//! side of the socket. It also holds the rules a Client uses to follow a Session (`Follow`).
+//! Among Miso crates it depends only on `miso-core`.
 
 mod client;
 mod follow;
