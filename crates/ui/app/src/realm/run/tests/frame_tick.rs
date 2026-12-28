@@ -202,3 +202,19 @@ fn a_polled_event_without_a_message_still_moves_focus_to_the_derived_screen() {
 
     assert_eq!(harness.focus(), Some(Id::Permissions));
 }
+
+#[test]
+fn only_a_frame_that_changed_the_screen_is_busy() {
+    let mut harness = UiHarness::new();
+    let frame = |harness: &mut UiHarness| {
+        harness.advance(FRAME_INTERVAL);
+        harness.model.frame_or_wake(vec![UiMsg::Tick]).unwrap();
+        harness.model.frame_busy.take()
+    };
+    assert!(frame(&mut harness), "the first frame");
+    assert!(!frame(&mut harness), "an unchanged frame");
+
+    harness.key(tuirealm::event::Key::Char('x'));
+
+    assert!(frame(&mut harness), "the typed key is drawn");
+}

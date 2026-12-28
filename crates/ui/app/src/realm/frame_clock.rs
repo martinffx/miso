@@ -1,12 +1,36 @@
 //! The frame clock: one port that waits for terminal input until the next frame is due, then
-//! sends the Tick, so waiting for input never delays a frame and a frame never delays input.
+//! sends the Tick, so waiting for input never delays a frame and a frame never delays input. It
+//! beats more slowly while there is neither input nor a busy frame.
 
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event as crossterm;
 use tuirealm::event::{Event, NoUserEvent};
 use tuirealm::listener::{Poll, PortError, PortResult};
+
+/// How long without input or a busy frame before the clock rests. Short, as each blink of an idle
+/// cursor is a busy frame.
+const REST_AFTER: Duration = Duration::from_millis(50);
+/// The beat of a resting clock: the longest new output waits to be drawn.
+const REST_INTERVAL: Duration = Duration::from_millis(33);
+
+/// Set by the Runtime for a frame that changed the screen or left work for the next Tick, and
+/// taken by the clock, on the listener's thread.
+#[derive(Debug, Clone, Default)]
+pub(super) struct FrameBusy(Arc<AtomicBool>);
+
+impl FrameBusy {
+    pub(super) fn mark(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn take(&self) -> bool {
+        self.0.swap(false, Ordering::Relaxed)
+    }
+}
 
 /// Where the clock reads the time and the terminal's input.
 pub(super) trait InputSource: Send {
@@ -39,16 +63,21 @@ pub(super) struct FrameClock<S> {
     interval: Duration,
     /// When the next Tick is due.
     due: Instant,
+    busy: FrameBusy,
+    /// When input last came or a busy frame was last seen.
+    active: Instant,
 }
 
 impl<S: InputSource> FrameClock<S> {
     /// The first Tick is due at once.
-    pub(super) fn new(source: S, interval: Duration) -> Self {
-        let due = source.now();
+    pub(super) fn new(source: S, interval: Duration, busy: FrameBusy) -> Self {
+        let now = source.now();
         Self {
             source,
             interval,
-            due,
+            due: now,
+            busy,
+            active: now,
         }
     }
 
@@ -59,9 +88,17 @@ impl<S: InputSource> FrameClock<S> {
         if now < self.due {
             return None;
         }
-        self.due += self.interval;
+        if self.busy.take() {
+            self.active = now;
+        }
+        let interval = if now.saturating_duration_since(self.active) >= REST_AFTER {
+            REST_INTERVAL
+        } else {
+            self.interval
+        };
+        self.due += interval;
         if self.due <= now {
-            self.due = now + self.interval;
+            self.due = now + interval;
         }
         Some(Event::Tick)
     }
@@ -75,7 +112,12 @@ impl<S: InputSource> Poll<NoUserEvent> for FrameClock<S> {
         }
         let wait = self.due.saturating_duration_since(self.source.now());
         match self.source.read(wait) {
-            Ok(Some(event)) => Ok(Some(Event::from(event))),
+            Ok(Some(event)) => {
+                // Input ends a rest: what it changes is drawn within one interval.
+                self.active = self.source.now();
+                self.due = self.due.min(self.active + self.interval);
+                Ok(Some(Event::from(event)))
+            }
             Ok(None) => Ok(self.tick()),
             // The run ends on any port error; the port is kept so the clock never stops.
             Err(error) => Err(PortError::IntermittentError(error.to_string())),

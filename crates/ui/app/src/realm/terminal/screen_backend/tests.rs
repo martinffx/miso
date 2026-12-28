@@ -139,3 +139,19 @@ fn every_other_operation_forgets_that_the_cursor_is_hidden() {
         assert_eq!(taken().0, HIDE, "after {name}");
     }
 }
+
+#[test]
+fn the_terminal_says_whether_it_wrote_since_it_was_last_asked() {
+    let mut terminal = drawn();
+    assert!(
+        terminal.take_screen_changed(),
+        "the start and the first frame"
+    );
+
+    text(&mut terminal, "hello");
+    assert!(!terminal.take_screen_changed());
+
+    text(&mut terminal, "help!");
+    assert!(terminal.take_screen_changed());
+    assert!(!terminal.take_screen_changed());
+}

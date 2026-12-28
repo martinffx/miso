@@ -28,6 +28,8 @@ use uuid::Uuid;
 const WHEEL_ROWS: isize = 3;
 /// The longest between two presses on one cell for the second to count as a repeat.
 const CLICK_INTERVAL: Duration = Duration::from_millis(400);
+/// The time one row of edge scrolling takes, however often the Tick comes.
+const EDGE_SCROLL_INTERVAL: Duration = Duration::from_millis(16);
 
 #[derive(Clone, Copy)]
 pub(super) struct Click {
@@ -65,6 +67,8 @@ pub(super) struct Drag {
     /// The screen cell, as `(row, column)`, that edge scrolling extends to; `None` once the wheel
     /// has moved the text under it.
     pointer: Option<(u16, u16)>,
+    /// When edge scrolling last moved a row.
+    scrolled: Option<Instant>,
 }
 
 impl ActiveSelection {
@@ -212,6 +216,7 @@ impl Transcript {
                 pressed_row: row,
                 left_row: false,
                 pointer: Some((row, column)),
+                scrolled: None,
             });
         }
     }
@@ -235,6 +240,7 @@ impl Transcript {
                 pressed_row,
                 left_row: false,
                 pointer: None,
+                scrolled: None,
             },
             Some(Gesture::Dragging(drag)) => drag,
             Some(Gesture::Cursor(_) | Gesture::Copying(_)) | None => return,
@@ -422,7 +428,8 @@ impl Transcript {
         }
     }
 
-    /// Scrolls a row toward the edge a still pointer is on.
+    /// Scrolls a row toward the edge a still pointer is on, at most one each
+    /// `EDGE_SCROLL_INTERVAL`.
     pub(super) fn tick_selection(&mut self) {
         let Some(&ActiveSelection {
             gesture: Gesture::Dragging(drag),
@@ -434,6 +441,13 @@ impl Transcript {
         let Some(pointer) = drag.pointer.filter(|_| drag.left_row) else {
             return;
         };
+        let now = (self.clock)();
+        if drag
+            .scrolled
+            .is_some_and(|at| now.saturating_duration_since(at) < EDGE_SCROLL_INTERVAL)
+        {
+            return;
+        }
         let Some(drawn) = self.drawn_view() else {
             return;
         };
@@ -459,6 +473,12 @@ impl Transcript {
         if to != from {
             self.read_from(to);
             self.extend(pointer);
+            if let Some(selecting) = self.doing.selection_mut() {
+                selecting.gesture = Gesture::Dragging(Drag {
+                    scrolled: Some(now),
+                    ..drag
+                });
+            }
         }
     }
 }

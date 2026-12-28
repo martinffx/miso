@@ -33,6 +33,8 @@ pub(super) struct ScreenBackend<W: Write> {
     cursor_hidden: bool,
     /// Something was written since the last flush.
     unflushed: bool,
+    /// Something was written since `take_changed`.
+    changed: bool,
 }
 
 impl<W: Write> ScreenBackend<W> {
@@ -42,6 +44,7 @@ impl<W: Write> ScreenBackend<W> {
             screen,
             cursor_hidden: false,
             unflushed: false,
+            changed: false,
         }
     }
 
@@ -49,7 +52,12 @@ impl<W: Write> ScreenBackend<W> {
     fn touch(&mut self) -> &mut CrosstermBackend<W> {
         self.cursor_hidden = false;
         self.unflushed = true;
+        self.changed = true;
         &mut self.inner
+    }
+
+    pub(super) fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
     }
 
     fn flush_written(&mut self) -> io::Result<()> {

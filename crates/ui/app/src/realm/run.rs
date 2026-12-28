@@ -1,6 +1,7 @@
 //! The Runtime: owns the terminal, the tuirealm Application, the store handles, the clock, the
-//! previous root Session, the git probe schedule and the Daemon connection, and runs the 120 Hz
-//! frame loop. It holds no UI state: what the UI knows lives in the stores and the Views.
+//! previous root Session, the git probe schedule and the Daemon connection, and runs the frame
+//! loop, at 120 Hz unless the screen rests. It holds no UI state: what the UI knows lives in the
+//! stores and the Views.
 
 mod build;
 mod git;
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 use super::app;
 use super::clipboard;
 use super::steps;
+use crate::realm::frame_clock::FrameBusy;
 use crate::realm::git_probe::ProbeSchedule;
 use crate::realm::herdr_status::{self, ProgramStatus};
 use crate::realm::stream_section::StreamPlanner;
@@ -89,6 +91,8 @@ pub(crate) struct Runtime<T: MisoTerminal = RealmTerminal> {
     /// When the last frame Tick finished drawing, so Ticks that stacked up behind a slow frame
     /// are merged into it instead of each drawing again.
     last_tick_frame: Option<Instant>,
+    /// Tells the frame clock not to rest.
+    frame_busy: FrameBusy,
     /// Set by the process when a signal ends the run; the UI then quits whatever is unsent.
     external_quit: Option<Arc<std::sync::atomic::AtomicBool>>,
     selection_metadata: StartupSelectionMetadata,
@@ -574,7 +578,7 @@ impl<T: MisoTerminal> Runtime<T> {
         Ok(())
     }
 
-    /// One event's messages: apply them, and draw only if one is the frame Tick. Every event
+    /// One event's messages: draw if one is the frame Tick, else apply them. Every event
     /// queued before the Tick is handled first, so a burst costs one draw, not one per event.
     ///
     /// The frame clock sends a Tick every `FRAME_INTERVAL` whether or not the last was consumed,
@@ -584,13 +588,31 @@ impl<T: MisoTerminal> Runtime<T> {
     /// are handled promptly, while a draw of up to 7.8 ms still leaves the next Tick to draw.
     fn frame_or_wake(&mut self, messages: Vec<UiMsg>) -> io::Result<()> {
         let frame = messages.contains(&UiMsg::Tick) && self.tick_frame_due();
-        self.handle_event(messages);
         if frame {
+            // The frame does what `handle_event` would, after it reads the Agent.
             self.draw_frame()?;
             // Read after the draw, so the Ticks that queued while it ran are merged into it.
             self.last_tick_frame = Some(self.now());
+            self.keep_awake();
+        } else {
+            self.handle_event(messages);
         }
         Ok(())
+    }
+
+    /// Keeps the frame clock at full rate after a frame that changed the screen, or with a search
+    /// that runs on each Tick whether or not the screen shows it.
+    fn keep_awake(&mut self) {
+        let changed = self
+            .terminal
+            .as_mut()
+            .is_some_and(MisoTerminal::take_screen_changed);
+        let searching = self
+            .component_mut::<Transcript>(Id::Transcript)
+            .is_some_and(|transcript| transcript.is_searching());
+        if changed || searching {
+            self.frame_busy.mark();
+        }
     }
 
     /// Whether a frame Tick draws: the first always, later ones unless they queued behind the last.

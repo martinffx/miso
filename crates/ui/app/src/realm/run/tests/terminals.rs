@@ -16,6 +16,8 @@ pub(super) struct FakeTerminal {
     pub(super) last_height: u16,
     pub(super) screen_height: Option<u16>,
     pub(super) buffer: Option<ratatui::buffer::Buffer>,
+    /// Whether a draw has changed `buffer` since the Runtime last asked.
+    pub(super) screen_changed: bool,
     /// How long each draw takes, on the clock the Runtime reads: a slow terminal or a large frame.
     pub(super) draw_cost: Option<(FakeClock, Duration)>,
 }
@@ -37,6 +39,7 @@ impl Default for FakeTerminal {
             last_height: 0,
             screen_height: None,
             buffer: None,
+            screen_changed: false,
             draw_cost: None,
         }
     }
@@ -66,11 +69,17 @@ impl MisoTerminal for FakeTerminal {
             let backend = ratatui::backend::TestBackend::new(self.width, height);
             let mut terminal = ratatui::Terminal::new(backend).unwrap();
             terminal.draw(render).unwrap();
-            self.buffer = Some(terminal.backend().buffer().clone());
+            let buffer = Some(terminal.backend().buffer().clone());
+            self.screen_changed |= buffer != self.buffer;
+            self.buffer = buffer;
             Ok(())
         } else {
             self.draw(render)
         }
+    }
+
+    fn take_screen_changed(&mut self) -> bool {
+        std::mem::take(&mut self.screen_changed)
     }
 
     fn size(&self) -> io::Result<(u16, u16)> {

@@ -50,6 +50,12 @@ pub(crate) trait MisoTerminal {
 
     fn size(&self) -> io::Result<(u16, u16)>;
 
+    /// Whether anything was written to the screen since the last call; a terminal that cannot
+    /// tell says it was.
+    fn take_screen_changed(&mut self) -> bool {
+        true
+    }
+
     fn set_inspection(&mut self, _active: bool) -> io::Result<()> {
         Ok(())
     }
@@ -378,6 +384,10 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
             _ => {}
         }
         Ok(())
+    }
+
+    fn take_screen_changed(&mut self) -> bool {
+        self.terminal.backend_mut().take_changed()
     }
 
     fn size(&self) -> io::Result<(u16, u16)> {
