@@ -31,7 +31,7 @@ Read the ADR itself before changing the area. One line each:
 | 0011-session-as-persistent-shared-state | Session is persistent immutable data; it changes only by Session Events, saved in an append-only Session Log (amended). |
 | 0012-change-detection-by-structural-sharing | Copy-on-write plus `Same` by pointer; no-ops publish nothing. |
 | 0013-lazy-typed-views-over-the-published-session | Typed props from O(1) selectors, `Same`-gated; the frame tick replaces the wake (amended). |
-| 0014-react-style-components-stores-and-a-frame-tick | tuirealm Views with local state, Agent and UI Stores, a 16 ms frame tick with named steps. |
+| 0014-react-style-components-stores-and-a-frame-tick | tuirealm Views with local state, Agent and UI Stores, a frame tick (120 a second, slower at rest) with named steps. |
 | 0015-agent-daemon-and-client-protocol | One Agent daemon serves many Clients over an ACP-shaped protocol. |
 | 0016-auto-approval-by-a-decision-model | Opt-in Decision Model reviews waiting calls (approve, deny, escalate); not a security boundary. |
 | 0017-yolo-mode | Opt-in Yolo Mode: shell calls skip prompts; readable in-workspace calls run and the rest are refused, except a program at an outside path, which follows the Permission Rules. |

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Amends [ADR-0008](0008-event-driven-layered-architecture.md) and builds on [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). Amended in place by [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md): the 16 ms frame tick replaces the blocking wake and its watch port; typed access and `Same`-gated change detection stand. Amended by [ADR-0024](0024-fullscreen-mode.md): the Stream Section is committed each frame in Scrollback Mode only; Fullscreen Mode, the default, has none.
+Accepted. Amends [ADR-0008](0008-event-driven-layered-architecture.md) and builds on [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). Amended in place by [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md): the frame tick replaces the blocking wake and its watch port; typed access and `Same`-gated change detection stand. Amended by [ADR-0024](0024-fullscreen-mode.md): the Stream Section is committed each frame in Scrollback Mode only; Fullscreen Mode, the default, has none.
 
 ## Context
 
@@ -10,7 +10,7 @@ The Model polled the published Session every frame, copied slices of it into its
 
 ## Decision
 
-**The frame reads the latest publish.** The loop draws on a 16 ms frame tick. Each frame the Agent Store pins the latest Session once, and the frame's steps run only when that root is not `Same` as the last one. There is no wake port and no publish message; a publish shows up to one frame later.
+**The frame reads the latest publish.** The loop draws on a frame tick. Each frame the Agent Store pins the latest Session once, and the frame's steps run only when that root is not `Same` as the last one. There is no wake port and no publish message; a publish shows up to one frame later. *Amended 2026-12-28: the tick was every 16 ms; its rate is now set by [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md).*
 
 **Views take typed props.** Each view is built from `Props` produced by an O(1) selector over the Session. Before it updates, it compares the new props with its last ones using `Same` (ADR-0012) and skips the update when they are `Same`, as Elm's `Html.lazy` does. Views own their local state and keep derived values in a `Memo` ([ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md)).
 
