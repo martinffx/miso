@@ -373,7 +373,7 @@ fn a_growing_block_draws_as_a_fresh_one() {
                 fresh(prefix, theme),
                 "{prefix:?}"
             );
-            cache.sweep();
+            cache.keep();
         }
     }
 }

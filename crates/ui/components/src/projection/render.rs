@@ -450,15 +450,7 @@ fn char_display_width(ch: char) -> usize {
     UnicodeWidthChar::width(ch).unwrap_or(0)
 }
 
-/// Whether each byte of `text` is a character of one cell.
-pub(crate) fn is_plain(text: &str) -> bool {
-    text.bytes().all(|byte| matches!(byte, b' '..=b'~'))
-}
-
 pub(super) fn display_width(text: &str) -> usize {
-    if is_plain(text) {
-        return text.len();
-    }
     text.chars().map(char_display_width).sum()
 }
 

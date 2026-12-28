@@ -203,8 +203,6 @@ impl CachedTurn {
     ) -> Self {
         let reads_shell_output = turn_reads_shell_output(turn, live_shell_output);
         let mut earlier = earlier.into_iter();
-        // Whether every code block was asked for its colours.
-        let mut whole = true;
         let blocks = turn_blocks(turn, ctx, live_shell_output, thinking_clock_secs, opened)
             .into_iter()
             .map(|block| match block {
@@ -216,9 +214,7 @@ impl CachedTurn {
                         Some(Laid::Answer(answer)) => Some(answer),
                         _ => None,
                     };
-                    let (answer, built_on) =
-                        Answer::new(&source, earlier, ctx.theme, ctx.width, code);
-                    whole &= !built_on;
+                    let answer = Answer::new(&source, earlier, ctx.theme, ctx.width, code);
                     Block {
                         items: BlockItems::Item(item),
                         joined: false,
@@ -227,11 +223,7 @@ impl CachedTurn {
                 }
             })
             .collect();
-        if whole {
-            code.sweep();
-        } else {
-            code.keep();
-        }
+        code.keep();
         Self {
             turn: (!reads_shell_output).then(|| Arc::clone(turn)),
             tick: ctx.thinking_tick,
