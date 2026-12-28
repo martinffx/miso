@@ -11,7 +11,8 @@ pub use client::{
     Sending, shutdown_daemon,
 };
 pub use follow::{
-    Answer, Follow, Gap, REASON_GRACE, Replicas, Subagent, UserKey, Waiting, Work, running,
+    Answer, Follow, Gap, PromptCalls, REASON_GRACE, Replicas, Subagent, UserKey, Waiting, Work,
+    running,
 };
 pub use protocol::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, Fault, FilesParams,
