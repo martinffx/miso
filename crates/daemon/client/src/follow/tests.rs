@@ -22,12 +22,16 @@ struct Scene {
 
 impl Scene {
     fn new() -> Self {
-        let daemon = Session::default();
-        let follow = Follow::new(Replicas::new(Snapshot::of(0, daemon.clone(), Vec::new())));
+        Self::of(Session::default())
+    }
+
+    /// A Daemon writing `session`, and a Client following it as it is now: the two sides of the
+    /// same Session, so that what the Daemon writes next continues it.
+    fn of(session: Session) -> Self {
         Self {
-            daemon,
+            follow: Follow::new(Replicas::new(Snapshot::of(0, session.clone(), Vec::new()))),
+            daemon: session,
             seq: 0,
-            follow,
         }
     }
 
@@ -251,12 +255,16 @@ fn an_error_that_follows_an_interrupt_is_the_prompts_failure() {
 
 #[test]
 fn a_snapshot_that_replaces_missed_lines_matches_the_open_prompt_by_its_text() {
-    let mut scene = Scene::new();
+    // One Session, followed by a Client and written by the Daemon.
+    let mut scene = Scene::of(Session::default());
+    let mut daemon = Scene::of(scene.daemon.clone());
     let id = scene.begin("fix the build");
-    // The Daemon runs the prompt while the Client follows nothing of it: no line comes.
-    let mut daemon = Scene::new();
-    let turn = daemon.type_in(Some(Uuid::new_v4()), "fix the build");
-    daemon.take_up(turn);
+    // The Daemon takes a turn from someone else, then ours, and answers ours, while the Client
+    // follows none of it: no line comes. The other turn's item is new to the Client too.
+    let theirs = daemon.type_in(Some(Uuid::new_v4()), "theirs");
+    daemon.take_up(theirs);
+    let ours = daemon.type_in(Some(Uuid::new_v4()), "fix the build");
+    daemon.take_up(ours);
     daemon.start_reply("done");
     daemon.send(None, |draft| {
         draft
@@ -267,5 +275,29 @@ fn a_snapshot_that_replaces_missed_lines_matches_the_open_prompt_by_its_text() {
 
     scene.follow.resnapshot(snapshot);
 
-    assert_eq!(scene.answers(), [(id, Answer::Finished)]);
+    assert_eq!(
+        scene.answers(),
+        [(id, Answer::Finished)],
+        "our prompt is matched to the item with its own text"
+    );
+    // Only the item with our text is ours; the other turn's item is left to whoever sent it.
+    let (replicas, prompts) = scene.follow.split();
+    let claimed: Vec<bool> = replicas
+        .root()
+        .turns()
+        .iter()
+        .filter(|turn| turn.as_user().is_some())
+        .map(|turn| {
+            let key = UserKey {
+                turn: turn.id(),
+                index: 0,
+            };
+            prompts.ours().contains(&key)
+        })
+        .collect();
+    assert_eq!(
+        claimed,
+        [false, true],
+        "only the item of the matching text is claimed"
+    );
 }
