@@ -20,9 +20,16 @@
 
 ## T10: work that starts between the busy check and the prompt being taken up
 
-- **Answer:** Changes the approved contract. The original rule looked for a takeover only once the prompt was taken up. Now any Assistant Turn that starts without the prompt before then is a takeover too: the run fails, decides nothing and sends no Cancel. The prompt stays queued and runs later in that Session, and stderr says so. T10 gains two tests, and `design.md` a known limit.
+- **Answer:** Changes the approved contract. The original rule looked for a takeover only once the prompt was taken up. Now any Assistant Turn open before then is a takeover too: the run fails, decides nothing and sends no Cancel. An accepted prompt stays there and may still run, and stderr says so. Ctrl-C before then cancels as the TUI's Stop does and exits 130. T10, T11 and the known limits in `design.md` follow.
 - **Why:** The prompt queues behind such a turn, and a call in it can wait for a person, which US-4 forbids. The Protocol cannot withdraw one queued prompt, and Cancel would stop the other Client's work (`crates/agent/CONTEXT.md`). Not verified in code until T10 is built.
 - **Source:** `feat/print-follow`, follow-up pass
+
+## T10 and T11: what a takeover promises, and Ctrl-C before the prompt is taken up
+
+- **Answer:** Changes the approved contract. A takeover is judged from Session state, so a fresh Snapshot shows it too, and is reported only once the submission is answered. Ctrl-C always exits 130 and cancels the root's work unless a takeover was already seen. T11 now depends on T10 and also modifies `crates/daemon/client/src/follow/replicas.rs`. Three cases the code did not settle are tests in T10 and T11.
+- **Cost:** Ctrl-C can stop another Client's turn, `!` command or Subagents in the same Session, and return their prompt that the model has not started on to the Composer. In a rare race the user's own prompt still runs after Ctrl-C, and stderr warns of it.
+- **Why:** The Daemon can refuse a submission, or fail to load its files, after another turn has started. Sending no Cancel would leave the prompt to run after Ctrl-C, against US-7 (`crates/agent/loop/src/agent_loop/work.rs`). After a lag, only the Snapshot shows a turn that started.
+- **Source:** `feat/print-follow`, review round 3
 
 ## T9: Follow gives its own root to the prompt calls
 
@@ -32,6 +39,6 @@
 
 ## T5, T7, T12 and T13: spec text that disagreed with the plan or the code
 
-- **Answer:** `design.md` now names `miso-ui-components` for the piped-text note (T5) and stops reading stdin over the limit (T12). T7 also updates the Daemon entry in the root `CONTEXT.md`. T13 says `--continue` is refused only after a model call that failed before it started.
+- **Answer:** `design.md` now names `miso-ui-components` for the piped-text note (T5) and stops reading stdin over the limit (T12). T7 also updates the Daemon entry in the root `CONTEXT.md`. T13 says `--continue` is refused after a model call that failed before it started.
 - **Why:** The block is built in `crates/ui/components/src/projection/item.rs`. An endless pipe would never be refused. In-process hosting makes the glossary's claim about the Daemon false. A later failure leaves no queued prompt (`crates/agent/loop/src/agent_loop/provider_call.rs`).
 - **Source:** `feat/print-follow`, follow-up pass

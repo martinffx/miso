@@ -465,7 +465,7 @@
             "US-4 in design.md",
             "Approved plan decision 1, which replaces the design's rule for a race after the busy check and its wait for an attached TUI's plan review"
           ],
-          "description": "Deny each waiting approval once, with a note that nobody is available to approve, and decline questions. Leave calls under Auto Approval review alone. Everything the root runs belongs to this run from when its prompt is taken up until an Assistant Turn starts only from other people's User Turns, so a turn that follows a Subagent's result still belongs to it. Before the prompt is taken up, any Assistant Turn that starts without it is a takeover too, whether another Client's User Turn or an older Subagent's result started it; the prompt stays queued, and stderr says that it will still run in that Session and should not be sent again. At a takeover, or when a plan review waits in an attached TUI, fail with the `miso --resume <uuid>` line and leave the work running. Subagents already unfinished when the prompt is taken up do not belong to this run.",
+          "description": "Deny each waiting approval once, with a note that nobody is available to approve, and decline questions. Leave calls under Auto Approval review alone. Follow the Takeover rule in design.md: until the prompt is taken up, any open Assistant Turn is a takeover; after that, one started only by other people's User Turns is. A turn that follows a Subagent's result after take-up belongs to this run. Report a takeover once the submission has been answered: a refusal is the reason given, and an accepted prompt not yet taken up is reported on stderr as one that may still run there and should not be sent again. At a takeover, or when a plan review waits in an attached TUI, fail with the `miso --resume <uuid>` line and leave the work running. Subagents already unfinished when the prompt is taken up do not belong to this run.",
           "files": {
             "reuse": ["crates/daemon/client/src/follow/waiting.rs"],
             "create": [],
@@ -483,7 +483,9 @@
               "A call under Auto Approval review is not denied",
               "Another Client's prompt that joins the same turn does not end the run",
               "A takeover fails, decides none of the other Client's calls and sends no Cancel",
-              "A turn another Client starts before this prompt is taken up is a takeover: the run fails, stderr says the prompt is still queued, and no decision or Cancel is sent",
+              "A turn another Client starts before this prompt is taken up is a takeover: the run fails, stderr says the prompt may still run there, and no decision or Cancel is sent",
+              "A takeover seen before the submission is answered waits for the answer, and a refusal is the reason given",
+              "After a lag, an open turn that may have been started by another Client's queued prompt is a takeover, and none of its calls is decided",
               "A turn an older Subagent's result starts before this prompt is taken up is a takeover",
               "A pending plan review fails with the resume line"
             ],
@@ -493,20 +495,28 @@
         {
           "id": "T11",
           "name": "Stop and recover",
-          "depends_on": ["T9"],
-          "inputs": ["US-7, US-8, and the Lag and Lost Daemon rules in design.md"],
-          "description": "The first Ctrl-C cancels the root's work, waits for the cancel to settle and reports an interrupted run; a second returns at once. A cancel by another Client is a failure. Falling behind attaches again for a fresh Snapshot. A lost Daemon fails the run without reconnecting or resending. A closed stdout ends the run quietly as a success.",
+          "depends_on": ["T10"],
+          "inputs": ["US-7, US-8, and the Ctrl-C, Lag and Lost Daemon rules in design.md"],
+          "description": "Follow the Ctrl-C rule in design.md: the first Ctrl-C cancels the root's work, waits for the cancel to settle and reports an interrupted run, even if a takeover, failure or answer follows; a second returns at once. The cancel has settled when the prompt has ended, or, for a prompt not taken up when it was sent, when the Cancel is answered, its updates have arrived and the prompt is still there. A cancel by another Client is a failure. Falling behind attaches again for a fresh Snapshot. A lost Daemon fails the run without reconnecting or resending. A closed stdout ends the run quietly as a success.",
           "files": {
             "reuse": ["crates/daemon/client/src/follow/prompt.rs"],
             "create": [],
-            "modify": ["crates/daemon/print/src/run.rs", "crates/daemon/print/src/tests.rs"],
+            "modify": ["crates/daemon/print/src/run.rs", "crates/daemon/print/src/tests.rs", "crates/daemon/client/src/follow/replicas.rs"],
             "delete": []
           },
           "new_abstractions": [],
           "grown_modules": [],
           "validation": {
             "tests": [
-              "Ctrl-C before the prompt is taken up",
+              "Ctrl-C before the prompt is submitted sends nothing",
+              "Ctrl-C while only this prompt is queued or Submitting withdraws it",
+              "Ctrl-C that stops another Client's turn and leaves this prompt queued is an interrupted run, and stderr says the prompt may still run",
+              "Ctrl-C while another Client's `!` command runs ahead of the prompt is an interrupted run, and stderr says the prompt may still run",
+              "A refused Cancel with the prompt still queued ends the run the same way",
+              "A takeover while the Cancel is in flight is still an interrupted run",
+              "Ctrl-C after a takeover sends no Cancel",
+              "A fresh Snapshot that shows an open turn while the prompt is queued is a takeover",
+              "An accepted prompt missing from a fresh Snapshot fails the run instead of leaving it waiting",
               "Ctrl-C during a turn waits for the cancel to settle",
               "A second Ctrl-C returns at once",
               "A cancel by another Client is a failure",
