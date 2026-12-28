@@ -72,7 +72,7 @@ What the unattended run decided where `plan.json` or `design.md` left a gap or w
 
 ## f15: a link definition that no link uses is drawn as typed
 
-- **Answer:** `render` escapes the `[` of each unused definition before it draws. A label at the start of a line with a colon right after it is not a use, so `[INFO]: listening on port 80` below `[INFO]: started` leaves both as typed.
+- **Answer:** `render` escapes the `[` of each unused definition before it draws. A bare `[label]` at the start of a line, after any list or quote markers, with a colon right after it is not a use, so `[INFO]: listening on port 80` below `[INFO]: started` leaves both as typed.
 - **Why:** The user chose it, so that a line such as `[INFO]: started` does not vanish from an answer. Codex hides them.
 - **Known limits:** The parser reports only the first definition of a label. A repeat stays hidden when the label is in use, or after eight repeats with blank lines between them.
   A line right below an escaped definition reads as if it followed a paragraph, so `---` there makes
@@ -90,4 +90,6 @@ Left as they are:
 - **f8, hostile tables drawn as records are large, and f17, nesting has no depth limit:** Only hostile answers reach them, and a limit would add rules that real answers never use.
 - **f10, a held view inside a wrapped table row moves within that row while the table streams:** It stays on its row, as designed.
 - **f12 and f13, two rare nested lists rebuild to slightly different HTML:** The plain text is right.
+- **A `markdown` fence that holds a fence of the same length ends at the inner one:** The parser follows CommonMark, so the text after it can draw as code.
+- **A list of links written `- [docs]: some words` draws as typed:** It cannot be told from a log line.
 - **Source:** Finish follow-up pass

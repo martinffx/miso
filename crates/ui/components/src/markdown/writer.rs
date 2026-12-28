@@ -26,7 +26,6 @@ use pulldown_cmark::{
 };
 use ratatui::style::Style;
 use ratatui::text::Span;
-use std::borrow::Cow;
 use std::sync::Arc;
 
 struct List {
@@ -80,8 +79,6 @@ pub(super) struct Writer<'t> {
     needs_blank: bool,
     /// The last line is such a blank one.
     ends_blank: bool,
-    /// The text of a `markdown` fence is being drawn: a fence inside it stays code.
-    unwrapping: bool,
 }
 
 impl<'t> Writer<'t> {
@@ -101,13 +98,12 @@ impl<'t> Writer<'t> {
             code,
             needs_blank: false,
             ends_blank: false,
-            unwrapping: false,
         }
     }
 
     /// The lines that draw `source`.
     pub(super) fn run(mut self, source: &str) -> Vec<LogicalLine> {
-        self.draw(source);
+        self.draw(source, false);
         self.flush();
         if self.ends_blank {
             self.lines.pop();
@@ -115,8 +111,9 @@ impl<'t> Writer<'t> {
         self.lines
     }
 
-    fn draw(&mut self, source: &str) {
-        let source = show_unused_definitions(Cow::Borrowed(source));
+    /// `in_markdown_fence` is set for the text of one, where a fence stays code.
+    fn draw(&mut self, source: &str, in_markdown_fence: bool) {
+        let source = show_unused_definitions(source);
         let events = Parser::new_ext(&source, OPTIONS).into_offset_iter();
         // Decoded pieces join, so that an escape sequence an entity spells is stripped whole.
         for (event, range) in TextMergeWithOffset::new(events) {
@@ -131,12 +128,10 @@ impl<'t> Writer<'t> {
                     Some(Block::Code {
                         info: Some(info),
                         text,
-                    }) if !self.unwrapping && is_table_fence(info, text, &source[range]) => {
+                    }) if !in_markdown_fence && is_table_fence(info, text, &source[range]) => {
                         let text = std::mem::take(text);
                         self.block = None;
-                        self.unwrapping = true;
-                        self.draw(&text);
-                        self.unwrapping = false;
+                        self.draw(&text, true);
                     }
                     _ => self.end(TagEnd::CodeBlock),
                 },
