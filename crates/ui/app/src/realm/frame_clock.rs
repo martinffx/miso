@@ -14,9 +14,10 @@ use tuirealm::listener::{Poll, PortError, PortResult};
 /// How long without input or a busy frame before the clock rests.
 const REST_AFTER: Duration = Duration::from_millis(50);
 /// The beat of a resting clock: the longest new output waits to be drawn.
-const REST_INTERVAL: Duration = Duration::from_millis(33);
-/// Two busy frames this close end a rest. It spans frames that take up to 66 ms, and no two
-/// blinks of a cursor or steps of a spinner.
+const REST_INTERVAL: Duration = Duration::from_millis(40);
+/// Two busy frames this close end a rest. It spans two resting beats, so slow frames still pair, and
+/// no two blinks of a cursor or steps of a spinner. A few steps of the start screen's logo are this
+/// close: they end the rest for a moment.
 const BUSY_PAIR: Duration = Duration::from_millis(100);
 
 /// Set by the Runtime for a frame that changed the screen or left work for the next Tick, and
