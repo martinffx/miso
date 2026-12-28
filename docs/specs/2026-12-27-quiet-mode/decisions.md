@@ -123,3 +123,12 @@ This revision supersedes the Ctrl+O cycle and shared group click target in
 - **Answer** — In Quiet, replace the clicked summary in place. Show just the thoughts or replace the count and failure lines with one header per call, including repeats. Each header toggles its own detail. The `−` at the left of the first expanded row closes only that section. Normal keeps its folded runs.
 - **Why** — A user who clicks `13 tools called` expects 13 calls and wants to read thoughts separately. A second Ctrl+O should restore the view they left.
 - **Source** — User feedback on draft PR #188.
+
+## US-4 — Keep the header visible
+
+This supersedes the summary replacement and first-row `−` in the previous decision.
+
+- **Answer** — Keep each Quiet section's header above its indented content. A click anywhere on a `▸` header opens it and a click on the same `▾` header closes it. Show these arrows on tool headers with detail in Quiet and Normal too.
+- **Answer** — Miso remembers which calls were open when the user folded the tool list. Show failures separately only when the list is closed.
+- **Why** — Readers expect to close a section where they opened it. The first call needs its own click target.
+- **Source** — User feedback on draft PR #188.

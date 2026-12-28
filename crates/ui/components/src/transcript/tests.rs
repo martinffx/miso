@@ -179,7 +179,7 @@ impl View {
             width: self.width,
             thinking_tick: self.thinking_tick,
             verbosity: self.verbosity,
-            opened: self.opened.clone(),
+            opened: Some(self.opened.clone()),
             clock_secs: self.clock_secs,
             thinking_clock_secs: self.thinking_clock_secs,
         }
@@ -199,7 +199,7 @@ impl View {
         let props = self.props(session);
         self.cache
             .lay_out(props)
-            .target_at(Position::Latest, u16::MAX, row as u16, 1)
+            .target_at(Position::Latest, u16::MAX, row as u16)
     }
 
     fn open(&mut self, session: &Session, row: usize) -> Opened {
@@ -328,7 +328,8 @@ fn draws_the_rows_scrollback_draws() {
                 true,
                 &mut TurnRenderCache::default(),
             );
-            let props = view.props(&session);
+            let mut props = view.props(&session);
+            props.opened = None;
             let rows = view.cache.lay_out(props).rows(Position::Latest, u16::MAX);
             assert_eq!(
                 rows,
@@ -940,7 +941,7 @@ fn every_row_is_the_whole_transcript_however_far_past_a_view_it_goes() {
         verbosity: Verbosity::Normal,
         clock_secs: None,
         thinking_clock_secs: None,
-        opened: Arc::default(),
+        opened: Some(Arc::default()),
     });
 
     assert_eq!(rows.len(), 70_001);

@@ -7,7 +7,7 @@ use super::commit::{BlockItems, Opened, RenderContext, TurnBlock, turn_block};
 use super::item::project_assistant_blocks;
 use super::logical::{Content, Fill, LogicalLine, Wrap};
 use super::render::{
-    ANSWER_GUTTER, content_width, display_width, hides_detail, summarize_tool_input,
+    content_width, display_width, hides_detail, item_card_lines, summarize_tool_input,
 };
 use crate::markdown::{self, HighlightCache};
 use crate::text::sanitize_terminal_text;
@@ -61,26 +61,17 @@ pub(super) fn transcript_blocks(
             .find(|m| is_call(m))
             .map(|m| Opened::Tools(m.item));
         for section in thoughts.into_iter().chain(tools) {
-            let before = drawn.len();
+            let expanded = opened.contains(&section);
             let members = group
                 .iter()
                 .filter(|m| is_call(m) == matches!(section, Opened::Tools(_)));
-            if opened.contains(&section) {
-                for member in members.clone().filter(|member| visible(member)) {
-                    let mut block = draw_card(member, member, ctx, opened);
-                    if drawn.len() == before {
-                        mark_first(&mut block, section, member.item, ctx.thinking_tick);
-                    }
-                    block.joined = drawn.len() > start;
-                    drawn.push(block);
+            let mut header = summary(members.clone(), section, ctx, thinking_clock_secs, expanded);
+            header.joined = drawn.len() > start;
+            drawn.push(header);
+            if expanded {
+                for member in members.filter(|member| visible(member)) {
+                    drawn.push(draw_card(member, member, ctx, opened));
                 }
-            }
-            // A running thought can finish without ever receiving text. In that
-            // case keep the elapsed time as an inert summary.
-            if drawn.len() == before {
-                let mut header = summary(members, section, ctx, thinking_clock_secs);
-                header.joined = drawn.len() > start;
-                drawn.push(header);
             }
         }
     }
@@ -92,29 +83,9 @@ fn is_call(member: &ProjectedAssistantBlock) -> bool {
 }
 
 fn visible(member: &ProjectedAssistantBlock) -> bool {
-    !matches!(member.work, Some(Work::Thought { empty: true, .. }))
-}
-
-/// The first card's marker closes its section. The rest of a call's header still
-/// controls its own output. Leave the marker out of the searchable source text.
-fn mark_first(block: &mut TurnBlock, section: Opened, item: ItemId, tick: usize) {
-    block.items = BlockItems::Expanded {
-        section,
-        item,
-        clickable: block.items.target().is_some(),
-    };
-    match &mut block.lines[0].content {
-        Content::Spans { prefix, .. } => prefix[0].content = "−".into(),
-        Content::Text { gutter, text, .. } => {
-            let pulse = thinking_pulse_frame(tick);
-            if let Some(title) = text
-                .strip_prefix("+ ")
-                .or_else(|| text.strip_prefix(pulse)?.strip_prefix(' '))
-            {
-                *text = title.to_owned();
-            }
-            *gutter = "− ";
-        }
+    match &member.block {
+        RenderBlock::ItemCard(card) => is_call(member) || !card.title.is_empty(),
+        _ => false,
     }
 }
 
@@ -140,25 +111,33 @@ fn draw_card(
     ctx: RenderContext<'_>,
     opened: &HashSet<Opened>,
 ) -> TurnBlock {
-    let eligible = matches!(&owner.block, RenderBlock::ItemCard(card) if hides_detail(card));
-    let verbosity = if eligible && opened.contains(&Opened::Call(owner.item)) {
-        Verbosity::Verbose
+    let RenderBlock::ItemCard(card) = &member.block else {
+        return turn_block(Some(member.item), &member.block, ctx, false);
+    };
+    let disclosure = match &owner.block {
+        RenderBlock::ItemCard(last) if hides_detail(last) => {
+            Some(opened.contains(&Opened::Call(owner.item)))
+        }
+        _ => None,
+    };
+    let items = if disclosure.is_some() {
+        BlockItems::Call {
+            item: member.item,
+            owner: owner.item,
+        }
+    } else {
+        BlockItems::Item(member.item)
+    };
+    let level = if member.work.is_some() {
+        ctx.verbosity
     } else {
         Verbosity::Normal
     };
-    let mut block = turn_block(
-        Some(member.item),
-        &member.block,
-        RenderContext { verbosity, ..ctx },
-        false,
-    );
-    if eligible {
-        block.items = BlockItems::Call {
-            item: member.item,
-            owner: owner.item,
-        };
+    TurnBlock {
+        items,
+        lines: item_card_lines(card, ctx.theme, ctx.width, level, disclosure),
+        joined: level == Verbosity::Quiet,
     }
-    block
 }
 
 fn summary<'a>(
@@ -166,6 +145,7 @@ fn summary<'a>(
     section: Opened,
     ctx: RenderContext<'_>,
     thinking_clock_secs: Option<i64>,
+    expanded: bool,
 ) -> TurnBlock {
     let mut thought = false;
     let mut running = false;
@@ -186,13 +166,14 @@ fn summary<'a>(
                     Duration::from_secs(seconds)
                 })
             }
-            Some(Work::Thought { elapsed, .. }) => {
+            Some(Work::Thought { elapsed }) => {
                 thought = true;
                 elapsed
             }
             Some(Work::Call(status)) => {
                 calls += 1;
-                if !status.is_open()
+                if !expanded
+                    && !status.is_open()
                     && status != ToolItemStatus::Completed
                     && let RenderBlock::ItemCard(card) = &member.block
                 {
@@ -221,6 +202,13 @@ fn summary<'a>(
         }
     }
 
+    let gutter = if cards.is_empty() {
+        ""
+    } else if expanded {
+        "▾ "
+    } else {
+        "▸ "
+    };
     let mut lines = Vec::new();
     if thought || running {
         let time = duration.map(|elapsed| format_duration(elapsed.as_secs()));
@@ -229,17 +217,14 @@ fn summary<'a>(
             let timer = time.map_or_else(String::new, |time| format!(" ({time})"));
             format!("{pulse} Thinking…{timer}")
         } else {
-            time.map_or_else(
-                || "+ Thought".into(),
-                |time| format!("+ Thought for {time}"),
-            )
+            time.map_or_else(|| "Thought".into(), |time| format!("Thought for {time}"))
         };
-        lines.push(line("", title, ctx.theme.thinking_accent));
+        lines.push(line(gutter, title, ctx.theme.thinking_accent));
     }
     if calls > 0 {
         let noun = if calls == 1 { "tool" } else { "tools" };
         lines.push(line(
-            ANSWER_GUTTER,
+            gutter,
             format!("{calls} {noun} called"),
             ctx.theme.item_card_prefix,
         ));

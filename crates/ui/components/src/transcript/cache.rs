@@ -34,8 +34,8 @@ pub struct TranscriptProps {
     /// The animation tick, or 0 when nothing on screen animates.
     pub thinking_tick: usize,
     pub verbosity: Verbosity,
-    /// Local detail visible in this pane.
-    pub opened: Arc<HashSet<Opened>>,
+    /// Local detail visible in this pane. Scrollback has no clickable headers.
+    pub opened: Option<Arc<HashSet<Opened>>>,
     /// The clock in whole Unix seconds, for a running shell's timer; `None` while no shell runs.
     pub clock_secs: Option<i64>,
     /// The frame's Unix second while a quiet Work Group is thinking.
@@ -49,7 +49,7 @@ impl Same for TranscriptProps {
             && self.width == other.width
             && self.thinking_tick == other.thinking_tick
             && self.verbosity == other.verbosity
-            && Arc::ptr_eq(&self.opened, &other.opened)
+            && self.opened.same(&other.opened)
             && self.clock_secs == other.clock_secs
             && self.thinking_clock_secs == other.thinking_clock_secs
     }
@@ -110,7 +110,7 @@ impl TranscriptCache {
 #[derive(Default)]
 struct Blocks {
     drawn_with: Option<(u16, UiTheme, Verbosity)>,
-    opened: Arc<HashSet<Opened>>,
+    opened: Option<Arc<HashSet<Opened>>>,
     /// Kept when the rest is dropped.
     banner: Option<Block>,
     assignment: Option<(DelegationMetadata, Block)>,
@@ -158,13 +158,21 @@ struct CachedTurn {
 impl CachedTurn {
     /// Opening a header changes only the turn it belongs to. Compare targets
     /// only when an event has actually changed this pane's set.
-    fn same_detail(&self, before: &Arc<HashSet<Opened>>, after: &Arc<HashSet<Opened>>) -> bool {
-        Arc::ptr_eq(before, after)
-            || self
-                .blocks
-                .iter()
-                .flat_map(|block| block.items.targets())
-                .all(|target| before.contains(&target) == after.contains(&target))
+    fn same_detail(
+        &self,
+        before: &Option<Arc<HashSet<Opened>>>,
+        after: &Option<Arc<HashSet<Opened>>>,
+    ) -> bool {
+        if before.same(after) {
+            return true;
+        }
+        let (Some(before), Some(after)) = (before, after) else {
+            return false;
+        };
+        self.blocks
+            .iter()
+            .filter_map(|block| block.items.target())
+            .all(|target| before.contains(&target) == after.contains(&target))
     }
 
     fn new(
@@ -172,7 +180,7 @@ impl CachedTurn {
         ctx: RenderContext<'_>,
         live_shell_output: &HashMap<ItemId, LiveOutput>,
         thinking_clock_secs: Option<i64>,
-        opened: &HashSet<Opened>,
+        opened: Option<&HashSet<Opened>>,
         code: &mut HighlightCache,
     ) -> Self {
         let reads_shell_output = turn_reads_shell_output(turn, live_shell_output);
@@ -275,7 +283,7 @@ impl Blocks {
                             ctx,
                             &live_shell_output,
                             thinking_clock_secs,
-                            &props.opened,
+                            props.opened.as_deref(),
                             &mut highlighted,
                         )
                     });
@@ -338,9 +346,7 @@ impl Blocks {
                     let turn = turn.id();
                     let key = match &block.items {
                         BlockItems::Turn => EntryKey::Turn { turn, item: None },
-                        BlockItems::Item(item)
-                        | BlockItems::Call { item, .. }
-                        | BlockItems::Expanded { item, .. } => EntryKey::Turn {
+                        BlockItems::Item(item) | BlockItems::Call { item, .. } => EntryKey::Turn {
                             turn,
                             item: Some(*item),
                         },

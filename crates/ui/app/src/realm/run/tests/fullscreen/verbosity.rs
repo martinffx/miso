@@ -53,8 +53,6 @@ pub(super) fn click(harness: &mut UiHarness, text: &str) -> String {
     let frame = harness.last_frame();
     let row = row_of(&frame, text);
     let (before, _) = frame.lines().nth(row).unwrap().split_once(text).unwrap();
-    // Click the middle of the label. The first header replaces the count on
-    // the same row, so two taps in one cell would select a word.
     let column = (before.chars().count() + text.chars().count() / 2) as u16;
     mouse(harness, LEFT, column, row);
     mouse(harness, MouseEventKind::Up(MouseButton::Left), column, row);
@@ -89,11 +87,36 @@ fn ctrl_o_returns_to_quiet_with_only_its_own_opened_detail() {
     assert!(!normal.contains("hidden needle"), "{normal}");
     assert_eq!(toggle(&mut harness), quiet);
     let tools = click(&mut harness, "1 tool called");
-    assert!(!tools.contains("1 tool called"), "{tools}");
+    assert!(
+        tools.contains("▾ 1 tool called") && tools.contains("▸ read(a.rs)"),
+        "{tools}"
+    );
     let opened = click(&mut harness, "read(a.rs)");
-    assert!(opened.contains("hidden needle"), "{opened}");
+    assert!(
+        opened.contains("▾ read(a.rs)") && opened.contains("hidden needle"),
+        "{opened}"
+    );
     assert!(!toggle(&mut harness).contains("hidden needle"));
     assert_eq!(toggle(&mut harness), opened);
+}
+
+#[test]
+fn the_wrapped_count_stays_clickable_on_a_narrow_terminal() {
+    let mut harness = with_read();
+    harness.model.terminal.as_mut().unwrap().width = 13;
+    let closed = harness.frame();
+    assert!(closed.contains("▸ 1 tool"), "{closed}");
+    assert!(row_of(&closed, "called") > row_of(&closed, "1 tool"));
+    let opened = click(&mut harness, "called");
+    assert!(
+        opened.contains("▾ 1 tool") && opened.contains("▸ read"),
+        "{opened}"
+    );
+    let folded = click(&mut harness, "1 tool");
+    assert!(
+        folded.contains("▸ 1 tool") && !folded.contains("read(a"),
+        "{folded}"
+    );
 }
 
 #[test]
@@ -130,8 +153,16 @@ fn quiet_counts_seconds_without_a_publish_or_a_change_of_animation_phase() {
     assert!(!first.contains("hidden thought"), "{first}");
     assert_eq!(harness.frame(), first);
 
+    let expanded = click(&mut harness, "Thinking…");
+    assert!(
+        expanded.contains("▾") && expanded.contains("hidden thought"),
+        "{expanded}"
+    );
+
     *now.lock().unwrap() += chrono::Duration::seconds(3);
     let later = harness.frame();
     assert!(later.contains("Thinking… (5s)"), "{later}");
+    assert!(later.contains("hidden thought"), "{later}");
+    assert_eq!(later.matches("Thinking…").count(), 1);
     assert_eq!(harness.frame(), later);
 }

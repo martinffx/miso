@@ -8,7 +8,7 @@ fn quiet() -> View {
 }
 
 #[test]
-fn thoughts_and_tools_replace_only_their_own_summary() {
+fn thoughts_and_tools_keep_their_own_headers_and_toggle_independently() {
     let session = session_of(vec![assistant(
         TurnStatus::Finalized,
         vec![
@@ -23,25 +23,26 @@ fn thoughts_and_tools_replace_only_their_own_summary() {
     let tools = view.open(&session, 1);
     let calls = view.all(&session);
     assert_eq!(calls[0], closed[0]);
-    assert!(calls[1].starts_with("− read(a.rs)"), "{calls:?}");
-    assert!(calls[2].contains("read(broken)"));
-    assert!(
-        !calls
-            .iter()
-            .any(|row| row.contains("tools called") || row.contains("more work"))
-    );
+    assert_eq!(calls[1], "▾ 2 tools called");
+    assert_eq!(calls[2], "  ▸ read(a.rs)");
+    assert!(calls[3].contains("read(broken)"), "{calls:?}");
+    assert!(!calls.iter().any(|row| row.contains("more work")));
     let thoughts = view.open(&session, 0);
     let both = view.all(&session);
-    assert_eq!(both[0], "− Thought: more work · 3.0s");
-    assert_eq!(both[1..], calls[1..]);
-    let call = view.open(&session, 1);
+    assert_eq!(both[..2], ["▾ Thought for 3s", "  more work"]);
+    assert_eq!(both[2..], calls[1..]);
+    let call = view.open(&session, 3);
     let expanded = view.all(&session);
+    assert_eq!(expanded[3], "  ▾ read(a.rs)");
     assert!(
         expanded.iter().any(|row| row.contains("inner output")),
         "{expanded:?}"
     );
-    assert_eq!(view.target(&session, 1), Some(call));
-    assert_eq!(view.target(&session, 2), None);
+    assert_eq!(view.target(&session, 0), Some(thoughts));
+    assert_eq!(view.target(&session, 1), None);
+    assert_eq!(view.target(&session, 2), Some(tools));
+    assert_eq!(view.target(&session, 3), Some(call));
+    assert_eq!(view.target(&session, 4), None);
     assert_eq!(view.target(&session, expanded.len() - 1), None);
     assert_eq!(view.target(&session, expanded.len()), None);
     let cached = layouts(&mut view, &session);
@@ -49,13 +50,13 @@ fn thoughts_and_tools_replace_only_their_own_summary() {
     Arc::make_mut(&mut view.opened).remove(&tools);
     let thoughts_only = view.all(&session);
     assert_eq!(thoughts_only[0], both[0]);
-    assert_eq!(thoughts_only[1..], closed[1..]);
+    assert_eq!(thoughts_only[2..], closed[1..]);
     Arc::make_mut(&mut view.opened).remove(&thoughts);
     assert_eq!(view.all(&session), closed);
     view.open(&session, 1);
     let reopened = view.all(&session);
     assert_eq!(reopened[0], closed[0]);
-    assert_eq!(reopened[1..], expanded[1..]);
+    assert_eq!(reopened[1..], expanded[2..]);
 }
 
 #[test]
@@ -70,7 +71,7 @@ fn an_open_run_shows_every_result_and_all_its_headers_fold_it() {
     )]);
     let mut view = View::new(8);
     let folded = view.all(&session);
-    assert!(folded[0].contains("×2"));
+    assert_eq!(folded[0], "▸ read(a.rs) ×2");
     let run = view.open(&session, 0);
     let opened = view.all(&session);
     for output in ["first result", "next result"] {
@@ -83,7 +84,8 @@ fn an_open_run_shows_every_result_and_all_its_headers_fold_it() {
         .filter(|(_, row)| row.contains("read(a.rs)"))
         .collect();
     assert_eq!(headers.len(), 2);
-    for (row, _) in headers {
+    for (row, label) in headers {
+        assert_eq!(label, "▾ read(a.rs)");
         assert_eq!(view.target(&session, row), Some(run));
         assert_eq!(view.target(&session, row + 1), None);
     }
@@ -135,22 +137,19 @@ fn opening_thirteen_tools_shows_thirteen_independent_calls_across_silent_thought
     }
     let session = session_of(vec![assistant(TurnStatus::Finalized, items)]);
     let mut view = quiet();
-    assert_eq!(
-        view.all(&session),
-        ["+ Thought for 1s", "⏺ 13 tools called"]
-    );
+    assert_eq!(view.all(&session), ["Thought for 1s", "▸ 13 tools called"]);
     assert_eq!(view.target(&session, 0), None);
     let tools = view.open(&session, 1);
     let rows = view.all(&session);
-    assert_eq!(rows.len(), 14, "{rows:?}");
-    assert!(rows[1..].iter().all(|row| row.ends_with("read(same)")));
-    let first = view.open(&session, 1);
+    assert_eq!(rows.len(), 15, "{rows:?}");
+    assert!(rows[2..].iter().all(|row| row.ends_with("read(same)")));
+    let first = view.open(&session, 2);
     let expanded = view.all(&session);
     assert!(expanded.iter().any(|row| row.contains("result 0.")));
     assert!(!expanded.iter().any(|row| row.contains("result 1.")));
     let layout = view.cache.laid_out().unwrap();
-    assert_eq!(layout.target_at(Position::Latest, 100, 1, 0), Some(tools));
-    assert_eq!(layout.target_at(Position::Latest, 100, 1, 1), Some(first));
+    assert_eq!(layout.target_at(Position::Latest, 100, 1), Some(tools));
+    assert_eq!(layout.target_at(Position::Latest, 100, 2), Some(first));
     assert_ne!(view.target(&session, expanded.len() - 1), Some(first));
 }
 
@@ -224,29 +223,29 @@ fn quiet_counts_live_and_recorded_thinking_until_completion() {
     view.thinking_clock_secs = Some(105);
     assert_eq!(
         view.all(&session),
-        ["+ Thought for 7s", "", "⏺ Thinking… (17s)"]
+        ["▸ Thought for 7s", "", "▸ ⏺ Thinking… (17s)"]
     );
     let first = layouts(&mut view, &session);
     assert!(all_same(&first, &layouts(&mut view, &session)));
 
     view.thinking_clock_secs = Some(106);
-    assert_eq!(view.all(&session).last().unwrap(), "⏺ Thinking… (18s)");
+    assert_eq!(view.all(&session).last().unwrap(), "▸ ⏺ Thinking… (18s)");
     let next = layouts(&mut view, &session);
     assert!(Arc::ptr_eq(&first[0], &next[0]));
     view.thinking_tick = 2;
     assert_eq!(
         view.all(&session).last().unwrap().trim_start(),
-        "Thinking… (18s)"
+        "▸   Thinking… (18s)"
     );
 
     edit_items(&mut session, 1, |items| {
         items[1] = Arc::new(thought("finished", Some(6)));
     });
-    assert_eq!(view.all(&session).last().unwrap(), "+ Thought for 18s");
+    assert_eq!(view.all(&session).last().unwrap(), "▸ Thought for 18s");
     let completed = layouts(&mut view, &session);
     view.thinking_clock_secs = Some(110);
     assert!(all_same(&completed, &layouts(&mut view, &session)));
-    assert_eq!(view.all(&session).last().unwrap(), "+ Thought for 18s");
+    assert_eq!(view.all(&session).last().unwrap(), "▸ Thought for 18s");
 }
 
 #[test]
@@ -268,17 +267,20 @@ fn an_open_thought_keeps_its_text_through_pulses_and_can_finish_silently() {
     let thoughts = view.open(&session, 0);
     for tick in [0, 2] {
         view.thinking_tick = tick;
-        view.assert_top(&session, held, "− Thought: βeta task");
+        view.assert_top(&session, held, "▾ ");
+        let rows = view.all(&session);
+        assert!(rows[0].contains("Thinking… (5s)"));
+        assert_eq!(rows[1], "  βeta task");
         let props = view.props(&session);
         assert_eq!(
-            view.cache.lay_out(props).target_at(held, 3, 0, 0),
+            view.cache.lay_out(props).target_at(held, 3, 0),
             Some(thoughts)
         );
     }
     edit_items(&mut session, 0, |items| {
         items[1] = Arc::new(thought("", Some(2)));
     });
-    view.assert_top(&session, held, "+ Thought for 7s");
+    view.assert_top(&session, held, "Thought for 7s");
     assert_eq!(view.target(&session, 0), None);
     assert!(view.all(&session)[1].contains("1 tool called"));
 }
@@ -291,7 +293,7 @@ fn each_tool_remains_an_independent_target_when_identical_calls_arrive() {
     )]);
     let mut view = quiet();
     view.open(&session, 0);
-    view.open(&session, 0);
+    view.open(&session, 1);
     let initial = view.all(&session);
     edit_items(&mut session, 0, |items| {
         items.push_back(Arc::new(call(
@@ -302,8 +304,9 @@ fn each_tool_remains_an_independent_target_when_identical_calls_arrive() {
         )));
     });
     let updated = view.all(&session);
-    assert!(updated.starts_with(&initial), "{updated:?}");
-    assert_eq!(updated[initial.len()..], ["⏺ read(a)"]);
+    assert_eq!(updated[0], "▾ 2 tools called");
+    assert_eq!(updated[1..initial.len()], initial[1..], "{updated:?}");
+    assert_eq!(updated[initial.len()..], ["  ▸ read(a)"]);
 }
 
 #[test]
@@ -324,8 +327,8 @@ fn timing_includes_empty_thoughts_and_counts_calls_before_folding() {
     )]);
     let mut view = quiet();
     let expected = [
-        "+ Thought for 30s",
-        "⏺ 6 tools called",
+        "▸ Thought for 30s",
+        "▸ 6 tools called",
         "  ⎿  read(a.rs) failed",
         "  ⎿  read(a.rs) denied",
         "  ⎿  read(b.rs) cancelled",
@@ -360,13 +363,13 @@ fn thought_only_and_call_only_groups_end_at_answers_and_turns() {
     assert_eq!(
         quiet().all(&session),
         [
-            "+ Thought",
+            "▸ Thought",
             "",
             "⏺ here",
             "",
-            "⏺ 1 tool called",
+            "▸ 1 tool called",
             "",
-            "⏺ 1 tool called"
+            "▸ 1 tool called"
         ]
     );
 }
@@ -401,18 +404,19 @@ fn an_answered_question_splits_work_and_a_waiting_one_stays_in_the_prompt() {
     assert_eq!(
         quiet().all(&session),
         [
-            "⏺ 1 tool called",
+            "▸ 1 tool called",
             "",
-            "⏺ question(Which language?)",
+            "▸ question(Which language?)",
             "",
-            "⏺ 1 tool called"
+            "▸ 1 tool called"
         ]
     );
     for mut view in [quiet(), View::new(8)] {
         let closed = view.all(&session);
         let question = view.open(&session, 2);
         let opened = view.all(&session);
-        assert!(opened.starts_with(&closed[..3]));
+        assert_eq!(opened[..2], closed[..2]);
+        assert_eq!(opened[2], "▾ question(Which language?)");
         assert!(
             opened.iter().any(|row| row.contains("Answer: Rust")),
             "{opened:?}"

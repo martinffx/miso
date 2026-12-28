@@ -534,18 +534,20 @@ main and Subagent transcripts separately.
 
 Miso shows thinking time, tool counts, input and output when available.
 
-In [fullscreen](#the-fullscreen-transcript), you can open thoughts and tool
-calls independently.
+In [fullscreen](#the-fullscreen-transcript), click anywhere on a header marked
+`▸` to open it. The header stays above the indented detail. Click the same
+header marked `▾` to fold it again.
 
-- In quiet, click `13 tools called` to replace the count and failure lines with
-  all 13 calls. Each repeat gets its own header. Click a header to show or hide
-  just that call's input and output.
-- In quiet, click `+ Thought for 5s` to replace the summary with the thoughts.
-- Click the `−` at the far left of the first row of either open section to
-  restore just that summary.
-- In normal, click a header with hidden detail to show or hide it. A folded
-  header such as `read(a.rs) ×4` opens all four calls. Click any of their
-  headers to fold them again. In verbose, all calls already show their detail.
+- In quiet, click `▸ Thought for 5s` to read the thoughts or `▸ 13 tools called`
+  to see all 13 calls. Each section opens and closes independently. Each repeat
+  gets its own header. Failed calls appear in the list while it's open and
+  below the count while it's closed.
+- In quiet and normal, click a call's arrow or its label to show or hide its
+  input and output. If you fold the tool list and reopen it, Miso remembers
+  which calls you opened.
+- In normal, a folded header such as `▸ read(a.rs) ×4` opens all four calls.
+  Click any of their headers to fold them again. In verbose, all calls already
+  show their detail.
 
 Opening detail holds the clicked row in place. Press Esc to follow new output
 again. Dragging selects and copies text. Double-clicking a header toggles it

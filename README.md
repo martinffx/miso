@@ -110,9 +110,9 @@ To keep the conversation in your terminal's own scrollback instead, set
 
 Ctrl+O switches between [normal and verbose](docs/usage.md#how-much-detail-to-show)
 by default. Start in quiet with `miso --quiet` in fullscreen and Ctrl+O switches
-between quiet and normal. Click the tool count to see each call or the thinking
-time to read the thoughts. Click `−` beside the first row to fold just that
-section. Choose a starting level in `/config` under General. A launch flag
+between quiet and normal. Click anywhere on `▸ 13 tools called` to see all 13
+calls. Click `▾ 13 tools called` to fold them again. Thoughts open and close
+separately. Choose a starting level in `/config` under General. A launch flag
 overrides it for that run.
 
 Type `/` for commands (including `/auto` to toggle automated approval review and `/trust` to trust or distrust the folder for the shell sandbox), `@` to

@@ -336,7 +336,8 @@ fn transcript_props(
         width,
         thinking_tick: if animates { phase } else { 0 },
         verbosity,
-        opened: pane.opened[verbosity as usize].clone(),
+        opened: (ui.select(display_mode) == DisplayMode::Fullscreen)
+            .then(|| pane.opened[verbosity as usize].clone()),
         clock_secs,
         thinking_clock_secs: (animates && verbosity == Verbosity::Quiet)
             .then(|| ui.select(|ui| ui.now.timestamp())),
