@@ -17,9 +17,49 @@ pub fn wrapped_rows(lines: &[ratatui::text::Line<'static>], width: u16) -> u16 {
 }
 
 /// Text from a server, the model or a rule on one line: cleaned, with a newline shown as `\n`, so
-/// it cannot draw a line that looks like another field.
+/// it cannot draw a line that looks like another field, and hidden characters as escapes.
 pub fn escaped_line(text: &str) -> String {
-    sanitize_terminal_text(text).replace('\n', "\\n")
+    approval_text(text).replace('\n', "\\n")
+}
+
+/// Text the user decides on: cleaned, with every character that draws nothing shown as an escape,
+/// also one attached to a visible character, so nothing in it goes unseen. An emoji made of several
+/// parts shows its joiners.
+pub fn approval_text(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for ch in sanitize_terminal_text(text).chars() {
+        if is_ignorable(ch) {
+            shown.push_str(&format!("\\u{{{:X}}}", u32::from(ch)));
+        } else {
+            shown.push(ch);
+        }
+    }
+    shown
+}
+
+/// Unicode's `Default_Ignorable_Code_Point`: joiners, variation selectors, bidirectional controls,
+/// tags and fillers. Combining accents are not in it.
+fn is_ignorable(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fff8}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
 }
 
 /// Text that has been sanitized for terminal display.
@@ -147,6 +187,24 @@ mod tests {
     fn untrusted_text_is_one_safe_line() {
         assert_eq!(one_line("a\x1b[31mb\nc\td"), "ab c   d");
         assert_eq!(escaped_line("a\x1b[31mb\nc\td"), "ab\\nc   d");
+    }
+
+    #[test]
+    fn hidden_characters_are_escapes_and_accents_are_not() {
+        for (text, shown) in [
+            ("rm\u{200d} x", "rm\\u{200D} x"),
+            ("a\u{fe0f}", "a\\u{FE0F}"),
+            ("a\u{e0072}\u{e006d}", "a\\u{E0072}\\u{E006D}"),
+            ("a\u{202e}b\u{34f}", "a\\u{202E}b\\u{34F}"),
+            ("\u{1f469}\u{200d}\u{1f4bb}", "\u{1f469}\\u{200D}\u{1f4bb}"),
+            (
+                "cafe\u{301} ñ 日本 \u{1f980}",
+                "cafe\u{301} ñ 日本 \u{1f980}",
+            ),
+        ] {
+            assert_eq!(approval_text(text), shown);
+            assert_eq!(escaped_line(text), shown);
+        }
     }
 
     #[test]
