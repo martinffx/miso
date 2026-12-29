@@ -3,6 +3,7 @@
 ## Status
 
 Accepted. Amends [ADR-0018](0018-os-native-shell-sandbox.md) (a sandboxed call is gated like any other; an Unsandboxed Request is no longer user-only; the `prompt` Sandbox Mode is gone), [ADR-0004](0004-shell-permission-rules.md) and [ADR-0005](0005-workspace-boundary-guard.md) (Permission Rules and the Workspace Guard apply to every Shell Call the model makes) and [ADR-0016](0016-auto-approval-by-a-decision-model.md) (the Decision Model also reviews Unsandboxed Requests).
+Amended by [ADR-0017](0017-yolo-mode.md), decision 8: one exception to "it never allows a call". Under Yolo Mode an active Sandbox lets a call use `/tmp` and redirect to files, which is refused without one.
 
 ## Context
 

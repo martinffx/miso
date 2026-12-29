@@ -262,7 +262,7 @@ async fn a_child_registry_shares_the_sandbox() {
 }
 
 /// Yolo Mode on, with the workspace at `root`.
-fn yolo_permissions(root: &Path) -> ShellPermissions {
+pub(super) fn yolo_permissions(root: &Path) -> ShellPermissions {
     let (permissions, writer) = ShellPermissions::new(
         ShellRules::default(),
         ShellRules::default(),
@@ -272,6 +272,63 @@ fn yolo_permissions(root: &Path) -> ShellPermissions {
     miso_core::types::apply_decider(&mut session, |s| s.set_yolo(true)).unwrap();
     writer.sync(&session);
     permissions
+}
+
+/// Built as the root's start, `/reload` and a Subagent build it: from a `ShellGate`.
+#[tokio::test]
+async fn under_yolo_mode_the_temp_dir_is_open_only_to_calls_in_an_active_sandbox() {
+    let root = tempfile::tempdir().unwrap();
+    let permissions = yolo_permissions(root.path());
+    let available = || Availability::Available(Backend::Seatbelt);
+    let gate = |mode, availability, arguments: Value| {
+        let registry = crate::tools::runtime_tools(
+            root.path().to_path_buf(),
+            "/bin/sh".into(),
+            miso_core::project::ClientEnv::capture(),
+            &ToolLimits::default(),
+            Arc::default(),
+            &[],
+            crate::tools::ShellGate {
+                permissions: permissions.clone(),
+                sandbox: sandbox(mode, availability, root.path()),
+            },
+        )
+        .unwrap();
+        let shell = registry
+            .for_child("build", None)
+            .lookup("shell", &arguments, "build")
+            .unwrap();
+        gate_of(shell, arguments)
+    };
+    let command = "make > /tmp/x.log 2>&1; tail /tmp/x.log";
+
+    let plain = || json!({"command": command});
+    assert_eq!(gate(SandboxMode::On, available(), plain()).await, Ok(None));
+    for refused in [
+        gate(SandboxMode::Off, available(), plain()).await,
+        gate(
+            SandboxMode::On,
+            Availability::Unavailable("none".into()),
+            plain(),
+        )
+        .await,
+        gate(
+            SandboxMode::On,
+            available(),
+            json!({"command": command, "unsandboxed": "why"}),
+        )
+        .await,
+    ] {
+        assert!(
+            matches!(&refused, Err(ToolError::Failure { code, .. }) if code == "yolo_refused"),
+            "{refused:?}"
+        );
+    }
+    // The reader a loop rechecks waiting calls with was not told, whatever Sandbox came later.
+    assert!(matches!(
+        permissions.evaluate(command, DefaultRules::Apply),
+        Verdict::Refused(_)
+    ));
 }
 
 #[tokio::test]

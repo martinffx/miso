@@ -7,6 +7,7 @@ shell call; recovery never restores execution authority), [ADR-0004](0004-shell-
 (rules decide what skips approval) and [ADR-0005](0005-workspace-boundary-guard.md) (the guard
 prompts). Builds on [ADR-0016](0016-auto-approval-by-a-decision-model.md) (Auto Approval). The
 guard and the fail-closed lexer themselves are unchanged.
+Amended 2026-12-29: decision 8 lets a sandboxed call use the shared temp dir and redirect to files.
 Amended by [ADR-0022](0022-mcp-servers.md): with Yolo Mode on, an MCP call is permitted without a prompt. It is never refused, because the guard and the lexer do not apply to it.
 
 ## Context
@@ -59,7 +60,21 @@ prompt.
    was turned on is rechecked as decision 6 describes and, if it still waits, is reviewed like
    any other waiting call. There is no retroactive refusal.
 
+8. **A sandboxed call may use the shared temp dir.** While Yolo Mode is on and a Sandbox
+   ([ADR-0018](0018-os-native-shell-sandbox.md)) is active, a call that is not an Unsandboxed
+   Request may name paths below `/tmp` (`/private/tmp`), never the directory itself, and may
+   redirect with `> file` or `2> file` to one literal path there or in the workspace. Agents write
+   logs this way, and the refusals stalled runs. The guard is lexical, so a symlink planted in the
+   shared `/tmp` could lead anywhere; the Sandbox is what stops it, which is why the allowance
+   needs one. With Yolo Mode off nothing changes: such a call prompts and offers no rule, so a
+   saved `rm *` never covers `/tmp`. The recheck of a waiting call (decision 6) never applies the
+   allowance: `/reload` may have changed the Sandbox since the call was planned. A program run from `/tmp` still goes through the rules.
+
 ## Considered Options
+
+Rejected for decision 8: a private temp dir per Session (commands that name `/tmp` would still be
+refused); allowing `/tmp` without a Sandbox (a planted symlink or script would act with full
+authority); `$TMPDIR` (the lexer reads no variables, and it can name any directory).
 
 Rejected: yolo as a Session rule `*` (it cannot refuse without prompting and hides an authority
 mode in the rule list); a second watch channel (duplicates the rule recheck); prompting on
@@ -79,6 +94,9 @@ load unchanged and no format bump is made. This is accepted.
 Limitation: the `question` tool still pauses an unattended run until the user answers. Agents
 that habitually write `$(…)`, subshells or heredocs see refusals until they rewrite; widening the
 lexer is a separate change.
+
+Accepted: under decision 8 a call can delete or change other programs' files in `/tmp` without
+asking; the Sandbox lets it write there.
 
 Limitation: the guard is lexical and still does not see flag values (`--out=/x`, `-C/x`,
 `of=/x`), code inside interpreter arguments (`sh -c '…'`), a bare `cd` (moves to `$HOME`) or
