@@ -13,6 +13,7 @@ use crate::Ended;
 use harness::{Launch, launch, start_reply};
 
 mod harness;
+mod stop;
 mod unattended;
 
 /// A Session in which an earlier prompt was answered with "the old answer".
