@@ -4,7 +4,7 @@ use super::HeldSlot;
 use super::process_group::GroupGuard;
 use miso_core::mcp_permissions::ServerName;
 use miso_core::project::ClientEnv;
-use process_wrap::tokio::{CommandWrap, KillOnDrop, ProcessGroup};
+use process_wrap::tokio::{CommandWrap, KillOnDrop, ProcessSession};
 use rmcp::service::{RoleClient, RxJsonRpcMessage, TxJsonRpcMessage};
 use rmcp::transport::{TokioChildProcess, Transport};
 use std::future::Future;
@@ -83,7 +83,8 @@ pub(super) fn spawn(
         )
         .envs(vars.iter().map(|(key, value)| (key, value)));
     let mut wrapped = CommandWrap::from(process);
-    wrapped.wrap(ProcessGroup::leader()).wrap(KillOnDrop);
+    // A session of its own has no terminal, so nothing it runs can write to or wait on the user's.
+    wrapped.wrap(ProcessSession).wrap(KillOnDrop);
     let (transport, stderr) = TokioChildProcess::builder(wrapped)
         .stderr(Stdio::piped())
         .spawn()?;

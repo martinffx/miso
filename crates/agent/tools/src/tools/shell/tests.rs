@@ -438,7 +438,7 @@ async fn cleanup_failure_preserves_completed_output_and_logs_diagnostic() {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
     })
-    .wrap(ProcessGroup::leader())
+    .wrap(ProcessSession)
     .wrap(KillOnDrop)
     .spawn()
     .unwrap();
@@ -920,4 +920,14 @@ async fn shell_call_does_not_see_a_variable_absent_from_the_client_env() {
     let out = env_output(env).await;
     assert!(!out.contains("HOME="), "{out}");
     assert!(!out.contains("PATH="), "{out}");
+}
+
+#[tokio::test]
+async fn a_shell_command_leads_its_own_session_away_from_the_users_terminal() {
+    let mut command = Command::new("sleep");
+    command.arg("30");
+    let process = spawn_shell(command, Path::new("/")).unwrap();
+    let pid = process.child.id().unwrap() as i32;
+    // SAFETY: `getsid` takes an integer and touches no memory.
+    assert_eq!(unsafe { libc::getsid(pid) }, pid);
 }

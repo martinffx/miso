@@ -17,7 +17,7 @@ http = "1"
 jsonschema = { version = "0.66", default-features = false }
 libc = "0.2"
 miso-core = { path = "../../core" }
-process-wrap = { version = "11", default-features = false, features = ["tokio1", "process-group", "kill-on-drop"] }
+process-wrap = { version = "11", default-features = false, features = ["tokio1", "process-group", "process-session", "kill-on-drop"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "rustls", "stream"] }
 rmcp = { version = "3.15", default-features = false, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
