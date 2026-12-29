@@ -1,5 +1,5 @@
-//! The Agent List: a `main` row, then one line per child still running and the Viewed Agent
-//! whatever its state, within the rows the layout can spare. With no child rows nothing shows,
+//! The Agent List: a `main` row, then one line per child still running, and the Viewed Agent
+//! and the highlighted one whatever their state, within the rows the layout can spare. With no child rows nothing shows,
 //! `main` included. [`columns`] lines the rows up.
 //!
 //! [`AgentRowsProps`] carries the rows the application's `agent_rows` chose;
@@ -18,6 +18,7 @@ use crate::thinking_indicator::TurnProgress;
 use columns::{Activity, Entry, Mark, fit};
 use miso_core::identity::{Same, same_vec_by};
 use miso_core::types::Session;
+use miso_core::view_state::ListCursor;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -45,8 +46,8 @@ pub struct AgentRowsProps {
     pub rows: imbl::Vector<AgentRow>,
     /// The Viewed Agent: its row carries the filled dot.
     pub viewed: Option<Uuid>,
-    /// The list has the keys: the Viewed Agent's row carries the cursor instead of the dot.
-    pub cursor: bool,
+    /// The highlighted row while the list has the keys: it carries the cursor, over the dot.
+    pub cursor: Option<ListCursor>,
     /// The figures of main's Current Run, if it has one.
     pub main: Option<TurnProgress>,
     pub width: u16,
@@ -64,15 +65,15 @@ impl AgentRowsProps {
         Self {
             rows,
             viewed,
-            cursor: false,
+            cursor: None,
             main,
             width,
             theme: theme.clone(),
         }
     }
 
-    /// The same props with the cursor drawn or not.
-    pub fn with_cursor(self, cursor: bool) -> Self {
+    /// The same props with the cursor on this row, or not drawn.
+    pub fn with_cursor(self, cursor: Option<ListCursor>) -> Self {
         Self { cursor, ..self }
     }
 }
@@ -103,8 +104,8 @@ struct ChildCache {
 pub struct AgentRowsView {
     /// One line per row.
     lines: Vec<Line<'static>>,
-    /// The line of the Viewed Agent, if it has a row.
-    viewed_at: Option<usize>,
+    /// The line kept in view: the cursor's, else the Viewed Agent's, if it has a row.
+    shown_at: Option<usize>,
     caches: HashMap<Uuid, ChildCache>,
     theme: UiTheme,
     width: u16,
@@ -171,7 +172,7 @@ impl AgentRowsView {
     }
 
     /// The rows fitted to `height` lines. When they do not fit, a window that keeps the
-    /// Viewed Agent's row in view and a "+N more" line for the rest.
+    /// cursor's row in view, or the Viewed Agent's without a cursor, and a "+N more" line for the rest.
     pub fn lines(&self, height: u16) -> Vec<Line<'static>> {
         let height = usize::from(height);
         let count = self.lines.len();
@@ -183,7 +184,7 @@ impl AgentRowsView {
         }
         let visible = height.saturating_sub(1).max(1);
         let start = self
-            .viewed_at
+            .shown_at
             .map_or(0, |at| (at + 1).saturating_sub(visible));
         let mut lines = self.lines[start..start + visible].to_vec();
         if height > visible {
@@ -205,12 +206,14 @@ impl AgentRowsView {
     }
 }
 
-/// The mark of a row: the cursor is on the Viewed Agent's row.
-fn mark(viewed: bool, cursor: bool) -> Mark {
-    match (viewed, cursor) {
-        (false, _) => Mark::Other,
-        (true, false) => Mark::Viewed,
-        (true, true) => Mark::Cursor,
+/// The mark of `row`.
+fn mark(row: ListCursor, props: &AgentRowsProps) -> Mark {
+    if props.cursor == Some(row) {
+        Mark::Cursor
+    } else if ListCursor::on(props.viewed) == row {
+        Mark::Viewed
+    } else {
+        Mark::Other
     }
 }
 
@@ -224,7 +227,8 @@ impl AgentRowsView {
         let known: HashSet<Uuid> = props.rows.iter().map(|row| row.id).collect();
         self.caches.retain(|id, _| known.contains(id));
         let mut entries = Vec::new();
-        let mut viewed_at = None;
+        let shown = props.cursor.unwrap_or(ListCursor::on(props.viewed));
+        let mut shown_at = None;
         for row in &props.rows {
             let Some(delegation) = row.session.delegation() else {
                 continue;
@@ -251,11 +255,12 @@ impl AgentRowsView {
                     Activity::Ended(outcome.label()),
                 ),
             };
-            if props.viewed == Some(row.id) {
-                viewed_at = Some(entries.len() + 1);
+            let at = ListCursor::Child(row.id);
+            if shown == at {
+                shown_at = Some(entries.len() + 1);
             }
             entries.push(Entry {
-                mark: mark(props.viewed == Some(row.id), props.cursor),
+                mark: mark(at, props),
                 marker_style,
                 name,
                 name_style: identity,
@@ -264,14 +269,13 @@ impl AgentRowsView {
             });
         }
         if !entries.is_empty() {
-            let viewed = props.viewed.is_none();
-            if viewed {
-                viewed_at = Some(0);
+            if shown == ListCursor::Main {
+                shown_at = Some(0);
             }
             entries.insert(
                 0,
                 Entry {
-                    mark: mark(viewed, props.cursor),
+                    mark: mark(ListCursor::Main, props),
                     marker_style: Style::default(),
                     name: "main".to_string(),
                     name_style: Style::default(),
@@ -281,7 +285,7 @@ impl AgentRowsView {
             );
         }
         self.lines = fit(&entries, usize::from(props.width), &props.theme);
-        self.viewed_at = viewed_at;
+        self.shown_at = shown_at;
     }
 }
 
@@ -338,7 +342,7 @@ mod tests {
                 })
                 .collect(),
             viewed,
-            cursor: false,
+            cursor: None,
             main: None,
             width: 60,
             theme: UiTheme::default(),
@@ -393,18 +397,34 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_replaces_the_dot_on_the_viewed_row_only() {
+    fn the_cursor_replaces_the_dot_on_the_viewed_row() {
         let (a, b) = (child("alpha", None), child("beta", None));
         let mut view = AgentRowsView::default();
-        view.sync(&props(&[a.clone(), b.clone()], Some(b.id())).with_cursor(true));
+        view.sync(
+            &props(&[a.clone(), b.clone()], Some(b.id()))
+                .with_cursor(Some(ListCursor::Child(b.id()))),
+        );
         let rows = text(view.lines(10));
         assert!(rows[0].starts_with("○ main"), "{rows:?}");
         assert!(rows[1].starts_with("○ alpha"), "{rows:?}");
         assert!(rows[2].starts_with("❯ beta"), "{rows:?}");
-        view.sync(&props(&[a, b], None).with_cursor(true));
+        view.sync(&props(&[a, b], None).with_cursor(Some(ListCursor::Main)));
         let on_main = text(view.lines(10));
         assert!(on_main[0].starts_with("❯ main"), "{on_main:?}");
         assert!(on_main[1].starts_with("○ alpha"), "{on_main:?}");
+    }
+
+    #[test]
+    fn the_cursor_on_another_row_leaves_the_dot_on_the_viewed_one_and_stays_shown() {
+        let children: Vec<_> = (0..5).map(|i| child(&format!("agent{i}"), None)).collect();
+        let mut view = AgentRowsView::default();
+        let on_last = Some(ListCursor::Child(children[4].id()));
+        view.sync(&props(&children, Some(children[0].id())).with_cursor(on_last));
+        let rows = text(view.lines(10));
+        assert!(rows[1].starts_with("● agent0"), "{rows:?}");
+        assert!(rows[5].starts_with("❯ agent4"), "{rows:?}");
+        let cut = text(view.lines(3));
+        assert!(cut[1].starts_with("❯ agent4"), "{cut:?}");
     }
 
     #[test]

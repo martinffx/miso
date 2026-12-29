@@ -212,7 +212,7 @@ fn viewport_rows_orders_running_children_by_launch() {
 
 fn row_ids(world: &World) -> Vec<uuid::Uuid> {
     let viewed = world.ui.borrow().select(inspected);
-    agent_rows(world.agent.borrow().state(), viewed)
+    agent_rows(world.agent.borrow().state(), viewed, None)
 }
 
 #[test]

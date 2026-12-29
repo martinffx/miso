@@ -1,16 +1,17 @@
 //! The Agent Rows Component draws the Agent List under the Mode Line: `main`, one line per
-//! running child, and the Viewed Agent, with a cursor on the Viewed Agent while the list has the keys.
+//! running child, and the Viewed Agent, with a cursor on the highlighted row while the list has the keys.
 
 use crate::agents::agent_rows;
 use crate::theme;
 use crate::types::UiMsg;
 use chrono::{DateTime, Utc};
+use miso_core::view_state::ListCursor;
 use miso_ui_components::Memo;
 use miso_ui_components::agent_header::OutcomeKind;
 use miso_ui_components::thinking_indicator::TurnProgress;
 use miso_ui_components::{AgentRow, AgentRowsProps, AgentRowsView};
 use miso_ui_store::agent::{AgentState, ChildrenSlice, child, children_slice};
-use miso_ui_store::screen::{Keys, current};
+use miso_ui_store::screen::{Keys, current, highlighted};
 use miso_ui_store::turn::{CurrentRun, SessionTurnMemo};
 use miso_ui_store::ui::{inspected, terminal_size};
 use miso_ui_store::{AgentStore, Shared, UiStore};
@@ -30,9 +31,10 @@ use uuid::Uuid;
 fn build_rows(
     state: &AgentState,
     viewed: Option<Uuid>,
+    cursor: Option<ListCursor>,
     now: DateTime<Utc>,
 ) -> imbl::Vector<AgentRow> {
-    agent_rows(state, viewed)
+    agent_rows(state, viewed, cursor)
         .into_iter()
         .filter_map(|id| {
             let view = child(state, id)?;
@@ -53,11 +55,15 @@ fn build_rows(
         .collect()
 }
 
-/// What the rows depend on: the children, the Viewed Agent and the clock in Unix seconds.
-type RowsKey = ((Arc<ChildrenSlice>, Option<Uuid>), u64);
+/// What the rows depend on: the children, the Viewed Agent, the highlighted row and the clock in Unix
+/// seconds.
+type RowsKey = (
+    (Arc<ChildrenSlice>, (Option<Uuid>, Option<ListCursor>)),
+    u64,
+);
 
 /// The Agent Rows: selects its props from the stores in its draw and when measured. The row list
-/// is a `Memo` keyed on the children slice, the Viewed Agent and the clock in whole seconds, so a
+/// is a `Memo` keyed on the children slice, the Viewed Agent, the cursor and the clock in whole seconds, so a
 /// frame walks no children until one moves or a second passes. Each child's viewport cache lives
 /// in the view and is rebuilt only when the props are not `Same`.
 pub struct AgentRows {
@@ -103,13 +109,20 @@ impl AgentRows {
         let now_secs = u64::try_from(now.timestamp()).unwrap_or(0);
         let now = DateTime::from_timestamp(now.timestamp(), 0).unwrap_or(now);
         let agent = self.agent.borrow();
-        let cursor = self.ui.borrow().select(|ui| current(&agent, ui).keys) == Keys::AgentList;
         let state = agent.state();
+        // A prompt over the list hides the cursor but not the highlighted row.
+        let (cursor, has_keys) = self.ui.borrow().select(|ui| {
+            (
+                highlighted(state, ui),
+                current(&agent, ui).keys == Keys::AgentList,
+            )
+        });
         let rows = self
             .rows
-            .get(((children_slice(state), viewed), now_secs), |_| {
-                build_rows(state, viewed, now)
-            })
+            .get(
+                ((children_slice(state), (viewed, cursor)), now_secs),
+                |_| build_rows(state, viewed, cursor, now),
+            )
             .clone();
         // Main's figures, only where its row is drawn. Its turn scan is memoized by its turns.
         let main = if rows.is_empty() {
@@ -120,7 +133,8 @@ impl AgentRows {
                 Some(TurnProgress::of(now, root, run))
             })
         };
-        AgentRowsProps::new(rows, viewed, main, width, &theme).with_cursor(cursor)
+        AgentRowsProps::new(rows, viewed, main, width, &theme)
+            .with_cursor(cursor.filter(|_| has_keys))
     }
 
     /// Rows taken at `width` within `cap`, the most the layout allows, 0 when there is nothing

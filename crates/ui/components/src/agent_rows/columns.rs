@@ -35,8 +35,8 @@ impl Activity {
     }
 }
 
-/// What marks a row: the Viewed Agent `●`, the others `○`, and `❯` on the Viewed Agent's row while
-/// the Agent List has the keys.
+/// What marks a row: the Viewed Agent `●`, the others `○`, and `❯` on the highlighted row while the
+/// Agent List has the keys.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mark {
     Other,

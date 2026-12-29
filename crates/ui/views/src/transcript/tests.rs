@@ -1,5 +1,5 @@
 use super::*;
-use crate::viewed_agent::step_view;
+use crate::viewed_agent::agent_list_key;
 use crate::viewed_agent::tests::{viewed, with_siblings};
 use miso_core::protocol::AgentError;
 use miso_ui_components::transcript::position::Position;
@@ -173,9 +173,12 @@ impl Viewer {
         }
     }
 
-    /// Steps the view along the Agent List, as the Composer's Up and Down do.
+    /// Views the next agent along the Agent List, with Up or Down and then Enter in it.
     fn step(&mut self, down: bool) {
-        step_view(&self.agent, &self.ui, down);
+        self.ui.borrow_mut().dispatch(UiAction::FocusList);
+        for code in [if down { Key::Down } else { Key::Up }, Key::Enter] {
+            agent_list_key(&self.agent, &self.ui, &Event::Keyboard(code.into()));
+        }
     }
 
     /// A frame over `height` rows, the Tick and then the draw: the transcript alone.

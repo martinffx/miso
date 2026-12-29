@@ -6,12 +6,13 @@
 //! select mode or finding.
 
 use crate::AgentStore;
-use crate::agent::{AgentState, ChildView, WaitingKind, any_child, waiting_kind};
+use crate::agent::{AgentState, ChildView, WaitingKind, any_child, child, waiting_kind};
 use crate::ui::{
-    TranscriptMode, UiState, config_open, inspected, list_focus, modal_picker_open,
+    TranscriptMode, UiState, config_open, inspected, list_cursor, modal_picker_open,
     permissions_open, project_servers_open, transcript_mode, trust_open,
 };
 use miso_core::types::Session;
+use miso_core::view_state::ListCursor;
 
 /// Which prompt is on screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +61,7 @@ pub enum AgentList {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Keys {
     Composer,
-    /// The Agent List: Up and Down switch the Viewed Agent.
+    /// The Agent List: Up and Down move its cursor and Enter views the highlighted agent.
     AgentList,
     Permissions,
     /// The Transcript in select mode or find: its cursor moves and marks, or its query is typed.
@@ -125,14 +126,25 @@ pub(crate) fn shown_prompt(
 }
 
 /// Whether the Agent List draws a row for `view`: a Subagent still working, or the Viewed Agent
-/// whatever its state. The one rule that drawing, navigation and the Screen agree on.
-pub fn listed(view: &ChildView, viewed: Option<uuid::Uuid>) -> bool {
-    view.outcome().is_none() || viewed == Some(view.session().id())
+/// or the highlighted one whatever its state. The one rule that drawing, navigation and the
+/// Screen agree on.
+pub fn listed(view: &ChildView, viewed: Option<uuid::Uuid>, cursor: Option<ListCursor>) -> bool {
+    let id = view.session().id();
+    view.outcome().is_none() || viewed == Some(id) || cursor == Some(ListCursor::Child(id))
+}
+
+/// Selector: the row the Agent List's cursor is on, `None` unless the list has asked for the
+/// keys. A cursor on a Subagent the root no longer lists is on the Viewed Agent.
+pub fn highlighted(agent: &AgentState, ui: &UiState) -> Option<ListCursor> {
+    match list_cursor(ui)? {
+        ListCursor::Child(id) if child(agent, id).is_none() => Some(ListCursor::on(inspected(ui))),
+        cursor => Some(cursor),
+    }
 }
 
 /// Selector: whether the Agent List shows, that is, has a row for a Subagent.
-fn shows_list(agent: &AgentState, viewed: Option<uuid::Uuid>) -> bool {
-    any_child(agent, |view| listed(view, viewed))
+fn shows_list(agent: &AgentState, viewed: Option<uuid::Uuid>, cursor: Option<ListCursor>) -> bool {
+    any_child(agent, |view| listed(view, viewed, cursor))
 }
 
 /// Selector: the Screen for the published Session (`None` before the first publish), the child
@@ -185,13 +197,14 @@ pub fn current(agent: &AgentStore, ui: &UiState) -> Screen {
         project_servers_open(ui),
     );
     let viewed = inspected(ui);
+    let cursor = highlighted(agent.state(), ui);
     screen(
         agent.root(),
         viewed,
         permissions_open(ui),
         prompt,
         modal_picker_open(ui),
-        (shows_list(agent.state(), viewed), list_focus(ui)),
+        (shows_list(agent.state(), viewed, cursor), cursor.is_some()),
     )
     .with_transcript_keys(matches!(
         transcript_mode(ui),

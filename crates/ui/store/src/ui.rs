@@ -11,7 +11,7 @@ use miso_core::git_snapshot::GitSnapshot;
 use miso_core::keymap::{Chord, KeyAction, Keymap};
 use miso_core::protocol::ProviderStatus;
 use miso_core::types::Session;
-use miso_core::view_state::{CursorStyle, ExitConfirmation, Position, Verbosity};
+use miso_core::view_state::{CursorStyle, ExitConfirmation, ListCursor, Position, Verbosity};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 use uuid::Uuid;
@@ -159,9 +159,9 @@ pub struct UiState {
     pub transcript: TranscriptState,
     /// The last copy to end, which the Mode Line reports for a moment.
     pub copy: Option<CopyNotice>,
-    /// The Agent List has asked for the keys. The Screen gives it them only while the list shows
-    /// and nothing with priority has them.
-    pub list_focus: bool,
+    /// The row highlighted in the Agent List while it asks for the keys, `None` when it does not.
+    /// The Screen gives it them only while the list shows and nothing with priority has them.
+    pub list_cursor: Option<ListCursor>,
     /// The Provider Profiles the picker and `/config` list models from.
     pub provider_table: Arc<ProviderTable>,
     /// The model names of each models.dev provider, read from the cache at startup.
@@ -226,7 +226,7 @@ impl Default for UiState {
             inspected: None,
             transcript: TranscriptState::default(),
             copy: None,
-            list_focus: false,
+            list_cursor: None,
             provider_table: provider_table.clone(),
             model_names: Arc::new(ModelNames::default()),
             config: None,
@@ -303,8 +303,11 @@ pub enum UiAction {
     FooterSelected(bool),
     /// A message was sent to the Viewed Agent: Fullscreen Mode follows its output again.
     MessageSent,
-    /// Down from an empty Composer: the Agent List asks for the keys.
+    /// Down from an empty Composer: the Agent List asks for the keys, its cursor on the Viewed
+    /// Agent.
     FocusList,
+    /// The cursor highlights this row, if the Agent List has asked for the keys.
+    MoveListCursor(ListCursor),
     /// The Agent List gives the keys back to the Composer.
     BlurList,
     /// A new Session has no child to inspect, and is read from its latest output.
@@ -554,17 +557,21 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             },
         },
         UiAction::FocusList => UiState {
-            list_focus: true,
+            list_cursor: Some(ListCursor::on(state.inspected)),
+            ..state
+        },
+        UiAction::MoveListCursor(cursor) => UiState {
+            list_cursor: state.list_cursor.map(|_| cursor),
             ..state
         },
         UiAction::BlurList => UiState {
-            list_focus: false,
+            list_cursor: None,
             ..state
         },
         UiAction::ForgetChildren => UiState {
             inspected: None,
             transcript: TranscriptState::default(),
-            list_focus: false,
+            list_cursor: None,
             ..state
         },
     }
@@ -650,9 +657,10 @@ pub fn inspected(state: &UiState) -> Option<Uuid> {
     state.inspected
 }
 
-/// Selector: whether the Agent List has asked for the keys.
-pub fn list_focus(state: &UiState) -> bool {
-    state.list_focus
+/// Selector: the row the Agent List's cursor was put on, `None` unless it has asked for the keys.
+/// `screen::highlighted` is the row it is on now.
+pub fn list_cursor(state: &UiState) -> Option<ListCursor> {
+    state.list_cursor
 }
 
 /// Selector: how many times the Config Prompt was opened, the tab the last opening starts on, and
