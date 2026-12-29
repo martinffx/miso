@@ -25,7 +25,7 @@ use miso_core::types::Session;
 use miso_ui_components::ActivityProps;
 use miso_ui_components::banner::{self, BannerWarning, SandboxNotice};
 use miso_ui_components::exit_summary::ResumableSession;
-use miso_ui_store::agent::waits_on_user;
+use miso_ui_store::agent::{any_child, waits_on_user};
 use miso_ui_store::screen::{AgentList, Base, Keys, Screen};
 use miso_ui_store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_turn, write_notice};
 #[cfg(test)]
@@ -379,10 +379,20 @@ impl<T: MisoTerminal> Runtime<T> {
         self.view()
     }
 
-    /// Tells the hosting terminal the Program Status when it changed.
+    /// Tells the hosting terminal the Program Status when it changed. Main's turn ends while its
+    /// Subagents run, so they, and a result on its way to the model, are work too.
     fn report_status(&mut self) {
-        let waits = waits_on_user(self.agent.borrow().state());
-        let status = herdr_status::derive(waits, self.shown_turn().summary.is_active());
+        let turn = self.shown_turn();
+        let (waits, children_run) = {
+            let agent = self.agent.borrow();
+            let state = agent.state();
+            (
+                waits_on_user(state),
+                any_child(state, |child| child.outcome().is_none()),
+            )
+        };
+        let active = turn.summary.is_active() || turn.delivering_results || children_run;
+        let status = herdr_status::derive(waits, active);
         self.send_status(status);
     }
 

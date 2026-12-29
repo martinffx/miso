@@ -75,6 +75,8 @@ pub struct SessionTurn {
     pub summary: TurnSummary,
     /// A user turn is still reading its referenced files; a running User Shell Call is not.
     pub materializing: bool,
+    /// A Provider call is delivering Delegated Results and the model has not answered yet.
+    pub delivering_results: bool,
     /// The Current Run, if there is one.
     pub current: Option<CurrentRun>,
 }
@@ -115,6 +117,7 @@ impl SessionTurn {
         Self {
             summary,
             materializing,
+            delivering_results: session.has_submitting_child_results(),
             current: CurrentRun::of(session.turns()),
         }
     }

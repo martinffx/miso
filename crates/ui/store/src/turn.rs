@@ -270,6 +270,8 @@ impl SessionTurnMemo {
 pub struct ShownTurn {
     pub summary: TurnSummary,
     pub materializing: bool,
+    /// A Provider call is delivering Delegated Results and the model has not answered yet.
+    pub delivering_results: bool,
     /// The Session's own summary, before the UI's override, the error and the hold.
     pub own: TurnSummary,
     /// The Current Run, if there is one.
@@ -285,6 +287,7 @@ pub fn shown_turn(agent: &AgentStore, state: &TurnState, memo: &mut SessionTurnM
     let shown = |session: Option<&Session>, from_session: SessionTurn| ShownTurn {
         summary: shown_summary(state, session, settled, from_session.summary.clone()),
         materializing: from_session.materializing,
+        delivering_results: from_session.delivering_results,
         current: from_session.current,
         own: from_session.summary,
     };

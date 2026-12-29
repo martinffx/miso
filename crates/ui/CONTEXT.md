@@ -137,7 +137,7 @@ The bordered interface drawn inside the Viewport.
 _Avoid_: Window when the Viewport distinction matters.
 
 **Program Status**:
-The idle, working or blocked state Miso reports to the hosting terminal, derived each Frame from the turn summary and whether the Agent waits on the user.
+The idle, working or blocked state Miso reports to the hosting terminal, derived each Frame from the turn summary, the Subagents and whether the Agent waits on the user. It is working while main or any Subagent works or a Delegated Result is on its way to the model, and blocked, which comes first, while any of them waits on the user.
 _Avoid_: Activity, which is the Activity Row's text.
 
 **User Block**:
