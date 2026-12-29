@@ -7,7 +7,7 @@ checks) is superseded here; its other rejections stand.
 Amended by [ADR-0016](0016-auto-approval-by-a-decision-model.md): when Auto Approval is
 enabled, calls flagged by the workspace-boundary guard are reviewed by the Decision Model
 and may be approved once without adding a persistent rule.
-Amended by [ADR-0017](0017-yolo-mode.md): under Yolo Mode the guard refuses instead of prompting (a refusal is final and is not sent to the Decision Model), except for a program run by a path outside the workspace, which follows the rules.
+Amended by [ADR-0017](0017-yolo-mode.md): under Yolo Mode the guard refuses instead of prompting (a refusal is final and is not sent to the Decision Model), except for a program run by a path outside the workspace, which follows the rules. Its decision 8 also lets a sandboxed call name paths below `/tmp`.
 Amended by [ADR-0018](0018-os-native-shell-sandbox.md): in `on` mode the guard is skipped for
 sandboxed calls, which are not gated. [ADR-0023](0023-permissions-decide-the-sandbox-contains.md)
 reverses that: the guard applies in every mode.

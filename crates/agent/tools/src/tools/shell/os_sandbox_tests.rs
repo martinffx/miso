@@ -146,6 +146,48 @@ async fn writes_outside_the_roots_fail_and_inside_succeed() {
     assert!(rig.root.join("inside").exists());
 }
 
+/// Runs `command` under Yolo Mode through the tool; it must not ask, and returns its data.
+async fn run_yolo(rig: &Rig, command: &str) -> Value {
+    let (context, mut runtime) = crate::tool::ToolContext::channel(uuid::Uuid::new_v4());
+    let tool = ShellTool::with_sandbox(
+        rig.root.clone(),
+        "/bin/sh".into(),
+        rig.env.clone(),
+        &ToolLimits::default(),
+        super::sandbox_tests::yolo_permissions(&rig.root),
+        Arc::clone(&rig.sandbox),
+    );
+    let arguments = json!({"command": command, "timeout_ms": 60000});
+    let task = tokio::spawn(async move { tool.execute(arguments, context).await });
+    let gate = runtime
+        .requests
+        .recv()
+        .await
+        .expect("the call is not refused");
+    assert!(gate.request.approval.is_none(), "{command:?} asked");
+    gate.decision.send(Ok(())).unwrap();
+    *task.await.unwrap().unwrap().data.unwrap()
+}
+
+#[tokio::test]
+async fn a_yolo_call_uses_the_temp_dir_and_a_link_there_cannot_lead_out() {
+    if !enabled() {
+        return;
+    }
+    let rig = Rig::new(None, &[]);
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let log = temp.path().join("x.log").display().to_string();
+    let data = run_yolo(&rig, &format!("echo hi > {log} 2>&1; cat {log}")).await;
+    assert_eq!(data["stdout"], "hi\n", "{data}");
+
+    let link = temp.path().join("link");
+    std::os::unix::fs::symlink(rig.home.join("plain.txt"), &link).unwrap();
+    let data = run_yolo(&rig, &format!("echo x > {}", link.display())).await;
+    assert_ne!(data["exit_code"], 0, "{data}");
+    let kept = std::fs::read_to_string(rig.home.join("plain.txt")).unwrap();
+    assert_eq!(kept, "plain text");
+}
+
 /// `auth.json` is replaced through a temporary file beside it, by a login or a token refresh that
 /// can run at any time during a call.
 #[tokio::test]

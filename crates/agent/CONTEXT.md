@@ -266,7 +266,7 @@ The built-in, fixed Permission Rules for routine read-only commands that have no
 _Avoid_: Whitelist.
 
 **Workspace Guard**:
-The lexical check that a Shell Call naming a path outside the Workspace Root always prompts (or, under Yolo Mode, is refused in every Sandbox Mode), whichever Permission Rule matches, and offers no "don't ask again"; with Auto Approval on, a call that would prompt goes to the Decision Model instead. A program word that is a path outside the Workspace Root is not refused under Yolo Mode; it goes through the Permission Rules and may prompt. Outside Yolo Mode it applies only to gated calls, which in `on` Sandbox Mode excludes sandboxed ones. Not a Sandbox: it does not follow symlinks or inspect flag values.
+The lexical check that a Shell Call naming a path outside the Workspace Root always prompts (or, under Yolo Mode, is refused in every Sandbox Mode, except that a sandboxed call may name paths below `/tmp`), whichever Permission Rule matches, and offers no "don't ask again"; with Auto Approval on, a call that would prompt goes to the Decision Model instead. A program word that is a path outside the Workspace Root is not refused under Yolo Mode; it goes through the Permission Rules and may prompt. Outside Yolo Mode it applies only to gated calls, which in `on` Sandbox Mode excludes sandboxed ones. Not a Sandbox: it does not follow symlinks or inspect flag values.
 
 **Read-only Workspace**:
 An extra directory from `[permissions] read_roots` in the config. The `read` tool may open files there, and a Shell Call may name paths there only when every segment is a file-reading Default Permission. Nothing there can be written or run without a prompt (under Yolo Mode, without a refusal).

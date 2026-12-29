@@ -343,6 +343,8 @@ pub struct ShellPermissions {
     config_rules: Arc<ShellRules>,
     config_mcp: Arc<McpRules>,
     scope: Arc<WorkspaceScope>,
+    /// Whether calls run in an active Sandbox, Unsandboxed Requests apart.
+    sandboxed: bool,
     session: watch::Receiver<Arc<SessionPermissions>>,
 }
 
@@ -430,6 +432,7 @@ impl ShellPermissions {
             config_rules: Arc::new(config),
             config_mcp: Arc::default(),
             scope: Arc::new(scope),
+            sandboxed: false,
             session: session_rx,
         };
         (
@@ -449,6 +452,7 @@ impl ShellPermissions {
             config_rules: Arc::default(),
             config_mcp: Arc::default(),
             scope: Arc::new(WorkspaceScope::new(std::path::PathBuf::from("/"))),
+            sandboxed: false,
             session: watch::channel(Arc::default()).1,
         }
     }
@@ -460,9 +464,14 @@ impl ShellPermissions {
     /// except a command whose program word is a path outside the workspace: no rule vets it
     /// otherwise, so it goes through the rules exactly as with Yolo Mode off and may prompt. The
     /// Session is read once, so the verdict and its offer come from the same snapshot. With
-    /// [`DefaultRules::Ignore`] only Config and Session rules permit, and shape the offer.
+    /// [`DefaultRules::Ignore`], which marks an Unsandboxed Request, only Config and Session rules
+    /// permit, and shape the offer. A call Yolo Mode runs in an active Sandbox gets a little more:
+    /// see [`Self::evaluate_contained`].
     pub fn evaluate(&self, command: &str, defaults: DefaultRules) -> Verdict {
         let session = self.session.borrow().clone();
+        if session.yolo && self.sandboxed && defaults == DefaultRules::Apply {
+            return self.evaluate_contained(command, &session);
+        }
         let ParseOutcome::Segments(segments) = shell_segments::parse(command) else {
             return if session.yolo {
                 Verdict::Refused(RefusalReason::Unreadable)
@@ -481,14 +490,51 @@ impl ShellPermissions {
         if session.yolo && !self.scope.program_leaves_workspace(&segments) {
             return Verdict::Permitted;
         }
+        self.by_rules(&segments, &session, defaults)
+    }
+
+    /// [`Self::evaluate`] for a call that Yolo Mode runs in an active Sandbox. It may also name
+    /// paths below the shared temp dir, and redirect to a file there or in the workspace: the
+    /// Sandbox stops what the lexical guard cannot see, such as a planted symlink (ADR-0017).
+    fn evaluate_contained(&self, command: &str, session: &SessionPermissions) -> Verdict {
+        let Some((segments, files)) = shell_segments::parse_with_redirects(command) else {
+            return Verdict::Refused(RefusalReason::Unreadable);
+        };
+        let reading_only = permits(self.read_defaults.iter(), &segments);
+        if self
+            .scope
+            .contained_call_leaves_workspace(&segments, &files, reading_only)
+        {
+            return Verdict::Refused(RefusalReason::OutsideWorkspace);
+        }
+        if !self.scope.program_leaves_workspace(&segments) {
+            return Verdict::Permitted;
+        }
+        self.by_rules(&segments, session, DefaultRules::Apply)
+    }
+
+    /// Permitted when every segment matches a rule, else a prompt that offers the missing ones.
+    fn by_rules(
+        &self,
+        segments: &[Segment],
+        session: &SessionPermissions,
+        defaults: DefaultRules,
+    ) -> Verdict {
         let rules = self.rules(&session.rules, defaults);
-        if permits(rules.clone(), &segments) {
+        if permits(rules.clone(), segments) {
             Verdict::Permitted
         } else {
             Verdict::Prompt {
-                offer: propose_rules(rules, &segments),
+                offer: propose_rules(rules, segments),
             }
         }
+    }
+
+    /// These permissions for calls that run in an active Sandbox, or not, Unsandboxed Requests
+    /// apart. Only the Shell Tool, which holds that Sandbox, may say so.
+    pub fn with_active_sandbox(mut self, active: bool) -> Self {
+        self.sandboxed = active;
+        self
     }
 
     /// These permissions with `config` as the Config MCP Rules (`[permissions] mcp`).

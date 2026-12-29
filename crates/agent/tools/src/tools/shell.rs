@@ -83,7 +83,9 @@ impl ShellTool {
             shell,
             env,
             limits: limits.clone(),
-            permissions,
+            // Told here, beside the Sandbox its calls run in. `/reload` can swap the Sandbox while
+            // a call waits, so the loop's own reader, which rechecks that call, is never told.
+            permissions: permissions.with_active_sandbox(sandbox.active_trust().is_some()),
             sandbox,
         }
     }

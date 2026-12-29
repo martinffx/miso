@@ -554,6 +554,113 @@ fn yolo_refuses_what_leaves_the_workspace() {
     );
 }
 
+/// Commands only a contained call under Yolo Mode may run: temp paths and redirects to files.
+const SCRATCH_COMMANDS: &[&str] = &[
+    "cargo fmt --all && make lint > /tmp/miso-lint.log 2>&1; tail -40 /tmp/miso-lint.log",
+    "cat /private/tmp/miso-lint.log",
+    "rm -f /tmp/miso-lint.log",
+    "make lint > target/lint.log 2>&1",
+    "make lint 2> err.log",
+];
+
+#[test]
+fn contained_yolo_calls_may_use_the_temp_dir_and_redirect_to_files() {
+    let permissions = yolo_permissions().with_active_sandbox(true);
+    for command in SCRATCH_COMMANDS {
+        assert_eq!(
+            permissions.evaluate(command, DefaultRules::Apply),
+            Verdict::Permitted,
+            "{command:?}"
+        );
+    }
+    for command in [
+        "rm -rf /tmp",
+        "rm -rf /private/tmp/",
+        "ls /tmp/.",
+        "cat /tmp/../etc/passwd",
+        "cat /tmpfoo/x",
+        "cat ../tmp/x",
+        "echo x > /etc/hosts",
+        "echo x > /tmp",
+        "echo x > ../x",
+        "echo x > /dev/tcp/example.com/80",
+        "cat /tmp/x /etc/passwd",
+    ] {
+        assert_eq!(
+            permissions.evaluate(command, DefaultRules::Apply),
+            Verdict::Refused(RefusalReason::OutsideWorkspace),
+            "{command:?}"
+        );
+    }
+    for command in ["echo x > /tmp/$(date)", "rm -rf /tmp/*", "echo x >> log"] {
+        assert_eq!(
+            permissions.evaluate(command, DefaultRules::Apply),
+            Verdict::Refused(RefusalReason::Unreadable),
+            "{command:?}"
+        );
+    }
+    // A program there is still vetted by the rules.
+    assert_eq!(
+        permissions.evaluate("/tmp/x.sh", DefaultRules::Apply),
+        prompt(&["/tmp/x.sh"])
+    );
+}
+
+#[test]
+fn a_call_outside_the_sandbox_gets_no_temp_dir_and_no_redirects() {
+    let sandboxed = yolo_permissions().with_active_sandbox(true);
+    let without_sandbox = yolo_permissions();
+    for command in SCRATCH_COMMANDS {
+        for (permissions, defaults) in [
+            (&without_sandbox, DefaultRules::Apply),
+            // An Unsandboxed Request.
+            (&sandboxed, DefaultRules::Ignore),
+        ] {
+            let verdict = permissions.evaluate(command, defaults);
+            assert!(matches!(verdict, Verdict::Refused(_)), "{command:?}");
+        }
+    }
+}
+
+#[test]
+fn without_yolo_an_active_sandbox_changes_no_verdict() {
+    let (permissions, _writer) = for_tests(ShellRules::default(), shell_rules(&["*"]));
+    let permissions = permissions.with_active_sandbox(true);
+    for command in SCRATCH_COMMANDS {
+        assert_eq!(
+            permissions.evaluate(command, DefaultRules::Apply),
+            prompt(&[]),
+            "{command:?}"
+        );
+    }
+}
+
+#[test]
+fn a_contained_call_may_not_redirect_into_a_read_root() {
+    let read = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    let root = crate::workspace_scope::ReadRoot::resolve(
+        read.path().to_string_lossy().into_owned(),
+        &crate::project::ClientEnv::default(),
+    )
+    .unwrap();
+    let file = root.path().join("x").display().to_string();
+    let (permissions, writer) = ShellPermissions::new(
+        ShellRules::default(),
+        ShellRules::default(),
+        WorkspaceScope::for_tests().with_read_roots(&[root]),
+    );
+    let permissions = permissions.with_active_sandbox(true);
+    writer.sync(&session_with(&[], true));
+    assert_eq!(
+        permissions.evaluate(&format!("cat {file} > /tmp/copy"), DefaultRules::Apply),
+        Verdict::Permitted
+    );
+    assert_eq!(
+        permissions.evaluate(&format!("echo x > {file}"), DefaultRules::Apply),
+        Verdict::Refused(RefusalReason::OutsideWorkspace)
+    );
+}
+
 #[test]
 fn without_yolo_the_same_commands_prompt_as_before() {
     let (permissions, _writer) = for_tests(ShellRules::default(), ShellRules::default());

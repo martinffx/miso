@@ -1,7 +1,8 @@
 //! Splits a canonical shell command into word-only command segments.
 //!
 //! A command is accepted only when it is a plain sequence of literal-word commands joined by
-//! `|`, `;`, `&&`, `||`, with the redirects `2>&1`, `>/dev/null` and `2>/dev/null`. Everything
+//! `|`, `;`, `&&`, `||`, with the redirects `2>&1`, `>/dev/null` and `2>/dev/null` (and, only for
+//! a caller that checks the files, `>file` and `2>file`: [`parse_with_redirects`]). Everything
 //! else (substitution, subshells, control flow, globs, variables, tilde, comments, heredocs,
 //! background jobs, reserved words, syntax errors) is `Rejected`, so a permission rule can only
 //! ever match a fully understood command. This is an allow-list lexer, not a shell parser: it
@@ -57,7 +58,16 @@ const RESERVED: &[&str] = &[
 /// [`ParseOutcome::Rejected`] when it is anything other than literal words joined by
 /// `|`, `;`, `&&`, `||`.
 pub(crate) fn parse(canonical_command: &str) -> ParseOutcome {
-    lex(canonical_command).map_or(ParseOutcome::Rejected, ParseOutcome::Segments)
+    match parse_with_redirects(canonical_command) {
+        Some((segments, files)) if files.is_empty() => ParseOutcome::Segments(segments),
+        _ => ParseOutcome::Rejected,
+    }
+}
+
+/// [`parse`], but `> file` and `2> file` with one unquoted literal word are read too. Returns the
+/// segments and those files, which the caller must check; `None` when it cannot read the command.
+pub(crate) fn parse_with_redirects(canonical_command: &str) -> Option<(Vec<Segment>, Vec<String>)> {
+    lex(canonical_command)
 }
 
 #[derive(Default)]
@@ -101,9 +111,10 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || "_./,:@%+-".contains(c)
 }
 
-fn lex(src: &str) -> Option<Vec<Segment>> {
+fn lex(src: &str) -> Option<(Vec<Segment>, Vec<String>)> {
     let chars: Vec<char> = src.chars().collect();
     let mut builder = Builder::default();
+    let mut files = Vec::new();
     let mut i = 0;
     // True while the only thing since the last `;` is whitespace, so one dangling `;` can end the
     // command (`ls;`) where a dangling `|`, `&&` or `||` still cannot.
@@ -149,9 +160,9 @@ fn lex(src: &str) -> Option<Vec<Segment>> {
                 builder.word.get_or_insert_with(String::new).extend(body);
                 i = close + 1;
             }
-            '>' if builder.word.is_none() => i = redirect(&chars, i)?,
+            '>' if builder.word.is_none() => i = redirect(&chars, i, &mut files)?,
             '2' if builder.word.is_none() && chars.get(i + 1) == Some(&'>') => {
-                i = redirect(&chars, i)?;
+                i = redirect(&chars, i, &mut files)?;
             }
             // `=` never starts a word (zsh `=cmd`, which an empty quote pair before it does not
             // prevent: `echo ""=ls` is `echo =ls` there) and never appears in the program word
@@ -172,13 +183,13 @@ fn lex(src: &str) -> Option<Vec<Segment>> {
     if !(after_semicolon && builder.word.is_none() && builder.words.is_empty()) {
         builder.end_segment()?;
     }
-    Some(builder.segments)
+    Some((builder.segments, files))
 }
 
-/// Returns the index after the allowed redirect starting at `start` (`2>&1`, `>/dev/null`,
-/// `2>/dev/null`, optionally spaced after `>`), or `None` for any other redirect. The redirect
-/// must end at whitespace, an operator, or the end of input.
-fn redirect(chars: &[char], start: usize) -> Option<usize> {
+/// Returns the index after the redirect starting at `start` (`2>&1`, `>file`, `2>file`, optionally
+/// spaced after `>`), or `None` for any other redirect. A file other than `/dev/null` is added to
+/// `files`. The redirect must end at whitespace, an operator, or the end of input.
+fn redirect(chars: &[char], start: usize, files: &mut Vec<String>) -> Option<usize> {
     let mut i = start;
     let stderr = chars[i] == '2';
     if stderr {
@@ -194,18 +205,73 @@ fn redirect(chars: &[char], start: usize) -> Option<usize> {
         while matches!(chars.get(i), Some(' ' | '\t')) {
             i += 1;
         }
-        let target = chars.get(i..i + 9)?;
-        if !"/dev/null".chars().eq(target.iter().copied()) {
+        let file: String = chars[i..]
+            .iter()
+            .take_while(|c| is_word_char(**c))
+            .collect();
+        if file.is_empty() {
             return None;
         }
-        i + 9
+        i += file.chars().count();
+        if file != "/dev/null" {
+            files.push(file);
+        }
+        i
     };
     matches!(chars.get(end), None | Some(' ' | '\t' | '|' | '&' | ';')).then_some(end)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ParseOutcome, Segment, parse};
+    use super::{ParseOutcome, Segment, parse, parse_with_redirects};
+
+    #[test]
+    fn redirects_to_files_are_read_only_on_request_and_name_their_files() {
+        for (src, files) in [
+            ("ls >out.log", &["out.log"][..]),
+            ("ls > /tmp/x.log 2>&1", &["/tmp/x.log"]),
+            ("ls 2> err | wc >n; pwd", &["err", "n"]),
+            ("ls >/dev/null 2>err", &["err"]),
+            ("ls 2>/dev/null2", &["/dev/null2"]),
+        ] {
+            let (segments, found) = parse_with_redirects(src).expect(src);
+            assert_eq!(found, files, "{src:?}");
+            assert!(
+                segments.iter().all(|segment| segment.words.len() == 1),
+                "{src:?}"
+            );
+            assert_eq!(parse(src), ParseOutcome::Rejected, "{src:?}");
+        }
+        let (_, found) = parse_with_redirects("ls >/dev/null 2>&1").unwrap();
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn redirects_that_are_not_one_literal_file_stay_unreadable() {
+        for src in [
+            "ls >",
+            "ls > ;",
+            "ls >>x",
+            "ls >|x",
+            "ls >&2",
+            "ls 1>x",
+            "ls &>x",
+            "ls <x",
+            "ls >$F",
+            "ls >/tmp/$(date)",
+            "ls >/tmp/*",
+            "ls >~/x",
+            "ls >'x'",
+            "ls >x'y'",
+            "ls >x=y",
+            "ls >a>b",
+            "ls >x&",
+            "ls >(cat)",
+            "> x",
+        ] {
+            assert_eq!(parse_with_redirects(src), None, "{src:?}");
+        }
+    }
 
     fn segments(src: &str) -> Vec<Vec<String>> {
         match parse(src) {

@@ -1474,6 +1474,11 @@ With Yolo Mode on, a shell call runs or is refused, and prompts only in one case
   an unreadable command it is asked to rewrite it as plain commands, and for an
   outside-workspace one it is told to work within the workspace and to tell you if the task
   needs more.
+- **Temp files:** while the [sandbox](#the-shell-sandbox) is active, a command may also use paths
+  below `/tmp` and redirect to a file there or in the workspace
+  (`make lint > /tmp/lint.log 2>&1; tail /tmp/lint.log`). This includes changing or deleting other
+  programs' files in `/tmp`. The path must be plain: no quotes, variables or globs. `>>`,
+  `/tmp` itself, and calls that ask to run `unsandboxed` are still refused.
 - **Normal rules:** a command run by a path outside the workspace (`/usr/bin/git status`,
   `../x/run`) goes through the shell permission rules as with Yolo Mode off: it runs if a rule
   matches every segment, otherwise it prompts.

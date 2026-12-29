@@ -109,6 +109,24 @@ impl WorkspaceScope {
             .any(|word| self.is_outside(word, reading_only))
     }
 
+    /// [`Self::leaves_workspace`] for a call that Yolo Mode runs in an active Sandbox: paths below
+    /// a shared temp dir count as inside, and the `files` it redirects to are checked too, never as
+    /// read-only root paths.
+    pub(crate) fn contained_call_leaves_workspace(
+        &self,
+        segments: &[Segment],
+        files: &[String],
+        reading_only: bool,
+    ) -> bool {
+        let arguments = segments
+            .iter()
+            .flat_map(|segment| segment.words.iter().skip(1));
+        arguments
+            .map(|word| (word, reading_only))
+            .chain(files.iter().map(|file| (file, false)))
+            .any(|(word, reading_only)| self.is_outside(word, reading_only) && !is_temp(word))
+    }
+
     /// True when some segment's program word is a path outside the scope. Checked with the same
     /// rule as arguments and never as a read-only root path. Under Yolo Mode such a command goes
     /// through the Permission Rules and may prompt.
@@ -134,6 +152,18 @@ impl WorkspaceScope {
         !(joined.starts_with(&self.root)
             || (reading_only && self.read_roots.iter().any(|root| joined.starts_with(root))))
     }
+}
+
+/// The system's shared temp dir, and where it really is on macOS.
+const TEMP_DIRS: [&str; 2] = ["/tmp", "/private/tmp"];
+
+/// True for an absolute path strictly below a shared temp dir, never the directory itself.
+/// Lexical like the rest: a symlink there can lead out, which only the Sandbox stops.
+fn is_temp(word: &str) -> bool {
+    let path = normalize(Path::new(word));
+    TEMP_DIRS
+        .iter()
+        .any(|dir| path.starts_with(dir) && path != Path::new(dir))
 }
 
 /// Removes `.` and resolves `..` without touching the disk. `..` at the root stays at the root.
