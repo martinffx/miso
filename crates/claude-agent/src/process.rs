@@ -9,7 +9,7 @@
 
 use crate::tools::{ToolDef, Tools, tool_prefix};
 use crate::wire::{Initialized, Login, Message, ParseError, TurnResult};
-use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};
+use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessSession};
 use semver::Version;
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -190,8 +190,9 @@ impl ClaudeProcess {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // A session of its own has no terminal, so nothing it runs can write to or wait on the user's.
         let mut child = CommandWrap::from(command)
-            .wrap(ProcessGroup::leader())
+            .wrap(ProcessSession)
             .wrap(KillOnDrop)
             .spawn()
             .map_err(Error::Spawn)?;
