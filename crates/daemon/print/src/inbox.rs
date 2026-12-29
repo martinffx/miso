@@ -35,8 +35,9 @@ impl Inbox {
         (Interrupter(feed.clone()), Self { feed, inputs })
     }
 
-    /// Whether a Ctrl-C has come that the run has not taken. Drops everything else that waits.
-    pub(crate) fn interrupted(&self) -> bool {
+    /// Takes a pending Ctrl-C. Call before starting the run or after it ends, since this also
+    /// drops any Daemon messages in the inbox.
+    pub fn interrupted(&self) -> bool {
         self.inputs
             .try_iter()
             .any(|input| matches!(input, Input::Interrupt))

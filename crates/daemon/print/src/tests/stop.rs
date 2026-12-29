@@ -3,7 +3,7 @@
 use std::io::ErrorKind;
 
 use miso_client::RpcError;
-use miso_core::protocol::{Action, Rejection, Reply, RequestId};
+use miso_core::protocol::{Action, Outcome, Rejection, Reply, RequestId};
 use miso_core::tool::{ToolError, ToolResult};
 use miso_core::types::{InterruptCause, Session, TurnId};
 
@@ -311,6 +311,22 @@ fn a_lag_attaches_again_and_the_run_still_finishes() {
 }
 
 #[test]
+fn a_model_call_that_fails_to_start_during_a_lag_ends_the_run() {
+    let (mut daemon, running) = begin();
+    let (id, _) = daemon.next_request();
+    daemon.accept(id);
+    daemon.submit_queued();
+    daemon.lag();
+    daemon.commit(None, |draft| {
+        draft
+            .apply_decider(Session::revert_all_submitting_user_turns_to_ready)
+            .unwrap();
+    });
+    daemon.serve_attach(Vec::new());
+    assert!(failed(daemon, running).contains("the model call failed before it started"));
+}
+
+#[test]
 fn a_prompt_taken_up_and_answered_during_a_lag_finishes_the_run() {
     let (mut daemon, running) = begin();
     let (id, _) = daemon.next_request();
@@ -335,20 +351,31 @@ fn a_refused_attach_fails_the_run() {
 
 #[test]
 fn a_fresh_snapshot_with_an_open_turn_while_the_prompt_is_queued_is_a_takeover() {
-    let (mut daemon, running) = begin();
-    let (id, _) = daemon.next_request();
-    daemon.lag();
-    daemon.type_in(RequestId::new_v4(), "theirs");
-    daemon.submit_queued();
-    daemon.accept(id);
-    daemon.first_event();
-    daemon.gate("git push");
-    daemon.serve_attach(Vec::new());
+    for theirs in ["theirs", "go"] {
+        let (mut daemon, running) = begin();
+        let (id, _) = daemon.next_request();
+        daemon.lag();
+        daemon.type_in(RequestId::new_v4(), theirs);
+        daemon.submit_queued();
+        let line = daemon.seq() + 1;
+        daemon.type_in(id, "go");
+        daemon.first_event();
+        daemon.gate("git push");
+        daemon.serve_attach(Vec::new());
+        running.goes_on();
+        daemon.reply(
+            id,
+            Reply::Accepted {
+                seqs: line..=line,
+                outcome: Some(Outcome::UserTurn),
+            },
+        );
 
-    let resume = daemon.resume_line();
-    let stderr = failed(daemon, running);
-    assert!(stderr.contains(MAY_STILL_RUN), "{stderr}");
-    assert!(stderr.ends_with(&resume), "{stderr}");
+        let resume = daemon.resume_line();
+        let stderr = failed(daemon, running);
+        assert!(stderr.contains(MAY_STILL_RUN), "{stderr}");
+        assert!(stderr.ends_with(&resume), "{stderr}");
+    }
 }
 
 #[test]

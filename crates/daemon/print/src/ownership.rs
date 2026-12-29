@@ -49,6 +49,13 @@ impl Ownership {
         self.standing
     }
 
+    /// A fresh Snapshot matched the prompt to several User Turns. Any of them could be ours.
+    pub(crate) fn ambiguous_prompt(&mut self) {
+        self.standing = Standing::TakenOver {
+            prompt_taken_up: false,
+        };
+    }
+
     pub(crate) fn older_subagents(&self) -> &HashSet<SessionId> {
         &self.older
     }

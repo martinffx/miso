@@ -264,7 +264,9 @@ impl<E: Write> Run<E> {
                     return Err("the daemon answered attach with something else".into());
                 };
                 self.attaching = None;
-                self.follow.resnapshot(*snapshot);
+                if self.follow.resnapshot(*snapshot) {
+                    self.ownership.ambiguous_prompt();
+                }
                 self.changed()?;
             }
             Inbound::Message(ServerMessage::Result {

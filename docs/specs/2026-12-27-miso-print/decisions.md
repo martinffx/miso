@@ -60,3 +60,33 @@
 - **Answer:** The manual check that `claude` ends on a normal exit and on a second Ctrl-C runs with the real binary in T12, not with a temporary program in PR 3.
 - **Why:** Nothing calls `Hosted` before T12, and the binary is what users run. A problem found there is fixed in PR 3.
 - **Source:** `feat/print-hosted`, T7
+
+## T10: what stderr says about a denied call
+
+- **Answer:** Print `denied: <call>` on stderr. Keep the existing note to the model.
+- **Why:** The Decision Model can refuse a call outright. Saying it needs approval would suggest someone could still approve it.
+- **Source:** `feat/print`, PR 4 review
+
+## T11: a failed start or two identical prompts during a lag
+
+- **Answer:** If a User Turn was Submitting and the fresh Snapshot shows it back at Ready, report the failed start. If the prompt could belong to two distinct new User Turns with the same text, `-p` treats it as a takeover.
+- **Why:** A failed start leaves the turn queued with no further update to wait for. Guessing which turn is ours could deny another Client's call.
+- **Source:** `feat/print`, PR 4 review
+
+## T12: Ctrl-C and Yolo Mode while opening a Session
+
+- **Answer:** Check for a queued Ctrl-C before sending `SetYolo`. Once sent, the change applies to the whole Session, including concurrent work, even if the user interrupts the run.
+- **Why:** Opening a Session can take long enough for the user to cancel. [ADR-0017](../../adr/0017-yolo-mode.md) makes Yolo Mode a saved Session setting that other Clients share.
+- **Source:** `feat/print`, PR 4 review
+
+## T12: requests before reattaching
+
+- **Answer:** Reuse `Client::call` for setup. It discards unrelated updates while waiting for the reply. Reattach to get a fresh Snapshot before following the Session.
+- **Why:** The Client already handles the deadline, malformed replies and a lost Daemon.
+- **Source:** `feat/print`, PR 4 review
+
+## T12: process cleanup and terminal colours
+
+- **Answer:** Claude Code 2.1.358 exited after both a normal run and a second Ctrl-C. Neither run left a Daemon socket or lock. The workspace tests passed with `NO_COLOR` unset.
+- **Why:** The scripted provider cannot verify cleanup of the real `claude` process. The exit summary test checks for colour in styled terminal output, which `NO_COLOR` suppresses.
+- **Source:** `feat/print`, T12 verification
