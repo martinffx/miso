@@ -16,7 +16,11 @@ Miso is a Cargo workspace (ADR-0025). `crates/core` (`miso-core`) holds shared t
 3. Provider and Auth (`crates/provider/http`, `crates/provider/claude`; `crates/daemon/server/src/factory.rs` picks one): provider clients behind `trait Provider` (`crates/core/src/provider/trait_def.rs`); credentials and OAuth.
 4. Tools and storage (`crates/agent/tools/src/tool/`, `crates/agent/tools/src/tools/`, `crates/agent/session/src/session_store.rs`): `trait Tool` (`crates/core/src/tool/protocol.rs`), scheduler, Session Logs.
    MCP servers: `crates/core/src/config/mcp.rs` parses definitions, `crates/agent/tools/src/mcp/` is the only code that imports `rmcp` (connections), `crates/agent/tools/src/tools/mcp.rs` is the tool adapter, `crates/core/src/mcp_permissions.rs` the MCP Rules, `crates/agent/loop/src/agent_loop/mcp_servers.rs` owns a root's servers and its Tool Registry, and starts them.
-5. `src/main.rs` and `src/cli.rs` are the entry points: `miso daemon` runs the Agent daemon (`crates/daemon/server`), `miso acp` serves an editor over ACP v1 as another Client (`crates/daemon/acp`, design in `docs/specs/2026-12-16-miso-acp/`; imports neither `ui` nor `provider`, SDK types stay inside it), every other launch runs the UI as its Client (`src/app/remote.rs`, `src/app.rs`).
+5. `src/main.rs` and `src/cli.rs` are the entry points.
+   - `miso daemon` runs the Agent daemon (`crates/daemon/server`).
+   - `miso acp` serves an editor over ACP v1 as a Client (`crates/daemon/acp`, design in `docs/specs/2026-12-16-miso-acp/`). It imports neither `ui` nor `provider` and keeps SDK types inside it.
+   - `miso -p` answers one prompt. `src/print.rs` connects to the Daemon or hosts the Server in process. `crates/daemon/print` (`miso-print`) runs the Client.
+   - Interactive launches run the UI as a Client (`src/app/remote.rs`, `src/app.rs`).
 
 ## Commands
 
