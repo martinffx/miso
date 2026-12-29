@@ -11,7 +11,7 @@ use miso_core::git_snapshot::GitSnapshot;
 use miso_core::keymap::{Chord, KeyAction, Keymap};
 use miso_core::protocol::ProviderStatus;
 use miso_core::types::Session;
-use miso_core::view_state::{ExitConfirmation, Position, Verbosity};
+use miso_core::view_state::{CursorStyle, ExitConfirmation, Position, Verbosity};
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 use uuid::Uuid;
@@ -151,6 +151,8 @@ pub struct UiState {
     pub turn: TurnState,
     /// The active theme, written by `/theme`, the Themes picker and `/config`.
     pub theme: ThemeName,
+    /// How the text cursor looks, written at startup, by `/reload` and by `/config`.
+    pub cursor: CursorStyle,
     /// The child being viewed, `None` for main.
     pub inspected: Option<Uuid>,
     /// Where the Transcript is read from.
@@ -220,6 +222,7 @@ impl Default for UiState {
             quit: false,
             turn: TurnState::default(),
             theme: ThemeName::default(),
+            cursor: CursorStyle::default(),
             inspected: None,
             transcript: TranscriptState::default(),
             copy: None,
@@ -274,6 +277,8 @@ pub enum UiAction {
     Turn(TurnAction),
     /// This theme is now active.
     Theme(ThemeName),
+    /// The text cursor now looks like this.
+    Cursor(CursorStyle),
     /// These are the user's key bindings.
     Keymap(Arc<Keymap>),
     /// The startup Provider Table and the models.dev model names.
@@ -487,6 +492,7 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             ..state
         },
         UiAction::Theme(theme) => UiState { theme, ..state },
+        UiAction::Cursor(cursor) => UiState { cursor, ..state },
         UiAction::Keymap(keymap) => UiState {
             key_hints: KeyHints::of(&keymap),
             keymap,
@@ -601,6 +607,11 @@ pub fn verbosity(state: &UiState) -> Verbosity {
 /// Selector: the active theme.
 pub fn active_theme(state: &UiState) -> ThemeName {
     state.theme
+}
+
+/// Selector: how the text cursor looks.
+pub fn cursor_style(state: &UiState) -> CursorStyle {
+    state.cursor
 }
 
 /// Selector: the user's key bindings.

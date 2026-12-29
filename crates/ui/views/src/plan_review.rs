@@ -58,8 +58,7 @@ impl PlanReviewView {
 
     // Keep the large body and the panel's wrapped rows until the displayed version changes.
     fn sync(&mut self) {
-        self.panel
-            .follow_theme(self.ui.borrow().select(active_theme));
+        self.panel.follow_style(&self.ui);
         let agent = self.agent.borrow();
         let shown = agent.shown_plan_review();
         if self.shown == shown {

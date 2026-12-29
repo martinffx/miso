@@ -12,6 +12,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tuirealm::event::KeyModifiers;
 
+mod cursor;
 mod verbosity;
 
 pub(super) struct Rig {

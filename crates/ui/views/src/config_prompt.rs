@@ -27,9 +27,9 @@ use miso_core::config::{
 use miso_core::keymap::Keymap;
 use miso_core::protocol::ProviderStatus;
 use miso_core::types::Effort;
-use miso_core::view_state::Verbosity;
+use miso_core::view_state::{CursorShape, CursorStyle, Verbosity};
 use miso_ui_store::ui::{
-    ConfigTab as TabKey, UiAction, active_theme, config_opening, keymap, model_names,
+    ConfigTab as TabKey, UiAction, active_theme, config_opening, cursor_style, keymap, model_names,
     provider_table,
 };
 use miso_ui_store::{AgentStore, Shared, UiStore};
@@ -82,6 +82,8 @@ impl Tabbed for TabKey {
             | SettingKey::GitTimeout
             | SettingKey::Fullscreen
             | SettingKey::Verbosity
+            | SettingKey::Cursor
+            | SettingKey::CursorBlink
             | SettingKey::FlushOnExit => Self::General,
             SettingKey::Model | SettingKey::Mode | SettingKey::ReasoningEffort => Self::Model,
             SettingKey::ShellRules
@@ -247,12 +249,6 @@ impl ConfigPrompt {
             .staying_on_commit()
     }
 
-    /// Follows the UI Store's theme, and gives a prompt opened later the one in force.
-    fn follow_theme(&mut self) {
-        let active = self.ui.borrow().select(active_theme);
-        self.panel.follow_theme(active);
-    }
-
     fn published_config(&self) -> Option<Arc<ConfigState>> {
         self.agent
             .borrow()
@@ -264,7 +260,7 @@ impl ConfigPrompt {
     /// on the tab it names; an open prompt takes the providers the store lists now. The tabs are
     /// rebuilt only when something they show moved.
     pub(crate) fn sync(&mut self) {
-        self.follow_theme();
+        self.panel.follow_style(&self.ui);
         let (opens, start, providers) = self.ui.borrow().select(config_opening);
         let opened = opens != self.opens_seen;
         let mut rebuild = opened;
@@ -388,57 +384,7 @@ impl ConfigPrompt {
             (Field::Setting(key), option)
         };
         match key {
-            TabKey::General => {
-                let theme = if saved.theme.is_empty() {
-                    "default"
-                } else {
-                    &saved.theme
-                };
-                (
-                    vec![
-                        setting(SettingKey::Theme, "theme", theme.to_owned(), None),
-                        setting(
-                            SettingKey::MaxConcurrentAgents,
-                            "max agents",
-                            saved.max_concurrent_agents.to_string(),
-                            Some(RESTART),
-                        ),
-                        setting(
-                            SettingKey::LogLevel,
-                            "log level",
-                            saved.log_level.clone(),
-                            Some(RESTART),
-                        ),
-                        setting(
-                            SettingKey::GitTimeout,
-                            "git timeout",
-                            format!("{} ms", saved.file_reference_git_timeout_ms),
-                            Some(
-                                "How long an @path waits for git before reading the file as is. Applies on restart.",
-                            ),
-                        ),
-                        setting(
-                            SettingKey::Fullscreen,
-                            "fullscreen",
-                            on_off_name(saved.fullscreen).to_owned(),
-                            Some("Applies the next time miso starts."),
-                        ),
-                        setting(
-                            SettingKey::FlushOnExit,
-                            "flush on exit",
-                            on_off_name(saved.flush_on_exit).to_owned(),
-                            Some("Applies at quit, in fullscreen."),
-                        ),
-                        setting(
-                            SettingKey::Verbosity,
-                            "verbosity",
-                            saved.verbosity.as_str().to_owned(),
-                            Some(RESTART),
-                        ),
-                    ],
-                    Vec::new(),
-                )
-            }
+            TabKey::General => (rows::general_rows(config, saved), Vec::new()),
             TabKey::Model => (
                 vec![
                     rows::provider_row(config, saved),
@@ -611,6 +557,19 @@ impl ConfigPrompt {
                     .map(|level| save(level.as_str().to_owned(), Setting::Verbosity(level), None))
                     .collect(),
                 saved.verbosity.as_str().to_owned(),
+            ),
+            Field::Setting(SettingKey::Cursor) => (
+                "cursor".into(),
+                CursorShape::ALL
+                    .into_iter()
+                    .map(|shape| save(shape.as_str().to_owned(), Setting::Cursor(shape), None))
+                    .collect(),
+                saved.cursor.shape.as_str().to_owned(),
+            ),
+            Field::Setting(SettingKey::CursorBlink) => (
+                "cursor blink".into(),
+                on_off(Setting::CursorBlink),
+                on_off_name(saved.cursor.blink).to_owned(),
             ),
             Field::Setting(SettingKey::SandboxMode) => (
                 "sandbox".into(),
@@ -852,16 +811,25 @@ impl ConfigPrompt {
         self.panel.set_draft(tab, highlight, String::new());
     }
 
-    /// Sends the setting to the Agent. A theme is also shown at once, through the UI Store.
+    /// Sends the setting to the Agent. A theme and the cursor are also shown at once, through the
+    /// UI Store.
     fn save(&mut self, setting: Setting) {
-        let theme = match &setting {
-            Setting::Theme(name) => Some(name.clone()),
+        let cursor = self.ui.borrow().select(cursor_style);
+        let shown = match &setting {
+            Setting::Theme(name) => Some(UiAction::Theme(ThemeName::parse(name))),
+            Setting::Cursor(shape) => Some(UiAction::Cursor(CursorStyle {
+                shape: *shape,
+                ..cursor
+            })),
+            Setting::CursorBlink(blink) => Some(UiAction::Cursor(CursorStyle {
+                blink: *blink,
+                ..cursor
+            })),
             _ => None,
         };
         self.agent.borrow_mut().set_setting(setting);
-        if let Some(name) = theme {
-            let active = ThemeName::parse(&name);
-            self.ui.borrow_mut().dispatch(UiAction::Theme(active));
+        if let Some(action) = shown {
+            self.ui.borrow_mut().dispatch(action);
         }
     }
 }

@@ -229,6 +229,8 @@ impl<P> ActiveChoice<P> {
             | Setting::AutoApproval(_)
             | Setting::Fullscreen(_)
             | Setting::Verbosity(_)
+            | Setting::Cursor(_)
+            | Setting::CursorBlink(_)
             | Setting::FlushOnExit(_)
             | Setting::SandboxMode(_)
             | Setting::ProjectTrust(..)

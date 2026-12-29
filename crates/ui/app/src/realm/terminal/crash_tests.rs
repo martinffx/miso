@@ -160,9 +160,9 @@ fn run(child: &str, backtrace: bool) -> Ran {
     }
 }
 
-/// The last thing giving the terminal back writes: the cursor shown after the alternate screen is
+/// The last thing giving the terminal back writes: the cursor shown in its own shape after the alternate screen is
 /// left and paste is off.
-const GIVEN_BACK: &str = "\x1b[?1049l\x1b[?2004l\x1b[?25h";
+const GIVEN_BACK: &str = "\x1b[?1049l\x1b[?2004l\x1b[0 q\x1b[?25h";
 const HERE: &str = "crates/ui/app/src/realm/terminal/crash_tests.rs:";
 
 fn at(shell: &str, text: &str) -> usize {

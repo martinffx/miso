@@ -112,6 +112,13 @@ fn saving_another_setting_defaults_a_table_shaped_verbosity_to_normal() {
 }
 
 #[test]
+fn editing_verbosity_keeps_the_comment() {
+    let doc = "verbosity = \"quiet\" # saved\n";
+    let out = edit::set(doc, &Setting::Verbosity(Verbosity::Verbose)).unwrap();
+    assert_eq!(out, "verbosity = \"verbose\" # saved\n");
+}
+
+#[test]
 fn fullscreen_is_on_when_nothing_says_otherwise() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");

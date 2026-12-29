@@ -54,14 +54,14 @@ const MOUSE_OFF: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
 
 /// Everything a start writes, with keyboard flags.
 fn started() -> String {
-    format!("\x1b[?1049h\x1b[2J{MOUSE_ON}\x1b[?2004h\x1b[>1u")
+    format!("\x1b[?1049h\x1b[2J{MOUSE_ON}\x1b[?2004h\x1b[6 q\x1b[>1u")
 }
 
 /// Everything a whole run writes when nothing is drawn: the mouse is released while the
 /// alternate screen is still shown.
 fn whole_run() -> String {
     format!(
-        "{}{MOUSE_OFF}\x1b[<1u\x1b[?1049l\x1b[?2004l\x1b[?25h",
+        "{}{MOUSE_OFF}\x1b[<1u\x1b[?1049l\x1b[?2004l\x1b[0 q\x1b[?25h",
         started()
     )
 }
@@ -190,7 +190,7 @@ fn a_hard_exit_in_scrollback_mode_leaves_the_alternate_screen_before_popping() {
 
     restore_modes_to(&mut Pipe, DisplayMode::Scrollback).unwrap();
 
-    assert_eq!(output(), "\x1b[?1049l\x1b[<1u\x1b[?2004l\x1b[?25h");
+    assert_eq!(output(), "\x1b[?1049l\x1b[<1u\x1b[?2004l\x1b[0 q\x1b[?25h");
 }
 
 #[test]
@@ -225,7 +225,7 @@ fn a_start_that_fails_half_way_gives_the_shell_back() {
     let bytes = output();
     assert_eq!(
         bytes,
-        format!("\x1b[?1049h\x1b[2J{MOUSE_ON}{MOUSE_OFF}\x1b[?1049l\x1b[?2004l\x1b[?25h")
+        format!("\x1b[?1049h\x1b[2J{MOUSE_ON}{MOUSE_OFF}\x1b[?1049l\x1b[?2004l\x1b[0 q\x1b[?25h")
     );
     assert_eq!(Shell::after(&bytes), GIVEN_BACK);
 }

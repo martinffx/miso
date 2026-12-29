@@ -77,7 +77,9 @@ pub fn test_build_id() -> semver::Version {
 /// `SavedDefaults::fullscreen`, which it ignores. The same release must cover
 /// `Setting::FlushOnExit` in the same three ways: the setting, `SettingKey::FlushOnExit` and
 /// `SavedDefaults::flush_on_exit`. The same applies to `Setting::Verbosity`, `SettingKey::Verbosity`
-/// and `SavedDefaults::verbosity`. A Client reads an omitted level as normal.
+/// and `SavedDefaults::verbosity`. A Client reads an omitted level as normal. It applies to
+/// `Setting::{Cursor, CursorBlink}`, their `SettingKey`s and `SavedDefaults::cursor` too: a Client
+/// reads an omitted cursor as a blinking block.
 /// The same release must cover `UsageRecorded::model` and
 /// `SessionUsage::by_model`: an older peer ignores or omits them, so that usage is unattributed.
 /// It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.

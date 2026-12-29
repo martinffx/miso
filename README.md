@@ -55,6 +55,8 @@ Configuration lives in `~/.config/miso/miso.toml` (or under `$XDG_CONFIG_HOME`):
 model = "openai/gpt-6.2-sol"   # or e.g. openrouter/moonshotai/kimi-k3, claude-agent/claude-opus-5-5
 theme = "catppuccin"
 # verbosity = "normal"                  # quiet | normal (default) | verbose
+# cursor = "bar"                        # block (default) | bar | underline
+# cursor_blink = false                  # keeps it steady; blinks by default
 # decision_model = "openai/gpt-6-luna"  # optional Model ID for automated approval review
 # auto_approval = false                 # default for new sessions; requires decision_model
 

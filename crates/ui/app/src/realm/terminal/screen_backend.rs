@@ -25,12 +25,21 @@ impl Screen {
     };
 }
 
+/// What the terminal's cursor is known to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CursorState {
+    /// Something reached the terminal that could have moved or shown it.
+    Unknown,
+    Hidden,
+    /// Shown, and where, once a frame has placed it.
+    Shown(Option<Position>),
+}
+
 #[derive(Debug)]
 pub(super) struct ScreenBackend<W: Write> {
     inner: CrosstermBackend<W>,
     screen: Screen,
-    /// The cursor was hidden and nothing has reached the terminal since that could show it.
-    cursor_hidden: bool,
+    cursor: CursorState,
     /// Something was written since the last flush.
     unflushed: bool,
     /// Something was written since `take_changed`.
@@ -42,15 +51,15 @@ impl<W: Write> ScreenBackend<W> {
         Self {
             inner: CrosstermBackend::new(writer),
             screen,
-            cursor_hidden: false,
+            cursor: CursorState::Unknown,
             unflushed: false,
             changed: false,
         }
     }
 
-    /// For every operation but an unchanged frame's: it writes, and may leave the cursor shown.
+    /// For every operation but an unchanged frame's: it writes, and may move or show the cursor.
     fn touch(&mut self) -> &mut CrosstermBackend<W> {
-        self.cursor_hidden = false;
+        self.cursor = CursorState::Unknown;
         self.unflushed = true;
         self.changed = true;
         &mut self.inner
@@ -79,8 +88,8 @@ impl<W: Write> Write for ScreenBackend<W> {
     }
 }
 
-/// An unchanged frame is an empty diff, a `hide_cursor` and a flush, and writes nothing: ratatui
-/// asks for all three on every frame.
+/// An unchanged frame is an empty diff, the cursor hidden or shown where it was, and a flush, and
+/// writes nothing: ratatui asks for all three on every frame.
 impl<W: Write> Backend for ScreenBackend<W> {
     type Error = io::Error;
 
@@ -92,7 +101,9 @@ impl<W: Write> Backend for ScreenBackend<W> {
         if content.peek().is_none() {
             return Ok(());
         }
-        // A changed frame hides the cursor again, whoever else may have shown it.
+        // A shown cursor would run along the cells as they are written. The frame shows or hides
+        // it again after them.
+        self.hide_cursor()?;
         self.touch().draw(content)
     }
 
@@ -101,16 +112,21 @@ impl<W: Write> Backend for ScreenBackend<W> {
     }
 
     fn hide_cursor(&mut self) -> io::Result<()> {
-        if self.cursor_hidden {
+        if self.cursor == CursorState::Hidden {
             return Ok(());
         }
         self.touch().hide_cursor()?;
-        self.cursor_hidden = true;
+        self.cursor = CursorState::Hidden;
         Ok(())
     }
 
     fn show_cursor(&mut self) -> io::Result<()> {
-        self.touch().show_cursor()
+        if matches!(self.cursor, CursorState::Shown(_)) {
+            return Ok(());
+        }
+        self.touch().show_cursor()?;
+        self.cursor = CursorState::Shown(None);
+        Ok(())
     }
 
     fn get_cursor_position(&mut self) -> io::Result<Position> {
@@ -119,7 +135,16 @@ impl<W: Write> Backend for ScreenBackend<W> {
     }
 
     fn set_cursor_position<P: Into<Position>>(&mut self, position: P) -> io::Result<()> {
-        self.touch().set_cursor_position(position)
+        let position = position.into();
+        if self.cursor == CursorState::Shown(Some(position)) {
+            return Ok(());
+        }
+        let shown = matches!(self.cursor, CursorState::Shown(_));
+        self.touch().set_cursor_position(position)?;
+        if shown {
+            self.cursor = CursorState::Shown(Some(position));
+        }
+        Ok(())
     }
 
     fn clear(&mut self) -> io::Result<()> {

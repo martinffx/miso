@@ -229,3 +229,26 @@ fn closing_a_shell_draft_restores_the_prompt_glyph_and_border() {
     assert_eq!(buffer_row_string(&buffer, 1), ">           ");
     assert_ne!(buffer[(0, 0)].fg, accent);
 }
+
+#[test]
+fn the_cursor_takes_the_ui_stores_style_on_the_next_frame() {
+    use miso_core::view_state::{CursorShape, CursorStyle};
+    use ratatui::style::Modifier;
+    let mut composer = Composer::detached();
+    composer.attr(Attribute::Focus, AttrValue::Flag(true));
+    load(&mut composer, "hi");
+    let cell = |composer: &mut Composer| render_composer_buffer(composer, 12, 3)[(4, 1)].modifier;
+    assert!(cell(&mut composer).contains(Modifier::REVERSED));
+
+    composer
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::Cursor(CursorStyle {
+            shape: CursorShape::Underline,
+            blink: true,
+        }));
+
+    let cell = cell(&mut composer);
+    assert!(cell.contains(Modifier::UNDERLINED));
+    assert!(!cell.contains(Modifier::REVERSED));
+}

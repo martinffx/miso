@@ -1,9 +1,77 @@
-//! The Config Prompt's provider and model rows, and the values they open.
+//! The Config Prompt's General, provider and model rows, and the values the last two open.
 
 use super::*;
 use crate::slash::catalog::profile_models;
 use miso_core::config::{ModelNames, ProviderKind, ProviderTable, SavedDefaults};
 use miso_core::credentials::Readiness;
+
+/// The rows of the General tab.
+pub(super) fn general_rows(
+    config: &ConfigState,
+    saved: &SavedDefaults,
+) -> Vec<(Field, PromptOption)> {
+    let setting = |key: SettingKey, name: &str, value: &str, note: Option<&str>| {
+        (Field::Setting(key), row(config, key, name, value, note))
+    };
+    let theme = if saved.theme.is_empty() {
+        "default"
+    } else {
+        &saved.theme
+    };
+    vec![
+        setting(SettingKey::Theme, "theme", theme, None),
+        setting(
+            SettingKey::MaxConcurrentAgents,
+            "max agents",
+            &saved.max_concurrent_agents.to_string(),
+            Some(RESTART),
+        ),
+        setting(
+            SettingKey::LogLevel,
+            "log level",
+            &saved.log_level,
+            Some(RESTART),
+        ),
+        setting(
+            SettingKey::GitTimeout,
+            "git timeout",
+            &format!("{} ms", saved.file_reference_git_timeout_ms),
+            Some(
+                "How long an @path waits for git before reading the file as is. Applies on restart.",
+            ),
+        ),
+        setting(
+            SettingKey::Fullscreen,
+            "fullscreen",
+            on_off_name(saved.fullscreen),
+            Some("Applies the next time miso starts."),
+        ),
+        setting(
+            SettingKey::FlushOnExit,
+            "flush on exit",
+            on_off_name(saved.flush_on_exit),
+            Some("Applies at quit, in fullscreen."),
+        ),
+        setting(
+            SettingKey::Verbosity,
+            "verbosity",
+            saved.verbosity.as_str(),
+            Some(RESTART),
+        ),
+        setting(
+            SettingKey::Cursor,
+            "cursor",
+            saved.cursor.shape.as_str(),
+            None,
+        ),
+        setting(
+            SettingKey::CursorBlink,
+            "cursor blink",
+            on_off_name(saved.cursor.blink),
+            None,
+        ),
+    ]
+}
 
 /// The Provider Profile row of the Model tab.
 pub(super) fn provider_row(config: &ConfigState, saved: &SavedDefaults) -> (Field, PromptOption) {

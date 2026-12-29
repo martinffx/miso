@@ -8,11 +8,12 @@
 use crate::prompt::{Clock, system_clock};
 use miso_core::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
 use miso_core::keymap::{Chord, EditCommand, KeyAction, Keymap, Resolution};
+use miso_core::view_state::{CursorShape, CursorStyle};
 use miso_ui_components::text::sanitize_terminal_text;
 use miso_ui_components::theme::UiTheme;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tui_textarea::{CursorMove, TextArea, WrapMode};
+use tui_textarea::{CursorMove, CursorRenderMode, TextArea, WrapMode};
 use tuirealm::command::{Cmd, CmdResult, Direction, Position};
 use tuirealm::component::Component;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
@@ -99,6 +100,7 @@ pub(crate) struct TextEditor {
     /// When the cursor was last shown steady; it is shown for the first period and flips each one.
     blink_origin: Instant,
     cursor_visible: bool,
+    cursor: CursorStyle,
     limit_error: bool,
     /// Whether the editor has the keyboard; an editor without it draws no cursor.
     focused: bool,
@@ -119,6 +121,7 @@ impl TextEditor {
             clock,
             keymap: Arc::default(),
             cursor_visible: true,
+            cursor: CursorStyle::default(),
             limit_error: false,
             focused: false,
             widget,
@@ -141,13 +144,9 @@ impl TextEditor {
         self
     }
 
-    /// The style of the cursor cell: none while the editor lacks the keyboard or the blink is off.
-    fn cursor_style(&self) -> Style {
-        if self.focused && self.cursor_visible {
-            self.theme.accent_bold.reversed()
-        } else {
-            Style::default()
-        }
+    /// Whether a cursor is on show: not while the editor lacks the keyboard or between blinks.
+    fn shows_cursor(&self) -> bool {
+        self.focused && self.cursor_visible
     }
 
     pub(crate) fn theme(&self) -> &UiTheme {
@@ -283,6 +282,11 @@ impl TextEditor {
         self.theme = theme;
     }
 
+    /// Draws the cursor in `style` from now on.
+    pub(crate) fn set_cursor(&mut self, style: CursorStyle) {
+        self.cursor = style;
+    }
+
     /// Whether the editor has the keyboard; an editor without it draws no cursor.
     pub(crate) fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
@@ -291,7 +295,8 @@ impl TextEditor {
     /// The blink is a pure function of clock time, so drawing more often does not change it.
     pub(crate) fn blink(&mut self) {
         let elapsed = (self.clock)().saturating_duration_since(self.blink_origin);
-        self.cursor_visible = (elapsed.as_millis() / BLINK_PERIOD.as_millis()).is_multiple_of(2);
+        self.cursor_visible = !self.cursor.blink
+            || (elapsed.as_millis() / BLINK_PERIOD.as_millis()).is_multiple_of(2);
     }
 
     /// Shows the cursor and restarts its blink, as after a picker selection.
@@ -300,10 +305,28 @@ impl TextEditor {
         self.cursor_visible = true;
     }
 
-    /// Draws the text in `area`, with no chrome and no error line.
+    /// Draws the text in `area`, with no chrome and no error line. A bar lies between two cells, so
+    /// it is the terminal's own cursor; the other shapes are the cell's style.
     pub(crate) fn draw(&mut self, frame: &mut Frame, area: Rect) {
-        self.widget.set_cursor_style(self.cursor_style());
+        let bar = self.cursor.shape == CursorShape::Bar;
+        self.widget.set_cursor_render_mode(if bar {
+            CursorRenderMode::Hidden
+        } else {
+            CursorRenderMode::Cell
+        });
+        self.widget
+            .set_cursor_style(match (self.shows_cursor(), self.cursor.shape) {
+                (true, CursorShape::Block) => self.theme.accent_bold.reversed(),
+                (true, CursorShape::Underline) => self.theme.accent_bold.underlined(),
+                (true, CursorShape::Bar) | (false, _) => Style::default(),
+            });
         frame.render_widget(&self.widget, area);
+        if bar
+            && self.shows_cursor()
+            && let Some(position) = self.widget.rendered_cursor_position()
+        {
+            frame.set_cursor_position(position);
+        }
     }
 }
 

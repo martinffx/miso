@@ -143,8 +143,7 @@ impl PermissionPrompt {
     /// Follows the stores: the theme, and the head's calls when they differ from the last ones
     /// shown. A head of questions, or none, leaves the tabs as they are.
     fn sync(&mut self) {
-        let active = self.ui.borrow().select(active_theme);
-        self.panel.follow_theme(active);
+        self.panel.follow_style(&self.ui);
         let (pushed, label) = {
             let agent = self.agent.borrow();
             let state = agent.state();

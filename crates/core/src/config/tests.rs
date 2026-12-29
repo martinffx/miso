@@ -50,6 +50,7 @@ fn profile(name: &str) -> ProviderId {
 }
 
 mod config_state;
+mod cursor;
 mod editing;
 mod limits_and_defaults;
 mod loading;
