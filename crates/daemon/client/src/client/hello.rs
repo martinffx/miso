@@ -9,10 +9,15 @@
 //! greets one without judging its versions, so it can stop any. A Daemon that closes the
 //! connection before it answers is one that was idling out as we connected, so the connect treats
 //! it as not running and starts over.
+//!
+//! The two ways to open a Session without launching a Daemon live here too, beside the connect
+//! they layer on: on a Daemon already running (`open_session_if_running`, `None` when none is) and
+//! over a given stream (`open_session_on_stream`).
 
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::io;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
@@ -22,9 +27,10 @@ use std::time::{Duration, Instant};
 use semver::Version;
 use uuid::Uuid;
 
-use super::{Client, ConnectError, Inbound, Launcher};
+use super::{Client, ConnectError, Inbound, Launcher, Seated};
 use crate::protocol::{
-    ClientCall, ClientMessage, HelloParams, HelloResult, ServerMessage, ServerResult,
+    AttachParams, ClientCall, ClientMessage, HelloParams, HelloResult, OpenParams, ServerMessage,
+    ServerResult,
 };
 
 /// How long the Daemon has to answer `hello`.
@@ -119,6 +125,73 @@ impl Client {
         let (client, daemon) = Self::connect_hello(target)?;
         let standing = Standing::of(&daemon, &target.version)?;
         Ok((client, standing, daemon.version))
+    }
+
+    /// As `open_session`, on a Daemon already running: `Ok(None)` when none is, starting nothing.
+    /// One that closes before it answers `hello` was idling out, so this looks again: another may
+    /// have taken its place.
+    pub fn open_session_if_running(
+        target: &Target,
+        open: &OpenParams,
+    ) -> Result<Option<Seated>, ConnectError> {
+        let started = Instant::now();
+        while let Some(mut client) = Self::dial(&target.socket)? {
+            if let Greeting::Answered(daemon) = client.greet(&target.version, HELLO_PATIENCE)? {
+                let standing = Standing::of(&daemon, &target.version)?;
+                return Self::seat(client, standing, daemon.version, open, false).map(Some);
+            }
+            if started.elapsed() >= target.patience {
+                return Err(ConnectError::Hello("the connection closed".into()));
+            }
+            thread::sleep(super::RETRY_INTERVAL);
+        }
+        Ok(None)
+    }
+
+    /// As `open_session`, over `stream`: `version` is this build's and the caller serves the other
+    /// end, in this process or elsewhere. Nothing is launched.
+    pub fn open_session_on_stream(
+        stream: UnixStream,
+        version: &Version,
+        open: &OpenParams,
+    ) -> Result<Seated, ConnectError> {
+        let mut client = Self::from_stream(stream).map_err(ConnectError::Stream)?;
+        let Greeting::Answered(daemon) = client.greet(version, HELLO_PATIENCE)? else {
+            return Err(ConnectError::Hello("the connection closed".into()));
+        };
+        let standing = Standing::of(&daemon, version)?;
+        Self::seat(client, standing, daemon.version, open, false)
+    }
+
+    /// Opens the Session `open` names on a greeted `client` and attaches to it.
+    pub(super) fn seat(
+        mut client: Self,
+        standing: Standing,
+        daemon_version: Version,
+        open: &OpenParams,
+        plan_reviews: bool,
+    ) -> Result<Seated, ConnectError> {
+        let ServerResult::Opened(opened) = client.call(ClientCall::Open(open.clone()))? else {
+            return Err(ConnectError::Open(
+                "the daemon answered open with something else".into(),
+            ));
+        };
+        let attach = ClientCall::Attach(AttachParams {
+            plan_reviews,
+            session_id: opened.session_id,
+        });
+        let ServerResult::Snapshot(snapshot) = client.call(attach)? else {
+            return Err(ConnectError::Open(
+                "the daemon answered attach with something else".into(),
+            ));
+        };
+        Ok(Seated {
+            client,
+            standing,
+            daemon_version,
+            opened,
+            snapshot,
+        })
     }
 
     /// Connects and greets as `connect_greeted` does, handing back the Daemon's `hello` answer
