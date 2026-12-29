@@ -2,8 +2,8 @@ use crate::config::ModelId;
 use crate::provider::types::ProviderError;
 pub use crate::types::event::Rejection;
 use crate::types::{
-    ApprovalNote, AssistantTurnUpdateError, ItemId, SkillRequest, ToolItemUpdateError, TurnId,
-    UserMessage, UserTurnUpdateError,
+    ApprovalNote, AssistantTurnUpdateError, ItemId, PipedText, SkillRequest, ToolItemUpdateError,
+    TurnId, UserMessage, UserTurnUpdateError,
 };
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::oneshot;
@@ -138,6 +138,13 @@ pub enum Action {
     SubmitComposer {
         submission_id: SubmissionId,
         text: String,
+    },
+    /// Submit a prompt with Piped Text. `text` is read as a Composer submission is, except that a
+    /// built-in is refused; `piped` is never read for commands, Skills or File References.
+    SubmitPiped {
+        submission_id: SubmissionId,
+        text: String,
+        piped: PipedText,
     },
     /// Run `command` as a User Shell Call. The Agent never parses `!`: the Client has already
     /// decided this is a shell command.
@@ -506,6 +513,11 @@ mod wire_tests {
             Action::SubmitComposer {
                 submission_id: Uuid::new_v4(),
                 text: "hello".into(),
+            },
+            Action::SubmitPiped {
+                submission_id: Uuid::new_v4(),
+                text: "review this".into(),
+                piped: PipedText::parse("@@ -1 +1 @@").unwrap(),
             },
             Action::SubmitShell {
                 submission_id: Uuid::new_v4(),

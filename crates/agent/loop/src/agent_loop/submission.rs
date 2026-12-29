@@ -7,10 +7,10 @@ use super::{LoopEnv, LoopRole, TurnActivity};
 use crate::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::file_reference::parse_file_references_with_catalog;
 use miso_core::definitions::AgentCatalog;
-use miso_core::protocol::{AgentError, Builtin, Outcome, SubmissionId};
+use miso_core::protocol::{AgentError, Builtin, Outcome, SubmissionError, SubmissionId};
 use miso_core::todo::TodoStatus;
 use miso_core::types::event::{Rejection, SessionDraft};
-use miso_core::types::{LiveChange, TurnId, UserItem, UserMessage, UserTurnStatus};
+use miso_core::types::{LiveChange, PipedText, TurnId, UserItem, UserMessage, UserTurnStatus};
 use miso_session::LiveSession;
 use miso_tools::ToolRegistry;
 
@@ -27,16 +27,7 @@ pub(super) async fn handle_submission<P>(
     (submission_id, text): (SubmissionId, &str),
     activity: TurnActivity,
 ) -> Result<(), AgentError> {
-    let previous = live.session().live();
-    if previous.error().is_some() || !previous.preparation_failures().is_empty() {
-        live.change(|draft| {
-            draft.emit(LiveChange::Error(None));
-            draft.emit(LiveChange::PreparationFailed {
-                submission_id,
-                failures: Vec::new(),
-            });
-        });
-    }
+    clear_last_failure(live, submission_id);
     match resolve_submission(text, &env.skills) {
         Err(error) => {
             live.record_rejection(error);
@@ -66,6 +57,47 @@ pub(super) async fn handle_submission<P>(
         Ok(ResolvedSubmission::Builtin(Builtin::Exit)) => live.record_outcome(Outcome::Exit),
     }
     Ok(())
+}
+
+/// Resolves a prompt sent with Piped Text, which joins the message unread. A built-in has no use
+/// for the text, so it is refused and changes nothing, not even an earlier failure.
+pub(super) async fn handle_piped_submission(
+    env: &LoopEnv,
+    registry: &ToolRegistry,
+    live: &mut LiveSession,
+    work: &mut Work,
+    (submission_id, text, piped): (SubmissionId, &str, PipedText),
+) -> Result<(), AgentError> {
+    match resolve_submission(text, &env.skills) {
+        Ok(ResolvedSubmission::Builtin(_)) | Err(SubmissionError::BuiltinTakesNoArguments(_)) => {
+            live.fail_request("a built-in command cannot be sent with piped text");
+        }
+        Err(error) => {
+            clear_last_failure(live, submission_id);
+            live.record_rejection(error);
+        }
+        Ok(ResolvedSubmission::UserInput(mut message)) => {
+            clear_last_failure(live, submission_id);
+            message.piped = Some(piped);
+            work.note_submission(submission_id);
+            accept_user_message(env, registry, live, work, message).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Drops the error and preparation failures an earlier submission left.
+fn clear_last_failure(live: &mut LiveSession, submission_id: SubmissionId) {
+    let previous = live.session().live();
+    if previous.error().is_some() || !previous.preparation_failures().is_empty() {
+        live.change(|draft| {
+            draft.emit(LiveChange::Error(None));
+            draft.emit(LiveChange::PreparationFailed {
+                submission_id,
+                failures: Vec::new(),
+            });
+        });
+    }
 }
 
 // Recovered Pending input has never been submitted, so it can still accumulate

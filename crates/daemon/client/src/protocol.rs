@@ -82,6 +82,9 @@ pub fn test_build_id() -> semver::Version {
 /// reads an omitted cursor as a blinking block.
 /// The same release must cover `UsageRecorded::model` and
 /// `SessionUsage::by_model`: an older peer ignores or omits them, so that usage is unattributed.
+/// The same release must cover `Action::SubmitPiped` and the User Item's `piped` field: an older
+/// Daemon answers the action `InvalidParams` and submits nothing, and an older Miso ignores the
+/// field, so it opens the Session but neither shows the piped text nor sends it to the model.
 /// It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
 pub(crate) const MIN_SUPPORTED: &str = "0.1.0";
 
