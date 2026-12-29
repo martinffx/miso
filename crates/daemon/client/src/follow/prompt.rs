@@ -204,8 +204,8 @@ impl PromptCalls {
     /// The root was replaced by a Snapshot as of line `seq`, `after`, which is `before` plus lines
     /// that were never seen. A prompt none of whose lines came is matched by its text to the
     /// user items that are new, which then count as ours. `Follow` calls this once it has
-    /// reattached the replicas.
-    pub(crate) fn snapshotted(&mut self, before: &Session, after: &Session, seq: Seq) {
+    /// reattached the replicas. Returns whether the match spanned more than one possible turn.
+    pub(crate) fn snapshotted(&mut self, before: &Session, after: &Session, seq: Seq) -> bool {
         self.mid_commit = false;
         self.seen = seq;
         let mut new = Vec::new();
@@ -221,6 +221,7 @@ impl PromptCalls {
                 }
             }
         }
+        let mut ambiguous = false;
         for prompt in self
             .open
             .iter_mut()
@@ -228,10 +229,16 @@ impl PromptCalls {
         {
             if let Some(at) = new.iter().position(|(_, text)| *text == prompt.text) {
                 let (key, _) = new.remove(at);
+                ambiguous |= new
+                    .iter()
+                    .any(|(other, text)| other.turn != key.turn && *text == prompt.text);
                 self.ours.insert(key);
                 prompt.items.push(key);
             }
         }
+        // A call can have failed and put its turns back while its lines were missed.
+        self.stops(&[], true, before, after);
+        ambiguous
     }
 
     /// The Daemon was lost and the Session is now as the Snapshot shows it: a prompt with no item
