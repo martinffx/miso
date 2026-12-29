@@ -17,7 +17,7 @@ use crate::tools::shell_input::{
 use crate::tools::shell_input::{parse_shell_input, shell_tool_definition};
 use miso_core::config::ToolLimits;
 use miso_core::shell_permissions::{DefaultRules, ShellPermissions, Verdict};
-use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessGroup};
+use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessSession};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::io;
@@ -520,8 +520,9 @@ fn spawn_shell(mut process: Command, workspace_root: &std::path::Path) -> io::Re
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    // A session of its own has no terminal, so nothing it runs can write to or wait on the user's.
     CommandWrap::from(process)
-        .wrap(ProcessGroup::leader())
+        .wrap(ProcessSession)
         .wrap(KillOnDrop)
         .spawn()
         .map(ShellProcess::new)
