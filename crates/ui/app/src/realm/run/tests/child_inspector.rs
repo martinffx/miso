@@ -162,10 +162,11 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
         harness.frame().contains("Recovered child"),
         "Left does nothing"
     );
-    // Down from the child's empty Composer gives the keys to the list; Up there views the
-    // previous row.
+    // Down from the child's empty Composer gives the keys to the list; Up there highlights
+    // the previous row and Enter views it.
     harness.key(Key::Down);
     harness.key(Key::Up);
+    harness.key(Key::Enter);
     let inspecting_first = harness.frame();
     assert!(inspecting_first.contains("Completed child"));
     assert!(!inspecting_first.contains("Recovered child"));
@@ -173,11 +174,11 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
     // The settled child left its row when the Viewed Agent moved off it, so Down on the last
     // row stays.
     harness.key(Key::Down);
+    harness.key(Key::Down);
+    harness.key(Key::Enter);
     let still_first = harness.frame();
     assert!(still_first.contains("Completed child"));
     assert!(!still_first.contains("Recovered child"));
-    // Enter takes the keys back to the child's Composer.
-    harness.key(Key::Enter);
 
     harness.waiting(
         root_id,

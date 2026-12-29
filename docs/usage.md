@@ -753,20 +753,22 @@ While children run, the Agent List shows under the Mode Line, after a blank row:
 `main` first, then one row per running child. `●` marks the agent you are viewing
 and `○` the others. Each row has the agent name, its latest activity, then its
 elapsed time and output tokens on the right. On a narrow terminal the activity is cut first.
-The list has at most six rows, `main` included; past that it scrolls to keep the viewed agent
-shown, and the last row is "+N more", counting the rest.
+The list has at most six rows, `main` included; past that it scrolls to keep the highlighted
+or viewed agent shown, and the last row is "+N more", counting the rest.
 A prompt on a short terminal takes the rows first. Press
 Down in an empty Composer (with no history left to recall) to give the list the
-keys: a `❯` cursor marks the agent you are viewing and the Mode Line reads
-`↑/↓ to select`. The list is hidden without children, so Down does nothing then.
+keys: a `❯` cursor highlights a row, starting on the agent you are viewing, and the Mode
+Line reads `↑/↓ to select · enter to view`. Moving it does not change what you see or who
+you write to until you press Enter. The list is hidden without children, so Down does nothing then.
 You can also open `/agents` to choose any child, including finished ones.
 
 | Keys | Action |
 | --- | --- |
 | Down (empty Composer) | Give the list the keys, with the cursor on the viewed agent |
-| Up/Down (in the list) | View the previous / next agent; Up from the first child views main |
-| Enter, or any typing (in the list) | Move to the viewed agent's Composer; a typed character stays in it |
-| Esc (in the list) | Back to the root |
+| Up/Down (in the list) | Highlight the previous / next agent; Up from main returns to the Composer |
+| Enter (in the list) | View the highlighted agent and move to its Composer |
+| Any typing (in the list) | Move to the viewed agent's Composer; a typed character stays in it |
+| Esc (in the list) | Back to the viewed agent's Composer |
 | Up (in the root's Composer) | Recall history, as without children |
 | Esc (viewing a child) | Back to the root |
 | PageUp/PageDown | Scroll the child's transcript; reaching the bottom follows new output again |

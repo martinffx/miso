@@ -221,6 +221,7 @@ fn a_visit_to_a_child_keeps_the_roots_stay() {
 
     harness.key(Key::Down);
     harness.key(Key::Up);
+    harness.key(Key::Enter);
 
     assert!(harness.model.screen().viewed().is_none());
     // The Agent Rows shortened main's view: only the stay holds it once the end shows.

@@ -232,16 +232,31 @@ fn inspecting_replaces_and_a_new_session_forgets_it() {
 #[test]
 fn the_agent_list_asks_for_the_keys_and_gives_them_back_and_a_new_session_drops_the_ask() {
     let mut store = UiStore::default();
-    assert!(!store.select(list_focus));
+    assert_eq!(store.select(list_cursor), None);
 
     store.dispatch(UiAction::FocusList);
-    assert!(store.select(list_focus));
+    assert_eq!(store.select(list_cursor), Some(ListCursor::Main));
     store.dispatch(UiAction::BlurList);
-    assert!(!store.select(list_focus));
+    assert_eq!(store.select(list_cursor), None);
 
     store.dispatch(UiAction::FocusList);
     store.dispatch(UiAction::ForgetChildren);
-    assert!(!store.select(list_focus));
+    assert_eq!(store.select(list_cursor), None);
+}
+
+#[test]
+fn the_list_cursor_starts_on_the_viewed_agent_and_moves_without_viewing() {
+    let mut store = UiStore::default();
+    let (viewed, other) = (Uuid::new_v4(), ListCursor::Child(Uuid::new_v4()));
+    store.dispatch(UiAction::Inspect(Some(viewed)));
+    store.dispatch(UiAction::MoveListCursor(other));
+    assert_eq!(store.select(list_cursor), None, "no cursor without focus");
+
+    store.dispatch(UiAction::FocusList);
+    assert_eq!(store.select(list_cursor), Some(ListCursor::Child(viewed)));
+    store.dispatch(UiAction::MoveListCursor(other));
+    assert_eq!(store.select(list_cursor), Some(other));
+    assert_eq!(store.select(inspected), Some(viewed));
 }
 
 #[test]

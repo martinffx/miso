@@ -46,7 +46,10 @@ same_by_eq!(ModeLineView);
 impl ModeLineView {
     fn line(&self) -> Line<'static> {
         match self {
-            Self::Select(theme) => Line::from(Span::styled("  ↑/↓ to select", theme.accent_bold)),
+            Self::Select(theme) => Line::from(Span::styled(
+                "  ↑/↓ to select · enter to view",
+                theme.accent_bold,
+            )),
             Self::SelectMode(theme) => Line::from(Span::styled(
                 "  arrows move · space marks · enter copies · esc exits",
                 theme.accent_bold,

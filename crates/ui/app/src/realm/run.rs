@@ -31,7 +31,7 @@ use miso_ui_store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_turn,
 #[cfg(test)]
 use miso_ui_store::turn::{TurnSummary, write_turn};
 use miso_ui_store::ui::{
-    DisplayMode, UiAction, active_theme, display_mode, inspected, list_focus, quit, terminal_size,
+    DisplayMode, UiAction, active_theme, display_mode, inspected, list_cursor, quit, terminal_size,
 };
 use miso_ui_store::{AgentStore, ComposerStore, Shared, UiStore};
 use miso_ui_views::Composer;
@@ -442,7 +442,8 @@ impl<T: MisoTerminal> Runtime<T> {
         let screen = self.screen();
         // A list that is hidden gives up the keys it asked for, so it does not take them back
         // when it shows again.
-        if screen.agent_list == AgentList::Hidden && self.ui.borrow().select(list_focus) {
+        if screen.agent_list == AgentList::Hidden && self.ui.borrow().select(list_cursor).is_some()
+        {
             self.ui.borrow_mut().dispatch(UiAction::BlurList);
         }
         // A Subagent the root no longer lists is not viewed: the keys act on main, so main shows.

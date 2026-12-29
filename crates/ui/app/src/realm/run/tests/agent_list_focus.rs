@@ -6,7 +6,7 @@ use miso_core::types::{RunOutcome, apply_decider};
 use miso_ui_store::screen::{Keys, PromptKind};
 use tuirealm::event::Key;
 
-const HINT: &str = "↑/↓ to select";
+const HINT: &str = "↑/↓ to select · enter to view";
 
 /// A 24-row terminal, a root and one running Subagent per name.
 fn with_agents(names: &[&str]) -> (UiHarness, uuid::Uuid, Vec<uuid::Uuid>) {
@@ -56,36 +56,50 @@ fn down_from_an_empty_composer_enters_the_list_at_the_viewed_agent() {
 }
 
 #[test]
-fn up_and_down_in_the_list_switch_the_view() {
+fn up_and_down_in_the_list_move_the_cursor_and_not_the_view() {
     let (mut harness, ..) = with_agents(&["Alpha", "Beta"]);
     harness.key(Key::Down);
 
     let alpha = frame_after(&mut harness, &[Key::Down]);
-    assert!(alpha.contains("Message @Alpha"), "{alpha}");
     assert!(alpha.contains("❯ Alpha") && alpha.contains(HINT), "{alpha}");
-    assert_eq!(keys(&harness), Keys::AgentList);
+    assert!(alpha.contains("● main"), "main is still viewed:\n{alpha}");
+    assert!(!alpha.contains("Message @"), "{alpha}");
 
-    assert!(frame_after(&mut harness, &[Key::Down]).contains("Message @Beta"));
-    let last = frame_after(&mut harness, &[Key::Down]);
-    assert!(
-        last.contains("Message @Beta") && last.contains("❯ Beta"),
-        "{last}"
-    );
+    // Down on the last row stays.
+    let last = frame_after(&mut harness, &[Key::Down, Key::Down]);
+    assert!(last.contains("❯ Beta") && last.contains("● main"), "{last}");
+    assert!(!last.contains("Message @"), "{last}");
 
-    assert!(frame_after(&mut harness, &[Key::Up]).contains("Message @Alpha"));
-    let main = frame_after(&mut harness, &[Key::Up]);
+    let main = frame_after(&mut harness, &[Key::Up, Key::Up]);
     assert!(
-        !main.contains("Message @") && main.contains("❯ main"),
+        main.contains("❯ main") && main.contains("○ Alpha"),
         "{main}"
     );
-    let stays = frame_after(&mut harness, &[Key::Up]);
-    assert!(stays.contains("❯ main") && stays.contains(HINT), "{stays}");
     assert_eq!(keys(&harness), Keys::AgentList);
+    assert_eq!(harness.model.screen().viewed(), None);
+    assert!(harness.commands().is_empty());
 }
 
 #[test]
-fn enter_moves_to_the_viewed_agents_composer_without_typing() {
-    let (mut harness, ..) = with_agents(&["Alpha", "Beta"]);
+fn up_from_main_returns_to_the_composer_of_the_viewed_agent() {
+    let (mut harness, _, ids) = with_agents(&["Alpha", "Beta"]);
+    harness.inspect_first_agent();
+    harness.key(Key::Down);
+
+    let frame = frame_after(&mut harness, &[Key::Up, Key::Up]);
+
+    assert_eq!(keys(&harness), Keys::Composer);
+    assert_eq!(harness.model.screen().viewed(), Some(ids[0]));
+    assert!(frame.contains("Message @Alpha"), "{frame}");
+    assert!(
+        frame.contains("● Alpha") && !frame.contains(HINT),
+        "{frame}"
+    );
+}
+
+#[test]
+fn enter_views_the_highlighted_agent_and_a_message_then_goes_to_it() {
+    let (mut harness, _, ids) = with_agents(&["Alpha", "Beta"]);
     harness.key(Key::Down);
     harness.key(Key::Down);
 
@@ -97,11 +111,22 @@ fn enter_moves_to_the_viewed_agents_composer_without_typing() {
     assert!(!frame.contains(HINT) && !frame.contains('❯'), "{frame}");
     assert_eq!(harness.model.composer_text(), "");
     assert!(harness.commands().is_empty(), "Enter sends nothing");
+
+    // Down again starts from Alpha, and the next Enter views Beta.
+    let beta = frame_after(&mut harness, &[Key::Down, Key::Down, Key::Enter]);
+    assert!(beta.contains("Message @Beta"), "{beta}");
+    harness.key(Key::Char('x'));
+    harness.key(Key::Enter);
+    let sent = harness.requests();
+    assert!(
+        matches!(sent.as_slice(), [(to, Action::SubmitComposer { .. })] if *to == ids[1]),
+        "{sent:?}"
+    );
 }
 
 #[test]
-fn typing_in_the_list_moves_to_that_agents_composer_and_keeps_the_character() {
-    let (mut harness, ..) = with_agents(&["Alpha", "Beta"]);
+fn typing_in_the_list_writes_to_the_viewed_agent_and_not_the_highlighted_one() {
+    let (mut harness, root_id, _) = with_agents(&["Alpha", "Beta"]);
     harness.key(Key::Down);
     harness.key(Key::Down);
     harness.key(Key::Down);
@@ -112,30 +137,68 @@ fn typing_in_the_list_moves_to_that_agents_composer_and_keeps_the_character() {
 
     assert_eq!(keys(&harness), Keys::Composer);
     assert_eq!(harness.model.composer_text(), "hi");
-    assert!(frame.contains("● Beta") && !frame.contains(HINT), "{frame}");
-    // The text is Beta's draft, not main's.
-    harness.key(Key::Esc);
-    assert_eq!(harness.model.composer_text(), "");
+    assert!(frame.contains("● main") && !frame.contains(HINT), "{frame}");
+    harness.key(Key::Enter);
+    let sent = harness.requests();
+    assert!(
+        matches!(sent.as_slice(), [(to, Action::SubmitComposer { .. })] if *to == root_id),
+        "{sent:?}"
+    );
 }
 
 #[test]
-fn esc_in_the_list_returns_to_main() {
-    let (mut harness, ..) = with_agents(&["Alpha", "Beta"]);
-    for _ in 0..3 {
-        harness.key(Key::Down);
-    }
+fn esc_leaves_the_list_and_keeps_the_viewed_agent_and_a_second_returns_to_main() {
+    let (mut harness, _, ids) = with_agents(&["Alpha", "Beta"]);
+    harness.inspect_first_agent();
+    harness.key(Key::Down);
+    harness.key(Key::Down);
 
     let frame = frame_after(&mut harness, &[Key::Esc]);
 
     assert_eq!(keys(&harness), Keys::Composer);
-    assert!(!frame.contains("Message @"), "{frame}");
-    assert!(frame.contains("● main") && !frame.contains(HINT), "{frame}");
-    harness.key(Key::Char('m'));
-    assert_eq!(
-        harness.model.composer_text(),
-        "m",
-        "main's Composer has the keys"
+    assert_eq!(harness.model.screen().viewed(), Some(ids[0]));
+    assert!(
+        frame.contains("● Alpha") && !frame.contains(HINT),
+        "{frame}"
     );
+
+    let main = frame_after(&mut harness, &[Key::Esc]);
+    assert!(
+        main.contains("● main") && !main.contains("Message @"),
+        "{main}"
+    );
+}
+
+#[test]
+fn a_highlighted_agent_that_finishes_keeps_its_row_until_the_cursor_leaves() {
+    let finished = || {
+        let (mut harness, _, ids) = with_agents(&["Alpha"]);
+        harness.key(Key::Down);
+        harness.key(Key::Down);
+        harness.update_child(ids[0], |child| {
+            apply_decider(child, |s| {
+                s.settle_delegation(RunOutcome::Completed {
+                    response: "done".into(),
+                })
+            })
+            .unwrap();
+        });
+        let frame = harness.frame();
+        assert!(frame.contains("❯ Alpha"), "{frame}");
+        assert_eq!(keys(&harness), Keys::AgentList);
+        harness
+    };
+
+    let opened = frame_after(&mut finished(), &[Key::Enter]);
+    assert!(opened.contains("Message @Alpha"), "{opened}");
+
+    let mut left = finished();
+    let frame = frame_after(&mut left, &[Key::Up]);
+    assert!(
+        !frame.contains(HINT) && !frame.contains("○ Alpha"),
+        "{frame}"
+    );
+    assert_eq!(keys(&left), Keys::Composer);
 }
 
 #[test]
@@ -152,7 +215,7 @@ fn esc_in_the_list_at_main_leaves_the_list() {
 #[test]
 fn a_key_that_is_not_the_lists_leaves_it_for_the_composer() {
     let (mut harness, ..) = with_agents(&["Alpha"]);
-    harness.key(Key::Down);
+    harness.inspect_first_agent();
     harness.key(Key::Down);
 
     harness.key_with_modifiers(Key::Char('c'), tuirealm::event::KeyModifiers::CONTROL);
@@ -279,9 +342,8 @@ fn down_does_not_enter_the_list_from_an_empty_shell_draft() {
 #[test]
 fn an_empty_shell_draft_in_a_subagents_view_hides_the_message_placeholder() {
     let (mut harness, ..) = with_agents(&["Alpha"]);
-    harness.key(Key::Down);
-    assert!(frame_after(&mut harness, &[Key::Down]).contains("Message @Alpha"));
-    harness.key(Key::Enter);
+    harness.inspect_first_agent();
+    assert!(harness.frame().contains("Message @Alpha"));
 
     harness.key(Key::Char('!'));
 
@@ -301,6 +363,6 @@ fn a_subagent_a_reattach_loses_leaves_its_row_to_the_next() {
     let listed = harness.frame();
 
     assert!(!listed.contains("Alpha"), "{listed}");
-    let next = frame_after(&mut harness, &[Key::Down, Key::Down]);
+    let next = frame_after(&mut harness, &[Key::Down, Key::Down, Key::Enter]);
     assert!(next.contains("Message @Beta"), "{next}");
 }

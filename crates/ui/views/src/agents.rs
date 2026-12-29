@@ -7,18 +7,23 @@
 
 use super::slash::PickerItem;
 use miso_core::types::SessionKind;
+use miso_core::view_state::ListCursor;
 use miso_ui_components::agent_header::status;
 use miso_ui_store::agent::{AgentState, children_in_launch_order};
 use miso_ui_store::screen::listed;
 use uuid::Uuid;
 
 /// The children the Agent List shows, in launch order: every child with no outcome yet, and the
-/// Viewed Agent whatever its state. A child that settled without being viewed has no row. The one
-/// list drawing and navigation agree on.
-pub(crate) fn agent_rows(agent: &AgentState, viewed: Option<Uuid>) -> Vec<Uuid> {
+/// Viewed Agent and the highlighted one whatever their state. Any other child that settled has no
+/// row. The one list drawing and navigation agree on.
+pub(crate) fn agent_rows(
+    agent: &AgentState,
+    viewed: Option<Uuid>,
+    cursor: Option<ListCursor>,
+) -> Vec<Uuid> {
     children_in_launch_order(agent)
         .into_iter()
-        .filter(|view| listed(view, viewed))
+        .filter(|view| listed(view, viewed, cursor))
         .map(|view| view.session().id())
         .collect()
 }

@@ -4,6 +4,7 @@ use crate::types::{ItemId, TurnId};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use uuid::Uuid;
 
 /// How much of the Agent's work the Transcript shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -72,6 +73,30 @@ impl Default for CursorStyle {
         }
     }
 }
+
+/// The Agent Row that the Agent List's cursor highlights.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListCursor {
+    Main,
+    Child(Uuid),
+}
+
+impl ListCursor {
+    /// The row of `agent`, `None` being main.
+    pub fn on(agent: Option<Uuid>) -> Self {
+        agent.map_or(Self::Main, Self::Child)
+    }
+
+    /// The highlighted child, `None` for main.
+    pub fn child(self) -> Option<Uuid> {
+        match self {
+            Self::Main => None,
+            Self::Child(id) => Some(id),
+        }
+    }
+}
+
+crate::identity::same_by_eq!(ListCursor);
 
 pub const EXIT_CONFIRMATION_WINDOW: Duration = Duration::from_millis(1500);
 

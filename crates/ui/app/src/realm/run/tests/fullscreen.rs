@@ -442,6 +442,11 @@ fn esc_in_a_held_child_view_follows_before_the_agent_list_and_main() {
     assert_eq!(harness.model.screen().keys, Keys::AgentList);
     assert!(harness.model.screen().viewed().is_some());
 
+    // Then it leaves the list, and only then the child's view.
+    harness.key(Key::Esc);
+    assert_eq!(harness.model.screen().keys, Keys::Composer);
+    assert!(harness.model.screen().viewed().is_some());
+
     harness.key(Key::Esc);
     assert!(harness.model.screen().viewed().is_none());
 }
@@ -527,13 +532,13 @@ fn a_visit_to_a_child_keeps_the_roots_place_and_the_child_opens_at_the_latest() 
 
     harness.key(Key::Down);
     harness.key(Key::Up);
+    harness.key(Key::Enter);
     let back = harness.frame();
     assert!(harness.model.screen().viewed().is_none());
     assert_eq!(position(&harness), main);
     assert_eq!(back.lines().next().unwrap(), top);
     assert!(back.contains(NEW), "{back}");
 
-    harness.key(Key::Enter);
     harness.inspect_first_agent();
     assert!(harness.frame().contains("child line 40"));
 }
@@ -550,6 +555,7 @@ fn a_child_held_does_not_make_the_roots_output_new() {
 
     harness.key(Key::Down);
     harness.key(Key::Up);
+    harness.key(Key::Enter);
     let back = harness.frame();
 
     assert!(harness.model.screen().viewed().is_none());

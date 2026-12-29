@@ -25,51 +25,54 @@ pub(crate) fn viewed(ui: &Shared<UiStore>) -> Option<uuid::Uuid> {
     ui.borrow().select(inspected)
 }
 
-#[test]
-fn stepping_with_no_rows_or_from_main_up_does_nothing() {
-    let fixture = miso_ui_store::test_support::LiveFixture::new();
-    let (agent, ui) = (Shared::new(fixture.store()), Shared::<UiStore>::default());
-    for down in [true, false] {
-        step_view(&agent, &ui, down);
-        assert_eq!(viewed(&ui), None);
+/// Gives the list the keys and presses `keys` in it.
+fn press(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, keys: &[Key]) {
+    for key in keys {
+        let ev = Event::Keyboard(tuirealm::event::KeyEvent::from(*key));
+        assert!(agent_list_key(agent, ui, &ev), "{key:?} is the list's");
     }
-    let (agent, ui, mut rx, _, _fixture) = with_siblings();
-    step_view(&agent, &ui, false);
-    assert_eq!(viewed(&ui), None, "Up in main stays in main");
-    assert!(rx.try_recv().is_err(), "viewing sends nothing");
+}
+
+fn cursor(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) -> Option<ListCursor> {
+    ui.borrow()
+        .select(|ui| highlighted(agent.borrow().state(), ui))
 }
 
 #[test]
-fn down_and_up_step_the_rows_and_up_from_the_first_returns_to_main() {
-    let (agent, ui, _rx, [first, second], _fixture) = with_siblings();
+fn down_and_up_step_the_cursor_and_up_from_main_leaves_the_list() {
+    let (agent, ui, mut rx, [first, second], _fixture) = with_siblings();
+    agent.borrow_mut().pin_root();
+    ui.borrow_mut().dispatch(UiAction::FocusList);
 
-    step_view(&agent, &ui, true);
-    assert_eq!(
-        viewed(&ui),
-        Some(first),
-        "Down from main views the first row"
-    );
-    step_view(&agent, &ui, true);
-    assert_eq!(viewed(&ui), Some(second));
-    step_view(&agent, &ui, true);
-    assert_eq!(viewed(&ui), Some(second), "Down on the last row stays");
-    step_view(&agent, &ui, false);
+    for (key, expected) in [
+        (Key::Down, Some(ListCursor::Child(first))),
+        (Key::Down, Some(ListCursor::Child(second))),
+        (Key::Down, Some(ListCursor::Child(second))),
+        (Key::Up, Some(ListCursor::Child(first))),
+        (Key::Up, Some(ListCursor::Main)),
+        (Key::Up, None),
+    ] {
+        press(&agent, &ui, &[key]);
+        assert_eq!(cursor(&agent, &ui), expected);
+        assert_eq!(viewed(&ui), None, "the view does not move");
+    }
+    assert!(rx.try_recv().is_err(), "moving sends nothing");
+}
+
+#[test]
+fn a_cursor_on_a_child_the_root_does_not_list_is_on_the_viewed_agent() {
+    let (agent, ui, _rx, [first, _], _fixture) = with_siblings();
+    agent.borrow_mut().pin_root();
+    ui.borrow_mut().dispatch(UiAction::Inspect(Some(first)));
+    ui.borrow_mut().dispatch(UiAction::FocusList);
+    ui.borrow_mut()
+        .dispatch(UiAction::MoveListCursor(ListCursor::Child(
+            uuid::Uuid::new_v4(),
+        )));
+
+    assert_eq!(cursor(&agent, &ui), Some(ListCursor::Child(first)));
+    press(&agent, &ui, &[Key::Enter]);
     assert_eq!(viewed(&ui), Some(first));
-    step_view(&agent, &ui, false);
-    assert_eq!(viewed(&ui), None);
-}
-
-#[test]
-fn up_or_down_from_a_child_without_a_row_returns_to_main() {
-    for down in [true, false] {
-        let (agent, ui, _rx, _, _fixture) = with_siblings();
-        ui.borrow_mut()
-            .dispatch(UiAction::Inspect(Some(uuid::Uuid::new_v4())));
-
-        step_view(&agent, &ui, down);
-
-        assert_eq!(viewed(&ui), None);
-    }
 }
 
 #[test]
