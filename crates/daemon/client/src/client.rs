@@ -357,18 +357,20 @@ impl Client {
         }
     }
 
-    /// Sends `call` and waits for its answer, or for its refusal as `Open`, or as `NotFound` when
-    /// the Daemon has no such Session.
-    fn call(&mut self, call: ClientCall) -> Result<ServerResult, ConnectError> {
+    /// Sends a setup call and waits for its answer. A refusal is `NotFound` for a missing Session
+    /// and `Open` otherwise.
+    ///
+    /// Drops unrelated messages while waiting. If already attached, reattach and take the fresh
+    /// Snapshot before reading updates again.
+    pub fn call(&mut self, call: ClientCall) -> Result<ServerResult, ConnectError> {
         self.ask(call)?.map_err(|error| match error {
             RpcError::Server(ServerError::NotFound { message }) => ConnectError::NotFound(message),
             other => ConnectError::Open(other.to_string()),
         })
     }
 
-    /// Sends `call` and waits for its answer; what else arrives meanwhile is dropped, as nothing
-    /// else is due before the Session is attached. A refusal is the inner error. An answer that
-    /// cannot be read is not a refusal: it is an `Open` failure, at once.
+    /// Like `call`, but keeps a refusal as the inner error. An unreadable reply fails at once
+    /// with `Open`.
     fn ask(&mut self, call: ClientCall) -> Result<Result<ServerResult, RpcError>, ConnectError> {
         let id = Uuid::new_v4();
         self.send(&ClientMessage { id, call })

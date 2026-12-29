@@ -13,11 +13,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, SyncSender};
 use std::thread;
-use std::time::{Duration, Instant};
 
 use miso_client::{
-    AttachParams, Client, ClientCall, ClientMessage, DetachedDaemon, Follow, Inbound, OpenParams,
-    Replicas, RequestParams, Seated, ServerMessage, ServerResult, Target,
+    AttachParams, Client, ClientCall, DetachedDaemon, Follow, OpenParams, Replicas, RequestParams,
+    Seated, ServerResult, Target,
 };
 use miso_core::command::registry::{RecognizedSlash, recognize};
 use miso_core::input_limits::{MAX_PIPED_TEXT_BYTES, input_fits};
@@ -27,13 +26,10 @@ use miso_core::types::{PipedText, PipedTextError};
 use miso_daemon::{DaemonInputs, FAST_WAIT, Hosted, SAVE_WAIT};
 use miso_print::{Ended, Inbox, Output};
 use tokio::signal::unix::{SignalKind, signal};
-use uuid::Uuid;
 
 use crate::cli::PrintOptions;
 
 const INTERRUPTED: i32 = 130;
-/// How long the Daemon has to answer a call made before the run.
-const ANSWER_PATIENCE: Duration = Duration::from_secs(10);
 
 /// What the main thread waits for.
 enum Event {
@@ -198,6 +194,10 @@ fn answer(
             Client::open_session_on_stream(stream, &target.version, &open)?
         }
     };
+    // Opening can take a while. A Ctrl-C during it must leave the Session's permissions alone.
+    if inbox.interrupted() {
+        return Ok(Ended::Interrupted);
+    }
     if options.yolo {
         turn_yolo_on(&mut seated)?;
     }
@@ -224,44 +224,18 @@ fn turn_yolo_on(seated: &mut Seated) -> Result<(), Box<dyn Error>> {
     let session_id = seated.opened.session_id;
     let action = Action::SetYolo(true);
     // Answered before the prompt is sent: a Daemon can close a new Session that gets both at once.
-    ask(
-        &mut seated.client,
-        ClientCall::Request(RequestParams { session_id, action }),
-    )?;
+    seated
+        .client
+        .call(ClientCall::Request(RequestParams { session_id, action }))?;
     let attach = ClientCall::Attach(AttachParams {
         plan_reviews: false,
         session_id,
     });
-    match ask(&mut seated.client, attach)? {
+    match seated.client.call(attach)? {
         ServerResult::Snapshot(snapshot) if snapshot.session.yolo() => {
             seated.snapshot = snapshot;
             Ok(())
         }
         _ => Err("could not turn yolo on for the session".into()),
     }
-}
-
-/// Sends `call` and waits for its answer. Drops what comes before it, which a Snapshot replaces.
-fn ask(client: &mut Client, call: ClientCall) -> Result<ServerResult, Box<dyn Error>> {
-    let id = Uuid::new_v4();
-    client.send(&ClientMessage { id, call })?;
-    let deadline = Instant::now() + ANSWER_PATIENCE;
-    while Instant::now() < deadline {
-        for inbound in client.drain() {
-            match inbound {
-                Inbound::Message(ServerMessage::Result {
-                    id: answered,
-                    result,
-                }) if answered == id => return Ok(result),
-                Inbound::Message(ServerMessage::Error {
-                    id: Some(answered),
-                    error,
-                }) if answered == id => return Err(error.to_string().into()),
-                Inbound::Disconnected(_) => return Err("lost the daemon".into()),
-                _ => {}
-            }
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    Err("the daemon did not answer".into())
 }
