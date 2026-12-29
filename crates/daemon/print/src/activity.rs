@@ -103,7 +103,7 @@ fn call_line(tool: &ToolItem) -> String {
         None => name,
     };
     match tool.status() {
-        ToolItemStatus::Denied => format!("denied: {call}: needs approval"),
+        ToolItemStatus::Denied => format!("denied: {call}"),
         _ => format!("> {call}"),
     }
 }
