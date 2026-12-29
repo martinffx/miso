@@ -98,6 +98,11 @@ fn the_first_esc_closes_a_shell_draft_and_the_next_interrupts_the_running_turn()
         assert_eq!(kind(&harness.model), DraftKind::Prompt);
         assert_eq!(harness.model.composer_text(), "ls", "text kept as a prompt");
 
+        if key != Key::Esc {
+            harness.ctrl_c();
+            assert!(harness.commands().is_empty(), "Ctrl-C clears the text next");
+            assert_eq!(harness.model.composer_text(), "");
+        }
         harness.key_with_modifiers(key, modifiers);
 
         assert!(

@@ -107,6 +107,8 @@ fn status_changes_on_submit_snapshot_interrupt_and_error() {
     model.publish(session);
     assert_no_exception_in_status_bar(&model);
 
+    // Another Session replaced the one the text was sent to, so the text is a draft again.
+    model.composer_store.borrow_mut().clear();
     model.write_turn(TurnSummary::Streaming);
     ctrl_c(&mut model);
     assert_eq!(activity_text(&model), "interrupted");
