@@ -219,6 +219,14 @@ impl SessionRegistry {
         Ok(())
     }
 
+    /// Stops the work of every root and resolves once each has closed and saved. One still starting
+    /// is stopped as soon as it is live.
+    pub(crate) async fn stop_roots(&self) {
+        while let Some(changing) = self.0.roots.stop_live() {
+            wait(changing).await;
+        }
+    }
+
     /// The seat for a root, found or started on a task of its own: a Client that stops waiting
     /// cannot leave a root half started. A root nobody then holds is stopped like any other.
     async fn seat(&self, start: OpenStart, cwd: &Path, env: &ClientEnv) -> Result<Seat, OpenError> {
@@ -642,11 +650,36 @@ impl Roots {
         if !ours || *root.clients.borrow() != seats {
             return false;
         }
+        self.mark_closing(&mut slots, root);
+        true
+    }
+
+    /// Moves every live root to Closing, whoever holds it, and tells its loop to stop. Returns a
+    /// Starting or Closing root to wait on before looking again, or `None` once no root is left.
+    fn stop_live(self: &Arc<Self>) -> Option<watch::Receiver<()>> {
+        let mut slots = self.lock();
+        let live: Vec<_> = slots
+            .values()
+            .filter_map(|slot| match slot {
+                Slot::Live(root) => Some(root.clone()),
+                Slot::Starting(_) | Slot::Closing(_) => None,
+            })
+            .collect();
+        for root in live {
+            self.mark_closing(&mut slots, &root);
+            let _ = root.commands.send(Command::Shutdown);
+        }
+        slots.values().find_map(|slot| match slot {
+            Slot::Starting(done) | Slot::Closing(done) => Some(done.clone()),
+            Slot::Live(_) => None,
+        })
+    }
+
+    fn mark_closing(self: &Arc<Self>, slots: &mut HashMap<Uuid, Slot>, root: &Arc<LiveRoot>) {
         let (wake, done) = watch::channel(());
         slots.insert(root.id, Slot::Closing(done));
         *root.closing.lock().unwrap_or_else(PoisonError::into_inner) =
             Some(Pending::new(self, root.id, wake));
-        true
     }
 
     /// Lets go of a root whose loop has ended: ends its Closing, if it was moved there, or drops

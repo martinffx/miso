@@ -6,6 +6,7 @@
 mod claude_history_tests;
 mod factory;
 mod host;
+mod hosted;
 mod log_tag;
 mod process;
 mod server;
@@ -17,6 +18,7 @@ mod wire_tests;
 
 use process::LOCK_FILE;
 
+pub use hosted::{FAST_WAIT, Hosted, NotSaved, SAVE_WAIT};
 pub use log_tag::Tagged;
 pub use process::{DaemonInputs, InstanceLock, Stop, acquire_lock, end_runtime, run_foreground};
 
