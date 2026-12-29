@@ -1,0 +1,90 @@
+//! The answer of a run.
+
+use miso_core::types::{Item, Session};
+
+/// The text after the last tool call of the final Assistant Turn, exactly as the model wrote it;
+/// `None` when that is blank.
+pub fn answer(session: &Session) -> Option<String> {
+    let turn = session
+        .turns()
+        .iter()
+        .rev()
+        .find_map(|turn| turn.as_assistant())?;
+    let start = turn.last_tool_position().map_or(0, |last| last + 1);
+    let mut text = String::new();
+    for item in turn.items().iter().skip(start) {
+        if let Item::Response(response) = &**item {
+            response.append_text_to(&mut text);
+        }
+    }
+    (!text.trim().is_empty()).then_some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use chrono::Utc;
+    use miso_core::types::{
+        AssistantTurn, ResponseItem, ToolItem, ToolItemStatus, Turn, TurnStatus,
+    };
+
+    use super::*;
+
+    fn text(text: &str) -> Item {
+        Item::Response(ResponseItem::for_test(text))
+    }
+
+    fn call() -> Item {
+        Item::Tool(ToolItem::fixture(
+            "shell",
+            "{}",
+            ToolItemStatus::Running,
+            None,
+        ))
+    }
+
+    fn session(turns: Vec<Vec<Item>>) -> Session {
+        let turn = |items| {
+            Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::Finalized,
+                Utc::now(),
+                items,
+            ))
+        };
+        Session::with_turns_for_test(turns.into_iter().map(turn).collect())
+    }
+
+    #[test]
+    fn the_answer_is_only_the_text_after_the_last_tool_call() {
+        let session = session(vec![
+            vec![text("an older answer")],
+            vec![
+                text("looking"),
+                call(),
+                text("again"),
+                call(),
+                text("a\n"),
+                text("\tb"),
+            ],
+        ]);
+        assert_eq!(answer(&session).as_deref(), Some("a\n\tb"));
+    }
+
+    #[test]
+    fn a_turn_without_tool_calls_is_all_answer() {
+        let session = session(vec![vec![text("3.14")]]);
+        assert_eq!(answer(&session).as_deref(), Some("3.14"));
+    }
+
+    #[test]
+    fn no_text_after_the_last_tool_call_gives_no_answer() {
+        for last in [
+            vec![],
+            vec![text("looking"), call()],
+            vec![text("looking"), call(), text(" \n")],
+        ] {
+            let session = session(vec![vec![text("an older answer")], last]);
+            assert_eq!(answer(&session), None);
+        }
+        assert_eq!(answer(&Session::new()), None);
+    }
+}
