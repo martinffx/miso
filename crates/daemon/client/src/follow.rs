@@ -75,11 +75,13 @@ impl Follow {
 
     /// Follows `snapshot` instead, which is as fresh as the Daemon has: the Sessions are replaced
     /// first, and the prompts are then matched to them, since the lines they missed never came.
-    pub fn resnapshot(&mut self, snapshot: Snapshot) {
+    /// Returns true if an unclaimed prompt matched several User Turns by text. A Client cannot
+    /// safely decide or cancel work on the strength of such a match.
+    pub fn resnapshot(&mut self, snapshot: Snapshot) -> bool {
         let before = self.replicas.root().clone();
         self.replicas.reattach(snapshot);
         self.prompts
-            .snapshotted(&before, self.replicas.root(), self.replicas.seq());
+            .snapshotted(&before, self.replicas.root(), self.replicas.seq())
     }
 
     /// The Sessions followed: the root and its Subagents, as the updates left them.
