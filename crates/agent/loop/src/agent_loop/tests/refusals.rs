@@ -226,6 +226,23 @@ async fn a_submission_while_a_provider_switch_resolves_is_rejected() {
 }
 
 #[tokio::test]
+async fn piped_text_while_a_provider_switch_resolves_is_rejected_without_an_error() {
+    let s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
+    s.harness.send(Action::SetModel(other_provider()));
+    resolution_started(&s).await;
+    let action = Action::SubmitPiped {
+        submission_id: uuid::Uuid::new_v4(),
+        text: "review this".into(),
+        piped: miso_core::types::PipedText::parse("a diff").unwrap(),
+    };
+    assert_eq!(
+        replied(&s.harness, action).await,
+        rejected(Rejection::SwitchInProgress)
+    );
+    assert!(s.harness.session().live().error().is_none());
+}
+
+#[tokio::test]
 async fn a_question_reply_while_a_provider_switch_resolves_is_rejected_as_failed() {
     let s = switching(Behaviour::Answer, Resolution::Stalls, inert_child());
     s.harness.send(Action::SetModel(other_provider()));

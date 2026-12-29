@@ -79,6 +79,7 @@ pub struct Settled {
 fn outcome_bearing(action: &Action) -> bool {
     match action {
         Action::SubmitComposer { .. }
+        | Action::SubmitPiped { .. }
         | Action::SubmitShell { .. }
         | Action::ToolApproval { .. }
         | Action::ToolResponse { .. }
@@ -195,6 +196,7 @@ impl AgentStore {
         let moves_counter = to_root && outcome_bearing(&action);
         let watched = match &action {
             Action::SubmitComposer { submission_id, .. }
+            | Action::SubmitPiped { submission_id, .. }
             | Action::SubmitShell { submission_id, .. } => Watched::Submission(*submission_id),
             Action::Cancel { .. } if to_root => Watched::Cancel,
             Action::ToolApproval { tool_item_id, .. } => Watched::Decision(*tool_item_id),

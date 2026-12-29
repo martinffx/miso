@@ -220,6 +220,7 @@ impl Remote {
             return false;
         }
         if let Action::SubmitComposer { submission_id, .. }
+        | Action::SubmitPiped { submission_id, .. }
         | Action::SubmitShell { submission_id, .. } = &action
         {
             self.submissions.insert(*submission_id);
