@@ -417,8 +417,14 @@ fn a_running_daemon_is_used_and_left_running() {
     home.proxy.wait_for_connections(1);
 
     // The Daemon holds the run's Session: were it hosted elsewhere, its log would be locked.
-    let opened = client.open(&home, json!("Continue"));
-    let id = harness::session_id(&opened.expect("join the run")["Opened"]["session_id"]);
+    // The provider can start before the Session log reaches disk, where Continue looks for it.
+    let opened = eventually("join the run", || {
+        match client.open(&home, json!("Continue")) {
+            Err(error) if error["data"].get("NotFound").is_some() => None,
+            result => Some(result.expect("join the run")),
+        }
+    });
+    let id = harness::session_id(&opened["Opened"]["session_id"]);
     let snapshot = client.attach(id).to_string();
     assert!(snapshot.contains("daemon marker"), "{snapshot}");
     assert_eq!(home.proxy.connections(), 1);
