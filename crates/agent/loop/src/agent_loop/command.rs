@@ -157,6 +157,14 @@ pub(super) async fn dispatch_command<P: Provider>(
                 applied.settle(live, work);
             }
         }
+        Action::SubmitPiped {
+            submission_id,
+            text,
+            piped,
+        } => {
+            let prompt = (submission_id, text.as_str(), piped);
+            submission::handle_piped_submission(env, mcp.registry(), live, work, prompt).await?;
+        }
         Action::SubmitComposer {
             submission_id,
             text,

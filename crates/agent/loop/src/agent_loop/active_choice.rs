@@ -357,6 +357,7 @@ fn answer_while_switching(
             Ok(ResolvedSubmission::Builtin(Builtin::Exit)) => live.record_outcome(Outcome::Exit),
             _ => live.record_rejection(Rejection::SwitchInProgress),
         },
+        Action::SubmitPiped { .. } => live.record_rejection(Rejection::SwitchInProgress),
         other => refuse_reply(
             live,
             other,

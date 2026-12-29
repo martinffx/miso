@@ -364,6 +364,23 @@ async fn an_unknown_action_is_invalid_params() {
     assert!(matches!(fault.error, RpcError::InvalidParams(_)));
 }
 
+#[test]
+fn oversized_piped_text_is_refused_when_the_message_is_decoded() {
+    let limit = miso_core::input_limits::MAX_PIPED_TEXT_BYTES;
+    let submit = |bytes: usize| {
+        json!({
+            "jsonrpc": "2.0", "id": Uuid::new_v4(), "method": "request",
+            "params": {"session_id": Uuid::new_v4(), "action": {"SubmitPiped": {
+                "submission_id": Uuid::new_v4(), "text": "review", "piped": "a".repeat(bytes)
+            }}}
+        })
+        .to_string()
+    };
+    assert!(ClientMessage::parse(&submit(limit)).is_ok());
+    let fault = ClientMessage::parse(&submit(limit + 1)).unwrap_err();
+    assert!(matches!(fault.error, RpcError::InvalidParams(_)));
+}
+
 #[tokio::test]
 async fn missing_params_are_invalid_params() {
     let id = Uuid::new_v4();

@@ -6,6 +6,7 @@ mod common;
 mod file_refs_and_skills;
 mod materialization;
 mod persistence;
+mod piped_text;
 mod plan_review;
 mod questions;
 mod settings;
