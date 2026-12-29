@@ -17,7 +17,7 @@ The assistant runtime that owns the active Session and advances it in response t
 _Avoid_: Bot, model, LLM when referring to the whole workflow; UI, product.
 
 **Daemon**:
-The single long-running Miso process that hosts the Agent and every Live Session, shared by all Clients. Every stop of the Daemon is treated as a crash.
+The single long-running Miso process that hosts the Agent and every Live Session, shared by all Clients. Every stop of the Daemon is treated as a crash. A `miso -p` run with no Daemon hosts its own Live Session, which no other Client can reach.
 _Avoid_: Server process, backend, service.
 
 **Build Id**:
