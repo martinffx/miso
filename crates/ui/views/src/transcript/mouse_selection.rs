@@ -10,6 +10,7 @@
 
 use super::{Doing, Transcript};
 use miso_core::types::Session;
+use miso_ui_components::banner;
 use miso_ui_components::footer::CopyOutcome;
 use miso_ui_components::transcript::cache::TranscriptCache;
 use miso_ui_components::transcript::position::Position;
@@ -305,7 +306,11 @@ impl Transcript {
                         .last_click
                         .is_some_and(|click| click.count == 1 && click.cell == (row, column))
                 {
-                    self.toggle_detail(row);
+                    if self.is_on_logo(row, column) {
+                        self.logo_clicked = Some((self.clock)());
+                    } else {
+                        self.toggle_detail(row);
+                    }
                 }
                 return;
             }
@@ -317,6 +322,18 @@ impl Transcript {
             self.extend((row, column));
         }
         self.copy_selection();
+    }
+
+    /// Whether the last draw showed the banner's logo at a screen cell. Only main has a banner.
+    fn is_on_logo(&mut self, row: u16, column: u16) -> bool {
+        let Some(drawn) = self.drawn_view().filter(|drawn| drawn.viewed.is_none()) else {
+            return false;
+        };
+        let (position, height, area) = (drawn.position, drawn.height, drawn.pointer);
+        self.panes.root.cache.laid_out().is_some_and(|layout| {
+            let (row, column) = in_view(area, (row, column));
+            banner::is_on_logo(&layout.banner_rows(position, height), row, column)
+        })
     }
 
     fn toggle_detail(&mut self, row: u16) {

@@ -12,8 +12,10 @@ use tuirealm::event::{MouseButton, MouseEvent, MouseEventKind};
 
 const WIDTH: u16 = 50;
 const HEIGHT: u16 = 20;
-/// Into the loop where the mouth is open and the cat is up.
+/// Into the animation where the mouth is open and the cat is up.
 const OPEN: Duration = Duration::from_millis(900);
+/// A cell of the logo while the banner is at the top, as column and row.
+const ON_LOGO: (u16, u16) = (3, 4);
 
 /// Main's transcript in Fullscreen Mode under the banner, on a clock the test moves.
 struct Banner {
@@ -65,6 +67,26 @@ impl Banner {
         self.draw()
     }
 
+    fn mouse(&mut self, kind: MouseEventKind, (column, row): (u16, u16)) {
+        self.viewer.transcript.on(&Event::Mouse(MouseEvent {
+            kind,
+            modifiers: KeyModifiers::NONE,
+            column,
+            row,
+        }));
+    }
+
+    fn click(&mut self, at: (u16, u16)) {
+        self.mouse(MouseEventKind::Down(MouseButton::Left), at);
+        self.mouse(MouseEventKind::Up(MouseButton::Left), at);
+    }
+
+    /// Draws at the start and clicks the logo there.
+    fn play(&mut self) {
+        self.at(Duration::ZERO);
+        self.click(ON_LOGO);
+    }
+
     fn draw(&mut self) -> Buffer {
         self.viewer.transcript.on(&Event::Tick);
         let mut terminal =
@@ -101,9 +123,10 @@ fn shows_logo(buffer: &Buffer, top: u16, first: usize, pose: Pose, name: ThemeNa
 }
 
 #[test]
-fn the_cat_animates_and_only_its_cells_change() {
+fn a_click_plays_the_cat_once_and_only_its_cells_change() {
     let mut banner = Banner::new();
     let rest = banner.at(Duration::ZERO);
+    banner.click(ON_LOGO);
     assert!(shows_logo(&rest, 1, 0, Pose::REST, ThemeName::Default));
 
     let open = banner.at(OPEN);
@@ -121,19 +144,56 @@ fn the_cat_animates_and_only_its_cells_change() {
             .all(|&at| Rect::new(0, 1, 35, 7).contains(at.into())),
         "{changed:?}"
     );
+
+    for seconds in [3, 4, 60] {
+        assert_eq!(banner.at(Duration::from_secs(seconds)), rest, "{seconds}");
+    }
+    banner.click(ON_LOGO);
+    let again = banner.at(Duration::from_secs(60) + OPEN);
+    assert_eq!(again, open, "a later click plays it again");
+}
+
+#[test]
+fn the_cat_is_still_until_it_is_clicked() {
+    let mut banner = Banner::new();
+    let rest = banner.at(Duration::ZERO);
+    for ms in (0..6000).step_by(50) {
+        assert_eq!(banner.at(Duration::from_millis(ms)), rest, "{ms}");
+    }
+}
+
+#[test]
+fn a_press_that_is_no_click_on_the_logo_plays_nothing() {
+    for beside in [(3, 0), (35, 4), (3, 8), (3, 12)] {
+        let mut banner = Banner::new();
+        banner.at(Duration::ZERO);
+        banner.click(beside);
+        let shown = banner.at(OPEN);
+        assert!(
+            shows_logo(&shown, 1, 0, Pose::REST, ThemeName::Default),
+            "{beside:?}"
+        );
+    }
+
+    let mut banner = Banner::new();
+    banner.at(Duration::ZERO);
+    banner.mouse(MouseEventKind::Down(MouseButton::Left), ON_LOGO);
+    banner.mouse(MouseEventKind::Up(MouseButton::Left), (5, 4));
+    let shown = banner.at(OPEN);
+    assert!(shows_logo(&shown, 1, 0, Pose::REST, ThemeName::Default));
 }
 
 #[test]
 fn drawing_twice_at_one_time_gives_the_same_buffer() {
     let mut banner = Banner::new();
-    banner.at(Duration::ZERO);
+    banner.play();
     assert_eq!(banner.at(OPEN), banner.draw());
 }
 
 #[test]
 fn a_theme_change_recolours_the_cat_on_the_next_frame() {
     let mut banner = Banner::new();
-    banner.at(Duration::ZERO);
+    banner.play();
 
     banner.set_theme(ThemeName::Gruvbox);
     let recoloured = banner.at(OPEN);
@@ -157,7 +217,7 @@ fn a_theme_change_recolours_the_cat_on_the_next_frame() {
 fn the_cat_holds_still_in_find_select_mode_and_a_selection() {
     for mode in [TranscriptMode::Find, TranscriptMode::Select] {
         let mut banner = Banner::new();
-        banner.at(Duration::ZERO);
+        banner.play();
         banner.set_mode(Some(mode));
 
         let held = banner.at(OPEN);
@@ -174,23 +234,9 @@ fn the_cat_holds_still_in_find_select_mode_and_a_selection() {
     }
 
     let mut banner = Banner::new();
-    banner.at(Duration::ZERO);
-    let mouse = |kind, column| {
-        Event::Mouse(MouseEvent {
-            kind,
-            modifiers: KeyModifiers::NONE,
-            column,
-            row: 8,
-        })
-    };
-    banner
-        .viewer
-        .transcript
-        .on(&mouse(MouseEventKind::Down(MouseButton::Left), 0));
-    banner
-        .viewer
-        .transcript
-        .on(&mouse(MouseEventKind::Drag(MouseButton::Left), 10));
+    banner.play();
+    banner.mouse(MouseEventKind::Down(MouseButton::Left), (0, 8));
+    banner.mouse(MouseEventKind::Drag(MouseButton::Left), (10, 8));
     assert_eq!(
         banner
             .viewer
@@ -210,6 +256,7 @@ fn a_partly_scrolled_banner_paints_only_its_visible_rows() {
     root.turns_mut_for_test().push(transcript("answer", 14));
     banner.root(root);
     banner.at(Duration::ZERO);
+    banner.click((3, 0));
     let buffer = banner.at(OPEN);
     let rows = |buffer: &Buffer| -> Vec<String> {
         buffer
@@ -241,6 +288,7 @@ fn a_subagents_view_has_no_cat() {
     let child = banner.viewer.list("transcript", 3);
     banner.viewer.open(child.id());
     let before = banner.at(Duration::ZERO);
+    banner.click(ON_LOGO);
     assert_eq!(banner.at(OPEN), before);
     assert!(
         !before

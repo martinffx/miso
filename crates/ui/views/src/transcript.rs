@@ -3,7 +3,8 @@
 //! keeps the bottom row for the follow control; Scrollback Mode draws a Subagent's alone.
 //! In Fullscreen Mode the mouse selects in it too (`mouse_selection`), and so do the keys in
 //! select mode (`select_mode`). Its text is searched there as well (`find`).
-//! The banner's logo animates over the laid out text, which holds its still frame.
+//! A click on the banner's logo plays its animation once, over the laid out text, which holds its
+//! still frame.
 
 mod find;
 mod mouse_selection;
@@ -76,8 +77,8 @@ pub struct Transcript {
     last_click: Option<Click>,
     clipboard: SharedClipboard,
     clock: Clock,
-    /// When the logo was first drawn, which its loop is timed from.
-    logo_since: Option<Instant>,
+    /// When the logo was last clicked, which its animation is timed from.
+    logo_clicked: Option<Instant>,
 }
 
 /// What it is doing besides being read, one thing at a time.
@@ -176,7 +177,7 @@ impl Transcript {
             last_click: None,
             clipboard: SharedClipboard::default(),
             clock: system_clock(),
-            logo_since: None,
+            logo_clicked: None,
         }
     }
 
@@ -419,11 +420,11 @@ impl Component for Transcript {
         let at_end = !layout.more_below(position, height);
         // Painted before a selection or a match is lit over it, and still while there is one.
         if viewed.is_none() {
-            let now = (self.clock)();
-            let elapsed = now.saturating_duration_since(*self.logo_since.get_or_insert(now));
-            let pose = match self.doing {
-                Doing::Reading => logo::pose_at(elapsed),
-                Doing::Selecting(_) | Doing::Finding(_) => Pose::REST,
+            let pose = match (&self.doing, self.logo_clicked) {
+                (Doing::Reading, Some(clicked)) => {
+                    logo::pose_at((self.clock)().saturating_duration_since(clicked))
+                }
+                _ => Pose::REST,
             };
             let rows = layout.banner_rows(position, height);
             let area = Rect { height, ..area };
