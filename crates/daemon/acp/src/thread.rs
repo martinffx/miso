@@ -453,9 +453,7 @@ impl Owner {
         }
         // A refused Cancel waits for the lines that moved its turn, which may come after the refusal.
         let again = RequestId::new_v4();
-        let (replicas, prompts) = self.follow.split();
-        let retried = prompts.retry(again, replicas.root());
-        if let Some(turn_id) = retried {
+        if let Some(turn_id) = self.follow.retry(again) {
             self.send_cancel(again, turn_id);
         }
         self.answer()
@@ -479,8 +477,7 @@ impl Owner {
     /// Submits the editor's text as a Composer Submission, as the TUI does.
     fn prompt(&mut self, text: String, responder: Responder<PromptResponse>) -> Result<(), Stop> {
         let id = RequestId::new_v4();
-        let (replicas, prompts) = self.follow.split();
-        prompts.begin(id, &text, replicas.root());
+        self.follow.begin(id, &text);
         self.answers.insert(id, responder);
         let action = Action::SubmitComposer {
             submission_id: Uuid::new_v4(),
@@ -496,14 +493,12 @@ impl Owner {
     /// this thread knows, so a prompt sent just before it, whose turn is not here yet, is stopped
     /// too: the Daemon applies requests in the order they were sent.
     fn cancel(&mut self) {
-        let (replicas, prompts) = self.follow.split();
-        let root = replicas.root();
-        if !prompts.is_open() && !running(root) {
+        if !self.follow.prompts().is_open() && !running(self.follow.replicas().root()) {
             tracing::info!(session = %self.id, "cancel with nothing running");
             return;
         }
         let id = RequestId::new_v4();
-        let turn_id = prompts.cancelling(id, root);
+        let turn_id = self.follow.cancelling(id);
         self.send_cancel(id, turn_id);
     }
 
@@ -516,10 +511,8 @@ impl Owner {
     /// Acknowledges the Pending Restorations that hold only what this thread sent, so that they do
     /// not wait for a TUI that would never show them.
     fn acknowledge(&mut self) {
-        let (replicas, prompts) = self.follow.split();
-        let root = replicas.root();
-        let session_id = root.id();
-        let turn_ids = prompts.acknowledgeable(root);
+        let session_id = self.session();
+        let turn_ids = self.follow.acknowledgeable();
         if !turn_ids.is_empty() {
             let action = Action::AcknowledgeRestoration {
                 session_id,
@@ -550,9 +543,7 @@ impl Owner {
     /// Answers the prompts that have ended. The updates that belong to them were sent by this task
     /// before, so they reach the editor first.
     fn answer(&mut self) -> Result<(), Stop> {
-        let (replicas, prompts) = self.follow.split();
-        let ended = prompts.settle(replicas.root(), || replicas.subagents_unfinished());
-        for (id, answer) in ended {
+        for (id, answer) in self.follow.settle(Replicas::subagents_unfinished) {
             if let Some(responder) = self.answers.remove(&id) {
                 respond(responder, answer).map_err(|_| Stop::Quiet)?;
             }
@@ -618,8 +609,8 @@ impl Owner {
         if self.failure.get().is_some() {
             return Err(Stop::Replaced);
         }
-        let (replicas, prompts) = self.follow.split();
-        let root = self.sent.compare(replicas.root(), prompts.ours());
+        let replicas = self.follow.replicas();
+        let root = self.sent.compare(replicas.root(), self.follow.ours());
         let on_root = root.into_iter().map(|update| (None, update));
         for (child, update) in on_root.chain(self.children.compare(replicas)) {
             let session =
