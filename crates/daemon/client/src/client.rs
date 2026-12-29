@@ -7,10 +7,11 @@
 //! straight to the socket from the caller. No tokio runtime is needed, and none is entered from
 //! the frame loop.
 //!
-//! `Client::connect` is only the connection; `connect_greeted` adds the `hello` and what the
-//! versions mean, and `open_session` adds the Session: the one path a Client takes to a Daemon, at
-//! startup and again, once, when the connection drops (US-6'). The Agent Store's use of it layers
-//! on top (`app::remote` connects it).
+//! `Client::connect` is only the connection; `hello` adds the `hello` and what the versions mean,
+//! and `open_session` adds the Session: the one path a Client takes to a Daemon, at startup and
+//! again, once, when the connection drops (US-6'). The Agent Store's use of it layers on top
+//! (`app::remote` connects it). `open_session_if_running` and `open_session_on_stream` are the same
+//! path without a launch, so a caller can host a Server in process instead.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -26,9 +27,9 @@ use uuid::Uuid;
 
 use self::hello::{Standing, Target};
 use crate::protocol::{
-    AttachParams, ClientCall, ClientMessage, Fault, Incoming, MAX_LINE_BYTES, OpenParams, Opened,
-    RpcError, ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams,
-    ShutdownParams, Snapshot,
+    ClientCall, ClientMessage, Fault, Incoming, MAX_LINE_BYTES, OpenParams, Opened, RpcError,
+    ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams,
+    Snapshot,
 };
 use miso_core::fs_private::runtime_dir;
 use semver::Version;
@@ -98,6 +99,8 @@ pub enum ConnectError {
     Io { path: PathBuf, source: io::Error },
     #[error("could not start the daemon: {0}")]
     Launch(io::Error),
+    #[error("could not use the stream: {0}")]
+    Stream(io::Error),
     #[error("the daemon did not start listening at {path} within {waited:?}; see its log at {log}")]
     NotStarted {
         path: PathBuf,
@@ -197,8 +200,8 @@ impl Client {
         let mut launched = false;
         loop {
             match Self::dial(socket) {
-                Ok(client) => return Ok(client),
-                Err(ConnectError::Io { source, .. }) if daemon_not_running(&source) => {}
+                Ok(Some(client)) => return Ok(client),
+                Ok(None) => {}
                 Err(error) => return Err(error),
             }
             if !launched {
@@ -216,14 +219,18 @@ impl Client {
         }
     }
 
-    /// Connects to the Daemon at `socket` once, starting nothing.
-    fn dial(socket: &Path) -> Result<Self, ConnectError> {
-        UnixStream::connect(socket)
-            .and_then(Self::from_stream)
-            .map_err(|source| ConnectError::Io {
-                path: socket.to_path_buf(),
-                source,
-            })
+    /// Connects to the Daemon at `socket` once, starting nothing: `None` when none is listening,
+    /// because the socket is missing or refuses the connection. Any other failure is an error.
+    fn dial(socket: &Path) -> Result<Option<Self>, ConnectError> {
+        let at_socket = |source| ConnectError::Io {
+            path: socket.to_path_buf(),
+            source,
+        };
+        match UnixStream::connect(socket) {
+            Ok(stream) => Self::from_stream(stream).map(Some).map_err(at_socket),
+            Err(source) if daemon_not_running(&source) => Ok(None),
+            Err(source) => Err(at_socket(source)),
+        }
     }
 
     fn from_stream(stream: UnixStream) -> io::Result<Self> {
@@ -321,28 +328,8 @@ impl Client {
         open: &OpenParams,
         plan_reviews: bool,
     ) -> Result<Seated, ConnectError> {
-        let (mut client, standing, daemon_version) = Self::connect_greeted_with_version(target)?;
-        let ServerResult::Opened(opened) = client.call(ClientCall::Open(open.clone()))? else {
-            return Err(ConnectError::Open(
-                "the daemon answered open with something else".into(),
-            ));
-        };
-        let attach = ClientCall::Attach(AttachParams {
-            plan_reviews,
-            session_id: opened.session_id,
-        });
-        let ServerResult::Snapshot(snapshot) = client.call(attach)? else {
-            return Err(ConnectError::Open(
-                "the daemon answered attach with something else".into(),
-            ));
-        };
-        Ok(Seated {
-            client,
-            standing,
-            daemon_version,
-            opened,
-            snapshot,
-        })
+        let (client, standing, daemon_version) = Self::connect_greeted_with_version(target)?;
+        Self::seat(client, standing, daemon_version, open, plan_reviews)
     }
 
     /// The stored root Sessions of `cwd`, or of every Project without one, newest first: connects

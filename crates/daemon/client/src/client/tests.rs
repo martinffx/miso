@@ -1,9 +1,11 @@
 use super::*;
 use crate::protocol::test_build_id;
 use crate::protocol::{
-    ClientCall, HelloParams, HelloResult, OpenParams, OpenStart, RpcError, ServerError,
-    ServerResult, SessionEntry, SessionsParams, Update,
+    AttachParams, ClientCall, HelloParams, HelloResult, OpenParams, OpenStart, Opened, RpcError,
+    ServerError, ServerResult, SessionEntry, SessionsParams, Snapshot, Update,
 };
+use miso_core::types::Session;
+use miso_session::test_origin;
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
@@ -465,6 +467,90 @@ fn daemon_writing(
         patience: PATIENCE,
         version: test_build_id(),
     }
+}
+
+/// A Daemon at the other end of a UnixStream pair: it greets its one Client, opens
+/// `session_id` and attaches it, and hands back the calls it was asked.
+fn daemon_on_pair(session_id: Uuid) -> (UnixStream, thread::JoinHandle<Vec<ClientCall>>) {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    let daemon = thread::spawn(move || {
+        let mut lines = BufReader::new(theirs.try_clone().unwrap());
+        let mut stream = theirs;
+        let mut next = || {
+            let mut line = String::new();
+            lines.read_line(&mut line).unwrap();
+            ClientMessage::parse(&line).unwrap()
+        };
+        let mut asked = Vec::new();
+        let hello = next();
+        say(
+            &mut stream,
+            &ServerMessage::ok(
+                hello.id,
+                ServerResult::Hello(HelloResult::ours(test_build_id())),
+            ),
+        );
+        asked.push(hello.call);
+        let open = next();
+        say(
+            &mut stream,
+            &ServerMessage::ok(
+                open.id,
+                ServerResult::Opened(Opened {
+                    session_id,
+                    origin: test_origin(),
+                    catalogs: Box::default(),
+                }),
+            ),
+        );
+        asked.push(open.call);
+        let attach = next();
+        let snapshot = Snapshot::of(0, Session::default(), Vec::new());
+        say(
+            &mut stream,
+            &ServerMessage::ok(attach.id, ServerResult::Snapshot(Box::new(snapshot))),
+        );
+        asked.push(attach.call);
+        // Stay connected until the Client leaves.
+        let _ = lines.read_line(&mut String::new());
+        asked
+    });
+    (ours, daemon)
+}
+
+#[test]
+fn a_session_opens_and_attaches_over_one_end_of_a_stream_pair() {
+    let session_id = Uuid::new_v4();
+    let (ours, daemon) = daemon_on_pair(session_id);
+    let open = OpenParams {
+        start: OpenStart::Resume { id: session_id },
+        cwd: "/work".into(),
+        env: Default::default(),
+    };
+
+    let seated = Client::open_session_on_stream(ours, &test_build_id(), &open).unwrap();
+
+    assert_eq!(seated.opened.session_id, session_id);
+    assert_eq!(seated.standing, Standing::Same);
+    assert_eq!(seated.daemon_version, test_build_id());
+    assert_eq!(seated.snapshot.seq, 0);
+    // Dropping the Client ends the connection, so the Daemon sees it leave.
+    drop(seated);
+    let asked = daemon.join().unwrap();
+    assert!(
+        matches!(
+            asked.as_slice(),
+            [
+                ClientCall::Hello(_),
+                ClientCall::Open(_),
+                ClientCall::Attach(AttachParams {
+                    plan_reviews: false,
+                    session_id: attached,
+                }),
+            ] if *attached == session_id
+        ),
+        "{asked:?}"
+    );
 }
 
 /// A response to `id` whose result this build cannot read.
