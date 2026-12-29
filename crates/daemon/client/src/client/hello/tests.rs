@@ -1,7 +1,9 @@
 use super::*;
-use crate::protocol::{Incoming, MIN_SUPPORTED, TEST_BUILD_ID, test_build_id};
+use crate::protocol::{
+    Incoming, MIN_SUPPORTED, OpenParams, OpenStart, TEST_BUILD_ID, test_build_id,
+};
 use std::io::{self, BufRead, BufReader, Write};
-use std::os::unix::net::UnixListener;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -376,4 +378,91 @@ fn shutdown_daemon_starts_nothing_when_no_daemon_is_listening() {
 
     assert!(matches!(error, ConnectError::Launch(_)), "{error}");
     assert!(!target.socket.exists());
+}
+
+/// The Session `open_session_if_running` is asked to open.
+fn new_session() -> OpenParams {
+    OpenParams {
+        start: OpenStart::New,
+        cwd: "/work".into(),
+        env: Default::default(),
+    }
+}
+
+#[test]
+fn a_missing_socket_reports_no_daemon_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+
+    let seated = Client::open_session_if_running(&target_at(socket), &new_session()).unwrap();
+
+    assert!(seated.is_none());
+}
+
+#[test]
+fn a_refused_connection_reports_no_daemon_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    drop(UnixListener::bind(&socket).unwrap());
+    // The kernel can still accept for a moment after the listener closes (seen on macOS under
+    // load); the test starts once the socket really refuses.
+    let deadline = Instant::now() + SOON;
+    while UnixStream::connect(&socket).is_ok() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+
+    let seated = Client::open_session_if_running(&target_at(socket), &new_session()).unwrap();
+
+    assert!(seated.is_none());
+}
+
+#[test]
+fn a_daemon_that_closes_during_hello_and_is_then_gone_reports_no_daemon_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let path = socket.clone();
+    thread::spawn(move || {
+        drop(listener.accept());
+        drop(listener);
+        std::fs::remove_file(path).unwrap();
+    });
+
+    let seated = Client::open_session_if_running(&target_at(socket), &new_session()).unwrap();
+
+    assert!(seated.is_none());
+}
+
+#[test]
+fn a_daemon_that_closes_during_hello_and_is_replaced_is_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    closes_then_serves(&socket, 1);
+
+    let outcome = Client::open_session_if_running(&target_at(socket), &new_session());
+
+    // The stand-in answers `hello` but no `open`, so reaching the new Daemon is an error here.
+    assert!(outcome.is_err(), "the new daemon was not reached");
+}
+
+#[test]
+fn a_daemon_below_this_builds_minimum_fails_the_open() {
+    let (_dir, target) = daemon_of(TOO_OLD);
+
+    let error = Client::open_session_if_running(&target, &new_session())
+        .err()
+        .expect("an unsupported daemon is an error");
+
+    assert!(matches!(error, ConnectError::DaemonTooOld), "{error}");
+}
+
+#[test]
+fn this_build_below_the_daemons_minimum_fails_the_open() {
+    let (_dir, target) = daemon_of(TOO_NEW);
+
+    let error = Client::open_session_if_running(&target, &new_session())
+        .err()
+        .expect("an unsupported daemon is an error");
+
+    assert!(matches!(error, ConnectError::ClientTooOld), "{error}");
 }
