@@ -3,6 +3,8 @@
 
 mod activity;
 mod answer;
+mod run;
+#[cfg(test)]
+mod tests;
 
-pub use activity::{Printed, activity};
-pub use answer::answer;
+pub use run::{Ended, Output, run};

@@ -3,8 +3,10 @@
 //! holds together because their order is what settles a prompt at the right moment. Pure: no IO,
 //! and the caller owns the connection.
 
+use std::collections::HashSet;
 use std::fmt;
 
+use miso_core::protocol::RequestId;
 use miso_core::types::{LiveChange, TurnId};
 use uuid::Uuid;
 
@@ -90,10 +92,53 @@ impl Follow {
         &mut self.prompts
     }
 
-    /// The Sessions and the prompts borrowed together, for a prompt that reads the root it stands
-    /// in while it changes.
-    pub fn split(&mut self) -> (&Replicas, &mut PromptCalls) {
-        (&self.replicas, &mut self.prompts)
+    /// Whether the root or a Subagent has work left, a queued turn that nothing will start
+    /// included, so a prompt sent now would not be alone.
+    pub fn is_busy(&self) -> bool {
+        prompt::busy(self.replicas.root()) || self.replicas.subagents_unfinished()
+    }
+
+    /// The user items this Client sent itself, which are never echoed back.
+    pub fn ours(&self) -> &HashSet<UserKey> {
+        self.prompts.ours()
+    }
+
+    /// A prompt sent under `id`, before the request leaves, so no line can come first.
+    pub fn begin(&mut self, id: RequestId, text: &str) {
+        self.prompts.begin(id, text, self.replicas.root());
+    }
+
+    /// Whether the loop is working on a prompt of this Client.
+    pub fn running_ours(&self) -> bool {
+        self.prompts.running_ours(self.replicas.root())
+    }
+
+    /// Our Cancel `id` is being sent; returns the turn to name (`PromptCalls::cancelling`).
+    pub fn cancelling(&mut self, id: RequestId) -> TurnId {
+        self.prompts.cancelling(id, self.replicas.root())
+    }
+
+    /// The turn to name in a refused Cancel sent again as `id`, once it can be
+    /// (`PromptCalls::retry`).
+    pub fn retry(&mut self, id: RequestId) -> Option<TurnId> {
+        self.prompts.retry(id, self.replicas.root())
+    }
+
+    /// The Pending Restorations to acknowledge, each returned once: those that hold only this
+    /// Client's items (`PromptCalls::acknowledgeable`).
+    pub fn acknowledgeable(&mut self) -> Vec<TurnId> {
+        self.prompts.acknowledgeable(self.replicas.root())
+    }
+
+    /// The prompts that have ended, in the order they were sent. `subagents_unfinished` is asked
+    /// only of a prompt that is otherwise settled.
+    pub fn settle(
+        &mut self,
+        subagents_unfinished: impl FnOnce(&Replicas) -> bool,
+    ) -> Vec<(RequestId, Answer)> {
+        let replicas = &self.replicas;
+        self.prompts
+            .settle(replicas.root(), || subagents_unfinished(replicas))
     }
 }
 
