@@ -64,7 +64,7 @@ fn a_call_on_the_root_is_denied_with_the_note_and_the_run_can_still_succeed() {
 
     assert_eq!(
         finished_with_resume(daemon, running),
-        "denied: shell(git push): needs approval\n"
+        "denied: shell(git push)\n"
     );
 }
 
@@ -157,10 +157,18 @@ fn a_call_under_auto_approval_review_is_denied_only_once_it_is_escalated() {
                     .unwrap();
             });
             daemon.next_denial(&daemon.session().clone(), call);
+            daemon.deny(call);
+        } else {
+            daemon.settle(
+                call,
+                Err(ToolError::denied("denied by decision model: unsafe")),
+            );
         }
-        daemon.deny(call);
         daemon.conclude("done");
-        finished(daemon, running);
+        assert_eq!(
+            finished_with_resume(daemon, running),
+            "denied: shell(git push)\n"
+        );
     }
 }
 
