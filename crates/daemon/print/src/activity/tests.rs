@@ -127,7 +127,7 @@ fn each_call_and_each_denial_is_printed_once() {
 
     let settled = moved_on(&waiting, 0, shell("cargo test", ToolItemStatus::Completed));
     let settled = moved_on(&settled, 1, shell("git push", ToolItemStatus::Denied));
-    assert_eq!(next(&settled), ["denied: shell(git push): needs approval"]);
+    assert_eq!(next(&settled), ["denied: shell(git push)"]);
     assert!(next(&settled).is_empty());
 }
 
@@ -204,7 +204,7 @@ fn subagents_calls_are_included() {
             "> subagent",
             "reading",
             "> shell(ls)",
-            "denied: shell(git push): needs approval"
+            "denied: shell(git push)"
         ]
     );
     assert!(next().is_empty());
