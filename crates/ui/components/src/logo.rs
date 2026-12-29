@@ -27,7 +27,9 @@ const OPEN_MOUTH: [(usize, usize); 4] = [(8, 5), (8, 6), (8, 7), (9, 6)];
 const FACE: Color = Color::Rgb(0x15, 0x15, 0x1e);
 /// The rows of pixels drawn: the grid and the one it bobs through.
 const PIXEL_ROWS: usize = GRID.len() + 2;
-const LOOP_MS: u128 = 3000;
+/// Cells the logo takes, in every pose.
+pub const WIDTH: u16 = GRID[0].len() as u16;
+pub const ROWS: usize = PIXEL_ROWS / 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pixel {
@@ -75,9 +77,9 @@ impl Pose {
     };
 }
 
-/// The pose `elapsed` into the loop.
+/// The pose `elapsed` into the animation, which plays once and then rests.
 pub fn pose_at(elapsed: Duration) -> Pose {
-    let (up, eyes_shut, mouth) = match elapsed.as_millis() % LOOP_MS {
+    let (up, eyes_shut, mouth) = match elapsed.as_millis() {
         250..350 | 1450..1550 => (false, true, Mouth::Shut),
         650..800 | 1300..1350 => (true, false, Mouth::Small),
         800..1300 => (true, false, Mouth::Open),
@@ -310,7 +312,7 @@ mod tests {
     }
 
     #[test]
-    fn the_timeline_gives_each_pose_from_its_start_and_loops() {
+    fn the_timeline_gives_each_pose_from_its_start_and_then_rests() {
         let shut = Pose {
             eyes_shut: true,
             ..Pose::REST
@@ -329,10 +331,10 @@ mod tests {
             (1300, 1350, pose(true, Mouth::Small)),
             (1350, 1450, pose(false, Mouth::Small)),
             (1450, 1550, shut),
-            (1550, 3000, Pose::REST),
+            (1550, 60_000, Pose::REST),
         ];
         for (from, to, pose) in timeline {
-            for ms in [from, to - 1, from + 3000, to - 1 + 6000] {
+            for ms in [from, to - 1] {
                 assert_eq!(pose_at(Duration::from_millis(ms)), pose, "{ms}");
             }
         }

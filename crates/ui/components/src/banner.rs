@@ -151,6 +151,13 @@ pub fn paint_logo(
     }
 }
 
+/// Whether the cell at `row` and `column` of a view that shows the banner's `shown` rows at its top
+/// is one of the logo's.
+pub fn is_on_logo(shown: &Range<usize>, row: u16, column: u16) -> bool {
+    let row = shown.start + usize::from(row);
+    shown.contains(&row) && (LOGO_ROW..LOGO_ROW + logo::ROWS).contains(&row) && column < logo::WIDTH
+}
+
 pub fn lines(
     provider: &str,
     model: &str,
@@ -296,6 +303,21 @@ mod tests {
             }
         }
         assert_eq!(buffer, expected);
+    }
+
+    #[test]
+    fn only_the_logos_visible_cells_are_on_it() {
+        let whole = 0..10;
+        assert!(!is_on_logo(&whole, 0, 0), "the blank row over it");
+        assert!(is_on_logo(&whole, 1, 0));
+        assert!(is_on_logo(&whole, 7, 34));
+        assert!(!is_on_logo(&whole, 7, 35), "the divider's side");
+        assert!(!is_on_logo(&whole, 8, 0), "the row under it");
+
+        let scrolled = 6..10;
+        assert!(is_on_logo(&scrolled, 1, 0));
+        assert!(!is_on_logo(&scrolled, 2, 0));
+        assert!(!is_on_logo(&(3..3), 0, 0), "scrolled away");
     }
 
     #[test]
