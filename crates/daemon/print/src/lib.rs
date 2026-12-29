@@ -3,9 +3,14 @@
 
 mod activity;
 mod answer;
+mod decisions;
+mod inbox;
+mod output;
 mod ownership;
 mod run;
 #[cfg(test)]
 mod tests;
 
-pub use run::{Ended, Output, run};
+pub use inbox::{Inbox, Interrupter};
+pub use output::Output;
+pub use run::{Ended, run};
