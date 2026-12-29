@@ -156,7 +156,12 @@ impl Replicas {
     /// the announcement). Only the root's `ChildEnded` ends one: the child's own outcome is
     /// written before the root imports its result, so reading it would show a gap.
     pub fn subagents_unfinished(&self) -> bool {
-        !self.unfinished.is_empty() || self.unannounced_spawn()
+        self.subagents_unfinished_besides(&HashSet::new())
+    }
+
+    /// As `subagents_unfinished`, not counting the Subagents in `others`.
+    pub fn subagents_unfinished_besides(&self, others: &HashSet<Uuid>) -> bool {
+        !self.unfinished.is_subset(others) || self.unannounced_spawn()
     }
 
     /// Whether a `subagent` call that settled in this Client's time names a Subagent the root
