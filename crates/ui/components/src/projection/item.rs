@@ -109,7 +109,7 @@ fn piped_text_note() -> ItemCard {
         badge: None,
         body: Vec::new(),
         tail: None,
-        body_in_quiet: false,
+        body_in_normal: false,
         repeat: Repeat::Single,
     }
 }

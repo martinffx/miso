@@ -26,7 +26,7 @@ fn rows(session: &Session, width: u16, verbosity: Verbosity) -> Vec<Line<'static
 
 #[test]
 fn the_note_shows_under_the_prompt_only_on_a_turn_with_piped_text() {
-    for verbosity in [Verbosity::Quiet, Verbosity::Verbose] {
+    for verbosity in Verbosity::ALL {
         assert_eq!(
             trimmed_line_texts(&rows(
                 &session_with("review this", Some(PIPED)),
@@ -45,7 +45,7 @@ fn the_note_shows_under_the_prompt_only_on_a_turn_with_piped_text() {
 #[test]
 fn piped_text_never_appears_in_the_transcript() {
     let session = session_with("review this", Some(PIPED));
-    for verbosity in [Verbosity::Quiet, Verbosity::Verbose] {
+    for verbosity in Verbosity::ALL {
         let text = line_texts(&rows(&session, 80, verbosity)).join("\n");
         assert!(text.contains(NOTE), "{text:?}");
         assert!(!text.contains("SECRET"), "{text:?}");
@@ -100,7 +100,9 @@ fn a_view_held_on_the_note_stays_on_it() {
         width: 40,
         thinking_tick: 0,
         verbosity: Verbosity::Quiet,
+        opened: None,
         clock_secs: None,
+        thinking_clock_secs: None,
     });
 
     // Three rows of prompt, the note, a blank row and six of answer: eleven, so the last window
