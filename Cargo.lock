@@ -2467,6 +2467,7 @@ dependencies = [
  "miso-client",
  "miso-core",
  "miso-daemon",
+ "miso-print",
  "miso-provider-http",
  "miso-session",
  "miso-tools",
