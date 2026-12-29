@@ -530,7 +530,7 @@ main and Subagent transcripts separately.
 | --- | --- |
 | `quiet` | Miso groups the work between answers and shows the thinking time and tool count for each group. Failed, denied, cancelled and interrupted calls get a line each. |
 | `normal` (default) | Thinking text and a line per tool call. Identical calls in a row fold into one line with a count. |
-| `verbose` | Thinking text and each call with its input and output. |
+| `verbose` | Thinking text and each call with its input and output, or its diff for `edit` and `write`. A `read` shows only its output. |
 
 Miso shows thinking time, tool counts, input and output when available.
 
@@ -545,6 +545,12 @@ header marked `▾` to fold it again.
 - In quiet and normal, click a call's arrow or its label to show or hide its
   input and output. If you fold the tool list and reopen it, Miso remembers
   which calls you opened.
+- An open `read` call shows the first lines it read. One that failed shows its
+  input and the error.
+- An open `edit` or `write` call shows its result and a git-style diff of the
+  file in place of its input. Miso cuts diffs over 64 KB. A call shows its input
+  and output when it has no diff: one that failed, one from an older session,
+  or a `write` over a file that is larger than 1 MB or not UTF-8.
 - In normal, a folded header such as `▸ read(a.rs) ×4` opens all four calls.
   Click any of their headers to fold them again. In verbose, all calls already
   show their detail.

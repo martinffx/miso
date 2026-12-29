@@ -322,8 +322,12 @@ fn item_card_body_lines(
             (false, true) => "  - ",
             (false, false) => "    ",
         };
+        let limit = match block {
+            RenderedContentBlock::Diff(_) => usize::MAX,
+            _ => remaining_logical_lines,
+        };
         let (mut block_lines, used_logical_lines, total_logical_lines) =
-            content_block_lines(block, theme, gutter, remaining_logical_lines);
+            content_block_lines(block, theme, gutter, limit);
         lines.append(&mut block_lines);
         remaining_logical_lines = remaining_logical_lines.saturating_sub(used_logical_lines);
         hidden_logical_lines += total_logical_lines.saturating_sub(used_logical_lines);
@@ -380,7 +384,7 @@ fn content_block_lines(
 
             (lines, used_logical_lines, total_logical_lines)
         }
-        RenderedContentBlock::Pre(pre) => {
+        RenderedContentBlock::Pre(pre) | RenderedContentBlock::Diff(pre) => {
             let total_logical_lines = pre.lines.len();
             let used_logical_lines = total_logical_lines.min(remaining_logical_lines);
             let lines = text_lines(
@@ -388,6 +392,7 @@ fn content_block_lines(
                     let style = match line.kind {
                         RenderedPreLineKind::Add => theme.diff_add,
                         RenderedPreLineKind::Delete => theme.diff_delete,
+                        RenderedPreLineKind::Hunk => theme.muted,
                         RenderedPreLineKind::Context => theme.pre_text,
                     };
                     (line.text.clone(), style)

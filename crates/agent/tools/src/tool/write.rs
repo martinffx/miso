@@ -1,3 +1,4 @@
+use super::diff::file_diff;
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
     ToolScope, WorkspaceResolver,
@@ -8,8 +9,11 @@ use miso_core::config::ToolLimits;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
+
+/// The largest replaced file a write is diffed against.
+const MAX_DIFFED_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct WriteArguments {
@@ -96,7 +100,7 @@ impl Tool for WriteTool {
         context.permission(gate).await?;
         let cancellation = context.cancellation().clone();
         tokio::task::spawn_blocking(move || {
-            write_file_with_cancellation(&arguments, &path, &cancellation).map(ToolOutput::from)
+            write_file_with_cancellation(&arguments, &path, &cancellation)
         })
         .await
         .map_err(|error| ToolError::failure("io", error.to_string()))?
@@ -110,13 +114,14 @@ pub(crate) fn write_file(
     path: &ResolvedPath,
 ) -> Result<String, ToolFailure> {
     write_file_with_cancellation(arguments, path, &ToolCancellation::new())
+        .map(|output| output.text)
 }
 
 pub(crate) fn write_file_with_cancellation(
     arguments: &WriteArguments,
     path: &ResolvedPath,
     cancellation: &ToolCancellation,
-) -> Result<String, ToolFailure> {
+) -> Result<ToolOutput, ToolFailure> {
     cancellation.check()?;
     let target = path.execution_path();
     let parent = target.parent().ok_or(ToolFailure::OutsideWorkspace)?;
@@ -127,6 +132,11 @@ pub(crate) fn write_file_with_cancellation(
         Err(_) => return Err(ToolFailure::Io),
     };
     let created = existing_permissions.is_none();
+    let old = if created {
+        Some(String::new())
+    } else {
+        diffable_text(target)
+    };
     fs::create_dir_all(parent).map_err(|_| ToolFailure::Io)?;
 
     let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|_| ToolFailure::Io)?;
@@ -144,11 +154,27 @@ pub(crate) fn write_file_with_cancellation(
     temporary.persist(target).map_err(|_| ToolFailure::Io)?;
 
     let action = if created { "Created" } else { "Replaced" };
-    Ok(format!(
+    let text = format!(
         "{action} {} ({} bytes).",
         path.relative_path().display(),
         arguments.content.len()
-    ))
+    );
+    Ok(match old {
+        Some(old) => file_diff(&old, &arguments.content).into_output(text),
+        None => text.into(),
+    })
+}
+
+/// The text a write is about to replace, or `None` when it cannot be diffed: the write goes on
+/// without a diff.
+fn diffable_text(path: &Path) -> Option<String> {
+    let mut text = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MAX_DIFFED_BYTES + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= MAX_DIFFED_BYTES).then_some(text)
 }
 
 #[cfg(test)]
@@ -159,9 +185,36 @@ mod tests {
         Tool, ToolCancellation, ToolContext, ToolError, ToolFailure, WorkspaceResolver,
     };
     use miso_core::config::ToolLimits;
+    use miso_core::tool::{FileDiff, ToolOutput};
     use serde_json::json;
     use std::fs;
     use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn the_result_carries_a_diff_against_the_replaced_text() {
+        let cases: [(Option<&[u8]>, Option<&str>); 4] = [
+            (None, Some("@@ -0,0 +1,2 @@\n+one\n+two")),
+            (
+                Some(b"one\nold\n"),
+                Some("@@ -1,2 +1,2 @@\n one\n-old\n+two"),
+            ),
+            (Some(b"one\ntwo\n"), Some("")),
+            (Some(b"\xff\xfe"), None),
+        ];
+        for (old, expected) in cases {
+            let workspace = tempdir().unwrap();
+            let path = workspace.path().join("file.txt");
+            if let Some(old) = old {
+                fs::write(&path, old).unwrap();
+            }
+            let arguments = json!({"path": "file.txt", "content": "one\ntwo\n"});
+            let output = call(workspace.path(), arguments).await.unwrap();
+            let diff = FileDiff::from_output(&output).map(|diff| diff.diff);
+            assert_eq!(diff.as_deref(), expected, "{old:?}");
+            assert_eq!(output.model_content(), output.text);
+            assert_eq!(fs::read_to_string(&path).unwrap(), "one\ntwo\n");
+        }
+    }
 
     #[test]
     fn creates_missing_parents_with_exact_content_and_reports_creation() {
@@ -296,14 +349,17 @@ mod tests {
         assert!(!workspace.path().join("cancelled.txt").exists());
     }
 
-    async fn call(root: &std::path::Path, arguments: serde_json::Value) -> Result<(), ToolError> {
+    async fn call(
+        root: &std::path::Path,
+        arguments: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
         let tool = WriteTool::with_limits(root, &ToolLimits::default()).unwrap();
         let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
         let task = tokio::spawn(async move { tool.execute(arguments, context).await });
         if let Some(gate) = runtime.requests.recv().await {
             gate.decision.send(Ok(())).unwrap();
         }
-        task.await.unwrap().map(|_| ())
+        task.await.unwrap()
     }
 
     fn refused(error: ToolError) -> bool {

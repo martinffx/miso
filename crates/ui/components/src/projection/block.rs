@@ -228,6 +228,8 @@ pub(crate) struct BadgeRender {
 pub(crate) enum RenderedContentBlock {
     Paragraph(ParagraphBlock),
     Pre(PreBlock),
+    /// A file diff, drawn whole: the card's line limit does not cut it.
+    Diff(PreBlock),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,6 +246,7 @@ pub(crate) struct PreBlock {
 pub(crate) enum RenderedPreLineKind {
     Add,
     Delete,
+    Hunk,
     #[default]
     Context,
 }
@@ -358,6 +361,8 @@ impl RenderedPreLineKind {
             Self::Add
         } else if line.starts_with('-') {
             Self::Delete
+        } else if line.starts_with("@@ ") {
+            Self::Hunk
         } else {
             Self::Context
         }

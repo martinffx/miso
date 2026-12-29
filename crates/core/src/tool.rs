@@ -2,6 +2,7 @@
 //! `read` arguments. Tool implementations and the registry stay in `tool`.
 
 pub mod context;
+mod file_diff;
 pub mod protocol;
 
 use crate::config::ToolLimits;
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 pub use context::{
     ApprovalRequest, ApprovalSubject, GateRequest, McpApproval, ShellApproval, ToolContext,
 };
+pub use file_diff::FileDiff;
 pub use protocol::{
     Tool, ToolDefinition, ToolEligibility, ToolError, ToolOutput, ToolResult, ToolScope, ToolStatus,
 };
