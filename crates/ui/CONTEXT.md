@@ -239,7 +239,7 @@ Composer keeps focus.
 _Avoid_: Checklist navigation focus.
 
 **Activity Row**:
-The viewport-only line above the Composer that shows generic in-flight assistant activity such as `Working...`, the exceptional state of the last Turn (`interrupted` or an error or success notice such as `error: …` or `Reloaded`), with errors in the error colour. It hides again after the next submission. Over a Viewed Agent that is a child, it shows that child's working line (elapsed time and output tokens) above the footer.
+The viewport-only line above the Composer that shows generic in-flight assistant activity such as `Working...`, the exceptional state of the last Turn (`interrupted` or an error or success notice such as `error: …` or `Reloaded`), with errors and `interrupted` indented behind an icon in the error colour. A long error wraps, up to five rows and only into rows the Composer, a prompt and the Agent Rows leave, and ends in an ellipsis when it is cut. It hides again after the next submission. Over a Viewed Agent that is a child, it shows that child's working line (elapsed time and output tokens) above the footer.
 _Avoid_: Thought content, status metadata.
 
 **MCP Status Rows**:

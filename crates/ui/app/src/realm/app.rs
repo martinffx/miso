@@ -153,7 +153,7 @@ pub(super) fn measure(
         terminal_height: height,
         composer_lines: rows_of::<Composer>(app, Id::Composer, width),
         stream_lines,
-        activity_visible: rows_of::<ActivityRow>(app, Id::ActivityRow, width) > 0,
+        activity_rows: rows_of::<ActivityRow>(app, Id::ActivityRow, width),
         picker: status.footer,
         todo_rows: rows_of::<Checklist>(app, Id::Checklist, width),
         mcp_rows: rows_of::<McpStatusRows>(app, Id::McpStatusRows, width),
@@ -282,14 +282,14 @@ fn view_subagent<T: MisoTerminal>(
     display_mode: DisplayMode,
 ) -> io::Result<()> {
     let wanted = prompt_rows(app, screen.prompt, width).unwrap_or(0);
-    let activity_visible = rows_of::<ActivityRow>(app, Id::ActivityRow, width) > 0;
+    let activity_rows = rows_of::<ActivityRow>(app, Id::ActivityRow, width);
     let status = status_band(app, width, screen.modal_picker);
     // A prompt or a Modal takes the Composer's place.
     let composer_lines = (screen.prompt.is_none() && !screen.modal_picker)
         .then(|| rows_of::<Composer>(app, Id::Composer, width));
     let footer = layout::subagent_footer(
         height,
-        activity_visible,
+        activity_rows,
         composer_lines,
         status.footer,
         wanted,

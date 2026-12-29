@@ -39,7 +39,9 @@ pub(super) struct LayoutInputs {
     pub terminal_height: u16,
     pub composer_lines: u16,
     pub stream_lines: u16,
-    pub activity_visible: bool,
+    /// Rows the Activity Row wants with its blank one, 0 while hidden. Those past [`ACTIVITY_HEIGHT`]
+    /// come from what the prompt and the Agent Rows leave, before the MCP status.
+    pub activity_rows: u16,
     pub picker: Option<PickerFooter>,
     /// Rows the Checklist wants.
     pub todo_rows: u16,
@@ -107,17 +109,18 @@ pub(super) fn measure(inputs: LayoutInputs, rows_for: impl FnOnce(u16) -> u16) -
         agents_cap(available.saturating_sub(prompt_height)),
         rows_for,
     );
-    let mcp_height = inputs.mcp_rows.min(
-        available
-            .saturating_sub(prompt_height + agents_height)
-            .saturating_sub(MIN_STREAM_HEIGHT),
-    );
+    let spare = available
+        .saturating_sub(prompt_height + agents_height)
+        .saturating_sub(MIN_STREAM_HEIGHT);
+    let activity_extra = activity_extra(inputs.activity_rows, spare);
+    let mcp_height = inputs.mcp_rows.min(spare - activity_extra);
     let mut layout = pass(
         &inputs,
         inputs
             .terminal_height
-            .saturating_sub(agents_height + prompt_height + mcp_height),
+            .saturating_sub(agents_height + prompt_height + mcp_height + activity_extra),
     );
+    layout.activity_height += activity_extra;
     layout.agents_height = agents_height;
     layout.prompt_height = prompt_height;
     layout.mcp_height = mcp_height;
@@ -126,6 +129,7 @@ pub(super) fn measure(inputs: LayoutInputs, rows_for: impl FnOnce(u16) -> u16) -
         .saturating_add(agents_height)
         .saturating_add(prompt_height)
         .saturating_add(mcp_height)
+        .saturating_add(activity_extra)
         .min(inputs.terminal_height);
     if inputs.display_mode == DisplayMode::Fullscreen {
         layout.fill(inputs.terminal_height);
@@ -233,14 +237,14 @@ pub(super) struct SubagentAreas {
 /// `picker` takes the Status Bar's place.
 pub(super) fn subagent_footer(
     terminal_height: u16,
-    activity_visible: bool,
+    activity_rows: u16,
     composer_lines: Option<u16>,
     picker: Option<PickerFooter>,
     prompt_rows: u16,
     rows_for: impl FnOnce(u16) -> u16,
 ) -> SubagentFooter {
     let composer_reserve = composer_lines.map_or(0, |_| MIN_COMPOSER_HEIGHT);
-    let activity = if activity_visible
+    let activity = if activity_rows > 0
         && terminal_height >= MIN_STREAM_HEIGHT + ACTIVITY_HEIGHT + composer_reserve
     {
         ACTIVITY_HEIGHT
@@ -255,6 +259,12 @@ pub(super) fn subagent_footer(
     let available = terminal_height.saturating_sub(activity + composer + status + mode_line);
     let prompt = prompt_band(prompt_rows, available);
     let agents = agents_band(agents_cap(available.saturating_sub(prompt)), rows_for);
+    let spare = available.saturating_sub(prompt + agents + MIN_STREAM_HEIGHT);
+    let activity = if activity > 0 {
+        activity + activity_extra(activity_rows, spare)
+    } else {
+        0
+    };
     SubagentFooter {
         activity,
         prompt,
@@ -297,6 +307,11 @@ pub(super) fn subagent_areas(area: Rect, footer: SubagentFooter) -> SubagentArea
         mode_line: chunks[5],
         agents: below_gap(chunks[6]),
     }
+}
+
+/// The rows past [`ACTIVITY_HEIGHT`] that a long message in the Activity Row gets of the `spare`.
+fn activity_extra(wanted: u16, spare: u16) -> u16 {
+    wanted.saturating_sub(ACTIVITY_HEIGHT).min(spare)
 }
 
 /// The prompt band: the rows it wants, up to its cap, leaving the stream's minimum row of the
@@ -417,14 +432,14 @@ fn composer_height(
 fn pass(inputs: &LayoutInputs, terminal_height: u16) -> Layout {
     let composer_hidden =
         inputs.prompt_rows.is_some() || inputs.picker.is_some_and(|picker| picker.modal);
-    let activity_height = if inputs.activity_visible {
+    let activity_height = if inputs.activity_rows > 0 {
         ACTIVITY_HEIGHT
     } else {
         0
     };
     let (status_height, mode_line_height) = footer_rows(
         terminal_height,
-        inputs.activity_visible,
+        inputs.activity_rows > 0,
         composer_hidden,
         inputs.picker,
     );
@@ -434,7 +449,7 @@ fn pass(inputs: &LayoutInputs, terminal_height: u16) -> Layout {
         composer_height(
             inputs.composer_lines,
             terminal_height,
-            rows_above_composer(inputs.activity_visible),
+            rows_above_composer(inputs.activity_rows > 0),
             status_height,
             mode_line_height,
         )

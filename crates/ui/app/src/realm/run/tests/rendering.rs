@@ -30,13 +30,15 @@ pub(super) fn status_text<T: MisoTerminal>(model: &Runtime<T>) -> String {
     row_of(&mut status_bar_of(model))
 }
 
-/// The Activity Row as drawn: the Runtime's facts through the Component.
+/// What the Activity Row says, without the icon a stopped row is drawn with.
 pub(super) fn activity_text<T: MisoTerminal>(model: &Runtime<T>) -> String {
-    row_of(&mut ActivityRow::new(
+    ActivityRow::new(
         model.agent.clone(),
         model.ui.clone(),
         model.session_turn.clone(),
-    ))
+    )
+    .current_text()
+    .to_string()
 }
 
 pub(super) fn type_text<T: MisoTerminal>(model: &mut Runtime<T>, text: &str) {

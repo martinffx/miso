@@ -6,13 +6,16 @@ use crate::types::UiMsg;
 use miso_core::types::Session;
 use miso_ui_components::ActivityProps;
 use miso_ui_components::Memo;
-use miso_ui_components::text::SafeText;
+use miso_ui_components::projection::truncate_to_display_width;
+use miso_ui_components::text::{SafeText, wrap_words};
+use miso_ui_components::theme::UiTheme;
 use miso_ui_components::thinking_indicator::{TurnProgress, Working};
 use miso_ui_store::agent::{agent_error, agent_gone, awaiting, child, waits_on_user};
 use miso_ui_store::turn::{CurrentRun, TurnSummary};
 use miso_ui_store::turn::{SessionTurnMemo, selected_turn};
 use miso_ui_store::ui::inspected;
 use miso_ui_store::{AgentStore, Shared, UiStore};
+use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult};
@@ -23,6 +26,11 @@ use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
 use tuirealm::state::State;
+
+/// Most rows of text a message about why the turn stopped takes.
+const STOPPED_ROWS_MAX: u16 = 5;
+/// The columns before that text: a margin, the icon's chip and a space.
+const STOPPED_INDENT: u16 = 6;
 
 /// Selector: the Activity Row's props from the Agent Store (its root and its error), the turn
 /// summary derived from them and the UI Store's turn state, and its awaiting submission and phase.
@@ -123,6 +131,8 @@ pub struct ActivityRow {
     ui: Shared<UiStore>,
     session_turn: Shared<SessionTurnMemo>,
     text: Memo<ActivityProps, Arc<str>>,
+    /// The text wrapped for a width, while it says why the turn stopped.
+    stopped: Memo<(Arc<str>, u16), Vec<String>>,
     /// The turn scan of the Viewed Agent, apart from main's so viewing does not thrash it.
     viewed_turn: SessionTurnMemo,
 }
@@ -138,6 +148,7 @@ impl ActivityRow {
             ui,
             session_turn,
             text: Memo::new(),
+            stopped: Memo::new(),
             viewed_turn: SessionTurnMemo::default(),
         }
     }
@@ -159,35 +170,92 @@ impl ActivityRow {
             SafeText::from_raw(&props.text()).into_string().into()
         }))
     }
+
+    /// The text beside the icon, wrapped for a row `width` wide: at most one row more than
+    /// [`STOPPED_ROWS_MAX`], which tells the draw that it cut something.
+    fn stopped_rows(&mut self, width: u16) -> &[String] {
+        let text = self.current_text();
+        self.stopped.get((text, width), |(text, width)| {
+            let room = usize::from(width.saturating_sub(STOPPED_INDENT));
+            text.lines()
+                .filter(|line| !line.trim().is_empty())
+                .flat_map(|line| wrap_words(line, room))
+                .map(|row| row.text)
+                .take(usize::from(STOPPED_ROWS_MAX) + 1)
+                .collect()
+        })
+    }
+
+    /// Why the turn stopped, behind its icon, in at most `height` rows; an ellipsis ends a text
+    /// that does not fit.
+    fn stopped_lines(
+        &mut self,
+        icon: &str,
+        theme: &UiTheme,
+        width: u16,
+        height: u16,
+    ) -> Vec<Line<'static>> {
+        let wrapped = self.stopped_rows(width);
+        let shown = usize::from(height.min(STOPPED_ROWS_MAX)).min(wrapped.len());
+        let mut rows = wrapped[..shown].to_vec();
+        if shown < wrapped.len()
+            && let Some(last) = rows.last_mut()
+        {
+            let room = usize::from(width.saturating_sub(STOPPED_INDENT + 1));
+            *last = format!("{}…", truncate_to_display_width(last.trim_end(), room));
+        }
+        rows.into_iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let text = Span::styled(text, theme.error_accent);
+                if index == 0 {
+                    let chip = Span::styled(format!(" {icon} "), theme.error_chip);
+                    Line::from(vec![Span::raw("  "), chip, Span::raw(" "), text])
+                } else {
+                    Line::from(vec![
+                        Span::raw(" ".repeat(usize::from(STOPPED_INDENT))),
+                        text,
+                    ])
+                }
+            })
+            .collect()
+    }
 }
 
 impl Measure for ActivityRow {
-    /// One row while the row has something to say, else none.
-    fn desired_height(&mut self, _width: u16) -> u16 {
-        if self.props().visible() {
-            ACTIVITY_HEIGHT
-        } else {
+    /// A blank row and the text, which wraps when it says why the turn stopped; none while there is
+    /// nothing to say.
+    fn desired_height(&mut self, width: u16) -> u16 {
+        let props = self.props();
+        if !props.visible() {
             0
+        } else if props.stop_icon().is_some() {
+            let rows = self.stopped_rows(width).len() as u16;
+            ACTIVITY_HEIGHT - 1 + rows.clamp(1, STOPPED_ROWS_MAX)
+        } else {
+            ACTIVITY_HEIGHT
         }
     }
 }
 
-fn bottom_row(area: Rect) -> Rect {
-    Rect::new(
-        area.x,
-        area.bottom().saturating_sub(1),
-        area.width,
-        u16::from(area.height > 0),
-    )
+fn bottom_rows(area: Rect, rows: u16) -> Rect {
+    let rows = rows.min(area.height);
+    Rect::new(area.x, area.bottom() - rows, area.width, rows)
 }
 
 impl Component for ActivityRow {
     fn view(&mut self, frame: &mut Frame, area: Rect) {
-        let text = self.current_text();
         let theme = self.ui.borrow().select(theme);
-        let style = activity_props(&self.agent, &self.ui, &self.session_turn).style(&theme);
         // The top row stays blank so the text stands off the Checklist.
-        frame.render_widget(Paragraph::new(&*text).style(style), bottom_row(area));
+        if let Some(icon) = self.props().stop_icon() {
+            let height = area.height.saturating_sub(1).max(1);
+            let lines = self.stopped_lines(icon, &theme, area.width, height);
+            let rows = bottom_rows(area, lines.len() as u16);
+            frame.render_widget(Paragraph::new(lines), rows);
+        } else {
+            let text = self.current_text();
+            frame.render_widget(Paragraph::new(&*text), bottom_rows(area, 1));
+        }
     }
 
     fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
@@ -233,17 +301,8 @@ mod tests {
             .to_string()
     }
 
-    #[test]
-    fn an_error_row_is_drawn_in_the_error_colour() {
-        let ui = Shared::new(UiStore::default());
-        let wire = miso_ui_store::agent::remote::fake::FakeConnection::default();
-        let agent = Shared::new(miso_ui_store::test_support::detached_over(&wire));
-        ui.borrow_mut()
-            .dispatch(UiAction::Turn(TurnAction::Notice(Some(
-                TurnSummary::Error("boom".into()),
-            ))));
-        let mut row = ActivityRow::new(agent, ui, Shared::new(SessionTurnMemo::default()));
-
+    /// Draws `row` and checks it reads `text` in the error colour, with its icon in a filled chip.
+    fn assert_drawn_as_stopped(row: &mut ActivityRow, expected: &str) {
         let mut terminal =
             ratatui::Terminal::new(ratatui::backend::TestBackend::new(20, 1)).unwrap();
         terminal
@@ -252,8 +311,120 @@ mod tests {
         let buffer = terminal.backend().buffer().clone();
         let text = (0..20).map(|x| buffer[(x, 0)].symbol()).collect::<String>();
         let theme = miso_ui_components::theme::default_theme();
-        assert_eq!(text.trim_end(), "error: boom");
-        assert_eq!(buffer[(0, 0)].fg, theme.error_accent.fg.unwrap());
+        assert_eq!(text.trim_end(), expected);
+        for x in 2..5 {
+            assert_eq!(buffer[(x, 0)].bg, theme.error_chip.bg.unwrap(), "{x}");
+        }
+        for x in 6..text.trim_end().chars().count() as u16 {
+            assert_eq!(buffer[(x, 0)].fg, theme.error_accent.fg.unwrap(), "{x}");
+        }
+    }
+
+    #[test]
+    fn a_stopped_row_is_set_off_with_an_icon_in_the_error_colour() {
+        for (turn, expected) in [
+            (TurnSummary::Error("boom".into()), "   ✗  error: boom"),
+            (TurnSummary::Interrupted, "   ■  interrupted"),
+        ] {
+            let ui = Shared::new(UiStore::default());
+            let wire = miso_ui_store::agent::remote::fake::FakeConnection::default();
+            let agent = Shared::new(miso_ui_store::test_support::detached_over(&wire));
+            ui.borrow_mut()
+                .dispatch(UiAction::Turn(TurnAction::Notice(Some(turn))));
+            let mut row = ActivityRow::new(agent, ui, Shared::default());
+
+            assert_drawn_as_stopped(&mut row, expected);
+            assert_drawn_as_stopped(&mut row, expected);
+        }
+    }
+
+    /// An Activity Row over a store that shows `turn`, drawn in `width` by `height`, or in the
+    /// rows it asks for.
+    fn stopped_frame(turn: TurnSummary, width: u16, height: Option<u16>) -> Vec<String> {
+        let ui = Shared::new(UiStore::default());
+        let wire = miso_ui_store::agent::remote::fake::FakeConnection::default();
+        let agent = Shared::new(miso_ui_store::test_support::detached_over(&wire));
+        ui.borrow_mut()
+            .dispatch(UiAction::Turn(TurnAction::Notice(Some(turn))));
+        let mut row = ActivityRow::new(agent, ui, Shared::default());
+        let height = height.unwrap_or_else(|| row.desired_height(width));
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| row.view(frame, frame.area()))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..height)
+            .map(|y| {
+                let line: String = (0..width).map(|x| buffer[(x, y)].symbol()).collect();
+                line.trim_end().to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_long_error_wraps_under_its_text_and_keeps_its_line_breaks() {
+        let error = TurnSummary::Error("the provider is overloaded\n\ntry again".into());
+        assert_eq!(
+            stopped_frame(error, 24, None),
+            [
+                "",
+                "   ✗  error: the",
+                "      provider is",
+                "      overloaded",
+                "      try again",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_error_past_its_rows_ends_in_an_ellipsis() {
+        let error = || TurnSummary::Error("abcdefgh ".repeat(200));
+        let whole = stopped_frame(error(), 20, None);
+        assert_eq!(whole.len(), usize::from(1 + STOPPED_ROWS_MAX));
+        assert_eq!(whole.last().unwrap(), "      abcdefgh…");
+        // A short terminal gives fewer rows than asked for.
+        assert_eq!(
+            stopped_frame(error(), 20, Some(3)),
+            ["", "   ✗  error:", "      abcdefgh…"]
+        );
+        assert_eq!(stopped_frame(error(), 20, Some(1)), ["   ✗  error:…"]);
+        // A word that fills the row gives up its last cell.
+        let word = TurnSummary::Error("x".repeat(500));
+        assert_eq!(
+            stopped_frame(word, 20, None).last().unwrap(),
+            &format!("      {}…", "x".repeat(13))
+        );
+    }
+
+    #[test]
+    fn a_very_narrow_row_does_not_panic() {
+        for width in 1..10 {
+            stopped_frame(TurnSummary::Error("日本語 boom".into()), width, None);
+        }
+    }
+
+    #[test]
+    fn a_viewed_subagents_failure_is_drawn_in_the_error_colour() {
+        use miso_core::types::{AssistantTurn, Turn, TurnStatus};
+        use miso_ui_store::test_support::{LiveFixture, child_with_outcome, publish_child};
+        let mut fixture = LiveFixture::new();
+        let mut store = fixture.store();
+        let mut child = child_with_outcome(fixture.live.session(), "general", None);
+        child
+            .turns_mut_for_test()
+            .push(Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::Interrupted,
+                chrono::DateTime::UNIX_EPOCH,
+                vec![],
+            )));
+        let id = child.id();
+        publish_child(&mut fixture, &mut store, child);
+        let ui = Shared::new(UiStore::default());
+        ui.borrow_mut().dispatch(UiAction::Inspect(Some(id)));
+        let mut row = ActivityRow::new(Shared::new(store), ui, Shared::default());
+
+        assert_drawn_as_stopped(&mut row, "   ■  interrupted");
     }
 
     #[test]
