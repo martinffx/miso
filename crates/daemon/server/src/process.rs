@@ -56,7 +56,7 @@ pub enum Stop {
     Signal(i32),
 }
 
-/// What `miso daemon` is launched with: the process-wide state the Host is built from.
+/// What `miso daemon` and `Hosted` are launched with: the process-wide state the Host is built from.
 pub struct DaemonInputs {
     pub config: Config,
     pub prompt_modes: PromptModeRegistry,
@@ -65,7 +65,7 @@ pub struct DaemonInputs {
     pub config_state: ConfigState,
     /// The models.dev model names read at startup, passed to config saves.
     pub model_names: ModelNames,
-    /// The Model Catalog the caller refreshes; the Daemon never fetches it itself.
+    /// The Model Catalog. `run_foreground`'s caller refreshes it; `Hosted::start` does so itself.
     pub models: ModelCatalog,
     /// This build's id, which `hello` answers with.
     pub version: Version,
@@ -139,12 +139,19 @@ pub fn end_runtime(runtime: Runtime) {
     end_runtime_within(runtime, EXIT_GRACE);
 }
 
-fn end_runtime_within(runtime: Runtime, grace: Duration) {
+pub(crate) fn end_runtime_within(runtime: Runtime, grace: Duration) {
     runtime.shutdown_timeout(grace);
 }
 
 /// Runs the Daemon in the foreground, in the user's runtime directory, until `Stop`.
 pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Result<Stop> {
+    let version = inputs.version.clone();
+    let registry = registry(inputs)?;
+    run(lock, &runtime_dir(), IDLE_GRACE, registry, version).await
+}
+
+/// The registry over a new Host, the same for the Daemon and for `Hosted`.
+pub(crate) fn registry(inputs: DaemonInputs) -> io::Result<SessionRegistry> {
     let DaemonInputs {
         config,
         prompt_modes,
@@ -153,7 +160,7 @@ pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Re
         config_state,
         model_names,
         models,
-        version,
+        version: _,
         reload_log_filter,
     } = inputs;
     let store_root = config_path
@@ -175,14 +182,7 @@ pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Re
         config_path,
         home: std::env::home_dir(),
     };
-    run(
-        lock,
-        &runtime_dir(),
-        IDLE_GRACE,
-        SessionRegistry::new(host, store_root, user),
-        version,
-    )
-    .await
+    Ok(SessionRegistry::new(host, store_root, user))
 }
 
 /// Replaces a stale socket in `dir` and serves Clients on it, one task per connection, until a
@@ -255,7 +255,7 @@ fn stopped_by(signal: i32) -> Stop {
     Stop::Signal(signal)
 }
 
-async fn serve_connection(server: Server, stream: UnixStream) {
+pub(crate) async fn serve_connection(server: Server, stream: UnixStream) {
     let (reader, writer) = stream.into_split();
     if let Err(error) = server.serve(reader, writer).await {
         tracing::debug!(%error, "client stream failed");
