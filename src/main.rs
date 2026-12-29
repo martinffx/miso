@@ -1,5 +1,6 @@
-use miso::cli::LaunchOptions;
+use miso::cli::{LaunchOptions, PrintOptions};
 use miso_session::StartupSessionMode;
+use std::io::Write as _;
 use std::sync::Mutex;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::{
@@ -57,6 +58,8 @@ enum Launch {
         start: StartupSessionMode,
         options: LaunchOptions,
     },
+    /// One prompt answered without the TUI.
+    Print(PrintOptions),
     /// The Daemon, holding its instance lock.
     Daemon(miso_daemon::InstanceLock),
     /// An ACP agent on stdio, for an editor.
@@ -161,6 +164,7 @@ fn init_tracing(config: &miso_core::config::Config, command: &miso::cli::Command
         .event_format(miso_daemon::Tagged::new(match command {
             miso::cli::Command::Daemon => "daemon",
             miso::cli::Command::Acp => "acp",
+            miso::cli::Command::Print(_) => "print",
             _ => "tui",
         }))
         // rmcp's events can quote URLs and header values, so no log level turns them on.
@@ -178,7 +182,8 @@ fn main() -> std::process::ExitCode {
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("Error: {e}");
+            // `eprintln!` panics when stderr is closed.
+            let _ = writeln!(std::io::stderr(), "Error: {e}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -226,6 +231,7 @@ fn run() -> std::io::Result<()> {
             start: StartupSessionMode::Resume(*id),
             options: *options,
         }),
+        miso::cli::Command::Print(options) => Plan::Launch(Launch::Print(options.clone())),
         miso::cli::Command::Daemon => Plan::Launch(Launch::Daemon(
             miso_daemon::acquire_lock().inspect_err(|e| {
                 init_tracing(&miso_core::config::Config::default(), &command);
@@ -298,17 +304,28 @@ fn run() -> std::io::Result<()> {
         // Nothing but ACP reaches stdout: the handshake needs no credential, and the Daemon is
         // started only when a thread opens or the editor lists Sessions.
         Launch::Acp => return run_acp(config.providers.clone(), model_names, version),
+        Launch::Print(options) => {
+            let inputs = daemon_inputs(
+                config,
+                prompt_modes,
+                config_path,
+                config_state,
+                model_names,
+                version,
+            )?;
+            return run_print(options, inputs);
+        }
         Launch::Daemon(lock) => lock,
     };
-    run_daemon(
-        lock,
+    let inputs = daemon_inputs(
         config,
         prompt_modes,
         config_path,
         config_state,
         model_names,
         version,
-    )
+    )?;
+    run_daemon(lock, inputs)
 }
 
 fn resolve_auth_path() -> std::io::Result<std::path::PathBuf> {
@@ -390,12 +407,34 @@ fn run_client(
         .inspect_err(|e| tracing::error!(error = %e, "client exited with error"))
 }
 
-/// The Model Catalog handle the daemon's Agent loops read: it resolves each Provider Profile's
-/// models.dev mapping from the config's provider table. Child loops clone the same handle.
-fn build_model_catalog(
-    config: &miso_core::config::Config,
-) -> miso_core::model_catalog::ModelCatalog {
-    miso_core::model_catalog::ModelCatalog::with_providers(config.providers.clone())
+/// What the Daemon, and a `miso -p` that finds none running, serve Sessions with.
+fn daemon_inputs(
+    config: miso_core::config::Config,
+    prompt_modes: miso_core::prompt::PromptModeRegistry,
+    config_path: std::path::PathBuf,
+    config_state: miso_core::config::ConfigState,
+    model_names: miso_core::config::ModelNames,
+    version: semver::Version,
+) -> std::io::Result<miso_daemon::DaemonInputs> {
+    Ok(miso_daemon::DaemonInputs {
+        auth_path: resolve_auth_path()?,
+        // Resolves each Provider Profile's models.dev mapping from the config's provider table.
+        models: miso_core::model_catalog::ModelCatalog::with_providers(config.providers.clone()),
+        config,
+        prompt_modes,
+        config_path,
+        config_state,
+        model_names,
+        version,
+        reload_log_filter: miso::logging::reload_filter,
+    })
+}
+
+/// Runs `miso -p`, and exits with its code.
+fn run_print(options: PrintOptions, inputs: miso_daemon::DaemonInputs) -> std::io::Result<()> {
+    let code = miso::print::run(options, launch_directory()?, inputs)?;
+    flush_tracing();
+    std::process::exit(code)
 }
 
 /// Runs `miso acp`: the ACP agent on stdio, until stdin closes.
@@ -416,36 +455,15 @@ fn run_acp(
 /// Runs `miso daemon`: the Agent daemon in the foreground, until it idles out or is signalled.
 fn run_daemon(
     lock: miso_daemon::InstanceLock,
-    config: miso_core::config::Config,
-    prompt_modes: miso_core::prompt::PromptModeRegistry,
-    config_path: std::path::PathBuf,
-    config_state: miso_core::config::ConfigState,
-    model_names: miso_core::config::ModelNames,
-    version: semver::Version,
+    inputs: miso_daemon::DaemonInputs,
 ) -> std::io::Result<()> {
-    let auth_path = resolve_auth_path()?;
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
         startup_error(std::io::ErrorKind::Other, e)
     })?;
     let stopped = runtime.block_on(async {
-        let models = build_model_catalog(&config);
-        miso_core::model_catalog::fetch::spawn_refresh(models.clone());
-        miso_daemon::run_foreground(
-            &lock,
-            miso_daemon::DaemonInputs {
-                config,
-                prompt_modes,
-                auth_path,
-                config_path,
-                config_state,
-                model_names,
-                models,
-                version,
-                reload_log_filter: miso::logging::reload_filter,
-            },
-        )
-        .await
+        miso_core::model_catalog::fetch::spawn_refresh(inputs.models.clone());
+        miso_daemon::run_foreground(&lock, inputs).await
     });
     // Every way out that the Daemon handles (SIGINT, SIGTERM, SIGHUP, a Client's `shutdown`,
     // idleness or a failure) ends the MCP servers here. A signal exits with no destructors, and
