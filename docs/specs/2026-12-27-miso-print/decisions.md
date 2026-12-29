@@ -48,3 +48,15 @@
 - **Answer:** `Action::ToolResponse` now holds a `Box<UserMessage>`, so T3 also changes `crates/core/src/protocol.rs`, the loop's `command.rs` files and the tests that build that Action.
 - **Why:** `UserMessage` gained a field and sits inline in `Command`, which a test keeps within 128 bytes. Boxing keeps the limit and leaves the wire form unchanged, which a test checks.
 - **Source:** `feat/print-piped-text`, T3
+
+## T7: processes started in the user's terminal
+
+- **Answer:** Shell commands, MCP servers and `claude` now lead a session of their own, not only a process group. T7 therefore also changes `crates/agent/tools` and `crates/claude-agent`, for the Daemon too.
+- **Why:** A Daemon started by a Client has no terminal, but `miso -p` does. A sandboxed command could write to `/dev/tty`, or hang reading from it. Review of PR 3 reproduced both. The kill of the whole group is unchanged.
+- **Source:** `feat/print-hosted`, PR 3 review
+
+## T7: the check with a real `claude` moves to T12
+
+- **Answer:** The manual check that `claude` ends on a normal exit and on a second Ctrl-C runs with the real binary in T12, not with a temporary program in PR 3.
+- **Why:** Nothing calls `Hosted` before T12, and the binary is what users run. A problem found there is fixed in PR 3.
+- **Source:** `feat/print-hosted`, T7
