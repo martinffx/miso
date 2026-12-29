@@ -49,6 +49,15 @@ miso --yolo            # shell and MCP calls skip prompts (also works with --con
 miso --version
 ```
 
+[Ask one question from the shell](docs/usage.md#one-prompt-from-the-shell) with
+`-p`. You can pipe in text and redirect the answer to a file. Tool calls, errors
+and the command to resume the session go to stderr.
+
+```sh
+miso -p "How do I run the tests?"
+git diff | miso -p "Review this diff for regressions" > review.md
+```
+
 Configuration lives in `~/.config/miso/miso.toml` (or under `$XDG_CONFIG_HOME`):
 
 ```toml
