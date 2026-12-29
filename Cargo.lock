@@ -2608,6 +2608,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "miso-print"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "miso-client",
+ "miso-core",
+ "serde_json",
+]
+
+[[package]]
 name = "miso-provider-claude"
 version = "1.0.0"
 dependencies = [

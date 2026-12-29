@@ -1,0 +1,231 @@
+use std::sync::Arc;
+
+use chrono::Utc;
+use miso_client::{ChildSnapshot, Replicas, Snapshot};
+use miso_core::tool::{ApprovalRequest, ApprovalSubject, ToolError, ToolOutput, ToolResult};
+use miso_core::types::{
+    AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, Item,
+    ResponseItem, Session, ToolItem, ToolItemStatus, Turn, TurnStatus,
+};
+use serde_json::{Value, json};
+
+use super::{Printed, activity};
+
+fn text(text: &str) -> Item {
+    Item::Response(ResponseItem::for_test(text))
+}
+
+fn call(name: &str, arguments: Value, status: ToolItemStatus) -> Item {
+    let approval = ApprovalRequest {
+        subject: ApprovalSubject::Other,
+        title: "approve".into(),
+        details: json!({}),
+    };
+    let input = arguments.to_string();
+    let result = match status {
+        ToolItemStatus::AwaitingApproval => {
+            return Item::Tool(ToolItem::fixture_gated(
+                name, input, status, arguments, approval,
+            ));
+        }
+        ToolItemStatus::Running => None,
+        ToolItemStatus::Completed => Some(Ok(ToolOutput::from("output".to_string()))),
+        ToolItemStatus::Denied => Some(Err(ToolError::denied("denied by user"))),
+        other => panic!("no fixture for {other:?}"),
+    }
+    .map(|execution| ToolResult::from_execution(execution, true));
+    Item::Tool(ToolItem::fixture(name, input, status, result).with_gate(arguments, approval))
+}
+
+fn shell(command: &str, status: ToolItemStatus) -> Item {
+    call("shell", json!({ "command": command }), status)
+}
+
+fn turn(items: Vec<Item>) -> Turn {
+    Turn::Assistant(AssistantTurn::for_test(
+        TurnStatus::Finalized,
+        Utc::now(),
+        items,
+    ))
+}
+
+fn root(turns: Vec<Turn>) -> Session {
+    Session::with_turns_for_test(turns)
+}
+
+fn child_of(root: &Session, turns: Vec<Turn>) -> Session {
+    let assignment = DelegatedAssignment {
+        provenance: AssignmentProvenance::DelegatingAssistant,
+        text: "look".into(),
+    };
+    let delegation = DelegationMetadata::new(
+        root.id(),
+        "call".into(),
+        "explore".into(),
+        None,
+        assignment,
+        "look".into(),
+    );
+    Session::delegated_from(Session::with_turns_for_test(turns), delegation)
+}
+
+fn replicas(root: &Session, children: &[&Session]) -> Replicas {
+    let children = children.iter().map(|child| ChildSnapshot {
+        session_id: child.id(),
+        seq: 1,
+        session: (*child).clone(),
+        live: Vec::new(),
+    });
+    Replicas::new(Snapshot {
+        seq: 1,
+        session: root.clone(),
+        live: Vec::new(),
+        children: children.collect(),
+        mcp: None,
+        project_servers: None,
+        sandbox: None,
+    })
+}
+
+/// For a prompt sent to an empty Session.
+fn nothing_printed() -> Printed {
+    Printed::before_prompt(&replicas(&Session::new(), &[]))
+}
+
+fn lines(items: Vec<Item>) -> Vec<String> {
+    activity(
+        &replicas(&root(vec![turn(items)]), &[]),
+        &mut nothing_printed(),
+    )
+}
+
+/// `session` with the call at `index` of its only turn moved on to the state of `item`.
+fn moved_on(session: &Session, index: usize, item: Item) -> Session {
+    let mut session = session.clone();
+    {
+        let mut turns = session.turns_mut_for_test();
+        let items = turns[0].as_assistant_mut().unwrap().items_mut_for_test();
+        let (Item::Tool(old), Item::Tool(mut new)) = (&*items[index], item) else {
+            panic!("both items are calls");
+        };
+        new.id = old.id;
+        items[index] = Arc::new(Item::Tool(new));
+    }
+    session
+}
+
+#[test]
+fn each_call_and_each_denial_is_printed_once() {
+    let waiting = root(vec![turn(vec![
+        shell("cargo test", ToolItemStatus::Running),
+        shell("git push", ToolItemStatus::AwaitingApproval),
+    ])]);
+    let mut printed = nothing_printed();
+    let mut next = |session: &Session| activity(&replicas(session, &[]), &mut printed);
+    assert_eq!(next(&waiting), ["> shell(cargo test)"]);
+    assert!(next(&waiting).is_empty());
+
+    let settled = moved_on(&waiting, 0, shell("cargo test", ToolItemStatus::Completed));
+    let settled = moved_on(&settled, 1, shell("git push", ToolItemStatus::Denied));
+    assert_eq!(next(&settled), ["denied: shell(git push): needs approval"]);
+    assert!(next(&settled).is_empty());
+}
+
+#[test]
+fn text_is_printed_only_once_a_later_call_shows_it_is_not_the_answer() {
+    let done = || shell("ls", ToolItemStatus::Completed);
+    assert_eq!(
+        lines(vec![
+            text("looking"),
+            done(),
+            text("still"),
+            done(),
+            text("3.14")
+        ]),
+        ["looking", "> shell(ls)", "still", "> shell(ls)"]
+    );
+    assert!(lines(vec![text("3.14")]).is_empty());
+    let waiting = shell("ls", ToolItemStatus::AwaitingApproval);
+    assert!(lines(vec![text("looking"), waiting]).is_empty());
+}
+
+#[test]
+fn text_that_ended_a_turn_is_printed_once_a_later_turn_makes_a_call() {
+    let first = turn(vec![text("waiting for the Subagent")]);
+    let second = turn(vec![shell("ls", ToolItemStatus::Running), text("3.14")]);
+    let mut printed = nothing_printed();
+    let mut next = |turns| activity(&replicas(&root(turns), &[]), &mut printed);
+    assert!(next(vec![first.clone()]).is_empty());
+    assert_eq!(
+        next(vec![first, second]),
+        ["waiting for the Subagent", "> shell(ls)"]
+    );
+}
+
+#[test]
+fn turns_from_before_this_prompt_are_never_printed() {
+    let old = turn(vec![
+        text("old text"),
+        shell("old", ToolItemStatus::Completed),
+        text("old answer"),
+    ]);
+    let before = root(vec![old.clone()]);
+    let child = child_of(&before, vec![old.clone()]);
+    let mut printed = Printed::before_prompt(&replicas(&before, &[&child]));
+    let new = turn(vec![shell("new", ToolItemStatus::Completed)]);
+    let after = root(vec![old, new]);
+    assert_eq!(
+        activity(&replicas(&after, &[&child]), &mut printed),
+        ["> shell(new)"]
+    );
+}
+
+#[test]
+fn subagents_calls_are_included() {
+    let root = root(vec![turn(vec![call(
+        "subagent",
+        json!({ "task": "look" }),
+        ToolItemStatus::Running,
+    )])]);
+    let child = child_of(
+        &root,
+        vec![turn(vec![
+            text("reading"),
+            shell("ls", ToolItemStatus::Completed),
+            shell("git push", ToolItemStatus::Denied),
+            text("its result"),
+        ])],
+    );
+    let mut printed = nothing_printed();
+    let mut next = || activity(&replicas(&root, &[&child]), &mut printed);
+    assert_eq!(
+        next(),
+        [
+            "> subagent",
+            "reading",
+            "> shell(ls)",
+            "denied: shell(git push): needs approval"
+        ]
+    );
+    assert!(next().is_empty());
+}
+
+#[test]
+fn a_line_names_the_command_or_the_file_and_is_one_safe_line() {
+    let done = ToolItemStatus::Completed;
+    assert_eq!(
+        lines(vec![
+            text("one\n\u{1b}[31mtwo\u{7}"),
+            text(" \n"),
+            shell("echo a\n\u{1b}[2Jecho b\r", done),
+            call("edit", json!({ "path": "src/a.rs" }), done),
+            call("mcp__x\u{1b}[2J", json!({ "path": "p" }), done),
+        ]),
+        [
+            "one two",
+            "> shell(echo a echo b)",
+            "> edit(src/a.rs)",
+            "> mcp__x"
+        ]
+    );
+}
