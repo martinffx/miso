@@ -105,10 +105,8 @@ impl Owner {
     /// whoever shows it: declining it would take the answer from them. Decided once, when the
     /// questions are first seen.
     fn leave_or_decline(&mut self, item: ItemId, request: ValidatedQuestionRequest) {
-        let (replicas, prompts) = self.follow.split();
-        let running_ours = prompts.running_ours(replicas.root());
-        if running_ours {
-            let session_id = self.follow.replicas().root().id();
+        if self.follow.running_ours() {
+            let session_id = self.session();
             self.decide(
                 session_id,
                 question_response(session_id, item, QuestionReply::Declined {}),
