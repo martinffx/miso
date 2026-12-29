@@ -207,8 +207,8 @@ Four PRs, in order:
 - **Piped Text:** a diff with `@@` and `/clear` lines arrives unchanged and loads nothing. Also cover the size limit, a log round trip, an old log, and projection order.
 - **`miso-print`:** a scripted Daemon, asserting on stdout, stderr, sent requests and the result. Cover denial on the root and a Subagent, a question, a busy Session, Ctrl-C, failure, lag, a lost Daemon and closed stdout.
 - **`hosted`:** the real Server with a fake provider, from prompt to answer, including the saved Session and stopped MCP servers.
-- **The binary (`tests/`):** arguments, exit codes, Ctrl-C, using a running Daemon, and leaving none behind. These tests have no fake model, so they do not cover a full answer.
-- **In PR 3:** confirm that a `claude-agent` model's `claude` process ends when `-p` exits.
+- **The binary (`tests/`):** arguments, exit codes, Ctrl-C, using a running Daemon, and leaving none behind. A scripted `claude` gives a full answer and handles follow-ups.
+- **In PR 4:** confirm that a real `claude` process ends on normal exit and on a second Ctrl-C with a `claude-agent` model.
 - `make lint` and `make test` for each PR.
 
 ## Open Questions
