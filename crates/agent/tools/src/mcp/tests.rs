@@ -749,6 +749,23 @@ fn closing_a_connection_kills_a_server_that_ignores_its_end_and_its_helper() {
     assert_gone(pids);
 }
 
+#[tokio::test]
+async fn a_server_leads_its_own_session_away_from_the_users_terminal() {
+    let fixture = Fixture::new();
+    let server = stubborn(&fixture, "", 20_000);
+    let _connection = McpConnection::connect(
+        &server,
+        &ProcessSlot::default(),
+        &fixture.root(),
+        &client_env(),
+    )
+    .await
+    .unwrap();
+    let (pid, _) = stubborn_pids(&fixture.root());
+    // SAFETY: `getsid` takes an integer and touches no memory.
+    assert_eq!(unsafe { libc::getsid(pid) }, pid);
+}
+
 #[test]
 fn a_startup_timeout_kills_the_server_and_its_helper() {
     let fixture = Fixture::new();

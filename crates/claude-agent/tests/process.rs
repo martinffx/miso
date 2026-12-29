@@ -465,3 +465,12 @@ fn find_claude_reads_file_metadata_on_the_given_path_only() {
     assert_eq!(find_claude(&env(dir.path())), Some(script));
     assert_eq!(find_claude(&[]), None);
 }
+
+#[tokio::test]
+async fn claude_leads_its_own_session_away_from_the_users_terminal() {
+    let fake = Fake::new("grandchild");
+    let _process = fake.start().await.expect("start");
+    let pid: i32 = fake.record("pid").trim().parse().expect("pid");
+    // SAFETY: `getsid` takes an integer and touches no memory.
+    assert_eq!(unsafe { libc::getsid(pid) }, pid);
+}
