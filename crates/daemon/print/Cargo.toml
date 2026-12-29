@@ -1,0 +1,20 @@
+[package]
+name = "miso-print"
+version.workspace = true
+edition.workspace = true
+description = "One prompt without the TUI: a Client of the Daemon."
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+miso-client = { path = "../client" }
+miso-core = { path = "../../core" }
+
+[dev-dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+miso-core = { path = "../../core", features = ["test-support"] }
+serde_json = { version = "1.0", features = ["raw_value"] }
+
+[lints]
+workspace = true
