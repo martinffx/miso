@@ -84,8 +84,9 @@ fn prompt_interrupt(head: Option<&PromptHead>, drawn: bool) -> Option<InterruptA
 
 /// What `press` does, in order: the prompt on screen (a prompt not yet drawn acts like the
 /// Composer), an open Shell Draft (not while its submission awaits an answer: that is active
-/// work), then in a Subagent's view Ctrl-C stops it and Esc returns to main, whatever its work
-/// or draft. In main: active work, the draft, then the Exit Confirmation.
+/// work), then for Ctrl-C the draft. In a Subagent's view Ctrl-C then stops it and Esc returns to
+/// main, whatever its work. In main: active work, the draft (for Esc), then the Exit
+/// Confirmation, which Ctrl-C also reaches while a cancel it sent has not landed.
 pub(crate) fn interrupt_action(
     agent: &AgentStore,
     ui: &UiStore,
@@ -101,6 +102,11 @@ pub(crate) fn interrupt_action(
     if composer.draft_kind() == DraftKind::Shell && !submission_awaits {
         return InterruptAction::CloseShellDraft;
     }
+    let has_draft = !composer.draft().is_empty();
+    // While a submission waits, the Composer holds the text it sent.
+    if press.source == InterruptSource::CtrlC && has_draft && !submission_awaits {
+        return InterruptAction::ClearDraft;
+    }
     if let Some(viewed) = ui.select(|state| screen::current(agent, state).viewed()) {
         return match press.source {
             InterruptSource::CtrlC => InterruptAction::CancelViewed(viewed),
@@ -112,13 +118,16 @@ pub(crate) fn interrupt_action(
             .root()
             .is_some_and(|session| SessionTurn::of(session).summary.is_active())
         || shown.is_active();
-    if has_active_work && !agent_gone(agent.state()) {
+    // While a prompt is on screen Ctrl-C belongs to the prompt or the Composer, so the exit
+    // confirmation is not armed here.
+    let may_exit = press.source == InterruptSource::CtrlC && waiting_kind(agent.state()).is_none();
+    // The Agent may never settle the work, as when its log is broken, so Ctrl-C does not ask twice.
+    let already_cancelled = may_exit && ui.select(|state| state.turn.hold.is_some());
+    if has_active_work && !agent_gone(agent.state()) && !already_cancelled {
         InterruptAction::CancelWork
-    } else if !composer.draft().is_empty() {
+    } else if has_draft && !already_cancelled {
         InterruptAction::ClearDraft
-    } else if press.source == InterruptSource::CtrlC && waiting_kind(agent.state()).is_none() {
-        // While a prompt is on screen Ctrl-C belongs to the prompt or the Composer, so the exit
-        // confirmation is not armed here.
+    } else if may_exit {
         if ui.select(|state| exit_armed(state, press.now, composer.draft())) {
             InterruptAction::Exit
         } else {

@@ -159,8 +159,8 @@ fn the_interrupt_order_is_prompt_then_work_then_draft_then_exit() {
             |scene| CancelTurn(scene.root_id()),
         ),
         (
-            "a prompt not yet drawn acts like the Composer: work first",
-            Scene::over(approving()).drafting("keep"),
+            "a prompt not yet drawn acts like the Composer: work is cancelled",
+            Scene::over(approving()),
             CtrlC,
             false,
             |_| CancelWork,
@@ -187,8 +187,22 @@ fn the_interrupt_order_is_prompt_then_work_then_draft_then_exit() {
             |_| CancelWork,
         ),
         (
-            "streaming work is cancelled before the draft is cleared",
+            "Ctrl-C clears the draft before it cancels streaming work",
+            Scene::over(streaming()).drafting("text"),
+            CtrlC,
+            false,
+            |_| ClearDraft,
+        ),
+        (
+            "Esc cancels streaming work and leaves the draft",
             Scene::over(streaming()).drafting("keep"),
+            Esc,
+            false,
+            |_| CancelWork,
+        ),
+        (
+            "text a submission still holds is not a draft to clear",
+            Scene::over(settled()).drafting("sent").awaiting(),
             CtrlC,
             false,
             |_| CancelWork,
@@ -304,6 +318,29 @@ fn a_question_declined_after_the_agent_is_gone_stays_hidden_and_ctrl_c_reaches_e
         reply: QuestionReply::Declined {},
     });
     assert_eq!(scene.press(CtrlC, false), ArmExit);
+}
+
+#[test]
+fn ctrl_c_reaches_the_exit_when_a_cancel_never_lands() {
+    for (name, mut scene) in [
+        ("a turn", Scene::over(streaming())),
+        (
+            "a submission",
+            Scene::over(settled()).drafting("sent").awaiting(),
+        ),
+    ] {
+        scene.requests();
+        scene.interrupter().press(CtrlC, false);
+        assert_eq!(scene.requests().len(), 1, "{name}: the cancel is sent");
+        assert_eq!(scene.press(Esc, false), CancelWork, "{name}");
+
+        // The Session still shows the work as active.
+        assert_eq!(scene.press(CtrlC, false), ArmExit, "{name}");
+        scene.interrupter().press(CtrlC, false);
+        assert!(!scene.ui.borrow().select(quit), "{name}");
+        scene.interrupter().press(CtrlC, false);
+        assert!(scene.ui.borrow().select(quit), "{name}");
+    }
 }
 
 #[test]
@@ -625,7 +662,7 @@ fn viewing_a_subagent(mut scene: Scene) -> (Scene, uuid::Uuid) {
 }
 
 #[test]
-fn in_a_subagents_view_ctrl_c_stops_it_and_esc_returns_to_main_whatever_the_work_or_draft() {
+fn in_a_subagents_view_ctrl_c_stops_it_and_esc_returns_to_main_whatever_main_is_doing() {
     for (name, scene) in [
         ("an idle main", Scene::over(settled())),
         ("streaming work", Scene::over(streaming())),
@@ -640,9 +677,23 @@ fn in_a_subagents_view_ctrl_c_stops_it_and_esc_returns_to_main_whatever_the_work
 }
 
 #[test]
-fn in_a_subagents_view_a_shell_draft_closes_first_and_the_next_press_acts_on_the_view() {
-    for (source, then) in [(Esc, LeaveView), (CtrlC, CancelViewed(uuid::Uuid::nil()))] {
-        let (scene, viewed) = viewing_a_subagent(Scene::over(settled()));
+fn in_a_subagents_view_ctrl_c_clears_that_agents_draft_before_it_stops_the_agent() {
+    let (scene, viewed) = viewing_a_subagent(Scene::over(settled()));
+    let scene = scene.drafting("text");
+    assert_eq!(scene.press(Esc, false), LeaveView);
+    assert_eq!(scene.press(CtrlC, false), ClearDraft);
+
+    scene.interrupter().press(CtrlC, false);
+
+    assert!(scene.composer.borrow().draft().is_empty());
+    assert_eq!(scene.press(CtrlC, false), CancelViewed(viewed));
+}
+
+#[test]
+fn in_a_subagents_view_a_shell_draft_closes_first_and_the_next_press_acts_on_its_text_or_the_view()
+{
+    for (source, then) in [(Esc, LeaveView), (CtrlC, ClearDraft)] {
+        let (scene, _) = viewing_a_subagent(Scene::over(settled()));
         let scene = shell_drafting(scene, "ls");
 
         assert_eq!(scene.press(source, false), CloseShellDraft);
@@ -650,10 +701,6 @@ fn in_a_subagents_view_a_shell_draft_closes_first_and_the_next_press_acts_on_the
 
         assert_eq!(scene.composer.borrow().draft_kind(), DraftKind::Prompt);
         assert_eq!(scene.composer.borrow().draft().to_string(), "ls", "kept");
-        let then = match then {
-            CancelViewed(_) => CancelViewed(viewed),
-            other => other,
-        };
         assert_eq!(scene.press(source, false), then);
     }
 }

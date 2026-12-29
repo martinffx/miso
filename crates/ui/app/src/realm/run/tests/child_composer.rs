@@ -289,6 +289,10 @@ fn esc_and_ctrl_c_close_an_open_shell_draft_first_keeping_its_text() {
             assert!(acted.is_empty());
             assert!(!harness.frame().contains("Message @"), "left the view");
         } else {
+            assert!(acted.is_empty(), "{acted:?}");
+            assert_eq!(harness.model.composer_text(), "", "the text goes next");
+            harness.ctrl_c();
+            let acted = harness.requests();
             assert!(
                 matches!(acted.as_slice(), [(_, Action::Cancel { .. })]),
                 "{acted:?}"
