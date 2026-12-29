@@ -3,30 +3,35 @@
 use std::collections::HashSet;
 use std::fmt::Display;
 use std::io::{self, Write};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::thread;
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Instant;
 
 use miso_client::{
-    Answer, ClientCall, ClientMessage, Follow, Inbound, REASON_GRACE, Receiving, Replicas,
-    RequestParams, RpcError, Seated, Sending, ServerMessage, ServerResult,
+    Answer, AttachParams, ClientCall, ClientMessage, Follow, Gap, Inbound, REASON_GRACE, Receiving,
+    Replicas, RequestParams, RpcError, Seated, Sending, ServerMessage, ServerResult,
 };
-use miso_core::protocol::{
-    Action, Decision, QuestionId, QuestionResponse, Reply, RequestId, SubmissionId,
-};
-use miso_core::question::QuestionReply;
+use miso_core::protocol::{Action, Reply, RequestId, SubmissionId};
+use miso_core::session_log::Seq;
 use miso_core::text::sanitize_terminal_text;
-use miso_core::types::{ApprovalNote, ItemId, PipedText, Session};
+use miso_core::types::{ItemId, PipedText, Session};
 
 use crate::activity::{Printed, activity, leftover};
 use crate::answer::answer;
+use crate::decisions::decisions;
+use crate::inbox::{Inbox, Input};
+use crate::output::{Output, print_answer};
 use crate::ownership::{Ownership, Standing};
+
+mod stop;
+
+use stop::Cancel;
 
 const LOST: &str = "lost the connection to the daemon";
 const NO_ANSWER: &str = "the model gave no answer";
-/// Tells the model that a denial is not an objection.
-const NOBODY: &str = "nobody is available to approve this call, because miso runs unattended; \
-     this is not an objection to it";
+const MISSING: &str =
+    "the prompt is no longer in the session; another client may have taken it back";
+const STOPPED: &str = "interrupted";
+const MAY_STILL_RUN: &str = "the prompt may still run there, so do not send it again";
 const PIPED_UNSUPPORTED: &str =
     "the running daemon is too old to take piped text; run /restart in miso to update it";
 
@@ -40,20 +45,14 @@ pub enum Ended {
     Interrupted,
 }
 
-/// Where a run writes.
-pub struct Output<O, E> {
-    pub stdout: O,
-    /// A terminal gets the answer without control characters; anything else exactly as written.
-    pub stdout_is_terminal: bool,
-    pub stderr: E,
-}
-
 /// Sends `text`, which is not a built-in, and `piped` to the Session of `seated`, and blocks until
-/// all the work they started has settled. Only the answer goes to stdout.
+/// all the work they started has settled, or `inbox` was told of a Ctrl-C and the work has stopped.
+/// Only the answer goes to stdout.
 pub fn run(
     seated: Seated,
     text: &str,
     piped: Option<PipedText>,
+    inbox: &Inbox,
     output: Output<impl Write, impl Write>,
 ) -> Ended {
     let Output {
@@ -66,17 +65,27 @@ pub fn run(
     let mut run = Run {
         printed: Printed::before_prompt(&replicas),
         ownership: Ownership::before_prompt(&replicas),
-        unanswered: None,
+        submission: Submission::NotSent,
+        interrupted: false,
+        cancel: None,
+        attaching: None,
         decided: HashSet::new(),
         follow: Follow::new(replicas),
         sending,
         piped: piped.is_some(),
         stderr,
     };
-    let ended = run
-        .answer(receiving, text, piped)
-        .and_then(|answer| print_answer(stdout, stdout_is_terminal, &answer));
-    match ended {
+    let answer = run.answer(inbox, receiving, text, piped);
+    // One that came with the last updates is seen here, before anything is printed.
+    run.interrupted |= inbox.interrupted();
+    if run.interrupted {
+        run.say(STOPPED);
+        if run.may_still_run() {
+            run.say(format_args!("{MAY_STILL_RUN}\n{}", run.resume_command()));
+        }
+        return Ended::Interrupted;
+    }
+    match answer.and_then(|answer| print_answer(stdout, stdout_is_terminal, &answer)) {
         Ok(()) => {
             run.say(run.resume_command());
             Ended::Finished
@@ -88,13 +97,23 @@ pub fn run(
     }
 }
 
+/// What the Daemon said to the prompt. A refusal ends the prompt in `Follow`.
+enum Submission {
+    NotSent,
+    Unanswered(RequestId),
+    /// Accepted, with the last line it committed.
+    Accepted(Seq),
+}
+
 struct Run<E> {
     follow: Follow,
     printed: Printed,
     ownership: Ownership,
-    /// The request that submitted the prompt, until the Daemon accepts it. A refusal ends the
-    /// prompt in `Follow`.
-    unanswered: Option<RequestId>,
+    submission: Submission,
+    interrupted: bool,
+    cancel: Option<Cancel>,
+    /// The call for a fresh Snapshot. What the Daemon sends before it is older, and dropped.
+    attaching: Option<RequestId>,
     /// The waiting calls and questions already denied or declined.
     decided: HashSet<ItemId>,
     /// Dropping it closes the connection, which ends the thread that reads.
@@ -108,28 +127,39 @@ impl<E: Write> Run<E> {
     /// Sends the prompt and follows it to its answer, or to the reason there is none.
     fn answer(
         &mut self,
+        inbox: &Inbox,
         receiving: Receiving,
         text: &str,
         piped: Option<PipedText>,
     ) -> Result<String, String> {
+        if inbox.interrupted() {
+            self.interrupted = true;
+            return Err(STOPPED.into());
+        }
         if self.follow.is_busy() {
             return Err(format!(
                 "the session is still working or has a prompt waiting; finish that first with\n{}",
                 self.resume_command()
             ));
         }
-        let inbox = read_daemon(receiving)
+        inbox
+            .read(receiving)
             .map_err(|error| format!("could not read from the daemon: {error}"))?;
         self.submit(text, piped)?;
-        let ended = self.settled(&inbox)?;
-        let taken_over = matches!(self.ownership.standing(), Standing::TakenOver { .. });
-        match ended {
-            Answer::Finished => {}
-            Answer::Cancelled => return Err("the prompt was cancelled".into()),
-            Answer::Failed(reason) if taken_over => {
+        let ended = self.settled(inbox)?;
+        match (ended, self.ownership.standing()) {
+            (Answer::Failed(reason), Standing::TakenOver { .. }) => {
                 return Err(format!("{reason}\n{}", self.resume_command()));
             }
-            Answer::Failed(reason) => return Err(reason),
+            (Answer::Failed(reason), _) => return Err(reason),
+            (Answer::Cancelled, _) => return Err("the prompt was cancelled".into()),
+            (Answer::Finished, Standing::TakenOver { prompt_taken_up }) => {
+                return Err(self.taken_over(prompt_taken_up));
+            }
+            (Answer::Finished, _) => {}
+        }
+        if self.interrupted {
+            return Err(STOPPED.into());
         }
         let answer = answer(self.root()).ok_or(NO_ANSWER)?;
         for line in leftover(self.follow.replicas(), &mut self.printed) {
@@ -140,7 +170,7 @@ impl<E: Write> Run<E> {
 
     fn submit(&mut self, text: &str, piped: Option<PipedText>) -> Result<(), String> {
         let id = RequestId::new_v4();
-        self.unanswered = Some(id);
+        self.submission = Submission::Unanswered(id);
         self.follow.begin(id, text);
         let submission_id = SubmissionId::new_v4();
         let text = text.to_owned();
@@ -160,28 +190,41 @@ impl<E: Write> Run<E> {
     }
 
     /// Takes what the Daemon sends until the prompt has ended.
-    fn settled(&mut self, inbox: &Receiver<Inbound>) -> Result<Answer, String> {
+    fn settled(&mut self, inbox: &Inbox) -> Result<Answer, String> {
         // When a prompt that waits for a reason gives up: messages that change nothing do not
         // push it back.
         let mut deadline: Option<Instant> = None;
         loop {
+            if let Submission::Accepted(last) = self.submission
+                && self.follow.replicas().seq() >= last
+                && self.follow.ours().is_empty()
+            {
+                self.follow.prompts().unreached(MISSING);
+            }
             let older = self.ownership.older_subagents();
             let ended = self
                 .follow
                 .settle(|replicas| replicas.subagents_unfinished_besides(older))
                 .pop();
-            if let Standing::TakenOver { prompt_taken_up } = self.ownership.standing()
-                && self.unanswered.is_none()
-            {
-                return Err(self.taken_over(prompt_taken_up));
-            }
             if let Some((_, answer)) = ended {
                 return Ok(answer);
             }
-            let inbound = if self.follow.prompts().awaiting_reason() {
+            if self.attaching.is_none() {
+                self.follow_cancel()?;
+            }
+            if let Standing::TakenOver { prompt_taken_up } = self.ownership.standing()
+                && matches!(self.submission, Submission::Accepted(_))
+                && !self.cancelling()
+            {
+                return Err(self.taken_over(prompt_taken_up));
+            }
+            let input = if self.follow.prompts().awaiting_reason() {
                 let at = *deadline.get_or_insert_with(|| Instant::now() + REASON_GRACE);
-                match inbox.recv_timeout(at.saturating_duration_since(Instant::now())) {
-                    Ok(inbound) => inbound,
+                match inbox
+                    .inputs
+                    .recv_timeout(at.saturating_duration_since(Instant::now()))
+                {
+                    Ok(input) => input,
                     Err(RecvTimeoutError::Timeout) => {
                         deadline = None;
                         self.follow.prompts().quiet();
@@ -191,29 +234,50 @@ impl<E: Write> Run<E> {
                 }
             } else {
                 deadline = None;
-                inbox.recv().map_err(|_| LOST)?
+                inbox.inputs.recv().map_err(|_| LOST)?
             };
-            self.receive(inbound)?;
+            match input {
+                Input::Daemon(inbound) => self.receive(*inbound)?,
+                Input::Interrupt => self.interrupt()?,
+            }
         }
     }
 
     fn receive(&mut self, inbound: Inbound) -> Result<(), String> {
         match inbound {
+            Inbound::Message(ServerMessage::SessionUpdate { .. }) if self.attaching.is_some() => {}
             Inbound::Message(ServerMessage::SessionUpdate { session_id, update }) => {
-                let changed = self
-                    .follow
-                    .apply(session_id, update)
-                    .map_err(|gap| gap.to_string())?;
-                if changed {
-                    self.changed()?;
+                match self.follow.apply(session_id, update) {
+                    Ok(true) => self.changed()?,
+                    Ok(false) => {}
+                    Err(gap @ Gap::Closed) => return Err(gap.to_string()),
+                    Err(gap @ (Gap::Lagged | Gap::Fold(_))) => {
+                        tracing::warn!(%gap, "asking the daemon for a snapshot");
+                        self.attach()?;
+                    }
                 }
+            }
+            Inbound::Message(ServerMessage::Result { id, result })
+                if self.attaching == Some(id) =>
+            {
+                let ServerResult::Snapshot(snapshot) = result else {
+                    return Err("the daemon answered attach with something else".into());
+                };
+                self.attaching = None;
+                self.follow.resnapshot(*snapshot);
+                self.changed()?;
             }
             Inbound::Message(ServerMessage::Result {
                 id,
                 result: ServerResult::Reply(reply),
             }) => {
-                if self.unanswered == Some(id) && matches!(reply, Reply::Accepted { .. }) {
-                    self.unanswered = None;
+                if let Reply::Accepted { seqs, .. } = &reply
+                    && matches!(self.submission, Submission::Unanswered(sent) if sent == id)
+                {
+                    self.submission = Submission::Accepted(*seqs.end());
+                }
+                if let Some(cancel) = self.cancel.as_mut() {
+                    cancel.replied(id, &reply);
                 }
                 self.follow.prompts().replied(id, &reply);
             }
@@ -225,13 +289,13 @@ impl<E: Write> Run<E> {
                     RpcError::InvalidParams(_) if self.piped => PIPED_UNSUPPORTED.to_owned(),
                     error => error.to_string(),
                 };
-                self.follow.prompts().refused(id, reason);
+                self.refused(id, reason)?;
             }
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");
                 if let Some(id) = fault.id {
-                    self.follow.prompts().refused(id, fault.to_string());
+                    self.refused(id, fault.to_string())?;
                 }
             }
             Inbound::Disconnected(error) => {
@@ -242,13 +306,37 @@ impl<E: Write> Run<E> {
         Ok(())
     }
 
+    /// The Daemon could not take call `id`, which the run cannot go on without when it is an attach
+    /// or a Cancel.
+    fn refused(&mut self, id: RequestId, reason: String) -> Result<(), String> {
+        let cancel = self.cancel.as_ref().map(Cancel::id);
+        if self.attaching == Some(id) || cancel == Some(id) {
+            return Err(reason);
+        }
+        self.follow.prompts().refused(id, reason);
+        Ok(())
+    }
+
+    /// Asks for a fresh Snapshot, on the same connection.
+    fn attach(&mut self) -> Result<(), String> {
+        let id = RequestId::new_v4();
+        self.attaching = Some(id);
+        let call = ClientCall::Attach(AttachParams {
+            plan_reviews: false,
+            session_id: self.root().id(),
+        });
+        self.sending
+            .send(&ClientMessage { id, call })
+            .map_err(|_| LOST.into())
+    }
+
     /// The Sessions changed: says what is new, acknowledges the Pending Restorations that hold only
     /// this run's input, which no TUI would show, and decides what waits for a person. Whose work
     /// it is comes first, so that someone else's is left alone.
     fn changed(&mut self) -> Result<(), String> {
         let prompt = self.follow.ours().iter().next().map(|key| key.turn);
         self.ownership.update(self.follow.replicas(), prompt);
-        if let Standing::TakenOver { .. } = self.ownership.standing() {
+        if self.is_taken_over() {
             return Ok(());
         }
         for line in activity(self.follow.replicas(), &mut self.printed) {
@@ -265,7 +353,8 @@ impl<E: Write> Run<E> {
             }
         }
         if self.ownership.standing() == Standing::Ours {
-            if self.root().plan_review().is_some() {
+            // A Cancel on its way dismisses the review.
+            if self.root().plan_review().is_some() && !self.interrupted {
                 return Err(format!(
                     "a plan waits for review; answer it with\n{}",
                     self.resume_command()
@@ -278,31 +367,7 @@ impl<E: Write> Run<E> {
 
     /// Denies the calls and declines the questions of this run that wait for a person.
     fn decide(&mut self) {
-        let waiting = self.follow.replicas().waiting();
-        let mut decisions: Vec<(ItemId, RequestParams)> = Vec::new();
-        for (session, tool, _) in waiting.approvals() {
-            if !self.ownership.older_subagents().contains(&session.id()) {
-                let action = Action::ToolApproval {
-                    tool_item_id: tool.id(),
-                    decision: Decision::Deny {
-                        note: ApprovalNote::parse(NOBODY).ok(),
-                    },
-                };
-                let session_id = session.id();
-                decisions.push((tool.id(), RequestParams { session_id, action }));
-            }
-        }
-        let session_id = self.root().id();
-        for (tool_item_id, _) in waiting.questions() {
-            let action = Action::QuestionResponse(QuestionResponse {
-                id: QuestionId {
-                    session_id,
-                    tool_item_id,
-                },
-                reply: QuestionReply::Declined {},
-            });
-            decisions.push((tool_item_id, RequestParams { session_id, action }));
-        }
+        let decisions = decisions(self.follow.replicas(), self.ownership.older_subagents());
         // One that a Review took over and handed back waits anew.
         self.decided
             .retain(|item| decisions.iter().any(|(waits, _)| waits == item));
@@ -317,15 +382,17 @@ impl<E: Write> Run<E> {
 
     /// Why a run whose root works for someone else fails.
     fn taken_over(&self, prompt_taken_up: bool) -> String {
-        let prompt = if prompt_taken_up {
-            ""
+        let work = "other work started in this session; it was left running";
+        let resume = self.resume_command();
+        if prompt_taken_up {
+            format!("{work}\n{resume}")
         } else {
-            "the prompt may still run there, so do not send it again\n"
-        };
-        format!(
-            "other work started in this session; it was left running\n{prompt}{}",
-            self.resume_command()
-        )
+            format!("{work}\n{MAY_STILL_RUN}\n{resume}")
+        }
+    }
+
+    fn is_taken_over(&self) -> bool {
+        matches!(self.ownership.standing(), Standing::TakenOver { .. })
     }
 
     fn send(&self, id: RequestId, action: Action) -> io::Result<()> {
@@ -353,35 +420,4 @@ impl<E: Write> Run<E> {
     fn resume_command(&self) -> String {
         format!("miso --resume {}", self.root().id())
     }
-}
-
-fn print_answer(mut stdout: impl Write, is_terminal: bool, answer: &str) -> Result<(), String> {
-    let written = if is_terminal {
-        // The sanitizer turns tabs into spaces, so it is given what lies between them.
-        let lines: Vec<_> = answer.split('\t').map(sanitize_terminal_text).collect();
-        let answer = lines.join("\t");
-        // The resume line must not join the answer's last line on the terminal.
-        let end = if answer.ends_with('\n') { "" } else { "\n" };
-        write!(stdout, "{answer}{end}")
-    } else {
-        stdout.write_all(answer.as_bytes())
-    };
-    written
-        .and_then(|()| stdout.flush())
-        .map_err(|error| format!("could not write the answer: {error}"))
-}
-
-/// Feeds what the Daemon sends to one channel, where a wait can have a deadline.
-fn read_daemon(mut receiving: Receiving) -> io::Result<Receiver<Inbound>> {
-    let (feed, inbox) = mpsc::channel();
-    thread::Builder::new()
-        .name("miso-print-reader".into())
-        .spawn(move || {
-            while let Some(inbound) = receiving.recv() {
-                if feed.send(inbound).is_err() {
-                    break;
-                }
-            }
-        })?;
-    Ok(inbox)
 }

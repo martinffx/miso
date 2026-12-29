@@ -137,7 +137,7 @@ impl Replicas {
     }
 
     /// The last line of the root that was folded.
-    pub(crate) fn seq(&self) -> Seq {
+    pub fn seq(&self) -> Seq {
         self.root.seq()
     }
 
