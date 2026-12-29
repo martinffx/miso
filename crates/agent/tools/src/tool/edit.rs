@@ -1,3 +1,4 @@
+use super::diff::file_diff;
 use crate::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
     ToolScope, WorkspaceResolver,
@@ -118,7 +119,6 @@ impl Tool for EditTool {
                 source_bytes,
                 result_bytes,
             )
-            .map(ToolOutput::from)
         })
         .await
         .map_err(|error| ToolError::failure("io", error.to_string()))?
@@ -139,6 +139,7 @@ pub(crate) fn edit_file(
         limits.edit_source_bytes.get(),
         limits.edit_result_bytes.get(),
     )
+    .map(|output| output.text)
 }
 
 pub(crate) fn edit_file_with_cancellation(
@@ -147,7 +148,7 @@ pub(crate) fn edit_file_with_cancellation(
     cancellation: &ToolCancellation,
     max_source_bytes: usize,
     max_result_bytes: usize,
-) -> Result<String, ToolFailure> {
+) -> Result<ToolOutput, ToolFailure> {
     cancellation.check()?;
     let target = path.execution_path();
     let metadata = fs::metadata(target).map_err(|error| match error.kind() {
@@ -194,12 +195,12 @@ pub(crate) fn edit_file_with_cancellation(
         .map_err(|_| ToolFailure::Io)?;
     persist_if_unchanged(temporary, target, &source, cancellation, max_source_bytes)?;
 
-    Ok(format!(
+    Ok(file_diff(text, &replacement).into_output(format!(
         "Edited {} ({} replacement{}).",
         path.relative_path().display(),
         replacement_count,
         if replacement_count == 1 { "" } else { "s" }
-    ))
+    )))
 }
 
 fn replacement_len(
@@ -265,6 +266,7 @@ mod tests {
         Tool, ToolCancellation, ToolContext, ToolError, ToolFailure, WorkspaceResolver,
     };
     use miso_core::config::ToolLimits;
+    use miso_core::tool::{FileDiff, ToolOutput};
     use serde_json::json;
     use std::fs;
     use tempfile::tempdir;
@@ -292,6 +294,30 @@ mod tests {
             fs::read_to_string(workspace.path().join("file.txt")).unwrap(),
             "one four three"
         );
+    }
+
+    #[tokio::test]
+    async fn the_result_carries_a_diff_with_a_hunk_per_distant_change() {
+        let workspace = tempdir().unwrap();
+        let line = |n: usize| {
+            if n % 20 == 5 {
+                "old\n".into()
+            } else {
+                format!("{n}\n")
+            }
+        };
+        let source: String = (1..=30).map(line).collect();
+        fs::write(workspace.path().join("file.txt"), source).unwrap();
+
+        let arguments = json!(edit("file.txt", "old", "new", true));
+        let output = call(workspace.path(), arguments).await.unwrap();
+
+        assert_eq!(
+            FileDiff::from_output(&output).unwrap().diff,
+            "@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-old\n+new\n 6\n 7\n 8\n\
+             @@ -22,7 +22,7 @@\n 22\n 23\n 24\n-old\n+new\n 26\n 27\n 28"
+        );
+        assert_eq!(output.model_content(), "Edited file.txt (2 replacements).");
     }
 
     #[test]
@@ -441,14 +467,17 @@ mod tests {
         assert_eq!(fs::read_to_string(path).unwrap(), "x");
     }
 
-    async fn call(root: &std::path::Path, arguments: serde_json::Value) -> Result<(), ToolError> {
+    async fn call(
+        root: &std::path::Path,
+        arguments: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
         let tool = EditTool::new(root, &ToolLimits::default()).unwrap();
         let (context, mut runtime) = ToolContext::channel(uuid::Uuid::new_v4());
         let task = tokio::spawn(async move { tool.execute(arguments, context).await });
         if let Some(gate) = runtime.requests.recv().await {
             gate.decision.send(Ok(())).unwrap();
         }
-        task.await.unwrap().map(|_| ())
+        task.await.unwrap()
     }
 
     fn args(path: &str) -> serde_json::Value {

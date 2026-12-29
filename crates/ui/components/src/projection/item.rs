@@ -8,6 +8,7 @@ use super::runs::{SKILL_TITLE_PREFIX, mark_runs};
 use super::tool_input::{QuestionPayload, SkillFields, ToolHeader};
 use crate::text::sanitize_terminal_text;
 use miso_core::shell::{ShellOutputChunk, ShellResult};
+use miso_core::tool::FileDiff;
 use miso_core::types::{
     DelegatedMessageStatus, DelegatedMessageTurn, Item, ItemId, MessageContent,
     ReasoningItemStatus, ToolItemStatus, ToolKind, UserTurn, UserTurnStatus,
@@ -314,15 +315,21 @@ fn tool_card_block(
         Some(payload) => Some(ToolHeader::question(payload)),
         None => ToolHeader::from_tool(tool),
     };
+    let file_diff = matches!(tool_kind, ToolKind::Edit | ToolKind::Write)
+        .then(|| file_diff_body(tool))
+        .flatten();
+    let has_file_diff = file_diff.is_some();
+    // The header names the path and the output's line numbers show the range.
+    let completed_read = tool_kind == ToolKind::Read && tool.status() == ToolItemStatus::Completed;
     let mut body = Vec::new();
-    if let Some(question) = question {
-        body = question;
+    if let Some(shown) = question.or(file_diff) {
+        body = shown;
     } else if tool_kind == ToolKind::Shell {
         // A running call shows its tail instead, and a call the user made is one line once done.
         if marker == CardMarker::Item {
             body = shell_body(tool);
         }
-    } else if tool_kind != ToolKind::Todo && !tool.input().is_empty() {
+    } else if tool_kind != ToolKind::Todo && !completed_read && !tool.input().is_empty() {
         body.push(RenderedContentBlock::Pre(pre_block(
             tool.input(),
             classify_diff_lines,
@@ -345,6 +352,7 @@ fn tool_card_block(
         body.push(RenderedContentBlock::Pre(pre_block(&text, false)));
     }
     if !specialized_question
+        && !has_file_diff
         && tool_kind != ToolKind::Shell
         && tool_kind != ToolKind::Todo
         && let Some(output) = tool.model_output().filter(|output| !output.is_empty())
@@ -450,6 +458,17 @@ pub(super) fn question_body(
     Some(vec![RenderedContentBlock::Paragraph(ParagraphBlock {
         text: lines.join("\n"),
     })])
+}
+
+/// A finished file change: its result text, then what changed. `None` without a stored diff.
+fn file_diff_body(tool: &miso_core::types::ToolItem) -> Option<Vec<RenderedContentBlock>> {
+    let FileDiff { diff } = FileDiff::from_output(tool.result()?.output()?)?;
+    let text = tool.model_output().unwrap_or_default();
+    let mut body = vec![RenderedContentBlock::Pre(pre_block(&text, false))];
+    if !diff.is_empty() {
+        body.push(RenderedContentBlock::Diff(pre_block(&diff, true)));
+    }
+    Some(body)
 }
 
 /// What a finished model shell call shows under its header: why it ended, when not plainly.

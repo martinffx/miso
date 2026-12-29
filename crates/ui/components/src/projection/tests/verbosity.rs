@@ -271,3 +271,29 @@ fn normal_shows_a_shell_error_and_only_the_header_on_success() {
     )]);
     assert_eq!(texts(&done, Verbosity::Normal).len(), 1);
 }
+
+#[test]
+fn an_open_read_shows_the_lines_it_read_without_its_input() {
+    let input = r#"{"path":"a.rs"}"#;
+    let output = "1: a\n2: b\n3: c\n4: d\n5: e\n6: f";
+    let done = session_with(vec![tool("read", input, ToolItemStatus::Completed, output)]);
+    let lines: Vec<_> = texts(&done, Verbosity::Verbose)
+        .iter()
+        .map(|line| line.trim_end().to_string())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "⏺ read(a.rs)",
+            "  - 1: a",
+            "    2: b",
+            "    3: c",
+            "    4: d",
+            "    5: e",
+            "    ... 1 lines hidden",
+        ]
+    );
+
+    let failed = session_with(vec![tool("read", input, ToolItemStatus::Failed, "gone")]);
+    assert!(texts(&failed, Verbosity::Verbose)[1].contains(input));
+}

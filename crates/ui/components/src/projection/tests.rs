@@ -122,6 +122,7 @@ fn line_background(line: &Line<'static>) -> Option<ratatui::style::Color> {
 }
 
 mod delegated_messages;
+mod file_diffs;
 mod header_key_arguments;
 mod item_cards_and_blocks;
 mod logical_lines;

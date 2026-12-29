@@ -287,6 +287,10 @@ _Avoid_: Stopped server, failed server.
 The user's request to close one MCP Server and start it again with the definition the root holds. It affects that root only, and takes effect between turns.
 _Avoid_: Restart (the Daemon's), retry.
 
+**File Diff**:
+What one `edit` or `write` call changed in its file, recorded with the call's result when it ran. The user sees it and the model does not. A call that failed, or that replaced text Miso could not compare, has none.
+_Avoid_: Patch, git diff.
+
 **MCP Tool**:
 One tool an MCP Server offers, run as a Miso tool named `mcp__<server>__<tool>`. The model sees the cleaned name, while calls, approvals and MCP Rules use the server's own. Eligible in Plan Mode only when the server marks it read-only, a claim that never affects approval. Its description and results come from the server and are bounded before the model sees them.
 _Avoid_: Plugin tool, remote tool.

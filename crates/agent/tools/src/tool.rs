@@ -1,5 +1,6 @@
 mod catalog;
 pub(crate) use miso_core::tool::{context, protocol};
+mod diff;
 mod edit;
 mod read;
 mod scheduler;

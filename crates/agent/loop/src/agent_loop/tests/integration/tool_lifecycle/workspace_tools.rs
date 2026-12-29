@@ -120,6 +120,15 @@ async fn complete_tool_loop_reads_writes_and_edits_in_an_isolated_workspace() {
             .all(|tool| tool.status() == ToolItemStatus::Completed)
     );
     assert_eq!(tools[0].output(), Some("1: original"));
+    let stored = store.read(session.id()).unwrap().session;
+    let stored_edit = provider_tool_items(&stored.turns()[1])[2]
+        .result()
+        .and_then(|result| miso_core::tool::FileDiff::from_output(result.output()?));
+    assert_eq!(
+        stored_edit.unwrap().diff,
+        "@@ -1 +1 @@\n-before\n+after",
+        "the Session Log keeps what the edit changed"
+    );
     assert_eq!(tools[3].status(), ToolItemStatus::Failed);
     assert_eq!(tools[3].result().unwrap().code(), Some("outside_workspace"));
     assert!(matches!(
