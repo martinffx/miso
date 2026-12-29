@@ -42,6 +42,7 @@ miso-acp = { path = "crates/daemon/acp" }
 miso-client = { path = "crates/daemon/client" }
 miso-core = { path = "crates/core" }
 miso-daemon = { path = "crates/daemon/server" }
+miso-print = { path = "crates/daemon/print" }
 miso-provider-http = { path = "crates/provider/http" }
 miso-session = { path = "crates/agent/session" }
 miso-tools = { path = "crates/agent/tools" }

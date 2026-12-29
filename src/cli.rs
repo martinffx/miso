@@ -1,4 +1,5 @@
 use clap::{ArgGroup, Parser, Subcommand};
+use miso_client::OpenStart;
 use miso_core::config::{ProviderId, ProviderKind, ProviderTable};
 use miso_core::view_state::Verbosity;
 use std::ffi::OsString;
@@ -12,6 +13,14 @@ pub struct LaunchOptions {
     pub verbosity: Option<Verbosity>,
 }
 
+/// One prompt answered without the TUI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrintOptions {
+    pub prompt: String,
+    pub start: OpenStart,
+    pub yolo: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Run(LaunchOptions),
@@ -20,6 +29,7 @@ pub enum Command {
         id: Uuid,
         options: LaunchOptions,
     },
+    Print(PrintOptions),
     AuthOpenAi,
     AuthOpenRouter,
     AuthLogout(ProviderId),
@@ -38,6 +48,14 @@ pub enum Command {
         .multiple(false)
 ))]
 struct Cli {
+    /// Answer PROMPT without the TUI and print the answer. Piped input is sent with it.
+    #[arg(
+        short = 'p',
+        long = "print",
+        value_name = "PROMPT",
+        conflicts_with = "verbosity"
+    )]
+    print: Option<String>,
     #[arg(short = 'c', long = "continue")]
     continue_session: bool,
     #[arg(
@@ -139,6 +157,15 @@ where
         },
     };
     Ok(match cli.command {
+        None if let Some(prompt) = cli.print => Command::Print(PrintOptions {
+            prompt,
+            start: match cli.resume_session {
+                Some(id) => OpenStart::Resume { id },
+                None if cli.continue_session => OpenStart::Continue,
+                None => OpenStart::New,
+            },
+            yolo: cli.yolo,
+        }),
         None if let Some(id) = cli.resume_session => Command::Resume { id, options },
         None if cli.continue_session => Command::Continue(options),
         None => Command::Run(options),
@@ -357,6 +384,53 @@ mod tests {
             assert!(parse_from(args).is_err(), "{args:?}");
         }
     }
+
+    #[test]
+    fn print_parses_alone_and_with_yolo_and_continue_or_resume() {
+        let id = Uuid::new_v4();
+        let resume = id.to_string();
+        for (start_args, start) in [
+            (&[][..], OpenStart::New),
+            (&["--continue"], OpenStart::Continue),
+            (&["--resume", &resume], OpenStart::Resume { id }),
+        ] {
+            for yolo in [false, true] {
+                for flag in ["-p", "--print"] {
+                    let mut args = vec!["miso", flag, "solve pi"];
+                    args.extend(start_args);
+                    args.extend(yolo.then_some("--yolo"));
+                    assert_eq!(
+                        parse_from(&args).unwrap(),
+                        Command::Print(PrintOptions {
+                            prompt: "solve pi".into(),
+                            start: start.clone(),
+                            yolo,
+                        }),
+                        "{args:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn print_needs_a_prompt_and_conflicts_with_subcommands_and_tui_flags() {
+        for args in [
+            &["miso", "-p"][..],
+            &["miso", "-p", "--yolo"],
+            &["miso", "-p", "hi", "daemon"],
+            &["miso", "daemon", "-p", "hi"],
+            &["miso", "-p", "hi", "acp"],
+            &["miso", "-p", "hi", "auth", "openai"],
+            &["miso", "-p", "hi", "--quiet"],
+            &["miso", "--verbose", "-p", "hi"],
+            &["miso", "-p", "hi", "--continue", "--resume", RESUME_ID],
+        ] {
+            assert!(parse_from(args).is_err(), "{args:?}");
+        }
+    }
+
+    const RESUME_ID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
     #[test]
     fn verbosity_flags_apply_to_each_interactive_launch_with_or_without_yolo() {
