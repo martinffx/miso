@@ -1,7 +1,8 @@
 //! The smallest scripted Daemon a run needs: it greets the Client, hands it one Session, then does
 //! what the test says. Every wait has a deadline.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
+use std::ops::RangeInclusive;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -9,8 +10,9 @@ use std::thread;
 use std::time::Duration;
 
 use miso_client::{
-    ChildSnapshot, Client, ClientCall, ClientMessage, HelloResult, Incoming, OpenParams, OpenStart,
-    Opened, RpcError, ServerMessage, ServerResult, Snapshot, Update, feed_commit, test_build_id,
+    AttachParams, ChildSnapshot, Client, ClientCall, ClientMessage, HelloResult, Incoming,
+    OpenParams, OpenStart, Opened, RpcError, ServerMessage, ServerResult, Snapshot, Update,
+    feed_commit, test_build_id,
 };
 use miso_core::project::SessionOrigin;
 use miso_core::protocol::{Action, AgentError, Decision, Outcome, Reply, RequestId};
@@ -25,7 +27,7 @@ use miso_core::types::{
 };
 use serde_json::Value;
 
-use crate::{Ended, Output, run};
+use crate::{Ended, Inbox, Interrupter, Output, run};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -37,11 +39,45 @@ pub(super) struct Result {
 }
 
 /// A run on a thread of its own.
-pub(super) struct Running(mpsc::Receiver<Result>);
+pub(super) struct Running {
+    result: mpsc::Receiver<Result>,
+    interrupter: Interrupter,
+}
 
 impl Running {
     pub(super) fn result(self) -> Result {
-        self.0.recv_timeout(WAIT).expect("the run ended")
+        self.result.recv_timeout(WAIT).expect("the run ended")
+    }
+
+    /// The user presses Ctrl-C.
+    pub(super) fn interrupt(&self) {
+        self.interrupter.interrupt();
+    }
+
+    /// Checks that the run does not end yet.
+    pub(super) fn goes_on(&self) {
+        let ended = self.result.recv_timeout(Duration::from_millis(50));
+        assert!(ended.is_err(), "the run ended too early");
+    }
+}
+
+/// A stdout that keeps what is written, or refuses it.
+#[derive(Default)]
+struct Stdout {
+    written: Vec<u8>,
+    error: Option<io::ErrorKind>,
+}
+
+impl Write for Stdout {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self.error {
+            Some(error) => Err(error.into()),
+            None => self.written.write(bytes),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -50,6 +86,9 @@ impl Running {
 pub(super) struct Launch {
     pub(super) piped: Option<PipedText>,
     pub(super) stdout_is_terminal: bool,
+    pub(super) stdout_error: Option<io::ErrorKind>,
+    /// Ctrl-C was pressed before the run began.
+    pub(super) interrupted_before: bool,
 }
 
 pub(super) struct Daemon {
@@ -57,6 +96,8 @@ pub(super) struct Daemon {
     seq: Seq,
     lines: BufReader<UnixStream>,
     stream: UnixStream,
+    /// The Client gets no updates, until it has a fresh Snapshot.
+    lagged: bool,
 }
 
 /// Runs the prompt "go" on `session`, up to the point where the Client has its Snapshot.
@@ -68,6 +109,10 @@ pub(super) fn launch(
     let (stream, client) = UnixStream::pair().unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
     let (done, result) = mpsc::channel();
+    let (interrupter, inbox) = Inbox::new();
+    if launch.interrupted_before {
+        interrupter.interrupt();
+    }
     thread::spawn(move || {
         let open = OpenParams {
             start: OpenStart::New,
@@ -75,11 +120,16 @@ pub(super) fn launch(
             env: Default::default(),
         };
         let seated = Client::open_session_on_stream(client, &test_build_id(), &open).unwrap();
-        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let mut stdout = Stdout {
+            error: launch.stdout_error,
+            ..Stdout::default()
+        };
+        let mut stderr = Vec::new();
         let ended = run(
             seated,
             "go",
             launch.piped,
+            &inbox,
             Output {
                 stdout: &mut stdout,
                 stdout_is_terminal: launch.stdout_is_terminal,
@@ -88,7 +138,7 @@ pub(super) fn launch(
         );
         let _ = done.send(Result {
             ended,
-            stdout: String::from_utf8(stdout).unwrap(),
+            stdout: String::from_utf8(stdout.written).unwrap(),
             stderr: String::from_utf8(stderr).unwrap(),
         });
     });
@@ -97,9 +147,14 @@ pub(super) fn launch(
         seq: 0,
         lines: BufReader::new(stream.try_clone().unwrap()),
         stream,
+        lagged: false,
     };
     daemon.seat(children);
-    (daemon, Running(result))
+    let running = Running {
+        result,
+        interrupter,
+    };
+    (daemon, running)
 }
 
 impl Daemon {
@@ -121,10 +176,51 @@ impl Daemon {
                 catalogs: Box::default(),
             }),
         );
+        self.serve_attach(children);
+    }
+
+    /// The Client attaches to the root; the id of its call.
+    pub(super) fn next_attach(&mut self) -> RequestId {
         let attach = self.next_call().expect("the Client attaches");
-        assert!(matches!(attach.call, ClientCall::Attach(_)));
+        assert_eq!(
+            attach.call,
+            ClientCall::Attach(AttachParams {
+                plan_reviews: false,
+                session_id: self.session.id(),
+            })
+        );
+        attach.id
+    }
+
+    /// The Client attaches, and gets the Sessions as they are now.
+    pub(super) fn serve_attach(&mut self, children: Vec<ChildSnapshot>) {
+        let id = self.next_attach();
         let snapshot = Snapshot::of(self.seq, self.session.clone(), children);
-        self.answer(attach.id, ServerResult::Snapshot(Box::new(snapshot)));
+        self.answer(id, ServerResult::Snapshot(Box::new(snapshot)));
+        self.lagged = false;
+    }
+
+    /// The Client fell behind: it is told, and gets no more updates until it attaches again.
+    pub(super) fn lag(&mut self) {
+        self.update_of(&self.session.clone(), Update::Lagged);
+        self.lagged = true;
+    }
+
+    /// What `steps` commit never reaches the Client, which is not told.
+    pub(super) fn miss(&mut self, steps: impl FnOnce(&mut Self)) {
+        self.lagged = true;
+        steps(self);
+        self.lagged = false;
+    }
+
+    /// Ends the connection from the Daemon's side; what the Client sent can still be read.
+    pub(super) fn hang_up(&mut self) {
+        self.stream.shutdown(std::net::Shutdown::Write).unwrap();
+    }
+
+    /// The last line the root wrote.
+    pub(super) fn seq(&self) -> Seq {
+        self.seq
     }
 
     pub(super) fn session(&self) -> &Session {
@@ -176,6 +272,9 @@ impl Daemon {
     }
 
     pub(super) fn update_of(&mut self, session: &Session, update: Update) {
+        if self.lagged {
+            return;
+        }
         self.send(&ServerMessage::SessionUpdate {
             session_id: session.id(),
             update,
@@ -197,14 +296,30 @@ impl Daemon {
 
     /// Accepts submission `id` and queues its User Turn.
     pub(super) fn accept(&mut self, id: RequestId) -> TurnId {
-        self.answer(
+        let line = self.seq + 1;
+        self.reply(
             id,
-            ServerResult::Reply(Reply::Accepted {
-                seqs: 1..=1,
+            Reply::Accepted {
+                seqs: line..=line,
                 outcome: Some(Outcome::UserTurn),
-            }),
+            },
         );
         self.type_in(id, "go")
+    }
+
+    pub(super) fn reply(&mut self, id: RequestId, reply: Reply) {
+        self.answer(id, ServerResult::Reply(reply));
+    }
+
+    /// Accepts request `id`, which committed `seqs`.
+    pub(super) fn accept_lines(&mut self, id: RequestId, seqs: RangeInclusive<Seq>) {
+        let outcome = None;
+        self.reply(id, Reply::Accepted { seqs, outcome });
+    }
+
+    /// Accepts request `id`, which committed every line after `seq`.
+    pub(super) fn accept_from(&mut self, id: RequestId, seq: Seq) {
+        self.accept_lines(id, seq + 1..=self.seq);
     }
 
     /// Queues the User Turn that request `id` typed, and makes it Ready.
@@ -272,13 +387,7 @@ impl Daemon {
             panic!("not a denial with a note: {:?}", request.action);
         };
         assert_eq!(tool_item_id, call);
-        self.answer(
-            message.id,
-            ServerResult::Reply(Reply::Accepted {
-                seqs: 1..=1,
-                outcome: None,
-            }),
-        );
+        self.accept_lines(message.id, 1..=1);
         String::from(note)
     }
 
@@ -444,6 +553,17 @@ pub(super) fn start_reply(draft: &mut SessionDraft) {
 pub(super) struct Child {
     pub(super) session: Session,
     seq: Seq,
+}
+
+impl Child {
+    pub(super) fn snapshot(&self) -> ChildSnapshot {
+        ChildSnapshot {
+            session_id: self.session.id(),
+            seq: self.seq,
+            session: self.session.clone(),
+            live: Vec::new(),
+        }
+    }
 }
 
 /// A response that ends with a call of `command`, which waits for approval.

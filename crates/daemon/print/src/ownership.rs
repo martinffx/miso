@@ -10,7 +10,7 @@ use miso_client::{Replicas, Work};
 use miso_core::types::{ResultDeliveryState, Session, Turn, TurnId, UserTurnStatus};
 
 /// `miso-core` names no type for a Session's id, which is a UUID like a turn's.
-type SessionId = TurnId;
+pub(crate) type SessionId = TurnId;
 
 /// Where this run's prompt stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,10 +71,13 @@ impl Ownership {
             .filter(|child| matches!(child.work, Work::Running))
             .map(|child| child.id)
             .collect();
-        // One that ended and runs again has a new Assignment, which came after the prompt.
-        self.older = match self.standing {
-            Standing::Queued => running,
-            _ => &self.older & &running,
+        // At take-up only those seen before it are older: a fresh Snapshot can show the prompt taken
+        // up together with the Subagents it started. One that ended and runs again has a new
+        // Assignment, which came after the prompt.
+        self.older = if prompt_taken_up {
+            &self.older & &running
+        } else {
+            running
         };
         let last = assistants(root).next();
         if last != self.last {
