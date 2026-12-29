@@ -6,6 +6,7 @@ use miso_client::SandboxStatus;
 use miso_core::config::{ModelNames, ProviderTable};
 use miso_core::prompt::ModeCatalogEntry;
 pub use miso_core::shell_permissions::PermissionsOverview;
+use miso_core::view_state::CursorStyle;
 use miso_core::view_state::Verbosity;
 use miso_ui_store::ui::DisplayMode;
 
@@ -15,6 +16,7 @@ pub struct StartupSelectionMetadata {
     pub display_mode: DisplayMode,
     /// Applied once, before the first frame.
     pub verbosity: Verbosity,
+    pub cursor: CursorStyle,
     pub skills: Arc<miso_core::skills::SkillCatalog>,
     /// The built-in and configured Provider Profiles: each profile's mapping and extra models.
     pub provider_table: ProviderTable,
@@ -91,6 +93,7 @@ impl Default for StartupSelectionMetadata {
         Self {
             display_mode: DisplayMode::default(),
             verbosity: Verbosity::default(),
+            cursor: CursorStyle::default(),
             skills: Arc::default(),
             provider_table,
             model_names,

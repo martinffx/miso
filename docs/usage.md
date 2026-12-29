@@ -919,6 +919,8 @@ auto_approval = false            # default for new sessions; requires decision_m
 spinner_verbs = ["Cooking", "Hyperspacing"]  # see below
 fullscreen = true                # false writes to the terminal's scrollback; applies the next time miso starts
 verbosity = "normal"             # quiet | normal | verbose
+cursor = "block"                 # block | bar | underline
+cursor_blink = true              # false keeps the cursor steady
 flush_on_exit = false            # quitting fullscreen prints the transcript to the shell
 
 [permissions]
@@ -1004,6 +1006,11 @@ the next time miso starts.
 [`verbosity`](#how-much-detail-to-show) sets the starting level. It defaults to
 `normal`. In Scrollback Mode, `quiet` displays normal detail.
 
+`cursor` (default `block`) is the shape of the text cursor: `block` fills the cell, `bar` is a
+thin line before the character and `underline` a line under it. `block` and `underline` are in
+the theme's accent colour; `bar` is your terminal's own cursor, in the terminal's cursor colour.
+`cursor_blink` (default `true`) makes it blink.
+
 `flush_on_exit` (default `false`) makes quitting the fullscreen transcript print it
 to the shell, ahead of the [exit summary](#sessions). It is read at quit, so a
 value saved in `/config` during the run counts.
@@ -1083,7 +1090,7 @@ your [MCP servers](#the-mcp-tab); `/mcp` opens the prompt on it.
 
 | Tab | Fields |
 | --- | --- |
-| General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms`, `fullscreen`, `flush_on_exit`, [`verbosity`](#how-much-detail-to-show) |
+| General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms`, `fullscreen`, `flush_on_exit`, [`verbosity`](#how-much-detail-to-show), `cursor`, `cursor_blink` |
 | Model | provider (with its credential status), `model`, `reasoning_effort`, `mode` |
 | Permissions | `[permissions]` `shell` rules and `read_roots` (each with `+ Add` and `Remove`), `auto_approval`, `decision_model`, `[sandbox]` `mode` |
 | Tools | the 24 `[tools.limits]` values |
@@ -1101,7 +1108,7 @@ save fails, the tab shows a `Not saved: ...` banner.
 
 The form shows the saved defaults in `miso.toml`, which can differ from this run
 after `/model`, `/provider`, `/theme` or `/mode`, and from a resumed session. Theme,
-model, mode and reasoning effort apply at once. Max agents, log level, git timeout,
+cursor, model, mode and reasoning effort apply at once. Max agents, log level, git timeout,
 the permission lists and the tool limits apply on restart; the sandbox mode also applies on
 `/clear` or `/reload`, fullscreen and verbosity the next time miso starts, and `flush_on_exit` at quit. A field
 whose environment variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked

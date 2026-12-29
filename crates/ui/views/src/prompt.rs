@@ -14,6 +14,8 @@ use super::text_editor::TextEditor;
 use miso_core::config::ThemeName;
 use miso_core::keymap::Keymap;
 use miso_ui_components::theme::colors;
+use miso_ui_store::ui::{active_theme, cursor_style};
+use miso_ui_store::{Shared, UiStore};
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute};
 
@@ -294,11 +296,16 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         }
     }
 
-    /// Restyles the panel to the `active` theme when its name is not the one it has; a no-op otherwise.
-    pub(crate) fn follow_theme(&mut self, active: ThemeName) {
+    /// Follows the UI Store's theme and text cursor. The panel is restyled only when the theme's
+    /// name is not the one it has.
+    pub(crate) fn follow_style(&mut self, ui: &Shared<UiStore>) {
+        let (active, cursor) = ui
+            .borrow()
+            .select(|ui| (active_theme(ui), cursor_style(ui)));
         if self.theme != active {
             self.set_theme(active);
         }
+        self.editor.set_cursor(cursor);
     }
 
     /// Restyles the panel and its note editor. Drafts are kept.

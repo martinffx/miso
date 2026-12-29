@@ -113,6 +113,58 @@ fn a_cursor_a_frame_showed_is_hidden_by_the_next_without_one() {
     assert_eq!(taken().0, HIDE);
 }
 
+/// Draws `text` with the cursor shown at `at`.
+fn with_cursor(terminal: &mut RealmTerminal<Pipe>, text: &str, at: (u16, u16)) {
+    terminal
+        .draw(|frame| {
+            frame.render_widget(Paragraph::new(text), frame.area());
+            frame.set_cursor_position(at);
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_shown_cursor_that_stays_where_it_was_writes_nothing() {
+    let mut terminal = drawn();
+    with_cursor(&mut terminal, "hello", (1, 1));
+    assert_eq!(taken().0, format!("{SHOW}\x1b[2;2H"));
+
+    with_cursor(&mut terminal, "hello", (1, 1));
+    assert_eq!(taken(), (String::new(), 0));
+
+    with_cursor(&mut terminal, "hello", (2, 1));
+    assert_eq!(taken().0, "\x1b[2;3H", "a move alone");
+}
+
+#[test]
+fn a_changed_frame_hides_a_shown_cursor_while_its_cells_are_written() {
+    let mut terminal = drawn();
+    with_cursor(&mut terminal, "hello", (1, 1));
+    taken();
+
+    with_cursor(&mut terminal, "help!", (1, 1));
+
+    let written = taken().0;
+    assert!(written.starts_with(HIDE), "{written:?}");
+    assert!(written.contains("p!"), "{written:?}");
+    assert!(
+        written.ends_with(&format!("{SHOW}\x1b[2;2H")),
+        "{written:?}"
+    );
+}
+
+#[test]
+fn a_raw_write_between_frames_has_a_shown_cursor_placed_again() {
+    let mut terminal = drawn();
+    with_cursor(&mut terminal, "hello", (1, 1));
+    terminal.write_clipboard("x").unwrap();
+    taken();
+
+    with_cursor(&mut terminal, "hello", (1, 1));
+
+    assert_eq!(taken().0, format!("{SHOW}\x1b[2;2H"));
+}
+
 /// Each of these reaches the terminal without going through a frame.
 #[test]
 fn every_other_operation_forgets_that_the_cursor_is_hidden() {

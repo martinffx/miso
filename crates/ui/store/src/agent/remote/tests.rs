@@ -181,6 +181,7 @@ fn saved(model: &str, effort: Option<Effort>) -> Arc<ConfigState> {
         auto_approval: false,
         fullscreen: miso_core::config::Config::default().fullscreen,
         verbosity: Default::default(),
+        cursor: Default::default(),
         flush_on_exit: false,
         sandbox_mode: Default::default(),
         projects: Default::default(),

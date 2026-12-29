@@ -116,6 +116,8 @@ impl<T: MisoTerminal> Runtime<T> {
         ui.borrow_mut()
             .dispatch(UiAction::Verbosity(opts.selection_metadata.verbosity));
         ui.borrow_mut().dispatch(UiAction::Theme(opts.theme));
+        ui.borrow_mut()
+            .dispatch(UiAction::Cursor(opts.selection_metadata.cursor));
         ui.borrow_mut().dispatch(UiAction::SpinnerVerbs(
             opts.selection_metadata.spinner_verbs.clone(),
         ));

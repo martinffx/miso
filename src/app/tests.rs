@@ -59,13 +59,18 @@ async fn a_signal_quits_the_ui_and_a_second_one_exits_hard() {
 }
 
 #[test]
-fn the_display_mode_is_chosen_from_the_config() {
+fn the_display_mode_and_cursor_are_chosen_from_the_config() {
+    let cursor = miso_core::view_state::CursorStyle {
+        shape: miso_core::view_state::CursorShape::Bar,
+        blink: false,
+    };
     for (fullscreen, mode) in [
         (false, DisplayMode::Scrollback),
         (true, DisplayMode::Fullscreen),
     ] {
         let config = Config {
             fullscreen,
+            cursor,
             ..Config::default()
         };
 
@@ -81,6 +86,7 @@ fn the_display_mode_is_chosen_from_the_config() {
         );
 
         assert_eq!(metadata.display_mode, mode);
+        assert_eq!(metadata.cursor, cursor);
     }
 }
 

@@ -1,15 +1,21 @@
 use super::*;
 use miso_client::Catalogs;
 use miso_core::config::{Config, ConfigState, LoadedConfig};
+use miso_core::view_state::{CursorShape, CursorStyle};
 use miso_ui_store::agent::remote::Reloaded;
-use miso_ui_store::ui::active_theme;
+use miso_ui_store::ui::{active_theme, cursor_style};
 
 #[test]
-fn applying_a_reload_updates_the_ui_theme_and_metadata() {
+fn applying_a_reload_updates_the_ui_theme_cursor_and_metadata() {
     let mut harness = UiHarness::new();
+    let cursor = CursorStyle {
+        shape: CursorShape::Bar,
+        blink: false,
+    };
     let config = Config {
         theme: "dracula".into(),
         mode: "plan".into(),
+        cursor,
         ..Config::default()
     };
     let state = ConfigState::for_test(Default::default(), std::path::Path::new("/cfg/miso.toml"));
@@ -28,8 +34,23 @@ fn applying_a_reload_updates_the_ui_theme_and_metadata() {
         harness.model.ui.borrow().select(active_theme).as_str(),
         "dracula"
     );
+    assert_eq!(harness.model.ui.borrow().select(cursor_style), cursor);
     assert_eq!(harness.model.selection_metadata.current_theme, "dracula");
     assert_eq!(harness.model.selection_metadata.current_mode, "plan");
+}
+
+#[test]
+fn the_startup_cursor_reaches_the_ui_store() {
+    let cursor = CursorStyle {
+        shape: CursorShape::Underline,
+        blink: false,
+    };
+    let terminal = FakeTerminal::default();
+    let harness = UiHarness::build_with(terminal, FakeClock::new().clock(), |mut opts| {
+        opts.selection_metadata.cursor = cursor;
+        opts
+    });
+    assert_eq!(harness.model.ui.borrow().select(cursor_style), cursor);
 }
 
 #[test]

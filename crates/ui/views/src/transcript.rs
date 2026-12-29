@@ -31,8 +31,8 @@ use miso_ui_store::agent::{SubmissionSource, awaiting, child};
 use miso_ui_store::screen::{Keys, Screen, current};
 use miso_ui_store::turn::SessionTurns;
 use miso_ui_store::ui::{
-    DisplayMode, UiAction, display_mode, inspected, phase, terminal_size, transcript_mode,
-    transcript_position, verbosity,
+    DisplayMode, UiAction, cursor_style, display_mode, inspected, phase, terminal_size,
+    transcript_mode, transcript_position, verbosity,
 };
 use miso_ui_store::{AgentStore, Shared, UiStore};
 use ratatui::style::{Modifier, Style};
@@ -478,7 +478,8 @@ impl Component for Transcript {
             };
             // Find's query takes the follow control's row.
             if let Doing::Finding(find) = &mut self.doing {
-                find.draw(frame, row, theme.clone(), self.had_keys);
+                let cursor = self.ui.borrow().select(cursor_style);
+                find.draw(frame, row, (theme.clone(), cursor), self.had_keys);
             } else {
                 frame.render_widget(Paragraph::new(control.line(&theme)), row);
                 clickable = (takes_pointer && control != FollowControl::Following).then_some(row);

@@ -215,6 +215,7 @@ impl<T: MisoTerminal> Runtime<T> {
         let metadata = StartupSelectionMetadata {
             display_mode: old.display_mode,
             verbosity: old.verbosity,
+            cursor: config.cursor,
             skills: Arc::new(catalogs.skills),
             provider_table: config.providers.clone(),
             model_names,
@@ -235,6 +236,9 @@ impl<T: MisoTerminal> Runtime<T> {
         self.ui
             .borrow_mut()
             .dispatch(UiAction::Theme(ThemeName::parse(&theme_name)));
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::Cursor(metadata.cursor));
         self.ui
             .borrow_mut()
             .dispatch(UiAction::SpinnerVerbs(metadata.spinner_verbs.clone()));

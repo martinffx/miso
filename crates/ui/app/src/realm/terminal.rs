@@ -15,7 +15,7 @@ use super::herdr_status::{self, ProgramStatus};
 use miso_ui_store::ui::DisplayMode;
 
 use ratatui::backend::Backend;
-use ratatui::crossterm::cursor::{MoveTo, position as cursor_position};
+use ratatui::crossterm::cursor::{MoveTo, SetCursorStyle, position as cursor_position};
 use ratatui::crossterm::event::{
     DisableBracketedPaste, EnableBracketedPaste, KeyboardEnhancementFlags,
     PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
@@ -38,6 +38,8 @@ const MIN_INLINE_VIEWPORT_HEIGHT: u16 = 8;
 /// takes one event at a time.
 const CAPTURE_MOUSE: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1006h";
 const RELEASE_MOUSE: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
+/// The terminal's own cursor is shown only as the text cursor's bar, which Miso blinks itself.
+const BAR_CURSOR: SetCursorStyle = SetCursorStyle::SteadyBar;
 
 pub(crate) trait MisoTerminal {
     #[cfg(test)]
@@ -166,7 +168,7 @@ impl RealmTerminal {
         )?;
         terminal::enable_raw_mode()?;
         // A paste arrives as one `Event::Paste`, not as keys (its line breaks would be Enter).
-        ratatui::crossterm::execute!(terminal.backend_mut(), EnableBracketedPaste)?;
+        ratatui::crossterm::execute!(terminal.backend_mut(), EnableBracketedPaste, BAR_CURSOR)?;
         let kbd_enhanced = Self::keyboard_enhancement_supported();
         if kbd_enhanced {
             push_keyboard_flags(terminal.backend_mut());
@@ -254,7 +256,8 @@ impl<W: Write> RealmTerminal<W> {
             // A terminal that ignores the alternate screen still shows the shell's text.
             Clear(ClearType::All),
             Print(CAPTURE_MOUSE),
-            EnableBracketedPaste
+            EnableBracketedPaste,
+            BAR_CURSOR
         )?;
         // Each screen has its own keyboard flags, so they are pushed after entering this one.
         if keyboard {
@@ -488,7 +491,7 @@ enum AlternateScreen {
 /// Gives the shell its terminal modes back, whatever state the UI was in, for an exit that skips
 /// `restore`: releases the mouse in Fullscreen Mode, leaves the alternate screen and pops the
 /// keyboard-enhancement flags in `mode`'s order, then turns off bracketed paste, shows the cursor
-/// and disables raw mode. Every step is attempted; the first error is returned. It touches no
+/// in the user's own shape and disables raw mode. Every step is attempted; the first error is returned. It touches no
 /// `RealmTerminal` state, so a signal handler can call it too.
 pub fn restore_terminal_modes(mode: DisplayMode) -> io::Result<()> {
     restore_modes_to(&mut io::stdout(), mode)
@@ -523,12 +526,14 @@ fn give_back_modes(
         AlternateScreen::Stay | AlternateScreen::LeaveBeforePop => Ok(()),
     };
     let paste = ratatui::crossterm::execute!(out, DisableBracketedPaste);
+    let shape = ratatui::crossterm::execute!(out, SetCursorStyle::DefaultUserShape);
     let cursor = ratatui::crossterm::execute!(out, ratatui::crossterm::cursor::Show);
     let raw_mode = terminal::disable_raw_mode();
     before
         .and(keyboard)
         .and(after)
         .and(paste)
+        .and(shape)
         .and(cursor)
         .and(raw_mode)
 }

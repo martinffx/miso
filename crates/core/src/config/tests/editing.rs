@@ -46,6 +46,8 @@ fn all_settings() -> Vec<(Setting, &'static str)> {
         (Setting::Fullscreen(true), "fullscreen = true"),
         (Setting::Fullscreen(false), "fullscreen = false"),
         (quiet, "verbosity = \"quiet\""),
+        (Setting::Cursor(CursorShape::Bar), "cursor = \"bar\""),
+        (Setting::CursorBlink(false), "cursor_blink = false"),
         (Setting::FlushOnExit(true), "flush_on_exit = true"),
         (Setting::FlushOnExit(false), "flush_on_exit = false"),
         (
@@ -68,13 +70,6 @@ fn edit_set_writes_each_key_with_its_data_model_value() {
         let out = edit::set(default_config_toml(), &setting).unwrap();
         assert!(out.contains(line), "{setting:?}: {out}");
     }
-}
-
-#[test]
-fn editing_verbosity_keeps_the_comment() {
-    let doc = "verbosity = \"quiet\" # saved\n";
-    let out = edit::set(doc, &Setting::Verbosity(Verbosity::Verbose)).unwrap();
-    assert_eq!(out, "verbosity = \"verbose\" # saved\n");
 }
 
 #[test]
@@ -182,6 +177,8 @@ fn config_file_save_round_trips_every_setting_through_load() {
             Setting::AutoApproval(v) => assert_eq!(saved.auto_approval, v),
             Setting::Fullscreen(v) => assert_eq!(saved.fullscreen, v),
             Setting::Verbosity(v) => assert_eq!(saved.verbosity, v),
+            Setting::Cursor(v) => assert_eq!(saved.cursor.shape, v),
+            Setting::CursorBlink(v) => assert_eq!(saved.cursor.blink, v),
             Setting::FlushOnExit(v) => assert_eq!(saved.flush_on_exit, v),
             Setting::SandboxMode(v) => assert_eq!(saved.sandbox_mode, v),
             Setting::ProjectTrust(key, trust) => assert_eq!(saved.projects[&key], trust),

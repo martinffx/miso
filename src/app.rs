@@ -46,6 +46,7 @@ fn selection_metadata(
     };
     StartupSelectionMetadata {
         verbosity: config.verbosity,
+        cursor: config.cursor,
         display_mode: if config.fullscreen {
             DisplayMode::Fullscreen
         } else {

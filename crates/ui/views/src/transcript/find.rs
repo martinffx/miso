@@ -11,6 +11,7 @@ use crate::text_editor::{EditAction, TextEditor};
 use crate::theme;
 use miso_core::keymap::Keymap;
 use miso_core::types::Session;
+use miso_core::view_state::CursorStyle;
 use miso_ui_components::theme::UiTheme;
 use miso_ui_components::transcript::position::{Position, TranscriptLayout};
 use miso_ui_components::transcript::search::Search;
@@ -114,7 +115,13 @@ impl Find {
     }
 
     /// The query with its cursor, which `focused` shows, and the count at the right.
-    pub(super) fn draw(&mut self, frame: &mut Frame, row: Rect, theme: UiTheme, focused: bool) {
+    pub(super) fn draw(
+        &mut self,
+        frame: &mut Frame,
+        row: Rect,
+        (theme, cursor): (UiTheme, CursorStyle),
+        focused: bool,
+    ) {
         let label = if row.width >= LABELLED_WIDTH {
             LABEL
         } else {
@@ -142,6 +149,7 @@ impl Find {
         );
         if query_width > 0 {
             self.query.set_theme(theme);
+            self.query.set_cursor(cursor);
             self.query.set_focused(focused);
             self.query.blink();
             self.query.draw(frame, at(label_width, query_width));

@@ -2,7 +2,7 @@ use crate::prompt::{
     CODE_MODE_ID, PromptDiagnostic, PromptMode, PromptModeRegistry, label_from_prompt_body,
 };
 use crate::types::Effort;
-use crate::view_state::Verbosity;
+use crate::view_state::{CursorShape, CursorStyle, Verbosity};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::num::NonZeroUsize;
@@ -34,8 +34,8 @@ pub use providers::{
     ProviderIdError, ProviderTable,
 };
 pub use sandbox::SandboxMode;
-use settings::default_fullscreen;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
+use settings::{default_cursor_blink, default_fullscreen, read_cursor_shape};
 pub use spinner_verbs::SpinnerVerbs;
 pub use theme_name::ThemeName;
 pub use trust::{DirectoryTrust, Projects, TrustKey, TrustStanding, home_of};
@@ -316,6 +316,7 @@ pub struct Config {
     pub fullscreen: bool,
     /// The starting level before any command-line override.
     pub verbosity: Verbosity,
+    pub cursor: CursorStyle,
     /// From the `[keybinds]` table, which `RawConfig` ignores: see `load_with_state_from_env`.
     pub keymap: crate::keymap::Keymap,
     /// The built-in and configured Provider Profiles.
@@ -357,6 +358,10 @@ struct RawConfig {
     fullscreen: bool,
     #[serde(default, deserialize_with = "read_verbosity")]
     verbosity: Verbosity,
+    #[serde(default, deserialize_with = "read_cursor_shape")]
+    cursor: CursorShape,
+    #[serde(default = "default_cursor_blink")]
+    cursor_blink: bool,
     /// Accepted and type-checked here; read through Saved Defaults.
     #[serde(default, rename = "flush_on_exit")]
     _flush_on_exit: bool,
@@ -421,6 +426,10 @@ impl Config {
             claude_code_prompt: raw.claude_code_prompt,
             fullscreen: raw.fullscreen,
             verbosity: raw.verbosity,
+            cursor: CursorStyle {
+                shape: raw.cursor,
+                blink: raw.cursor_blink,
+            },
             keymap: crate::keymap::Keymap::default(),
             providers,
             mcp: McpConfig::default(),
@@ -523,6 +532,7 @@ impl Default for Config {
             claude_code_prompt: default_claude_code_prompt(),
             fullscreen: default_fullscreen(),
             verbosity: Verbosity::default(),
+            cursor: CursorStyle::default(),
             keymap: crate::keymap::Keymap::default(),
             providers: ProviderTable::built_in(),
             mcp: McpConfig::default(),

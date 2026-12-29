@@ -3,6 +3,8 @@ use crate::prompt::test_support::keymap_binding;
 use miso_ui_components::theme::default_theme;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
+mod cursor_shape;
+
 fn key(code: Key) -> KeyEvent {
     KeyEvent {
         code,

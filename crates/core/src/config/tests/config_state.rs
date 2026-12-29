@@ -98,6 +98,7 @@ fn saved_defaults_ignore_env_overrides() {
             auto_approval: false,
             fullscreen: settings::default_fullscreen(),
             verbosity: Verbosity::Normal,
+            cursor: CursorStyle::default(),
             flush_on_exit: false,
             sandbox_mode: SandboxMode::On,
             projects: Projects::new(),
@@ -194,6 +195,8 @@ fn settings_report_when_they_apply() {
         ReasoningEffort,
         DecisionModel,
         AutoApproval,
+        Cursor,
+        CursorBlink,
     ] {
         assert!(!key.applies_on_restart(), "{key:?}");
     }

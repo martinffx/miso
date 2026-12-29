@@ -191,8 +191,7 @@ impl ProjectServersPrompt {
 
     /// Follows the stores: the theme, a new opening, and what the tab shows.
     fn sync(&mut self) {
-        let active = self.ui.borrow().select(active_theme);
-        self.panel.follow_theme(active);
+        self.panel.follow_style(&self.ui);
         let opens = self.ui.borrow().select(project_servers_opens);
         if opens != self.opens_seen {
             self.opens_seen = opens;

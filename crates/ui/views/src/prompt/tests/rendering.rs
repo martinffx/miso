@@ -415,3 +415,28 @@ fn a_cleared_panel_forgets_the_editor_label_and_error() {
     assert!(!shows(&after, "max agents"), "{after:#?}");
     assert!(!shows(&after, "not a number"), "{after:#?}");
 }
+
+#[test]
+fn a_note_keeps_the_ui_stores_cursor_over_a_theme_change() {
+    use miso_core::view_state::{CursorShape, CursorStyle};
+    use miso_ui_store::ui::UiAction;
+    let ui = Shared::<UiStore>::default();
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
+    panel.set_tabs("Edit", open(&["call"]));
+    ui.borrow_mut().dispatch(UiAction::Cursor(CursorStyle {
+        shape: CursorShape::Underline,
+        blink: false,
+    }));
+    for theme in [ThemeName::default(), ThemeName::Dracula] {
+        ui.borrow_mut().dispatch(UiAction::Theme(theme));
+        panel.follow_style(&ui);
+        panel.open_editor("call", 0, "note".into());
+        let buffer = buffer(&mut panel, 40, 20);
+        let underlined = buffer
+            .content
+            .iter()
+            .filter(|cell| cell.modifier.contains(ratatui::style::Modifier::UNDERLINED))
+            .count();
+        assert_eq!(underlined, 1, "{theme:?}");
+    }
+}

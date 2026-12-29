@@ -22,8 +22,8 @@ use miso_ui_store::screen::{Keys, current};
 use miso_ui_store::turn::SessionTurnMemo;
 use miso_ui_store::ui::{
     DisplayMode, Pending, PickerKey, PickerKind, PickerRequest, TranscriptMode, UiAction,
-    active_theme, display_mode, keymap, modal_picker_open, pending, picker_open, picker_opens,
-    transcript_held, transcript_mode, transcript_selected,
+    active_theme, cursor_style, display_mode, keymap, modal_picker_open, pending, picker_open,
+    picker_opens, transcript_held, transcript_mode, transcript_selected,
 };
 use miso_ui_store::{AgentStore, ComposerStore, Shared, UiStore};
 use std::sync::Arc;
@@ -547,6 +547,8 @@ impl Component for Composer {
         }
         self.resync();
         self.restyle();
+        self.editor
+            .set_cursor(self.ui.borrow().select(cursor_style));
         // A picker was asked for since the last draw (a Modal hid the Composer meanwhile): show
         // the cursor as the Composer comes back.
         let opens = self.ui.borrow().select(picker_opens);

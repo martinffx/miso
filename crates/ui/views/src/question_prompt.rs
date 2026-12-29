@@ -93,8 +93,7 @@ impl QuestionPrompt {
     /// the head shows when it differs from the last one, and the failure text of the Agent's
     /// refusal of it when that is new. A head with no question leaves the tabs as they are.
     fn sync(&mut self) {
-        let active = self.ui.borrow().select(active_theme);
-        self.panel.follow_theme(active);
+        self.panel.follow_style(&self.ui);
         let (root, shown) = {
             let agent = self.agent.borrow();
             let shown = prompt_head(agent.state()).and_then(|head| head.shown_question().cloned());

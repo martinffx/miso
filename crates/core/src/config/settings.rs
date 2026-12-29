@@ -10,7 +10,7 @@ use super::{
 use crate::identity::Same;
 use crate::mcp_permissions::ServerName;
 use crate::types::Effort;
-use crate::view_state::Verbosity;
+use crate::view_state::{CursorShape, CursorStyle, Verbosity};
 use std::collections::{BTreeMap, HashSet};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::Path;
@@ -34,6 +34,8 @@ pub enum SettingKey {
     AutoApproval,
     Fullscreen,
     Verbosity,
+    Cursor,
+    CursorBlink,
     FlushOnExit,
     SandboxMode,
     ProjectTrust,
@@ -116,6 +118,8 @@ impl std::fmt::Display for SettingKey {
             Self::AutoApproval => "auto_approval",
             Self::Fullscreen => "fullscreen",
             Self::Verbosity => "verbosity",
+            Self::Cursor => "cursor",
+            Self::CursorBlink => "cursor_blink",
             Self::FlushOnExit => "flush_on_exit",
             Self::SandboxMode => "sandbox.mode",
             Self::ProjectTrust => "projects",
@@ -163,6 +167,8 @@ pub enum Setting {
     AutoApproval(bool),
     Fullscreen(bool),
     Verbosity(Verbosity),
+    Cursor(CursorShape),
+    CursorBlink(bool),
     FlushOnExit(bool),
     SandboxMode(SandboxMode),
     /// `[projects."<root>"] trust`: the Directory Trust decision for one Workspace Root.
@@ -191,6 +197,8 @@ impl Setting {
             Self::AutoApproval(_) => SettingKey::AutoApproval,
             Self::Fullscreen(_) => SettingKey::Fullscreen,
             Self::Verbosity(_) => SettingKey::Verbosity,
+            Self::Cursor(_) => SettingKey::Cursor,
+            Self::CursorBlink(_) => SettingKey::CursorBlink,
             Self::FlushOnExit(_) => SettingKey::FlushOnExit,
             Self::SandboxMode(_) => SettingKey::SandboxMode,
             Self::ProjectTrust(..) | Self::ProjectServers(..) => SettingKey::ProjectTrust,
@@ -222,6 +230,9 @@ pub struct SavedDefaults {
     /// Older Daemons omit the starting level.
     #[serde(default)]
     pub verbosity: Verbosity,
+    /// Older Daemons omit it.
+    #[serde(default)]
+    pub cursor: CursorStyle,
     /// Whether quitting Fullscreen Mode prints the transcript. Missing in an older Daemon's state.
     #[serde(default)]
     pub flush_on_exit: bool,
@@ -352,6 +363,16 @@ impl SavedDefaults {
                 .get("verbosity")
                 .and_then(|value| super::read_verbosity(value.clone()).ok())
                 .unwrap_or_default(),
+            cursor: CursorStyle {
+                shape: table
+                    .get("cursor")
+                    .and_then(|value| read_cursor_shape(value.clone()).ok())
+                    .unwrap_or_default(),
+                blink: table
+                    .get("cursor_blink")
+                    .and_then(toml::Value::as_bool)
+                    .unwrap_or_else(default_cursor_blink),
+            },
             flush_on_exit,
             sandbox_mode,
             projects: super::trust::projects_from_file(table),
@@ -364,6 +385,21 @@ impl SavedDefaults {
 /// Whether fullscreen is on when nothing says.
 pub(super) fn default_fullscreen() -> bool {
     true
+}
+
+/// Whether the cursor blinks when nothing says.
+pub(super) fn default_cursor_blink() -> bool {
+    CursorStyle::default().blink
+}
+
+/// TOML also accepts tables for enum variants. This setting takes only a string.
+pub(super) fn read_cursor_shape<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<CursorShape, D::Error> {
+    use serde::Deserialize;
+    let name = String::deserialize(input)
+        .map_err(|_| serde::de::Error::custom("cursor must be block, bar or underline"))?;
+    CursorShape::deserialize(serde::de::value::StringDeserializer::new(name))
 }
 
 fn default_git_timeout() -> NonZeroU64 {
@@ -461,6 +497,7 @@ impl ConfigState {
             auto_approval: false,
             fullscreen: default_fullscreen(),
             verbosity: Verbosity::default(),
+            cursor: CursorStyle::default(),
             flush_on_exit: false,
             sandbox_mode: SandboxMode::default(),
             projects: Projects::new(),
@@ -657,6 +694,8 @@ mod wire_tests {
             Setting::AutoApproval(false),
             Setting::Fullscreen(true),
             Setting::Verbosity(Verbosity::Verbose),
+            Setting::Cursor(CursorShape::Bar),
+            Setting::CursorBlink(false),
             Setting::SandboxMode(SandboxMode::Off),
             Setting::ProjectTrust(
                 TrustKey::new(Path::new("/work/app")).unwrap(),

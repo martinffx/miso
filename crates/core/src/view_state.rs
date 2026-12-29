@@ -31,6 +31,48 @@ impl Verbosity {
     }
 }
 
+/// The shape of the text cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CursorShape {
+    /// The whole cell.
+    #[default]
+    Block,
+    /// A thin vertical line before the character.
+    Bar,
+    /// A line under the character.
+    Underline,
+}
+
+impl CursorShape {
+    pub const ALL: [Self; 3] = [Self::Block, Self::Bar, Self::Underline];
+
+    /// The `cursor` value in `miso.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::Bar => "bar",
+            Self::Underline => "underline",
+        }
+    }
+}
+
+/// How the text cursor looks: the `cursor` and `cursor_blink` settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CursorStyle {
+    pub shape: CursorShape,
+    pub blink: bool,
+}
+
+impl Default for CursorStyle {
+    fn default() -> Self {
+        Self {
+            shape: CursorShape::default(),
+            blink: true,
+        }
+    }
+}
+
 pub const EXIT_CONFIRMATION_WINDOW: Duration = Duration::from_millis(1500);
 
 /// The window after a first Ctrl-C on an idle, empty Composer in which a
