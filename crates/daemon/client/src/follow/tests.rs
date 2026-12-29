@@ -40,8 +40,7 @@ impl Scene {
     /// Sends a prompt as this Client, before its request leaves.
     fn begin(&mut self, text: &str) -> RequestId {
         let id = Uuid::new_v4();
-        let (replicas, prompts) = self.follow.split();
-        prompts.begin(id, text, replicas.root());
+        self.follow.begin(id, text);
         id
     }
 
@@ -79,8 +78,7 @@ impl Scene {
 
     /// The prompts that have ended by now.
     fn answers(&mut self) -> Vec<(RequestId, Answer)> {
-        let (replicas, prompts) = self.follow.split();
-        prompts.settle(replicas.root(), || replicas.subagents_unfinished())
+        self.follow.settle(Replicas::subagents_unfinished)
     }
 
     /// The loop queues a User Turn typed by `request`, still Pending.
@@ -258,11 +256,42 @@ fn a_snapshot_that_replaces_missed_lines_matches_the_open_prompt_by_its_text() {
         "our prompt is matched to the item with its own text"
     );
     assert_eq!(
-        scene.follow.prompts().ours(),
+        scene.follow.ours(),
         &HashSet::from([UserKey {
             turn: ours,
             index: 0
         }]),
         "only the item of the matching text is claimed"
     );
+}
+
+#[test]
+fn a_session_with_a_queued_turn_or_an_open_reply_is_busy() {
+    let mut scene = Scene::new();
+    assert!(!scene.follow.is_busy(), "nothing has been sent");
+    let turn = scene.type_in(None, "theirs");
+    assert!(scene.follow.is_busy(), "the turn is Pending");
+    scene.send(None, |draft| {
+        draft
+            .apply_decider(|s| s.mark_user_turn_ready(turn))
+            .unwrap();
+    });
+    assert!(
+        scene.follow.is_busy(),
+        "a turn a failed call left Ready waits for the next prompt"
+    );
+    scene.send(None, |draft| {
+        draft.apply_certain_decider(|s| s.select_ready_user_turns());
+        draft
+            .apply_decider(|s| s.mark_submitting_user_turns_done(&[turn]))
+            .unwrap();
+    });
+    scene.start_reply("done");
+    assert!(scene.follow.is_busy(), "the reply is streaming");
+    scene.send(None, |draft| {
+        draft
+            .apply_decider(Session::finalize_assistant_turn)
+            .unwrap();
+    });
+    assert!(!scene.follow.is_busy(), "everything has settled");
 }

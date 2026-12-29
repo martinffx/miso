@@ -1,23 +1,34 @@
 //! The answer of a run.
 
-use miso_core::types::{Item, Session};
+use miso_core::types::{Item, ResponseItem, Session};
 
 /// The text after the last tool call of the final Assistant Turn, exactly as the model wrote it;
 /// `None` when that is blank.
-pub fn answer(session: &Session) -> Option<String> {
+pub(crate) fn answer(session: &Session) -> Option<String> {
+    let mut text = String::new();
+    for response in answer_items(session) {
+        response.append_text_to(&mut text);
+    }
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// The items `answer` is made of.
+pub(crate) fn answer_items(session: &Session) -> impl Iterator<Item = &ResponseItem> {
     let turn = session
         .turns()
         .iter()
         .rev()
-        .find_map(|turn| turn.as_assistant())?;
-    let start = turn.last_tool_position().map_or(0, |last| last + 1);
-    let mut text = String::new();
-    for item in turn.items().iter().skip(start) {
-        if let Item::Response(response) = &**item {
-            response.append_text_to(&mut text);
-        }
-    }
-    (!text.trim().is_empty()).then_some(text)
+        .find_map(|turn| turn.as_assistant());
+    turn.into_iter().flat_map(|turn| {
+        let start = turn.last_tool_position().map_or(0, |last| last + 1);
+        turn.items()
+            .iter()
+            .skip(start)
+            .filter_map(|item| match &**item {
+                Item::Response(response) => Some(response),
+                Item::Tool(_) | Item::Reasoning(_) => None,
+            })
+    })
 }
 
 #[cfg(test)]

@@ -155,7 +155,7 @@ pub struct PromptCalls {
 
 impl PromptCalls {
     /// A prompt sent under `id`, before the request leaves, so no line can come first.
-    pub fn begin(&mut self, id: RequestId, text: &str, root: &Session) {
+    pub(super) fn begin(&mut self, id: RequestId, text: &str, root: &Session) {
         self.requests.insert(id);
         // A Cancel waiting to be sent again must not stop a prompt sent after it.
         self.retry = None;
@@ -177,7 +177,7 @@ impl PromptCalls {
     }
 
     /// The user items this Client sent itself, which are never echoed back.
-    pub fn ours(&self) -> &HashSet<UserKey> {
+    pub(super) fn ours(&self) -> &HashSet<UserKey> {
         &self.ours
     }
 
@@ -386,14 +386,14 @@ impl PromptCalls {
     }
 
     /// Whether the loop is working on a prompt of this Client.
-    pub fn running_ours(&self, root: &Session) -> bool {
+    pub(super) fn running_ours(&self, root: &Session) -> bool {
         self.taken_up(root).next().is_some()
     }
 
     /// Our Cancel `id` is being sent, naming the latest turn `root` has, which is returned. If it
     /// is accepted, it stops the prompts whose turn the loop has taken up, and not those still
     /// queued behind.
-    pub fn cancelling(&mut self, id: RequestId, root: &Session) -> TurnId {
+    pub(super) fn cancelling(&mut self, id: RequestId, root: &Session) -> TurnId {
         let named = latest_turn(root);
         let stopped = self.taken_up(root).map(|prompt| prompt.id).collect();
         self.cancels.insert(
@@ -412,7 +412,7 @@ impl PromptCalls {
     /// one refused, so the refusal may come before the lines that moved the turn; it then names
     /// that turn, and so it ends. It never stops a prompt sent after the first. Returns the turn
     /// to name.
-    pub fn retry(&mut self, id: RequestId, root: &Session) -> Option<TurnId> {
+    pub(super) fn retry(&mut self, id: RequestId, root: &Session) -> Option<TurnId> {
         let named = latest_turn(root);
         if self.retry.as_ref()?.named == named {
             return None;
@@ -491,7 +491,7 @@ impl PromptCalls {
     /// returned before, to be acknowledged. One that mixes items stays for the TUI. None while
     /// the root has no turns: acknowledging the last restoration of such a root deletes its log,
     /// which closes the Session for every Client; the next turn lets it go.
-    pub fn acknowledgeable(&mut self, root: &Session) -> Vec<TurnId> {
+    pub(super) fn acknowledgeable(&mut self, root: &Session) -> Vec<TurnId> {
         if root.turns().is_empty() {
             return Vec::new();
         }
@@ -565,7 +565,7 @@ impl PromptCalls {
 
     /// The prompts that have ended, in the order they were sent, given the Session as it is now.
     /// `subagents_unfinished` is asked only of a prompt that is otherwise settled.
-    pub fn settle(
+    pub(super) fn settle(
         &mut self,
         root: &Session,
         subagents_unfinished: impl FnOnce() -> bool,
@@ -672,6 +672,11 @@ fn reverted(before: &Session, after: &Session) -> bool {
 /// Whether the root has work a Cancel would stop.
 pub fn running(root: &Session) -> bool {
     root.is_executing() || root.has_active_assistant_turn()
+}
+
+/// Whether the root has any turn or result left to run, or a Cancel would stop something.
+pub(super) fn busy(root: &Session) -> bool {
+    running(root) || !settled(root, &HashSet::new(), None)
 }
 
 mod read;

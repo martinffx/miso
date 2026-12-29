@@ -4,17 +4,21 @@ use std::collections::HashSet;
 
 use miso_client::Replicas;
 use miso_core::text::one_line;
-use miso_core::types::{Item, ItemId, Session, ToolItem, ToolItemStatus, ToolKind, TurnId};
+use miso_core::types::{
+    Item, ItemId, ResponseItem, Session, ToolItem, ToolItemStatus, ToolKind, TurnId,
+};
+
+use crate::answer::answer_items;
 
 /// What `activity` leaves out: the turns from before the prompt, and the items already printed.
-pub struct Printed {
+pub(crate) struct Printed {
     earlier: HashSet<TurnId>,
     items: HashSet<ItemId>,
 }
 
 impl Printed {
     /// Nothing printed yet, for a prompt sent after everything `replicas` holds now.
-    pub fn before_prompt(replicas: &Replicas) -> Self {
+    pub(crate) fn before_prompt(replicas: &Replicas) -> Self {
         Self {
             earlier: sessions(replicas)
                 .flat_map(Session::turns)
@@ -29,7 +33,28 @@ impl Printed {
 ///
 /// A call has one line, once it has started or settled. Text has one once a later call has: until
 /// then it may be the answer, or still be streaming.
-pub fn activity(replicas: &Replicas, printed: &mut Printed) -> Vec<String> {
+pub(crate) fn activity(replicas: &Replicas, printed: &mut Printed) -> Vec<String> {
+    new_lines(replicas, printed, |items| {
+        items
+            .iter()
+            .rposition(|item| matches!(item, Item::Tool(tool) if has_begun(tool)))
+            .map_or(0, |last| last + 1)
+    })
+}
+
+/// The lines `activity` still held back when the run finished, without the answer.
+pub(crate) fn leftover(replicas: &Replicas, printed: &mut Printed) -> Vec<String> {
+    let answer = answer_items(replicas.root()).map(ResponseItem::id);
+    printed.items.extend(answer);
+    new_lines(replicas, printed, |items| items.len())
+}
+
+/// The lines not yet printed of the first `shown` items of each Session.
+fn new_lines(
+    replicas: &Replicas,
+    printed: &mut Printed,
+    shown: impl Fn(&[&Item]) -> usize,
+) -> Vec<String> {
     let mut lines = Vec::new();
     for session in sessions(replicas) {
         let items: Vec<&Item> = session
@@ -39,11 +64,7 @@ pub fn activity(replicas: &Replicas, printed: &mut Printed) -> Vec<String> {
             .filter_map(|turn| turn.as_assistant())
             .flat_map(|turn| turn.items().iter().map(|item| &**item))
             .collect();
-        let shown = items
-            .iter()
-            .rposition(|item| matches!(item, Item::Tool(tool) if has_begun(tool)))
-            .map_or(0, |last| last + 1);
-        for item in &items[..shown] {
+        for item in &items[..shown(&items)] {
             let (id, line) = match item {
                 Item::Tool(tool) if has_begun(tool) => (tool.id(), call_line(tool)),
                 Item::Response(response) => (response.id(), one_line(&response.text())),
