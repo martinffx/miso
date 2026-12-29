@@ -7,6 +7,7 @@ see the [release notes](https://github.com/martinffx/miso/releases).
   - [Keys and commands](#keys-and-commands)
   - [The Composer](#the-composer)
   - [Sessions](#sessions)
+  - [One prompt from the shell](#one-prompt-from-the-shell)
   - [Using Miso from an editor (ACP)](#using-miso-from-an-editor-acp)
   - [Tools](#tools)
   - [How much detail to show](#how-much-detail-to-show)
@@ -320,6 +321,95 @@ longer open that Session. It does not migrate anything older than v4:
 `--continue` skips such files with a logged warning and resumes the newest readable one;
 `--resume` on one fails with "written by an older miso, not migrated". Those are
 not rewritten or deleted.
+
+## One prompt from the shell
+
+Use `miso -p "prompt"` (or `--print`) to ask one question without opening the TUI.
+
+```sh
+miso -p "How do I run the tests?"
+git diff | miso -p "Review this diff for regressions" > review.md
+miso --continue -p "Which change should I test first?" < /dev/null
+```
+
+Give a nonblank prompt of up to 32,000 characters, even when piping text in.
+The prompt can use [file references](#file-references) and [Skills](#skills).
+Miso refuses built-in commands such as `/clear`. You can combine `-p` with
+`--yolo` and either `--continue` or `--resume <uuid>`. Subcommands, `--quiet`
+and `--verbose` conflict with `-p`.
+
+### Input and output
+
+When stdin is a pipe or file, Miso reads it to the end and sends it after the
+prompt as literal text. Lines such as `@@` and `/clear` in a diff pass through
+unchanged. Empty stdin adds nothing. Miso rejects invalid UTF-8 and stops
+reading as soon as the input exceeds 256 KiB (262,144 bytes). If a script
+keeps stdin open, use `< /dev/null` to skip the wait.
+
+Miso waits for the run and its Subagents to finish, then writes the final
+answer to stdout all at once. This is the text after the last tool call in the
+final Assistant Turn. Tool calls, intermediate text, denials such as
+`denied: shell(git push)` and errors go to stderr. On success the last line of
+stderr gives the command to reopen the Session in the TUI.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Miso printed an answer. It may be cut short by the model's token limit. |
+| `1` | Invalid arguments or input, a busy Session, no answer, cancellation by another Client or another failure. |
+| `130` | You pressed Ctrl-C. A second Ctrl-C exits immediately. |
+
+### Running unattended
+
+Miso declines questions and denies calls that would wait for your approval,
+including Subagents' calls. It tells the model that nobody can approve them
+so it can carry on. Permission Rules and Auto Approval still apply. A folder
+you haven't trusted stays untrusted, and Miso skips any `.mcp.json` awaiting
+approval. It saves neither decision.
+
+If a plan is waiting for review in an attached TUI, `-p` exits with code 1,
+prints the resume command on stderr and leaves the review open.
+
+**Use `--yolo` with care.** [Yolo Mode](#yolo-mode) takes effect across the
+whole Session as soon as Miso enables it. It applies to concurrent work and
+stays on when you resume, even if you interrupt the run after enabling it.
+
+### Following up and stopping
+
+Each run starts a new saved [Session](#sessions) by default. A plain
+`miso --continue` can therefore open your latest shell run. Use
+`miso --resume <uuid> -p "follow-up"` to pick a specific Session.
+Miso saves piped text with the prompt and counts it towards context on later
+calls. A prompt restored to the Composer loses its piped text, and `miso acp`
+shows no indication that a prompt had piped text.
+
+If the Session is working or waiting for you, Miso refuses the new prompt.
+If a model call fails before it starts, the prompt stays queued for the next
+call. `miso --continue -p` refuses another prompt until you finish or clear
+the queued one in the TUI. Open the Session with `miso --resume <uuid>` to
+check before retrying.
+
+There is no timeout. Ctrl-C stops the Session's current work, including
+Subagents and work another Client started. If other work starts ahead of your
+prompt, `-p` can fail and leave that work running. A queued prompt may still
+run, even after Ctrl-C. If stderr warns that it may still run, resume the
+Session before sending it again.
+
+### Running with or without a daemon
+
+`-p` uses a running daemon and its environment for `MISO_MODEL` and API keys.
+If an older daemon refuses piped text, run `/restart` in the TUI and try
+again. If Miso loses the connection, it exits without resending the prompt.
+
+Killing `-p` outright leaves the daemon working. With no daemon, Miso uses the
+current shell's environment and runs the Session in the same process. It leaves
+no daemon behind. If you kill that process, Miso recovers the Session the next
+time you open it.
+
+If two processes refresh the same ChatGPT login at once, one may fail.
+This can happen when two runs start without a daemon or a daemon starts during
+a run. On Linux, check that `XDG_RUNTIME_DIR` matches the daemon's, especially
+from cron. With a different value, Miso may miss the running daemon and refresh
+the login separately.
 
 ## Using Miso from an editor (ACP)
 
