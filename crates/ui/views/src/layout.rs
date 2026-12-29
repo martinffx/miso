@@ -9,5 +9,5 @@ pub trait Measure {
     fn desired_height(&mut self, width: u16) -> u16;
 }
 
-/// A blank row, then the text.
+/// A blank row, then the text. An error that wraps asks for more rows.
 pub const ACTIVITY_HEIGHT: u16 = 2;

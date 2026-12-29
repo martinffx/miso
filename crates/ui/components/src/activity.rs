@@ -4,11 +4,9 @@
 //! the Activity Component selects the props and caches the text.
 
 use crate::text::SafeText;
-use crate::theme::UiTheme;
 use crate::thinking_indicator::{Working, live_activity_status};
 use miso_core::identity::same_by_eq;
 use miso_core::turn::TurnSummary;
-use ratatui::style::Style;
 
 /// What the UI is busy with, derived from the turn and any pending submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,13 +135,15 @@ impl ActivityProps {
         }
     }
 
-    /// The row's style: the error colour while it shows an error, else the default style.
-    pub fn style(&self, theme: &UiTheme) -> Style {
-        let reading_files = !self.disconnected && self.materializing;
-        if !reading_files && self.activity() == Activity::Error {
-            theme.error_accent
-        } else {
-            Style::default()
+    /// The icon of a row that says why the turn stopped: an error or an interruption.
+    pub fn stop_icon(&self) -> Option<&'static str> {
+        if !self.disconnected && self.materializing {
+            return None;
+        }
+        match self.activity() {
+            Activity::Error => Some("✗"),
+            Activity::Interrupted => Some("■"),
+            Activity::Awaiting | Activity::Streaming | Activity::Notice | Activity::Idle => None,
         }
     }
 }
@@ -384,28 +384,27 @@ mod tests {
     }
 
     #[test]
-    fn an_info_notice_shows_its_text_without_the_error_colour() {
-        let theme = crate::theme::default_theme();
+    fn an_info_notice_shows_its_text_without_an_icon() {
         let notice = props(TurnSummary::Notice("Restarted on miso 0.10.4".into()));
         assert_eq!(row(notice.clone()), "Restarted on miso 0.10.4");
         assert!(notice.visible());
-        assert_eq!(notice.style(&theme), Style::default());
+        assert_eq!(notice.stop_icon(), None);
     }
 
     #[test]
-    fn only_an_error_row_uses_the_error_colour() {
-        let theme = crate::theme::default_theme();
-        assert_eq!(
-            props(TurnSummary::Error("boom".into())).style(&theme),
-            theme.error_accent
-        );
+    fn only_a_stopped_row_has_an_icon() {
+        for (stopped, icon) in [
+            (props(TurnSummary::Error("boom".into())), "✗"),
+            (props(TurnSummary::Interrupted), "■"),
+        ] {
+            assert_eq!(stopped.stop_icon(), Some(icon), "{stopped:?}");
+        }
         for quiet in [
             props(TurnSummary::Idle),
-            props(TurnSummary::Interrupted),
             props(TurnSummary::Notice("done".into())),
             streaming(0),
         ] {
-            assert_eq!(quiet.style(&theme), Style::default(), "{quiet:?}");
+            assert_eq!(quiet.stop_icon(), None, "{quiet:?}");
         }
         // File preparation still reads files after a Provider error, so it is not an error row.
         let reading = ActivityProps::new(
@@ -417,6 +416,6 @@ mod tests {
             false,
             0,
         );
-        assert_eq!(reading.style(&theme), Style::default());
+        assert_eq!(reading.stop_icon(), None);
     }
 }

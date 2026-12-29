@@ -6,7 +6,7 @@ fn inputs(terminal_height: u16) -> LayoutInputs {
         terminal_height,
         composer_lines: 1,
         stream_lines: 0,
-        activity_visible: false,
+        activity_rows: 0,
         picker: None,
         todo_rows: 0,
         mcp_rows: 0,
@@ -240,7 +240,7 @@ fn the_mode_line_gives_way_before_the_status_bar() {
 fn areas_stack_the_bands_in_order() {
     let layout = measure(
         LayoutInputs {
-            activity_visible: true,
+            activity_rows: ACTIVITY_HEIGHT,
             ..inputs(10)
         },
         |_| 0,
@@ -258,7 +258,7 @@ fn one_blank_row_stands_the_activity_row_off_the_stream() {
     let rows_between = |todo_rows| {
         let layout = measure(
             LayoutInputs {
-                activity_visible: true,
+                activity_rows: ACTIVITY_HEIGHT,
                 stream_lines: 3,
                 todo_rows,
                 ..inputs(20)
@@ -278,6 +278,62 @@ fn one_blank_row_stands_the_activity_row_off_the_stream() {
     );
 }
 
+#[test]
+fn a_long_message_takes_only_the_rows_the_other_bands_leave() {
+    let wanted = ACTIVITY_HEIGHT + 4;
+    for display_mode in [DisplayMode::Scrollback, DisplayMode::Fullscreen] {
+        let with = |height, activity_rows, prompt_rows| {
+            measure(
+                LayoutInputs {
+                    display_mode,
+                    composer_lines: 3,
+                    mcp_rows: 2,
+                    activity_rows,
+                    prompt_rows,
+                    ..inputs(height)
+                },
+                |cap| cap.min(2),
+            )
+        };
+        assert_eq!(with(30, wanted, None).activity_height, wanted);
+        for prompt in [None, Some(12)] {
+            for height in 8..=30 {
+                let long = with(height, wanted, prompt);
+                let short = with(height, ACTIVITY_HEIGHT, prompt);
+                assert!(long.activity_height >= short.activity_height, "{height}");
+                assert_eq!(long.composer_height, short.composer_height, "{height}");
+                assert_eq!(long.prompt_height, short.prompt_height, "{height}");
+                assert_eq!(long.agents_height, short.agents_height, "{height}");
+                assert_eq!(long.status_height, short.status_height, "{height}");
+                assert_eq!(long.mode_line_height, short.mode_line_height, "{height}");
+                assert!(total(&long) <= height, "{height}: {long:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_message_under_a_subagent_takes_only_the_rows_the_footer_leaves() {
+    let wanted = ACTIVITY_HEIGHT + 4;
+    let with = |height, rows| subagent_footer(height, rows, Some(3), None, 0, |cap| cap.min(2));
+    assert_eq!(with(30, wanted).activity, wanted);
+    for height in 4..=30 {
+        let long = with(height, wanted);
+        let short = with(height, ACTIVITY_HEIGHT);
+        assert!(long.activity >= short.activity, "{height}");
+        assert_eq!(
+            SubagentFooter {
+                activity: short.activity,
+                ..long
+            },
+            short,
+            "{height}"
+        );
+        let areas = subagent_areas(Rect::new(0, 0, 40, height), long);
+        assert!(areas.transcript.height >= MIN_STREAM_HEIGHT, "{height}");
+    }
+}
+
 /// The layout of a `height`-row terminal with a draft of `composer_lines`, no stream, no
 /// checklist and no prompt.
 fn measured(
@@ -289,7 +345,7 @@ fn measured(
     measure(
         LayoutInputs {
             composer_lines,
-            activity_visible,
+            activity_rows: if activity_visible { ACTIVITY_HEIGHT } else { 0 },
             picker,
             ..inputs(height)
         },
@@ -504,7 +560,7 @@ fn the_inspector_footer_sits_below_the_prompt_and_the_transcript() {
 #[test]
 fn the_inspector_prompt_takes_all_but_the_transcripts_row_before_the_agent_rows() {
     // 8 rows less the Status Bar and Mode Line leaves 6: the prompt takes 5 and the rows none.
-    let footer = subagent_footer(8, false, None, None, 40, |cap| cap);
+    let footer = subagent_footer(8, 0, None, None, 40, |cap| cap);
     let areas = subagent_areas(Rect::new(0, 0, 40, 8), footer);
 
     assert_eq!(footer.prompt, 5);
@@ -515,7 +571,7 @@ fn the_inspector_prompt_takes_all_but_the_transcripts_row_before_the_agent_rows(
 
 #[test]
 fn the_inspector_sizes_the_prompt_before_the_agent_rows() {
-    let footer = subagent_footer(24, false, None, None, 14, |cap| cap.min(3));
+    let footer = subagent_footer(24, 0, None, None, 14, |cap| cap.min(3));
     let areas = subagent_areas(Rect::new(0, 0, 40, 24), footer);
 
     assert_eq!(areas.prompt.height, 14);
@@ -527,7 +583,7 @@ fn the_inspector_sizes_the_prompt_before_the_agent_rows() {
 
 #[test]
 fn a_tall_inspector_prompt_and_the_agent_rows_keep_the_footer() {
-    let footer = subagent_footer(24, false, None, None, 14, |cap| cap.min(6));
+    let footer = subagent_footer(24, 0, None, None, 14, |cap| cap.min(6));
     let areas = subagent_areas(Rect::new(0, 0, 40, 24), footer);
 
     assert_eq!(areas.prompt.height, 14);
@@ -540,7 +596,7 @@ fn a_tall_inspector_prompt_and_the_agent_rows_keep_the_footer() {
 #[test]
 fn the_inspector_transcript_keeps_a_row_with_the_tightest_footer() {
     for height in 3..=12 {
-        let footer = subagent_footer(height, false, None, None, 40, |cap| cap);
+        let footer = subagent_footer(height, 0, None, None, 40, |cap| cap);
         let areas = subagent_areas(Rect::new(0, 0, 40, height), footer);
 
         assert!(areas.transcript.height >= MIN_STREAM_HEIGHT, "{height}");
@@ -559,7 +615,7 @@ fn the_inspector_transcript_keeps_a_row_with_the_tightest_footer() {
 fn the_inspector_footer_gives_way_in_a_short_terminal_and_caps_the_rows() {
     // The band gets the constant cap: a blank row and AGENT_ROWS_MAX rows.
     let mut offered = None;
-    let tall = subagent_footer(12, false, None, None, 0, |cap| {
+    let tall = subagent_footer(12, 0, None, None, 0, |cap| {
         offered = Some(cap);
         cap
     });
@@ -568,18 +624,18 @@ fn the_inspector_footer_gives_way_in_a_short_terminal_and_caps_the_rows() {
 
     // Two rows keep the stream's row and the Status Bar; the Mode Line gives way first.
     assert_eq!(
-        subagent_footer(2, false, None, None, 0, |cap| cap),
+        subagent_footer(2, 0, None, None, 0, |cap| cap),
         footer(1, 0, 0)
     );
     assert_eq!(
-        subagent_footer(1, false, None, None, 0, |cap| cap),
+        subagent_footer(1, 0, None, None, 0, |cap| cap),
         footer(0, 0, 0)
     );
 }
 
 #[test]
 fn the_inspector_working_line_sits_between_the_transcript_and_the_footer() {
-    let footer = subagent_footer(30, true, None, None, 0, |cap| cap.min(2));
+    let footer = subagent_footer(30, ACTIVITY_HEIGHT, None, None, 0, |cap| cap.min(2));
     assert_eq!(footer.activity, ACTIVITY_HEIGHT);
 
     let areas = subagent_areas(Rect::new(0, 0, 40, 30), footer);
@@ -592,7 +648,7 @@ fn the_inspector_working_line_sits_between_the_transcript_and_the_footer() {
 #[test]
 fn the_inspector_working_line_gives_way_before_the_transcript_loses_its_row() {
     for height in 1..=12 {
-        let footer = subagent_footer(height, true, None, None, 40, |cap| cap);
+        let footer = subagent_footer(height, ACTIVITY_HEIGHT, None, None, 40, |cap| cap);
         let areas = subagent_areas(Rect::new(0, 0, 40, height), footer);
 
         assert!(
@@ -613,7 +669,7 @@ fn the_inspector_working_line_gives_way_before_the_transcript_loses_its_row() {
 
 #[test]
 fn the_inspector_composer_sits_under_the_working_line_and_above_the_footer() {
-    let footer = subagent_footer(30, true, Some(2), None, 0, |cap| cap.min(2));
+    let footer = subagent_footer(30, ACTIVITY_HEIGHT, Some(2), None, 0, |cap| cap.min(2));
     assert_eq!(footer.composer, 2 + COMPOSER_BORDER_HEIGHT);
 
     let areas = subagent_areas(Rect::new(0, 0, 40, 30), footer);
@@ -637,7 +693,7 @@ fn the_inspector_composer_sits_under_the_working_line_and_above_the_footer() {
 fn the_inspector_composer_gives_the_transcript_its_row_and_keeps_its_own_text_row() {
     for height in 4..=14 {
         for lines in [1, 6, 40] {
-            let footer = subagent_footer(height, true, Some(lines), None, 0, |cap| cap);
+            let footer = subagent_footer(height, ACTIVITY_HEIGHT, Some(lines), None, 0, |cap| cap);
             let areas = subagent_areas(Rect::new(0, 0, 40, height), footer);
 
             assert!(areas.transcript.height >= MIN_STREAM_HEIGHT, "{height}");
@@ -659,9 +715,9 @@ fn the_inspector_composer_gives_the_transcript_its_row_and_keeps_its_own_text_ro
 #[test]
 fn the_inspector_composer_makes_the_footer_give_way_before_its_text_row() {
     // 5 rows: the transcript's row and the Composer's three leave the Status Bar one.
-    let footer = subagent_footer(5, false, Some(1), None, 0, |cap| cap);
+    let footer = subagent_footer(5, 0, Some(1), None, 0, |cap| cap);
     assert_eq!((footer.status, footer.mode_line), (1, 0));
-    let footer = subagent_footer(4, false, Some(1), None, 0, |cap| cap);
+    let footer = subagent_footer(4, 0, Some(1), None, 0, |cap| cap);
     assert_eq!((footer.status, footer.mode_line), (0, 0));
 }
 
@@ -671,14 +727,14 @@ fn an_inspector_picker_takes_the_status_bars_rows_and_a_modal_pays_for_its_title
         modal: false,
         body_rows: 3,
     };
-    let footer = subagent_footer(24, false, Some(1), Some(picker), 0, |cap| cap.min(2));
+    let footer = subagent_footer(24, 0, Some(1), Some(picker), 0, |cap| cap.min(2));
     assert_eq!((footer.composer, footer.status), (3, 3));
 
     let modal = PickerFooter {
         modal: true,
         ..picker
     };
-    let footer = subagent_footer(24, false, None, Some(modal), 0, |cap| cap.min(2));
+    let footer = subagent_footer(24, 0, None, Some(modal), 0, |cap| cap.min(2));
     assert_eq!(
         (footer.composer, footer.status),
         (0, 4),
@@ -756,7 +812,7 @@ fn a_prompt_and_the_agent_rows_take_their_rows_before_the_mcp_rows() {
 fn fullscreen_fills_the_screen_and_always_keeps_the_follow_controls_row() {
     let fullscreen = |height, activity_visible| LayoutInputs {
         display_mode: DisplayMode::Fullscreen,
-        activity_visible,
+        activity_rows: if activity_visible { ACTIVITY_HEIGHT } else { 0 },
         ..inputs(height)
     };
     let area = |layout: &Layout| layout.areas(Rect::new(0, 0, 80, layout.viewport_height));

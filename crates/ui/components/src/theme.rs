@@ -38,6 +38,8 @@ pub struct UiTheme {
     pub git_accent: Style,
     pub permission_accent: Style,
     pub error_accent: Style,
+    /// A filled error chip. Not reversed, which marks selected and found text.
+    pub error_chip: Style,
     pub badge_ok: Style,
     pub badge_warn: Style,
     pub badge_bad: Style,
@@ -311,6 +313,7 @@ fn build_theme(palette: ThemePalette) -> UiTheme {
         git_accent: Style::default().fg(palette.git).bold(),
         permission_accent: Style::default().fg(palette.permission).bold(),
         error_accent: Style::default().fg(palette.error).bold(),
+        error_chip: Style::default().fg(Color::Black).bg(palette.error).bold(),
         badge_ok: Style::default().fg(palette.success).bold(),
         badge_warn: Style::default().fg(palette.warning).bold(),
         badge_bad: Style::default().fg(palette.error).bold(),
