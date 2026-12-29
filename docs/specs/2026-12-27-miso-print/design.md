@@ -181,7 +181,8 @@ miso --resume 123e4567-e89b-12d3-a456-426614174000
 - There is no timeout. A hung model call waits until Ctrl-C.
 - Stdin left open with nothing sent makes `-p` wait. `< /dev/null` avoids it.
 - With a Daemon running, its environment decides `MISO_MODEL` and API keys. Without one, the current shell's does.
-- Without a Daemon, two runs that refresh a ChatGPT login at the same moment can clash, and one may fail. The same applies if a Daemon starts during a run.
+- Without a Daemon, two runs that refresh a ChatGPT login at the same moment can clash, and one may fail. The same applies if a Daemon starts during a run or is still starting when it begins.
+- On Linux, `-p` finds a Daemon only if both have the same `XDG_RUNTIME_DIR`. From cron it may miss one and run beside it, with the same clash.
 - If a model call fails before it starts, the prompt stays queued in that Session and goes out with its next call.
 - A prompt restored to the Composer comes back without its piped text.
 - `miso acp` does not show that a prompt had piped text.
