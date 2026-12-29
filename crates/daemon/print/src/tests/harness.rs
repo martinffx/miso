@@ -13,11 +13,16 @@ use miso_client::{
     Opened, RpcError, ServerMessage, ServerResult, Snapshot, Update, feed_commit, test_build_id,
 };
 use miso_core::project::SessionOrigin;
-use miso_core::protocol::{Action, AgentError, Outcome, Reply, RequestId};
-use miso_core::session_log::Seq;
-use miso_core::tool::{GateRequest, ToolOutput, ToolResult};
-use miso_core::types::event::SessionDraft;
-use miso_core::types::{LiveChange, PipedText, Session, TurnId, UserMessage};
+use miso_core::protocol::{Action, AgentError, Decision, Outcome, Reply, RequestId};
+use miso_core::session_log::{LogLine, Seq};
+use miso_core::tool::{
+    ApprovalRequest, ApprovalSubject, GateRequest, ToolError, ToolOutput, ToolResult,
+};
+use miso_core::types::event::{SessionDraft, SessionEvent};
+use miso_core::types::{
+    AssignmentProvenance, DelegatedAssignment, DelegationMetadata, InterruptCause, ItemId,
+    LiveChange, PipedText, RunOutcome, Session, TurnId, UserMessage,
+};
 use serde_json::Value;
 
 use crate::{Ended, Output, run};
@@ -134,7 +139,8 @@ impl Daemon {
     fn send(&mut self, message: &ServerMessage) {
         let mut line = serde_json::to_vec(message).unwrap();
         line.push(b'\n');
-        self.stream.write_all(&line).unwrap();
+        // A run that failed at a takeover has left, and the Daemon goes on without it.
+        let _ = self.stream.write_all(&line);
     }
 
     fn answer(&mut self, id: RequestId, result: ServerResult) {
@@ -198,10 +204,15 @@ impl Daemon {
                 outcome: Some(Outcome::UserTurn),
             }),
         );
+        self.type_in(id, "go")
+    }
+
+    /// Queues the User Turn that request `id` typed, and makes it Ready.
+    pub(super) fn type_in(&mut self, id: RequestId, text: &str) -> TurnId {
         let mut turn = None;
         self.commit(Some(id), |draft| {
             turn = draft
-                .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("go")))
+                .apply_decider(|s| s.create_pending_user_turn(UserMessage::new(text)))
                 .ok();
         });
         let turn = turn.expect("the turn is queued");
@@ -211,6 +222,152 @@ impl Daemon {
                 .unwrap();
         });
         turn
+    }
+
+    /// The loop asks for a call with all that is queued, as its `request_stream` does.
+    pub(super) fn submit_queued(&mut self) {
+        self.commit(None, |draft| {
+            draft.apply_certain_decider(|s| s.select_ready_user_turns());
+        });
+        self.commit(None, |draft| {
+            draft.apply_certain_decider(|s| s.select_child_results(s.has_submitting_user_turn()));
+        });
+    }
+
+    /// The model's first Event: what was submitted is taken up, and the reply starts.
+    pub(super) fn first_event(&mut self) {
+        self.commit(None, |draft| {
+            draft
+                .accept_submitting_turn_on_first_provider_event()
+                .unwrap();
+        });
+    }
+
+    /// Another Client's prompt is taken up alone.
+    pub(super) fn take_up_theirs(&mut self) {
+        self.type_in(RequestId::new_v4(), "theirs");
+        self.submit_queued();
+        self.first_event();
+    }
+
+    /// The model asks to run `command`, which waits for approval.
+    pub(super) fn gate(&mut self, command: &str) -> ItemId {
+        let mut call = None;
+        self.commit(None, |draft| call = Some(gate(draft, command)));
+        call.unwrap()
+    }
+
+    /// The Client denies `call` of Session `session`; what it noted.
+    pub(super) fn next_denial(&mut self, session: &Session, call: ItemId) -> String {
+        let message = self.next_call().expect("the Client decided");
+        let ClientCall::Request(request) = message.call else {
+            panic!("not a request");
+        };
+        assert_eq!(request.session_id, session.id());
+        let Action::ToolApproval {
+            tool_item_id,
+            decision: Decision::Deny { note: Some(note) },
+        } = request.action
+        else {
+            panic!("not a denial with a note: {:?}", request.action);
+        };
+        assert_eq!(tool_item_id, call);
+        self.answer(
+            message.id,
+            ServerResult::Reply(Reply::Accepted {
+                seqs: 1..=1,
+                outcome: None,
+            }),
+        );
+        String::from(note)
+    }
+
+    /// Settles `call` of the root as denied, and the model goes on.
+    pub(super) fn deny(&mut self, call: ItemId) {
+        self.settle(call, Err(ToolError::denied("denied by user")));
+    }
+
+    pub(super) fn settle(
+        &mut self,
+        call: ItemId,
+        result: std::result::Result<ToolOutput, ToolError>,
+    ) {
+        self.commit(Some(RequestId::new_v4()), |draft| {
+            settle(draft, call, result);
+        });
+        self.commit(None, |draft| {
+            draft.apply_certain_decider(Session::resume_assistant_continuation);
+        });
+    }
+
+    /// Announces a new Subagent, whose feed starts with its whole Session.
+    pub(super) fn spawn(&mut self) -> Child {
+        let session = Session::delegated(
+            Default::default(),
+            DelegationMetadata::new(
+                self.session.id(),
+                "spawn".into(),
+                "general".into(),
+                None,
+                DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "look".into(),
+                },
+                "general".into(),
+            ),
+        );
+        self.live(LiveChange::ChildStarted {
+            session_id: session.id(),
+            delegation: session.delegation().unwrap().clone(),
+        });
+        let project = PathBuf::from("/project");
+        let created = LogLine {
+            seq: 1,
+            at: chrono::Utc::now(),
+            request_id: None,
+            event: SessionEvent::Created {
+                id: session.id(),
+                kind: session.kind().clone(),
+                origin: SessionOrigin::new(project.clone(), project).unwrap(),
+                branch: None,
+                created_at: chrono::Utc::now(),
+                session: Box::new(session.clone()),
+            },
+            end: true,
+        };
+        self.update_of(
+            &session,
+            Update::Committed {
+                lines: vec![created],
+            },
+        );
+        Child { session, seq: 1 }
+    }
+
+    /// `child` commits `steps`, and its Feed says so.
+    pub(super) fn commit_in(&mut self, child: &mut Child, steps: impl FnOnce(&mut SessionDraft)) {
+        for update in feed_commit(&mut child.session, &mut child.seq, None, steps) {
+            self.update_of(&child.session, update);
+        }
+    }
+
+    /// `child` completes its Assignment, and the root holds its result and will submit it.
+    pub(super) fn complete(&mut self, mut child: Child) {
+        let outcome = RunOutcome::Completed {
+            response: "quiet".into(),
+        };
+        self.commit_in(&mut child, |draft| {
+            draft
+                .apply_decider(|s| s.settle_delegation(outcome.clone()))
+                .unwrap();
+        });
+        self.commit(None, |draft| {
+            draft.apply_certain_decider(|s| s.import_child_result(&child.session));
+            draft.emit(LiveChange::ChildEnded {
+                session_id: child.session.id(),
+                outcome,
+            });
+        });
     }
 
     /// Reads the prompt, takes it up and starts the reply.
@@ -224,6 +381,12 @@ impl Daemon {
                 .unwrap();
             start_reply(draft);
         });
+    }
+
+    /// The root finishes by saying `text`.
+    pub(super) fn conclude(&mut self, text: &str) {
+        self.say(text);
+        self.finish_reply();
     }
 
     pub(super) fn say(&mut self, text: &str) {
@@ -275,4 +438,48 @@ impl Daemon {
 pub(super) fn start_reply(draft: &mut SessionDraft) {
     let started = draft.session().start_assistant_turn().unwrap();
     draft.stream(&started).unwrap();
+}
+
+/// A Subagent, as the Daemon has it.
+pub(super) struct Child {
+    pub(super) session: Session,
+    seq: Seq,
+}
+
+/// A response that ends with a call of `command`, which waits for approval.
+pub(super) fn gate(draft: &mut SessionDraft, command: &str) -> ItemId {
+    let arguments = serde_json::json!({ "command": command });
+    let id = RequestId::new_v4();
+    let call = draft
+        .apply_decider(|s| {
+            let json = arguments.to_string();
+            s.append_provider_tool_call(format!("fc_{id}"), format!("call_{id}"), "shell", json)
+        })
+        .unwrap();
+    let request = GateRequest {
+        arguments: arguments.clone(),
+        approval: Some(ApprovalRequest {
+            subject: ApprovalSubject::Other,
+            title: "approve".into(),
+            details: arguments,
+        }),
+        exclusive_resource: None,
+    };
+    draft
+        .apply_decider(|s| s.prepare_provider_tool(call, request))
+        .unwrap();
+    draft.apply_certain_decider(Session::await_tool_response);
+    call
+}
+
+/// Settles `call` as the loop does, which ends the turn when a User Turn is Ready.
+pub(super) fn settle(
+    draft: &mut SessionDraft,
+    call: ItemId,
+    result: std::result::Result<ToolOutput, ToolError>,
+) {
+    draft
+        .apply_decider(|s| s.settle_provider_tool(call, ToolResult::from_execution(result, false)))
+        .unwrap();
+    draft.settle_turn(InterruptCause::Steering);
 }
