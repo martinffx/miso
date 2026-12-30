@@ -231,67 +231,6 @@ fn children_are_listed_in_the_order_they_started() {
 }
 
 #[test]
-fn a_queued_end_cannot_settle_the_newer_assignment_in_a_child_snapshot() {
-    use miso_core::types::{ContextBreakdown, ContextFill};
-    let root = Session::default();
-    let first = child_with_outcome(&root, "general", None);
-    let mut lines = restarted::two_assignment_lines(&first);
-    let running = lines
-        .iter()
-        .fold(Session::default(), |s, line| s.fold(&line.event).unwrap());
-    let world = World::over(
-        root,
-        vec![ChildSnapshot {
-            seq: 5,
-            ..snapshot_of(&running, vec![])
-        }],
-    );
-    let report = |model: &str| {
-        LiveChange::ContextBreakdown(Some(Arc::new(ContextBreakdown {
-            model: model.parse().unwrap(),
-            fill: ContextFill {
-                used: 1,
-                window: None,
-            },
-            items: Vec::new(),
-        })))
-    };
-    world.end(&first.apply_live(&report("openai/first")), completed());
-    restarted::restarted_child_is_running_with_every_line_folded_once(&world, &first);
-    assert!(
-        world
-            .root_copy()
-            .live()
-            .child(first.id())
-            .unwrap()
-            .live()
-            .context_breakdown()
-            .is_none()
-    );
-    world.root_update(Update::Live {
-        after_seq: 0,
-        change: LiveChange::ChildStarted {
-            session_id: first.id(),
-            delegation: running.delegation().unwrap().clone(),
-        },
-    });
-    lines.push(line(
-        6,
-        SessionEvent::SessionSet(SessionField::DelegationOutcome(completed())),
-    ));
-    world.receive(first.id(), Update::Committed { lines });
-    let final_copy = running.apply_live(&report("openai/last"));
-    world.end(&final_copy, completed());
-    let root = world.root_copy();
-    let listed = root.live().child(first.id()).unwrap();
-    assert_eq!(
-        listed.live().context_breakdown(),
-        final_copy.live().context_breakdown()
-    );
-    assert_eq!(listed.delegation().unwrap().outcome(), Some(&completed()));
-}
-
-#[test]
 fn a_child_finished_before_join_keeps_its_last_breakdown_even_if_the_log_already_settled_it() {
     use miso_core::types::{ContextBreakdown, ContextFill};
 

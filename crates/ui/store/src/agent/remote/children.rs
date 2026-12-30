@@ -16,8 +16,21 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// The children a store follows, each with the last log line folded into its copy.
-pub(super) type Followed = HashMap<Uuid, Seq>;
+/// The last log line folded into each copy survives the gap between Assignments.
+pub(super) type Followed = HashMap<Uuid, Cursor>;
+
+pub(super) enum Cursor {
+    Following(Seq),
+    Retired(Seq),
+}
+
+impl Cursor {
+    fn seq(&self) -> Seq {
+        match *self {
+            Self::Following(seq) | Self::Retired(seq) => seq,
+        }
+    }
+}
 
 /// Lists every child of a Snapshot in `session`, and returns the children to follow. A child
 /// that is not a delegated Session of its own id is skipped, as the children slice would drop it.
@@ -42,7 +55,7 @@ pub(super) fn install(session: &mut Session, children: Vec<ChildSnapshot>) -> Fo
             continue;
         }
         session.live_mut().put_child(child);
-        followed.insert(session_id, seq);
+        followed.insert(session_id, Cursor::Following(seq));
     }
     followed
 }
@@ -52,8 +65,9 @@ impl Remote {
     pub(super) fn root_announced(&mut self, change: &LiveChange) {
         match change {
             LiveChange::ChildStarted { session_id, .. } => {
-                // Its lines follow; the copy is listed once its `Created` line has folded.
-                self.children.entry(*session_id).or_insert(0);
+                // Catch-up starts from Created. Replaying old usage would clear live details.
+                let seq = self.children.get(session_id).map_or(0, Cursor::seq);
+                self.children.insert(*session_id, Cursor::Following(seq));
             }
             LiveChange::ChildEnded {
                 session_id,
@@ -78,7 +92,7 @@ impl Remote {
         if self.recovery != Recovery::Following {
             return;
         }
-        let Some(&seq) = self.children.get(&id) else {
+        let Some(&Cursor::Following(seq)) = self.children.get(&id) else {
             return;
         };
         let folded = match update {
@@ -120,7 +134,7 @@ impl Remote {
             return Ok(());
         }
         next.validate_folded()?;
-        self.children.insert(id, last);
+        self.children.insert(id, Cursor::Following(last));
         self.list(Some(next));
         Ok(())
     }
@@ -142,11 +156,11 @@ impl Remote {
                 return;
             }
             if folded.assignment_number() < *number {
-                self.children.remove(&id);
+                self.retire_child(id);
                 return;
             }
         }
-        self.children.remove(&id);
+        self.retire_child(id);
         let Some(child) = child else { return };
         // A finished child's log can already hold its outcome but lacks the live report.
         let mut draft = SessionDraft::new(child);
@@ -161,6 +175,12 @@ impl Remote {
             return;
         }
         self.list(Some(draft.into_parts().0));
+    }
+
+    fn retire_child(&mut self, id: Uuid) {
+        if let Some(cursor) = self.children.get_mut(&id) {
+            *cursor = Cursor::Retired(cursor.seq());
+        }
     }
 
     /// The listed copy of child `id`.

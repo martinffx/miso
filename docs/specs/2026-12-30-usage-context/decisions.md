@@ -81,3 +81,51 @@
 - **Answer:** Send the numbered report in the optional `assignment_context` field of ChildEnded. Ignore the earlier `context_breakdown` object when reading an end.
 - **Why:** The protocol gives a changed wire shape a new name so a reader can still decode the outcome. The wire tests cover both report formats and an absent field.
 - **Source:** `feat/usage-context`, third completed review, F3 Resolver.
+
+## Final review: Screening stopped a supplementary read of the wire tests
+
+- **Answer:** Discard the partial review. Start a fresh screened review of the full diff and check every wire test hunk against the focused tests.
+- **Why:** Screening blocked an optional whole-file read. The fresh review covered all eight hunks across seven files and passed 66 focused tests.
+- **Source:** `feat/usage-context`, fourth completed review, screening Resolvers.
+
+## T1 F5: Launching from home can reclassify personal Skills
+
+- **Answer:** Skip the project directory when it resolves to the user's home directory.
+- **Why:** Outside Git, launching from home scans the same directory twice. The second pass overwrites the User label with Project and loses the repository attribution.
+- **Source:** `feat/usage-context`, follow-up pass, first review F5.
+
+## T1 F6: Two project directories can share a name
+
+- **Answer:** Use safe project-relative labels for directories with duplicate names. Keep the basename for unique names.
+- **Why:** Context groups project Skills by label. Two ancestors with the same basename would share one row and one token total.
+- **Source:** `feat/usage-context`, follow-up pass, first review F6.
+
+## T3 F7: Reasoning can carry a Provider ID
+
+- **Answer:** Include the optional reasoning `provider_id` in the byte estimate. Keep only its contribution to the count.
+- **Why:** The Responses client sends the ID with the projected reasoning. Omitting its bytes understates Messages and can inflate Other.
+- **Source:** `feat/usage-context`, follow-up pass, first review F7.
+
+## T10 F9: The selector looked up the same child several times
+
+- **Answer:** Leave the current lookup in place.
+- **Why:** The View already reuses one child lookup for availability, usage and the selector label.
+- **Source:** `feat/usage-context`, follow-up pass, first review F9.
+
+## T10 F3: Selector labels do not depend on width
+
+- **Answer:** Supersede T10 F3's inclusion of width in `SelectorProps`. Keep the children slice, selected Session, open state and theme in the selector comparison. Keep width in the body comparison.
+- **Why:** Resizing changes body wrapping. The selector can reuse its styled rows across widths.
+- **Source:** `feat/usage-context`, follow-up pass, second review F3.
+
+## T7 F2: The replay test shares two helpers with the restart tests
+
+- **Answer:** Move the queued end test into `children/restarted.rs` and keep both helpers private.
+- **Why:** The restart tests already build the two Assignments and their log lines. Putting the test there keeps both helpers local to their callers.
+- **Source:** `feat/usage-context`, follow-up pass, third review F2.
+
+## T7 F1: Replaying a settled Assignment can clear its live details
+
+- **Answer:** Keep the last folded sequence when a child settles. Resume from that sequence on ChildStarted and ignore updates while the follow is retired.
+- **Why:** After a failed restart, the Server can replay the previous Assignment's exact log. Folding UsageRecorded again clears its Context Breakdown. Keeping the sequence skips those duplicate lines and lets the newer ChildEnded retire the follow.
+- **Source:** `feat/usage-context`, follow-up pass, fourth review F1.

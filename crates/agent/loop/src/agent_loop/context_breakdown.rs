@@ -142,14 +142,15 @@ fn message(turn: &PromptTurn) -> (MessageKind, usize) {
         PromptTurn::User { content } => (MessageKind::User, content.len()),
         PromptTurn::Assistant { content } => (MessageKind::Assistant, content.len()),
         PromptTurn::Reasoning {
+            provider_id,
             summaries,
             content,
             encrypted_content,
-            ..
         } => (
             MessageKind::Reasoning,
             summaries
                 .iter()
+                .chain(provider_id)
                 .chain(content)
                 .chain(encrypted_content)
                 .map(String::len)
@@ -263,6 +264,32 @@ mod tests {
         for secret in ["🙂", "passkey", "skill body"] {
             assert!(!wire.contains(secret));
         }
+    }
+
+    #[test]
+    fn reasoning_counts_the_projected_provider_id_without_exposing_it() {
+        let projection = PromptProjection::new(
+            SystemContext::from_prompt_body("mode"),
+            vec![PromptTurn::Reasoning {
+                provider_id: Some("rs_🙂".into()),
+                summaries: vec!["a".into()],
+                content: vec!["b".into()],
+                encrypted_content: Some("cd".into()),
+            }],
+        );
+        let estimate = ContextEstimate::measure(
+            &projection,
+            &InstructionSet::default(),
+            &ToolRegistry::default(),
+            "code",
+        );
+        let breakdown = report(&estimate, 100, 100, None);
+        assert_eq!(
+            breakdown.items[1].kind,
+            ContextKind::Message(MessageKind::Reasoning)
+        );
+        assert_eq!(breakdown.items[1].tokens, 3);
+        assert!(!serde_json::to_string(&breakdown).unwrap().contains("rs_🙂"));
     }
 
     #[test]
