@@ -235,33 +235,35 @@ fn adopt_provider_id(reasoning: &mut ReasoningItem, provider_id: &Option<String>
 }
 
 /// Inserts `new` right after `after` (first when `None`), or replaces the item with its id where
-/// it stands. An identical replacement keeps the held `Arc`.
+/// it stands, comparing only the item with that id. `None` when that item is held and equal:
+/// the caller then sets nothing, so the turn keeps its `Arc` and no other item is compared.
 fn upsert_item<T: Clone + PartialEq>(
     held: &imbl::Vector<std::sync::Arc<T>>,
     after: Option<ItemId>,
-    new: T,
+    new: &T,
     id_of: impl Fn(&T) -> ItemId,
-) -> Result<imbl::Vector<std::sync::Arc<T>>, ApplyError> {
-    let id = id_of(&new);
-    let mut items = held.clone();
-    if let Some(position) = items.iter().position(|item| id_of(item) == id) {
-        if *items[position] != new {
-            items.set(position, std::sync::Arc::new(new));
+) -> Result<Option<imbl::Vector<std::sync::Arc<T>>>, ApplyError> {
+    let id = id_of(new);
+    if let Some(position) = held.iter().position(|item| id_of(item) == id) {
+        if *held[position] == *new {
+            return Ok(None);
         }
-        return Ok(items);
+        let mut items = held.clone();
+        items.set(position, std::sync::Arc::new(new.clone()));
+        return Ok(Some(items));
     }
     let at = match after {
         None => 0,
         Some(after) => {
-            items
-                .iter()
+            held.iter()
                 .position(|item| id_of(item) == after)
                 .ok_or(ApplyError::UnknownItem(after))?
                 + 1
         }
     };
-    items.insert(at, std::sync::Arc::new(new));
-    Ok(items)
+    let mut items = held.clone();
+    items.insert(at, std::sync::Arc::new(new.clone()));
+    Ok(Some(items))
 }
 
 /// The turn an upsert leaves in place of `held`: the incoming header, with the items `held`
@@ -567,8 +569,12 @@ impl Session {
                     .insert(at, std::sync::Arc::new(turn.clone().into_new_turn()));
             }
             Some(index) => {
-                let merged = merge_turn(&self.turns[index], turn)?;
-                if merged != *self.turns[index] {
+                // Compare the incoming header with the held turn's own header, not the merged
+                // turn with the held one: the merge keeps the held items, so comparing it would
+                // also walk and compare every item the turn holds. Equal headers leave the turn
+                // as it is, `Arc` and all.
+                if TurnHeader::from(&*self.turns[index]) != *turn {
+                    let merged = merge_turn(&self.turns[index], turn)?;
                     next.turns.set(index, std::sync::Arc::new(merged));
                 }
             }
@@ -585,18 +591,26 @@ impl Session {
         let index = self
             .turn_index(turn_id)
             .ok_or(ApplyError::UnknownTurn(turn_id))?;
+        // The items an upsert leaves, or `None` when it changes nothing: the turn then keeps its
+        // `Arc`.
         let updated = match &*self.turns[index] {
-            Turn::Assistant(assistant) => Turn::Assistant(AssistantTurn {
-                items: upsert_item(&assistant.items, after, item.clone(), item_id)?,
-                ..assistant.clone()
-            }),
+            Turn::Assistant(assistant) => {
+                upsert_item(&assistant.items, after, item, item_id)?.map(|items| {
+                    Turn::Assistant(AssistantTurn {
+                        items,
+                        ..assistant.clone()
+                    })
+                })
+            }
             Turn::User(user) => {
                 let Item::Tool(tool) = item else {
                     return Err(ApplyError::NotAToolItem(item_id(item)));
                 };
-                Turn::User(super::UserTurn {
-                    tool_items: upsert_item(&user.tool_items, after, tool.clone(), |tool| tool.id)?,
-                    ..user.clone()
+                upsert_item(&user.tool_items, after, tool, |tool| tool.id)?.map(|items| {
+                    Turn::User(super::UserTurn {
+                        tool_items: items,
+                        ..user.clone()
+                    })
                 })
             }
             Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
@@ -604,7 +618,7 @@ impl Session {
             }
         };
         let mut next = self.clone();
-        if updated != *self.turns[index] {
+        if let Some(updated) = updated {
             next.turns.set(index, std::sync::Arc::new(updated));
         }
         // A tool that is no longer open has no live progress, here and in every follower.
