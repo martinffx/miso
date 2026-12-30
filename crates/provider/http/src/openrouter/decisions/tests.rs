@@ -219,6 +219,15 @@ async fn decide_maps_http_errors() {
 
 const SHORT_LIMIT: Duration = Duration::from_millis(200);
 
+/// The call under `SHORT_LIMIT`, failing instead of hanging if the limit is not applied.
+async fn decide_briefly(provider: &OpenRouterProvider) -> Result<DecisionAnswers, ProviderError> {
+    let request = request();
+    let call = provider.post_decision_within(SHORT_LIMIT, "typesafe/jev-1.14", &request);
+    tokio::time::timeout(Duration::from_secs(5), call)
+        .await
+        .expect("the call ends at its limit")
+}
+
 fn assert_timed_out(result: Result<DecisionAnswers, ProviderError>) {
     assert_eq!(
         result,
@@ -237,11 +246,7 @@ async fn a_decisions_reply_slow_to_start_times_out() {
         .mount(&server)
         .await;
 
-    assert_timed_out(
-        provider(&server)
-            .post_decision_within(SHORT_LIMIT, "typesafe/jev-1.14", &request())
-            .await,
-    );
+    assert_timed_out(decide_briefly(&provider(&server)).await);
 }
 
 #[tokio::test]
@@ -261,9 +266,5 @@ async fn a_decisions_reply_whose_body_stalls_times_out() {
         .unwrap()
         .with_base_url(&url);
 
-    assert_timed_out(
-        provider
-            .post_decision_within(SHORT_LIMIT, "typesafe/jev-1.14", &request())
-            .await,
-    );
+    assert_timed_out(decide_briefly(&provider).await);
 }

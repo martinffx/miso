@@ -1,4 +1,5 @@
-pub(super) use super::harness::turns::{ChildProvider, CompletingChild};
+use super::harness::turns::DeliveryProvider;
+pub(super) use super::harness::turns::{ChildProvider, CompletingChild, terminal_child};
 use super::harness::{
     HoldTool, LoopHarness, RootCommands, RootOptions, cancel_latest, root_channel, seed,
 };
@@ -57,44 +58,6 @@ impl Provider for RootProvider {
         Box::pin(futures::stream::iter(events))
     }
 }
-struct DeliveryProvider(
-    mpsc::UnboundedSender<(PromptProjection, mpsc::UnboundedSender<ProviderEvent>)>,
-);
-impl Provider for DeliveryProvider {
-    async fn stream(
-        &self,
-        _: &miso_core::provider::types::CallScope,
-        prompt: &PromptProjection,
-        _: &CallSettings,
-    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.0.send((prompt.clone(), tx)).unwrap();
-        Box::pin(futures::stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|event| (event, rx))
-        }))
-    }
-}
-
-pub(super) fn terminal_child(parent: uuid::Uuid, outcome: RunOutcome) -> Session {
-    use miso_core::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata};
-
-    Session::delegated(
-        Default::default(),
-        DelegationMetadata::new(
-            parent,
-            "receipt-unchanged".into(),
-            "general".into(),
-            None,
-            DelegatedAssignment {
-                provenance: AssignmentProvenance::DelegatingAssistant,
-                text: "inspect".into(),
-            },
-            "Inspector".into(),
-        )
-        .settled(outcome),
-    )
-}
-
 /// Waits until the root's followed Session holds the delegated result of child `id`: the root
 /// took the child's completion in.
 async fn child_result_taken(view: &mut Follower, id: uuid::Uuid) {
