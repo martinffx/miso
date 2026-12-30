@@ -3,32 +3,14 @@
 use super::mouse::{LEFT, mouse, wheel_down, wheel_up};
 use super::*;
 use miso_core::protocol::Reply;
-use miso_core::types::{
-    ApprovalNote, BuildContext, PlanDecision, PlanReview, apply_certain_decider, apply_decider,
-    apply_start_assistant_turn,
-};
+use miso_core::types::{ApprovalNote, BuildContext, PlanDecision};
+use miso_ui_store::test_support::ask_plan_review;
 use tuirealm::event::{MouseButton, MouseEventKind};
 
 /// `base` with the plan of 80 rows waiting for review.
 fn reviewing(base: &Session) -> Session {
     let mut session = base.clone();
-    apply_start_assistant_turn(&mut session).unwrap();
-    let id = apply_decider(&mut session, |s| {
-        s.append_provider_tool_call("fp", "call_p", "plan", r#"{"action":"request_approval"}"#)
-    })
-    .unwrap();
-    apply_decider(&mut session, |s| {
-        s.request_plan_review(PlanReview {
-            tool_item_id: id,
-            review_id: uuid::Uuid::new_v4(),
-            path: "/tmp/plan.md".into(),
-            markdown: numbered("plan row", 80),
-        })
-    })
-    .unwrap();
-    assert!(apply_certain_decider(&mut session, |s| {
-        s.await_tool_response()
-    }));
+    ask_plan_review(&mut session, "/tmp/plan.md", &numbered("plan row", 80));
     session
 }
 

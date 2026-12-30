@@ -30,12 +30,23 @@ pub fn approval_text(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
     for ch in sanitize_terminal_text(text).chars() {
         if is_ignorable(ch) {
-            shown.push_str(&format!("\\u{{{:X}}}", u32::from(ch)));
+            shown.push_str(&char_escape(ch));
         } else {
             shown.push(ch);
         }
     }
     shown
+}
+
+/// `ch` as the escape that stands for it.
+pub fn char_escape(ch: char) -> String {
+    format!("\\u{{{:X}}}", u32::from(ch))
+}
+
+/// Whether `ch` moves what follows it: a control character, a line or paragraph separator or an
+/// interlinear annotation mark.
+pub fn moves_what_follows(ch: char) -> bool {
+    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{fff9}'..='\u{fffb}')
 }
 
 /// Unicode's `Default_Ignorable_Code_Point`: joiners, variation selectors, bidirectional controls,

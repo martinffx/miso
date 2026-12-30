@@ -17,6 +17,14 @@ fn note(text: &str) -> ApprovalNote {
     ApprovalNote::parse(text).unwrap()
 }
 
+fn decide(session_id: Uuid, review_id: Uuid, decision: PlanDecision) -> Action {
+    Action::PlanDecision {
+        session_id,
+        review_id,
+        decision,
+    }
+}
+
 struct Run {
     _dir: tempfile::TempDir,
     _terminal: std::sync::Arc<()>,
@@ -27,15 +35,7 @@ struct Run {
 }
 
 fn plan_review_run(connected: bool, streaming: bool) -> Run {
-    plan_review_with_history(connected, streaming, "").0
-}
-
-fn plan_review_with_history(
-    connected: bool,
-    streaming: bool,
-    history: &str,
-) -> (Run, Option<miso_session::WriterFaults>) {
-    plan_review_scripted(connected, streaming, history, &[])
+    plan_review_scripted(connected, streaming, "", &[]).0
 }
 
 fn plan_calls(actions: &[&str]) -> Vec<miso_core::provider::types::ProviderEvent> {
@@ -194,17 +194,17 @@ async fn plan_review_does_not_depend_on_the_size_of_the_reconnect_snapshot() {
         commands,
         observations,
         handle,
-    } = plan_review_with_history(true, false, &history).0;
+    } = plan_review_scripted(true, false, &history, &[]).0;
     let session = wait_for_snapshot(10_000, |s| s.plan_review().is_some()).await;
     let review = session.plan_review().unwrap();
     assert_eq!(review.markdown, "second");
     assert_eq!(observations.prompts.lock().unwrap().len(), 1);
     commands
-        .send(Action::PlanDecision {
-            session_id: session.id(),
-            review_id: review.review_id,
-            decision: PlanDecision::Dismiss,
-        })
+        .send(decide(
+            session.id(),
+            review.review_id,
+            PlanDecision::Dismiss,
+        ))
         .unwrap();
     drop(commands);
     handle.await.unwrap().unwrap();
@@ -229,11 +229,7 @@ async fn plan_review_accepts_only_a_current_revise_and_keeps_the_draft() {
         miso_core::types::ToolItemStatus::Failed
     );
     let id = session.id();
-    let wrong_session = Action::PlanDecision {
-        session_id: Uuid::new_v4(),
-        review_id: review.review_id,
-        decision: PlanDecision::Dismiss,
-    };
+    let wrong_session = decide(Uuid::new_v4(), review.review_id, PlanDecision::Dismiss);
     assert!(matches!(
         commands.request(wrong_session).await.unwrap(),
         Reply::Rejected { .. }
@@ -250,11 +246,7 @@ async fn plan_review_accepts_only_a_current_revise_and_keeps_the_draft() {
             .unwrap(),
         Reply::Rejected { .. }
     ));
-    let revise = |review_id| Action::PlanDecision {
-        session_id: id,
-        review_id,
-        decision: PlanDecision::Revise(note("revise")),
-    };
+    let revise = |review_id| decide(id, review_id, PlanDecision::Revise(note("revise")));
     assert!(matches!(
         commands.request(revise(Uuid::new_v4())).await.unwrap(),
         miso_core::protocol::Reply::Rejected { .. }
@@ -330,11 +322,11 @@ async fn plan_review_stops_on_dismiss_or_manual_exit_even_while_streaming() {
         })
         .await;
         let action = if dismiss {
-            Action::PlanDecision {
-                session_id: session.id(),
-                review_id: session.plan_review().unwrap().review_id,
-                decision: PlanDecision::Dismiss,
-            }
+            decide(
+                session.id(),
+                session.plan_review().unwrap().review_id,
+                PlanDecision::Dismiss,
+            )
         } else if save {
             Action::SetSetting(miso_core::config::Setting::Mode("code".into()))
         } else {
@@ -368,11 +360,7 @@ async fn plan_build_read_failure_returns_to_planning_and_invalidates_the_review(
             } = plan_review_run(true, false);
             let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
             let review = session.plan_review().unwrap();
-            let build = Action::PlanDecision {
-                session_id: session.id(),
-                review_id: review.review_id,
-                decision: decision.clone(),
-            };
+            let build = decide(session.id(), review.review_id, decision.clone());
             let size = miso_session::PlanFile::MAX_BYTES + 1;
             if oversized {
                 std::fs::write(&review.path, "a".repeat(size)).unwrap();
@@ -455,11 +443,7 @@ async fn plan_build_rechecks_the_file_and_gives_the_reason_in_both_contexts() {
         );
         assert_eq!(session.live().mode(), "plan");
         let original = session.plan_review().unwrap();
-        let reply = |review_id, decision| Action::PlanDecision {
-            session_id: session.id(),
-            review_id,
-            decision,
-        };
+        let reply = |review_id, decision| decide(session.id(), review_id, decision);
         let markdown = format!("/clear\n@missing.rs\n{}\nend\n", "a".repeat(33_000));
         std::fs::write(&original.path, &markdown).unwrap();
         let result = match context {
@@ -555,14 +539,11 @@ async fn the_note_reaches_the_model_after_the_plan_and_never_the_file() {
         let review = session.plan_review().unwrap();
         match context {
             BuildContext::Keep => {
-                let build = Action::PlanDecision {
-                    session_id: session.id(),
-                    review_id: review.review_id,
-                    decision: PlanDecision::Approve {
-                        context,
-                        note: Some(note("small steps")),
-                    },
+                let approval = PlanDecision::Approve {
+                    context,
+                    note: Some(note("small steps")),
                 };
+                let build = decide(session.id(), review.review_id, approval);
                 assert!(matches!(
                     commands.request(build).await.unwrap(),
                     Reply::Accepted { .. }
@@ -677,11 +658,11 @@ async fn plan_write_after_approval_creates_a_new_draft() {
     let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
     let review = session.plan_review().unwrap();
     commands
-        .send(Action::PlanDecision {
-            session_id: session.id(),
-            review_id: review.review_id,
-            decision: approve(BuildContext::Keep),
-        })
+        .send(decide(
+            session.id(),
+            review.review_id,
+            approve(BuildContext::Keep),
+        ))
         .unwrap();
     wait_for_prompt_count(&observations, 3).await;
     let after = wait_for_snapshot(5000, |s| !s.is_in_flight()).await;

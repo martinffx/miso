@@ -84,19 +84,15 @@ async fn plan_destination_refuses_a_broken_log_before_inference() {
 
 #[tokio::test]
 async fn plan_fresh_acceptance_ends_review_even_when_source_logging_fails() {
-    use miso_core::protocol::{Outcome, ReplySender};
-    let (run, faults) = plan_review_with_history(true, false, "earlier work");
+    use miso_core::protocol::Outcome;
+    let (run, faults) = plan_review_scripted(true, false, "earlier work", &[]);
     let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
     let review_id = session.plan_review().unwrap().review_id;
     faults.unwrap().fail_write_after(0);
     std::fs::write(&session.plan_review().unwrap().path, "changed draft").unwrap();
     let refresh = run
         .commands
-        .request(Action::PlanDecision {
-            session_id: session.id(),
-            review_id,
-            decision: approve(BuildContext::Keep),
-        })
+        .request(decide(session.id(), review_id, approve(BuildContext::Keep)))
         .await
         .unwrap();
     assert_eq!(
@@ -113,18 +109,7 @@ async fn plan_fresh_acceptance_ends_review_even_when_source_logging_fails() {
             .is_some_and(|e| e.to_string().contains("no longer being saved"))
     })
     .await;
-    let (reply, result) = ReplySender::channel();
-    let (destination, mut approved) = tokio::sync::mpsc::channel(1);
-    run.commands
-        .send_command(crate::command::Command::BuildFresh {
-            request_id: Uuid::new_v4(),
-            session_id: session.id(),
-            review_id,
-            reply,
-            destination,
-            note: None,
-        })
-        .unwrap();
+    let (result, mut approved) = build_fresh(&run.commands, session.id(), review_id, None);
     let (start, confirm) = approved.recv().await.unwrap();
     assert_eq!(start.plan.markdown, "changed draft");
     confirm.send(Reply::Accepted {
@@ -138,27 +123,16 @@ async fn plan_fresh_acceptance_ends_review_even_when_source_logging_fails() {
     assert!(!after.has_active_assistant_turn());
     assert!(after.live().error().is_some());
     assert!(after.pending_plan_review().is_none());
-    let (reply, result) = ReplySender::channel();
-    let (destination, mut retry) = tokio::sync::mpsc::channel(1);
-    run.commands
-        .send_command(crate::command::Command::BuildFresh {
-            request_id: Uuid::new_v4(),
-            session_id: session.id(),
-            review_id,
-            reply,
-            destination,
-            note: None,
-        })
-        .unwrap();
+    let (result, mut retry) = build_fresh(&run.commands, session.id(), review_id, None);
     assert!(retry.recv().await.is_none());
     assert!(matches!(result.await.unwrap(), Reply::Rejected { .. }));
     assert!(matches!(
         run.commands
-            .request(Action::PlanDecision {
-                session_id: session.id(),
+            .request(decide(
+                session.id(),
                 review_id,
-                decision: approve(BuildContext::Clear)
-            })
+                approve(BuildContext::Clear)
+            ))
             .await
             .unwrap(),
         Reply::Rejected { .. }

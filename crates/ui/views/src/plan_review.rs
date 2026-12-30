@@ -3,7 +3,6 @@ use crate::prompt::{Clock, HELD_KEY_DWELL};
 use crate::text_editor::TextEditor;
 use crate::types::UiMsg;
 use miso_core::config::ThemeName;
-use miso_core::identity::Same;
 use miso_core::types::{ApprovalNote, BuildContext, ItemId, NoteError, PlanDecision};
 use miso_ui_components::Memo;
 use miso_ui_components::theme::colors;
@@ -56,11 +55,7 @@ struct RowsKey {
     theme: ThemeName,
 }
 
-impl Same for RowsKey {
-    fn same(&self, other: &Self) -> bool {
-        self == other
-    }
-}
+miso_core::same_by_eq!(RowsKey);
 
 /// The review as last drawn, and when its one-second wait began. Keys act only on a drawn review.
 #[derive(Clone, Copy)]

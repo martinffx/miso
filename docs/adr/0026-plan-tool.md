@@ -67,8 +67,6 @@ The design is in [`specs/2026-12-30-plan-mode/design.md`](../specs/2026-12-30-pl
   Yolo and Auto Approval settings. The new Session applies them before its first call
   and saves nothing to `miso.toml`. Auto Approval that cannot run there stays off and
   the Session says why.
-- Change marks compare with what this terminal last drew, and are not stored in the
-  Session.
 
 **Why.** The model had to resend the whole document to change a line, and the user
 read it as raw Markdown in a panel of a few rows. Ordinary `write` and `edit` on the
@@ -81,7 +79,3 @@ rules, a block for Subagents, and approval made to wait for earlier edits.
   `MIN_SUPPORTED`.
 - Stored `start` and `update` calls stay in history and read as `WritePlan` and
   `UpdatePlan`.
-- An editor that returns at once needs its wait flag, or the review is reread before
-  the user has edited.
-- The first decision wins. A save made after another terminal approved changes only
-  the file.

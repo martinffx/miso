@@ -6,7 +6,7 @@
 use super::writer::Writer;
 use super::{HighlightCache, OPTIONS, highlight};
 use crate::projection::LogicalLine;
-use crate::text::approval_text;
+use crate::text::{approval_text, char_escape, moves_what_follows};
 use crate::theme::UiTheme;
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Parser, Tag, TagEnd};
 use ratatui::text::Line;
@@ -43,16 +43,13 @@ pub(crate) fn review_lines(
 /// asks for an emoji is left out, as the wrap would count it one column short.
 fn escape_hidden(source: &str) -> String {
     let source = source.replace("\r\n", "\n");
-    let moves = |c: char| {
-        !matches!(c, '\n' | '\t')
-            && (c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{fff9}'..='\u{fffb}'))
-    };
+    let moves = |c: char| !matches!(c, '\n' | '\t') && moves_what_follows(c);
     let mut shown = String::with_capacity(source.len());
     let mut chars = source.chars().peekable();
     let mut before = None;
     while let Some(c) = chars.next() {
         if moves(c) {
-            shown.push_str(&format!("\\u{{{:X}}}", u32::from(c)));
+            shown.push_str(&char_escape(c));
         } else if c != '\u{fe0f}'
             || !before.is_some_and(|base| takes_emoji_selector(base, chars.peek()))
         {

@@ -22,7 +22,7 @@ use tuirealm::props::{AttrValue, Attribute};
 mod render;
 pub(super) use render::body_text_width;
 mod wrap;
-pub(super) use wrap::wrap_to_width;
+pub(super) use wrap::{wrap_to_width, wrapped_lines};
 
 /// Source of the current time. `Model` hands its own to the panels, so tests move time for all of them at once.
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;

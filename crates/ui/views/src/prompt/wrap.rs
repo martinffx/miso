@@ -57,7 +57,7 @@ fn split_graphemes(line: &str, width: usize) -> Vec<String> {
     rows
 }
 
-pub(super) fn wrapped_lines(
+pub(crate) fn wrapped_lines(
     text: &str,
     width: u16,
     style: ratatui::style::Style,

@@ -1,14 +1,6 @@
 use super::*;
 use miso_core::types::ToolItemStatus;
 
-fn decide(session_id: Uuid, review_id: Uuid, decision: PlanDecision) -> Action {
-    Action::PlanDecision {
-        session_id,
-        review_id,
-        decision,
-    }
-}
-
 #[tokio::test]
 async fn refresh_shows_the_file_as_it_is_now_as_a_new_review() {
     let Run {

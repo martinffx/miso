@@ -171,12 +171,26 @@ fn text_taller_than_the_room_keeps_the_cursor_in_view() {
 fn a_long_path_shortens_to_its_name_and_then_takes_its_own_row() {
     let path = "/home/someone/.miso/plans/project/add-the-thing.md";
     let mut rig = Rig::with(path, "# Plan");
-    let wide = rig.screen(80, 20);
-    assert_eq!(wide[19], format!("{path} · esc to cancel"));
-    let narrow = rig.screen(40, 20);
-    assert_eq!(narrow[19], "add-the-thing.md · esc to cancel");
-    let narrower = rig.screen(20, 20);
-    assert_eq!(narrower[18..], ["add-the-thing.md", "esc to cancel"]);
+    let wide = rig.screen(100, 20);
+    assert_eq!(
+        wide[19],
+        format!("ctrl+g to edit in vi · {path} · esc to cancel")
+    );
+    let narrow = rig.screen(60, 20);
+    assert_eq!(
+        narrow[19],
+        "ctrl+g to edit in vi · add-the-thing.md · esc to cancel"
+    );
+    let narrower = rig.screen(40, 20);
+    assert_eq!(
+        narrower[18..],
+        ["add-the-thing.md", "ctrl+g to edit in vi · esc to cancel"]
+    );
+    let narrowest = rig.screen(20, 20);
+    assert_eq!(
+        narrowest[17..],
+        ["add-the-thing.md", "ctrl+g to edit in vi", "esc to cancel"]
+    );
 }
 
 #[test]

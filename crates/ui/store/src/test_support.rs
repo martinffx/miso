@@ -11,7 +11,8 @@ use miso_core::identity::Same;
 use miso_core::session_log::Seq;
 pub use miso_core::test_support::{child_with_outcome, skill_catalog};
 use miso_core::types::{
-    AssistantTurn, Item, RunOutcome, Session, ToolItem, ToolItemStatus, Turn, TurnStatus,
+    AssistantTurn, Item, PlanReview, RunOutcome, Session, ToolItem, ToolItemStatus, Turn,
+    TurnStatus,
 };
 use miso_core::types::{UserMessage, apply_certain_decider, apply_decider};
 use miso_session::{LiveSession, StartupSessionMode};
@@ -389,6 +390,34 @@ pub fn asking(questions: usize) -> (Session, Vec<uuid::Uuid>) {
     let ids = (0..questions).map(|i| ask(&mut session, i)).collect();
     assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
     (session, ids)
+}
+
+/// Appends a new turn whose `plan` call asks for `markdown`, drafted at `path`, to be approved,
+/// and returns that call's id.
+pub fn ask_plan_review(session: &mut Session, path: &str, markdown: &str) -> uuid::Uuid {
+    use miso_core::types::{apply_certain_decider, apply_start_assistant_turn};
+    let call = session.turns().len();
+    apply_start_assistant_turn(session).unwrap();
+    let id = apply_decider(session, |s| {
+        s.append_provider_tool_call(
+            format!("fp{call}"),
+            format!("call_p{call}"),
+            "plan",
+            r#"{"action":"request_approval"}"#,
+        )
+    })
+    .unwrap();
+    apply_decider(session, |s| {
+        s.request_plan_review(PlanReview {
+            tool_item_id: id,
+            review_id: uuid::Uuid::new_v4(),
+            path: path.into(),
+            markdown: markdown.into(),
+        })
+    })
+    .unwrap();
+    assert!(apply_certain_decider(session, |s| s.await_tool_response()));
+    id
 }
 
 /// A delegated child of `root` running `definition`, waiting on one shell call's approval.

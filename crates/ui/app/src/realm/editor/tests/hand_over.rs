@@ -3,9 +3,8 @@
 use super::super::*;
 use crate::realm::frame_clock::{Gated, InputSource};
 use miso_core::protocol::Action;
-use miso_core::types::{InterruptCause, apply_start_assistant_turn};
-use miso_core::types::{PlanReview, Session, apply_certain_decider, apply_decider};
-use miso_ui_store::test_support::{ActionReceiver, LiveFixture};
+use miso_core::types::{InterruptCause, Session, apply_certain_decider, apply_decider};
+use miso_ui_store::test_support::{ActionReceiver, LiveFixture, ask_plan_review};
 use miso_ui_views::{Clock, GlobalEvents, HELD_KEY_DWELL, Id, PlanReviewView, UiMsg};
 use ratatui::crossterm::event::Event as TerminalEvent;
 use std::cell::RefCell;
@@ -137,30 +136,6 @@ struct Rig {
     now: Arc<Mutex<Instant>>,
 }
 
-/// A new turn whose `plan` call, the `call`th, asks for approval.
-fn ask(session: &mut Session, call: usize, path: &str) {
-    apply_start_assistant_turn(session).unwrap();
-    let id = apply_decider(session, |s| {
-        s.append_provider_tool_call(
-            format!("fp{call}"),
-            format!("call_p{call}"),
-            "plan",
-            r#"{"action":"request_approval"}"#,
-        )
-    })
-    .unwrap();
-    apply_decider(session, |s| {
-        s.request_plan_review(PlanReview {
-            tool_item_id: id,
-            review_id: Uuid::new_v4(),
-            path: path.into(),
-            markdown: "# Plan".into(),
-        })
-    })
-    .unwrap();
-    assert!(apply_certain_decider(session, |s| s.await_tool_response()));
-}
-
 /// The draft is read again: the same request under a new review id, at `path`.
 fn replace(session: &mut Session, path: &str) {
     let mut review = session.plan_review().unwrap().clone();
@@ -193,7 +168,7 @@ impl Rig {
             .unwrap();
         app.active(&Id::PlanReview).unwrap();
         let mut session = Session::default();
-        ask(&mut session, 0, PATH);
+        ask_plan_review(&mut session, PATH, "# Plan");
         let mut rig = Self {
             live: Rc::new(RefCell::new(live)),
             commands,

@@ -4,14 +4,13 @@
 
 use super::marks::{self, LastSeen};
 use super::{Choice, Drawn, PlanReviewView, RowsKey};
-use crate::prompt::wrap_to_width;
+use crate::prompt::{wrap_to_width, wrapped_lines};
 use miso_core::input_limits::INPUT_LIMIT_ERROR;
 use miso_ui_components::review_rows;
-use miso_ui_components::text::{approval_text, sanitize_terminal_text};
+use miso_ui_components::text::{approval_text, char_escape, moves_what_follows};
 use miso_ui_components::theme::{UiTheme, colors};
 use miso_ui_store::agent::ItemState;
 use miso_ui_store::ui::{active_theme, cursor_style};
-use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::{Frame, layout::Rect};
@@ -30,8 +29,8 @@ const CHANGED: &str = "▎";
 fn shown_path(path: &str) -> String {
     path.chars()
         .map(|c| {
-            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{fff9}'..='\u{fffb}') {
-                format!("\\u{{{:X}}}", u32::from(c))
+            if moves_what_follows(c) {
+                char_escape(c)
             } else {
                 approval_text(c.encode_utf8(&mut [0; 4]))
             }
@@ -39,48 +38,35 @@ fn shown_path(path: &str) -> String {
         .collect()
 }
 
-fn styled(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
-    wrap_to_width(text, width)
-        .into_iter()
-        .map(|row| Line::styled(row, style))
-        .collect()
-}
-
 /// The editor key, the path and how to leave, on one row if they fit, with the path cut to its
 /// file name if that makes them fit, else the name on rows of its own.
-fn footer(path: &str, editor: Option<&str>, width: usize, theme: &UiTheme) -> Vec<Line<'static>> {
+fn footer(path: &str, editor: &str, width: u16, theme: &UiTheme) -> Vec<Line<'static>> {
     let path = shown_path(path);
     let name = path.rsplit('/').next().unwrap_or(&path);
-    let edit = editor.map(|editor| format!("ctrl+g to edit in {editor}"));
-    let keys = edit
-        .as_ref()
-        .map_or_else(|| CANCEL.to_owned(), |edit| format!("{edit} · {CANCEL}"));
+    let edit = format!("ctrl+g to edit in {editor}");
     for path in [path.as_str(), name] {
-        let row = match &edit {
-            Some(edit) => format!("{edit} · {path} · {CANCEL}"),
-            None => format!("{path} · {CANCEL}"),
-        };
-        if row.width() <= width {
+        let row = format!("{edit} · {path} · {CANCEL}");
+        if row.width() <= usize::from(width) {
             return vec![Line::styled(row, theme.secondary)];
         }
     }
-    let mut rows = styled(name, width, theme.secondary);
-    match &edit {
-        Some(edit) if keys.width() > width => {
-            rows.extend(styled(edit, width, theme.secondary));
-            rows.extend(styled(CANCEL, width, theme.secondary));
-        }
-        _ => rows.extend(styled(&keys, width, theme.secondary)),
+    let mut rows = wrapped_lines(name, width, theme.secondary);
+    let keys = format!("{edit} · {CANCEL}");
+    if keys.width() > usize::from(width) {
+        rows.extend(wrapped_lines(&edit, width, theme.secondary));
+        rows.extend(wrapped_lines(CANCEL, width, theme.secondary));
+    } else {
+        rows.extend(wrapped_lines(&keys, width, theme.secondary));
     }
     rows
 }
 
-fn hint(width: usize, theme: &UiTheme) -> Vec<Line<'static>> {
-    if INDENT + HINT.len() <= width {
+fn hint(width: u16, theme: &UiTheme) -> Vec<Line<'static>> {
+    if INDENT + HINT.len() <= usize::from(width) {
         let row = format!("{}{HINT}", " ".repeat(INDENT));
         return vec![Line::styled(row, theme.secondary)];
     }
-    styled(HINT, width, theme.secondary)
+    wrapped_lines(HINT, width, theme.secondary)
 }
 
 /// The marker and number that start choice `number`.
@@ -221,30 +207,33 @@ impl PlanReviewView {
 
         let mut messages = Vec::new();
         if review.1 == ItemState::Sent {
-            messages.extend(styled(
+            messages.extend(wrapped_lines(
                 "Sent; waiting for the agent.",
-                width,
+                area.width,
                 theme.secondary,
             ));
         }
         let request = self.reviewed.as_ref().map(|last| last.request);
         if let Some(reason) = request.and_then(|request| {
-            self.ui.borrow().select(|ui| {
-                let reason = ui.turn.review_failure(request);
-                reason.map(sanitize_terminal_text)
-            })
+            self.ui
+                .borrow()
+                .select(|ui| ui.turn.review_failure(request).map(str::to_owned))
         }) {
-            for line in reason.lines() {
-                messages.extend(styled(line, width, theme.error_accent));
-            }
+            // A final line break ends the last line; it starts no blank row.
+            let reason = reason.strip_suffix('\n').unwrap_or(&reason);
+            messages.extend(wrapped_lines(reason, area.width, theme.error_accent));
         }
         if self.editor.limit_error() {
-            messages.extend(styled(INPUT_LIMIT_ERROR, width, theme.error_accent));
+            messages.extend(wrapped_lines(
+                INPUT_LIMIT_ERROR,
+                area.width,
+                theme.error_accent,
+            ));
         }
-        let hint = hint(width, theme);
+        let hint = hint(area.width, theme);
         let path = self.reviewed.as_ref().map_or("", |last| &last.path);
         let editor = self.ui.borrow().select(|ui| ui.editor.clone());
-        let footer = footer(path, editor.as_deref(), width, theme);
+        let footer = footer(path, &editor, area.width, theme);
 
         // Share out the rows under the plan's first, most needed first.
         let mut left = usize::from(area.height) - 1;

@@ -19,11 +19,7 @@ pub(super) fn snapshot(
     }
     let home = home_of(env).ok_or_else(no_home)?;
     let files = live.store().plan_file(&home).map_err(unreadable)?;
-    let name = live
-        .session()
-        .active_plan()
-        .ok_or_else(|| ToolError::failure("plan_file", "Write a draft first"))?
-        .filename();
+    let name = active_draft(live)?;
     Ok(PlanReview {
         tool_item_id: id,
         review_id: Uuid::new_v4(),

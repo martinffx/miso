@@ -1,11 +1,8 @@
 use super::*;
-use crate::transcript::cache::{TranscriptCache, TranscriptProps};
+use crate::transcript::cache::TranscriptCache;
 use crate::transcript::position::Position;
 use miso_core::types::{PlanDecision, fixture_tool_result};
 use std::sync::Arc;
-
-const PATH: &str = "/home/u/.miso/plans/add-login.md";
-const VERBOSITIES: [Verbosity; 3] = [Verbosity::Quiet, Verbosity::Normal, Verbosity::Verbose];
 
 /// The call as the Transcript draws it, its quiet Work Group closed or `open`.
 fn drawn(
@@ -25,15 +22,8 @@ fn drawn(
     ));
     let mut cache = TranscriptCache::default();
     let layout = cache.lay_out(TranscriptProps {
-        session,
-        theme: default_theme(),
-        width: 80,
-        thinking_tick: 0,
-        verbosity,
         opened: Some(Arc::new(opened)),
-        clock_secs: None,
-        thinking_clock_secs: None,
-        send_key: None,
+        ..props(&session, 80, verbosity)
     });
     trimmed_line_texts(&layout.rows(Position::Latest, 20))
         .into_iter()
