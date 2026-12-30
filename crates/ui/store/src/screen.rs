@@ -104,12 +104,16 @@ impl Screen {
         self
     }
 
-    /// Whether a prompt over the root layout takes the whole frame: the layout leaves it `room`
-    /// rows, fewer than it needs (`min_rows`, or the `wanted` rows if that is less), so what it
-    /// asks about could not be read. Over the permissions panel or a Subagent's view the prompt keeps
-    /// its bottom band.
+    /// Whether the prompt takes the whole frame. A Plan Review always does, over any base and at
+    /// any size. Another prompt does over the root layout when the layout leaves it `room` rows,
+    /// fewer than it needs (`min_rows`, or the `wanted` rows if that is less), so what it asks
+    /// about could not be read; over another base it keeps its bottom band.
     pub fn prompt_fills_frame(&self, room: u16, min_rows: u16, wanted: u16) -> bool {
-        self.base == Base::Root && self.prompt.is_some() && room < min_rows.min(wanted)
+        match self.prompt {
+            Some(PromptKind::PlanReview) => true,
+            Some(_) => self.base == Base::Root && room < min_rows.min(wanted),
+            None => false,
+        }
     }
 }
 
@@ -377,6 +381,24 @@ mod tests {
             );
         }
         assert!(!screen(None, None, false, None, false, NO_LIST).prompt_fills_frame(0, 4, 0));
+    }
+
+    #[test]
+    fn a_plan_review_fills_the_frame_over_every_base_whatever_the_room() {
+        let review = Some(PromptKind::PlanReview);
+        let root = screen(None, None, false, review, false, NO_LIST);
+        let subagent = Screen {
+            base: Base::Subagent(uuid::Uuid::new_v4()),
+            ..root
+        };
+        let usage = Screen {
+            base: Base::UsageContext(None),
+            ..root
+        };
+        let permissions = screen(None, None, true, review, false, NO_LIST);
+        for screen in [root, subagent, usage, permissions] {
+            assert!(screen.prompt_fills_frame(100, 12, 3), "{:?}", screen.base);
+        }
     }
 
     #[test]

@@ -1,0 +1,287 @@
+//! A Plan Review has the whole frame, over every base, and nothing under it is reached.
+
+use super::mouse::{LEFT, mouse, wheel_down, wheel_up};
+use super::*;
+use miso_core::types::{
+    BuildContext, PlanDecision, PlanReview, apply_certain_decider, apply_decider,
+    apply_start_assistant_turn,
+};
+use tuirealm::event::{MouseButton, MouseEventKind};
+
+/// `base` with the plan of 80 rows waiting for review.
+fn reviewing(base: &Session) -> Session {
+    let mut session = base.clone();
+    apply_start_assistant_turn(&mut session).unwrap();
+    let id = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fp", "call_p", "plan", r#"{"action":"request_approval"}"#)
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.request_plan_review(PlanReview {
+            tool_item_id: id,
+            review_id: uuid::Uuid::new_v4(),
+            path: "/tmp/plan.md".into(),
+            markdown: numbered("plan row", 80),
+        })
+    })
+    .unwrap();
+    assert!(apply_certain_decider(&mut session, |s| {
+        s.await_tool_response()
+    }));
+    session
+}
+
+/// Publishes the review over the root as it is, and returns the root without it.
+fn review(harness: &mut UiHarness) -> Session {
+    let base = harness.sessions[&harness.root.unwrap()].clone();
+    harness.model.publish(reviewing(&base));
+    base
+}
+
+/// The frame holds the review and nothing else.
+#[track_caller]
+fn assert_only_the_review(harness: &mut UiHarness) {
+    let frame = harness.frame();
+    assert_eq!(harness.focus(), Some(Id::PlanReview), "{frame}");
+    // The panel runs from the frame's first row to its last.
+    let (first, last) = (frame.lines().next(), frame.lines().last());
+    assert!(first.unwrap().contains("Review plan"), "{frame}");
+    assert!(last.unwrap().starts_with('─'), "{frame}");
+    assert!(frame.contains("Build here"), "{frame}");
+    for under in ["line 40", "code mode", "my draft", "/context", "Reviewer"] {
+        assert!(!frame.contains(under), "{under}: {frame}");
+    }
+}
+
+/// The Transcript's rows of the 20-row frame, without the follow control under them, which
+/// tells of the review's own call.
+fn transcript_rows(frame: &str) -> Vec<&str> {
+    frame.lines().take(14).collect()
+}
+
+fn resize(harness: &mut UiHarness, width: u16, height: u16) {
+    let terminal = harness.model.terminal.as_mut().unwrap();
+    terminal.width = width;
+    terminal.screen_height = Some(height);
+}
+
+#[test]
+fn a_plan_review_covers_every_base_at_any_height() {
+    type Open = fn() -> UiHarness;
+    let bases: [(&str, Open); 4] = [
+        ("root", || {
+            let mut harness = long_root(20);
+            for ch in "my draft".chars() {
+                harness.key(Key::Char(ch));
+            }
+            harness
+        }),
+        ("viewed Subagent", viewing_a_child),
+        ("permissions panel", || {
+            let mut harness = long_root(20);
+            harness.open_permissions();
+            harness
+        }),
+        ("Usage and Context Panel", || {
+            let mut harness = long_root(20);
+            harness.model.submit_composer("/context".into());
+            harness
+        }),
+    ];
+    for (name, open) in bases {
+        for height in [8, 14, 60] {
+            let mut harness = open();
+            resize(&mut harness, 80, height);
+            harness.frame();
+            let under = harness.model.screen().base;
+
+            review(&mut harness);
+
+            assert_only_the_review(&mut harness);
+            assert_eq!(harness.model.screen().base, under, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_plan_review_is_not_capped_like_other_prompts() {
+    let mut harness = long_root(60);
+    harness.frame();
+    review(&mut harness);
+
+    let frame = harness.frame();
+
+    assert!(frame.matches("plan row").count() > 40, "{frame}");
+}
+
+#[test]
+fn very_small_frames_draw_a_plan_review_without_a_panic() {
+    for height in 0..=5 {
+        for width in [0, 1, 10] {
+            let mut harness = long_root(20);
+            harness.frame();
+            review(&mut harness);
+            resize(&mut harness, width, height);
+
+            let frame = harness.frame();
+
+            assert_eq!(harness.focus(), Some(Id::PlanReview));
+            assert!(!frame.contains("line"), "{width}x{height}: {frame}");
+        }
+    }
+}
+
+#[test]
+fn a_following_transcript_still_follows_after_a_review_and_a_resize_under_it() {
+    let mut harness = long_root(20);
+    harness.frame();
+    let base = review(&mut harness);
+    harness.frame();
+    resize(&mut harness, 40, 9);
+    harness.frame();
+    harness.tick();
+    resize(&mut harness, 80, 20);
+
+    harness.root(base);
+    let after = harness.frame();
+
+    assert_eq!(position(&harness), Position::Latest);
+    assert!(after.contains("line 40"), "{after}");
+}
+
+#[test]
+fn a_held_transcript_keeps_its_place_across_a_review_and_a_resize_under_it() {
+    let mut harness = long_root(20);
+    harness.frame();
+    wheel_up(&mut harness, 0);
+    wheel_up(&mut harness, 0);
+    let held = harness.frame();
+    let held_at = position(&harness);
+
+    let base = review(&mut harness);
+    harness.frame();
+    resize(&mut harness, 40, 3);
+    harness.frame();
+    harness.tick();
+    resize(&mut harness, 80, 20);
+    harness.frame();
+    harness.tick();
+    harness.root(base);
+
+    assert_eq!(transcript_rows(&harness.frame()), transcript_rows(&held));
+    assert_eq!(position(&harness), held_at);
+}
+
+#[test]
+fn the_mouse_reaches_nothing_under_a_plan_review() {
+    let mut harness = long_root(20);
+    harness.frame();
+    wheel_up(&mut harness, 0);
+    let held = harness.frame();
+    let held_at = position(&harness);
+    let base = review(&mut harness);
+    harness.frame();
+
+    for row in 0..20 {
+        wheel_up(&mut harness, row);
+        wheel_down(&mut harness, row);
+        wheel_down(&mut harness, row);
+        mouse(&mut harness, LEFT, 0, row);
+        mouse(
+            &mut harness,
+            MouseEventKind::Drag(MouseButton::Left),
+            9,
+            row,
+        );
+        mouse(&mut harness, MouseEventKind::Up(MouseButton::Left), 9, row);
+    }
+    harness.frame();
+    harness.tick();
+
+    assert_eq!(position(&harness), held_at);
+    assert!(harness.commands().is_empty());
+    assert_eq!(harness.focus(), Some(Id::PlanReview));
+    harness.root(base);
+    assert_eq!(transcript_rows(&harness.frame()), transcript_rows(&held));
+}
+
+/// The rows under the Transcript, where a picker is.
+fn picker_rows_of(frame: &str) -> String {
+    let rows: Vec<&str> = frame.lines().collect();
+    rows[rows.len() - 8..].join("\n")
+}
+
+/// Picks the second choice, which the review alone offers.
+fn build_with_clean_context(harness: &mut UiHarness) {
+    harness.frame();
+    harness.advance(Duration::from_secs(2));
+    harness.key(Key::Down);
+    harness.key(Key::Enter);
+    let sent = harness.commands();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Action::PlanDecision {
+                decision: PlanDecision::Approve {
+                    context: BuildContext::Clear,
+                    ..
+                },
+                ..
+            }]
+        ),
+        "{sent:?}"
+    );
+}
+
+#[test]
+fn a_modal_open_when_the_review_arrives_is_there_after_it() {
+    let mut harness = long_root(20);
+    harness.frame();
+    harness.open_picker(PickerKind::Help);
+    let help = harness.frame();
+
+    let base = review(&mut harness);
+    assert_only_the_review(&mut harness);
+    build_with_clean_context(&mut harness);
+    harness.root(base);
+
+    assert!(help.contains("Esc to close"), "{help}");
+    assert_eq!(picker_rows_of(&harness.frame()), picker_rows_of(&help));
+    assert_eq!(harness.focus(), Some(Id::Picker));
+}
+
+#[test]
+fn the_command_picker_open_when_the_review_arrives_is_there_after_it() {
+    let mut harness = long_root(20);
+    harness.frame();
+    harness.key(Key::Char('/'));
+    harness.key(Key::Char('h'));
+    let picking = harness.frame();
+
+    let base = review(&mut harness);
+    assert_only_the_review(&mut harness);
+    build_with_clean_context(&mut harness);
+    harness.root(base);
+
+    assert!(picking.contains("/help"), "{picking}");
+    assert_eq!(picker_rows_of(&harness.frame()), picker_rows_of(&picking));
+    assert_eq!(harness.model.composer_text(), "/h");
+}
+
+#[test]
+fn an_approval_that_follows_a_review_closes_the_picker_the_review_kept() {
+    let mut harness = long_root(20);
+    harness.frame();
+    harness.open_picker(PickerKind::Help);
+    harness.frame();
+    let base = review(&mut harness);
+    harness.frame();
+
+    // One publish, so no frame sees nothing waiting between the two.
+    let call = simple_call(uuid::Uuid::new_v4(), "Approval test");
+    harness.model.publish(session_awaiting(base, vec![call]));
+    let frame = harness.frame();
+
+    assert_eq!(harness.focus(), Some(Id::Approval), "{frame}");
+    assert!(!harness.model.ui.borrow().select(modal_picker_open));
+}

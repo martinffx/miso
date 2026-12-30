@@ -182,7 +182,8 @@ pub(super) fn view<T: MisoTerminal>(
     screen: &Screen,
     size: (u16, u16),
 ) -> io::Result<()> {
-    if matches!(screen.base, Base::Subagent(_)) {
+    // A Plan Review has the frame over a Subagent's view too.
+    if matches!(screen.base, Base::Subagent(_)) && screen.prompt != Some(PromptKind::PlanReview) {
         return view_subagent(app, terminal, screen, size);
     }
     let (_, height) = size;
@@ -196,8 +197,8 @@ pub(super) fn view<T: MisoTerminal>(
         Base::Permissions => Some(Id::Permissions),
         Base::Root | Base::Subagent(_) => None,
     };
-    // A prompt squeezed below a usable height cannot show what it asks about, so it takes
-    // the whole frame and can be read.
+    // A Plan Review, and a prompt squeezed below a usable height that could not show what it
+    // asks about, take the whole frame.
     let prompt_fills_frame = screen.prompt_fills_frame(
         metrics.prompt_height,
         layout::PROMPT_MIN_ROWS,
