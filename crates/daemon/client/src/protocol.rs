@@ -36,7 +36,7 @@ pub fn test_build_id() -> semver::Version {
 /// removes something a supported peer still needs raises it to its own version (US-4a), as does a
 /// release shipping new Session data an older peer cannot read (`Approver::Model`,
 /// `SessionField::AutoApproval` and the call's review state).
-/// The first plan-tool release must cover `SessionField::ActivePlan` and
+/// The first release after v0.1.0 must cover `SessionField::ActivePlan` and
 /// `QuestionLifecycle::PlanReview` in Session Logs and Snapshots. Older Clients cannot decode
 /// these variants. Older Daemons reject `Action::PlanDecision` and ignore `AttachParams::plan_reviews`.
 /// Older logs default to no active draft. An omitted review capability defaults to false.

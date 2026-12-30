@@ -6,7 +6,7 @@ use miso_core::config::{ConfigState, ModelNames, ProviderTable, ToolLimits};
 use miso_core::credentials::CredentialStatus;
 use miso_core::provider::types::{ProviderEvent, StopReason};
 use miso_core::shell_permissions::{DefaultRules, ShellPermissions, ShellRules, Verdict};
-use miso_core::types::{LiveChange, Session, UserTurnStatus};
+use miso_core::types::{LiveChange, Session, Turn, TurnStatus, UserTurnStatus};
 use miso_core::workspace_scope::WorkspaceScope;
 use miso_session::StartupSessionMode;
 use std::sync::Arc;
@@ -206,6 +206,165 @@ async fn a_cancel_before_the_first_event_keeps_the_plan_for_the_follow_up() {
         .collect();
     assert_eq!(users, [plan().instruction().as_str(), "carry on"]);
     run.stop().await;
+}
+
+/// What the model was sent as the user's words in call `index`.
+fn user_contents(observations: &ProviderObservations, index: usize) -> Vec<String> {
+    observations.prompts.lock().unwrap()[index]
+        .iter()
+        .filter_map(|turn| match turn {
+            PromptTurn::User { content } => Some(content.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_shell_call_after_a_cancelled_build_never_sends_the_plan() {
+    let read = StreamScript::Finite(vec![
+        ProviderEvent::ToolCallStarted {
+            item_id: "read-item".into(),
+            call_id: "read-call".into(),
+            name: "read".into(),
+        },
+        ProviderEvent::ToolCallArgumentsDone {
+            item_id: "read-item".into(),
+            arguments: r#"{"path":"miso.toml"}"#.into(),
+        },
+        ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        },
+    ]);
+    let run = Destination::new(
+        false,
+        CredentialStatus::Available,
+        vec![StreamScript::Hanging(Vec::new()), read, done(), done()],
+    );
+    run.start(false, false).await;
+    wait_for_prompt_count(&run.observations, 1).await;
+    let turn_id = attached_now().turns()[0].id();
+    run.commands
+        .request(Action::Cancel { turn_id })
+        .await
+        .unwrap();
+
+    run.commands
+        .request(Action::SubmitShell {
+            submission_id: Uuid::new_v4(),
+            command: "echo hello".into(),
+        })
+        .await
+        .unwrap();
+    // The shell call's answer and the continuation after its tool call.
+    wait_for_prompt_count(&run.observations, 3).await;
+    for index in [1, 2] {
+        assert_eq!(user_contents(&run.observations, index), [""; 0]);
+    }
+    let answered = wait_for_published(2_000, |session| {
+        session.turns().last().is_some_and(|turn| {
+            matches!(&**turn, Turn::Assistant(turn) if turn.status() == TurnStatus::Finalized)
+        })
+    })
+    .await;
+    let assistants = answered
+        .turns()
+        .iter()
+        .filter(|turn| matches!(&***turn, Turn::Assistant(_)))
+        .count();
+    assert_eq!(assistants, 1, "the plan ended the shell answer's turn");
+    assert_eq!(
+        answered.turns()[0].as_user().map(|user| user.status()),
+        Some(UserTurnStatus::Recorded)
+    );
+
+    run.commands
+        .request(Action::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "carry on".into(),
+        })
+        .await
+        .unwrap();
+    wait_for_prompt_count(&run.observations, 4).await;
+    assert_eq!(
+        user_contents(&run.observations, 3),
+        [plan().instruction().as_str(), "carry on"]
+    );
+    run.stop().await;
+}
+
+#[tokio::test]
+async fn a_build_stopped_with_its_first_call_opening_starts_again_on_resume() {
+    let run = Destination::new(
+        false,
+        CredentialStatus::Available,
+        vec![StreamScript::Hanging(Vec::new())],
+    );
+    run.start(false, false).await;
+    wait_for_prompt_count(&run.observations, 1).await;
+    let id = attached_now().id();
+    let Destination {
+        dir,
+        commands,
+        handle,
+        ..
+    } = run;
+    drop(commands);
+    handle.await.unwrap().unwrap();
+
+    let resumed = ShellTestAgent::start(
+        &store_at(dir.path()),
+        dir.path(),
+        StartupSessionMode::Resume(id),
+        vec![done()],
+    );
+    wait_for_prompt_count(&resumed.observations, 1).await;
+    assert_eq!(
+        user_contents(&resumed.observations, 0),
+        [plan().instruction()]
+    );
+    resumed.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_message_queued_during_the_review_follows_the_approval_into_code_mode() {
+    let Run {
+        _dir,
+        _terminal,
+        commands,
+        observations,
+        handle,
+    } = plan_review_run(true, false);
+    let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
+    let review_id = session.plan_review().unwrap().review_id;
+    commands
+        .request(Action::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "also add docs".into(),
+        })
+        .await
+        .unwrap();
+
+    let decision = decide(session.id(), review_id, approve(BuildContext::Keep));
+    let reply = commands.request(decision).await.unwrap();
+    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    wait_for_prompt_count(&observations, 2).await;
+
+    let prompt = observations.prompts.lock().unwrap()[1].clone();
+    let position = |wanted: &dyn Fn(&PromptTurn) -> bool| prompt.iter().position(wanted);
+    let plan = position(&|turn| {
+        matches!(turn, PromptTurn::ToolOutput { output, .. }
+            if output.starts_with("Implement the approved plan"))
+    });
+    let message = position(
+        &|turn| matches!(turn, PromptTurn::User { content } if content == "also add docs"),
+    );
+    assert!(plan.is_some() && plan < message, "{prompt:?}");
+    assert_eq!(
+        observations.system_contexts.lock().unwrap()[1],
+        "code system\n"
+    );
+    drop(commands);
+    handle.await.unwrap().unwrap();
 }
 
 #[tokio::test]

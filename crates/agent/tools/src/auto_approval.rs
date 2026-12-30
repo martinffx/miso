@@ -17,8 +17,8 @@ use miso_core::projection::{PromptProjection, PromptTurn};
 use miso_core::prompt::SystemContext;
 use miso_core::shell_permissions::{DefaultRules, ShellPermissions};
 use miso_core::types::{
-    Approver, Item, ItemId, ReviewReason, Session, ToolItem, ToolItemStatus, Turn, UserTurn,
-    UserTurnStatus,
+    ApprovedPlan, Approver, Item, ItemId, ReviewReason, Session, ToolItem, ToolItemStatus, Turn,
+    UserTurn, UserTurnStatus,
 };
 
 /// The start of the text a user's denial gives the model, which the review reads back.
@@ -237,12 +237,20 @@ fn user_request(session: &Session) -> (Option<usize>, String) {
 }
 
 /// A User Turn's messages, each bounded on its own, so a long one never hides a later "do not".
+/// An approval's note is one of them: the plan before it in the text can push it past the bound.
 fn bounded_messages(user: &UserTurn) -> String {
     let messages: Vec<String> = user
         .items()
         .iter()
-        .filter(|item| !item.text().trim().is_empty())
-        .map(|item| bound_chars(item.text(), MAX_TEXT_CHARS))
+        .flat_map(|item| {
+            let text =
+                (!item.text().trim().is_empty()).then(|| bound_chars(item.text(), MAX_TEXT_CHARS));
+            let note = item.plan().and_then(|plan| plan.note.as_ref()).map(|note| {
+                let note = bound_chars(note.as_str(), MAX_TEXT_CHARS);
+                format!("Note from the user:\n{note}")
+            });
+            text.into_iter().chain(note)
+        })
         .collect();
     messages.join("\n\n")
 }
@@ -285,7 +293,8 @@ fn extract_recent_conversation(session: &Session, request_turn: Option<usize>) -
                 }
                 for item in assistant.items() {
                     if let Item::Tool(tool) = &**item
-                        && let Some(entry) = manual_override_entry(tool)
+                        && let Some(entry) =
+                            manual_override_entry(tool).or_else(|| approved_plan_entry(tool))
                     {
                         entries.push(entry);
                     }
@@ -336,6 +345,18 @@ fn approval_command(approval: &ApprovalRequest) -> Cow<'_, str> {
             mcp.arguments
         )),
     }
+}
+
+/// The note the user gave with an approval that keeps the conversation: it is only in the `plan`
+/// call's output, and a review otherwise never reads outputs.
+fn approved_plan_entry(tool: &ToolItem) -> Option<String> {
+    if tool.name() != "plan" {
+        return None;
+    }
+    let plan = ApprovedPlan::from_output(tool.result()?.output()?)?;
+    let note = bound_chars(plan.note?.as_str(), MAX_TEXT_CHARS);
+    let path = bound_chars(&plan.path, MAX_TEXT_CHARS);
+    Some(format!("User [approved plan]: {path} (note: {note})"))
 }
 
 fn manual_override_entry(tool: &ToolItem) -> Option<String> {

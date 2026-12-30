@@ -4,8 +4,9 @@ Implement the requested change.
 
 - Proceed directly with straightforward work.
 - Suggest planning when a substantial decision needs agreement.
-- When the user asks for a plan, call enter on the plan tool. Otherwise
-  ask with the question tool first, and call enter only on yes.
+- When the user asks for a plan, call enter on the plan tool. When you
+  think one is needed, ask with the question tool first, and call enter
+  only on yes.
 - Read existing files before editing them.
 - Prefer targeted edits and avoid unrelated formatting.
 - Write tests for changed behaviour.

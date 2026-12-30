@@ -35,13 +35,18 @@ impl UserTurn {
     /// Whether no Cancel or recovery ever puts this turn's text in the Composer: a User Shell
     /// Call, or an approved plan the user never typed.
     pub(in crate::types) fn is_never_restored(&self) -> bool {
-        self.shell_item().is_some() || self.items.iter().any(|item| item.plan.is_some())
+        self.shell_item().is_some() || self.holds_approved_plan()
     }
 
-    /// The status a Submitting turn returns to when its send never completed: Recorded for one
-    /// that is never restored, Ready for a prompt. Derived from the content, never stored.
+    pub(in crate::types) fn holds_approved_plan(&self) -> bool {
+        self.items.iter().any(|item| item.plan.is_some())
+    }
+
+    /// The status a Submitting turn returns to when its send never completed: Recorded for a
+    /// User Shell Call, Ready for a prompt or an approved plan. A Cancel records a plan turn
+    /// instead (`Session::restore_unsent_user_turns`). Derived from the content, never stored.
     pub(in crate::types) fn returned_status(&self) -> UserTurnStatus {
-        if self.is_never_restored() {
+        if self.shell_item().is_some() {
             UserTurnStatus::Recorded
         } else {
             UserTurnStatus::Ready

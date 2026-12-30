@@ -93,12 +93,12 @@ fn a_cancel_records_an_unsent_plan_turn_instead_of_restoring_it() {
 }
 
 #[test]
-fn recovery_records_a_plan_turn_a_crash_left_unsent() {
+fn recovery_leaves_a_plan_turn_caught_being_sent_ready_and_records_one_still_loading() {
     let (mut session, turn) = session_with_plan_turn(UserTurnStatus::Submitting);
     apply_certain_decider(&mut session, Session::recover_submitting_user_turns);
     assert_eq!(
         session.user_turn(turn).unwrap().status(),
-        UserTurnStatus::Recorded
+        UserTurnStatus::Ready
     );
 
     let (mut session, turn) = session_with_plan_turn(UserTurnStatus::Materializing);
@@ -111,7 +111,7 @@ fn recovery_records_a_plan_turn_a_crash_left_unsent() {
 }
 
 #[test]
-fn a_failed_call_records_a_plan_turn_and_the_next_call_takes_it() {
+fn a_failed_call_leaves_a_plan_turn_ready_for_the_next_one() {
     let (mut session, turn) = session_with_plan_turn(UserTurnStatus::Submitting);
     apply_decider(&mut session, |s| {
         s.revert_all_submitting_user_turns_to_ready()
@@ -119,8 +119,17 @@ fn a_failed_call_records_a_plan_turn_and_the_next_call_takes_it() {
     .unwrap();
     assert_eq!(
         session.user_turn(turn).unwrap().status(),
-        UserTurnStatus::Recorded
+        UserTurnStatus::Ready
     );
+}
+
+#[test]
+fn a_cancelled_plan_turn_goes_only_with_a_ready_one() {
+    let (mut session, turn) = session_with_plan_turn(UserTurnStatus::Submitting);
+    apply_certain_decider(&mut session, Session::restore_unsent_user_turns);
+    assert!(!session.has_recorded_user_turn(), "it ends no turn");
+    apply_certain_decider(&mut session, Session::select_ready_user_turns);
+    assert!(session.submitting_user_turn_ids().is_empty());
 
     let follow_up = apply_decider(&mut session, |s| {
         s.create_pending_user_turn(UserMessage::new("carry on"))

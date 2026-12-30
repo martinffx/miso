@@ -86,9 +86,9 @@ fn apply_materialization_outcome(
 }
 
 /// Whether a restart or a materialization has a turn to start on, or a Delegated Result that ended
-/// a turn is waiting for its call. A Recorded turn is not one: it starts a call only when a User
-/// Shell Call that just ran to its end opens the latch, so a recovered one waits for the next
-/// prompt.
+/// a turn is waiting for its call. A Recorded turn is not one: a User Shell Call starts a call
+/// only when it just ran to its end and opened the latch, so a recovered one waits for the next
+/// prompt, as a cancelled Approved Plan does.
 fn has_user_turn_start(session: &Session) -> bool {
     session.has_fresh_child_assignment()
         || session.has_ready_user_turn()
@@ -97,9 +97,10 @@ fn has_user_turn_start(session: &Session) -> bool {
 }
 
 /// Whether a provider call has something to run on: a fresh assignment, a queued User Turn
-/// (Ready, or Recorded to ride along) or child result with no turn open, or a continuation ready.
-/// A Recorded turn starts a call only when the start latch was opened for it, which a User Shell
-/// Call that ran to its end does; a restart reads Ready turns only.
+/// (Ready, or a Recorded User Shell Call) or child result with no turn open, or a continuation
+/// ready. A Recorded turn starts a call only when the start latch was opened for it, which a User
+/// Shell Call that ran to its end does; a restart reads Ready turns only. A cancelled Approved
+/// Plan is Recorded and never counts: it rides along with a Ready turn.
 fn can_start_provider_call(session: &Session) -> bool {
     session.has_fresh_child_assignment()
         || ((session.has_ready_user_turn()

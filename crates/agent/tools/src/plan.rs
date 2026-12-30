@@ -41,9 +41,10 @@ impl PlanTool {
         Self(ToolDefinition {
             name: "plan".into(),
             description: concat!(
-                "In Code, enter switches the next call to Plan Mode. In Plan, write creates ",
-                "the draft from topic and markdown, or replaces the active draft's text and ",
-                "ignores topic. edit replaces old_string with new_string in the draft; ",
+                "In Code, enter switches the next call to Plan Mode. In Plan, write always ",
+                "takes topic and markdown: it creates the draft, or replaces the active ",
+                "draft's text whatever the topic. edit replaces old_string with new_string in ",
+                "the draft; ",
                 "old_string must match exactly once unless replace_all is true. read returns ",
                 "its path and latest text, and request_approval shows it for human review. ",
                 "Markdown is limited to 1 MiB of UTF-8."
