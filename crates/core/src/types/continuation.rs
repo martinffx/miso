@@ -13,8 +13,8 @@ use super::event::{SessionEvent, SessionField};
 use super::user_turn::user_header;
 use super::{
     AssistantTurn, AssistantTurnStatus, DelegatedResultTurn, InterruptCause, Item,
-    ResultDeliveryState, Session, ToolItemStatus, ToolKind, Turn, TurnHeader, TurnStatus,
-    UserTurnStatus,
+    ResultDeliveryState, RunOutcome, Session, ToolItemStatus, ToolKind, Turn, TurnHeader, TurnId,
+    TurnStatus, UserTurnStatus,
 };
 
 /// The cut-off in a row that ends the work instead of continuing it.
@@ -85,24 +85,13 @@ impl Session {
         let mut events = self.recover_running_user_shell_calls().events;
         let sends = self.unanswered_sends();
         let Continuation::Allowed { cut_offs } = self.continuation else {
-            events.extend(
-                self.interrupt_assistant_turn(InterruptCause::UserStop)
-                    .events,
-            );
-            // What was answered or recorded stays as it is: nothing is to be sent again.
-            events.extend(
-                sends
-                    .iter()
-                    .filter(|turn| is_being_sent(turn))
-                    .filter_map(|turn| self.unsent(turn)),
-            );
+            events.extend(self.finished_stop(&sends));
             return Decided::new((), events);
         };
         let open = self.open_assistant_turn();
+        let fresh = self.is_unanswered_first_assignment();
         // A parked turn waits for the user, so recovering it again is not another cut-off.
-        let continues = (open.is_some() && !self.is_parked())
-            || sends.iter().any(|turn| is_to_send_again(turn))
-            || self.has_fresh_child_assignment();
+        let continues = (open.is_some() && !self.is_parked()) || !sends.is_empty() || fresh;
         let cut_offs = cut_offs.saturating_add(u32::from(continues));
         if continues && cut_offs >= MAX_CUT_OFFS {
             events.extend(self.give_up(&sends));
@@ -110,12 +99,39 @@ impl Session {
             if let Some(turn) = open {
                 events.extend(self.continued_turn(turn));
             }
-            events.extend(sends.iter().filter_map(|turn| self.unsent(turn)));
+            events.extend(sends.iter().filter_map(|turn| self.to_send_again(turn)));
+            let user_ready =
+                self.has_ready_user_turn() || sends.iter().any(|turn| turn.as_user().is_some());
+            if fresh && !user_ready {
+                events.extend(self.readied_commands());
+            }
             if continues {
                 events.push(continuation_set(Continuation::Allowed { cut_offs }));
             }
         }
         Decided::new((), events)
+    }
+
+    /// The events that finish the user's stop. Nothing is to be sent again: what was on its way
+    /// is taken back, and what the model accepted is left answered by nothing.
+    fn finished_stop(&self, sends: &[&Turn]) -> Vec<SessionEvent> {
+        let open = self.has_active_assistant_turn();
+        let mut events = self
+            .interrupt_assistant_turn(InterruptCause::UserStop)
+            .events;
+        events.extend(self.revert_child_results().events);
+        let sending = self.has_submitting_user_turn() || self.has_submitting_child_results();
+        // As a Cancel does, a root hands unsent messages back to the Composer.
+        if !open && sending && self.delegation().is_none() {
+            events.extend(self.restore_unsent_user_turns().events);
+        } else {
+            events.extend(self.recover_submitting_user_turns().events);
+        }
+        let accepted = sends.iter().rev().find(|turn| !is_being_sent(turn));
+        if let (false, Some(turn)) = (open, accepted) {
+            events.push(empty_answer(Some(turn.id()), InterruptCause::UserStop));
+        }
+        events
     }
 
     /// Whether a root, or a Subagent in `children`, has work that nothing but loading it would
@@ -124,32 +140,33 @@ impl Session {
         if self.continuation == Continuation::Stopped {
             return false;
         }
-        let own = if self.has_active_assistant_turn() {
+        let open = self.has_active_assistant_turn();
+        let own = if open {
             !self.is_parked()
         } else {
             self.has_ready_user_turn()
-                || self.has_fresh_child_assignment()
-                || self.has_results_to_resend()
-                || self
-                    .unanswered_sends()
-                    .iter()
-                    .any(|turn| is_to_send_again(turn))
+                || self.is_unanswered_first_assignment()
+                || !self.unanswered_sends().is_empty()
         };
         own || children.into_iter().any(|child| {
-            child.delegation().is_some_and(|run| !run.is_settled())
-                && child.continuation != Continuation::Stopped
-                && !child.is_parked()
+            let Some(run) = child.delegation() else {
+                return false;
+            };
+            match run.outcome() {
+                None => child.continuation != Continuation::Stopped && !child.is_parked(),
+                // An open turn takes the result itself.
+                Some(RunOutcome::Cancelled { .. }) => false,
+                Some(_) => !open && self.import_child_result(child).value,
+            }
         })
     }
 
-    /// Whether the waiting Delegated Results are ones whose answer was cut off, which are sent
-    /// again, unlike results that wait for the next call. Progress resets the count and an open
-    /// turn takes them with its next call, so only a cut-off with nothing answered since leaves
-    /// both.
-    pub fn has_results_to_resend(&self) -> bool {
-        matches!(self.continuation, Continuation::Allowed { cut_offs: 1.. })
-            && !self.has_active_assistant_turn()
-            && self.unseen_results_start() < self.turns.len()
+    /// Whether this is a Subagent whose first Assignment no Assistant Turn has answered. Unlike
+    /// `has_fresh_child_assignment`, it may hold turns already, such as a `!` command.
+    fn is_unanswered_first_assignment(&self) -> bool {
+        self.delegation()
+            .is_some_and(|run| !run.is_settled() && run.assignment_number() == 0)
+            && self.assistant_turn_count() == 0
     }
 
     /// Whether every open call of the turn waits for the user.
@@ -197,15 +214,32 @@ impl Session {
             .collect()
     }
 
-    /// The event that takes back a send, so that it goes again.
-    fn unsent(&self, turn: &Turn) -> Option<SessionEvent> {
+    /// The event that readies a cut-off send to go again. A User Turn is queued once more, one
+    /// holding a User Shell Call too, or nothing would ask for its answer. A result stays
+    /// Submitting: Pending would read as one that only waits for the next call.
+    fn to_send_again(&self, turn: &Turn) -> Option<SessionEvent> {
         match turn {
-            Turn::User(user) => Some(user_header(self, user.with_status(user.returned_status()))),
-            Turn::DelegatedResult(result) => {
-                Some(self.delivery_set(result, ResultDeliveryState::Pending))
+            Turn::User(user) => Some(user_header(self, user.with_status(UserTurnStatus::Ready))),
+            Turn::DelegatedResult(result)
+                if result.attribution.delivery != ResultDeliveryState::Submitting =>
+            {
+                Some(self.delivery_set(result, ResultDeliveryState::Submitting))
             }
-            Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => None,
+            Turn::DelegatedResult(_)
+            | Turn::Assistant(_)
+            | Turn::DelegatedMessage(_)
+            | Turn::Summary(_) => None,
         }
+    }
+
+    /// The events that queue the User Shell Call turns, so that a call starts though nothing else
+    /// is waiting. A command still running is interrupted first, and none runs again.
+    fn readied_commands(&self) -> impl Iterator<Item = SessionEvent> {
+        self.turns
+            .iter()
+            .filter_map(|turn| turn.as_user())
+            .filter(|user| user.shell_item().is_some())
+            .map(|user| user_header(self, user.with_status(UserTurnStatus::Ready)))
     }
 
     fn delivery_set(
@@ -285,20 +319,11 @@ impl Session {
                     .events,
             );
         } else {
-            let started_at = Utc::now();
-            let answer = AssistantTurn {
-                id: Uuid::new_v4(),
-                started_at,
-                items: imbl::Vector::new(),
-                status: AssistantTurnStatus::Interrupted {
-                    ended_at: started_at,
-                    cause: InterruptCause::Restart,
-                },
-            };
-            events.push(SessionEvent::TurnUpserted {
-                turn: TurnHeader::from(&answer),
-                after: sends.last().map(|turn| turn.id()),
-            });
+            let after = sends
+                .last()
+                .map(|turn| turn.id())
+                .or_else(|| self.logged_predecessor(None));
+            events.push(empty_answer(after, InterruptCause::Restart));
         }
         events.push(continuation_set(Continuation::Stopped));
         events
@@ -322,12 +347,22 @@ fn is_being_sent(turn: &Turn) -> bool {
     }
 }
 
-/// Whether an unanswered send starts a call once taken back. A User Shell Call alone does not.
-fn is_to_send_again(turn: &Turn) -> bool {
-    match turn {
-        Turn::User(user) => user.returned_status() == UserTurnStatus::Ready,
-        Turn::DelegatedResult(_) => true,
-        Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => false,
+/// An Assistant Turn that ended before saying anything, which records that what it follows is
+/// not to be sent again.
+fn empty_answer(after: Option<TurnId>, cause: InterruptCause) -> SessionEvent {
+    let started_at = Utc::now();
+    let answer = AssistantTurn {
+        id: Uuid::new_v4(),
+        started_at,
+        items: imbl::Vector::new(),
+        status: AssistantTurnStatus::Interrupted {
+            ended_at: started_at,
+            cause,
+        },
+    };
+    SessionEvent::TurnUpserted {
+        turn: TurnHeader::from(&answer),
+        after,
     }
 }
 

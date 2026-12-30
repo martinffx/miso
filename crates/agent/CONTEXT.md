@@ -127,7 +127,7 @@ A User Turn whose user-requested context is being prepared before it can be sent
 _Avoid_: Submitting User Turn, model-requested tool work.
 
 **Recorded User Turn**:
-A prepared User Turn holding only a User Shell Call. The next Provider call takes it with any Ready User Turns, in Session order, and during an Assistant Turn it ends the turn at a tool boundary like Steering. A call that ran to its end starts that Provider call; one the user cancelled, and one restored after a restart, wait for the next prompt.
+A prepared User Turn holding only a User Shell Call. The next Provider call takes it with any Ready User Turns, in Session order, and during an Assistant Turn it ends the turn at a tool boundary like Steering. A call that ran to its end starts that Provider call; one the user cancelled, and one a restart interrupted, wait for the next prompt. It becomes a Ready User Turn, without its command running again, when a restart cut off the answer to it, or when it is all a Subagent's first Assignment has to start on.
 _Avoid_: Ready User Turn, silent turn.
 
 **Ready User Turn**:

@@ -3,16 +3,16 @@ use crate::identity::Same;
 use crate::types::event::{SessionDraft, SessionEvent, SessionField};
 
 const CUT_OFF: Continuation = Continuation::Allowed { cut_offs: 3 };
-const FRESH: Continuation = Continuation::Allowed { cut_offs: 0 };
+pub(super) const FRESH: Continuation = Continuation::Allowed { cut_offs: 0 };
 
 /// A live Session and every event that built it, from its `Created` on.
-struct Run {
-    live: Session,
+pub(super) struct Run {
+    pub(super) live: Session,
     log: Vec<SessionEvent>,
 }
 
 impl Run {
-    fn new(session: Session) -> Self {
+    pub(super) fn new(session: Session) -> Self {
         let created = SessionEvent::Created {
             id: session.id(),
             kind: session.kind().clone(),
@@ -27,7 +27,7 @@ impl Run {
         }
     }
 
-    fn step<T, E: std::fmt::Debug>(
+    pub(super) fn step<T, E: std::fmt::Debug>(
         &mut self,
         decider: impl FnOnce(&Session) -> Result<Decided<T>, E>,
     ) -> T {
@@ -39,7 +39,7 @@ impl Run {
         value
     }
 
-    fn set(&mut self, continuation: Continuation) {
+    pub(super) fn set(&mut self, continuation: Continuation) {
         let event = SessionEvent::SessionSet(SessionField::Continuation(continuation));
         self.live = self.live.update(&event).unwrap();
         self.log.push(event);
@@ -54,13 +54,13 @@ impl Run {
         self.log.push(event);
     }
 
-    fn queue_user_turn(&mut self) -> TurnId {
+    pub(super) fn queue_user_turn(&mut self) -> TurnId {
         let id = self.step(|s| s.create_pending_user_turn(UserMessage::new("go")));
         self.step(|s| s.mark_user_turn_ready(id));
         id
     }
 
-    fn select(&mut self) {
+    pub(super) fn select(&mut self) {
         self.step(|s| Ok::<_, ()>(s.select_ready_user_turns()));
     }
 
@@ -200,15 +200,15 @@ fn only_selecting_a_user_turn_lifts_a_stop() {
     run.assert_replays_to_live();
 }
 
-const FIFTH: Continuation = Continuation::Allowed { cut_offs: 4 };
+pub(super) const FIFTH: Continuation = Continuation::Allowed { cut_offs: 4 };
 
-fn cut_offs(cut_offs: u32) -> Continuation {
+pub(super) fn cut_offs(cut_offs: u32) -> Continuation {
     Continuation::Allowed { cut_offs }
 }
 
 impl Run {
     /// The Session as a new process loads it: nothing of an answer that no tool call logged.
-    fn restart(&mut self) {
+    pub(super) fn restart(&mut self) {
         let mut loaded = Session::default();
         for event in &self.log {
             loaded = loaded.fold(event).unwrap();
@@ -217,7 +217,7 @@ impl Run {
         self.live = loaded;
     }
 
-    fn recover(&mut self) -> Vec<SessionEvent> {
+    pub(super) fn recover(&mut self) -> Vec<SessionEvent> {
         self.restart();
         let events = self.live.recover_cut_off_work().events().to_vec();
         self.step(|s| Ok::<_, ()>(s.recover_cut_off_work()));
@@ -227,29 +227,29 @@ impl Run {
     }
 
     /// A sent prompt, its call not answered yet.
-    fn send(&mut self) -> TurnId {
+    pub(super) fn send(&mut self) -> TurnId {
         let id = self.queue_user_turn();
         self.select();
         id
     }
 
-    fn accept(&mut self, id: TurnId) {
+    pub(super) fn accept(&mut self, id: TurnId) {
         self.step(|s| s.mark_submitting_user_turns_done(&[id]));
     }
 
-    fn start_answer(&mut self) {
+    pub(super) fn start_answer(&mut self) {
         let delta = self.live.start_assistant_turn().unwrap();
         self.live = self.live.stream(&delta).unwrap();
     }
 
     /// An answer to a sent prompt, streaming.
-    fn answering(&mut self) {
+    pub(super) fn answering(&mut self) {
         let id = self.send();
         self.accept(id);
         self.start_answer();
     }
 
-    fn call(&mut self, name: &str) -> ItemId {
+    pub(super) fn call(&mut self, name: &str) -> ItemId {
         let key = Uuid::new_v4().to_string();
         let input = if name == "question" {
             QUESTION_INPUT
@@ -259,7 +259,7 @@ impl Run {
         self.step(|s| s.append_provider_tool_call(key.clone(), key.clone(), name, input))
     }
 
-    fn prepare(&mut self, id: ItemId, gated: bool) {
+    pub(super) fn prepare(&mut self, id: ItemId, gated: bool) {
         let mut request = gate_request();
         if !gated {
             request.approval = None;
@@ -267,40 +267,40 @@ impl Run {
         self.step(|s| s.prepare_provider_tool(id, request));
     }
 
-    fn running(&mut self, name: &str) -> ItemId {
+    pub(super) fn running(&mut self, name: &str) -> ItemId {
         let id = self.call(name);
         self.prepare(id, false);
         self.step(|s| s.start_provider_tool_item(id));
         id
     }
 
-    fn gated(&mut self) -> ItemId {
+    pub(super) fn gated(&mut self) -> ItemId {
         let id = self.call("shell");
         self.prepare(id, true);
         id
     }
 
-    fn asked(&mut self) -> ItemId {
+    pub(super) fn asked(&mut self) -> ItemId {
         let id = self.call("question");
         self.step(|s| s.ask_provider_question(id));
         id
     }
 
-    fn finish(&mut self, id: ItemId) {
+    pub(super) fn finish(&mut self, id: ItemId) {
         let result = crate::types::fixture_tool_result(ToolItemStatus::Completed, "done".into());
         self.step(|s| s.settle_provider_tool(id, result));
     }
 
-    fn await_tools(&mut self) {
+    pub(super) fn await_tools(&mut self) {
         self.step(|s| Ok::<_, ()>(s.await_tool_response()));
     }
 
-    fn finalize(&mut self) {
+    pub(super) fn finalize(&mut self) {
         self.step(|s| s.finalize_assistant_turn());
     }
 
     /// A settled Subagent's result, imported and Pending.
-    fn import_result(&mut self) {
+    pub(super) fn import_result(&mut self) {
         let mut child = child_of(&self.live);
         apply_decider(&mut child, |s| {
             s.settle_delegation(RunOutcome::Completed {
@@ -311,19 +311,19 @@ impl Run {
         self.step(|s| Ok::<_, ()>(s.import_child_result(&child)));
     }
 
-    fn send_results(&mut self) {
+    pub(super) fn send_results(&mut self) {
         self.step(|s| Ok::<_, ()>(s.select_child_results()));
     }
 
-    fn accept_results(&mut self) {
+    pub(super) fn accept_results(&mut self) {
         self.step(|s| Ok::<_, ()>(s.accept_child_results()));
     }
 
-    fn status(&self, id: ItemId) -> ToolItemStatus {
+    pub(super) fn status(&self, id: ItemId) -> ToolItemStatus {
         self.live.tool_item_status(id).unwrap()
     }
 
-    fn last_answer(&self) -> &AssistantTurn {
+    pub(super) fn last_answer(&self) -> &AssistantTurn {
         self.live
             .turns()
             .iter()
@@ -332,16 +332,24 @@ impl Run {
             .unwrap()
     }
 
-    fn user_status(&self, id: TurnId) -> UserTurnStatus {
+    pub(super) fn user_status(&self, id: TurnId) -> UserTurnStatus {
         self.live.user_turn(id).unwrap().status()
     }
 
-    fn wakes(&self) -> bool {
+    /// A User Shell Call that ran to its end, not sent yet.
+    pub(super) fn shell_call(&mut self) -> TurnId {
+        let (turn, _) = self.step(|s| Ok::<_, ()>(s.begin_user_shell_call("make")));
+        let done = crate::types::fixture_tool_result(ToolItemStatus::Completed, "ok".into());
+        self.step(|s| s.settle_user_shell_call(turn, done));
+        turn
+    }
+
+    pub(super) fn wakes(&self) -> bool {
         self.live.has_work_to_wake([])
     }
 }
 
-fn child_of(root: &Session) -> Session {
+pub(super) fn child_of(root: &Session) -> Session {
     Session::delegated(
         Default::default(),
         DelegationMetadata::new(
@@ -358,7 +366,7 @@ fn child_of(root: &Session) -> Session {
     )
 }
 
-fn deliveries(session: &Session) -> Vec<ResultDeliveryState> {
+pub(super) fn deliveries(session: &Session) -> Vec<ResultDeliveryState> {
     session
         .turns()
         .iter()
@@ -438,6 +446,64 @@ fn a_fresh_assignment_starts_again() {
 
     assert!(run.live.has_fresh_child_assignment());
     assert_eq!(run.live.continuation(), cut_offs(1));
+}
+
+#[test]
+fn a_first_assignment_holding_only_a_recorded_command_starts_again() {
+    let mut run = Run::new(child_of(&Session::new()));
+    let turn = run.shell_call();
+    run.restart();
+    assert!(run.wakes());
+
+    run.recover();
+
+    assert_eq!(run.user_status(turn), UserTurnStatus::Ready);
+    assert_eq!(run.live.continuation(), cut_offs(1));
+    assert!(run.wakes());
+
+    run.recover();
+    assert_eq!(run.user_status(turn), UserTurnStatus::Ready);
+    assert_eq!(run.live.continuation(), cut_offs(2));
+}
+
+#[test]
+fn a_command_running_during_a_first_answer_is_interrupted_and_the_assignment_starts_again() {
+    let mut run = Run::new(child_of(&Session::new()));
+    run.start_answer();
+    let (turn, item) = run.step(|s| Ok::<_, ()>(s.begin_user_shell_call("make")));
+
+    run.recover();
+
+    assert_eq!(run.status(item), ToolItemStatus::Interrupted);
+    assert_eq!(run.user_status(turn), UserTurnStatus::Ready);
+    assert_eq!(run.live.continuation(), cut_offs(1));
+}
+
+#[test]
+fn a_ready_first_message_leaves_recorded_commands_to_ride_along() {
+    let mut run = Run::new(child_of(&Session::new()));
+    let command = run.shell_call();
+    let message = run.queue_user_turn();
+
+    run.recover();
+
+    assert_eq!(run.user_status(command), UserTurnStatus::Recorded);
+    assert_eq!(run.user_status(message), UserTurnStatus::Ready);
+    assert_eq!(run.live.continuation(), cut_offs(1));
+}
+
+#[test]
+fn a_first_assignment_with_a_command_is_given_up_with_an_empty_turn_behind_it() {
+    let mut run = Run::new(child_of(&Session::new()));
+    let turn = run.shell_call();
+    run.set(FIFTH);
+
+    run.recover();
+
+    assert_eq!(run.user_status(turn), UserTurnStatus::Recorded);
+    assert!(run.live.turns().last().unwrap().as_assistant().is_some());
+    assert_eq!(run.live.continuation(), Continuation::Stopped);
+    assert!(!run.wakes());
 }
 
 #[test]
@@ -605,71 +671,22 @@ fn a_running_user_shell_call_is_interrupted_and_recorded() {
 }
 
 #[test]
-fn a_sent_user_shell_call_alone_is_recorded_and_wakes_nothing() {
-    let mut run = Run::new(Session::new());
-    let (turn, _) = run.step(|s| Ok::<_, ()>(s.begin_user_shell_call("make")));
-    let done = crate::types::fixture_tool_result(ToolItemStatus::Completed, "ok".into());
-    run.step(|s| s.settle_user_shell_call(turn, done));
-    run.select();
-    run.accept(turn);
-
-    run.recover();
-
-    assert_eq!(run.user_status(turn), UserTurnStatus::Recorded);
-    assert_eq!(run.live.continuation(), FRESH);
-    assert!(!run.wakes());
-}
-
-#[test]
-fn a_stopped_session_finishes_the_stop_and_continues_nothing() {
-    let mut run = Run::new(Session::new());
-    run.answering();
-    let shell = run.running("shell");
-    let waiting = run.gated();
-    run.set(Continuation::Stopped);
-    assert!(!run.wakes());
-
-    run.recover();
-
-    assert_eq!(run.status(shell), ToolItemStatus::Interrupted);
-    assert_eq!(run.status(waiting), ToolItemStatus::Cancelled);
-    assert_eq!(
-        run.last_answer().interrupt_cause(),
-        Some(InterruptCause::UserStop)
-    );
-    assert_eq!(run.live.continuation(), Continuation::Stopped);
-    assert!(!run.wakes());
-    assert!(run.recover().is_empty());
-}
-
-#[test]
-fn a_stopped_session_unsends_what_was_in_flight_and_stays_stopped() {
-    let mut run = Run::new(Session::new());
-    run.import_result();
-    let id = run.queue_user_turn();
-    run.select();
-    run.send_results();
-    run.set(Continuation::Stopped);
-
-    run.recover();
-
-    assert_eq!(run.user_status(id), UserTurnStatus::Ready);
-    assert_eq!(deliveries(&run.live), [ResultDeliveryState::Pending]);
-    assert_eq!(run.live.continuation(), Continuation::Stopped);
-    assert!(!run.wakes());
-    assert!(!run.live.has_results_to_resend());
-}
-
-#[test]
-fn an_ended_turn_is_left_alone_whatever_ended_it() {
-    for cause in [InterruptCause::UserStop, InterruptCause::ProviderFailure] {
+fn a_sent_user_shell_call_alone_is_ready_again_when_unanswered() {
+    for accepted in [false, true] {
         let mut run = Run::new(Session::new());
-        run.answering();
-        run.running("shell");
-        run.step(|s| Ok::<_, ()>(s.interrupt_assistant_turn(cause)));
+        let turn = run.shell_call();
+        run.select();
+        if accepted {
+            run.accept(turn);
+        }
+        run.restart();
+        assert!(run.wakes());
 
-        assert!(run.recover().is_empty(), "{cause:?}");
-        assert!(!run.wakes());
+        run.recover();
+
+        assert_eq!(run.user_status(turn), UserTurnStatus::Ready);
+        assert_eq!(run.live.continuation(), cut_offs(1));
+        assert!(run.wakes());
     }
 }
 
@@ -740,7 +757,7 @@ fn a_fresh_assignment_is_given_up_on_the_fifth_cut_off() {
 }
 
 #[test]
-fn results_sent_with_no_answer_are_sent_again_even_after_a_second_cut_off() {
+fn results_sent_with_no_answer_stay_submitting_and_count_each_cut_off() {
     for accepted in [false, true] {
         let mut run = Run::new(Session::new());
         run.answering();
@@ -755,22 +772,40 @@ fn results_sent_with_no_answer_are_sent_again_even_after_a_second_cut_off() {
 
         run.recover();
 
-        assert_eq!(deliveries(&run.live), [ResultDeliveryState::Pending]);
-        assert!(run.live.has_results_to_resend());
+        assert_eq!(deliveries(&run.live), [ResultDeliveryState::Submitting]);
+        assert_eq!(run.live.continuation(), cut_offs(1));
         assert!(run.wakes());
 
-        // Cut off again before the resend.
-        assert!(run.recover().is_empty());
-        assert!(run.live.has_results_to_resend());
-        assert!(run.wakes());
+        // Cut off again before the resend: nothing to change but the count.
+        assert_eq!(run.recover().len(), 1);
+        assert_eq!(run.live.continuation(), cut_offs(2));
 
         run.send_results();
         run.accept_results();
         run.start_answer();
         run.finalize();
-        assert!(!run.live.has_results_to_resend());
         assert!(!run.wakes());
     }
+}
+
+#[test]
+fn results_cut_off_again_and_again_are_given_up_on_the_fifth_time() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    run.finalize();
+    run.import_result();
+    run.send_results();
+
+    for count in 1..5 {
+        run.recover();
+        assert_eq!(run.live.continuation(), cut_offs(count));
+    }
+    run.recover();
+
+    assert_eq!(deliveries(&run.live), [ResultDeliveryState::Accepted]);
+    assert_eq!(run.live.continuation(), Continuation::Stopped);
+    assert!(!run.wakes());
+    assert!(run.recover().is_empty());
 }
 
 #[test]
@@ -783,17 +818,30 @@ fn results_that_only_wait_are_not_a_resend() {
     run.recover();
     // Arrived while the turn continues: the next call takes it.
     run.import_result();
-    assert!(!run.live.has_results_to_resend());
 
     run.step(|s| Ok::<_, ()>(s.resume_assistant_continuation()));
     run.finalize();
 
-    assert!(!run.live.has_results_to_resend());
+    assert_eq!(deliveries(&run.live), [ResultDeliveryState::Pending]);
     assert!(!run.wakes());
 }
 
 #[test]
-fn results_behind_a_parked_turn_are_not_a_resend() {
+fn results_left_pending_are_only_waiting() {
+    // A send that failed before the model accepted it leaves its result Pending.
+    let mut run = Run::new(Session::new());
+    run.answering();
+    run.finalize();
+    run.import_result();
+    run.send_results();
+    run.step(|s| Ok::<_, ()>(s.revert_child_results()));
+
+    assert!(run.recover().is_empty());
+    assert!(!run.wakes());
+}
+
+#[test]
+fn results_behind_a_parked_turn_wait() {
     let mut run = Run::new(Session::new());
     run.answering();
     run.asked();
@@ -803,54 +851,6 @@ fn results_behind_a_parked_turn_are_not_a_resend() {
 
     run.recover();
 
-    assert!(!run.live.has_results_to_resend());
+    assert_eq!(deliveries(&run.live), [ResultDeliveryState::Pending]);
     assert!(!run.wakes());
-}
-
-#[test]
-fn an_unsettled_child_wakes_an_idle_root_unless_it_is_parked_or_stopped() {
-    let mut root = Run::new(Session::new());
-    root.answering();
-    root.finalize();
-
-    let mut child = Run::new(child_of(&root.live));
-    assert!(root.live.has_work_to_wake([&child.live]));
-
-    child.start_answer();
-    child.running("shell");
-    assert!(root.live.has_work_to_wake([&child.live]));
-
-    let mut parked = Run::new(child_of(&root.live));
-    parked.start_answer();
-    parked.asked();
-    parked.await_tools();
-    assert!(!root.live.has_work_to_wake([&parked.live]));
-    assert!(root.live.has_work_to_wake([&parked.live, &child.live]));
-
-    child.set(Continuation::Stopped);
-    assert!(!root.live.has_work_to_wake([&child.live]));
-
-    let mut settled = child_of(&root.live);
-    apply_decider(&mut settled, |s| {
-        s.settle_delegation(RunOutcome::Completed {
-            response: "found".into(),
-        })
-    })
-    .unwrap();
-    assert!(!root.live.has_work_to_wake([&settled]));
-}
-
-#[test]
-fn a_parked_root_wakes_for_a_running_child_and_a_stopped_root_for_nothing() {
-    let mut root = Run::new(Session::new());
-    root.answering();
-    root.asked();
-    root.await_tools();
-    let child = child_of(&root.live);
-    assert!(!root.wakes());
-    assert!(root.live.has_work_to_wake([&child]));
-
-    root.set(Continuation::Stopped);
-
-    assert!(!root.live.has_work_to_wake([&child]));
 }

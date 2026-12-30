@@ -1,0 +1,218 @@
+//! Finishing a stop the user asked for, and which Sessions have work to wake.
+
+use super::continuation::{Run, child_of, deliveries};
+use super::*;
+
+#[test]
+fn a_stopped_session_finishes_the_stop_and_continues_nothing() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    let shell = run.running("shell");
+    let waiting = run.gated();
+    run.set(Continuation::Stopped);
+    assert!(!run.wakes());
+
+    run.recover();
+
+    assert_eq!(run.status(shell), ToolItemStatus::Interrupted);
+    assert_eq!(run.status(waiting), ToolItemStatus::Cancelled);
+    assert_eq!(
+        run.last_answer().interrupt_cause(),
+        Some(InterruptCause::UserStop)
+    );
+    assert_eq!(run.live.continuation(), Continuation::Stopped);
+    assert!(!run.wakes());
+    assert!(run.recover().is_empty());
+}
+
+#[test]
+fn a_stopped_root_restores_unsent_messages_and_keeps_results_waiting() {
+    let mut run = Run::new(Session::new());
+    run.import_result();
+    let sending = run.send();
+    run.send_results();
+    let queued = run.queue_user_turn();
+    run.set(Continuation::Stopped);
+
+    run.recover();
+
+    assert!(run.live.user_turn(sending).is_none());
+    assert!(run.live.user_turn(queued).is_none());
+    let restored: Vec<TurnId> = run
+        .live
+        .pending_restorations()
+        .iter()
+        .map(|turn| turn.turn_id)
+        .collect();
+    assert_eq!(restored, [sending, queued]);
+    assert_eq!(deliveries(&run.live), [ResultDeliveryState::Pending]);
+    assert_eq!(run.live.continuation(), Continuation::Stopped);
+    assert!(!run.wakes());
+    assert!(run.recover().is_empty());
+}
+
+#[test]
+fn an_ended_turn_is_left_alone_whatever_ended_it() {
+    for cause in [InterruptCause::UserStop, InterruptCause::ProviderFailure] {
+        let mut run = Run::new(Session::new());
+        run.answering();
+        run.running("shell");
+        run.step(|s| Ok::<_, ()>(s.interrupt_assistant_turn(cause)));
+
+        assert!(run.recover().is_empty(), "{cause:?}");
+        assert!(!run.wakes());
+    }
+}
+
+#[test]
+fn an_unsettled_child_wakes_an_idle_root_unless_it_is_parked_or_stopped() {
+    let mut root = Run::new(Session::new());
+    root.answering();
+    root.finalize();
+
+    let mut child = Run::new(child_of(&root.live));
+    assert!(root.live.has_work_to_wake([&child.live]));
+
+    child.start_answer();
+    child.running("shell");
+    assert!(root.live.has_work_to_wake([&child.live]));
+
+    let mut parked = Run::new(child_of(&root.live));
+    parked.start_answer();
+    parked.asked();
+    parked.await_tools();
+    assert!(!root.live.has_work_to_wake([&parked.live]));
+    assert!(root.live.has_work_to_wake([&parked.live, &child.live]));
+
+    child.set(Continuation::Stopped);
+    assert!(!root.live.has_work_to_wake([&child.live]));
+
+    let mut settled = child_of(&root.live);
+    apply_decider(&mut settled, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "found".into(),
+        })
+    })
+    .unwrap();
+    // Main has not imported this result yet.
+    assert!(root.live.has_work_to_wake([&settled]));
+}
+
+#[test]
+fn a_parked_root_wakes_for_a_running_child_and_a_stopped_root_for_nothing() {
+    let mut root = Run::new(Session::new());
+    root.answering();
+    root.asked();
+    root.await_tools();
+    let child = child_of(&root.live);
+    assert!(!root.wakes());
+    assert!(root.live.has_work_to_wake([&child]));
+
+    root.set(Continuation::Stopped);
+
+    assert!(!root.live.has_work_to_wake([&child]));
+}
+
+#[test]
+fn a_stopped_root_with_nothing_being_sent_holds_its_queued_follow_up() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    run.finalize();
+    let queued = run.queue_user_turn();
+    run.set(Continuation::Stopped);
+
+    assert!(run.recover().is_empty());
+
+    assert_eq!(run.user_status(queued), UserTurnStatus::Ready);
+}
+
+#[test]
+fn a_stopped_subagent_returns_what_was_being_sent_to_its_earlier_status() {
+    let mut run = Run::new(child_of(&Session::new()));
+    run.start_answer();
+    run.finalize();
+    let command = run.shell_call();
+    let message = run.send();
+    run.set(Continuation::Stopped);
+
+    run.recover();
+
+    assert_eq!(run.user_status(command), UserTurnStatus::Recorded);
+    assert_eq!(run.user_status(message), UserTurnStatus::Ready);
+    assert!(run.recover().is_empty());
+}
+
+#[test]
+fn a_stopped_session_logs_an_empty_answer_behind_an_accepted_send() {
+    let root = Session::new();
+    for session in [root.clone(), child_of(&root)] {
+        let mut run = Run::new(session);
+        let id = run.send();
+        run.accept(id);
+        let queued = run.queue_user_turn();
+        run.set(Continuation::Stopped);
+
+        run.recover();
+
+        let turns = run.live.turns();
+        assert_eq!(turns.len(), 3);
+        let answer = turns[1].as_assistant().unwrap();
+        assert!(answer.items().is_empty());
+        assert_eq!(answer.interrupt_cause(), Some(InterruptCause::UserStop));
+        assert_eq!(run.user_status(id), UserTurnStatus::Done);
+        assert_eq!(run.user_status(queued), UserTurnStatus::Ready);
+        assert!(run.recover().is_empty());
+    }
+}
+
+#[test]
+fn a_stopped_root_answers_accepted_results_with_an_empty_turn() {
+    let mut run = Run::new(Session::new());
+    run.import_result();
+    run.send_results();
+    run.accept_results();
+    run.set(Continuation::Stopped);
+
+    run.recover();
+
+    assert_eq!(deliveries(&run.live), [ResultDeliveryState::Accepted]);
+    assert_eq!(
+        run.last_answer().interrupt_cause(),
+        Some(InterruptCause::UserStop)
+    );
+    assert!(run.recover().is_empty());
+}
+
+#[test]
+fn a_settled_child_wakes_an_idle_root_until_its_result_is_imported_unless_cancelled() {
+    let mut root = Run::new(Session::new());
+    root.answering();
+    let settled = |root: &Session, outcome: RunOutcome| {
+        let mut child = child_of(root);
+        apply_decider(&mut child, |s| s.settle_delegation(outcome)).unwrap();
+        child
+    };
+    let done = settled(
+        &root.live,
+        RunOutcome::Completed {
+            response: "found".into(),
+        },
+    );
+    let cancelled = settled(
+        &root.live,
+        RunOutcome::Cancelled {
+            incomplete_response: String::new(),
+        },
+    );
+    // The open turn takes the result with its own continuation.
+    root.asked();
+    root.await_tools();
+    assert!(!root.live.has_work_to_wake([&done]));
+    root.step(|s| Ok::<_, ()>(s.interrupt_assistant_turn(InterruptCause::Steering)));
+
+    assert!(root.live.has_work_to_wake([&done]));
+    assert!(!root.live.has_work_to_wake([&cancelled]));
+
+    root.step(|s| Ok::<_, ()>(s.import_child_result(&done)));
+    assert!(!root.live.has_work_to_wake([&done]));
+}

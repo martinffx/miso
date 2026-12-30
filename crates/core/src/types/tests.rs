@@ -6,6 +6,7 @@ mod asked_questions;
 mod assistant_turn_deciders;
 mod assistant_turns;
 mod continuation;
+mod continuation_stop;
 mod delegation_transitions;
 mod mcp_rules;
 mod piped_text;
