@@ -172,13 +172,7 @@ fn usage_context_restores_a_scrolled_transcript_after_panel_input() {
     assert_eq!(h.frame(), held);
 }
 
-#[test]
-fn usage_context_keeps_focus_and_scroll_across_tabs_and_publishes() {
-    let mut h = UiHarness::new();
-    let mut root = Session::default();
-    report(&mut root, "openai/main-model", 300);
-    let breakdown = root.live().context_breakdown().cloned();
-    h.root(root);
+fn publish_details(h: &mut UiHarness, breakdown: Option<Arc<ContextBreakdown>>) {
     // The test publisher sends a log projection. Send the call's live update as the daemon does.
     h.model
         .publisher
@@ -186,6 +180,29 @@ fn usage_context_keeps_focus_and_scroll_across_tabs_and_publishes() {
         .unwrap()
         .live_change(miso_core::types::LiveChange::ContextBreakdown(breakdown));
     h.model.observe_sent();
+}
+
+fn open_tools(h: &mut UiHarness) {
+    let mut root = Session::default();
+    report(&mut root, "openai/main-model", 300);
+    let breakdown = root.live().context_breakdown().cloned();
+    h.root(root);
+    publish_details(h, breakdown);
+    open(h, "/context");
+    click(h, "▸ Built-in tools");
+    h.frame();
+    h.key(Key::End);
+    assert!(h.frame().contains("tool-299"));
+}
+
+#[test]
+fn usage_context_keeps_focus_and_scroll_across_tabs_and_publishes() {
+    let mut h = UiHarness::new();
+    let mut root = Session::default();
+    report(&mut root, "openai/main-model", 300);
+    let breakdown = root.live().context_breakdown().cloned();
+    h.root(root);
+    publish_details(&mut h, breakdown);
     let first = open(&mut h, "/context");
     assert!(first.contains("300 tools"), "{first}");
     assert!(!first.contains("tool-000"));
@@ -206,6 +223,10 @@ fn usage_context_keeps_focus_and_scroll_across_tabs_and_publishes() {
     mouse(&mut h, MouseEventKind::ScrollUp, 4, 4);
     let up = h.frame();
     assert!(!up.contains("tool-299"));
+    h.key(Key::Tab);
+    h.frame();
+    h.key(Key::Tab);
+    assert_eq!(h.frame(), up);
     h.model
         .update_published(|session| session.live_mut().set_mode("plan"));
     assert_eq!(h.frame(), up);
@@ -220,6 +241,80 @@ fn usage_context_keeps_focus_and_scroll_across_tabs_and_publishes() {
     assert!(h.frame().contains("tool-000"));
     h.key(Key::Esc);
     assert_eq!(open(&mut h, "/context"), first);
+}
+
+#[test]
+fn usage_context_keeps_the_focused_tool_between_usage_and_live_details() {
+    let mut h = UiHarness::new();
+    open_tools(&mut h);
+    let mut next = h.sessions[&h.root.unwrap()].clone();
+    report(&mut next, "openai/second", 350);
+    let details = next.live().context_breakdown().cloned();
+    next.live_mut().set_context_breakdown(None);
+    let before = h.frame();
+    assert!(before.contains("tool-299"), "{before}");
+    h.model.update_published(|session| *session = next);
+    let waiting = h.frame();
+    assert!(
+        waiting.contains("350 / 600") && !waiting.contains("tool-"),
+        "{waiting}"
+    );
+    assert_eq!(h.frame(), waiting);
+    publish_details(&mut h, details);
+    let restored = h.frame();
+    assert_eq!(restored, before);
+    h.key(Key::Down);
+    assert!(h.frame().contains("tool-300"));
+}
+
+#[test]
+fn usage_context_reveals_the_selected_child_when_reopening_a_long_list() {
+    let mut h = UiHarness::new();
+    h.model.terminal.as_mut().unwrap().screen_height = Some(7);
+    let root = Session::default();
+    let id = h.root(root.clone());
+    for i in 0..10 {
+        h.child(
+            id,
+            viewport_child_labeled(&root, "reviewer", None, format!("Agent-{i}")),
+        );
+    }
+    open(&mut h, "/context");
+    h.key(Key::Enter);
+    h.frame();
+    for _ in 0..10 {
+        h.key(Key::Down);
+        h.frame();
+    }
+    h.key(Key::Enter);
+    let selected = h.frame();
+    assert!(selected.contains("▸ Agent-9"), "{selected}");
+    h.key(Key::Enter);
+    let reopened = h.frame();
+    assert!(reopened.contains("✓ Agent-9"), "{reopened}");
+    h.key(Key::Up);
+    h.frame();
+    h.key(Key::Enter);
+    assert!(h.frame().contains("▸ Agent-8"));
+}
+
+#[test]
+fn usage_context_follows_a_visible_tool_as_new_entries_move_it() {
+    let mut h = UiHarness::new();
+    open_tools(&mut h);
+    let session = &h.sessions[&h.root.unwrap()];
+    let mut details = (**session.live().context_breakdown().unwrap()).clone();
+    details.items.insert(
+        0,
+        ContextItem {
+            kind: ContextKind::Builtin("additional".into()),
+            tokens: 1,
+        },
+    );
+    publish_details(&mut h, Some(Arc::new(details)));
+    let shifted = h.frame();
+    assert!(shifted.contains("tool-299"), "{shifted}");
+    assert_eq!(h.frame(), shifted);
 }
 
 #[test]
