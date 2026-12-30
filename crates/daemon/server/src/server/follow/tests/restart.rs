@@ -6,8 +6,12 @@ use miso_core::types::{
 };
 
 fn report(running: &mut LiveSession, used: u64) {
+    report_as(running, used, "openai/gpt-test");
+}
+
+fn report_as(running: &mut LiveSession, used: u64, name: &str) {
     let fill = ContextFill { used, window: None };
-    let model = "openai/gpt-test".parse().unwrap();
+    let model = name.parse().unwrap();
     running.change(|draft| {
         draft.apply_certain_decider(|s| {
             s.record_usage(
@@ -33,6 +37,147 @@ fn report(running: &mut LiveSession, used: u64) {
             },
         ))));
     });
+}
+
+#[tokio::test]
+async fn child_snapshot_only_uses_the_matching_settled_copy() {
+    use miso_core::types::RunOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    let id = Uuid::new_v4();
+    let mut follow = Follow::new(id, ChildFeeds::default(), store.clone());
+    let mut child = LiveSession::start_child(store.clone(), child_of(id)).unwrap();
+    let child_id = child.session().id();
+    report_as(&mut child, 53, "openai/previous");
+    child.change(|draft| {
+        draft
+            .apply_decider(|s| {
+                s.settle_delegation(RunOutcome::Completed {
+                    response: "first".into(),
+                })
+            })
+            .unwrap()
+    });
+    let previous = child.session().clone();
+    child.close().await;
+    let mut child = LiveSession::reopen_child(store, id, child_id).unwrap();
+    child.change(|d| d.apply_decider(|s| s.open_assignment()).unwrap());
+    report(&mut child, 53);
+    let running = child.session().clone();
+    report_as(&mut child, 53, "openai/final");
+    child.change(|draft| {
+        draft
+            .apply_decider(|s| {
+                s.settle_delegation(RunOutcome::Completed {
+                    response: "done".into(),
+                })
+            })
+            .unwrap()
+    });
+    let finished = child.session().clone();
+    child.close().await;
+
+    // The root snapshot saw the earlier call, but the child's feed has gone away.
+    for copy in [&running, &previous] {
+        let snapshot = follow
+            .child_snapshot(child_id, copy)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.session.usage().last_call, copy.usage().last_call);
+        assert!(snapshot.context_breakdown.is_none());
+    }
+    let snapshot = follow
+        .child_snapshot(child_id, &finished)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        snapshot.context_breakdown.as_ref(),
+        finished.live().context_breakdown()
+    );
+}
+
+#[tokio::test]
+async fn a_delayed_client_only_uses_the_last_replayed_assignments_breakdown() {
+    use miso_client::{Replicas, Snapshot};
+    use miso_core::types::RunOutcome;
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    let root = Session::default();
+    let id = root.id();
+    let mut replicas = Replicas::new(Snapshot::of(0, root, vec![]));
+    let mut child = LiveSession::start_child(store.clone(), child_of(id)).unwrap();
+    let child_id = child.session().id();
+    let mut assignments = Vec::new();
+    for label in ["openai/first", "openai/last"] {
+        let start = LiveChange::ChildStarted {
+            session_id: child_id,
+            delegation: child.session().delegation().unwrap().clone(),
+        };
+        report_as(&mut child, 53, label);
+        let outcome = RunOutcome::Completed {
+            response: "done".into(),
+        };
+        child.change(|draft| {
+            draft
+                .apply_decider(|s| s.settle_delegation(outcome.clone()))
+                .unwrap()
+        });
+        let end = LiveChange::ChildEnded {
+            session_id: child_id,
+            outcome,
+            context_breakdown: child.session().live().context_breakdown().cloned(),
+        };
+        assignments.push((start, end));
+        if label == "openai/first" {
+            child.close().await;
+            child = LiveSession::reopen_child(store.clone(), id, child_id).unwrap();
+            child.change(|d| d.apply_decider(|s| s.open_assignment()).unwrap());
+        }
+    }
+    child.close().await;
+
+    // Both joins read the entire log after the child has finished its second Assignment.
+    let lines = finished_lines(&store, id, child_id).await.unwrap();
+    for (number, (start, end)) in assignments.into_iter().enumerate() {
+        replicas
+            .apply(
+                id,
+                Update::Live {
+                    after_seq: 0,
+                    change: start,
+                },
+            )
+            .unwrap();
+        replicas
+            .apply(
+                child_id,
+                Update::Committed {
+                    lines: lines.clone(),
+                },
+            )
+            .unwrap();
+        replicas
+            .apply(
+                id,
+                Update::Live {
+                    after_seq: 0,
+                    change: end,
+                },
+            )
+            .unwrap();
+        let followed = replicas.subagents().next().unwrap();
+        let details = followed.session.live().context_breakdown();
+        if number == 0 {
+            assert!(
+                details.is_none(),
+                "the first end does not describe the second Assignment"
+            );
+        } else {
+            assert_eq!(details.unwrap().model.to_string(), "openai/last");
+        }
+    }
 }
 
 #[tokio::test]

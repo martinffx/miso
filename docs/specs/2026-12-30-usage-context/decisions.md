@@ -21,3 +21,39 @@
 - **Answer:** Discard the partial results and start a fresh review of the entire diff. Limit supplementary searches to relevant symbols and paths. Keep all required screening and checks.
 - **Why:** The first review stopped when screening blocked a search that returned every line of every changed file. The Resolver confirmed that a fresh review can cover the full diff with targeted searches.
 - **Source:** `feat/usage-context`, first review round, screening Resolver.
+
+## Final review: An unmatched shell pattern interrupted the second review
+
+- **Answer:** Discard the partial review. Repeat the entire screened review using literal paths discovered through screened searches.
+- **Why:** The shell rejected a glob before the screening helper could start. The fresh review covered all 80 paths and passed screening.
+- **Source:** `feat/usage-context`, second and third review attempts, screening Resolver.
+
+## T7 F1: A finished child's log can be newer than the root snapshot
+
+- **Answer:** Restore the root copy's Context Breakdown only for a settled copy of the same Assignment. Otherwise wait for ChildEnded.
+- **Why:** The feed can disappear between reading the root and reading the child. Two calls with the same Context Fill can use different models. The snapshot test covers both a running copy and a settled earlier Assignment.
+- **Source:** `feat/usage-context`, first completed review, F1 Resolver.
+
+## T7 F2: A delayed join can replay several Assignments at once
+
+- **Answer:** Refresh the delegation on each ChildStarted. Accept final details only when the announced Assignment number matches the folded child's.
+- **Why:** Replaying the same committed lines twice skips duplicates. An earlier ChildEnded could therefore supply the wrong model until reattachment. A delayed replay test checks both end reports with identical fills.
+- **Source:** `feat/usage-context`, first completed review, F2 Resolver.
+
+## T10 F3: The open Session selector rebuilt styled rows on every frame
+
+- **Answer:** Memoize selector rows by the children slice, selected Session, open state, theme and width. Apply focus styling when drawing.
+- **Why:** The View needs the same labels and targets while focus moves. Selection, resize and live child tests exercise the selector through the terminal.
+- **Source:** `feat/usage-context`, first completed review, F3 Resolver.
+
+## T10 F4: Keys can arrive before the next frame
+
+- **Answer:** Prepare the current page with the last viewport dimensions before navigating. Share the drawing path's focus and scroll rules.
+- **Why:** Enter, Down, Enter in one frame used the folded selector's targets. The harness now verifies that those keys select the child and fold the selector.
+- **Source:** `feat/usage-context`, first completed review, F4 Resolver.
+
+## T7 F8: Joining a child now restores another Live Change
+
+- **Answer:** Extend the Provider Pause catch-up decision from provider-rate-limits T4 and daemon B15 to include Context Breakdown.
+- **Why:** A child can report usage before the Server joins. Its committed lines carry counts, while the attachment or ChildEnded supplies the live details. Early errors still reach the Transcript on reattachment.
+- **Source:** `feat/usage-context`, first completed review, F8 Resolver.
