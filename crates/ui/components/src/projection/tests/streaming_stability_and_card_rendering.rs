@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn streaming_completed_thinking_items_remain_stable() {
+fn a_streaming_thinking_card_draws_its_title() {
     let mut session = Session::default();
     session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
@@ -11,13 +11,16 @@ fn streaming_completed_thinking_items_remain_stable() {
         )],
     ));
 
-    let rendered = render_session_lines(&session);
+    let lines = line_texts(&render_session_lines(&session).to_vec());
 
-    assert_eq!(rendered.stable_line_count, 1);
+    assert!(
+        lines.iter().any(|line| line.contains("done thinking")),
+        "{lines:?}"
+    );
 }
 
 #[test]
-fn streaming_running_thinking_items_remain_unstable() {
+fn a_running_thought_draws_its_title() {
     let mut session = Session::default();
     session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
@@ -27,13 +30,18 @@ fn streaming_running_thinking_items_remain_unstable() {
         )],
     ));
 
-    let rendered = render_session_lines(&session);
+    let lines = line_texts(&render_session_lines(&session).to_vec());
 
-    assert_eq!(rendered.stable_line_count, 0);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("inspect the live turn")),
+        "{lines:?}"
+    );
 }
 
 #[test]
-fn empty_streaming_response_placeholder_blocks_later_stable_cards() {
+fn an_empty_response_placeholder_still_draws_the_cards_after_it() {
     let mut session = Session::default();
     session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
@@ -51,9 +59,12 @@ fn empty_streaming_response_placeholder_blocks_later_stable_cards() {
         ],
     ));
 
-    let rendered = render_session_lines(&session);
+    let lines = line_texts(&render_session_lines(&session).to_vec());
 
-    assert_eq!(rendered.stable_line_count, 0);
+    assert!(
+        lines.iter().any(|line| line.contains("shell(ls)")),
+        "{lines:?}"
+    );
 }
 
 #[test]

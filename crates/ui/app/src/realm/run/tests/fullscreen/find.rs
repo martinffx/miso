@@ -71,8 +71,8 @@ fn haystack() -> String {
         .join("\n")
 }
 
-fn with_answer(mode: DisplayMode, height: u16, text: &str) -> UiHarness {
-    let mut harness = harness(mode, height);
+fn with_answer(height: u16, text: &str) -> UiHarness {
+    let mut harness = fullscreen(height);
     let mut root = Session::new();
     root.turns_mut_for_test()
         .push(assistant_turn(text, TurnStatus::Finalized));
@@ -82,7 +82,7 @@ fn with_answer(mode: DisplayMode, height: u16, text: &str) -> UiHarness {
 }
 
 fn searchable() -> UiHarness {
-    with_answer(DisplayMode::Fullscreen, 20, &haystack())
+    with_answer(20, &haystack())
 }
 
 /// The row under the Transcript that holds the query.
@@ -222,7 +222,7 @@ fn the_query_is_edited_as_a_draft_is() {
 
 #[test]
 fn a_line_break_neither_breaks_the_row_nor_kills_the_query() {
-    let mut harness = with_answer(DisplayMode::Fullscreen, 20, "one two\nthree");
+    let mut harness = with_answer(20, "one two\nthree");
     open(&mut harness);
 
     paste(&mut harness, "\r\none\r\ntwo\n");
@@ -436,7 +436,7 @@ fn a_remapped_verbose_toggle_returns_to_quiet_while_finding() {
 #[test]
 fn the_count_says_so_while_the_search_goes_on_and_no_match_when_there_is_none() {
     let text = format!("needle\n{}", "filler line\n".repeat(4000));
-    let mut harness = with_answer(DisplayMode::Fullscreen, 20, &text);
+    let mut harness = with_answer(20, &text);
     open(&mut harness);
 
     deliver(&mut harness, Event::Paste("needle".to_string()));
@@ -464,7 +464,7 @@ fn the_count_says_so_while_the_search_goes_on_and_no_match_when_there_is_none() 
 #[test]
 fn an_unfinished_count_marks_the_number_found_so_far() {
     let older = "needle filler\n".repeat(3000);
-    let mut harness = with_answer(DisplayMode::Fullscreen, 20, &older);
+    let mut harness = with_answer(20, &older);
     says(&mut harness, "needle");
     harness.frame();
     open(&mut harness);
@@ -538,7 +538,7 @@ fn a_cancel_key_that_find_uses_is_only_finds() {
 #[test]
 fn a_prompt_outranks_find_and_find_returns_after_it() {
     for height in [20, 8] {
-        let mut harness = with_answer(DisplayMode::Fullscreen, height, &haystack());
+        let mut harness = with_answer(height, &haystack());
         open(&mut harness);
         typed(&mut harness, "need");
         let root = harness.root.unwrap();
@@ -578,7 +578,7 @@ fn a_modal_outranks_find_and_find_returns_after_it() {
 
 #[test]
 fn a_viewed_child_finds_too_and_switching_views_closes_it() {
-    let mut harness = viewing_a_child(DisplayMode::Fullscreen);
+    let mut harness = viewing_a_child();
     harness.frame();
     open(&mut harness);
     typed(&mut harness, "child line 1");
@@ -712,19 +712,6 @@ fn a_key_that_opens_or_closes_find_is_typed_nowhere() {
 }
 
 #[test]
-fn in_scrollback_mode_the_action_does_nothing_and_its_key_is_not_swallowed() {
-    let mut harness = with_answer(DisplayMode::Scrollback, 20, "answer");
-
-    key(&mut harness, Key::Function(3));
-    assert_eq!(owner(&harness), Keys::Composer);
-
-    bind(&mut harness, "transcript.find", "s");
-    key(&mut harness, Key::Char('s'));
-    assert_eq!(owner(&harness), Keys::Composer);
-    assert_eq!(draft(&harness), "s");
-}
-
-#[test]
 fn a_resize_keeps_the_query_and_the_current_match() {
     let mut harness = searchable();
     open(&mut harness);
@@ -761,7 +748,7 @@ fn twenty_columns_do_not_overlap() {
 
 #[test]
 fn a_terminal_with_no_row_for_the_transcript_opens_nothing() {
-    let mut harness = with_answer(DisplayMode::Fullscreen, 3, &haystack());
+    let mut harness = with_answer(3, &haystack());
 
     let frame = open(&mut harness);
 
@@ -770,7 +757,7 @@ fn a_terminal_with_no_row_for_the_transcript_opens_nothing() {
 
 #[test]
 fn a_height_of_four_shows_the_query_alone() {
-    let mut harness = with_answer(DisplayMode::Fullscreen, 4, &haystack());
+    let mut harness = with_answer(4, &haystack());
 
     open(&mut harness);
     typed(&mut harness, "needle");
@@ -857,7 +844,7 @@ fn a_press_on_the_query_row_does_nothing() {
 #[test]
 fn nothing_found_yet_reads_searching() {
     let text = "filler line\n".repeat(4000);
-    let mut harness = with_answer(DisplayMode::Fullscreen, 20, &text);
+    let mut harness = with_answer(20, &text);
     open(&mut harness);
 
     deliver(&mut harness, Event::Paste("needle".to_string()));
@@ -930,7 +917,7 @@ fn a_newer_match_below_the_view_is_brought_into_it() {
 #[test]
 fn a_step_to_a_match_in_view_does_not_move_the_view() {
     let text = format!("needle one\nneedle two\n{}", numbered("filler", 40));
-    let mut harness = with_answer(DisplayMode::Fullscreen, 20, &text);
+    let mut harness = with_answer(20, &text);
     open(&mut harness);
     typed(&mut harness, "needle");
     ctrl(&mut harness, 'p');

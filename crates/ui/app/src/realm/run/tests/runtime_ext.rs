@@ -44,10 +44,6 @@ impl<T: MisoTerminal> Runtime<T> {
         self.ui.borrow_mut().dispatch(UiAction::Theme(active));
     }
 
-    pub(super) fn close_picker(&mut self) {
-        self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
-    }
-
     pub(super) fn permissions_open(&self) -> bool {
         self.ui.borrow().select(miso_ui_store::ui::permissions_open)
     }
@@ -98,7 +94,6 @@ impl<T: MisoTerminal> Runtime<T> {
         self.agent.borrow_mut().drain_inbound();
         self.read_terminal_size();
         self.observe_agent();
-        self.prepare_frame();
     }
 
     /// Decides the call the approval prompt has selected with the key of its option, as the user
@@ -385,7 +380,14 @@ impl<T: MisoTerminal> Runtime<T> {
     /// The frame's layout at `width` by `height`, as the App view measures it.
     pub(super) fn layout_at(&mut self, width: u16, height: u16) -> Layout {
         let screen = self.screen();
-        let mode = self.ui.borrow().select(miso_ui_store::ui::display_mode);
-        app::measure(&mut self.app, &screen, (width, height), mode).layout
+        app::measure(&mut self.app, &screen, (width, height)).layout
+    }
+
+    /// All of main's rows as the Transcript lays them out, the banner first, at the width and
+    /// Verbosity in force: what `flush_on_exit` prints.
+    pub(super) fn exit_rows(&mut self) -> Vec<Line<'static>> {
+        self.component_mut::<Transcript>(Id::Transcript)
+            .map(Transcript::exit_rows)
+            .unwrap_or_default()
     }
 }

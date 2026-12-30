@@ -35,12 +35,10 @@ pub(super) fn transcript_blocks(
     let mut drawn = Vec::new();
     for group in blocks.chunk_by(|a, b| a.work.is_some() && b.work.is_some()) {
         if !quiet || group[0].work.is_none() {
-            if let super::block::AssistantBlockStreaming::Answer { response_text } =
-                &group[0].streaming
-            {
+            if let Some(source) = &group[0].answer {
                 drawn.push(TranscriptBlock::Answer {
                     item: group[0].item,
-                    source: response_text.clone(),
+                    source: source.clone(),
                 });
             } else {
                 draw_members(group, ctx, opened, &mut drawn);

@@ -59,46 +59,37 @@ async fn a_signal_quits_the_ui_and_a_second_one_exits_hard() {
 }
 
 #[test]
-fn the_display_mode_and_cursor_are_chosen_from_the_config() {
+fn the_cursor_is_chosen_from_the_config() {
     let cursor = miso_core::view_state::CursorStyle {
         shape: miso_core::view_state::CursorShape::Bar,
         blink: false,
     };
-    for (fullscreen, mode) in [
-        (false, DisplayMode::Scrollback),
-        (true, DisplayMode::Fullscreen),
-    ] {
-        let config = Config {
-            fullscreen,
-            cursor,
-            ..Config::default()
-        };
+    let config = Config {
+        cursor,
+        ..Config::default()
+    };
 
-        let metadata = selection_metadata(
-            &config,
-            Vec::new(),
-            Arc::default(),
-            &ModelNames::default(),
-            Path::new("."),
-            PermissionsOverview::default(),
-            Vec::new(),
-            SandboxStatus::Off,
-        );
+    let metadata = selection_metadata(
+        &config,
+        Vec::new(),
+        Arc::default(),
+        &ModelNames::default(),
+        Path::new("."),
+        PermissionsOverview::default(),
+        Vec::new(),
+        SandboxStatus::Off,
+    );
 
-        assert_eq!(metadata.display_mode, mode);
-        assert_eq!(metadata.cursor, cursor);
-    }
+    assert_eq!(metadata.cursor, cursor);
 }
 
 #[tokio::test]
-async fn a_panic_is_not_repeated_in_the_error_that_ends_fullscreen_mode() {
+async fn a_panic_is_not_repeated_in_the_error_that_ends_the_ui() {
     let error = tokio::task::spawn_blocking::<_, ()>(|| panic!("boom"))
         .await
         .unwrap_err();
 
-    let fullscreen = ui_stopped(&error, DisplayMode::Fullscreen).to_string();
-    let scrollback = ui_stopped(&error, DisplayMode::Scrollback).to_string();
+    let stopped = ui_stopped(&error).to_string();
 
-    assert_eq!(fullscreen, "the UI stopped on a panic");
-    assert!(scrollback.contains("boom"), "{scrollback}");
+    assert_eq!(stopped, "the UI stopped on a panic");
 }

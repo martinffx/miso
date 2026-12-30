@@ -28,8 +28,8 @@ Convention (ADR-0014): a View is a tuirealm `AppComponent` that owns its local s
 
 ## The Runtime holds no UI state
 
-The root `Model` is gone (`docs/specs/2026-11-27-model-god-object/`). Add no `Runtime` fields for UI
-state (the Stream Section is the one exception) and no `UiMsg` variants. State lives in the View that reads it, or in a store (the Agent
+The root `Model` is gone (`docs/specs/2026-11-27-model-god-object/`). Add no `Runtime` fields for
+UI state and no `UiMsg` variants. State lives in the View that reads it, or in a store (the Agent
 Store, the Composer Store, the UI Store) when the layout, the Screen, a step or another View
 reads it too. The Runtime gets mount and frame wiring only.
 

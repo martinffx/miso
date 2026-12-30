@@ -14,8 +14,7 @@ const meta: Meta<Args> = {
 };
 export default meta;
 
-/** A full interactive Root in a fixed-size terminal, seeded with a session and UI state. It is in
- *  Fullscreen Mode, as Miso is by default, unless the state says otherwise. */
+/** A full interactive Root in a fixed-size terminal, seeded with a session and UI state. */
 const story = (
   session: Session,
   ui?: Partial<UiState>,
@@ -26,7 +25,6 @@ const story = (
       <UiStoreProvider
         initial={{
           ...initialUiState,
-          display_mode: 'Fullscreen',
           git: { Branch: { name: 'main', diff: { insertions: 3, deletions: 1 } } },
           ...ui,
         }}
@@ -69,9 +67,6 @@ export const ExitConfirmation = story(sessions.idle, { exit: { Armed: { until: D
 export const DetachedHead = story(sessions.idle, { git: 'NoBranch' });
 /** Transcript: held up the transcript; Esc follows again. */
 export const Held = story(sessions.longConversation, { transcript: { Reading: 9 } });
-
-/** Scrollback Mode (`fullscreen = false`): no banner entry, and the top clips like scrollback. */
-export const Scrollback = story(sessions.longConversation, { display_mode: 'Scrollback' });
 
 /** Footer: a 60-column terminal. */
 export const NarrowTerminal: StoryObj<Args> = { ...story(sessions.idle), args: { width: 60 } };

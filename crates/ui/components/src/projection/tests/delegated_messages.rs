@@ -43,62 +43,48 @@ fn session_with_sending_text(text: &str) -> (Session, Uuid) {
 }
 
 #[test]
-fn a_sending_message_is_shown_but_holds_back_what_follows_it() {
+fn a_sending_message_is_shown_between_the_turns_around_it() {
     let (session, _) = session_with_sending_message();
 
-    let rendered = rendered(&session);
-    let texts = line_texts(&rendered.to_vec());
+    let texts = line_texts(&rendered(&session).to_vec());
 
     assert!(
         texts
             .iter()
-            .any(|line| line.contains("subagent(message @general · sending)"))
+            .any(|line| line.contains("subagent(message @general · sending)")),
+        "{texts:?}"
     );
-    assert_eq!(
-        line_texts(&plan_line_commit(&rendered, 0).newly_committed),
-        ["⏺ first"]
-    );
-    assert_eq!(
-        rendered.stable_line_count, 1,
-        "only the turn before it commits"
-    );
+    let at = |needle: &str| texts.iter().position(|line| line.contains(needle)).unwrap();
+    assert!(at("first") < at("subagent(") && at("subagent(") < at("second"));
 }
 
 #[test]
-fn scrollback_commits_it_once_in_its_settled_state_and_then_what_follows_in_order() {
+fn settling_a_message_draws_it_delivered_without_saying_sending() {
     let (mut session, id) = session_with_sending_message();
-    let first = plan_line_commit(&rendered(&session), 0);
-    let committed = first.next_committed_line_count;
-
     apply_certain_decider(&mut session, |s| {
         s.settle_delegated_message(id, DelegatedMessageStatus::Delivered)
     });
-    let settled = rendered(&session);
-    let second = plan_line_commit(&settled, committed);
 
-    let all = line_texts(&settled.to_vec());
-    let sent: Vec<String> = line_texts(&first.newly_committed)
-        .into_iter()
-        .chain(line_texts(&second.newly_committed))
-        .collect();
-    assert_eq!(sent, all, "every line went to scrollback once, in order");
-    let message_lines = sent
-        .iter()
-        .filter(|line| line.contains("subagent("))
-        .count();
-    assert_eq!(message_lines, 1);
-    assert!(sent.iter().all(|line| !line.contains("sending")));
-    let at = |needle: &str| sent.iter().position(|line| line.contains(needle)).unwrap();
-    assert!(at("first") < at("subagent(") && at("subagent(") < at("second"));
-    assert!(
-        plan_line_commit(&settled, second.next_committed_line_count)
-            .newly_committed
-            .is_empty()
+    let texts = line_texts(&rendered(&session).to_vec());
+
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|line| line.contains("subagent(message @general)"))
+            .count(),
+        1,
+        "{texts:?}"
     );
+    assert!(
+        texts.iter().all(|line| !line.contains("sending")),
+        "{texts:?}"
+    );
+    let at = |needle: &str| texts.iter().position(|line| line.contains(needle)).unwrap();
+    assert!(at("first") < at("subagent(") && at("subagent(") < at("second"));
 }
 
 #[test]
-fn a_refused_message_commits_with_its_reason() {
+fn a_refused_message_shows_its_reason() {
     let (mut session, id) = session_with_sending_message();
     apply_certain_decider(&mut session, |s| {
         s.settle_delegated_message(
@@ -109,12 +95,10 @@ fn a_refused_message_commits_with_its_reason() {
         )
     });
 
-    let rendered = rendered(&session);
-    let texts = line_texts(&rendered.to_vec());
+    let texts = line_texts(&rendered(&session).to_vec());
 
     assert!(texts.iter().any(|line| line.contains("not delivered")));
     assert!(texts.iter().any(|line| line.contains("no such Subagent")));
-    assert_eq!(rendered.stable_line_count, rendered.len());
 }
 
 #[test]

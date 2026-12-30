@@ -1,5 +1,4 @@
 use super::*;
-use miso_ui_components::text::SafeText;
 
 /// One row of a mounted-style component, as drawn at 80 columns.
 pub(super) fn row_of(component: &mut impl tuirealm::component::Component) -> String {
@@ -66,13 +65,6 @@ pub(super) fn open_command_picker<T: MisoTerminal>(model: &mut Runtime<T>) {
 
 pub(super) fn line_texts(lines: &[Line<'static>]) -> Vec<String> {
     lines.iter().map(ToString::to_string).collect()
-}
-
-pub(super) fn normalize_rendered_text(text: &str) -> String {
-    text.split('\n')
-        .map(str::trim_end)
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 pub(super) fn buffer_row_string(buffer: &ratatui::buffer::Buffer, row: u16) -> String {
@@ -160,41 +152,6 @@ pub(super) fn cursor_shown(model: &mut Runtime<FakeTerminal>) -> bool {
 /// The fake terminal's draw count since the harness was built.
 pub(super) fn draws(harness: &UiHarness) -> usize {
     harness.model.terminal.as_ref().unwrap().draws
-}
-
-/// The text of the live tail the Stream Section would show at the current layout.
-pub(super) fn live_text<T: MisoTerminal>(model: &mut Runtime<T>) -> String {
-    let size = model
-        .terminal
-        .as_ref()
-        .map(|terminal| terminal.size().unwrap_or((80, 24)));
-    let height = size.map_or(u16::MAX, |(width, height)| {
-        model.layout_at(width, height).stream_height
-    });
-    let tail = miso_ui_components::projection::visible_tail(
-        &model.stream.borrow().live_tail().rendered,
-        model.stream.borrow().live_tail().committed_line_cursor,
-        height,
-    );
-    let text = tail
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n");
-    SafeText::from_raw(&text).as_str().to_string()
-}
-
-pub(super) fn inserted_text(model: &Runtime<FakeTerminal>) -> String {
-    model
-        .terminal
-        .as_ref()
-        .unwrap()
-        .inserted
-        .iter()
-        .flatten()
-        .map(|line| line.to_string().trim_end().to_string())
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 pub(super) fn mode_line_text<T: MisoTerminal>(model: &Runtime<T>) -> String {

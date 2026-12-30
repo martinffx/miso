@@ -30,9 +30,7 @@ use miso_ui::exit_summary::{self, ResumableSession};
 use miso_ui::{CrashReports, LoadWarning};
 use miso_ui_store::AgentStore;
 use miso_ui_store::agent::remote::DaemonConnection;
-use miso_ui_store::ui::DisplayMode;
 use ratatui::text::Line;
-use uuid::Uuid;
 
 /// What the daemon-build startup is given.
 pub struct ClientInputs<'a> {
@@ -158,18 +156,14 @@ impl ClientApp {
     pub(crate) async fn run(self) -> io::Result<()> {
         let Self { ui, store, ended } = self;
         let quit = Arc::new(AtomicBool::new(false));
-        // A signal ends the UI; the Session stays in the Daemon.
-        let mode = ui.selection_metadata.display_mode;
         // Declared before anything that can fail, so an early way out still reports.
-        let crash_reports = CrashReports::install(mode);
-        let signals = shutdown_on_signals(quit.clone(), move || hard_exit(mode))?;
+        let crash_reports = CrashReports::install();
+        let signals = shutdown_on_signals(quit.clone(), hard_exit)?;
         let result = ui.run(store, quit).await;
         let (transcript, summary, result) = match result {
             Ok(at_quit) => {
                 let header = at_quit.header;
-                let summary = at_quit
-                    .session
-                    .map(|session| exit_text(mode, header, &session));
+                let summary = at_quit.session.map(|session| exit_text(header, &session));
                 (at_quit.transcript, summary.unwrap_or_default(), Ok(()))
             }
             Err(error) => (Vec::new(), Vec::new(), Err(error)),
@@ -194,24 +188,8 @@ impl ClientApp {
 }
 
 /// What quitting prints about the Session it leaves in the Daemon, under `header`.
-fn exit_text(
-    mode: DisplayMode,
-    header: Vec<Line<'static>>,
-    session: &ResumableSession,
-) -> Vec<Line<'static>> {
-    match mode {
-        DisplayMode::Fullscreen => exit_summary::lines(header, session),
-        // The startup banner is still in the terminal's scrollback.
-        DisplayMode::Scrollback => resume_hint(session.id)
-            .split('\n')
-            .map(|line| Line::from(line.to_owned()))
-            .collect(),
-    }
-}
-
-/// How to reopen Session `id` from the command line.
-fn resume_hint(id: Uuid) -> String {
-    format!("\nResume this session with:\nmiso --resume {id}")
+fn exit_text(header: Vec<Line<'static>>, session: &ResumableSession) -> Vec<Line<'static>> {
+    exit_summary::lines(header, session)
 }
 
 fn open_start(mode: StartupSessionMode) -> OpenStart {

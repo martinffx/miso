@@ -214,7 +214,6 @@ impl<P> ActiveChoice<P> {
             | Setting::ReadRoots(_)
             | Setting::DecisionModel(_)
             | Setting::AutoApproval(_)
-            | Setting::Fullscreen(_)
             | Setting::Verbosity(_)
             | Setting::Cursor(_)
             | Setting::CursorBlink(_)

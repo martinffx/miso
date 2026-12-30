@@ -16,7 +16,6 @@ use super::steps;
 use crate::realm::frame_clock::FrameBusy;
 use crate::realm::git_probe::ProbeSchedule;
 use crate::realm::herdr_status::{self, ProgramStatus};
-use crate::realm::stream_section::StreamPlanner;
 use crate::realm::terminal::{MisoTerminal, RealmTerminal};
 use miso_client::{SandboxBackend, SandboxStatus};
 use miso_core::config::ThemeName;
@@ -30,9 +29,7 @@ use miso_ui_store::screen::{AgentList, Base, Keys, Screen};
 use miso_ui_store::turn::{SessionTurnMemo, ShownTurn, TurnAction, selected_turn, write_notice};
 #[cfg(test)]
 use miso_ui_store::turn::{TurnSummary, write_turn};
-use miso_ui_store::ui::{
-    DisplayMode, UiAction, active_theme, display_mode, inspected, list_cursor, quit, terminal_size,
-};
+use miso_ui_store::ui::{UiAction, active_theme, inspected, list_cursor, quit, terminal_size};
 use miso_ui_store::{AgentStore, ComposerStore, Shared, UiStore};
 use miso_ui_views::Composer;
 use miso_ui_views::ConfigPrompt;
@@ -65,8 +62,6 @@ pub(crate) struct Runtime<T: MisoTerminal = RealmTerminal> {
     agent: Shared<AgentStore>,
     /// Shared UI facts; the terminal size is read into it once per frame.
     ui: Shared<UiStore>,
-    /// The Stream Section, committed each frame in Scrollback Mode and drawn by the Stream View.
-    stream: Shared<StreamPlanner>,
     #[cfg(test)]
     publisher: Option<miso_ui_store::test_support::LiveFixture>,
     /// The root the last `observe_session` applied: what each named step compares the new root
@@ -83,7 +78,7 @@ pub(crate) struct Runtime<T: MisoTerminal = RealmTerminal> {
     /// When the animation phase counts from; see `read_phase`.
     animation_start: Instant,
     git_schedule: ProbeSchedule,
-    /// Fullscreen Mode's clipboard: Scrollback Mode leaves copying to the terminal and has none.
+    /// The clipboard copy, which reaches the machine's own clipboard and its tmux.
     clipboard: SharedClipboard,
     clock: Clock,
     /// The wall clock each frame's `now` is read from.
@@ -213,7 +208,6 @@ impl<T: MisoTerminal> Runtime<T> {
         let agent_catalog = Arc::new(catalogs.agents.clone());
         let old = &self.selection_metadata;
         let metadata = StartupSelectionMetadata {
-            display_mode: old.display_mode,
             verbosity: old.verbosity,
             cursor: config.cursor,
             skills: Arc::new(catalogs.skills),
@@ -355,27 +349,10 @@ impl<T: MisoTerminal> Runtime<T> {
         }
     }
 
-    /// Whether finished lines go to Native Scrollback. Fullscreen Mode has none: the Transcript
-    /// shows the whole Session.
-    fn writes_scrollback(&self) -> bool {
-        self.ui.borrow().select(display_mode) == DisplayMode::Scrollback
-    }
-
-    /// The post-observe phase: prepares everything `view()` reads. Each frame runs it after
-    /// `begin_frame` and before the draw. While a Subagent is viewed the root
-    /// Stream Section is left alone.
-    fn prepare_frame(&mut self) {
-        if !self.writes_scrollback() || matches!(self.screen().base, Base::Subagent(_)) {
-            return;
-        }
-        self.commit_stream_section();
-    }
-
-    /// Prepares the views and draws once. A component's draw clamps its own state, so what it
-    /// shows needs no second draw.
+    /// The post-observe phase and the draw. Each frame runs it after `begin_frame`; the
+    /// Transcript draws the whole Session.
     fn draw_frame(&mut self) -> io::Result<()> {
         self.begin_frame();
-        self.prepare_frame();
         self.report_status();
         self.view()
     }
@@ -410,32 +387,6 @@ impl<T: MisoTerminal> Runtime<T> {
         self.reported = Some(status);
     }
 
-    /// Plans the Stream Section and commits newly stable lines to scrollback. Each frame runs it
-    /// once, after `begin_frame` and before `view()`. It is memoised on what shapes the plan, so
-    /// repeating it replans nothing, and it runs outside `observe_session` because the width, the
-    /// Viewed Agent and the animation phase change without a publish.
-    fn commit_stream_section(&mut self) {
-        let Some(root) = self.root() else {
-            return;
-        };
-        let session = &root;
-        // Events can arrive between Esc and the next draw. Restore the root
-        // screen before any newly stable lines enter native scrollback.
-        if let Some(terminal) = self.terminal.as_mut()
-            && let Err(error) = terminal.set_inspection(false)
-        {
-            tracing::warn!(%error, "failed to leave the subagent view");
-            return;
-        }
-        let terminal = self.terminal.as_mut();
-        self.stream
-            .borrow_mut()
-            .commit(session, |lines| match terminal {
-                Some(terminal) => terminal.insert_history(lines),
-                None => Ok(()),
-            });
-    }
-
     /// The Screen for the published Session and the state the Runtime owns.
     fn screen(&self) -> Screen {
         self.ui
@@ -458,11 +409,7 @@ impl<T: MisoTerminal> Runtime<T> {
             self.ui.borrow_mut().dispatch(UiAction::BlurList);
         }
         // A Subagent the root no longer lists is not viewed: the keys act on main, so main shows.
-        // Scrollback Mode, which is frozen, shows main without this.
-        if screen.base == Base::Root
-            && !self.writes_scrollback()
-            && self.ui.borrow().select(inspected).is_some()
-        {
+        if screen.base == Base::Root && self.ui.borrow().select(inspected).is_some() {
             self.ui.borrow_mut().dispatch(UiAction::Inspect(None));
         }
         self.composer_store.borrow_mut().view(screen.viewed());
@@ -550,12 +497,9 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// What quitting prints ahead of the exit summary: with `flush_on_exit` on, main's whole
-    /// transcript as Fullscreen Mode lays it out. Empty otherwise, and for a root with no turns,
+    /// transcript as the Transcript lays it out. Empty otherwise, and for a root with no turns,
     /// which leaves nothing behind.
     pub(crate) fn exit_transcript(&mut self) -> Vec<ratatui::text::Line<'static>> {
-        if self.writes_scrollback() {
-            return Vec::new();
-        }
         self.read_terminal_size();
         self.agent.borrow_mut().pin_root();
         let flushes = self.root().is_some_and(|root| {
@@ -637,31 +581,21 @@ impl<T: MisoTerminal> Runtime<T> {
             .is_none_or(|last| self.now().saturating_duration_since(last) >= FRAME_INTERVAL / 16)
     }
 
-    /// Puts the startup banner first: in scrollback, or over main's Transcript.
+    /// Puts the startup banner first, over main's Transcript.
     fn insert_startup_banner_once(&mut self) {
         if std::mem::replace(&mut self.startup_banner_inserted, true) {
             return;
         }
 
         let lines = self.startup_banner();
-        if !self.writes_scrollback() {
-            if let Some(transcript) = self.component_mut::<Transcript>(Id::Transcript) {
-                transcript.set_banner(lines);
-            }
-        } else if let Some(terminal) = self.terminal.as_mut()
-            && let Err(err) = terminal.insert_history(lines)
-        {
-            tracing::warn!(error = %err, "failed to insert startup banner into terminal history");
+        if let Some(transcript) = self.component_mut::<Transcript>(Id::Transcript) {
+            transcript.set_banner(lines);
         }
     }
 
     fn startup_banner(&self) -> Vec<ratatui::text::Line<'static>> {
-        // Fullscreen Mode clips the rows to the width of each draw.
-        let width = if self.writes_scrollback() {
-            self.ui.borrow().select(terminal_size).0
-        } else {
-            u16::MAX
-        };
+        // Each draw clips the rows to its width.
+        let width = u16::MAX;
         let metadata = &self.selection_metadata;
         let warnings: Vec<BannerWarning<'_>> = metadata
             .load_warnings
@@ -691,36 +625,13 @@ impl<T: MisoTerminal> Runtime<T> {
     /// Every step runs, whatever an earlier one did; the first error is returned.
     fn restore_terminal(&mut self) -> io::Result<()> {
         self.ui.borrow_mut().dispatch(UiAction::Inspect(None));
-        let inspection = match self.terminal.as_mut() {
-            Some(terminal) => terminal.set_inspection(false),
-            None => Ok(()),
-        };
-        self.flush_stable_uncommitted_lines();
         if self.reported.is_some() {
             self.send_status(ProgramStatus::Clear);
         }
-        let restored = match self.terminal.as_mut() {
+        match self.terminal.as_mut() {
             Some(terminal) => terminal.restore(),
             None => Ok(()),
-        };
-
-        inspection.and(restored)
-    }
-
-    fn flush_stable_uncommitted_lines(&mut self) {
-        if !self.writes_scrollback() {
-            return;
         }
-        let Some(session) = self.root() else {
-            return;
-        };
-
-        let Some(terminal) = self.terminal.as_mut() else {
-            return;
-        };
-        self.stream
-            .borrow_mut()
-            .flush_stable(&session, |lines| terminal.insert_history(lines));
     }
 
     /// Draws one frame; it changes nothing on the Runtime, only a component's own state (a clamped
@@ -728,11 +639,10 @@ impl<T: MisoTerminal> Runtime<T> {
     fn view(&mut self) -> io::Result<()> {
         let screen = self.screen();
         let size = self.ui.borrow().select(terminal_size);
-        let mode = self.ui.borrow().select(display_mode);
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(());
         };
-        app::view(&mut self.app, terminal, &screen, size, mode)
+        app::view(&mut self.app, terminal, &screen, size)
     }
 
     /// Reads the terminal's size, the one read of it, and dispatches `Resized`. A terminal that

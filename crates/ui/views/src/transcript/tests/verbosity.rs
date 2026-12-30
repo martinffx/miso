@@ -68,10 +68,6 @@ fn root(level: Verbosity, before: usize) -> Viewer {
         agent.drain_inbound();
         agent.pin_root();
     }
-    viewer
-        .ui
-        .borrow_mut()
-        .dispatch(UiAction::DisplayMode(DisplayMode::Fullscreen));
     viewer.ui.borrow_mut().dispatch(UiAction::Verbosity(level));
     viewer
 }
@@ -415,24 +411,6 @@ fn toggling_back_before_the_next_draw_keeps_both_panes_open() {
     assert!(shows(&viewer.body(20), "first result"));
     viewer.ui.borrow_mut().dispatch(UiAction::Inspect(None));
     assert!(shows(&viewer.body(20), "first result"));
-}
-
-#[test]
-fn a_scrollback_child_ignores_clicks() {
-    let mut viewer = viewer();
-    let mut child = child_with_outcome(viewer.fixture.live.session(), "general", None);
-    child.turns_mut_for_test().push(work());
-    publish_child(
-        &mut viewer.fixture,
-        &mut viewer.agent.borrow_mut(),
-        child.clone(),
-    );
-    viewer.open(child.id());
-    let closed = viewer.body(18);
-    assert!(!shows(&closed, "▸") && !shows(&closed, "▾"), "{closed:?}");
-    click(&mut viewer, row_of(&closed, "×2"), 3);
-    assert_eq!(viewer.body(18), closed);
-    assert_eq!(position(&viewer), Position::Latest);
 }
 
 #[test]

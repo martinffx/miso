@@ -289,7 +289,6 @@ pub(super) fn set(doc: &str, setting: &Setting) -> Result<String, ConfigError> {
         Setting::DecisionModel(Some(id)) => assign(root, "decision_model", id.to_string()),
         Setting::DecisionModel(None) => remove_keeping_comments(&mut parsed, "decision_model"),
         Setting::AutoApproval(enabled) => assign(root, "auto_approval", *enabled),
-        Setting::Fullscreen(enabled) => assign(root, "fullscreen", *enabled),
         Setting::Verbosity(level) => assign(root, "verbosity", level.as_str()),
         Setting::Cursor(shape) => assign(root, "cursor", shape.as_str()),
         Setting::CursorBlink(blinks) => assign(root, "cursor_blink", *blinks),

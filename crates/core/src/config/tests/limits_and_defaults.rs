@@ -119,41 +119,6 @@ fn editing_verbosity_keeps_the_comment() {
 }
 
 #[test]
-fn fullscreen_is_on_when_nothing_says_otherwise() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("miso.toml");
-    let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
-
-    assert!(loaded.config.fullscreen);
-    assert!(loaded.saved.fullscreen);
-    assert!(Config::default().fullscreen);
-}
-
-#[test]
-fn fullscreen_false_opts_into_scrollback_mode() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("miso.toml");
-    std::fs::write(&path, "fullscreen = false\n").unwrap();
-    let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
-
-    assert!(!loaded.config.fullscreen);
-    assert!(!loaded.saved.fullscreen);
-}
-
-#[test]
-fn an_older_daemons_state_without_fullscreen_reads_as_on() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("miso.toml");
-    let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
-    let mut wire = serde_json::to_value(&loaded.saved).unwrap();
-    wire.as_object_mut().unwrap().remove("fullscreen");
-
-    let read: crate::config::SavedDefaults = serde_json::from_value(wire).unwrap();
-
-    assert!(read.fullscreen);
-}
-
-#[test]
 fn agent_limits_default_and_validate() {
     let config = Config::default();
     assert_eq!(config.agents.max_concurrent, 128);

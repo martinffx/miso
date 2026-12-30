@@ -257,8 +257,8 @@ fn agent_viewport_text(model: &mut Runtime<FakeTerminal>) -> String {
 }
 
 #[test]
-fn after_a_clear_the_new_sessions_streamed_lines_reach_scrollback_and_the_old_ones_do_not_replay() {
-    let mut model = scrollback_model(40);
+fn after_a_clear_only_the_new_sessions_lines_show_and_the_old_ones_do_not_replay() {
+    let mut model = test_model();
     let mut old = Session::new();
     for index in 0..4 {
         old.turns_mut_for_test()
@@ -269,7 +269,8 @@ fn after_a_clear_the_new_sessions_streamed_lines_reach_scrollback_and_the_old_on
         ));
     }
     model.publish(old.clone());
-    assert!(model.stream.borrow().live_tail().committed_line_cursor > 4);
+    let drawn = frame_text(&mut model);
+    assert!(drawn.contains("old a3"), "{drawn}");
 
     // `/clear`: a new Session starts streaming, then settles.
     let mut fresh = Session::new();
@@ -278,19 +279,19 @@ fn after_a_clear_the_new_sessions_streamed_lines_reach_scrollback_and_the_old_on
         .turns_mut_for_test()
         .push(assistant_turn("new a", TurnStatus::Streaming));
     model.publish(fresh.clone());
-    assert!(!inserted_text(&model).contains("new a"));
     fresh.turns_mut_for_test().pop();
     fresh
         .turns_mut_for_test()
         .push(assistant_turn("new a", TurnStatus::Finalized));
     model.publish(fresh.clone());
-    model.draw();
+    let frame = frame_text(&mut model);
 
-    let history = inserted_text(&model);
-    assert_once_in_order(
-        &history,
-        &["old q0", "old a0", "old q3", "old a3", "new q", "new a"],
+    assert!(
+        frame.contains("new q") && frame.contains("new a"),
+        "{frame}"
     );
+    assert!(!frame.contains("old a3"), "{frame}");
+    assert_once_in_order(&frame, &["new q", "new a"]);
 }
 
 /// The rows the prompt shows in `frame`: from its heading to the separator above the Composer.

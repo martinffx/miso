@@ -131,7 +131,7 @@ fn verbose_keeps_every_card_with_its_body() {
 }
 
 #[test]
-fn both_modes_name_the_same_boundary_for_a_session_with_a_run() {
+fn a_finished_run_folds_in_normal_and_draws_every_card_in_verbose() {
     let mut session = Session::default();
     session
         .turns_mut_for_test()
@@ -147,35 +147,18 @@ fn both_modes_name_the_same_boundary_for_a_session_with_a_run() {
     ));
     let normal = render(&session, Verbosity::Normal);
     let verbose = render(&session, Verbosity::Verbose);
-    assert_eq!(normal.boundary, verbose.boundary);
-    assert_eq!(normal.stable_line_count, normal.len());
-    assert_eq!(verbose.stable_line_count, verbose.len());
     assert!(normal.len() < verbose.len());
-}
-
-#[test]
-fn the_committed_prefix_of_a_run_is_measured_in_both_modes() {
-    let session = session_of(
-        TurnStatus::Finalized,
-        vec![edit(PATH), edit(PATH), edit(PATH)],
+    let normal_lines = trimmed_line_texts(&normal.to_vec());
+    assert!(
+        normal_lines
+            .iter()
+            .any(|l| l == &format!("⏺ edit({PATH}) ×3")),
+        "{normal_lines:?}"
     );
-    let theme = default_theme();
-    for verbosity in [Verbosity::Normal, Verbosity::Verbose] {
-        let rendered = render_session_lines_with_verbosity(&session, &theme, 80, verbosity);
-        let count = committed_prefix_line_count(
-            &session,
-            rendered.boundary.as_ref(),
-            &theme,
-            80,
-            0,
-            verbosity,
-        );
-        assert_eq!(count, Some(rendered.stable_line_count), "{verbosity:?}");
-    }
 }
 
 #[test]
-fn a_streaming_turn_keeps_its_trailing_call_live_until_the_run_cannot_grow() {
+fn an_appended_identical_call_does_not_change_the_lines_before_it() {
     let theme = default_theme();
     let before = session_of(TurnStatus::Streaming, vec![edit("a.rs"), edit("b.rs")]);
     let after = session_of(
@@ -183,66 +166,18 @@ fn a_streaming_turn_keeps_its_trailing_call_live_until_the_run_cannot_grow() {
         vec![edit("a.rs"), edit("b.rs"), edit("b.rs")],
     );
     for verbosity in [Verbosity::Normal, Verbosity::Verbose] {
-        let one = render_session_lines_with_verbosity(&before, &theme, 80, verbosity);
-        let two = render_session_lines_with_verbosity(&after, &theme, 80, verbosity);
-        assert!(one.stable_line_count < one.len(), "{verbosity:?}");
-        // Appending the identical call never changes what was already stable; in Normal the
-        // earlier call folds into the new one and adds no stable lines.
-        assert!(
-            one.stable_line_count <= two.stable_line_count,
-            "{verbosity:?}"
+        let one = trimmed_line_texts(
+            &render_session_lines_with_verbosity(&before, &theme, 80, verbosity).to_vec(),
         );
-        if verbosity == Verbosity::Normal {
-            assert_eq!(one.stable_line_count, two.stable_line_count);
+        let two = trimmed_line_texts(
+            &render_session_lines_with_verbosity(&after, &theme, 80, verbosity).to_vec(),
+        );
+        // In Normal the earlier call folds into the new one; Verbose keeps each card.
+        if verbosity == Verbosity::Verbose {
+            assert_eq!(two[..one.len()], one, "{verbosity:?}");
         }
-        assert_eq!(
-            one.range(0..one.stable_line_count),
-            two.range(0..one.stable_line_count)
-        );
     }
     let live = render_session_lines_with_verbosity(&after, &theme, 80, Verbosity::Normal);
-    let tail = trimmed_line_texts(&live.range(live.stable_line_count..live.len()));
-    assert!(tail.iter().any(|l| l == "⏺ edit(b.rs) ×2"), "{tail:?}");
-}
-
-#[test]
-fn a_trailing_call_is_stable_once_a_later_block_closes_its_run() {
-    let session = session_of(
-        TurnStatus::Streaming,
-        vec![
-            edit("a.rs"),
-            Item::Response(ResponseItem::for_test("done\nmore")),
-        ],
-    );
-    // The call, a separator and the answer's one complete line.
-    for verbosity in [Verbosity::Normal, Verbosity::Verbose] {
-        let rendered = render(&session, verbosity);
-        let call_lines = trimmed_line_texts(&rendered.to_vec())
-            .iter()
-            .position(|l| l.is_empty())
-            .unwrap();
-        assert_eq!(rendered.stable_line_count, call_lines + 2, "{verbosity:?}");
-    }
-}
-
-#[test]
-fn a_run_is_stable_only_when_its_last_call_is_in_both_modes() {
-    let theme = default_theme();
-    let session = session_of(
-        TurnStatus::Streaming,
-        vec![
-            edit("a.rs"),
-            Item::Tool(ToolItem::fixture(
-                "edit",
-                r#"{"path":"a.rs","old":"a","new":"b"}"#,
-                ToolItemStatus::Running,
-                None,
-            )),
-        ],
-    );
-    let normal = render_session_lines_with_verbosity(&session, &theme, 80, Verbosity::Normal);
-    let verbose = render_session_lines_with_verbosity(&session, &theme, 80, Verbosity::Verbose);
-    assert_eq!(normal.stable_line_count, 0);
-    assert_eq!(verbose.stable_line_count, 0);
-    assert_eq!(normal.boundary, verbose.boundary);
+    let lines = trimmed_line_texts(&live.to_vec());
+    assert!(lines.iter().any(|l| l == "⏺ edit(b.rs) ×2"), "{lines:?}");
 }

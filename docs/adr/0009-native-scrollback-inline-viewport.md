@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Amended by [ADR-0024](0024-fullscreen-mode.md): Fullscreen Mode, on the alternate screen, is the default, and what is decided here is Scrollback Mode (`fullscreen = false`), which is frozen and will be removed.
+Superseded by [ADR-0024](0024-fullscreen-mode.md). Fullscreen Mode is the only mode: the inline Viewport, Native Scrollback and the Stream Section this ADR decided are removed, and Scrollback Mode never ships. The record below stands as the history of that design.
 
 ## Context
 

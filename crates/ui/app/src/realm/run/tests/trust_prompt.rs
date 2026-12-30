@@ -137,11 +137,7 @@ fn the_banner_explains_an_untrustable_root_only_while_a_sandbox_is_active() {
     ] {
         let mut runtime = started(root, sandbox.clone(), &[]);
         runtime.insert_startup_banner_once();
-        let inserted = &runtime.terminal.as_ref().unwrap().inserted;
-        let text: Vec<String> = inserted
-            .iter()
-            .flat_map(|lines| line_texts(lines))
-            .collect();
+        let text = line_texts(&runtime.exit_rows());
         let note = "Home directory (and its parents) is never trusted";
         assert_eq!(
             text.iter().any(|line| line.contains(note)),

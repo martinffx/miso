@@ -35,25 +35,24 @@ fn session_with_running_read() -> Session {
 
 fn ctrl_o(model: &mut Runtime<FakeTerminal>) {
     send_key_with_modifiers(model, Key::Char('o'), KeyModifiers::CONTROL);
-    model.prepare_frame();
 }
 
 #[test]
-fn ctrl_o_in_the_composer_toggles_the_live_stream_between_header_and_body() {
+fn ctrl_o_in_the_composer_toggles_the_transcript_between_header_and_body() {
     let mut model = test_model();
     model.publish(session_with_running_read());
 
-    let normal = live_text(&mut model);
+    let normal = frame_text(&mut model);
     assert!(normal.contains(HEADER), "{normal}");
     assert!(!normal.contains(BODY), "Normal is the default: {normal}");
 
     ctrl_o(&mut model);
-    let verbose = live_text(&mut model);
+    let verbose = frame_text(&mut model);
     assert!(verbose.contains(HEADER), "{verbose}");
     assert!(verbose.contains(BODY), "{verbose}");
 
     ctrl_o(&mut model);
-    assert!(!live_text(&mut model).contains(BODY));
+    assert!(!frame_text(&mut model).contains(BODY));
 }
 
 #[test]
@@ -67,8 +66,8 @@ fn ctrl_o_leaves_the_draft_alone() {
 }
 
 #[test]
-fn a_toggle_between_commits_never_duplicates_or_drops_scrollback() {
-    let mut model = scrollback_model(60);
+fn a_toggle_between_turns_never_duplicates_or_drops_a_turn() {
+    let mut model = test_model();
     let mut root = Session::new();
     root.turns_mut_for_test().push(user_turn("first ask"));
     root.turns_mut_for_test().push(assistant_turn_with_items(
@@ -79,9 +78,9 @@ fn a_toggle_between_commits_never_duplicates_or_drops_scrollback() {
         ],
     ));
     model.publish(root.clone());
-    let normal_history = inserted_text(&model);
-    assert!(normal_history.contains(HEADER), "{normal_history}");
-    assert!(!normal_history.contains(BODY), "{normal_history}");
+    let normal = frame_text(&mut model);
+    assert!(normal.contains(HEADER), "{normal}");
+    assert!(!normal.contains(BODY), "{normal}");
 
     ctrl_o(&mut model);
     root.turns_mut_for_test().push(user_turn("second ask"));
@@ -93,15 +92,17 @@ fn a_toggle_between_commits_never_duplicates_or_drops_scrollback() {
         ],
     ));
     model.publish(root.clone());
+    let verbose = frame_text(&mut model);
+    assert!(verbose.contains(BODY), "{verbose}");
     ctrl_o(&mut model);
     root.turns_mut_for_test().push(user_turn("third ask"));
     root.turns_mut_for_test()
         .push(assistant_turn("third done", TurnStatus::Finalized));
     model.publish(root);
 
-    let history = inserted_text(&model);
+    let frame = frame_text(&mut model);
     assert_once_in_order(
-        &history,
+        &frame,
         &[
             "first ask",
             "first done",
@@ -111,38 +112,7 @@ fn a_toggle_between_commits_never_duplicates_or_drops_scrollback() {
             "third done",
         ],
     );
-    assert_eq!(
-        history.matches(BODY).count(),
-        1,
-        "only the card committed in Verbose Mode shows its body:\n{history}"
-    );
-    assert_eq!(history.matches(HEADER).count(), 2, "{history}");
-}
-
-#[test]
-fn a_toggle_right_before_exit_is_measured_before_the_final_flush() {
-    let mut model = scrollback_model(60);
-    let mut root = Session::new();
-    root.turns_mut_for_test().push(user_turn("first ask"));
-    root.turns_mut_for_test().push(assistant_turn_with_items(
-        TurnStatus::Finalized,
-        vec![
-            read_card(),
-            Item::Response(ResponseItem::for_test("first done")),
-        ],
-    ));
-    model.publish(root.clone());
-    root.turns_mut_for_test().push(user_turn("last ask"));
-    model.publish(root.clone());
-
-    // No frame between the key and the exit.
-    send_key_with_modifiers(&mut model, Key::Char('o'), KeyModifiers::CONTROL);
-    model.restore_terminal().unwrap();
-
-    assert_once_in_order(
-        &inserted_text(&model),
-        &["first ask", "first done", "last ask"],
-    );
+    assert_eq!(frame.matches(HEADER).count(), 2, "{frame}");
 }
 
 #[test]

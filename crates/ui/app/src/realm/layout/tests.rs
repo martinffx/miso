@@ -2,10 +2,8 @@ use super::*;
 
 fn inputs(terminal_height: u16) -> LayoutInputs {
     LayoutInputs {
-        display_mode: DisplayMode::Scrollback,
         terminal_height,
         composer_lines: 1,
-        stream_lines: 0,
         activity_rows: 0,
         picker: None,
         todo_rows: 0,
@@ -16,8 +14,6 @@ fn inputs(terminal_height: u16) -> LayoutInputs {
 
 fn total(layout: &Layout) -> u16 {
     layout.transcript_height
-        + layout.stream_height
-        + layout.stream_composer_gap_height
         + layout.activity_height
         + layout.todo_height
         + layout.agents_height
@@ -29,7 +25,7 @@ fn total(layout: &Layout) -> u16 {
 }
 
 #[test]
-fn a_prompt_takes_the_composers_place_and_leaves_the_stream_its_minimum() {
+fn a_prompt_takes_the_composers_place_and_leaves_the_transcript_its_minimum() {
     let layout = measure(
         LayoutInputs {
             prompt_rows: Some(40),
@@ -39,10 +35,10 @@ fn a_prompt_takes_the_composers_place_and_leaves_the_stream_its_minimum() {
     );
 
     assert_eq!(layout.composer_height, 0);
-    // 20 rows less gap, Status Bar and Mode Line, less the stream's minimum row.
+    // 20 rows less the Status Bar and Mode Line, less the Transcript's minimum row.
     assert_eq!(layout.prompt_height, 16);
-    assert_eq!(layout.stream_height, MIN_STREAM_HEIGHT);
-    assert!(total(&layout) <= 20);
+    assert!(layout.transcript_height >= MIN_TRANSCRIPT_HEIGHT);
+    assert_eq!(total(&layout), 20);
 }
 
 #[test]
@@ -72,13 +68,13 @@ fn the_agent_rows_are_offered_what_the_prompt_leaves_up_to_the_cap() {
         },
     );
 
-    // 30 less gap, Status Bar and Mode Line is 27; the prompt takes 10, which leaves 17 less the
-    // stream's row, so the constant cap bounds the band, and its blank row leaves 6 rows.
+    // 30 less the Status Bar and Mode Line is 27; the prompt takes 10, which leaves 17 less the
+    // Transcript's row, so the constant cap bounds the band, and its blank row leaves 6 rows.
     assert_eq!(layout.prompt_height, 10);
     assert_eq!(offered, Some(AGENT_ROWS_MAX));
     assert_eq!(layout.agents_height, AGENT_ROWS_MAX + 1);
-    assert_eq!(layout.viewport_height, layout.stream_height + 3 + 10 + 7);
     assert_eq!(total(&layout), layout.viewport_height);
+    assert_eq!(layout.viewport_height, 30);
 }
 
 #[test]
@@ -91,11 +87,11 @@ fn the_prompt_is_placed_before_the_agent_rows_in_a_short_terminal() {
         |cap| cap,
     );
 
-    // The prompt takes all but the stream's row, so the rows get nothing.
+    // The prompt takes all but the Transcript's row, so the rows get nothing.
     assert_eq!(layout.agents_height, 0);
     assert!(layout.prompt_height > 0);
-    assert!(layout.stream_height >= MIN_STREAM_HEIGHT);
-    assert!(total(&layout) <= 12);
+    assert!(layout.transcript_height >= MIN_TRANSCRIPT_HEIGHT);
+    assert_eq!(total(&layout), 12);
 }
 
 #[test]
@@ -112,8 +108,8 @@ fn a_tall_prompt_and_the_agent_rows_keep_the_status_bar_and_the_mode_line() {
     assert_eq!(layout.agents_height, 6);
     assert_eq!(layout.status_height, STATUS_HEIGHT);
     assert_eq!(layout.mode_line_height, MODE_LINE_HEIGHT);
-    assert_eq!(layout.stream_height, MIN_STREAM_HEIGHT);
-    assert!(total(&layout) <= 24);
+    assert!(layout.transcript_height >= MIN_TRANSCRIPT_HEIGHT);
+    assert_eq!(total(&layout), 24);
 }
 
 #[test]
@@ -166,8 +162,8 @@ fn the_agent_rows_give_way_before_the_status_bar_and_the_mode_line() {
         )
     };
 
-    // Stream 1 + gap 1 + Composer 3 + Status Bar 1 + Mode Line 1 fill 7 rows; the rows take
-    // only what is left above the stream's minimum, and need a row more for their blank row.
+    // Transcript 1 + Composer 3 + Status Bar 1 + Mode Line 1 fill 7 rows; the rows take only
+    // what is left above the Transcript's minimum, and need a row more for their blank row.
     // The cap is the spare rows, not a share of the terminal.
     assert_eq!(rows(7), (0, 1, 1));
     assert_eq!(rows(8), (0, 1, 1));
@@ -197,7 +193,6 @@ fn the_checklist_takes_the_rows_the_composer_leaves() {
     let layout = measure(
         LayoutInputs {
             todo_rows: 4,
-            stream_lines: 50,
             ..inputs(14)
         },
         |_| 0,
@@ -247,67 +242,65 @@ fn areas_stack_the_bands_in_order() {
     );
     let areas = layout.areas(Rect::new(0, 0, 80, layout.viewport_height));
 
-    assert_eq!(areas.activity.y, areas.stream.bottom());
+    assert_eq!(areas.activity.y, areas.transcript.bottom());
     assert_eq!(areas.composer.y, areas.activity.bottom());
     assert_eq!(areas.status.y, areas.composer.bottom());
     assert_eq!(areas.mode_line.bottom(), layout.viewport_height);
 }
 
 #[test]
-fn one_blank_row_stands_the_activity_row_off_the_stream() {
+fn the_activity_row_stands_off_the_transcript_and_a_checklist_sits_between_them() {
     let rows_between = |todo_rows| {
         let layout = measure(
             LayoutInputs {
                 activity_rows: ACTIVITY_HEIGHT,
-                stream_lines: 3,
                 todo_rows,
                 ..inputs(20)
             },
             |_| 0,
         );
         let areas = layout.areas(Rect::new(0, 0, 80, layout.viewport_height));
+        assert_eq!(areas.todos.y, areas.transcript.bottom());
+        assert_eq!(areas.activity.y, areas.todos.bottom());
         // The Activity Row draws its text on its bottom row.
-        (areas.activity.bottom() - 1) - areas.stream.bottom() - todo_rows
+        (areas.activity.bottom() - 1) - areas.transcript.bottom()
     };
 
-    assert_eq!(rows_between(0), 1, "no Checklist");
+    assert_eq!(rows_between(0), 1, "the Activity Row's blank top row");
     assert_eq!(
         rows_between(2),
-        2,
-        "a blank row on each side of the Checklist"
+        3,
+        "the Checklist's two rows and the Activity Row's blank row"
     );
 }
 
 #[test]
 fn a_long_message_takes_only_the_rows_the_other_bands_leave() {
     let wanted = ACTIVITY_HEIGHT + 4;
-    for display_mode in [DisplayMode::Scrollback, DisplayMode::Fullscreen] {
-        let with = |height, activity_rows, prompt_rows| {
-            measure(
-                LayoutInputs {
-                    display_mode,
-                    composer_lines: 3,
-                    mcp_rows: 2,
-                    activity_rows,
-                    prompt_rows,
-                    ..inputs(height)
-                },
-                |cap| cap.min(2),
-            )
-        };
-        assert_eq!(with(30, wanted, None).activity_height, wanted);
-        for prompt in [None, Some(12)] {
-            for height in 8..=30 {
-                let long = with(height, wanted, prompt);
-                let short = with(height, ACTIVITY_HEIGHT, prompt);
-                assert!(long.activity_height >= short.activity_height, "{height}");
-                assert_eq!(long.composer_height, short.composer_height, "{height}");
-                assert_eq!(long.prompt_height, short.prompt_height, "{height}");
-                assert_eq!(long.agents_height, short.agents_height, "{height}");
-                assert_eq!(long.status_height, short.status_height, "{height}");
-                assert_eq!(long.mode_line_height, short.mode_line_height, "{height}");
-                assert!(total(&long) <= height, "{height}: {long:?}");
-            }
+    let with = |height, activity_rows, prompt_rows| {
+        measure(
+            LayoutInputs {
+                composer_lines: 3,
+                mcp_rows: 2,
+                activity_rows,
+                prompt_rows,
+                ..inputs(height)
+            },
+            |cap| cap.min(2),
+        )
+    };
+    assert_eq!(with(30, wanted, None).activity_height, wanted);
+    for prompt in [None, Some(12)] {
+        for height in 8..=30 {
+            let long = with(height, wanted, prompt);
+            let short = with(height, ACTIVITY_HEIGHT, prompt);
+            assert!(long.activity_height >= short.activity_height, "{height}");
+            assert_eq!(long.composer_height, short.composer_height, "{height}");
+            assert_eq!(long.prompt_height, short.prompt_height, "{height}");
+            assert_eq!(long.agents_height, short.agents_height, "{height}");
+            assert_eq!(long.status_height, short.status_height, "{height}");
+            assert_eq!(long.mode_line_height, short.mode_line_height, "{height}");
+            assert_eq!(total(&long), height, "{height}: {long:?}");
         }
     }
 }
@@ -330,11 +323,11 @@ fn a_long_message_under_a_subagent_takes_only_the_rows_the_footer_leaves() {
             "{height}"
         );
         let areas = subagent_areas(Rect::new(0, 0, 40, height), long);
-        assert!(areas.transcript.height >= MIN_STREAM_HEIGHT, "{height}");
+        assert!(areas.transcript.height >= MIN_TRANSCRIPT_HEIGHT, "{height}");
     }
 }
 
-/// The layout of a `height`-row terminal with a draft of `composer_lines`, no stream, no
+/// The layout of a `height`-row terminal with a draft of `composer_lines`, no activity, no
 /// checklist and no prompt.
 fn measured(
     height: u16,
@@ -374,8 +367,8 @@ fn a_long_draft_in_a_small_terminal_fills_the_whole_terminal_height() {
     let metrics = measured(10, 30, false, None);
 
     assert_eq!(metrics.viewport_height, 10);
-    assert_eq!(metrics.stream_height, 1);
-    assert_eq!(metrics.stream_composer_gap_height, 1);
+    // One row of Transcript above the Composer, and its Follow Control's row.
+    assert_eq!(metrics.transcript_height, 2);
     assert_eq!(metrics.activity_height, 0);
     assert_eq!(metrics.status_height, 1);
     assert_eq!(metrics.mode_line_height, 1);
@@ -384,13 +377,13 @@ fn a_long_draft_in_a_small_terminal_fills_the_whole_terminal_height() {
 }
 
 #[test]
-fn the_areas_run_stream_composer_status_mode_line() {
+fn the_areas_run_transcript_composer_status_mode_line() {
     let metrics = measured(10, 2, false, None);
     let areas = metrics.areas(Rect::new(0, 0, 80, metrics.viewport_height));
 
-    assert_eq!(areas.stream.y, 0);
+    assert_eq!(areas.transcript.y, 0);
     assert_eq!(areas.activity.height, 0);
-    assert_eq!(areas.composer.y, areas.stream.bottom() + 1);
+    assert_eq!(areas.composer.y, areas.transcript.bottom());
     assert_eq!(areas.status.y, areas.composer.bottom());
     assert_eq!(areas.mode_line.y, areas.status.bottom());
     assert_eq!(areas.mode_line.height, 1);
@@ -398,23 +391,23 @@ fn the_areas_run_stream_composer_status_mode_line() {
 }
 
 #[test]
-fn the_activity_row_sits_between_the_stream_and_the_composer() {
+fn the_activity_row_sits_between_the_transcript_and_the_composer() {
     let metrics = measured(10, 2, true, None);
     let areas = metrics.areas(Rect::new(0, 0, 80, metrics.viewport_height));
 
-    assert_eq!(areas.stream.y, 0);
+    assert_eq!(areas.transcript.y, 0);
     assert_eq!(areas.activity.height, 2);
-    assert_eq!(areas.activity.y, areas.stream.bottom());
+    assert_eq!(areas.activity.y, areas.transcript.bottom());
     assert_eq!(areas.composer.y, areas.activity.bottom());
     assert_eq!(areas.status.y, areas.composer.bottom());
 }
 
 #[test]
-fn a_five_row_terminal_keeps_the_streams_row_under_a_running_turn() {
+fn a_five_row_terminal_keeps_the_transcripts_row_under_a_running_turn() {
     let metrics = measured(5, 1, true, None);
     let areas = metrics.areas(Rect::new(0, 0, 80, metrics.viewport_height));
 
-    assert_eq!(areas.stream, Rect::new(0, 0, 80, 1));
+    assert_eq!(areas.transcript, Rect::new(0, 0, 80, 1));
     assert_eq!(areas.activity, Rect::new(0, 1, 80, 1));
     assert_eq!(areas.composer, Rect::new(0, 2, 80, 3));
 }
@@ -434,9 +427,9 @@ fn a_picker_is_capped_by_its_rows_and_clamped_by_the_terminal_space() {
         10
     );
     assert_eq!(measured(5, 1, false, Some(picker_of(20))).status_height, 1);
-    // 8 rows: stream 1 + gap 1 + Composer 3 + Mode Line 1 leaves 2 for the picker.
+    // 8 rows: Transcript 1 + Composer 3 + Mode Line 1 leave 2 for the picker.
     assert_eq!(measured(8, 1, false, Some(picker_of(20))).status_height, 2);
-    // 6 rows: too short for the Mode Line, which gives way; stream + gap + Composer leave 1.
+    // 6 rows: too short for the Mode Line, which gives way; Transcript + Composer leave 1.
     assert_eq!(measured(6, 1, false, Some(picker_of(20))).status_height, 1);
 }
 
@@ -447,8 +440,8 @@ fn footer_heights(height: u16, activity: bool) -> (u16, u16) {
 
 #[test]
 fn short_terminals_give_up_the_mode_line_then_the_status_bar() {
-    // Fixed rows: stream 1 + gap 1 + Composer 3 = 5. The Activity Row's blank top row
-    // replaces the gap, so it adds one row.
+    // Fixed rows: Transcript 1 + Composer 3 = 4. The Activity Row's blank top row
+    // stands it off the Composer, so it adds one row.
     let activity_rows = ACTIVITY_HEIGHT - 1;
     assert_eq!(footer_heights(5, false), (0, 0));
     assert_eq!(footer_heights(6, false), (1, 0));
@@ -461,7 +454,7 @@ fn short_terminals_give_up_the_mode_line_then_the_status_bar() {
 #[test]
 fn short_terminals_keep_a_composer_text_row() {
     for activity in [false, true] {
-        let fixed = 5 + if activity { ACTIVITY_HEIGHT } else { 0 };
+        let fixed = 4 + if activity { ACTIVITY_HEIGHT } else { 0 };
         for height in fixed..=10 {
             let metrics = measured(height, 30, activity, None);
             let areas = metrics.areas(Rect::new(0, 0, 80, metrics.viewport_height));
@@ -471,7 +464,7 @@ fn short_terminals_keep_a_composer_text_row() {
                 "height {height}, activity {activity}: composer {}",
                 areas.composer.height
             );
-            assert!(metrics.viewport_height <= height);
+            assert_eq!(metrics.viewport_height, height);
             assert_eq!(areas.mode_line.height, metrics.mode_line_height.min(1));
         }
     }
@@ -487,8 +480,8 @@ fn an_open_picker_keeps_its_row_in_a_short_terminal() {
 
 #[test]
 fn an_open_picker_keeps_a_composer_text_row_while_streaming() {
-    // 7 rows: stream 1 + Activity 2 (its blank row is the gap) + Composer 3 leave one row
-    // for the picker.
+    // 7 rows: Transcript 1 + Activity 2 (its blank row stands it off the Transcript) +
+    // Composer 3 leave one row for the picker.
     let metrics = measured(7, 1, true, Some(picker_of(3)));
 
     assert_eq!(metrics.status_height, 1);
@@ -499,8 +492,8 @@ fn an_open_picker_keeps_a_composer_text_row_while_streaming() {
 
 #[test]
 fn a_tall_enough_terminal_shows_the_whole_picker() {
-    // 10 rows: 1 + 1 + 3 + Mode Line 1 leave 4 rows, so a 5-item picker is capped at 4 and
-    // the rows still add up to the terminal height.
+    // 10 rows: Transcript 1 + Composer 3 + Mode Line 1 leave 5 rows, so a 5-item picker is
+    // capped at 4.
     let metrics = measured(10, 1, false, Some(picker_of(5)));
 
     assert_eq!(metrics.status_height, 4);
@@ -511,16 +504,13 @@ fn a_tall_enough_terminal_shows_the_whole_picker() {
 fn rows_never_exceed_the_terminal_with_a_picker_open() {
     for activity in [false, true] {
         for items in [1, 3, 5, 12] {
-            // A picker always keeps one row, so the smallest fitting terminal has one more.
-            let smallest = MIN_STREAM_HEIGHT
-                + STREAM_COMPOSER_GAP_HEIGHT
-                + if activity { ACTIVITY_HEIGHT } else { 0 }
-                + MIN_COMPOSER_HEIGHT
-                + 1;
+            // The Transcript's row and the Composer's text row are the least the frame keeps.
+            let smallest = MIN_TRANSCRIPT_HEIGHT + MIN_COMPOSER_HEIGHT;
             for height in smallest..=14 {
                 let m = measured(height, 30, activity, Some(picker_of(items)));
-                assert!(
-                    total(&m) <= height,
+                assert_eq!(
+                    total(&m),
+                    height,
                     "height {height}, activity {activity}, items {items}: rows {}",
                     total(&m)
                 );
@@ -566,7 +556,7 @@ fn the_inspector_prompt_takes_all_but_the_transcripts_row_before_the_agent_rows(
     assert_eq!(footer.prompt, 5);
     assert_eq!(footer.agents, 0);
     assert_eq!(areas.prompt.height, 5);
-    assert_eq!(areas.transcript.height, MIN_STREAM_HEIGHT);
+    assert_eq!(areas.transcript.height, MIN_TRANSCRIPT_HEIGHT);
 }
 
 #[test]
@@ -590,7 +580,7 @@ fn a_tall_inspector_prompt_and_the_agent_rows_keep_the_footer() {
     assert_eq!(areas.agents.height, 6);
     assert_eq!(areas.status.height, STATUS_HEIGHT);
     assert_eq!(areas.mode_line.height, MODE_LINE_HEIGHT);
-    assert_eq!(areas.transcript.height, MIN_STREAM_HEIGHT);
+    assert_eq!(areas.transcript.height, MIN_TRANSCRIPT_HEIGHT);
 }
 
 #[test]
@@ -599,7 +589,7 @@ fn the_inspector_transcript_keeps_a_row_with_the_tightest_footer() {
         let footer = subagent_footer(height, 0, None, None, 40, |cap| cap);
         let areas = subagent_areas(Rect::new(0, 0, 40, height), footer);
 
-        assert!(areas.transcript.height >= MIN_STREAM_HEIGHT, "{height}");
+        assert!(areas.transcript.height >= MIN_TRANSCRIPT_HEIGHT, "{height}");
         assert_eq!(
             areas.transcript.height
                 + areas.prompt.height
@@ -652,7 +642,7 @@ fn the_inspector_working_line_gives_way_before_the_transcript_loses_its_row() {
         let areas = subagent_areas(Rect::new(0, 0, 40, height), footer);
 
         assert!(
-            areas.transcript.height >= MIN_STREAM_HEIGHT.min(height),
+            areas.transcript.height >= MIN_TRANSCRIPT_HEIGHT.min(height),
             "{height}"
         );
         assert_eq!(
@@ -696,7 +686,7 @@ fn the_inspector_composer_gives_the_transcript_its_row_and_keeps_its_own_text_ro
             let footer = subagent_footer(height, ACTIVITY_HEIGHT, Some(lines), None, 0, |cap| cap);
             let areas = subagent_areas(Rect::new(0, 0, 40, height), footer);
 
-            assert!(areas.transcript.height >= MIN_STREAM_HEIGHT, "{height}");
+            assert!(areas.transcript.height >= MIN_TRANSCRIPT_HEIGHT, "{height}");
             assert!(footer.composer >= MIN_COMPOSER_HEIGHT, "{height}");
             assert_eq!(
                 areas.transcript.height
@@ -705,7 +695,7 @@ fn the_inspector_composer_gives_the_transcript_its_row_and_keeps_its_own_text_ro
                     + footer.status
                     + footer.agents
                     + footer.mode_line,
-                height.max(MIN_STREAM_HEIGHT + MIN_COMPOSER_HEIGHT),
+                height.max(MIN_TRANSCRIPT_HEIGHT + MIN_COMPOSER_HEIGHT),
                 "height {height}, {lines} lines"
             );
         }
@@ -743,7 +733,7 @@ fn an_inspector_picker_takes_the_status_bars_rows_and_a_modal_pays_for_its_title
 }
 
 #[test]
-fn the_mcp_rows_sit_above_the_composer_and_never_push_out_the_composer_or_the_stream() {
+fn the_mcp_rows_sit_above_the_composer_and_never_push_out_the_composer_or_the_transcript() {
     let wanted = |height, mcp_rows| {
         measure(
             LayoutInputs {
@@ -756,7 +746,7 @@ fn the_mcp_rows_sit_above_the_composer_and_never_push_out_the_composer_or_the_st
     let roomy = wanted(24, 5);
     assert_eq!(roomy.mcp_height, 5);
     assert_eq!(roomy.composer_height, 3);
-    assert!(total(&roomy) <= 24);
+    assert_eq!(total(&roomy), 24);
     let areas = roomy.areas(Rect::new(0, 0, 80, roomy.viewport_height));
     assert_eq!(areas.mcp.height, 5);
     assert_eq!(areas.mcp.bottom(), areas.composer.y);
@@ -770,14 +760,13 @@ fn the_mcp_rows_sit_above_the_composer_and_never_push_out_the_composer_or_the_st
             layout.mode_line_height, without.mode_line_height,
             "{height}"
         );
-        assert!(layout.stream_height >= without.stream_height.min(MIN_STREAM_HEIGHT));
-        assert!(layout.viewport_height <= height, "{height}");
-        // A terminal too short for the Composer overflows with or without the MCP rows.
-        assert_eq!(
-            total(&layout),
-            total(&without) + layout.mcp_height,
+        assert!(
+            layout.transcript_height >= without.transcript_height.min(MIN_TRANSCRIPT_HEIGHT),
             "{height}"
         );
+        assert_eq!(layout.viewport_height, height, "{height}");
+        assert_eq!(total(&layout), height, "{height}");
+        assert_eq!(total(&without), height, "{height}");
     }
     assert_eq!(wanted(6, 5).mcp_height, 0, "a short terminal shows none");
 }
@@ -805,42 +794,40 @@ fn a_prompt_and_the_agent_rows_take_their_rows_before_the_mcp_rows() {
     // Three rows and the blank row above them.
     assert_eq!(layout.agents_height, 4);
     assert_eq!(layout.mcp_height, 5);
-    assert!(total(&layout) <= 20);
+    assert_eq!(total(&layout), 20);
 }
 
 #[test]
-fn fullscreen_fills_the_screen_and_always_keeps_the_follow_controls_row() {
-    let fullscreen = |height, activity_visible| LayoutInputs {
-        display_mode: DisplayMode::Fullscreen,
+fn the_frame_fills_the_terminal_and_always_keeps_the_follow_controls_row() {
+    let with_activity = |height, activity_visible| LayoutInputs {
         activity_rows: if activity_visible { ACTIVITY_HEIGHT } else { 0 },
         ..inputs(height)
     };
     let area = |layout: &Layout| layout.areas(Rect::new(0, 0, 80, layout.viewport_height));
 
-    let roomy = measure(fullscreen(30, true), |_| 0);
+    let roomy = measure(with_activity(30, true), |_| 0);
     assert_eq!(roomy.viewport_height, 30);
     // 30 rows less the Composer, the Activity Row, the Status Bar and the Mode Line.
     assert_eq!(roomy.transcript_height, 23);
     assert_eq!(total(&roomy), 30);
     assert_eq!(area(&roomy).transcript.bottom(), area(&roomy).activity.y);
-    assert!(area(&roomy).stream.is_empty());
 
     // The Composer keeps its rows first, then the follow control, then the Transcript.
     for height in 0..6 {
-        let layout = measure(fullscreen(height, true), |_| 0);
+        let layout = measure(with_activity(height, true), |_| 0);
         assert_eq!(layout.composer_height, height.min(MIN_COMPOSER_HEIGHT));
         assert_eq!(
             layout.transcript_height,
             height.saturating_sub(MIN_COMPOSER_HEIGHT).min(1)
         );
-        assert!(total(&layout) <= height, "{layout:?}");
+        assert_eq!(total(&layout), height, "{layout:?}");
     }
 
     // A prompt's band leaves the follow control its row, before the Transcript has any.
     let prompting = measure(
         LayoutInputs {
             prompt_rows: Some(40),
-            ..fullscreen(12, true)
+            ..with_activity(12, true)
         },
         |_| 0,
     );
@@ -852,7 +839,7 @@ fn fullscreen_fills_the_screen_and_always_keeps_the_follow_controls_row() {
     let picking = measure(
         LayoutInputs {
             picker: Some(picker_of(3)),
-            ..fullscreen(6, true)
+            ..with_activity(6, true)
         },
         |_| 0,
     );

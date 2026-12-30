@@ -11,7 +11,6 @@ fn launch(level: Verbosity, wall_clock: WallClock) -> UiHarness {
         },
         frozen_clock(),
         |mut opts| {
-            opts.selection_metadata.display_mode = DisplayMode::Fullscreen;
             opts.selection_metadata.verbosity = level;
             opts.wall_clock = wall_clock;
             opts

@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Amends [ADR-0008](0008-event-driven-layered-architecture.md) and builds on [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). Amended in place by [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md): the frame tick replaces the blocking wake and its watch port; typed access and `Same`-gated change detection stand. Amended by [ADR-0024](0024-fullscreen-mode.md): the Stream Section is committed each frame in Scrollback Mode only; Fullscreen Mode, the default, has none.
+Accepted. Amends [ADR-0008](0008-event-driven-layered-architecture.md) and builds on [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). Amended in place by [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md): the frame tick replaces the blocking wake and its watch port; typed access and `Same`-gated change detection stand. Amended by [ADR-0024](0024-fullscreen-mode.md): there is no Stream Section, since Scrollback Mode is removed.
 
 ## Context
 
@@ -14,7 +14,7 @@ The Model polled the published Session every frame, copied slices of it into its
 
 **Views take typed props.** Each view is built from `Props` produced by an O(1) selector over the Session. Before it updates, it compares the new props with its last ones using `Same` (ADR-0012) and skips the update when they are `Same`, as Elm's `Html.lazy` does. Views own their local state and keep derived values in a `Memo` ([ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md)).
 
-**Effects run once per change.** Work that reacts to the Session runs in named frame steps, each guarded by a predicate over the slice it reads in the previous and the new root (`crates/ui/app/src/realm/steps.rs`), so a change triggers it once. `commit_stream_section` runs once per frame, before `view()`.
+**Effects run once per change.** Work that reacts to the Session runs in named frame steps, each guarded by a predicate over the slice it reads in the previous and the new root (`crates/ui/app/src/realm/steps.rs`), so a change triggers it once.
 
 **The generic layer is miso-free.** `crates/ui/components/src/memo.rs` and `crates/ui/components/src/scroll_list.rs` import only `miso_core::identity` and can move into their own crate unchanged. No `Attribute::Custom` key or JSON crosses from the Model to a view; the composer keeps its own input attributes.
 
@@ -29,5 +29,4 @@ The Model polled the published Session every frame, copied slices of it into its
 
 - Selectors run every frame and must stay O(1). A selector that walks the transcript brings the per-frame cost back. The one exception is the permissions panel, which compares the Session shell rules and the Session MCP rules by value; each is bounded at 256 (`MAX_SESSION_PERMISSION_RULES`), and its startup rules are shared by `Arc`.
 - Steps need harness tests: a missed cursor reruns a step on every frame.
-- `commit_stream_section` runs once per frame, outside the Session steps, because the width, the inspector and the animation phase change without a publish.
 - A `Same` check that falsely says "changed" costs one extra step run.

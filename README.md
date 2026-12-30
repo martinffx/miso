@@ -41,7 +41,7 @@ miso auth openai       # sign in with your OpenAI account (or: miso auth openrou
 miso auth logout openai # remove a saved credential
 claude auth login      # or use a Claude plan through Claude Code, with model claude-agent/claude-opus-5-5
 miso                   # start a new session in the current project
-miso --quiet           # summarise thoughts and tool calls in fullscreen
+miso --quiet           # summarise thoughts and tool calls
 miso --verbose         # show tool inputs and outputs
 miso --continue        # reopen the latest session of this workspace root
 miso --resume <uuid>   # reopen one exact session, from any worktree of the project (miso prints the command on exit)
@@ -111,16 +111,15 @@ you reconnect, disable or enable one, and answer a repo's `.mcp.json`, which sta
 you approve it. A new or edited definition in `miso.toml` applies after `/restart`. See
 [MCP servers](docs/usage.md#mcp-servers).
 
-Miso opens [fullscreen](docs/usage.md#the-fullscreen-transcript): PageUp or the
-wheel scrolls, and F3 finds. Drag to select and release to copy. You can drag
-within the transcript or across the rows below it, from the Composer through
-the Status Bar to the agent list. The Status Bar shows cached input tokens and
-their share of all input tokens, for example `⟳99.2M (97.7%)`.
-To keep the conversation in your terminal's own scrollback instead, set
-`fullscreen = false` in `miso.toml`.
+Miso opens a [fullscreen transcript](docs/usage.md#the-fullscreen-transcript) that
+fills the terminal: PageUp or the wheel scrolls, and F3 finds. Drag to select and
+release to copy. You can drag within the transcript or across the rows below it,
+from the Composer through the Status Bar to the agent list. The Status Bar shows
+cached input tokens and their share of all input tokens, for example
+`⟳99.2M (97.7%)`.
 
 Ctrl+O switches between [normal and verbose](docs/usage.md#how-much-detail-to-show)
-by default. Start in quiet with `miso --quiet` in fullscreen and Ctrl+O switches
+by default. Start in quiet with `miso --quiet` and Ctrl+O switches
 between quiet and normal. Click anywhere on `▸ 13 tools called` to see all 13
 calls. Click `▾ 13 tools called` to fold them again. Thoughts open and close
 separately. Choose a starting level in `/config` under General. A launch flag
@@ -145,7 +144,7 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
 - [Keys and commands](docs/usage.md#keys-and-commands): slash commands, Emacs-style
   editing, steering while the agent works, history recall
 - [Fullscreen transcript](docs/usage.md#the-fullscreen-transcript): scrolling, find,
-  selection and copy; `fullscreen = false` turns it off
+  selection and copy
 - [Keybindings](docs/usage.md#keybindings): rebind any key, with a leader key and
   key sequences
 - [Config Prompt](docs/usage.md#the-config-prompt): `/config` to view and save settings

@@ -27,8 +27,8 @@ Line 1 of each mirrored file names its Rust file.
 
 | TS | Rust |
 |---|---|
-| `<Viewport width height>`: monospace grid, 1 cell = 1ch; `height` rows clip at the top | the terminal window size |
-| `<FullHeight fill>`, `<Fill follow>` | Fullscreen Mode's `Layout::fill`: the Transcript over every spare row |
+| `<Viewport width height>`: monospace grid, 1 cell = 1ch; `height` is the frame's rows | the terminal window size |
+| `<FullHeight fill>`, `<Fill follow>` | the root `Layout::fill`: the Transcript over every spare row |
 | `<Column style>` | `Layout::vertical` with `Constraint::Length` rows; `style` is `Paragraph::style` |
 | `<Line>`, `<Span style="accent_bold">` | `Line`, `Span::styled(.., theme.accent_bold)` |
 | `<Panel title style>` | `Block::bordered().title(..).border_style(..)` |
@@ -38,7 +38,7 @@ Line 1 of each mirrored file names its Rust file.
 | `useMemo` | `Memo` |
 | `useEffect`: the 250 ms interval; the blocks effect | the `Tick` subscription / `PHASE_PERIOD` (`model.rs`); `take_awaiting` (`model.rs`) |
 | `AgentStoreProvider`, `useAgentStore(selector)`, `useAgentDispatch()` | `Shared<AgentStore>`: `select` over the published Session, `dispatch(Command) -> bool` |
-| `UiStoreProvider`, `useUiStore(selector)`, `useUiDispatch()`, `UiAction`, `reduce` | `Shared<UiStore>`, `UiAction`, the pure `reduce` in `store/ui.rs` (subset: `phase`, `awaiting`, `git`, `exit`, `display_mode`, `transcript`) |
+| `UiStoreProvider`, `useUiStore(selector)`, `useUiDispatch()`, `UiAction`, `reduce` | `Shared<UiStore>`, `UiAction`, the pure `reduce` in `store/ui.rs` (subset: `phase`, `awaiting`, `git`, `exit`, `transcript`) |
 | `screen(session, ..)` in `store/screen.ts` | `store/screen.rs`: `Screen{base, prompt, keys}`, derived each render and never stored |
 | `UiMsg` (`SubmitComposer`, `Decide`, `Interrupt(CtrlC \| Esc)`) | `realm/types.rs` `UiMsg`, a subset |
 | `Command` (`SubmitComposer`, `ToolApproval`, `Cancel`, `SessionCommand` wrapper) | `agent::protocol::Command`, a subset |
@@ -64,15 +64,15 @@ How `root.tsx` mirrors the Model: `SubmitComposer` becomes `Command::SubmitCompo
 
 ## Exit summary
 
-`components/Exit Summary` shows `views/exit_summary.ts`, what the shell gets after quitting Fullscreen Mode, without its colours (`src/app/remote.rs` prints it; there is no component). With `flush_on_exit` on, `src/app/exit_flush.rs` prints the transcript above it, which is not mocked. Scrollback Mode's resume hint is not mocked.
+`components/Exit Summary` shows `views/exit_summary.ts`, what the shell gets after quitting, without its colours (`src/app/remote.rs` prints it; there is no component). With `flush_on_exit` on, `src/app/exit_flush.rs` prints the transcript above it, which is not mocked.
 
 ## Screens
 
-Open `screens/Screens` (`components/screens.stories.tsx`) for full layouts, sized by the width and height controls. They are in Fullscreen Mode, Miso's default, and fill the height. The `Scrollback` screen shows `fullscreen = false`, where content anchors to the bottom and the top clips like scrollback; `components/Root` runs in that mode too.
+Open `screens/Screens` (`components/screens.stories.tsx`) for full layouts, sized by the width and height controls. They fill the height.
 
 ## Known limitations
 
-- No text wrapping (rows clip) and no scrollback or commit.
+- No text wrapping (rows clip).
 - Default theme only.
 - The ItemCard status badge is not mocked, so tool card `⏺` markers always use `item_card_prefix` (Rust colours them by badge tone).
 - Not mocked: Composer History, argument hint, `V` unfold of a clipped command, the note editor, arming a decision, `Reading files...`, Checklist, Agent Rows, a Subagent's view, the Transcript's scroll keys (a story seeds the held row), permissions panel, Composer Pickers and Question Prompt.

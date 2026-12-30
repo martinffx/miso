@@ -2,7 +2,7 @@
 //!
 //! Derived from OpenAI Codex, `codex-rs/tui/src/transcript_view/layout.rs` at commit af74524125
 //! (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: it is keyed by the Session's turns as
-//! the scrollback render cache is, so nothing is weighed or evicted. Images and history pages
+//! the session render cache is, so nothing is weighed or evicted. Images and history pages
 //! are left out.
 
 use super::answer::Answer;
@@ -36,7 +36,7 @@ pub struct TranscriptProps {
     /// The animation tick, or 0 when nothing on screen animates.
     pub thinking_tick: usize,
     pub verbosity: Verbosity,
-    /// Local detail visible in this pane. Scrollback has no clickable headers.
+    /// Local detail visible in this pane.
     pub opened: Option<Arc<HashSet<Opened>>>,
     /// The clock in whole Unix seconds, for a running shell's timer; `None` while no shell runs.
     pub clock_secs: Option<i64>,

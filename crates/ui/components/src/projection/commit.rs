@@ -1,22 +1,16 @@
 use super::block::{
-    AssistantBlockStreaming, CommitBoundary, LastQueued, LineCommitPlan, LiveOutput,
-    ProjectedAssistantBlock, RenderBlock, RenderedLine, RenderedSession, Repeat, UserBlock,
-    UserBlockState, Verbosity,
+    LastQueued, LiveOutput, ProjectedAssistantBlock, RenderBlock, RenderedLine, RenderedSession,
+    UserBlock, UserBlockState, Verbosity,
 };
 use super::item::{
     project_assistant_blocks, project_assistant_blocks_with_live_shell_output,
     project_delegated_message_blocks, project_user_blocks,
 };
 use super::logical::LogicalLine;
-use super::render::{
-    ANSWER_GUTTER, block_lines, content_width, display_width, prepend_blank_lines,
-};
+use super::render::{block_lines, prepend_blank_lines};
 use crate::markdown;
-use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
-use miso_core::types::{
-    AssistantTurn, Item, ItemId, ReasoningItemStatus, Session, Turn, TurnStatus,
-};
+use miso_core::types::{AssistantTurn, Item, ItemId, ReasoningItemStatus, Session, Turn};
 use ratatui::style::Style;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -82,27 +76,11 @@ pub(crate) fn render_session_lines_with_live_shell_output(
     ctx: RenderContext<'_>,
     live_shell_output: &HashMap<miso_core::types::ItemId, LiveOutput>,
 ) -> RenderedSession {
-    render_session_content(session, ctx, live_shell_output, true)
+    render_session(session, ctx, live_shell_output, true, None)
 }
 
-pub(crate) fn render_session_content(
-    session: &Session,
-    ctx: RenderContext<'_>,
-    live_shell_output: &HashMap<miso_core::types::ItemId, LiveOutput>,
-    assignment_banner: bool,
-) -> RenderedSession {
-    render_session_until(
-        session,
-        ctx,
-        live_shell_output,
-        assignment_banner,
-        None,
-        None,
-    )
-}
-
-/// Renders the session like [`render_session_content`], replaying each turn whose `Arc` is
-/// unchanged since the last render of `cache`.
+/// Renders the session like [`render_session_lines_with_live_shell_output`], replaying each turn
+/// whose `Arc` is unchanged since the last render of `cache`.
 pub fn render_session_cached(
     session: &Session,
     ctx: RenderContext<'_>,
@@ -110,100 +88,20 @@ pub fn render_session_cached(
     assignment_banner: bool,
     cache: &mut TurnRenderCache,
 ) -> RenderedSession {
-    render_session_until(
+    render_session(
         session,
         ctx,
         live_shell_output,
         assignment_banner,
-        None,
         Some(cache),
     )
 }
 
-/// Number of lines the stable prefix ending at `boundary` occupies when the
-/// live `session` is rendered at `width`, or `None` when the boundary cannot be
-/// located (which the commit invariants make unreachable).
-///
-/// Everything before a boundary is immutable, so this equals the
-/// `stable_line_count` a copy of the session taken when the boundary was
-/// recorded would have at `width`, without keeping that copy.
-pub fn committed_prefix_line_count(
-    session: &Session,
-    boundary: Option<&CommitBoundary>,
-    theme: &UiTheme,
-    width: u16,
-    thinking_tick: usize,
-    verbosity: Verbosity,
-) -> Option<usize> {
-    let Some(boundary) = boundary else {
-        return Some(0);
-    };
-    let rendered = render_session_until(
-        session,
-        RenderContext {
-            theme,
-            width,
-            thinking_tick,
-            verbosity,
-            last_queued: None,
-        },
-        &HashMap::new(),
-        true,
-        Some(boundary),
-        None,
-    );
-    (rendered.boundary.as_ref() == Some(boundary)).then_some(rendered.stable_line_count)
-}
-
-/// What one turn contributes to a rendered session. Line offsets are relative to the
-/// turn's first line, so the same value can be replayed at any position.
-#[derive(Clone)]
-struct TurnRender {
-    lines: Arc<[RenderedLine]>,
-    /// The last stable prefix end inside the turn, and the boundary that names it.
-    stable: Option<(usize, CommitBoundary)>,
-    /// Whether the session's stable prefix is still open after this turn.
-    stable_open_out: bool,
-    /// The requested `stop` boundary was reached inside this turn.
-    stopped: bool,
-}
-
-/// A turn's render while it is being built; `render_turn` freezes it into a `TurnRender`.
-struct TurnDraft {
-    lines: Vec<RenderedLine>,
-    stable: Option<(usize, CommitBoundary)>,
-    stable_open_out: bool,
-    stopped: bool,
-}
-
-impl TurnDraft {
-    fn push(
-        &mut self,
-        lines: Vec<RenderedLine>,
-        stable_until: Option<usize>,
-        boundary: CommitBoundary,
-    ) {
-        self.lines.extend(lines);
-        if let Some(stable_until) = stable_until {
-            self.stable = Some((stable_until, boundary));
-        }
-    }
-
-    fn freeze(self) -> TurnRender {
-        TurnRender {
-            lines: self.lines.into(),
-            stable: self.stable,
-            stable_open_out: self.stable_open_out,
-            stopped: self.stopped,
-        }
-    }
-}
-
 /// The turns of earlier renders, so a turn whose `Arc` is unchanged is not projected again.
 ///
-/// A turn's lines depend only on the turn itself, its index, whether lines precede it, whether
-/// the stable prefix is still open, the width, the theme, the verbosity, and (for a Running
-/// reasoning item) the thinking tick. All of those are part of the key.
+/// A turn's lines depend only on the turn itself, whether lines precede it, the width, the theme,
+/// the verbosity, and (for a Running reasoning item) the thinking tick. All of those are part of
+/// the key.
 #[derive(Default)]
 pub struct TurnRenderCache {
     width: u16,
@@ -219,11 +117,10 @@ struct TurnCacheEntry {
     /// Held so the pointer stays unique to this turn while the entry lives.
     turn: Arc<Turn>,
     prior_empty: bool,
-    stable_open_in: bool,
     tick: usize,
     /// The hint drawn under this turn, which other turns and the Keymap decide.
     last_queued: Option<LastQueued>,
-    render: TurnRender,
+    lines: Arc<[RenderedLine]>,
 }
 
 impl std::fmt::Debug for TurnRenderCache {
@@ -354,12 +251,12 @@ pub(crate) fn turn_blocks(
                 false,
             )
             .into_iter()
-            .map(|projected| match projected.streaming {
-                AssistantBlockStreaming::Answer { response_text } => TranscriptBlock::Answer {
+            .map(|projected| match projected.answer {
+                Some(response_text) => TranscriptBlock::Answer {
                     item: projected.item,
                     source: response_text,
                 },
-                AssistantBlockStreaming::ItemCard { .. } => {
+                None => {
                     let item = Some(projected.item);
                     TranscriptBlock::Lines(turn_block(item, &projected.block, ctx, false))
                 }
@@ -435,38 +332,22 @@ fn unstreamed_blocks(
     }
 }
 
-/// An Assistant Turn's block, with what decides how much of it is stable.
-struct AssistantBlock {
-    block: TurnBlock,
-    streaming: AssistantBlockStreaming,
-    /// A Normal Mode card a later identical call draws for.
-    folded: bool,
-}
-
-/// The blocks scrollback draws, answers and Thoughts as typed: it is frozen (ADR-0024).
+/// An Assistant Turn's projected blocks as this non-Transcript renderer draws them: answers as
+/// cards, Thoughts as typed.
 fn assistant_blocks(
     assistant: &AssistantTurn,
     ctx: RenderContext<'_>,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
-) -> impl Iterator<Item = AssistantBlock> {
+) -> impl Iterator<Item = TurnBlock> {
     project_assistant_blocks_with_live_shell_output(
         assistant.items(),
         ctx.thinking_tick,
         live_shell_output,
     )
     .into_iter()
-    .map(
-        move |ProjectedAssistantBlock {
-                  item,
-                  block,
-                  streaming,
-                  ..
-              }| AssistantBlock {
-            folded: matches!(&block, RenderBlock::ItemCard(card) if card.repeat == Repeat::Folded),
-            block: turn_block(Some(item), &block, ctx, false),
-            streaming,
-        },
-    )
+    .map(move |ProjectedAssistantBlock { item, block, .. }| {
+        turn_block(Some(item), &block, ctx, false)
+    })
 }
 
 fn wrapped(lines: &[LogicalLine], width: u16) -> Vec<RenderedLine> {
@@ -505,24 +386,17 @@ pub fn turn_reads_shell_output(
         }
 }
 
-/// Renders the session, stopping as soon as the stable prefix reaches `stop`.
-fn render_session_until(
+fn render_session(
     session: &Session,
     ctx: RenderContext<'_>,
     live_shell_output: &HashMap<miso_core::types::ItemId, LiveOutput>,
     assignment_banner: bool,
-    stop: Option<&CommitBoundary>,
     mut cache: Option<&mut TurnRenderCache>,
 ) -> RenderedSession {
     let mut rendered = RenderedSession::default();
-    let mut stable_prefix_open = true;
     if assignment_banner && let Some(block) = assignment_block(session, ctx) {
         let lines = wrapped(&block.lines, ctx.width);
-        let stable_until = Some(lines.len());
-        push_rendered_lines(&mut rendered, lines, stable_until, CommitBoundary::Banner);
-        if stop == Some(&CommitBoundary::Banner) {
-            return rendered;
-        }
+        rendered.push_segment(lines.into());
     }
 
     if let Some(cache) = cache.as_deref_mut() {
@@ -534,7 +408,11 @@ fn render_session_until(
         let prior_empty = rendered.len() == 0;
         let tick = turn_tick(turn, ctx.thinking_tick);
         let last_queued = ctx.last_queued.filter(|last| last.is_under(turn.id()));
-        let cacheable = stop.is_none() && !turn_reads_shell_output(turn, live_shell_output);
+        let apropos = RenderContext {
+            thinking_tick: tick,
+            ..ctx
+        };
+        let cacheable = !turn_reads_shell_output(turn, live_shell_output);
         let replay = cache
             .as_deref()
             .filter(|_| cacheable)
@@ -542,26 +420,15 @@ fn render_session_until(
             .filter(|entry| {
                 Arc::ptr_eq(&entry.turn, turn)
                     && entry.prior_empty == prior_empty
-                    && entry.stable_open_in == stable_prefix_open
                     && entry.tick == tick
                     && entry.last_queued.as_ref() == last_queued
             })
-            .map(|entry| entry.render.clone());
-        let turn_render = match replay {
-            Some(render) => render,
+            .map(|entry| Arc::clone(&entry.lines));
+        let lines = match replay {
+            Some(lines) => lines,
             None => {
-                let render = render_turn(
-                    turn,
-                    turn_index,
-                    prior_empty,
-                    stable_prefix_open,
-                    RenderContext {
-                        thinking_tick: tick,
-                        ..ctx
-                    },
-                    live_shell_output,
-                    stop,
-                );
+                let lines: Arc<[RenderedLine]> =
+                    project_turn(turn, prior_empty, apropos, live_shell_output).into();
                 #[cfg(test)]
                 if let Some(cache) = cache.as_deref_mut() {
                     cache.projected += 1;
@@ -570,10 +437,9 @@ fn render_session_until(
                     let entry = TurnCacheEntry {
                         turn: Arc::clone(turn),
                         prior_empty,
-                        stable_open_in: stable_prefix_open,
                         tick,
                         last_queued: last_queued.cloned(),
-                        render: render.clone(),
+                        lines: Arc::clone(&lines),
                     };
                     if turn_index < cache.entries.len() {
                         cache.entries[turn_index] = entry;
@@ -581,295 +447,41 @@ fn render_session_until(
                         cache.entries.push(entry);
                     }
                 }
-                render
+                lines
             }
         };
-        let base = rendered.len();
-        rendered.push_segment(turn_render.lines);
-        if let Some((stable_until, boundary)) = turn_render.stable {
-            rendered.stable_line_count = base + stable_until;
-            rendered.boundary = Some(boundary);
-        }
-        stable_prefix_open = turn_render.stable_open_out;
-        if turn_render.stopped {
-            return rendered;
-        }
+        rendered.push_segment(lines);
     }
 
     rendered
 }
 
-/// Projects and wraps one turn. `prior_empty` and `stable_open` are the state the preceding
-/// turns left behind.
-fn render_turn(
+/// Projects and wraps one turn, `prior_empty` saying whether any line precedes it.
+fn project_turn(
     turn: &Turn,
-    turn_index: usize,
     prior_empty: bool,
-    stable_prefix_open: bool,
     ctx: RenderContext<'_>,
     live_shell_output: &HashMap<miso_core::types::ItemId, LiveOutput>,
-    stop: Option<&CommitBoundary>,
-) -> TurnRender {
-    draft_turn(
-        turn,
-        turn_index,
-        prior_empty,
-        stable_prefix_open,
-        ctx,
-        live_shell_output,
-        stop,
-    )
-    .freeze()
-}
-
-fn draft_turn(
-    turn: &Turn,
-    turn_index: usize,
-    prior_empty: bool,
-    mut stable_prefix_open: bool,
-    ctx: RenderContext<'_>,
-    live_shell_output: &HashMap<miso_core::types::ItemId, LiveOutput>,
-    stop: Option<&CommitBoundary>,
-) -> TurnDraft {
+) -> Vec<RenderedLine> {
     let width = ctx.width;
-    let mut out = TurnDraft {
-        lines: Vec::new(),
-        stable: None,
-        stable_open_out: stable_prefix_open,
-        stopped: false,
-    };
-    let whole_turn = CommitBoundary::Block {
-        turn: turn_index,
-        block: 0,
-        answer_lines: None,
-    };
+    let mut lines = Vec::new();
     match turn {
         Turn::User(_) | Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
-            let settled = match turn {
-                // A Done turn, or one holding a settled User Shell Call, is settled: its lines
-                // never change and it is not restored.
-                Turn::User(user) => {
-                    user.status() == miso_core::types::UserTurnStatus::Done
-                        || user.holds_settled_user_shell_call()
-                }
-                // Only an Accepted result is committed. A reply can still go ahead of a Pending
-                // result, one an old log holds moves behind the reply that never saw it
-                // (`Session::select_child_results`), and Submitting ones can revert to Pending,
-                // so committing either would duplicate or drop scrollback. They render live and
-                // close the stable prefix, as unaccepted user turns do.
-                Turn::DelegatedResult(result) => {
-                    result.attribution().delivery == miso_core::types::ResultDeliveryState::Accepted
-                }
-                // Only a settled message is committed: its lines change when it settles, so a
-                // sending one renders live and closes the stable prefix, as an unaccepted user
-                // turn does. What follows waits for it and is committed after it, in order.
-                Turn::DelegatedMessage(message) => message.is_settled(),
-                Turn::Assistant(_) | Turn::Summary(_) => true,
-            };
-            stable_prefix_open &= settled;
-            let mut lines = Vec::new();
             for block in unstreamed_blocks(turn, ctx, live_shell_output) {
                 let rows = wrapped(&block.lines, width);
                 let above = !prior_empty || !lines.is_empty();
                 let gap = separator_rows(block.joined, above, rows.len());
                 lines.extend(prepend_blank_lines(rows, gap, Style::default(), width));
             }
-            if !lines.is_empty() {
-                let stable_until = stable_prefix_open.then_some(lines.len());
-                out.push(lines, stable_until, whole_turn.clone());
-                out.stopped = stop == Some(&whole_turn) && stable_until.is_some();
-            }
         }
         Turn::Assistant(assistant) => {
-            let blocks = assistant_blocks(assistant, ctx, live_shell_output);
-            for (block_index, projected) in blocks.enumerate() {
-                let AssistantBlock {
-                    block,
-                    streaming,
-                    folded,
-                } = projected;
-                let block_end = CommitBoundary::Block {
-                    turn: turn_index,
-                    block: block_index,
-                    answer_lines: None,
-                };
-
-                let lines = wrapped(&block.lines, width);
-                // A folded card in normal keeps its boundary, so normal and verbose
-                // name the same blocks.
-                if lines.is_empty() && !folded {
-                    continue;
-                }
-
-                let block_separator_count = separator_rows(
-                    block.joined,
-                    !prior_empty || !out.lines.is_empty(),
-                    lines.len(),
-                );
-                let lines =
-                    prepend_blank_lines(lines, block_separator_count, Style::default(), width);
-
-                // The recorded boundary sits inside this Answer block, at the
-                // stable logical lines the streaming projection had then.
-                // The block may have grown or finalized since; its stable
-                // prefix is measured from the same leading text.
-                if let Some(CommitBoundary::Block {
-                    turn,
-                    block,
-                    answer_lines: Some(answer_lines),
-                }) = stop
-                    && (*turn, *block) == (turn_index, block_index)
-                {
-                    if let AssistantBlockStreaming::Answer { response_text } = &streaming {
-                        let count =
-                            wrapped_answer_prefix_line_count(response_text, *answer_lines, width);
-                        let stable_until = out.lines.len()
-                            + if count == 0 {
-                                0
-                            } else {
-                                block_separator_count + count
-                            };
-                        out.stable = stop.cloned().map(|boundary| (stable_until, boundary));
-                    }
-                    out.stopped = true;
-                    return out;
-                }
-
-                match assistant.status() {
-                    TurnStatus::Finalized | TurnStatus::Interrupted => {
-                        let stable_until =
-                            stable_prefix_open.then_some(out.lines.len() + lines.len());
-                        out.push(lines, stable_until, block_end.clone());
-                        if stop == Some(&block_end) && stable_until.is_some() {
-                            out.stopped = true;
-                            return out;
-                        }
-                    }
-                    TurnStatus::Streaming | TurnStatus::AwaitingToolResponse => match streaming {
-                        AssistantBlockStreaming::Answer { response_text } => {
-                            if response_text.is_empty() {
-                                stable_prefix_open = false;
-                                continue;
-                            }
-
-                            let answer_lines = stable_answer_logical_lines(&response_text);
-                            let stable_response_line_count = wrapped_answer_prefix_line_count(
-                                &response_text,
-                                answer_lines,
-                                width,
-                            );
-                            let stable_line_count = if stable_prefix_open {
-                                if stable_response_line_count == 0 {
-                                    0
-                                } else {
-                                    block_separator_count + stable_response_line_count
-                                }
-                            } else {
-                                0
-                            };
-                            let line_count = lines.len();
-                            let stable_until =
-                                stable_prefix_open.then_some(out.lines.len() + stable_line_count);
-                            out.push(
-                                lines,
-                                stable_until,
-                                CommitBoundary::Block {
-                                    turn: turn_index,
-                                    block: block_index,
-                                    answer_lines: Some(answer_lines),
-                                },
-                            );
-
-                            if stable_line_count < line_count {
-                                stable_prefix_open = false;
-                            }
-                        }
-                        AssistantBlockStreaming::ItemCard {
-                            stable_while_streaming,
-                        } => {
-                            if !stable_while_streaming {
-                                stable_prefix_open = false;
-                                out.push(lines, None, block_end.clone());
-                            } else {
-                                let stable_until =
-                                    stable_prefix_open.then_some(out.lines.len() + lines.len());
-                                out.push(lines, stable_until, block_end.clone());
-                                if stop == Some(&block_end) && stable_until.is_some() {
-                                    out.stopped = true;
-                                    return out;
-                                }
-                            }
-                        }
-                    },
-                }
-            }
-
-            // An open turn can still grow above anything after it, so nothing after it is stable.
-            if matches!(
-                assistant.status(),
-                TurnStatus::Streaming | TurnStatus::AwaitingToolResponse
-            ) {
-                stable_prefix_open = false;
+            for block in assistant_blocks(assistant, ctx, live_shell_output) {
+                let rows = wrapped(&block.lines, width);
+                let gap =
+                    separator_rows(block.joined, !prior_empty || !lines.is_empty(), rows.len());
+                lines.extend(prepend_blank_lines(rows, gap, Style::default(), width));
             }
         }
     }
-    out.stable_open_out = stable_prefix_open;
-    out
-}
-
-/// Complete logical lines of a streaming answer: those already ended by `\n`.
-fn stable_answer_logical_lines(text: &str) -> usize {
-    sanitize_terminal_text(text).matches('\n').count()
-}
-
-/// Wrapped height of the first `logical_lines` logical lines of `text`.
-fn wrapped_answer_prefix_line_count(text: &str, logical_lines: usize, width: u16) -> usize {
-    if logical_lines == 0 {
-        return 0;
-    }
-
-    // Answers are paragraphs, so count rows with the same word wrap the renderer uses.
-    let width = content_width(usize::from(width), display_width(ANSWER_GUTTER));
-    sanitize_terminal_text(text)
-        .split('\n')
-        .take(logical_lines)
-        .map(|line| crate::text::wrap_words(line, width).len())
-        .sum()
-}
-
-/// Appends `lines`; when they are stable, the stable prefix now ends at
-/// `stable_until`, which `boundary` names independently of width.
-fn push_rendered_lines(
-    rendered: &mut RenderedSession,
-    lines: Vec<RenderedLine>,
-    stable_until: Option<usize>,
-    boundary: CommitBoundary,
-) {
-    rendered.push_segment(lines.into());
-    if let Some(stable_until) = stable_until {
-        rendered.stable_line_count = stable_until;
-        rendered.boundary = Some(boundary);
-    }
-}
-
-/// What to insert into scrollback now, and how many lines are committed afterwards. Depends on
-/// `stable_line_count` only, never on the viewport.
-pub fn plan_line_commit(rendered: &RenderedSession, committed_line_count: usize) -> LineCommitPlan {
-    let next_committed_line_count = committed_line_count.max(rendered.stable_line_count);
-    LineCommitPlan {
-        newly_committed: rendered.range(committed_line_count..next_committed_line_count),
-        next_committed_line_count,
-    }
-}
-
-/// The live lines that fit in `stream_height`. Viewport clipping does not commit or discard the
-/// hidden unstable lines.
-pub fn visible_tail(
-    rendered: &RenderedSession,
-    committed_line_count: usize,
-    stream_height: u16,
-) -> Vec<RenderedLine> {
-    let height = usize::from(stream_height);
-    let start = committed_line_count.max(rendered.len().saturating_sub(height));
-    rendered.range(start..rendered.len())
+    lines
 }

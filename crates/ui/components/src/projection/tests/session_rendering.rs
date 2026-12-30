@@ -1,49 +1,7 @@
 use super::*;
-use miso_core::types::apply_decider;
 
 #[test]
-fn unaccepted_user_turn_blocks_stable_prefix_until_done() {
-    for status in [
-        miso_core::types::UserTurnStatus::Pending,
-        miso_core::types::UserTurnStatus::Materializing,
-        miso_core::types::UserTurnStatus::Ready,
-        miso_core::types::UserTurnStatus::Submitting,
-    ] {
-        let mut session = Session::default();
-        apply_decider(&mut session, |s| {
-            s.create_pending_user_turn(miso_core::types::UserMessage::new("rejectable"))
-        })
-        .unwrap();
-        let Turn::User(user) = &mut session.turns_mut_for_test()[0] else {
-            panic!("user");
-        };
-        user.set_status_for_test(status);
-        session
-            .turns_mut_for_test()
-            .push(assistant_turn(TurnStatus::Finalized, &["later"]));
-        let rendered = render_session_lines_with_style_and_tick(
-            &session,
-            &crate::theme::default_theme(),
-            80,
-            0,
-            Verbosity::Verbose,
-        );
-        assert_eq!(rendered.stable_line_count, 0);
-        assert!(rendered.len() > 0);
-        session.turns_mut_for_test().remove(0);
-        let after = render_session_lines_with_style_and_tick(
-            &session,
-            &crate::theme::default_theme(),
-            80,
-            0,
-            Verbosity::Verbose,
-        );
-        assert!(after.stable_line_count > 0);
-    }
-}
-
-#[test]
-fn finalized_user_and_assistant_turns_render_as_stable_lines() {
+fn finalized_user_and_assistant_turns_render_in_order() {
     let mut session = Session::default();
     session
         .turns_mut_for_test()
@@ -58,7 +16,6 @@ fn finalized_user_and_assistant_turns_render_as_stable_lines() {
         line_texts(&rendered.to_vec()),
         ["> hello", "", "⏺ hi", "  there"]
     );
-    assert_eq!(rendered.stable_line_count, 4);
 }
 
 #[test]
@@ -93,7 +50,6 @@ fn finalized_exchanges_are_separated_by_blank_lines() {
             "⏺ Hi! What would you like to work on?",
         ]
     );
-    assert_eq!(rendered.stable_line_count, 7);
 }
 
 #[test]
@@ -111,11 +67,10 @@ fn multi_item_user_turns_render_in_submission_order() {
         line_texts(&rendered.to_vec()),
         ["> first", "", "> second", "", "> third"]
     );
-    assert_eq!(rendered.stable_line_count, 5);
 }
 
 #[test]
-fn streaming_assistant_trailing_partial_line_is_not_stable() {
+fn a_streaming_answer_draws_its_complete_and_partial_lines() {
     let mut session = Session::default();
     session.turns_mut_for_test().push(assistant_turn(
         TurnStatus::Streaming,
@@ -128,170 +83,10 @@ fn streaming_assistant_trailing_partial_line_is_not_stable() {
         line_texts(&rendered.to_vec()),
         ["⏺ complete one", "  complete two", "  partial"]
     );
-    assert_eq!(rendered.stable_line_count, 2);
 }
 
 #[test]
-fn streaming_response_separator_stays_with_unstable_partial() {
-    let mut session = Session::default();
-    session
-        .turns_mut_for_test()
-        .push(user_turn(Uuid::new_v4(), "hello"));
-    session.turns_mut_for_test().push(assistant_turn(
-        TurnStatus::Streaming,
-        &["Hello! How can I help?"],
-    ));
-
-    let rendered = render_session_lines(&session);
-
-    assert_eq!(
-        line_texts(&rendered.to_vec()),
-        ["> hello", "", "⏺ Hello! How can I help?"]
-    );
-    assert_eq!(rendered.stable_line_count, 1);
-
-    let plan = plan_line_commit(&rendered, 0);
-    let tail = visible_tail(&rendered, plan.next_committed_line_count, 1);
-
-    assert_eq!(line_texts(&plan.newly_committed), ["> hello"]);
-    assert_eq!(line_texts(&tail), ["⏺ Hello! How can I help?"]);
-}
-
-#[test]
-fn rendered_lines_are_sanitized() {
-    let mut session = Session::default();
-    session.turns_mut_for_test().push(assistant_turn(
-        TurnStatus::Finalized,
-        &["safe\u{1b}[31munsafe"],
-    ));
-
-    let rendered = render_session_lines(&session);
-
-    assert_eq!(line_texts(&rendered.to_vec()), ["⏺ safeunsafe"]);
-    assert_eq!(rendered.stable_line_count, 1);
-}
-
-#[test]
-fn commit_plan_commits_all_stable_lines_immediately() {
-    let mut session = Session::default();
-    session.turns_mut_for_test().push(assistant_turn(
-        TurnStatus::Finalized,
-        &["one\ntwo\nthree\nfour"],
-    ));
-    let rendered = render_session_lines(&session);
-
-    let plan = plan_line_commit(&rendered, 0);
-    let tail = visible_tail(&rendered, plan.next_committed_line_count, 2);
-
-    assert_eq!(
-        line_texts(&plan.newly_committed),
-        ["⏺ one", "  two", "  three", "  four"]
-    );
-    assert_eq!(plan.next_committed_line_count, 4);
-    assert!(tail.is_empty());
-}
-
-#[test]
-fn commit_plan_never_moves_cursor_backward() {
-    let mut session = Session::default();
-    session
-        .turns_mut_for_test()
-        .push(assistant_turn(TurnStatus::Finalized, &["one\ntwo"]));
-    let rendered = render_session_lines(&session);
-
-    let plan = plan_line_commit(&rendered, 2);
-
-    assert!(plan.newly_committed.is_empty());
-    assert_eq!(plan.next_committed_line_count, 2);
-}
-
-#[test]
-fn commit_plan_clips_the_viewport_but_retains_unstable_lines_for_later_commit() {
-    let mut rendered = RenderedSession::from_lines(
-        [
-            "stable one",
-            "stable two",
-            "unstable one",
-            "unstable two",
-            "partial",
-        ]
-        .into_iter()
-        .map(|line| Line::from(line.to_string()))
-        .collect(),
-    );
-    rendered.stable_line_count = 2;
-
-    let plan = plan_line_commit(&rendered, 0);
-    let tail = visible_tail(&rendered, plan.next_committed_line_count, 1);
-
-    assert_eq!(
-        line_texts(&plan.newly_committed),
-        ["stable one", "stable two"]
-    );
-    assert_eq!(plan.next_committed_line_count, 2);
-    assert_eq!(line_texts(&tail), ["partial"]);
-    rendered.stable_line_count = rendered.len();
-    let accepted = plan_line_commit(&rendered, plan.next_committed_line_count);
-    let accepted_tail = visible_tail(&rendered, accepted.next_committed_line_count, 1);
-    assert_eq!(
-        line_texts(&accepted.newly_committed),
-        ["unstable one", "unstable two", "partial"]
-    );
-    assert!(accepted_tail.is_empty());
-}
-
-#[test]
-fn interrupted_assistant_turns_are_stable() {
-    let mut session = Session::default();
-    session
-        .turns_mut_for_test()
-        .push(assistant_turn(TurnStatus::Interrupted, &["cut off"]));
-
-    let rendered = render_session_lines(&session);
-
-    assert_eq!(line_texts(&rendered.to_vec()), ["⏺ cut off"]);
-    assert_eq!(rendered.stable_line_count, 1);
-}
-
-#[test]
-fn interrupted_assistant_tool_output_renders_with_assistant_history() {
-    let mut session = Session::default();
-    session
-        .turns_mut_for_test()
-        .push(Turn::Assistant(AssistantTurn::for_test(
-            TurnStatus::Interrupted,
-            timestamp(),
-            vec![
-                Item::Response(ResponseItem::for_test("assistant asks:")),
-                Item::Tool(ToolItem::fixture(
-                    "approval",
-                    "Need approval?",
-                    ToolItemStatus::Completed,
-                    Some(miso_core::types::fixture_tool_result(
-                        ToolItemStatus::Completed,
-                        "approved".to_string(),
-                    )),
-                )),
-            ],
-        )));
-
-    let rendered = render_session_lines(&session);
-
-    assert_eq!(
-        line_texts(&rendered.to_vec()),
-        [
-            "⏺ assistant asks:",
-            "",
-            "⏺ approval(Need approval?)",
-            "  - Need approval?",
-            "    approved",
-        ]
-    );
-    assert_eq!(rendered.stable_line_count, 5);
-}
-
-#[test]
-fn pending_user_turns_after_streaming_tail_remain_visible_but_uncommitted() {
+fn a_queued_user_turn_after_a_streaming_answer_is_laid_out_in_order() {
     let mut session = Session::default();
     session
         .turns_mut_for_test()
@@ -309,11 +104,10 @@ fn pending_user_turns_after_streaming_tail_remain_visible_but_uncommitted() {
         line_texts(&rendered.to_vec()),
         ["> first", "", "⏺ stable", "  partial", "", "> follow up"]
     );
-    assert_eq!(rendered.stable_line_count, 3);
 }
 
 #[test]
-fn multi_item_pending_user_turns_after_streaming_tail_remain_visible_but_uncommitted() {
+fn multi_item_queued_user_turns_after_a_streaming_answer_render_each_message() {
     let mut session = Session::default();
     session
         .turns_mut_for_test()
@@ -342,11 +136,10 @@ fn multi_item_pending_user_turns_after_streaming_tail_remain_visible_but_uncommi
             "> with detail",
         ]
     );
-    assert_eq!(rendered.stable_line_count, 3);
 }
 
 #[test]
-fn pending_user_turns_after_empty_streaming_assistant_remain_uncommitted() {
+fn an_empty_streaming_answer_does_not_break_the_turns_around_it() {
     let mut session = Session::default();
     session
         .turns_mut_for_test()
@@ -364,16 +157,23 @@ fn pending_user_turns_after_empty_streaming_assistant_remain_uncommitted() {
         line_texts(&rendered.to_vec()),
         ["> first", "", "> follow up"]
     );
-    assert_eq!(rendered.stable_line_count, 1);
-
-    let plan = plan_line_commit(&rendered, 0);
-    let tail = visible_tail(&rendered, plan.next_committed_line_count, 1);
-    assert_eq!(line_texts(&plan.newly_committed), ["> first"]);
-    assert_eq!(line_texts(&tail), ["> follow up"]);
 }
 
 #[test]
-fn later_assistant_deltas_stay_above_later_pending_user_turns() {
+fn rendered_lines_are_sanitized() {
+    let mut session = Session::default();
+    session.turns_mut_for_test().push(assistant_turn(
+        TurnStatus::Finalized,
+        &["safe\u{1b}[31munsafe"],
+    ));
+
+    let rendered = render_session_lines(&session);
+
+    assert_eq!(line_texts(&rendered.to_vec()), ["⏺ safeunsafe"]);
+}
+
+#[test]
+fn a_running_answer_grows_in_place_as_more_text_arrives() {
     let mut session = Session::default();
     session
         .turns_mut_for_test()
@@ -384,12 +184,6 @@ fn later_assistant_deltas_stay_above_later_pending_user_turns() {
     session
         .turns_mut_for_test()
         .push(user_turn(Uuid::new_v4(), "follow up"));
-
-    let rendered = render_session_lines(&session);
-    assert_eq!(
-        line_texts(&rendered.to_vec()),
-        ["> first", "", "⏺ stable", "  partial", "", "> follow up"]
-    );
 
     let Turn::Assistant(assistant) = &mut session.turns_mut_for_test()[1] else {
         panic!("expected assistant turn");
@@ -415,7 +209,7 @@ fn later_assistant_deltas_stay_above_later_pending_user_turns() {
 }
 
 #[test]
-fn nothing_after_an_open_assistant_turn_is_stable() {
+fn a_closed_assistant_turn_keeps_its_thinking_card_before_a_user_shell_call() {
     for status in [TurnStatus::Streaming, TurnStatus::AwaitingToolResponse] {
         let mut session = Session::default();
         session
@@ -432,13 +226,14 @@ fn nothing_after_an_open_assistant_turn_is_stable() {
             ToolItemStatus::Completed,
         ));
 
-        let rendered = render_session_lines(&session);
-        let plan = plan_line_commit(&rendered, 0);
-
-        let committed = line_texts(&plan.newly_committed);
+        let lines = line_texts(&render_session_lines(&session).to_vec());
         assert!(
-            !committed.iter().any(|line| line.contains("shell(ls)")),
-            "{status:?}: {committed:?}"
+            lines.iter().any(|line| line.contains("shell(ls)")),
+            "{status:?}: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|line| line.contains("pondered")),
+            "{status:?}: {lines:?}"
         );
     }
 }
@@ -511,7 +306,6 @@ fn a_running_user_shell_call_renders_a_shell_card_with_live_output() {
         lines.iter().any(|line| line.contains("compiling")),
         "{lines:?}"
     );
-    assert_eq!(rendered.stable_line_count, 0, "a running call is live");
 }
 
 #[test]
@@ -570,7 +364,7 @@ fn a_user_turn_hides_its_read_tool_items_but_shows_its_shell_call() {
 }
 
 #[test]
-fn a_recorded_turn_and_the_content_after_it_commit_to_scrollback() {
+fn a_recorded_user_shell_call_and_the_text_after_it_both_draw() {
     let mut session = Session::default();
     session.turns_mut_for_test().push(user_shell_turn(
         Uuid::new_v4(),
@@ -582,22 +376,66 @@ fn a_recorded_turn_and_the_content_after_it_commit_to_scrollback() {
         .turns_mut_for_test()
         .push(user_turn(Uuid::new_v4(), "after"));
 
+    let lines = line_texts(&render_session_lines(&session).to_vec());
+
+    assert!(
+        lines.iter().any(|line| line.contains("shell(ls)")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("> !ls")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line.contains("> after")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn an_interrupted_assistant_turn_renders_its_partial_output() {
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(assistant_turn(TurnStatus::Interrupted, &["cut off"]));
+
     let rendered = render_session_lines(&session);
 
-    assert!(rendered.len() > 0);
-    assert_eq!(rendered.stable_line_count, rendered.len());
-    let plan = plan_line_commit(&rendered, 0);
-    let committed = line_texts(&plan.newly_committed);
-    assert!(
-        committed.iter().any(|line| line.contains("shell(ls)")),
-        "{committed:?}"
-    );
-    assert!(
-        !committed.iter().any(|line| line.contains("> !ls")),
-        "{committed:?}"
-    );
-    assert!(
-        committed.iter().any(|line| line.contains("> after")),
-        "{committed:?}"
+    assert_eq!(line_texts(&rendered.to_vec()), ["⏺ cut off"]);
+}
+
+#[test]
+fn interrupted_assistant_tool_output_renders_with_assistant_history() {
+    let mut session = Session::default();
+    session
+        .turns_mut_for_test()
+        .push(Turn::Assistant(AssistantTurn::for_test(
+            TurnStatus::Interrupted,
+            timestamp(),
+            vec![
+                Item::Response(ResponseItem::for_test("assistant asks:")),
+                Item::Tool(ToolItem::fixture(
+                    "approval",
+                    "Need approval?",
+                    ToolItemStatus::Completed,
+                    Some(miso_core::types::fixture_tool_result(
+                        ToolItemStatus::Completed,
+                        "approved".to_string(),
+                    )),
+                )),
+            ],
+        )));
+
+    let rendered = render_session_lines(&session);
+
+    assert_eq!(
+        line_texts(&rendered.to_vec()),
+        [
+            "⏺ assistant asks:",
+            "",
+            "⏺ approval(Need approval?)",
+            "  - Need approval?",
+            "    approved",
+        ]
     );
 }

@@ -1,8 +1,7 @@
 //! The Transcript Component: the Viewed Agent's whole Session over the area it is given, main's
-//! under the startup banner and a Subagent's under its prompt. Fullscreen Mode draws both, and
-//! keeps the bottom row for the follow control; Scrollback Mode draws a Subagent's alone.
-//! In Fullscreen Mode the mouse selects in it too (`mouse_selection`), and so do the keys in
-//! select mode (`select_mode`). Its text is searched there as well (`find`).
+//! under the startup banner and a Subagent's under its prompt, with the bottom row kept for the
+//! follow control. The mouse selects in it too (`mouse_selection`), and so do the keys in select
+//! mode (`select_mode`). Its text is searched there as well (`find`).
 //! A click on the banner's logo plays its animation once, over the laid out text, which holds its
 //! still frame.
 
@@ -27,12 +26,12 @@ use miso_ui_components::projection::{Opened, Verbosity};
 use miso_ui_components::transcript::cache::{TranscriptCache, TranscriptProps};
 use miso_ui_components::transcript::follow_control::FollowControl;
 use miso_ui_components::transcript::position::Position;
-use miso_ui_store::agent::{SubmissionSource, awaiting, child};
+use miso_ui_store::agent::child;
 use miso_ui_store::screen::{Keys, Screen, current};
 use miso_ui_store::turn::SessionTurns;
 use miso_ui_store::ui::{
-    DisplayMode, UiAction, cursor_style, display_mode, inspected, key_hints, phase, terminal_size,
-    transcript_mode, transcript_position, verbosity,
+    UiAction, cursor_style, inspected, key_hints, phase, terminal_size, transcript_mode,
+    transcript_position, verbosity,
 };
 use miso_ui_store::{AgentStore, Shared, UiStore};
 use ratatui::style::{Modifier, Style};
@@ -50,17 +49,14 @@ use tuirealm::ratatui::widgets::Paragraph;
 use tuirealm::state::State;
 use uuid::Uuid;
 
-/// Rows PgUp and PgDn move in Scrollback Mode.
-const SCROLLBACK_PAGE: u16 = 10;
-/// Rows of the view a page keeps in sight in Fullscreen Mode.
+/// Rows of the view a page keeps in sight.
 const PAGE_OVERLAP: u16 = 2;
 
 /// It selects its props in its draw and reads its Position from the UI Store's transcript slice.
 /// It never has the focus: the Composer does, and the Application hands it every event. While
-/// the Composer has the keys, PgUp and PgDn scroll, and Enter follows the output once a message
-/// to the viewed child is sent; Home and End are the Composer's. In select mode the keys that
-/// move and mark are its own, and in find those of the query and its matches. The mouse answers to where the last draw put the view, whoever has the
-/// keys.
+/// the Composer has the keys, PgUp and PgDn scroll, and Home and End are the Composer's. In select
+/// mode the keys that move and mark are its own, and in find those of the query and its matches.
+/// The mouse answers to where the last draw put the view, whoever has the keys.
 pub struct Transcript {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
@@ -158,8 +154,8 @@ struct Drawn {
     pinned: bool,
     /// The held Position the draw showed to the end, which the next Tick turns into `Latest`.
     reached_end: Option<Position>,
-    /// Where the pointer reaches the view, follow control included; empty in Scrollback Mode and
-    /// while a Modal has the input.
+    /// Where the pointer reaches the view, follow control included; empty while a Modal has the
+    /// input.
     pointer: Rect,
     /// The follow control's row while it has words.
     control: Option<Rect>,
@@ -236,10 +232,7 @@ impl Transcript {
         let Some(height) = self.drawn_view().map(|drawn| drawn.height) else {
             return;
         };
-        let rows = match self.ui.borrow().select(display_mode) {
-            DisplayMode::Scrollback => SCROLLBACK_PAGE,
-            DisplayMode::Fullscreen => height.saturating_sub(PAGE_OVERLAP).max(1),
-        };
+        let rows = height.saturating_sub(PAGE_OVERLAP).max(1);
         let rows = isize::try_from(rows).unwrap_or(isize::MAX);
         self.scroll(if down { rows } else { -rows });
     }
@@ -278,19 +271,6 @@ impl Transcript {
     fn screen(&self) -> Screen {
         let agent = self.agent.borrow();
         self.ui.borrow().select(|ui| current(&agent, ui))
-    }
-
-    /// Whether a message to the viewed child was just sent and awaits its answer.
-    fn sent_to_viewed(&self) -> bool {
-        let Some(viewed) = self.ui.borrow().select(inspected) else {
-            return false;
-        };
-        awaiting(self.agent.borrow().state()).is_some_and(|awaiting| {
-            matches!(
-                awaiting.source,
-                SubmissionSource::Composer { agent: Some(to), .. } if to == viewed
-            )
-        })
     }
 }
 
@@ -337,8 +317,7 @@ fn transcript_props(
         width,
         thinking_tick: if animates { phase } else { 0 },
         verbosity,
-        opened: (ui.select(display_mode) == DisplayMode::Fullscreen)
-            .then(|| pane.opened[verbosity as usize].clone()),
+        opened: Some(pane.opened[verbosity as usize].clone()),
         clock_secs,
         thinking_clock_secs: (animates && verbosity == Verbosity::Quiet)
             .then(|| ui.select(|ui| ui.now.timestamp())),
@@ -368,13 +347,9 @@ impl Component for Transcript {
             return;
         }
         let viewed = self.ui.borrow().select(inspected);
-        let fullscreen = self.ui.borrow().select(display_mode) == DisplayMode::Fullscreen;
-        if viewed.is_none() && !fullscreen {
-            return;
-        }
         let position = self.position();
         let theme = self.ui.borrow().select(theme);
-        let takes_pointer = fullscreen && !modal;
+        let takes_pointer = !modal;
         let pointer = if takes_pointer { area } else { Rect::default() };
         let mode = self.ui.borrow().select(transcript_mode);
         let pane = self.panes.of(viewed);
@@ -410,8 +385,8 @@ impl Component for Transcript {
         };
         // A press that has selected nothing yet pins the view, and changes nothing else.
         let selected = mode.is_some() && pinned;
-        // Fullscreen Mode keeps the bottom row for the follow control.
-        let height = area.height - u16::from(fullscreen);
+        // The bottom row is kept for the follow control.
+        let height = area.height - 1;
         let layout = pane.cache.lay_out(props.clone());
         frame.render_widget(
             Paragraph::new(layout.rows(position, height)),
@@ -459,32 +434,30 @@ impl Component for Transcript {
         // Whether following again would change anything the user sees or was told.
         let behind = held && (!at_end || stayed);
         let mut clickable = None;
-        if fullscreen {
-            let arrived = pane
-                .held_since
-                .as_ref()
-                .is_some_and(|since| new_output(since, &live.session));
-            // What arrives during a selection is not drawn, even at the end of what is.
-            let control = if arrived && (selected || behind) {
-                FollowControl::NewActivity
-            } else if behind {
-                FollowControl::BackToBottom
-            } else {
-                FollowControl::Following
-            };
-            let row = Rect {
-                y: area.y + height,
-                height: 1,
-                ..area
-            };
-            // Find's query takes the follow control's row.
-            if let Doing::Finding(find) = &mut self.doing {
-                let cursor = self.ui.borrow().select(cursor_style);
-                find.draw(frame, row, (theme.clone(), cursor), self.had_keys);
-            } else {
-                frame.render_widget(Paragraph::new(control.line(&theme)), row);
-                clickable = (takes_pointer && control != FollowControl::Following).then_some(row);
-            }
+        let arrived = pane
+            .held_since
+            .as_ref()
+            .is_some_and(|since| new_output(since, &live.session));
+        // What arrives during a selection is not drawn, even at the end of what is.
+        let control = if arrived && (selected || behind) {
+            FollowControl::NewActivity
+        } else if behind {
+            FollowControl::BackToBottom
+        } else {
+            FollowControl::Following
+        };
+        let row = Rect {
+            y: area.y + height,
+            height: 1,
+            ..area
+        };
+        // Find's query takes the follow control's row.
+        if let Doing::Finding(find) = &mut self.doing {
+            let cursor = self.ui.borrow().select(cursor_style);
+            find.draw(frame, row, (theme.clone(), cursor), self.had_keys);
+        } else {
+            frame.render_widget(Paragraph::new(control.line(&theme)), row);
+            clickable = (takes_pointer && control != FollowControl::Following).then_some(row);
         }
         self.drawn = Some(Drawn {
             viewed,
@@ -543,7 +516,6 @@ impl AppComponent<UiMsg, NoUserEvent> for Transcript {
             // A prompt or a Modal that has the keys owns PgUp and PgDn itself.
             Event::Keyboard(key) => match self.screen().keys {
                 Keys::Composer if key.modifiers.is_empty() => match key.code {
-                    Key::Enter if self.sent_to_viewed() => self.read_from(Position::Latest),
                     Key::PageUp => self.page(false),
                     Key::PageDown => self.page(true),
                     _ => {}

@@ -9,12 +9,10 @@ use super::{FRAME_INTERVAL, Runtime};
 use crate::realm::clipboard::{ClipboardWorker, Native, Route};
 use crate::realm::frame_clock::{FrameBusy, FrameClock, TerminalInput};
 use crate::realm::git_probe::ProbeSchedule;
-use crate::realm::stream_section::Stream;
-use crate::realm::stream_section::StreamPlanner;
 use crate::realm::terminal::{MisoTerminal, RealmTerminal};
 use miso_core::config::ThemeName;
 use miso_ui_components::PermissionsSources;
-use miso_ui_store::ui::{DisplayMode, UiAction};
+use miso_ui_store::ui::UiAction;
 use miso_ui_store::{AgentStore, ComposerStore, Shared, UiStore};
 use miso_ui_views::ActivityRow;
 use miso_ui_views::AgentRows;
@@ -70,7 +68,7 @@ impl RuntimeOpts<RealmTerminal> {
     ) -> io::Result<Self> {
         Ok(Self {
             agent,
-            terminal: Some(RealmTerminal::new(selection_metadata.display_mode)?),
+            terminal: Some(RealmTerminal::new()?),
             theme,
             selection_metadata,
             clock: system_clock(),
@@ -86,14 +84,11 @@ impl Runtime<RealmTerminal> {
         theme: ThemeName,
         selection_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
-        let display_mode = selection_metadata.display_mode;
         let runtime = Self::new(RuntimeOpts::runtime(agent, theme, selection_metadata)?)?;
         // Only here, so no other Runtime can reach the machine's clipboard or its tmux.
-        if display_mode == DisplayMode::Fullscreen {
-            let route = Route::parse(|name| std::env::var_os(name));
-            *runtime.clipboard.borrow_mut() =
-                Some(Box::new(ClipboardWorker::new(route, Native::default())));
-        }
+        let route = Route::parse(|name| std::env::var_os(name));
+        *runtime.clipboard.borrow_mut() =
+            Some(Box::new(ClipboardWorker::new(route, Native::default())));
         Ok(runtime)
     }
 }
@@ -112,8 +107,6 @@ impl<T: MisoTerminal> Runtime<T> {
     pub(super) fn build(opts: RuntimeOpts<T>, parts: RuntimeParts) -> ApplicationResult<Self> {
         let ui = Shared::<UiStore>::default();
         ui.borrow_mut()
-            .dispatch(UiAction::DisplayMode(opts.selection_metadata.display_mode));
-        ui.borrow_mut()
             .dispatch(UiAction::Verbosity(opts.selection_metadata.verbosity));
         ui.borrow_mut().dispatch(UiAction::Theme(opts.theme));
         ui.borrow_mut()
@@ -127,7 +120,6 @@ impl<T: MisoTerminal> Runtime<T> {
             provider_table: opts.selection_metadata.provider_table.clone(),
             model_names: opts.selection_metadata.model_names.clone(),
         });
-        let stream = Shared::new(StreamPlanner::new(ui.clone()));
         let agent = Shared::new(opts.agent);
         let composer_store =
             Shared::new(ComposerStore::new(opts.selection_metadata.skills.clone()));
@@ -220,7 +212,6 @@ impl<T: MisoTerminal> Runtime<T> {
             terminal: opts.terminal,
             agent,
             ui,
-            stream,
             #[cfg(test)]
             publisher: parts.publisher,
             observed: None,
@@ -290,11 +281,6 @@ impl<T: MisoTerminal> Runtime<T> {
                 self.ui.clone(),
                 self.session_turn.clone(),
             )),
-            Vec::new(),
-        )?;
-        self.app.mount(
-            Id::Stream,
-            Box::new(Stream::new(self.ui.clone(), self.stream.clone())),
             Vec::new(),
         )?;
         self.app.mount(

@@ -103,18 +103,6 @@ pub enum TrustRequest {
     Awaiting(TrustKey, DirectoryTrust),
 }
 
-/// How the UI uses the terminal, chosen from the Client's Config at launch; it never changes
-/// mid-run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DisplayMode {
-    /// Scrollback Mode: a Viewport at the bottom, with finished lines in Native Scrollback. The
-    /// default only for a UI told nothing: a launch takes Config's, which is Fullscreen Mode.
-    #[default]
-    Scrollback,
-    /// Fullscreen Mode: the whole alternate screen.
-    Fullscreen,
-}
-
 /// Normal can lead back to Quiet or show more detail in Verbose.
 #[derive(Debug, Clone, Copy, Default)]
 enum Detail {
@@ -128,8 +116,6 @@ enum Detail {
 /// What the UI Store knows.
 #[derive(Debug, Clone)]
 pub struct UiState {
-    /// The launch-time display mode, set once at startup.
-    pub display_mode: DisplayMode,
     /// The terminal's `(width, height)` as of the latest `Resized`.
     pub size: (u16, u16),
     /// The Checklist shows every todo instead of the compact few. The root layout needs it to
@@ -212,7 +198,6 @@ impl Default for UiState {
     fn default() -> Self {
         let (provider_table, keymap, key_hints) = &*DEFAULTS;
         Self {
-            display_mode: DisplayMode::default(),
             size: FALLBACK_TERMINAL_SIZE,
             checklist_expanded: false,
             detail: Detail::default(),
@@ -252,8 +237,6 @@ impl Default for UiState {
 /// Everything that changes the UI Store.
 #[derive(Debug, Clone)]
 pub enum UiAction {
-    /// This launch draws in this mode.
-    DisplayMode(DisplayMode),
     /// The terminal was read and has this `(width, height)`.
     Resized(u16, u16),
     /// Ctrl-T: expand a compact Checklist or collapse an expanded one.
@@ -304,7 +287,7 @@ pub enum UiAction {
     TranscriptMode(Option<TranscriptMode>),
     /// A mouse selection below the Transcript takes the next Esc until it ends.
     FooterSelected(bool),
-    /// A message was sent to the Viewed Agent: Fullscreen Mode follows its output again.
+    /// A message was sent to the Viewed Agent: the Transcript follows its output again.
     MessageSent,
     /// Down from an empty Composer: the Agent List asks for the keys, its cursor on the Viewed
     /// Agent.
@@ -349,10 +332,6 @@ pub enum UiAction {
 /// The pure reducer: `fn(state, action) -> state`.
 pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
     match action {
-        UiAction::DisplayMode(display_mode) => UiState {
-            display_mode,
-            ..state
-        },
         UiAction::Resized(width, height) => UiState {
             transcript: if state.size == (width, height) {
                 state.transcript
@@ -367,10 +346,10 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             ..state
         },
         UiAction::Verbosity(level) => UiState {
-            detail: match (state.display_mode, level) {
-                (DisplayMode::Fullscreen, Verbosity::Quiet) => Detail::Quiet,
-                (_, Verbosity::Verbose) => Detail::Verbose,
-                _ => Detail::Normal,
+            detail: match level {
+                Verbosity::Quiet => Detail::Quiet,
+                Verbosity::Verbose => Detail::Verbose,
+                Verbosity::Normal => Detail::Normal,
             },
             ..state
         },
@@ -549,15 +528,11 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             transcript: state.transcript.read_from(state.inspected, position),
             ..state
         },
-        // Scrollback Mode follows a sent message from the Transcript's own Enter alone.
-        UiAction::MessageSent => match state.display_mode {
-            DisplayMode::Scrollback => state,
-            DisplayMode::Fullscreen => UiState {
-                transcript: state
-                    .transcript
-                    .read_from(state.inspected, Position::Latest),
-                ..state
-            },
+        UiAction::MessageSent => UiState {
+            transcript: state
+                .transcript
+                .read_from(state.inspected, Position::Latest),
+            ..state
         },
         UiAction::FocusList => UiState {
             list_cursor: Some(ListCursor::on(state.inspected)),
@@ -578,11 +553,6 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             ..state
         },
     }
-}
-
-/// Selector: the launch-time display mode.
-pub fn display_mode(state: &UiState) -> DisplayMode {
-    state.display_mode
 }
 
 /// Selector: the terminal's `(width, height)`.
@@ -724,7 +694,7 @@ pub struct UiStore {
 impl UiState {
     /// The frame's clock in whole seconds while a shell call of `session` runs, else `None`. Only a
     /// running shell publishes a start time, and settling removes it, so a Session with none leaves
-    /// the Stream Section unplanned for the clock.
+    /// the clock unread.
     pub fn shell_clock_secs(&self, session: &Session) -> Option<i64> {
         session
             .live()

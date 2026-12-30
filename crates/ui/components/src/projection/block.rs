@@ -15,10 +15,6 @@ pub struct RenderedSession {
     /// turn render cache, so an unchanged turn is never copied.
     pub(super) segments: Vec<Arc<[RenderedLine]>>,
     len: usize,
-    pub stable_line_count: usize,
-    /// Where `stable_line_count` ends in the session, independent of width.
-    /// `None` when nothing is stable.
-    pub boundary: Option<CommitBoundary>,
 }
 
 // No caller asks a rendering whether it is empty.
@@ -79,31 +75,6 @@ impl RenderedSession {
     pub fn to_vec(&self) -> Vec<RenderedLine> {
         self.range(0..self.len)
     }
-}
-
-/// The width-independent end of the stable (committable) prefix of a session
-/// projection. Everything before it belongs to a turn that can no longer be
-/// removed, moved or rewritten (done user turns, accepted delegated results,
-/// finalized assistant turns, terminal item cards), so it can be located in the
-/// live session and re-measured at any width.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CommitBoundary {
-    /// The delegated-assignment banner.
-    Banner,
-    /// The end of projected block `block` of turn `turn` (0 for user and
-    /// delegated-result turns). For a streaming Answer, `answer_lines` is the
-    /// number of complete logical lines of its response text that are stable.
-    Block {
-        turn: usize,
-        block: usize,
-        answer_lines: Option<usize>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct LineCommitPlan {
-    pub newly_committed: Vec<Line<'static>>,
-    pub next_committed_line_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,8 +260,8 @@ pub(crate) struct RenderedPreLine {
     pub(crate) kind: RenderedPreLineKind,
 }
 
-/// A single projected assistant block, paired with how it behaves while its
-/// turn is still streaming. See [`AssistantBlockStreaming`].
+/// A single projected assistant block. `answer` carries streamed model prose, which the
+/// Transcript draws from its Markdown rather than as a card.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ProjectedAssistantBlock {
     /// The first Item it draws.
@@ -298,7 +269,8 @@ pub(super) struct ProjectedAssistantBlock {
     /// What this block contributes to a quiet Work Group, before repeats are folded.
     pub(super) work: Option<Work>,
     pub(super) block: RenderBlock,
-    pub(super) streaming: AssistantBlockStreaming,
+    /// The Answer's source text, when this block is one.
+    pub(super) answer: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,18 +278,6 @@ pub(super) enum Work {
     Thinking { since: Option<SystemTime> },
     Thought { elapsed: Option<Duration> },
     Call(ToolItemStatus),
-}
-
-/// How a projected assistant block behaves while its turn is still
-/// streaming. `Answer` (streamed model prose) carries its own text alongside
-/// the rendered block so the stable-prefix logic can measure completed lines
-/// directly, and is never judged by `stable_while_streaming` — only one of
-/// the two ever applied, so folding them into one field per variant removes
-/// the possibility of setting both (or neither).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum AssistantBlockStreaming {
-    Answer { response_text: String },
-    ItemCard { stable_while_streaming: bool },
 }
 
 impl ItemKind {

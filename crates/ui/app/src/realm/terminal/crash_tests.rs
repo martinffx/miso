@@ -1,5 +1,5 @@
-//! A panic at the byte level: in Fullscreen Mode the report comes after the terminal is given
-//! back, once. The panic hook is process-wide, so each case runs in its own process.
+//! A panic at the byte level: the report comes after the terminal is given back, once. The
+//! panic hook is process-wide, so each case runs in its own process.
 
 use super::*;
 use crate::realm::crash::{CrashReports, flush_log_with};
@@ -31,7 +31,7 @@ impl Write for SlowFile {
 }
 
 /// What a child does first: logs to the file the parent reads, and installs the hook.
-fn install(mode: DisplayMode) -> Option<CrashReports> {
+fn install() -> CrashReports {
     let file = std::fs::File::create(std::env::var_os(LOG).unwrap()).unwrap();
     let (writer, guard) = tracing_appender::non_blocking(SlowFile(file));
     *GUARD.lock().unwrap() = Some(guard);
@@ -40,7 +40,7 @@ fn install(mode: DisplayMode) -> Option<CrashReports> {
         .with_ansi(false)
         .init();
     flush_log_with(flush);
-    CrashReports::install(mode)
+    CrashReports::install()
 }
 
 fn fullscreen() -> RealmTerminal {
@@ -71,7 +71,7 @@ fn mark(text: &str) {
 #[test]
 #[ignore = "run by the tests below, in its own process"]
 fn the_ui_thread_child() {
-    let reports = install(DisplayMode::Fullscreen);
+    let reports = install();
     let panicked = on_thread("ui", || {
         let _terminal = fullscreen();
         panic!("boom");
@@ -84,7 +84,7 @@ fn the_ui_thread_child() {
 #[test]
 #[ignore = "run by the tests below, in its own process"]
 fn another_thread_child() {
-    let reports = install(DisplayMode::Fullscreen);
+    let reports = install();
     let terminal = fullscreen();
     assert!(on_thread("worker", || panic!("boom")));
     mark("<drawn>");
@@ -103,22 +103,12 @@ fn a_panic_while_panicking_child() {
             panic!("second");
         }
     }
-    let _reports = install(DisplayMode::Fullscreen);
+    let _reports = install();
     on_thread("ui", || {
         let _terminal = fullscreen();
         let _second = PanicsOnDrop;
         panic!("first");
     });
-}
-
-#[test]
-#[ignore = "run by the tests below, in its own process"]
-fn scrollback_child() {
-    let reports = install(DisplayMode::Scrollback);
-    assert!(reports.is_none());
-    assert!(on_thread("ui", || panic!("boom")));
-    mark("<joined>");
-    flush();
 }
 
 struct Ran {
@@ -227,15 +217,4 @@ fn a_panic_while_panicking_aborts_with_the_terminal_given_back_and_the_log_writt
     assert!(at(&ran.shell, GIVEN_BACK) < at(&ran.shell, "first"));
     assert!(at(&ran.shell, "first") < at(&ran.shell, "second"));
     assert!(ran.log.contains("first"), "{:?}", ran.log);
-}
-
-#[test]
-fn scrollback_mode_keeps_the_default_report() {
-    let ran = run("scrollback_child", false);
-
-    assert!(ran.status.success(), "{}", ran.shell);
-    assert!(at(&ran.shell, "boom") < at(&ran.shell, "<joined>"));
-    assert!(ran.shell.contains("thread 'ui'"), "{:?}", ran.shell);
-    assert!(!ran.shell.contains('\x1b'), "{:?}", ran.shell);
-    assert_eq!(ran.log, "");
 }

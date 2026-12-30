@@ -80,7 +80,6 @@ impl Tabbed for TabKey {
             | SettingKey::LogLevel
             | SettingKey::MaxConcurrentAgents
             | SettingKey::GitTimeout
-            | SettingKey::Fullscreen
             | SettingKey::Verbosity
             | SettingKey::Cursor
             | SettingKey::CursorBlink
@@ -539,11 +538,6 @@ impl ConfigPrompt {
                 "auto approval".into(),
                 on_off(Setting::AutoApproval),
                 on_off_name(saved.auto_approval).to_owned(),
-            ),
-            Field::Setting(SettingKey::Fullscreen) => (
-                "fullscreen".into(),
-                on_off(Setting::Fullscreen),
-                on_off_name(saved.fullscreen).to_owned(),
             ),
             Field::Setting(SettingKey::FlushOnExit) => (
                 "flush on exit".into(),

@@ -171,7 +171,7 @@ fn agent_row_badges_and_completion_follow_events_without_runtime_commands() {
     );
     send_focused_key(&mut model, Key::Esc);
     assert!(rx.try_recv().is_err());
-    // A finished child still produces a durable compact result.
+    // A finished child still produces a compact Delegated Result in main's Transcript.
     apply_decider(&mut child, |s| {
         s.settle_delegation(RunOutcome::Completed {
             response: "Old line\nFirst finding\nSecond finding\nFinal finding".into(),
@@ -184,17 +184,17 @@ fn agent_row_badges_and_completion_follow_events_without_runtime_commands() {
     // Root attribution wins even before a terminal child snapshot arrives.
     model.publish(root.clone());
     assert!(agent_viewport_lines(&mut model, 80, 10).is_empty());
-    model.draw();
-    assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
     if let Turn::Assistant(turn) = &mut root.turns_mut_for_test()[0] {
         turn.set_status_for_test(AssistantTurnStatus::Finalized {
             ended_at: chrono::Utc::now(),
         });
     }
-    model.publish(root.clone());
-    let history = model.terminal.as_ref().unwrap().inserted.clone();
-    let lines: Vec<_> = history.iter().flatten().collect();
-    let text = lines
+    model.publish(root);
+    let rows = model
+        .component_mut::<Transcript>(Id::Transcript)
+        .unwrap()
+        .exit_rows();
+    let text = rows
         .iter()
         .map(|line| line.to_string())
         .collect::<Vec<_>>()
@@ -203,19 +203,13 @@ fn agent_row_badges_and_completion_follow_events_without_runtime_commands() {
     assert!(text.contains("completed"));
     assert!(!text.contains("Old line"));
     assert!(!text.contains("First finding"));
-    let header = lines
+    let header = rows
         .iter()
         .find(|line| line.to_string().contains("Reviewer"))
         .unwrap();
     assert_eq!(header.spans[0].style.fg, Some(Color::Green));
     assert_eq!(header.spans[1].style.bg, badge.bg);
     assert_eq!(header.spans[1].style.fg, badge.fg);
-    // Repeated delivery, theme changes and resize cannot recommit a compact block.
-    model.publish(root);
-    model.terminal.as_mut().unwrap().width = 20;
-    model.apply_theme("catppuccin");
-    model.draw();
-    assert_eq!(model.terminal.as_ref().unwrap().inserted, history);
 }
 
 #[test]
@@ -281,19 +275,20 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
         apply_certain_decider(&mut root, Session::accept_child_results);
         model.publish(root);
         let lines: Vec<_> = model
-            .terminal
-            .as_ref()
-            .unwrap()
-            .inserted
-            .iter()
-            .flatten()
-            .cloned()
+            .exit_rows()
+            .into_iter()
+            .filter(|line| line.to_string().contains("completed"))
             .collect();
-        assert!(lines[0].width() <= usize::from(width));
+        assert!(
+            !lines.is_empty(),
+            "a compact result is laid out at width {width}"
+        );
+        assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
         let mut buffer = Buffer::empty(Rect::new(0, 0, width, lines.len() as u16));
         Paragraph::new(lines).render(buffer.area, &mut buffer);
         assert!(
-            buffer_row_string(&buffer, 0).contains("completed"),
+            (0..buffer.area.height)
+                .any(|row| buffer_row_string(&buffer, row).contains("completed")),
             "history width {width}"
         );
     }

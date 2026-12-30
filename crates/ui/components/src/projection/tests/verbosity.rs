@@ -173,7 +173,7 @@ fn a_failed_delegated_result_is_one_line_in_both_modes() {
 }
 
 #[test]
-fn both_modes_name_the_same_boundary_and_differ_only_in_line_counts() {
+fn the_two_modes_differ_only_in_line_counts() {
     let mut session = Session::default();
     session
         .turns_mut_for_test()
@@ -193,31 +193,7 @@ fn both_modes_name_the_same_boundary_and_differ_only_in_line_counts() {
     let theme = default_theme();
     let normal = render_session_lines_with_verbosity(&session, &theme, 60, Verbosity::Normal);
     let verbose = render_session_lines_with_verbosity(&session, &theme, 60, Verbosity::Verbose);
-    assert!(normal.boundary.is_some());
-    assert_eq!(normal.boundary, verbose.boundary);
     assert!(normal.len() < verbose.len());
-    assert!(normal.stable_line_count < verbose.stable_line_count);
-    assert_eq!(normal.stable_line_count, normal.len());
-    assert_eq!(verbose.stable_line_count, verbose.len());
-}
-
-#[test]
-fn committed_prefix_is_measured_per_verbosity() {
-    let session = session_with(vec![tool(
-        "shell",
-        r#"{"command":"ls"}"#,
-        ToolItemStatus::Completed,
-        "a\nb\nc",
-    )]);
-    let theme = default_theme();
-    let boundary = render_session_lines_with_verbosity(&session, &theme, 60, Verbosity::Normal)
-        .boundary
-        .unwrap();
-    let count = |verbosity| {
-        committed_prefix_line_count(&session, Some(&boundary), &theme, 60, 0, verbosity).unwrap()
-    };
-    assert_eq!(count(Verbosity::Normal), 1);
-    assert!(count(Verbosity::Verbose) > 1);
 }
 
 #[test]

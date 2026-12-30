@@ -1,8 +1,7 @@
 use super::build::{RuntimeOpts, RuntimeParts};
 use super::*;
 use crate::realm::layout::Layout;
-use crate::realm::layout::{MIN_COMPOSER_HEIGHT, MIN_STREAM_HEIGHT, STATUS_HEIGHT};
-use crate::realm::stream_section::Stream;
+use crate::realm::layout::{MIN_COMPOSER_HEIGHT, MIN_TRANSCRIPT_HEIGHT, STATUS_HEIGHT};
 use chrono::{DateTime, Utc};
 use miso_core::config::ThemeName;
 use miso_core::credentials::CredentialStatus;
@@ -11,7 +10,7 @@ use miso_core::types::{
     AssistantTurn, AssistantTurnStatus, Item, ReasoningItem, ReasoningItemStatus, ResponseItem,
     Session, ToolItem, ToolItemStatus, Turn, TurnStatus, UserMessage, UserTurn, UserTurnStatus,
 };
-use miso_ui_components::projection::{Verbosity, render_session_lines_with_verbosity};
+use miso_ui_components::projection::Verbosity;
 use miso_ui_components::theme::UiTheme;
 use miso_ui_store::agent::SubmissionSource;
 use miso_ui_store::agent::WaitingKind;
@@ -65,13 +64,9 @@ mod question_panel;
 mod reload;
 mod remote_transport;
 mod runtime_lifecycle;
-mod scrollback;
-mod scrollback_resize;
 mod shell_approval;
 mod shell_draft;
 mod status_bar;
-mod stream_projection;
-mod stream_replanning;
 mod todo_checklist;
 mod trust_prompt;
 mod turn_progress;

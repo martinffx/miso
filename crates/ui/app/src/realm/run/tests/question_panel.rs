@@ -60,7 +60,6 @@ fn root_question_is_visible_during_child_inspection_and_restores_focus() {
     complete_question(&mut harness.model, id);
     assert_eq!(harness.focus(), Some(Id::Composer));
     harness.frame();
-    assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
 }
 
 #[test]
@@ -170,12 +169,15 @@ fn question_disconnect_keeps_the_question_without_success_or_quit() {
 }
 
 #[test]
-fn session_render_cache_survives_height_only_changes_and_updates_on_new_content() {
+fn the_transcript_shows_the_sessions_content_across_resize_theme_and_new_content() {
     let clock = FakeClock::new();
     let mut model = Runtime::new_test(
         RuntimeOpts::test(miso_core::config::ThemeName::Default)
             .with_clock(clock.clock())
-            .with_terminal(FakeTerminal::default()),
+            .with_terminal(FakeTerminal {
+                screen_height: Some(24),
+                ..Default::default()
+            }),
     )
     .unwrap();
     let mut session = Session::default();
@@ -184,50 +186,32 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
     })
     .unwrap();
     model.publish(session.clone());
+    let drawn = frame_text(&mut model);
+    assert!(drawn.contains("Cache me"), "{drawn}");
+
+    // Ticks redraw the text it had, though the working spinner moves on.
     for _ in 0..3 {
-        model.draw();
-    }
-    // A rebuild replaces the cached `Arc`, so pointer identity is the
-    // observable "was this re-rendered" signal (no `#[cfg(test)]` counter).
-    let cached = |model: &Runtime<FakeTerminal>| model.stream.borrow().live_tail().rendered;
-    let built = cached(&model);
-    // Idle ticks and a screen-height-only change leave the rendered content
-    // untouched: the cache is keyed on width/theme/thinking-tick, not height.
-    for _ in 0..3 {
-        // An idle Session animates nothing, so the phase moving does not re-render it.
         clock.advance(Duration::from_millis(250));
-        model.draw();
+        assert!(frame_text(&mut model).contains("Cache me"));
     }
+
+    // A shorter screen leaves the text it had.
     set_composer_lines(&mut model, 3);
     model.terminal.as_mut().unwrap().screen_height = Some(12);
-    model.draw();
-    assert!(
-        Arc::ptr_eq(&built, &cached(&model)),
-        "idle ticks and a height-only change must not re-render the session"
-    );
-    // Width and theme each rebuild it, through the
-    // real `Runtime` wiring of the Stream Section's inputs.
-    model.terminal.as_mut().unwrap().width = 30;
-    model.draw();
-    let after_width = cached(&model);
-    assert!(
-        !Arc::ptr_eq(&built, &after_width),
-        "a width change rebuilds"
-    );
+    let shorter = frame_text(&mut model);
+    assert!(shorter.contains("Cache me"), "{shorter}");
+
     model.apply_theme("catppuccin");
-    model.draw();
-    let after_theme = cached(&model);
-    assert!(
-        !Arc::ptr_eq(&after_width, &after_theme),
-        "a theme change rebuilds"
-    );
+    let themed = frame_text(&mut model);
+    assert!(themed.contains("Cache me"), "{themed}");
+
     apply_decider(&mut session, |s| s.mark_user_turn_ready(cached_turn)).unwrap();
     apply_decider(&mut session, |s| {
         s.create_pending_user_turn(UserMessage::new("New content"))
     })
     .unwrap();
     model.publish(session);
-    assert!(live_text(&mut model).contains("New content"));
+    assert!(frame_text(&mut model).contains("New content"));
     let mut thinking = Session::default();
     thinking
         .turns_mut_for_test()
@@ -237,14 +221,11 @@ fn session_render_cache_survives_height_only_changes_and_updates_on_new_content(
             TurnStatus::Streaming,
         ));
     model.publish(thinking);
-    let old = live_text(&mut model);
+    let old = frame_text(&mut model);
+    assert!(old.contains("Thinking"), "{old}");
     clock.advance(Duration::from_millis(250));
-    model.draw();
-    assert_ne!(
-        live_text(&mut model),
-        old,
-        "a thinking tick change must reproject the live text"
-    );
+    let next = frame_text(&mut model);
+    assert_ne!(next, old, "a thinking tick change redraws the live text");
 }
 
 #[test]
