@@ -1,8 +1,10 @@
 //! The process groups of stdio servers and shell commands, and the end of them all when the Daemon
 //! exits.
 //!
-//! The exit runs no destructors, so nothing kills a shell command then. `rmcp` kills a server's group in a task it spawns when the connection is dropped, and the
-//! Daemon's exit runs no destructors and drops the runtime at once, so that task may never run.
+//! The Daemon ends its runtime first, for a bounded time, which drops the tasks that hold these
+//! processes. The sweep then ends whatever is left, because the exit runs no destructors. `rmcp`
+//! kills a server's group in a task it spawns when the connection is dropped, and a runtime that
+//! is ending may never run that task.
 //! A `GroupGuard` therefore kills the group itself, in `Drop`, with no await. It is created the
 //! moment the process is spawned. For a server, a failed handshake, a startup timeout (the connect
 //! future is dropped) and a closed connection all reach it; for a shell command, its end, timeout,
