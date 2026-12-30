@@ -43,7 +43,6 @@ struct SelectorProps {
     selected: Option<Uuid>,
     open: bool,
     theme: UiTheme,
-    width: u16,
 }
 
 impl Same for SelectorProps {
@@ -53,13 +52,11 @@ impl Same for SelectorProps {
             selected,
             open,
             theme,
-            width,
         } = self;
         children.same(&other.children)
             && *selected == other.selected
             && *open == other.open
             && *theme == other.theme
-            && *width == other.width
     }
 }
 
@@ -275,7 +272,6 @@ impl UsageContext {
                     selected: self.visit.session,
                     open: self.visit.choosing,
                     theme: theme.clone(),
-                    width,
                 };
                 self.selector.get(props, |props| {
                     let label = selected

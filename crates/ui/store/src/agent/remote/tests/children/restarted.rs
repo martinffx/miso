@@ -4,7 +4,7 @@ use super::*;
 
 /// The lines of a Subagent's log that has worked through two Assignments, `Created` first: usage
 /// of 10 output tokens in the first, the outcome ending it, the next one opening, 7 in it.
-pub(super) fn two_assignment_lines(child: &Session) -> Vec<LogLine> {
+fn two_assignment_lines(child: &Session) -> Vec<LogLine> {
     use miso_core::types::{CallCost, CallUsage, ContextFill};
     let usage = |output| SessionEvent::UsageRecorded {
         model: None,
@@ -32,10 +32,7 @@ pub(super) fn two_assignment_lines(child: &Session) -> Vec<LogLine> {
     ]
 }
 
-pub(super) fn restarted_child_is_running_with_every_line_folded_once(
-    world: &World,
-    child: &Session,
-) {
+fn restarted_child_is_running_with_every_line_folded_once(world: &World, child: &Session) {
     let store = world.store.borrow();
     let view = self::child(store.state(), child.id()).expect("listed");
     assert_eq!(
@@ -47,12 +44,100 @@ pub(super) fn restarted_child_is_running_with_every_line_folded_once(
     assert_eq!(view.session().usage().tokens.output, 17);
 }
 
+fn report(model: &str) -> LiveChange {
+    use miso_core::types::{ContextBreakdown, ContextFill};
+    LiveChange::ContextBreakdown(Some(Arc::new(ContextBreakdown {
+        model: model.parse().unwrap(),
+        fill: ContextFill {
+            used: 1,
+            window: None,
+        },
+        items: Vec::new(),
+    })))
+}
+
+#[test]
+fn a_queued_end_cannot_settle_the_newer_assignment_in_a_child_snapshot() {
+    let root = Session::default();
+    let first = child_with_outcome(&root, "general", None);
+    let mut lines = two_assignment_lines(&first);
+    let running = lines
+        .iter()
+        .fold(Session::default(), |s, line| s.fold(&line.event).unwrap());
+    let world = World::over(
+        root,
+        vec![ChildSnapshot {
+            seq: 5,
+            ..snapshot_of(&running, vec![])
+        }],
+    );
+    world.end(&first.apply_live(&report("openai/first")), completed());
+    restarted_child_is_running_with_every_line_folded_once(&world, &first);
+    assert!(
+        world
+            .root_copy()
+            .live()
+            .child(first.id())
+            .unwrap()
+            .live()
+            .context_breakdown()
+            .is_none()
+    );
+    world.root_update(Update::Live {
+        after_seq: 0,
+        change: LiveChange::ChildStarted {
+            session_id: first.id(),
+            delegation: running.delegation().unwrap().clone(),
+        },
+    });
+    lines.push(line(
+        6,
+        SessionEvent::SessionSet(SessionField::DelegationOutcome(completed())),
+    ));
+    world.receive(first.id(), Update::Committed { lines });
+    let final_copy = running.apply_live(&report("openai/last"));
+    world.end(&final_copy, completed());
+    let root = world.root_copy();
+    let listed = root.live().child(first.id()).unwrap();
+    assert_eq!(
+        listed.live().context_breakdown(),
+        final_copy.live().context_breakdown()
+    );
+    assert_eq!(listed.delegation().unwrap().outcome(), Some(&completed()));
+}
+
 #[test]
 fn a_failed_restart_stops_following_the_earlier_log_without_replacing_its_details() {
-    use miso_core::types::{ContextBreakdown, ContextFill};
+    failed_restart(None);
+}
+
+#[test]
+fn replay_after_a_failed_restart_keeps_the_earlier_live_breakdown() {
+    failed_restart(Some(report("openai/first")));
+}
+
+fn failed_restart(details: Option<LiveChange>) {
     let world = World::new();
     let child = world.child("general");
     let lines = two_assignment_lines(&child);
+    if let Some(change) = details {
+        world.start(&child);
+        world.receive(
+            child.id(),
+            Update::Committed {
+                lines: lines[1..3].to_vec(),
+            },
+        );
+        world.receive(
+            child.id(),
+            Update::Live {
+                after_seq: 3,
+                change,
+            },
+        );
+        world.end(&child, completed());
+    }
+    let prior = world.root_copy().live().child(child.id()).cloned();
     let restarted = lines
         .iter()
         .fold(Session::default(), |s, line| s.fold(&line.event).unwrap());
@@ -70,16 +155,7 @@ fn a_failed_restart_stops_following_the_earlier_log_without_replacing_its_detail
         },
     );
     let earlier = world.root_copy().live().child(child.id()).unwrap().clone();
-    let reported = restarted.apply_live(&LiveChange::ContextBreakdown(Some(Arc::new(
-        ContextBreakdown {
-            model: "openai/next".parse().unwrap(),
-            fill: ContextFill {
-                used: 1,
-                window: None,
-            },
-            items: Vec::new(),
-        },
-    ))));
+    let reported = restarted.apply_live(&report("openai/next"));
     world.end(
         &reported,
         RunOutcome::Failed {
@@ -93,7 +169,10 @@ fn a_failed_restart_stops_following_the_earlier_log_without_replacing_its_detail
     let listed = root.live().child(child.id()).unwrap();
     assert_eq!(listed.delegation(), earlier.delegation());
     assert_eq!(listed.usage(), earlier.usage());
-    assert!(listed.live().context_breakdown().is_none());
+    assert_eq!(
+        listed.live().context_breakdown(),
+        prior.as_ref().and_then(|s| s.live().context_breakdown()),
+    );
 }
 
 #[test]

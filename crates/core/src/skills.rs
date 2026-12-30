@@ -151,14 +151,29 @@ impl SkillCatalog {
             }
         })();
         match project_dirs {
-            Ok(dirs) => roots.extend(dirs.into_iter().map(|dir| {
-                let label = dir
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .filter(|s| !s.contains(char::is_control))
-                    .unwrap_or("Local");
-                (dir.join(".agents/skills"), Some(label.to_owned()))
-            })),
+            Ok(dirs) => {
+                let personal = home.and_then(|path| path.canonicalize().ok());
+                let mut relative = Vec::new();
+                for dir in &dirs {
+                    if personal.as_ref() == Some(dir) {
+                        continue;
+                    }
+                    let name = dir
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .filter(|s| !s.contains(char::is_control))
+                        .unwrap_or("Local");
+                    // Only repeated names need the path below the worktree root.
+                    let repeated = relative.contains(&name);
+                    relative.push(name);
+                    let label = if repeated {
+                        format!("./{}", relative[1..].join("/"))
+                    } else {
+                        name.to_owned()
+                    };
+                    roots.push((dir.join(".agents/skills"), Some(label)));
+                }
+            }
             Err(error) => catalog.diagnostics.push(SkillDiagnostic {
                 path: launch.into(),
                 name: None,
@@ -458,6 +473,38 @@ mod tests {
         assert!(catalog.diagnostics().is_empty());
         fs::write(&lock, " ".repeat(1024 * 1024) + valid).unwrap();
         assert_eq!(source(), SkillSource::User(None));
+    }
+
+    #[test]
+    fn launching_from_a_home_alias_keeps_user_skills_personal() {
+        let home = tempdir().unwrap();
+        package(home.path(), "review", "");
+        let alias = home.path().join("alias");
+        std::os::unix::fs::symlink(home.path(), &alias).unwrap();
+        let catalog =
+            SkillCatalog::discover(Some(&alias), home.path(), None, &ToolLimits::default());
+        assert_eq!(
+            catalog.get("review").unwrap().source(),
+            &SkillSource::User(None)
+        );
+    }
+
+    #[test]
+    fn repeated_project_names_show_distinct_safe_labels_within_the_worktree() {
+        let parent = tempdir().unwrap();
+        let root = parent.path().join("tools");
+        let launch = root.join("private\nname/tools");
+        package(&root, "outer", "");
+        package(&launch, "inner", "");
+        let catalog = SkillCatalog::discover(None, &launch, Some(&root), &ToolLimits::default());
+        assert_eq!(
+            catalog.get("outer").unwrap().source(),
+            &SkillSource::Project("tools".into())
+        );
+        assert_eq!(
+            catalog.get("inner").unwrap().source(),
+            &SkillSource::Project("./Local/tools".into())
+        );
     }
 
     #[test]
