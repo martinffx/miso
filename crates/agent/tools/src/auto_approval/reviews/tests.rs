@@ -5,7 +5,8 @@ use futures::stream;
 use miso_core::project::ClientEnv;
 use miso_core::projection::PromptProjection;
 use miso_core::provider::types::{
-    CallPurpose, CallScope, DecisionAnswers, DecisionRequest, ProviderError, StopReason,
+    CallPurpose, CallScope, DecisionAnswers, DecisionRequest, ProviderError, ProviderPause,
+    RefusalReason, StopReason,
 };
 use miso_core::types::{
     AssistantTurn, Item, ResponseItem, ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurn,
@@ -97,6 +98,16 @@ enum ProviderAction {
         events: Vec<ProviderEvent>,
     },
     PendForever,
+    /// A Provider Pause of `wait`, then `events`, then nothing more.
+    Paused {
+        wait: Duration,
+        events: Vec<ProviderEvent>,
+    },
+    PauseUntilDrop {
+        waiting: oneshot::Sender<()>,
+        dropped: oneshot::Sender<()>,
+    },
+    NeverOpens,
     Panic(&'static str),
 }
 
@@ -105,6 +116,8 @@ struct FakeProvider {
     actions: Arc<Mutex<VecDeque<ProviderAction>>>,
     calls: Arc<Mutex<Vec<RecordedCall>>>,
     endpoint: ModelEndpoint,
+    lookup_hangs: bool,
+    decide_delay: Duration,
     decisions: Arc<Mutex<VecDeque<Result<DecisionAnswers, ProviderError>>>>,
     decision_requests: Arc<Mutex<Vec<(String, DecisionRequest)>>>,
 }
@@ -117,6 +130,8 @@ impl FakeProvider {
             )),
             calls: Arc::new(Mutex::new(Vec::new())),
             endpoint: ModelEndpoint::Responses,
+            lookup_hangs: false,
+            decide_delay: Duration::ZERO,
             decisions: Arc::new(Mutex::new(VecDeque::new())),
             decision_requests: Arc::new(Mutex::new(Vec::new())),
         }
@@ -127,6 +142,8 @@ impl FakeProvider {
             actions: Arc::new(Mutex::new(actions.into())),
             calls: Arc::new(Mutex::new(Vec::new())),
             endpoint: ModelEndpoint::Responses,
+            lookup_hangs: false,
+            decide_delay: Duration::ZERO,
             decisions: Arc::new(Mutex::new(VecDeque::new())),
             decision_requests: Arc::new(Mutex::new(Vec::new())),
         }
@@ -148,6 +165,9 @@ impl Drop for DropSignal {
 
 impl Provider for FakeProvider {
     async fn model_endpoint(&self, _model: &str) -> ModelEndpoint {
+        if self.lookup_hangs {
+            std::future::pending::<()>().await;
+        }
         self.endpoint
     }
 
@@ -160,6 +180,7 @@ impl Provider for FakeProvider {
             .lock()
             .unwrap()
             .push((model.to_string(), request.clone()));
+        tokio::time::sleep(self.decide_delay).await;
         self.decisions
             .lock()
             .unwrap()
@@ -206,9 +227,40 @@ impl Provider for FakeProvider {
                 .flatten(),
             ),
             ProviderAction::PendForever => Box::pin(stream::pending()),
+            ProviderAction::Paused { wait, events } => Box::pin(
+                stream::once(async move { paused(Utc::now() + wait) })
+                    .chain(
+                        stream::once(async move {
+                            tokio::time::sleep(wait).await;
+                            stream::iter(events)
+                        })
+                        .flatten(),
+                    )
+                    .chain(stream::pending()),
+            ),
+            ProviderAction::PauseUntilDrop { waiting, dropped } => {
+                let guard = DropSignal(Some(dropped));
+                Box::pin(
+                    stream::once(async { paused(Utc::now() + Duration::from_secs(60)) }).chain(
+                        stream::once(async move {
+                            let _guard = guard;
+                            let _ = waiting.send(());
+                            std::future::pending().await
+                        }),
+                    ),
+                )
+            }
+            ProviderAction::NeverOpens => std::future::pending().await,
             ProviderAction::Panic(msg) => panic!("{msg}"),
         }
     }
+}
+
+fn paused(retry_at: chrono::DateTime<Utc>) -> ProviderEvent {
+    ProviderEvent::Paused(ProviderPause {
+        reason: RefusalReason::RateLimited,
+        retry_at,
+    })
 }
 
 struct FakeResolver {
@@ -635,6 +687,7 @@ async fn sync_ignores_non_reviewing_calls_and_runs_reviewing_calls_concurrently(
 }
 
 mod decisions;
+mod pauses;
 
 #[tokio::test]
 async fn a_review_call_is_a_review_in_the_sessions_workspace_and_environment() {
