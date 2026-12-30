@@ -37,8 +37,8 @@ run: ## Start Miso (extra words or ARGS="..." are passed to miso)
 build: ## Build Miso for production
 	cargo build --release --locked
 
-install: ## Install miso from this checkout into ~/.cargo/bin
-	cargo install --path . --locked
+install: ## Install a release build of miso into ~/.cargo/bin
+	cargo install --path . --locked --profile release
 
 build-dev: ## Build Miso for local development
 	$(if $(BLAZE),$(BLAZE) build,cargo build --locked)
