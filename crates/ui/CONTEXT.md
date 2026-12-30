@@ -32,7 +32,7 @@ The UI's agent client: what the UI knows about the Agent. It holds the Replica o
 _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Agent handle.
 
 **Composer Store**:
-The Store of the drafts the user is writing: for each agent (main and each Subagent) its text, cursor, kind (prompt or Shell Draft) and the hint for a Skill's arguments, and, for main only, Composer History. The Viewed Agent's draft is the one shown, so leaving a view parks that agent's draft and brings back main's; an agent with nothing written keeps no draft. Every writer of a draft goes through it, and it decides when an accepted submission clears the draft it was written for, even after the view changed, and when restored text goes ahead of main's draft.
+The Store of the drafts the user is writing: for each agent (main and each Subagent) its text, cursor, kind (prompt or Shell Draft) and the hint for a Skill's arguments (shown after the text while the Skill has none, and never part of it), and, for main only, Composer History. The Viewed Agent's draft is the one shown, so leaving a view parks that agent's draft and brings back main's; an agent with nothing written keeps no draft. Every writer of a draft goes through it, and it decides when an accepted submission clears the draft it was written for, even after the view changed, and when restored text goes ahead of main's draft.
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
@@ -84,7 +84,7 @@ The Turns an agent is working through now, from the User Turn that began them, o
 _Avoid_: Subagent Run.
 
 **Agent Reference**:
-An exact known `@name` in user-authored text naming an Agent Definition. It does not request a file read or launch a child; `@./name` forces a colliding File Reference.
+An exact known `@name` in user-authored text naming an Agent Definition. It does not request a file read or launch a child; `@./name` forces a colliding File Reference. The Composer draws it in the accent colour.
 _Avoid_: Assignment, UI launch command.
 
 **Fullscreen Mode**:
@@ -223,7 +223,7 @@ The answers and per-answer notes the user has entered in a Question Prompt befor
 _Avoid_: Tool Answer, User Item, durable history.
 
 **File Reference**:
-A visible `@`-prefixed workspace-relative path in user-authored text, such as `@src/main.rs`. The Composer picker inserts File References, and submitting one requests bounded file context for its User Turn.
+A visible `@`-prefixed workspace-relative path in user-authored text, such as `@src/main.rs`. The Composer picker inserts File References, and submitting one requests bounded file context for its User Turn. The Composer draws it in the accent colour, without checking that the file exists.
 Paths containing whitespace are represented as quoted File References, such as `@"path with space.rs"`.
 _Avoid_: User Item, attachment, Provider file part.
 

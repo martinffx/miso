@@ -191,6 +191,7 @@ fn buffer_cell_bg(
     buffer.content()[usize::from(row) * width + usize::from(column)].bg
 }
 
+mod highlight;
 mod history_intents;
 mod input_limit;
 mod key_mapping;

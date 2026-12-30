@@ -260,6 +260,11 @@ fn hint_follows_a_skill_command() {
     typed(&mut store, "/review ");
     assert_eq!(store.argument_hint(), "<path>");
 
+    typed(&mut store, "/review src");
+    assert_eq!(store.argument_hint(), "", "an argument replaces the hint");
+    typed(&mut store, "/review \n ");
+    assert_eq!(store.argument_hint(), "<path>", "blank arguments are none");
+
     typed(&mut store, "/help ");
     assert_eq!(
         store.argument_hint(),
@@ -570,7 +575,7 @@ fn switching_agents_keeps_each_draft_with_its_cursor_and_kind() {
 
     store.view(sub);
     assert_eq!(&**store.draft(), "", "a Subagent starts with its own draft");
-    store.edit("/review src", 11);
+    store.edit("/review ", 8);
     assert_eq!(store.argument_hint(), "<path>");
     store.view(shell);
     shell_draft(&mut store, "ls -la");
@@ -581,8 +586,8 @@ fn switching_agents_keeps_each_draft_with_its_cursor_and_kind() {
     assert_eq!(store.draft_kind(), DraftKind::Prompt);
     assert_eq!(store.argument_hint(), "");
     store.view(sub);
-    assert_eq!(&**store.draft(), "/review src");
-    assert_eq!(store.cursor(), 11);
+    assert_eq!(&**store.draft(), "/review ");
+    assert_eq!(store.cursor(), 8);
     assert_eq!(
         store.argument_hint(),
         "<path>",

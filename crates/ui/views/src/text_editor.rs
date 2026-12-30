@@ -11,6 +11,7 @@ use miso_core::keymap::{Chord, EditCommand, KeyAction, Keymap, Resolution};
 use miso_core::view_state::{CursorShape, CursorStyle};
 use miso_ui_components::text::sanitize_terminal_text;
 use miso_ui_components::theme::UiTheme;
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tui_textarea::{CursorMove, CursorRenderMode, TextArea, WrapMode};
@@ -19,7 +20,7 @@ use tuirealm::component::Component;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
-use tuirealm::ratatui::layout::Rect;
+use tuirealm::ratatui::layout::{Position as Cell, Rect};
 use tuirealm::ratatui::style::Style;
 use tuirealm::ratatui::widgets::Paragraph;
 use tuirealm::state::{State, StateValue};
@@ -272,6 +273,48 @@ impl TextEditor {
         }
         self.widget.insert_str(&sanitized);
         Some(sanitized)
+    }
+
+    /// Draws `ranges`, byte ranges of the text that each lie within a line, in the accent
+    /// colour from now on, replacing any set before.
+    pub(crate) fn set_highlights(&mut self, ranges: &[Range<usize>]) {
+        let mut spans = Vec::with_capacity(ranges.len());
+        let mut line_start = 0;
+        for (row, line) in self.widget.lines().iter().enumerate() {
+            let line_end = line_start + line.len();
+            spans.extend(
+                ranges
+                    .iter()
+                    .filter(|range| range.start >= line_start && range.end <= line_end)
+                    .map(|range| {
+                        (
+                            (row, range.start - line_start),
+                            (row, range.end - line_start),
+                        )
+                    }),
+            );
+            line_start = line_end + 1;
+        }
+        let style = self.theme.primary_bold.fg(self.theme.accent);
+        self.widget.clear_custom_highlight();
+        for span in spans {
+            // Any priority below the cursor's keeps the cursor on top.
+            self.widget.custom_highlight(span, style, 1);
+        }
+    }
+
+    /// The column and row of the cell just past the text, as last drawn in `area`; `None` when
+    /// it is out of view or the last row is full.
+    pub(crate) fn end_of_text(&self, area: Rect) -> Option<(u16, u16)> {
+        let lines = self.widget.lines();
+        let end = (lines.len() - 1, lines.last()?.chars().count());
+        // The widget only maps cells to text, clamping those past a line's or the text's end.
+        let is_end =
+            |column, row| self.widget.cursor_at_position(Cell::new(column, row)) == Some(end);
+        let last_column = area.right().checked_sub(1)?;
+        let row = (area.y..area.bottom()).find(|&row| is_end(last_column, row))?;
+        let column = (area.x..area.right()).find(|&column| is_end(column, row))?;
+        Some((column, row))
     }
 
     /// Switches to `theme`; the text and cursor are kept.
