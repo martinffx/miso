@@ -9,6 +9,35 @@ fn assert_round_trips(change: LiveChange) {
 }
 
 #[test]
+fn a_context_breakdown_replaces_and_clears_the_shared_estimate() {
+    use crate::types::{ContextFill, ContextItem, ContextKind};
+
+    let change = LiveChange::ContextBreakdown(Some(Arc::new(ContextBreakdown {
+        model: "openai/gpt-test".parse().unwrap(),
+        fill: ContextFill {
+            used: 42,
+            window: None,
+        },
+        items: vec![ContextItem {
+            kind: ContextKind::SystemPrompt,
+            tokens: 42,
+        }],
+    })));
+    let wire = serde_json::to_value(&change).unwrap();
+    let restored = Session::default().apply_live(&serde_json::from_value(wire).unwrap());
+    assert_eq!(restored.live().context_breakdown().unwrap().fill.used, 42);
+    assert!(!restored.same(&Session::default()));
+    assert!(restored.same(&restored.apply_live(&change)));
+    assert!(
+        restored
+            .apply_live(&LiveChange::ContextBreakdown(None))
+            .live()
+            .context_breakdown()
+            .is_none()
+    );
+}
+
+#[test]
 fn live_changes_round_trip() {
     assert_round_trips(LiveChange::Mode("plan".into()));
     assert_round_trips(LiveChange::Config(test_config_state()));

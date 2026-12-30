@@ -95,8 +95,12 @@ One Assistant Turn's output tokens, exact for finished Provider Calls and estima
 _Avoid_: Turn Usage (Usage means tokens plus cost).
 
 **Context Fill**:
-The last root Provider Call's prompt against the model's input limit, or its tokens against the context window when no input limit is known, as a percentage. A Subagent's calls never move it.
+A Session's latest reported prompt against the model's input limit, or its input and output tokens against the context window when no input limit is known, as a percentage. Each Subagent has its own Context Fill.
 _Avoid_: Context usage, context size.
+
+**Context Breakdown**:
+The estimated contributions of the projected prompt's parts to a Session's latest reported Context Fill, including output when it counts toward that fill.
+_Avoid_: Context history, token audit.
 
 **Model Catalog**:
 The per-model prices and context windows from models.dev that the Agent reads to estimate a Provider Call's cost and to find its context window. It may not have loaded yet, or may lack a model.

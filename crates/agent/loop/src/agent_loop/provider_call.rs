@@ -1,4 +1,5 @@
 use super::assistant_turns;
+use super::context_breakdown::ContextEstimate;
 use super::tool_call_assembly::{TOOL_CALL_LIMIT_ERROR, ToolCallAssembly};
 use super::{AgentError, send_error};
 use futures::StreamExt;
@@ -38,6 +39,12 @@ pub(super) enum CallEvent {
     Event(Option<ProviderEvent>),
 }
 
+/// The model and prompt as requested, kept across every usage report on this stream.
+pub(super) struct CallContext {
+    pub(super) model: ModelId,
+    pub(super) estimate: ContextEstimate,
+}
+
 /// The phase of a Provider Call. Which of stream and tool-call assembly
 /// exist is encoded in the variant, so a live stream can never lack an
 /// assembly to feed its tool-call events into.
@@ -47,9 +54,7 @@ enum CallPhase {
     /// The provider is opening a stream.
     Starting {
         startup: Startup,
-        /// The Model this call was requested on, which prices its usage even if a same-provider
-        /// `/model` change lands mid-stream.
-        model: ModelId,
+        context: CallContext,
         tool_names: Vec<String>,
         registry: Arc<ToolRegistry>,
         limits: ToolLimits,
@@ -58,7 +63,7 @@ enum CallPhase {
     /// A provider stream is being consumed; `tools` assembles its tool calls.
     Streaming {
         stream: EventStream,
-        model: ModelId,
+        context: CallContext,
         tools: ToolCallAssembly,
     },
     /// The stream ended but its tool calls may still await
@@ -143,12 +148,12 @@ impl ProviderCall {
         }
     }
 
-    /// Request a stream on `model`. Once it opens, `next` reports `Started` and the call consumes
+    /// Request a stream. Once it opens, `next` reports `Started` and the call consumes
     /// it.
     pub(super) fn start(
         &mut self,
         startup: Startup,
-        model: ModelId,
+        context: CallContext,
         registry: Arc<ToolRegistry>,
         tool_names: Vec<String>,
         limits: ToolLimits,
@@ -163,7 +168,7 @@ impl ProviderCall {
         );
         self.phase = CallPhase::Starting {
             startup,
-            model,
+            context,
             tool_names,
             registry,
             limits,
@@ -176,7 +181,7 @@ impl ProviderCall {
     fn open(
         &mut self,
         stream: EventStream,
-        model: ModelId,
+        context: CallContext,
         registry: Arc<ToolRegistry>,
         tool_names: Vec<String>,
         limits: ToolLimits,
@@ -188,7 +193,7 @@ impl ProviderCall {
         let tools = ToolCallAssembly::new(registry, tool_names, limits, self.calls_this_turn);
         self.phase = CallPhase::Streaming {
             stream,
-            model,
+            context,
             tools,
         };
     }
@@ -204,7 +209,7 @@ impl ProviderCall {
             CallPhase::Starting { startup, .. } => {
                 let stream = startup.await;
                 let CallPhase::Starting {
-                    model,
+                    context,
                     tool_names,
                     registry,
                     limits,
@@ -216,7 +221,7 @@ impl ProviderCall {
                 };
                 self.open(
                     stream,
-                    model,
+                    context,
                     registry,
                     tool_names,
                     limits,
@@ -262,10 +267,10 @@ impl ProviderCall {
         event: Option<ProviderEvent>,
         handle_plan: impl FnOnce(&mut LiveSession, &mut ToolCallAssembly) -> Result<(), AgentError>,
     ) -> Result<CallOutcome, AgentError> {
-        let CallPhase::Streaming { tools, model, .. } = &mut self.phase else {
+        let CallPhase::Streaming { tools, context, .. } = &mut self.phase else {
             return Ok(CallOutcome::default());
         };
-        let (outcome, ended) = apply_event(live, event, tools, &self.models, model, handle_plan)?;
+        let (outcome, ended) = apply_event(live, event, tools, &self.models, context, handle_plan)?;
         if ended {
             self.phase = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
                 CallPhase::Streaming { tools, .. } => {
@@ -298,7 +303,7 @@ fn apply_event(
     maybe_event: Option<ProviderEvent>,
     tool_calls: &mut ToolCallAssembly,
     models: &ModelCatalog,
-    model: &ModelId,
+    context: &CallContext,
     drain_plans: impl FnOnce(&mut LiveSession, &mut ToolCallAssembly) -> Result<(), AgentError>,
 ) -> Result<(CallOutcome, bool), AgentError> {
     // Any event but another pause, and the stream ending, means the wait is over.
@@ -395,8 +400,13 @@ fn apply_event(
         }
         Some(ProviderEvent::Paused(_)) => false,
         Some(ProviderEvent::Usage(usage)) => {
+            let CallContext { model, estimate } = context;
             let usage = call_usage(usage, models.lookup(model));
-            live.change(|draft| draft.apply_certain_decider(|s| s.record_usage(model, usage)));
+            let breakdown = Arc::new(estimate.report(model, usage));
+            live.change(|draft| {
+                draft.apply_certain_decider(|s| s.record_usage(model, usage));
+                draft.emit(LiveChange::ContextBreakdown(Some(breakdown)));
+            });
             false
         }
         Some(ProviderEvent::Done { .. }) => {

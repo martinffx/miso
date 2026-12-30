@@ -7,7 +7,9 @@ use crate::mcp_permissions::ServerName;
 use crate::protocol::{AgentError, PreparationFailure, SubmissionId};
 use crate::provider::types::ProviderPause;
 use crate::tool::context::ToolProgress;
-use crate::types::{DelegationMetadata, ItemId, RunOutcome, Session, TurnId, TurnOutput};
+use crate::types::{
+    ContextBreakdown, DelegationMetadata, ItemId, RunOutcome, Session, TurnId, TurnOutput,
+};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -34,6 +36,8 @@ pub enum LiveChange {
     /// The Provider Pause the call in progress is waiting out; `None` once it is over. A
     /// Snapshot's `live` never holds it, since an older Client could not read that.
     ProviderPause(Option<ProviderPause>),
+    /// Estimates for the most recently reported usage of this Session.
+    ContextBreakdown(Option<Arc<ContextBreakdown>>),
     /// What the root's MCP servers are doing, set whole. Root only; a new Session keeps it.
     Mcp(Arc<McpState>),
     /// The root's `.mcp.json` and the answer for it; `None` when it has none to show, such as a
@@ -122,6 +126,7 @@ impl LiveState {
             } => self.set_preparation_failures(*submission_id, failures.clone()),
             LiveChange::TurnOutput(tally) => self.turn_output = *tally,
             LiveChange::ProviderPause(pause) => self.provider_pause = *pause,
+            LiveChange::ContextBreakdown(details) => self.set_context_breakdown(details.clone()),
             LiveChange::Mcp(state) => self.set_mcp(state.clone()),
             LiveChange::ProjectServers(summary) => self.set_project_servers(summary.clone()),
             // The child's own feed and the root's `children` carry these; see the variants.
@@ -151,6 +156,7 @@ pub struct LiveState {
     turn_output: TurnOutput,
     /// The wait of the call in progress, if a Provider Pause holds it.
     provider_pause: Option<ProviderPause>,
+    context_breakdown: Option<Arc<ContextBreakdown>>,
     /// The root's MCP servers; none until a root with servers or configuration problems publishes
     /// them, and a new Session keeps it.
     mcp: Option<Arc<McpState>>,
@@ -171,6 +177,7 @@ impl Same for LiveState {
             children,
             turn_output,
             provider_pause,
+            context_breakdown,
             mcp,
             project_servers,
         } = self;
@@ -183,6 +190,7 @@ impl Same for LiveState {
             children: other_children,
             turn_output: other_turn_output,
             provider_pause: other_provider_pause,
+            context_breakdown: other_context_breakdown,
             mcp: other_mcp,
             project_servers: other_project_servers,
         } = other;
@@ -201,6 +209,7 @@ impl Same for LiveState {
             && project_servers == other_project_servers
             && turn_output == other_turn_output
             && provider_pause == other_provider_pause
+            && context_breakdown.same(other_context_breakdown)
             && same_vec_by(children, other_children, |(id, a), (other_id, b)| {
                 id == other_id && a.same(b)
             })
@@ -253,6 +262,17 @@ impl LiveState {
 
     pub fn project_servers(&self) -> Option<&Arc<ProjectServersSummary>> {
         self.project_servers.as_ref()
+    }
+
+    pub fn context_breakdown(&self) -> Option<&Arc<ContextBreakdown>> {
+        self.context_breakdown.as_ref()
+    }
+
+    pub fn set_context_breakdown(&mut self, breakdown: impl Into<Option<Arc<ContextBreakdown>>>) {
+        let breakdown = breakdown.into();
+        if self.context_breakdown != breakdown {
+            self.context_breakdown = breakdown;
+        }
     }
 
     pub fn turn_output(&self) -> &TurnOutput {

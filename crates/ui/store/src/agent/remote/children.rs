@@ -62,6 +62,7 @@ impl Remote {
             | LiveChange::PreparationFailed { .. }
             | LiveChange::TurnOutput(_)
             | LiveChange::ProviderPause(_)
+            | LiveChange::ContextBreakdown(_)
             | LiveChange::Mcp(_)
             | LiveChange::ProjectServers(_) => {}
         }
