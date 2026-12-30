@@ -218,10 +218,12 @@ project's language: [root](CONTEXT.md), [agent](crates/agent/CONTEXT.md),
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org). Every
 push to `main` replaces the draft [GitHub Release](https://github.com/martinffx/miso/releases)
-with the next version, notes from the commit messages and the binaries attached
-(`scripts/release.sh`). A breaking change (`feat!:` or a `BREAKING CHANGE:`
-footer) bumps the major version, `feat` the minor, anything else the patch. Publishing the draft
-tags `vX.Y.Z`.
+with binaries and release notes. Publishing the draft tags `vX.Y.Z`.
+
+Releases start at `v0.1.0`. During 0.x, features and breaking changes bump
+the minor version. Fixes and maintenance bump the patch. We'll decide explicitly
+when to ship 1.0.0. Mark breaking changes with `!` (e.g. `feat(cli)!:`) or a
+`BREAKING CHANGE:` footer so `scripts/release.sh` lists them first in the notes.
 
 ## License
 
