@@ -289,7 +289,7 @@ A transient list under the Composer that edits the draft in place, so the Compos
 _Avoid_: Modal.
 
 **Modal**:
-A transient surface, hosted by the Picker, that takes the Composer's place and owns the keys without editing the draft. Code and tests also call it a Modal picker. The Composer is hidden while it is open, so nothing looks ready for typing. It shows a title with an `Esc to close` hint; Esc closes it and the draft returns untouched.
+A transient surface, hosted by the Picker, that takes the Composer's place and owns the keys without editing the draft. Code and tests also call it a Modal picker. The Composer is hidden while it is open, so nothing looks ready for typing. It shows a title with an `Esc to close` hint, except when the frame leaves it a single row and it has rows to choose from, which then shows the highlighted choice in place of the title; Esc closes it and the draft returns untouched.
 _Avoid_: Overlay.
 
 **Command Picker**:
