@@ -31,6 +31,7 @@ pub mod theme;
 pub mod thinking_indicator;
 mod tool_progress;
 pub mod transcript;
+pub mod usage;
 
 pub use activity::{Activity, ActivityProps};
 pub use agent_rows::{AgentRow, AgentRowsProps, AgentRowsView};
