@@ -1,6 +1,7 @@
 //! `ProviderPool::reload`: a changed definition is built again, an unchanged one is kept.
 
 use super::*;
+use crate::test_support::active_openai;
 use futures::StreamExt;
 use miso_core::config::{
     Endpoint, LEGACY_OPENAI_PROVIDER, ModelId, OPENROUTER_PROVIDER, ProviderDefinition,
@@ -53,7 +54,7 @@ fn pool_with_key(dir: &tempfile::TempDir, config: &Config) -> ProviderPool {
         },
     );
     store.write_to(&auth_path).unwrap();
-    let root = Arc::new(ActiveProvider::OpenAi(
+    let root = Arc::new(active_openai(
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
     ProviderPool::new(id(LEGACY_OPENAI_PROVIDER), root, auth_path, config)

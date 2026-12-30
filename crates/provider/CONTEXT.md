@@ -77,7 +77,7 @@ A model that answers typed questions about a state with per-option probabilities
 _Avoid_: Chat model, classifier.
 
 **Decisions Endpoint**:
-The one-shot, non-streaming API family that takes a state plus choice questions and returns an answer per question: a chosen option with its probabilities, or a refusal.
+The one-shot, non-streaming API family that takes a state plus choice questions and returns an answer per question: a chosen option with its probabilities, or that the model declined to answer.
 _Avoid_: Responses Endpoint, route, URL.
 
 **Responses ProviderClient**:
@@ -99,6 +99,14 @@ _Avoid_: Durable Session item.
 **Tool Call Event**:
 A ProviderEvent that carries the Provider-issued call identity, tool name, and arguments for Agent-owned execution.
 _Avoid_: Tool Item, which is the durable Agent record.
+
+**Refusal**:
+A reply that turns a Provider Call or a Decisions request away for load, so that the same one may be accepted later. It is not a used-up quota, and not a Decisions Model declining to answer a question, which is an answer.
+_Avoid_: Rejection (a request to the Agent that changed nothing).
+
+**Provider Pause**:
+The time a Provider holds back every call to one model after it was refused for load.
+_Avoid_: retry loop, cooldown, throttle.
 
 **Stop Reason**:
 The normalized reason a Provider finished generating output.

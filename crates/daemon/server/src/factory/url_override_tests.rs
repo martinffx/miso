@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::active_openai;
 use futures::StreamExt;
 use miso_core::config::{Config, ModelId, ProviderId, ProviderTable};
 use miso_core::projection::PromptTurn;
@@ -216,7 +217,7 @@ async fn built_in_openai_without_override_follows_redirects() {
         .expect(1)
         .mount(&origin)
         .await;
-    let provider = ActiveProvider::OpenAi(
+    let provider = active_openai(
         OpenAiProvider::for_api_key_at(SecretValue::from("sk-test"), origin.uri()).unwrap(),
     );
     let model: ModelId = "openai/gpt-6.2-sol".parse().unwrap();
@@ -255,7 +256,7 @@ fn logs_from_seeding_pool(config: &Config) -> String {
         .with_writer(move || writer.clone())
         .finish();
     let guard = tracing::subscriber::set_default(subscriber);
-    let root = Arc::new(ActiveProvider::OpenAi(
+    let root = Arc::new(active_openai(
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
     let _pool = ProviderPool::new(

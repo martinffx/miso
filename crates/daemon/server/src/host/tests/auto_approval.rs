@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::active_openai;
 use miso_core::config::ModelId;
 use miso_core::protocol::AgentError;
 
@@ -16,7 +17,7 @@ fn host_start_root_initializes_auto_approval_and_writes_no_log_for_empty_session
     let launch = launch.canonicalize().unwrap();
     let config_path = tmp.path().join("miso.toml");
     let state_dir = tmp.path().join("state");
-    let provider = Arc::new(ActiveProvider::OpenAi(
+    let provider = Arc::new(active_openai(
         OpenAiProvider::for_api_key(miso_provider_http::SecretValue::from("sk-test")).unwrap(),
     ));
     let start_with = |auth: PathBuf, decision_model: Option<ModelId>| {

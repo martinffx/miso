@@ -1,6 +1,7 @@
 //! A provider whose credential is missing opens as `Unavailable` instead of failing.
 
 use super::*;
+use crate::test_support::active_openai;
 use miso_provider_http::SecretValue;
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ fn provider_id(name: &str) -> ProviderId {
 fn seeded_pool(auth_path: PathBuf) -> ProviderPool {
     ProviderPool::new(
         miso_core::config::ProviderId::new(miso_core::config::OPENAI_API_KEY_PROVIDER).unwrap(),
-        Arc::new(ActiveProvider::OpenAi(
+        Arc::new(active_openai(
             OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
         )),
         auth_path,

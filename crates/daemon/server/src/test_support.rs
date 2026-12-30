@@ -19,8 +19,14 @@ use miso_core::project::UserPaths;
 use miso_core::prompt::PromptModeRegistry;
 use miso_core::types::{Session, TurnStatus};
 use miso_provider_http::OpenAiProvider;
+use miso_provider_http::Paced;
 use miso_provider_http::SecretValue;
 use miso_session::Start;
+
+/// `provider` as the Provider Pool holds it.
+pub(super) fn active_openai(provider: OpenAiProvider) -> ActiveProvider {
+    ActiveProvider::OpenAi(Paced::new(provider))
+}
 
 /// A gate the test opens to let the model answer. A closed gate holds the mock server's answer,
 /// so what the test looks at stays in progress until it chooses to end it. A gate nobody opens
@@ -493,7 +499,7 @@ impl Fixture {
             });
         }
         let provider = Arc::new(seed.unwrap_or_else(|| {
-            ActiveProvider::OpenAi(
+            active_openai(
                 OpenAiProvider::for_api_key_at(SecretValue::from("sk-test"), model.uri()).unwrap(),
             )
         }));
@@ -548,13 +554,13 @@ impl Fixture {
     /// holds an OpenRouter key, so a Session on it calls `url`.
     pub(super) async fn on_openrouter_at(url: &str) -> Self {
         let config = Self::openrouter_config(url);
-        let seed = ActiveProvider::OpenRouter(
+        let seed = ActiveProvider::OpenRouter(Paced::new(
             miso_provider_http::OpenRouterProvider::with_url_override(
                 SecretValue::from("sk-or"),
                 format!("{url}/responses"),
             )
             .unwrap(),
-        );
+        ));
         let f = Self::build(
             instant("unused"),
             Default::default(),

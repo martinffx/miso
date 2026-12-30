@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::active_openai;
 use miso_provider_http::OpenAiProvider;
 use miso_provider_http::SecretValue;
 use std::sync::Arc;
@@ -12,7 +13,7 @@ async fn a_configured_profile_is_built_with_a_malformed_credential_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
     std::fs::write(&path, "{not-json").unwrap();
-    let root = Arc::new(ActiveProvider::OpenAi(
+    let root = Arc::new(active_openai(
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
     let pool = ProviderPool::new(
@@ -96,7 +97,7 @@ fn a_configured_profiles_status_does_not_read_a_malformed_credential_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
     std::fs::write(&path, "{not-json").unwrap();
-    let root = Arc::new(ActiveProvider::OpenAi(
+    let root = Arc::new(active_openai(
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
     let pool = ProviderPool::new(
