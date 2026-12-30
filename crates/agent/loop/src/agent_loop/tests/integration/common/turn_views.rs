@@ -63,7 +63,9 @@ pub(crate) fn provider_tool_items(turn: &Turn) -> Vec<&miso_core::types::ToolIte
         .unwrap_or_default()
 }
 
-pub(crate) fn hanging_write_events(count: usize) -> Vec<ProviderEvent> {
+/// `count` `write` calls, for a loop whose `write` is `HeldWrite`: each one is admitted and waits
+/// for the loop to cancel it rather than settling on its own.
+pub(crate) fn held_write_events(count: usize) -> Vec<ProviderEvent> {
     let mut events = Vec::with_capacity(count * 2);
     for index in 0..count {
         events.push(ProviderEvent::ToolCallStarted {
@@ -73,10 +75,8 @@ pub(crate) fn hanging_write_events(count: usize) -> Vec<ProviderEvent> {
         });
         events.push(ProviderEvent::ToolCallArgumentsDone {
             item_id: format!("write_{index}"),
-            arguments: format!(
-                r#"{{"path":"shared.txt","content":"{index}:{}"}}"#,
-                "x".repeat(32 * 1024)
-            ),
+            arguments: serde_json::json!({"path": "shared.txt", "content": format!("{index}")})
+                .to_string(),
         });
     }
     events

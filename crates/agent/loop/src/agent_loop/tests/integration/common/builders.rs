@@ -2,6 +2,7 @@ use super::*;
 use miso_core::types::apply_certain_decider;
 use miso_core::types::apply_decider;
 use miso_core::types::{apply_response_text, apply_start_assistant_turn};
+use miso_tools::ToolRegistry;
 
 /// A loop config over the real workspace tools, in the Client Environment's shell.
 pub(crate) fn workspace_config<P>(
@@ -74,6 +75,22 @@ pub(crate) async fn agent_task<P: Provider + Send + Sync + 'static>(
         )
     })
     .await
+}
+
+/// A loop config whose only `write` is `HeldWrite`: a call admitted for it stays Running until the
+/// loop cancels it, so a test holds a tool in flight without racing its own execution.
+pub(crate) fn held_write_config<P>(
+    commands: tokio::sync::mpsc::UnboundedReceiver<Command>,
+    provider: P,
+    live: LiveSession,
+    limits: ToolLimits,
+) -> LoopConfig<P> {
+    let mut registry = ToolRegistry::default();
+    registry.register(Arc::new(HeldWrite::new())).unwrap();
+    LoopConfig {
+        limits,
+        ..LoopConfig::new(commands, provider, live, Arc::new(registry))
+    }
 }
 
 pub(crate) fn project() -> Project {
