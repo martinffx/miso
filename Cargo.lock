@@ -2789,6 +2789,7 @@ dependencies = [
  "nucleo-matcher",
  "ratatui",
  "serde_json",
+ "similar",
  "tempfile",
  "toml",
  "tracing",

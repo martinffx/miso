@@ -11,7 +11,7 @@ use crate::ui::UiAction;
 use crate::{AgentStore, Shared, UiStore};
 use miso_core::identity::{Same, same_vec_by};
 use miso_core::protocol::{AgentError, SubmissionId};
-use miso_core::types::{Session, Turn, TurnStatus};
+use miso_core::types::{ItemId, Session, Turn, TurnStatus};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -99,7 +99,11 @@ pub fn write_turn(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, summary: Tur
 #[derive(Debug, Clone)]
 enum Notice {
     UntilSubmit(TurnSummary),
-    PlanReview(String),
+    /// Why a plan decision failed, and the `plan` call it was for.
+    PlanReview {
+        request: Option<ItemId>,
+        reason: String,
+    },
 }
 
 /// The History-dependent state of the turn summary.
@@ -107,6 +111,8 @@ enum Notice {
 pub struct TurnState {
     pub turn_override: Option<TurnOverride>,
     notice: Option<Notice>,
+    /// The `plan` call the last plan decision was for.
+    review_request: Option<ItemId>,
     /// The Interrupted hold: the ordinal, among assistant turns, of the cancelled turn. Held
     /// until that turn settles; `None` when no interruption is being held, and for good once
     /// released.
@@ -136,6 +142,8 @@ pub enum TurnAction {
     Override(TurnOverride),
     /// An error or info notice to keep on show until the next submit, or none.
     Notice(Option<TurnSummary>),
+    /// A plan decision was sent for this `plan` call.
+    ReviewSent(ItemId),
     /// A plan decision failed, for this reason.
     ReviewFailed(String),
     /// A plan decision was accepted. There is one root review at a time, so this settles any
@@ -198,18 +206,23 @@ impl TurnState {
         open.unwrap_or(count)
     }
 
-    /// A review error lasts until a plan decision succeeds or another notice replaces it.
+    /// The notice to show wherever the turn is. A plan decision's reason is not one: it belongs
+    /// to its review.
     pub fn notice(&self) -> Option<TurnSummary> {
         match self.notice.as_ref()? {
             Notice::UntilSubmit(summary) => Some(summary.clone()),
-            Notice::PlanReview(reason) => Some(TurnSummary::Error(reason.clone())),
+            Notice::PlanReview { .. } => None,
         }
     }
 
-    /// Why the last plan decision failed, until one is accepted.
-    pub fn review_failure(&self) -> Option<&str> {
+    /// Why the last plan decision for `request` failed, until one is accepted or a notice
+    /// replaces it.
+    pub fn review_failure(&self, request: ItemId) -> Option<&str> {
         match self.notice.as_ref()? {
-            Notice::PlanReview(reason) => Some(reason),
+            Notice::PlanReview {
+                request: failed,
+                reason,
+            } => (*failed == Some(request)).then_some(reason),
             Notice::UntilSubmit(_) => None,
         }
     }
@@ -218,11 +231,13 @@ impl TurnState {
         match action {
             TurnAction::Override(turn_override) => self.turn_override = Some(turn_override),
             TurnAction::Notice(notice) => self.notice = notice.map(Notice::UntilSubmit),
+            TurnAction::ReviewSent(request) => self.review_request = Some(request),
             TurnAction::ReviewFailed(reason) => {
-                self.notice = Some(Notice::PlanReview(reason));
+                let request = self.review_request;
+                self.notice = Some(Notice::PlanReview { request, reason });
             }
             TurnAction::ReviewAccepted => {
-                if matches!(self.notice, Some(Notice::PlanReview(_))) {
+                if matches!(self.notice, Some(Notice::PlanReview { .. })) {
                     self.notice = None;
                 }
             }

@@ -19,6 +19,7 @@ use uuid::Uuid;
 
 mod keys;
 mod layout;
+mod marks;
 mod state;
 
 const PATH: &str = "/tmp/plans/plan.md";

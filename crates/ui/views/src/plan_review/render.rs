@@ -2,6 +2,7 @@
 //! question and its choices, the Shift+Tab hint, what is hidden and the footer. In a frame too
 //! short for all of it the choices win, and the plan keeps at least one row.
 
+use super::marks::{self, LastSeen};
 use super::{Choice, Drawn, PlanReviewView, RowsKey};
 use crate::prompt::wrap_to_width;
 use miso_core::input_limits::INPUT_LIMIT_ERROR;
@@ -21,6 +22,8 @@ const INDENT: usize = 5;
 const SUFFIX: &str = "· with this feedback";
 const HINT: &str = "shift+tab to approve with this feedback";
 const CANCEL: &str = "esc to cancel";
+/// The bar in the gutter beside a row that is new or changed.
+const CHANGED: &str = "▎";
 
 /// The path is the model's to choose: every character that draws nothing or moves what follows
 /// shows as an escape, as in the plan.
@@ -214,11 +217,13 @@ impl PlanReviewView {
                 theme.secondary,
             ));
         }
-        if let Some(reason) = self
-            .ui
-            .borrow()
-            .select(|ui| ui.turn.review_failure().map(sanitize_terminal_text))
-        {
+        let request = self.reviewed.as_ref().map(|last| last.request);
+        if let Some(reason) = request.and_then(|request| {
+            self.ui.borrow().select(|ui| {
+                let reason = ui.turn.review_failure(request);
+                reason.map(sanitize_terminal_text)
+            })
+        }) {
             for line in reason.lines() {
                 messages.extend(styled(line, width, theme.error_accent));
             }
@@ -319,23 +324,39 @@ impl PlanReviewView {
             theme: self.theme,
         };
         let agent = self.agent.borrow();
-        let markdown = agent
+        let (path, markdown) = agent
             .root()
             .and_then(|session| session.plan_review())
-            .map_or("", |plan| plan.markdown.as_str());
+            .map_or(("", ""), |plan| (&plan.path, &plan.markdown));
+        // Only here is a plan row certain to be drawn, so only here is the plan seen.
+        let last_seen = &mut self.last_seen;
         let rows = self.rows.get(key, |key| {
-            review_rows(markdown, colors(key.theme), key.width)
+            let rows_of = |text| review_rows(text, colors(key.theme), key.width);
+            let rows = rows_of(markdown);
+            let marked = match LastSeen::draw(last_seen, path, markdown) {
+                Some(before) => marks::changed(&rows_of(before), &rows, marks::deadline()),
+                None => vec![false; rows.len()],
+            };
+            rows.into_iter().zip(marked).collect()
         });
         let height = usize::from(area.height);
         self.page = height;
         self.scroll = self.scroll.min(rows.len().saturating_sub(height));
-        let shown: Vec<Line<'static>> = rows
+        let bar = colors(self.theme).diff_add;
+        let (shown, bars): (Vec<_>, Vec<_>) = rows
             .iter()
             .skip(self.scroll)
             .take(height)
-            .cloned()
-            .collect();
+            .map(|(row, marked)| {
+                let mark = if *marked { CHANGED } else { "" };
+                (row.clone(), Line::styled(mark, bar))
+            })
+            .unzip();
         let below = rows.len() - self.scroll - shown.len();
+        frame.render_widget(
+            Paragraph::new(bars),
+            Rect::new(area.x, area.y, 1, area.height),
+        );
         frame.render_widget(
             Paragraph::new(shown),
             Rect::new(area.x + 1, area.y, width, area.height),

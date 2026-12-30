@@ -8,7 +8,8 @@ use miso_core::types::{ApprovalNote, BuildContext, ItemId, NoteError, PlanDecisi
 use miso_ui_components::Memo;
 use miso_ui_components::theme::colors;
 use miso_ui_store::agent::{ItemState, ReviewKey};
-use miso_ui_store::ui::{active_theme, keymap};
+use miso_ui_store::turn::TurnAction;
+use miso_ui_store::ui::{UiAction, active_theme, keymap};
 use miso_ui_store::{AgentStore, Shared, UiStore};
 use ratatui::{Frame, layout::Rect, text::Line};
 use std::time::Instant;
@@ -18,6 +19,7 @@ use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers, MouseEventKind, NoUser
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::state::State;
 
+mod marks;
 mod render;
 
 /// Rows one Ctrl-arrow or wheel notch scrolls the plan.
@@ -84,7 +86,9 @@ pub struct PlanReviewView {
     clock: Clock,
     editor: TextEditor,
     theme: ThemeName,
-    rows: Memo<RowsKey, Vec<Line<'static>>>,
+    /// The plan's rows, each with whether it has a change mark.
+    rows: Memo<RowsKey, Vec<(Line<'static>, bool)>>,
+    last_seen: Option<marks::LastSeen>,
     highlight: Choice,
     /// The first plan row shown; each draw clamps it.
     scroll: usize,
@@ -104,6 +108,7 @@ impl PlanReviewView {
             clock,
             theme,
             rows: Memo::new(),
+            last_seen: None,
             highlight: Choice::Approve,
             scroll: 0,
             page: 0,
@@ -179,6 +184,11 @@ impl PlanReviewView {
     }
 
     fn decide(&mut self, key: ReviewKey, decision: PlanDecision) {
+        // A failure's reason is shown for this request alone.
+        if let Some(reviewed) = &self.reviewed {
+            let sent = TurnAction::ReviewSent(reviewed.request);
+            self.ui.borrow_mut().dispatch(UiAction::Turn(sent));
+        }
         self.agent.borrow_mut().decide_plan(key, decision);
     }
 

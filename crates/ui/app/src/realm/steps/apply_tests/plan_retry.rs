@@ -11,6 +11,14 @@ fn approve(context: BuildContext) -> PlanDecision {
     }
 }
 
+/// Why the last decision for the review now published failed, as that review shows it.
+fn reason(rig: &Rig) -> Option<String> {
+    let request = rig.agent.borrow().root()?.plan_review()?.tool_item_id;
+    rig.ui
+        .borrow()
+        .select(|ui| ui.turn.review_failure(request).map(str::to_owned))
+}
+
 fn failed_handoff() -> Rig {
     let mut rig = Rig::new();
     rig.publish(|s| {
@@ -30,6 +38,15 @@ fn failed_handoff() -> Rig {
         .unwrap();
         assert!(apply_certain_decider(s, |s| s.await_tool_response()));
     });
+    let request = rig
+        .agent
+        .borrow()
+        .root()
+        .unwrap()
+        .plan_review()
+        .unwrap()
+        .tool_item_id;
+    rig.dispatch(UiAction::Turn(TurnAction::ReviewSent(request)));
     let key = rig.agent.borrow().shown_plan_review().unwrap().0;
     rig.agent
         .borrow_mut()
@@ -39,7 +56,7 @@ fn failed_handoff() -> Rig {
         message: "startup failed".into(),
     });
     rig.observe();
-    assert_eq!(rig.notice().as_deref(), Some("startup failed"));
+    assert_eq!(reason(&rig).as_deref(), Some("startup failed"));
     rig
 }
 
@@ -55,7 +72,7 @@ fn plan_retry_clears_a_review_notice_and_no_other() {
         rig.sent.try_recv().unwrap();
         rig.answer(accepted_without_outcome());
         rig.observe();
-        assert_eq!(rig.notice(), None);
+        assert_eq!(reason(&rig), None);
     }
 
     let mut rig = failed_handoff();
@@ -80,7 +97,7 @@ fn accepting_a_replacement_review_clears_the_notice_of_the_one_it_replaced() {
         review.review_id = Uuid::new_v4();
         apply_decider(s, |s| s.request_plan_review(review)).unwrap();
     });
-    assert_eq!(rig.notice().as_deref(), Some("startup failed"));
+    assert_eq!(reason(&rig).as_deref(), Some("startup failed"));
 
     let key = rig.agent.borrow().shown_plan_review().unwrap().0;
     rig.agent
@@ -89,5 +106,5 @@ fn accepting_a_replacement_review_clears_the_notice_of_the_one_it_replaced() {
     rig.sent.try_recv().unwrap();
     rig.answer(accepted_without_outcome());
     rig.observe();
-    assert_eq!(rig.notice(), None);
+    assert_eq!(reason(&rig), None);
 }

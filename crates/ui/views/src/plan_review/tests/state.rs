@@ -86,6 +86,19 @@ fn the_reason_stays_on_a_replacement_review_until_a_decision_is_accepted() {
 }
 
 #[test]
+fn the_reason_does_not_follow_to_another_request() {
+    let mut rig = Rig::ready();
+    rig.press(Key::Enter);
+    rig.sent();
+    rig.fail("startup failed");
+    rig.request_again(PATH, &plan(3));
+    let screen = rig.draw();
+    assert!(!shows(&screen, "startup failed"), "{screen:#?}");
+    let notice = rig.ui.borrow().select(|ui| ui.turn.notice());
+    assert_eq!(notice, None, "nor outside the review");
+}
+
+#[test]
 fn another_notice_is_not_the_review_reason() {
     let mut rig = Rig::new();
     rig.ui
