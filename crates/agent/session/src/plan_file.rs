@@ -50,7 +50,7 @@ impl PlanFile {
         if bytes > Self::MAX_BYTES as u64 {
             return Err(io::Error::new(
                 io::ErrorKind::FileTooLarge,
-                "Plan exceeds 1 MiB. Shorten it on disk or write a shorter one.",
+                "Plan exceeds 1 MiB. Shorten it.",
             ));
         }
         Ok(())

@@ -9,7 +9,7 @@ use super::{Accumulation, RestoredUserTurn, Session, ToolItemStatus, UserTurnSta
 use crate::tool::ToolResult;
 
 impl Session {
-    /// Returns every Submitting user turn to Ready, or to Recorded when it is never restored:
+    /// Returns every Submitting user turn to Ready, or to Recorded for a User Shell Call:
     /// its send never completed.
     pub fn recover_submitting_user_turns(&self) -> Decided<()> {
         let events = self

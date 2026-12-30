@@ -59,21 +59,33 @@ async fn a_refresh_that_cannot_read_the_file_keeps_the_review() {
     } = plan_review_run(true, false);
     let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
     let review = session.plan_review().unwrap();
-    std::fs::remove_file(&review.path).unwrap();
     let refresh = || decide(session.id(), review.review_id, PlanDecision::Refresh);
+    let path = std::path::Path::new(&review.path);
+    let too_large = vec![b'x'; miso_session::PlanFile::MAX_BYTES + 1];
 
-    let Reply::Failed { message } = commands.request(refresh()).await.unwrap() else {
-        panic!("a missing draft refreshed");
-    };
-    assert!(
-        message.starts_with("Could not read the plan: No such file"),
-        "{message}"
-    );
-    // The reason is for the person, so it names no tool action.
-    assert!(!message.contains("write"), "{message}");
-    assert_eq!(attached_now().plan_review(), Some(review));
-    assert_eq!(attached_now().live().mode(), "plan");
-    assert_eq!(attached_now().active_plan(), session.active_plan());
+    for (content, reason) in [
+        (None, "No such file"),
+        (Some(too_large), "Plan exceeds 1 MiB. Shorten it."),
+        (Some(vec![0xff]), "invalid utf-8"),
+    ] {
+        match content {
+            Some(content) => std::fs::write(path, content).unwrap(),
+            None => std::fs::remove_file(path).unwrap(),
+        }
+
+        let Reply::Failed { message } = commands.request(refresh()).await.unwrap() else {
+            panic!("an unreadable draft refreshed: {reason}");
+        };
+        assert!(
+            message.starts_with(&format!("Could not read the plan: {reason}")),
+            "{message}"
+        );
+        // The reason is for the person, so it names no tool action.
+        assert!(!message.contains("write"), "{message}");
+        assert_eq!(attached_now().plan_review(), Some(review));
+        assert_eq!(attached_now().live().mode(), "plan");
+        assert_eq!(attached_now().active_plan(), session.active_plan());
+    }
 
     std::fs::write(&review.path, "restored").unwrap();
     let reply = commands.request(refresh()).await.unwrap();
