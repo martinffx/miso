@@ -6,12 +6,13 @@ use crate::file_reference::{FileReference, rank_file_references};
 use crate::slash::catalog::command_catalog;
 use crate::slash::{PickerItem, PickerState};
 use crate::submit::send_submission;
+use miso_core::command::registry::{SlashCommandId, lookup};
 use miso_core::definitions::AgentCatalog;
 use miso_core::file_path::is_agent_reference;
 use miso_core::input_limits::input_fits;
 use miso_ui_store::agent::SubmissionSource;
 use miso_ui_store::composer::CursorPlacement;
-use miso_ui_store::ui::PickerKind;
+use miso_ui_store::ui::{PickerKind, UiAction};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -23,7 +24,7 @@ pub(super) enum Preview {
     Selection,
 }
 
-/// What Enter does in the Command Picker. Built-ins take no arguments, so they run at once;
+/// What Enter does in the Command Picker. A built-in row runs at once, with no arguments;
 /// Skills and unmatched queries become editable Composer text.
 pub(super) enum Choice {
     RunBuiltin(String),
@@ -348,6 +349,17 @@ impl Picker {
             picker.preview = Preview::Query;
         }
         self.write(format!("/{query}"));
+        // What follows `/plan` is the task, not a query: the picker goes and the text stays.
+        // `close` would put the earlier draft back over it.
+        if query
+            .split_once(char::is_whitespace)
+            .is_some_and(|(name, _)| {
+                lookup(name).is_some_and(|command| command.id == SlashCommandId::Plan)
+            })
+        {
+            self.open = None;
+            self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
+        }
     }
 
     /// The query is what was typed between the `@` and the cursor, without its line breaks

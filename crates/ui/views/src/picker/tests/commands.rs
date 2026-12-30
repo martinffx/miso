@@ -391,3 +391,76 @@ fn a_name_ranks_before_a_row_that_only_mentions_it() {
     let (mode, model) = (rows.find("/mode"), rows.find("/model"));
     assert!(mode < model && model.is_some(), "{rows}");
 }
+
+/// The user types `text` at the cursor, one character at a time.
+fn types(fixture: &mut Fixture, text: &str) {
+    for ch in text.chars() {
+        let cursor = fixture.cursor();
+        let mut draft: Vec<char> = fixture.draft().chars().collect();
+        draft.insert(cursor, ch);
+        fixture.edits(&draft.iter().collect::<String>(), cursor + 1);
+    }
+}
+
+#[test]
+fn a_space_after_plan_closes_the_picker_and_keeps_the_text() {
+    let mut fixture = fixture();
+    fixture.opens_after("/");
+    types(&mut fixture, "plan");
+    assert!(fixture.is_open(), "the name alone still browses");
+
+    types(&mut fixture, " ");
+
+    assert!(!fixture.is_open());
+    assert_eq!(fixture.draft(), "/plan ");
+    assert_eq!(fixture.cursor(), 6);
+    assert!(fixture.sent.try_recv().is_err(), "nothing is sent");
+
+    fixture.edits("/plan", 5);
+    assert!(!fixture.is_open(), "deleting the space does not reopen it");
+}
+
+#[test]
+fn a_space_after_plan_keeps_the_draft_that_followed_the_command() {
+    let mut fixture = fixture();
+    fixture.opens_after("/foo");
+
+    types(&mut fixture, "plan ");
+
+    assert!(!fixture.is_open());
+    assert_eq!(fixture.draft(), "/plan foo");
+    assert_eq!(fixture.cursor(), 6);
+}
+
+#[test]
+fn a_space_after_plan_over_another_previewed_row_writes_plan_and_closes() {
+    let mut fixture = fixture();
+    let skills =
+        miso_ui_store::test_support::skill_catalog(fixture._root.path(), &[("planner", "")]);
+    fixture
+        .picker
+        .reload(Arc::new(skills), Default::default(), Arc::default());
+    fixture.opens_after("/");
+    types(&mut fixture, "plan");
+    fixture.forwards(PickerKey::Next);
+    assert_eq!(fixture.draft(), "/planner ");
+
+    types(&mut fixture, " ");
+
+    assert!(!fixture.is_open());
+    assert_eq!(fixture.draft(), "/plan ");
+    assert_eq!(fixture.cursor(), 6);
+}
+
+#[test]
+fn a_space_after_another_name_keeps_the_picker_open() {
+    for typed in ["planner x", "review x", "zzz x"] {
+        let mut fixture = fixture();
+        fixture.opens_after("/");
+
+        types(&mut fixture, typed);
+
+        assert!(fixture.is_open(), "{typed}");
+        assert_eq!(fixture.draft(), format!("/{typed}"));
+    }
+}

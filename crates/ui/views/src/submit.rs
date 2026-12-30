@@ -78,10 +78,11 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
 /// Sends `text` to the Agent unchanged and records the submission as awaiting its answer. The
 /// Agent owns what the text means and whether it is acceptable (blank, oversized, blocked
 /// Skill). A pure-UI built-in opens its picker or panel at once and submits nothing: the draft
-/// settles as an accepted one would. `/plan <task>` switches to Plan Mode and submits the task. A submission already awaiting, or an approval or question
-/// on screen, does neither; a new one supersedes an earlier interruption or error and the
-/// notice (a pure-UI built-in dismisses an Agent error until a new one arrives); with the Agent gone, `/quit` is the one built-in that needs no Agent. True when it
-/// was sent or opened.
+/// settles as an accepted one would. `/plan <task>` switches to Plan Mode and submits the task.
+/// A submission already awaiting, or an approval or question on screen, does neither; a new one
+/// supersedes an earlier interruption or error and the notice (a pure-UI built-in dismisses an
+/// Agent error until a new one arrives); with the Agent gone, `/quit` is the one built-in that
+/// needs no Agent. True when it was sent or opened.
 pub fn send_submission(
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
