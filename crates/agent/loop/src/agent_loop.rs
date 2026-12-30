@@ -49,7 +49,7 @@ use miso_session::LiveSession;
 use miso_tools::Reviews;
 use miso_tools::{Scheduler, ToolRegistry};
 use prompt_decisions::{answer, decide, recheck, refuse_reply};
-use provider_call::{CallEvent, CallStage, ProviderCall};
+use provider_call::{CallEvent, CallStage, ProviderCall, publish_pause};
 pub(crate) use review_outcomes::{AutoApproval, ChildAutoApproval, initial_auto_approval};
 pub use root_close::RootClose;
 #[cfg(test)]
@@ -440,6 +440,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
     // provider is told the Session ended only once nothing of its calls is left: a stream, a
     // startup, reviews.
     state.call.stop();
+    publish_pause(&mut live, None);
     state.reviews.stop().await;
     state.choice.end_session(live.session().id());
     // Settle the request the loop was serving when it stopped, so its id is answered rather than
@@ -517,6 +518,10 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         }
         let env = state.env.clone();
         live.finish_request();
+        // However a call ended (a Cancel, Send Now), no call is left to wait.
+        if state.call.stage() == CallStage::Idle {
+            publish_pause(live, None);
+        }
         // While the provider opens its stream the loop only serves events: the signals, the
         // launch refresh and the start latch below were decided before it began.
         if !matches!(state.call.stage(), CallStage::Starting { .. }) {

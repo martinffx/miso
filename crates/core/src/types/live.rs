@@ -5,6 +5,7 @@ use crate::config::{ConfigState, McpProblem, ProjectServerSummary, ProjectServer
 use crate::identity::{Same, same_map, same_vec, same_vec_by};
 use crate::mcp_permissions::ServerName;
 use crate::protocol::{AgentError, PreparationFailure, SubmissionId};
+use crate::provider::types::ProviderPause;
 use crate::tool::context::ToolProgress;
 use crate::types::{DelegationMetadata, ItemId, RunOutcome, Session, TurnId, TurnOutput};
 use std::sync::Arc;
@@ -30,6 +31,9 @@ pub enum LiveChange {
     /// The Turn Output tally, set whole. The Agent never emits it during a turn (every Replica
     /// folds the tally itself); a Snapshot carries it so a late follower starts from the tally.
     TurnOutput(TurnOutput),
+    /// The Provider Pause the call in progress is waiting out; `None` once it is over. A
+    /// Snapshot's `live` never holds it, since an older Client could not read that.
+    ProviderPause(Option<ProviderPause>),
     /// What the root's MCP servers are doing, set whole. Root only; a new Session keeps it.
     Mcp(Arc<McpState>),
     /// The root's `.mcp.json` and the answer for it; `None` when it has none to show, such as a
@@ -117,6 +121,7 @@ impl LiveState {
                 failures,
             } => self.set_preparation_failures(*submission_id, failures.clone()),
             LiveChange::TurnOutput(tally) => self.turn_output = *tally,
+            LiveChange::ProviderPause(pause) => self.provider_pause = *pause,
             LiveChange::Mcp(state) => self.set_mcp(state.clone()),
             LiveChange::ProjectServers(summary) => self.set_project_servers(summary.clone()),
             // The child's own feed and the root's `children` carry these; see the variants.
@@ -144,6 +149,8 @@ pub struct LiveState {
     children: imbl::Vector<(Uuid, Session)>,
     /// The streaming turn's output tally, folded from deltas and usage events on every Replica.
     turn_output: TurnOutput,
+    /// The wait of the call in progress, if a Provider Pause holds it.
+    provider_pause: Option<ProviderPause>,
     /// The root's MCP servers; none until a root with servers or configuration problems publishes
     /// them, and a new Session keeps it.
     mcp: Option<Arc<McpState>>,
@@ -163,6 +170,7 @@ impl Same for LiveState {
             config,
             children,
             turn_output,
+            provider_pause,
             mcp,
             project_servers,
         } = self;
@@ -174,6 +182,7 @@ impl Same for LiveState {
             config: other_config,
             children: other_children,
             turn_output: other_turn_output,
+            provider_pause: other_provider_pause,
             mcp: other_mcp,
             project_servers: other_project_servers,
         } = other;
@@ -191,6 +200,7 @@ impl Same for LiveState {
             && mcp.same(other_mcp)
             && project_servers == other_project_servers
             && turn_output == other_turn_output
+            && provider_pause == other_provider_pause
             && same_vec_by(children, other_children, |(id, a), (other_id, b)| {
                 id == other_id && a.same(b)
             })
@@ -247,6 +257,10 @@ impl LiveState {
 
     pub fn turn_output(&self) -> &TurnOutput {
         &self.turn_output
+    }
+
+    pub fn provider_pause(&self) -> Option<ProviderPause> {
+        self.provider_pause
     }
 
     pub fn start_turn_output(&mut self, turn_id: TurnId) {
