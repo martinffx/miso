@@ -361,7 +361,7 @@
             "draw_on in markdown/streaming.rs",
             "The model receives the raw Markdown, so the user must see all of it"
           ],
-          "description": "Expose a public function that turns Markdown, a theme and a width into wrapped rows over draw_on, and the same mode as logical lines for the Transcript. In this mode a block is drawn as its source when it holds anything the renderer drops: comments, fence info strings, image URLs, link titles, hidden link definitions, extra table cells or control characters written as entities. Control, zero-width and direction characters show as escapes.",
+          "description": "Expose a public function that turns Markdown, a theme and a width into wrapped rows over draw_on, and the same mode as logical lines for the Transcript. In this mode a block is drawn as its source when it holds anything the renderer drops: comments, fence info strings, image URLs, link titles, hidden link definitions, extra table cells or control characters written as entities. Control, zero-width and direction characters show as escapes, except a tab, the CR of a CRLF, and one U+FE0F after an emoji or in a keycap.",
           "files": {
             "reuse": [
               "crates/ui/components/src/projection/logical.rs"

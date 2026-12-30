@@ -143,7 +143,7 @@ Enter on either Approve choice sends the typed text as the approval's note, in t
 
 The layout gives a Plan Review the whole frame, with every other band at zero rows. The Transcript keeps its scroll position. In a terminal too short for everything, the choices win and the plan keeps at least one row. The existing one-second held-key delay (`HELD_KEY_DWELL`) covers Enter, digits and Shift+Tab.
 
-Control characters in the plan stay visible instead of being removed, as `visible` in `plan_review.rs` does today, so nothing in the approved text is hidden.
+Characters in the plan that draw nothing or move what follows, such as control, zero-width and direction characters, show as escapes such as `\u{200B}`, so no text the model receives goes unseen. Three ordinary cases don't: a tab draws as spaces to the next 4-column stop, CRLF as a line end, and an emoji or keycap without its single U+FE0F. Backslashes aren't doubled, so a typed `\u{200B}` looks like a real one; either way the code is on screen.
 
 Ctrl+↑/↓ scroll and Ctrl+G edits. While the review is shown, Ctrl+G belongs to it, even if the user's keymap binds it.
 
