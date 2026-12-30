@@ -221,7 +221,8 @@ impl UsageContext {
         }
     }
 
-    fn refresh(&mut self, width: u16, theme: &UiTheme) {
+    /// Returns whether the selected Session has a breakdown for the reported usage.
+    fn refresh(&mut self, width: u16, theme: &UiTheme) -> bool {
         let agent = self.agent.borrow();
         let state = agent.state();
         let mut usage = SessionUsage::default();
@@ -288,6 +289,9 @@ impl UsageContext {
                 }
             }
         }
+        let has_details = breakdown
+            .as_ref()
+            .is_some_and(|b| Some(b.fill) == usage.last_call);
         let props = Props {
             tab: self.visit.tab,
             usage,
@@ -297,6 +301,7 @@ impl UsageContext {
             width,
         };
         self.rows.get(props, Props::rows);
+        has_details
     }
 
     fn page(&self) -> Page<'_> {
@@ -306,10 +311,38 @@ impl UsageContext {
         }
     }
 
+    fn max_offset(&self) -> usize {
+        self.page().len().saturating_sub(self.body.height.into())
+    }
+
     fn scroll(&mut self, delta: isize) {
-        let end = self.page().len().saturating_sub(self.body.height.into());
+        let end = self.max_offset();
         let offset = self.visit.offset();
         *offset = offset.saturating_add_signed(delta).min(end);
+    }
+
+    fn visible_offset(&mut self, follow: bool, has_details: bool) -> usize {
+        if self.visit.tab == UsageTab::Context {
+            match self.page().find(&self.visit.focus) {
+                Some(index) if follow => {
+                    let last = usize::from(self.body.height.saturating_sub(1));
+                    self.visit.context_offset = self
+                        .visit
+                        .context_offset
+                        .clamp(index.saturating_sub(last), index);
+                }
+                // Usage and its live detail can land in separate frames. Show only the
+                // new summary while retaining the user's place in the expanded tree.
+                None if !has_details && matches!(self.visit.focus, Target::Detail(_)) => return 0,
+                None => {
+                    self.visit.focus = Target::Selector;
+                    self.visit.context_offset = 0;
+                }
+                _ => {}
+            }
+        }
+        self.scroll(0);
+        *self.visit.offset()
     }
 
     fn navigate(&mut self, down: bool) {
@@ -319,7 +352,7 @@ impl UsageContext {
         }
         let page = self.page();
         let current = page.find(&self.visit.focus).unwrap_or(0);
-        let top = self.visit.context_offset;
+        let top = self.visit.context_offset.min(self.max_offset());
         let height = usize::from(self.body.height);
         let bottom = top + height.saturating_sub(1);
         let next = if current < top || current > bottom {
@@ -410,7 +443,8 @@ impl UsageContext {
                 if self.visit.tab == UsageTab::Context
                     && self.body.contains((mouse.column, mouse.row).into()) =>
             {
-                let idx = self.visit.context_offset + usize::from(mouse.row - self.body.y);
+                let idx = self.visit.context_offset.min(self.max_offset())
+                    + usize::from(mouse.row - self.body.y);
                 if let Some(target) = self.page().target(idx).cloned() {
                     self.visit.activate(target);
                 }
@@ -443,27 +477,18 @@ impl Component for UsageContext {
         frame.render_widget(tabs, area);
         let height = area.height.saturating_sub(2);
         let body_changed = self.body.width != area.width || self.body.height != height;
+        // Follow a visible row as it moves. Keep a deliberate scroll across tab switches.
+        let top = self.visit.context_offset;
+        let follow = body_changed
+            || (active == UsageTab::Context
+                && !self.selector.is_empty()
+                && self
+                    .page()
+                    .find(&self.visit.focus)
+                    .is_none_or(|index| (top..top + usize::from(height)).contains(&index)));
         self.body = Rect::new(area.x, area.y.saturating_add(1), area.width, height);
-        self.refresh(self.body.width, &theme);
-        let page = self.page();
-        if self.visit.tab == UsageTab::Context {
-            match page.find(&self.visit.focus) {
-                Some(index) if body_changed => {
-                    let last = usize::from(height.saturating_sub(1));
-                    self.visit.context_offset = self
-                        .visit
-                        .context_offset
-                        .clamp(index.saturating_sub(last), index);
-                }
-                None => {
-                    self.visit.focus = Target::Selector;
-                    self.visit.context_offset = 0;
-                }
-                _ => {}
-            }
-        }
-        self.scroll(0);
-        let offset = *self.visit.offset();
+        let has_details = self.refresh(self.body.width, &theme);
+        let offset = self.visible_offset(follow, has_details);
         let page = self.page();
         for (i, row) in page
             .selector
