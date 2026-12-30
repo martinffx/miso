@@ -39,3 +39,16 @@
 - **Answer:** it closes, as it does for every other prompt. An earlier commit on this branch kept it open.
 - **Why:** nothing asked for it, and a Mode picker opened in Plan Mode came back after approval with Plan still highlighted, so one more Enter would undo the approval.
 - **Source:** `feat/planning`, batch 2 review
+
+## T14: a typed `/plan <task>` stays in the Command Picker
+
+- **Answer:** the picker closes, keeping the text, once whitespace follows `/plan`. It doesn't reopen when the space is deleted. Skills and other commands are unchanged.
+- **Why:** US-1 submits the typed task. With the picker open, the first Enter didn't send it, and it replaced the task with a Skill when the text appeared in that Skill's description. `@`, paste and Shift+Enter did nothing.
+- **Cost:** Esc after the space no longer restores the earlier draft. It acts as it does on any draft.
+- **Source:** `feat/planning`, after T14
+
+## T14: a task that is itself a command
+
+- **Answer:** `/plan /clear` is refused with a reason, and the Mode doesn't change.
+- **Why:** the Agent would run the command instead of reading it as a task, and `/clear` would drop the Session.
+- **Source:** `feat/planning`, T14

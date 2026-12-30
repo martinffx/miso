@@ -70,8 +70,9 @@ pub enum Reply {
     },
     /// The request changed nothing.
     Rejected { reason: Rejection },
-    /// The request took effect in memory but its batch could not be appended to the Session Log.
-    /// A refused request is `Rejected` even then.
+    /// The request took effect in memory but its batch could not be appended to the Session Log,
+    /// or it was not done, for the reason in `message`. A request refused by a rule is `Rejected`
+    /// even if the append fails.
     Failed { message: String },
 }
 

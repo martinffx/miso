@@ -60,7 +60,7 @@ The pure function that lays out the Views for the Screen and draws them: it meas
 _Avoid_: Layout manager, root component.
 
 **Screen**:
-What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's Transcript, the permissions panel or the Usage and Context Panel) with at most one prompt band. The Composer has the keys over the root layout and over a Viewed Agent's Transcript alike, unless the Agent List has asked for them (List Focus) or the Transcript is in Select Mode or Find. A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), then the Config Prompt when it is open, then the Trust Prompt, then the Project Servers Prompt.
+What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's Transcript, the permissions panel or the Usage and Context Panel) with at most one prompt band. The Composer has the keys over the root layout and over a Viewed Agent's Transcript alike, unless the Agent List has asked for them (List Focus) or the Transcript is in Select Mode or Find. A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. A Plan Review takes the whole frame, over any base. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question or Plan Review), then the Config Prompt when it is open, then the Trust Prompt, then the Project Servers Prompt.
 _Avoid_: Page, mode.
 
 **Viewed Agent**:
@@ -99,7 +99,7 @@ _Avoid_: Inspector, Agent Inspector, transcript view.
 How much of the Agent's work Miso shows. Quiet summarises Work Groups, normal shows the thoughts and tool headers, and verbose shows each call's input and output too. Normal is the default.
 
 **Work Group**:
-Consecutive thoughts and tool calls in one Assistant Turn. Quiet summarises thoughts and calls separately, with the thinking time for thoughts and the count and any failed, denied, cancelled or interrupted calls for tools. An answer or an answered question ends the group.
+Consecutive thoughts and tool calls in one Assistant Turn. Quiet summarises thoughts and calls separately, with the thinking time for thoughts and the count and any failed, denied, cancelled or interrupted calls for tools. An answer, an answered question or an Approved Plan ends the group.
 
 **Follow Control**:
 The row under the Transcript in Fullscreen Mode. It is blank while the view follows, and on a held view offers the way back to the latest output, saying so once new output has arrived.
@@ -213,8 +213,12 @@ The panel that replaces the Composer while it is shown and shows a Waiting Sessi
 _Avoid_: Approval surface, approval overlay, approval page.
 
 **Plan Review View**:
-The panel that replaces the Composer for a [Plan Review](../agent/CONTEXT.md). It shows the path and scrollable draft and offers Build here, Build with clean context and Send feedback. Esc dismisses the review.
-_Avoid_: Permission Prompt, Question Prompt.
+The View that takes the whole frame for a [Plan Review](../agent/CONTEXT.md). It shows the plan rendered, with its Change Marks and nothing the model receives left out, above the choices Approve, Approve and clear context, and Revise. The Approval Note is typed in place of the Revise label, and an Approve choice sends it too. It can open the plan in the user's editor. It has the keys while shown and closes any open picker; the Composer keeps its draft and the Transcript its Position. Esc or Ctrl-C dismisses the review.
+_Avoid_: Permission Prompt, Question Prompt, plan panel.
+
+**Change Mark**:
+The bar beside a line of the Plan Review View that is new or changed since the version of that plan this terminal last showed. Removed text has none.
+_Avoid_: Diff.
 
 **Question Prompt**:
 The panel in the same place, replacing the Composer the same way, that shows one tab per question of an asked `question` call, with the model's options plus "None of the above" and an optional note that opens under its option. Pressing an option's number answers that question at once. It shows a Waiting Session's questions only once none of its calls await approval. Answers stay local and can be revised until every question has one; then one reply is sent. Esc declines the whole call. A refused reply reopens the prompt with the error and keeps the answers.
@@ -261,7 +265,7 @@ The branch and diff stat read by one background probe, refreshed at startup, whe
 _Avoid_: Git status, live git state.
 
 **Exit Confirmation**:
-The 1.5 second window after a first press of the cancel key with an empty Composer, on an idle turn or on one whose cancel has not landed yet, during which the Mode Line reads `Press ctrl+c again to exit`, naming the key bound to cancel (Ctrl-C by default; with it unbound the window shows no prompt), and a second press of that key quits. Only the cancel key opens or confirms it, never Esc, and it does not open while a question, a Subagent's approval or a Shell Draft is on screen; it does open, on a repeat of the cancel key, while a root approval's cancel has not landed. Editing the Composer or submitting closes it; the key bound to cycling the Mode does not.
+The 1.5 second window after a first press of the cancel key with an empty Composer, on an idle turn or on one whose cancel has not landed yet, during which the Mode Line reads `Press ctrl+c again to exit`, naming the key bound to cancel (Ctrl-C by default; with it unbound the window shows no prompt), and a second press of that key quits. Only the cancel key opens or confirms it, never Esc, and it does not open while a question, a Plan Review, a Subagent's approval or a Shell Draft is on screen; it does open, on a repeat of the cancel key, while a root approval's cancel has not landed. Editing the Composer or submitting closes it; the key bound to cycling the Mode does not.
 _Avoid_: Double-press timer.
 
 **Content Block**:
@@ -273,7 +277,7 @@ The UI projection-only content block rendered inside an ItemCard or AnswerBlock,
 _Avoid_: Agent Content Block when the UI-derived form matters.
 
 **Slash Command**:
-Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/theme`, `/mode`, `/agents`, `/usage`, `/context`, `/permissions`, `/auto`, `/yolo`, `/mcp`, a bare `/`, `/reload`, `/restart`, which stops the Daemon so the Client starts one from its own build, and `/exit`, which stops the Daemon and quits) itself and submits only text the Agent acts on (`/model`, `/clear`, `/config`, `/quit`, a Skill). `/reload` re-reads `miso.toml` (including `[providers]` and URL overrides), Modes, instruction files, skills and agent definitions for the Client and every live root, showing `Reloaded` or an error notice and keeping the old inputs when either read fails. A built-in creates no User Turn.
+Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/theme`, `/mode`, `/plan`, `/agents`, `/usage`, `/context`, `/permissions`, `/auto`, `/yolo`, `/mcp`, a bare `/`, `/reload`, `/restart`, which stops the Daemon so the Client starts one from its own build, and `/exit`, which stops the Daemon and quits) itself and submits only text the Agent acts on (`/model`, `/clear`, `/config`, `/quit`, a Skill). `/reload` re-reads `miso.toml` (including `[providers]` and URL overrides), Modes, instruction files, skills and agent definitions for the Client and every live root, showing `Reloaded` or an error notice and keeping the old inputs when either read fails. A built-in creates no User Turn, except that `/plan <task>` submits its task.
 _Avoid_: UI control, session history, prompt text.
 
 **Command Registry**:
@@ -293,7 +297,7 @@ A transient surface, hosted by the Picker, that takes the Composer's place and o
 _Avoid_: Overlay.
 
 **Command Picker**:
-The Composer Picker that lists available Slash Commands. Enter on a built-in runs it at once and leaves the draft alone, in the Client for a pure-UI built-in and by submitting it otherwise; Enter on a Skill inserts `/name ` for arguments; a typed query keeps the matching rows ranked by name: an exact name, then names that start with it, then the rest; an unmatched query is inserted as editable text. Backspace on an empty query dismisses it and restores the draft.
+The Composer Picker that lists available Slash Commands. Enter on a built-in runs it at once and leaves the draft alone, in the Client for a pure-UI built-in and by submitting it otherwise; Enter on a Skill inserts `/name ` for arguments; a typed query keeps the matching rows ranked by name: an exact name, then names that start with it, then the rest; an unmatched query is inserted as editable text. Backspace on an empty query dismisses it and restores the draft. A space after `/plan` dismisses it and keeps the text, so the task is ordinary Composer text.
 _Avoid_: Persistent menu, transcript view.
 
 **Help Menu**:
@@ -338,7 +342,7 @@ _Avoid_: Persistent settings screen, Agent control.
 - Esc in a child's view, with no Shell Draft open and no prompt shown, returns to the root with its own draft; in Fullscreen Mode a held view takes that Esc first. Ctrl-C clears a draft there first, then stops the Viewed Agent only, and never arms the Exit Confirmation there; a first Esc or Ctrl-C only closes an open Shell Draft.
 - PgUp, or the wheel in Fullscreen Mode, holds the Transcript at the same text through new output and a resize (in a table, the same row). A held view usually follows again as soon as the end comes into view. Opening detail with a click or leaving a held view with Enter in Find keeps it held even when the whole Transcript fits. The Follow Control offers the way back even there. Closing detail at the bottom resumes following. So do Esc, a click on the Follow Control, scrolling down to the end (PgDn or the wheel, even when already there) and sending a message. Once scrolled elsewhere the view is an ordinary held view. A Subagent's view opens at its latest output. Main keeps its place while one is viewed.
 - Ctrl-O switches between quiet and normal when Fullscreen Mode starts in quiet. Otherwise it switches between normal and verbose.
-- In Fullscreen Mode the wheel and a click reach the Transcript whoever has the keys, a prompt included, but not under a Modal or the permissions panel.
+- In Fullscreen Mode the wheel and a click reach the Transcript whoever has the keys, a prompt included, but not under a Modal, the permissions panel or a prompt that fills the frame.
 - A click anywhere on a header marked `▸` opens it. The header stays above the indented detail and shows `▾`. A click on the same header closes it.
 - In quiet, the thinking time and tool count open and close independently. The open tool list shows one header per call, including repeats. Only the closed count lists failures separately. Folding the list preserves each call's open or closed state.
 - In quiet and normal, a click on a tool header with an arrow toggles that call's detail. In normal, a folded run opens together and any header in the open run closes it. Opening detail holds the view at the clicked row. A double click toggles detail once and selects a word. A drag only selects.

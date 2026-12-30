@@ -149,8 +149,8 @@ pub(super) fn settled(
                 | UserTurnStatus::Materializing
                 | UserTurnStatus::Ready
                 | UserTurnStatus::Submitting => return false,
-                // A Recorded one is a User Shell Call that ran, which starts a call only when the
-                // loop says so.
+                // A Recorded one, a User Shell Call or an unsent approved plan, starts a call only
+                // when the loop says so.
                 UserTurnStatus::Done | UserTurnStatus::Recorded => {}
             },
             Turn::Assistant(assistant) => match assistant.status() {
