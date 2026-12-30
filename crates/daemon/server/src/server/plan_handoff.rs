@@ -1,5 +1,5 @@
 //! Keep the original attachment through verification and destination acceptance.
-//! The Agent sends the verified instruction only to the winning request.
+//! The Agent sends the verified plan only to the winning request.
 use super::{Attached, Command, Reply, ReplySender, RequestId, Uuid};
 
 pub(super) async fn build(
@@ -24,7 +24,7 @@ pub(super) async fn build(
     if attached.send(command).is_err() {
         return failed();
     }
-    let Some((instruction, confirm)) = approved.recv().await else {
+    let Some((start, confirm)) = approved.recv().await else {
         return settled.await.unwrap_or_else(|_| failed());
     };
     let fresh = match attached.fresh().await {
@@ -44,7 +44,7 @@ pub(super) async fn build(
     };
     // A dropped StartPlan drops its reply, waking the original Agent to fail the request.
     let (reply, result) = ReplySender::channel();
-    let _ = fresh.send(Command::StartPlan { instruction, reply });
+    let _ = fresh.send(Command::StartPlan { start, reply });
     // Destination acceptance commits the move. A later source log failure
     // remains visible on the planning Session and must not invite a second build.
     let outcome = result.await.unwrap_or_else(|_| failed());

@@ -14,6 +14,7 @@ fn session_with(content: &str, piped: Option<&str>) -> Session {
             content: content.into(),
             skill_request: None,
             piped: piped.map(|text| PipedText::parse(text).unwrap()),
+            plan: None,
         })
     })
     .unwrap();

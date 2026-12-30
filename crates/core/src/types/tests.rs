@@ -2,6 +2,7 @@ use super::tool_item::{ToolItemLifecycle, ToolPreparation};
 use super::*;
 use chrono::Duration;
 
+mod approved_plan;
 mod asked_questions;
 mod assistant_turn_deciders;
 mod assistant_turns;

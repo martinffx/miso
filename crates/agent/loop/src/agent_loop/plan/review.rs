@@ -1,4 +1,5 @@
 use super::*;
+use crate::command::BuildStart;
 use miso_core::types::event::Rejection;
 use miso_core::types::{ApprovedPlan, BuildContext, PlanDecision, PlanReview};
 use uuid::Uuid;
@@ -36,7 +37,7 @@ pub(in crate::agent_loop) enum Response {
     Stop,
     /// Neither resume nor stop: the loop has nothing to do.
     Wait,
-    Fresh(String),
+    Fresh(Box<BuildStart>),
 }
 
 pub(in crate::agent_loop) fn answer<P>(
@@ -88,7 +89,11 @@ pub(in crate::agent_loop) fn answer<P>(
                 note,
             };
             if context == BuildContext::Clear {
-                return Ok(Response::Fresh(approved.instruction()));
+                return Ok(Response::Fresh(Box::new(BuildStart {
+                    plan: approved,
+                    yolo: live.session().yolo(),
+                    auto_approval: live.session().auto_approval(),
+                })));
             }
             if choice.set_mode("code", live) != Change::Applied {
                 return Ok(Response::Wait);

@@ -64,7 +64,15 @@ async fn plan_destination_refuses_a_broken_log_before_inference() {
     let (reply, result) = miso_core::protocol::ReplySender::channel();
     commands
         .send_command(crate::command::Command::StartPlan {
-            instruction: "build the plan".into(),
+            start: Box::new(crate::command::BuildStart {
+                plan: ApprovedPlan {
+                    path: "/plans/draft.md".into(),
+                    markdown: "build the plan".into(),
+                    note: None,
+                },
+                yolo: false,
+                auto_approval: false,
+            }),
             reply,
         })
         .unwrap();
@@ -117,8 +125,8 @@ async fn plan_fresh_acceptance_ends_review_even_when_source_logging_fails() {
             note: None,
         })
         .unwrap();
-    let (instruction, confirm) = approved.recv().await.unwrap();
-    assert!(instruction.ends_with("changed draft"));
+    let (start, confirm) = approved.recv().await.unwrap();
+    assert_eq!(start.plan.markdown, "changed draft");
     confirm.send(Reply::Accepted {
         seqs: 1..=1,
         outcome: Some(Outcome::UserTurn),

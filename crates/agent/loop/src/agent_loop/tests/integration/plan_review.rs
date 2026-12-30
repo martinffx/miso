@@ -80,7 +80,9 @@ fn plan_review_scripted(
     let dir = tempfile::tempdir().unwrap();
     let store = store_at(dir.path());
     let (mut live, _) = start_runtime(store, StartupSessionMode::New);
-    let state = ConfigState::for_test(Default::default(), &dir.path().join("miso.toml"));
+    let mut state = ConfigState::for_test(Default::default(), &dir.path().join("miso.toml"));
+    let saved = Arc::make_mut(&mut state.saved);
+    saved.decision_model = Some(saved.model.clone());
     let owner = ConfigOwner::new(
         state.clone(),
         ProviderTable::built_in(),
@@ -139,6 +141,21 @@ fn plan_review_scripted(
         ToolLimits::default(),
     );
     config.wiring.config = Some(owner.follow());
+    let providers = crate::fake_providers::FakeProviders::shared(
+        |_| Box::pin(std::future::pending()),
+        Vec::new,
+        |_| miso_core::credentials::CredentialStatus::Available,
+    );
+    let (auto, toggle) =
+        crate::agent_loop::review_outcomes::AutoApproval::from_providers(providers, &owner);
+    config.wiring.auto_approval = Some(auto);
+    config.wiring.auto_approval_toggle = Some(toggle);
+    let (reader, writer) = miso_core::shell_permissions::ShellPermissions::new(
+        Default::default(),
+        Default::default(),
+        miso_core::workspace_scope::WorkspaceScope::new(dir.path().to_owned()),
+    );
+    config.wiring.rules = miso_core::shell_permissions::LoopRules::Root { reader, writer };
     config.wiring.env = miso_core::project::ClientEnv::from_vars([("HOME", dir.path())]);
     config.prompt_modes = miso_core::prompt::PromptModeRegistry::with_configured(vec![
         miso_core::prompt::PromptMode::new("code", "Code", "code system").unwrap(),
@@ -399,7 +416,10 @@ fn build_fresh(
     text: Option<&str>,
 ) -> (
     tokio::sync::oneshot::Receiver<Reply>,
-    tokio::sync::mpsc::Receiver<(String, miso_core::protocol::ReplySender)>,
+    tokio::sync::mpsc::Receiver<(
+        Box<crate::command::BuildStart>,
+        miso_core::protocol::ReplySender,
+    )>,
 ) {
     let (reply, result) = miso_core::protocol::ReplySender::channel();
     let (destination, approved) = tokio::sync::mpsc::channel(1);
@@ -575,7 +595,8 @@ async fn the_note_reaches_the_model_after_the_plan_and_never_the_file() {
                     review.review_id,
                     Some("small steps"),
                 );
-                let (instruction, confirm) = approved.recv().await.unwrap();
+                let (start, confirm) = approved.recv().await.unwrap();
+                let instruction = start.plan.instruction();
                 assert!(instruction.ends_with(NOTED), "{instruction}");
                 confirm.send(Reply::Failed {
                     message: "not now".into(),
@@ -606,6 +627,12 @@ async fn neither_chat_yolo_nor_auto_approval_approves_a_plan() {
         Action::SetYolo(true),
         Action::SetAutoApproval(false),
         Action::SetAutoApproval(true),
+    ] {
+        let reply = commands.request(action).await.unwrap();
+        assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+        assert_eq!(attached_now().plan_review(), Some(review));
+    }
+    for action in [
         Action::ToolApproval {
             tool_item_id: review.tool_item_id,
             decision: Decision::Approve { note: None },
@@ -719,6 +746,7 @@ async fn plan_review_reload_applies_saved_code_and_waits_with_the_draft() {
     handle.await.unwrap().unwrap();
 }
 
+mod build;
 mod drafts;
 mod refresh;
 mod startup;

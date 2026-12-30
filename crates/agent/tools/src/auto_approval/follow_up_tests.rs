@@ -175,6 +175,7 @@ fn the_review_never_shows_piped_text_as_the_users_request() {
             content: "Run the tests".into(),
             skill_request: None,
             piped: Some(miso_core::types::PipedText::parse(PIPED).unwrap()),
+            plan: None,
         })
     })
     .unwrap();

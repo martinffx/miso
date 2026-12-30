@@ -69,6 +69,7 @@ fn user(status: UserTurnStatus, tool_items: Vec<ToolItem>) -> Turn {
             text: "hello".into(),
             skill_request: None,
             piped: None,
+            plan: None,
         }]),
         tool_items: arcs(tool_items),
         status,

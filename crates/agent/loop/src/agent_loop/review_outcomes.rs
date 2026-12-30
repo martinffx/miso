@@ -304,30 +304,53 @@ pub(super) fn apply<P>(
     }
 }
 
-/// Turns Auto Approval on or off for a root Session. Turning on requires a configured
-/// `decision_model` with local credentials; turning off escalates any `Reviewing` calls.
+/// Why Auto Approval cannot be turned on: it needs a configured `decision_model` with local
+/// credentials. `None` when it can.
+fn unavailable_reason<P>(auto_approval: Option<&AutoApproval<P>>) -> Option<String> {
+    let Some((auto, model)) =
+        auto_approval.and_then(|auto| auto.current_decision_model().map(|model| (auto, model)))
+    else {
+        return Some("set decision_model to use auto approval".into());
+    };
+    let status = auto.credential_status(model.provider());
+    match status.readiness(model.provider().as_str()) {
+        Readiness::Blocked(hint) => Some(hint.to_owned()),
+        Readiness::Ready | Readiness::Unchecked(_) => None,
+    }
+}
+
+/// Turns Auto Approval on or off for a root Session. Turning on where it is unavailable is
+/// rejected; turning off escalates any `Reviewing` calls.
 pub(super) fn set_auto_approval<P>(
     live: &mut LiveSession,
     auto_approval: Option<&AutoApproval<P>>,
     toggle: Option<&watch::Sender<bool>>,
     enabled: bool,
 ) -> bool {
-    if enabled {
-        let Some((auto, model)) =
-            auto_approval.and_then(|auto| auto.current_decision_model().map(|model| (auto, model)))
-        else {
-            live.record_rejection(Rejection::AutoApprovalUnavailable(
-                "set decision_model to use auto approval".into(),
-            ));
-            return false;
-        };
-        let status = auto.credential_status(model.provider());
-        if let Readiness::Blocked(hint) = status.readiness(model.provider().as_str()) {
-            live.record_rejection(Rejection::AutoApprovalUnavailable(hint.to_owned()));
-            return false;
-        }
+    if enabled && let Some(reason) = unavailable_reason(auto_approval) {
+        live.record_rejection(Rejection::AutoApprovalUnavailable(reason));
+        return false;
     }
     apply_auto_approval_change(live, toggle, enabled, "auto approval turned off")
+}
+
+/// Gives a Session built from a plan the planning Session's choice. Where it is unavailable it
+/// stays off and the Session says why: the request that starts the build must not be rejected.
+pub(super) fn carry_auto_approval<P>(
+    live: &mut LiveSession,
+    auto_approval: Option<&AutoApproval<P>>,
+    toggle: Option<&watch::Sender<bool>>,
+    enabled: bool,
+) {
+    let reason = enabled.then(|| unavailable_reason(auto_approval)).flatten();
+    let enabled = enabled && reason.is_none();
+    if live.session().auto_approval() != enabled {
+        apply_auto_approval_change(live, toggle, enabled, "auto approval turned off");
+    }
+    if let Some(reason) = reason {
+        let message = format!("auto_approval disabled: {reason}");
+        send_error(live, AgentError::Config(message));
+    }
 }
 
 /// Applies the Saved Defaults' Auto Approval choice on `/reload`: a valid `true` turns it on, a

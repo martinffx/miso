@@ -32,10 +32,16 @@ impl UserTurn {
             .is_some_and(|tool| !tool.status().is_open())
     }
 
-    /// The status a Submitting turn returns to when its send never completed: Recorded for a
-    /// User Shell Call, Ready for a prompt. Derived from the content, never stored.
+    /// Whether no Cancel or recovery ever puts this turn's text in the Composer: a User Shell
+    /// Call, or an approved plan the user never typed.
+    pub(in crate::types) fn is_never_restored(&self) -> bool {
+        self.shell_item().is_some() || self.items.iter().any(|item| item.plan.is_some())
+    }
+
+    /// The status a Submitting turn returns to when its send never completed: Recorded for one
+    /// that is never restored, Ready for a prompt. Derived from the content, never stored.
     pub(in crate::types) fn returned_status(&self) -> UserTurnStatus {
-        if self.shell_item().is_some() {
+        if self.is_never_restored() {
             UserTurnStatus::Recorded
         } else {
             UserTurnStatus::Ready
@@ -81,6 +87,7 @@ impl Session {
                 text: format!("!{command}"),
                 skill_request: None,
                 piped: None,
+                plan: None,
             })),
             tool_items: imbl::Vector::new(),
             status: UserTurnStatus::Materializing,

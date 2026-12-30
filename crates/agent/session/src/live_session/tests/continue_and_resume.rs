@@ -393,6 +393,7 @@ fn piped_message(content: &str, piped: &str) -> UserMessage {
         content: content.into(),
         skill_request: None,
         piped: Some(PipedText::parse(piped).unwrap()),
+        plan: None,
     }
 }
 

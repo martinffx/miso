@@ -1,5 +1,5 @@
 use super::*;
-use miso_core::types::{ApprovalNote, BuildContext, PlanDecision};
+use miso_core::types::{ApprovalNote, ApprovedPlan, BuildContext, PlanDecision};
 
 async fn terminal(f: &Fixture, start: OpenStart) -> (Client, Uuid) {
     let mut c = f.connect();
@@ -34,6 +34,10 @@ async fn plan_handoff_moves_only_the_winner_and_replays_its_reply() {
     a.submit(id, "plan this: private history").await;
     let shown = until_session(&original, |s| s.plan_review().is_some()).await;
     let review = shown.plan_review().unwrap();
+    let yolo = a.request(id, Action::SetYolo(true)).await;
+    assert!(matches!(yolo, Reply::Accepted { .. }), "{yolo:?}");
+    let config = f.tmp.path().join("miso.toml");
+    let saved = std::fs::read_to_string(&config).ok();
     let action = |review_id| Action::PlanDecision {
         session_id: id,
         review_id,
@@ -91,6 +95,17 @@ async fn plan_handoff_moves_only_the_winner_and_replays_its_reply() {
     let fresh = until_session(&new_root, |s| answered(s, "built")).await;
     assert_eq!(fresh.turns().len(), 2);
     assert_eq!(fresh.live().mode(), "code");
+    assert!(fresh.yolo(), "the planning Session's Yolo Mode");
+    assert!(!fresh.auto_approval());
+    assert_eq!(
+        fresh.turns()[0].as_user().unwrap().items()[0].plan(),
+        Some(&ApprovedPlan {
+            path: review.path.clone(),
+            markdown: markdown.clone(),
+            note: Some(ApprovalNote::parse("small steps").unwrap()),
+        })
+    );
+    assert_eq!(std::fs::read_to_string(&config).ok(), saved);
     assert!(fresh.active_plan().is_none());
     assert_eq!(std::fs::read_to_string(&review.path).unwrap(), markdown);
     let requests = f.model.received_requests().await.unwrap();
