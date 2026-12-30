@@ -9,9 +9,17 @@ use serde_json::{Value, json};
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PlanAction {
     Enter {},
-    Start { topic: String, markdown: String },
+    Write {
+        topic: String,
+        markdown: String,
+    },
+    Edit {
+        old_string: String,
+        new_string: String,
+        #[serde(default)]
+        replace_all: bool,
+    },
     Read {},
-    Update { markdown: String },
     RequestApproval {},
 }
 
@@ -33,11 +41,12 @@ impl PlanTool {
         Self(ToolDefinition {
             name: "plan".into(),
             description: concat!(
-                "In Code, enter switches the next call to Plan Mode. In Plan, start creates a ",
-                "new draft from topic and markdown, read returns its latest text and path, ",
-                "update replaces the full markdown, and request_approval shows it for human ",
-                "review. Markdown is limited to 1 MiB of UTF-8. If the draft is missing or ",
-                "over the limit, use start to create another file."
+                "In Code, enter switches the next call to Plan Mode. In Plan, write creates ",
+                "the draft from topic and markdown, or replaces the active draft's text and ",
+                "ignores topic. edit replaces old_string with new_string in the draft; ",
+                "old_string must match exactly once unless replace_all is true. read returns ",
+                "its path and latest text, and request_approval shows it for human review. ",
+                "Markdown is limited to 1 MiB of UTF-8."
             )
             .into(),
             eligibility: ToolEligibility::CodeAndPlan,
@@ -45,8 +54,10 @@ impl PlanTool {
             parameters: json!({
                 "type":"object","additionalProperties":false,"required":["action"],
                 "properties":{
-                    "action":{"type":"string","enum":["enter","start","read","update","request_approval"]},
-                    "topic":{"type":"string"},"markdown":{"type":"string"}
+                    "action":{"type":"string","enum":["enter","write","edit","read","request_approval"]},
+                    "topic":{"type":"string"},"markdown":{"type":"string"},
+                    "old_string":{"type":"string"},"new_string":{"type":"string"},
+                    "replace_all":{"type":"boolean"}
                 }
             }),
         })
@@ -77,17 +88,25 @@ mod tests {
     fn plan_calls_require_exact_action_fields() {
         for input in [
             r#"{"action":"enter"}"#,
-            r#"{"action":"start","topic":"x","markdown":"y"}"#,
+            r#"{"action":"write","topic":"x","markdown":"y"}"#,
+            r#"{"action":"edit","old_string":"x","new_string":"y"}"#,
+            r#"{"action":"edit","old_string":"x","new_string":"","replace_all":true}"#,
             r#"{"action":"read"}"#,
-            r#"{"action":"update","markdown":"y"}"#,
             r#"{"action":"request_approval"}"#,
         ] {
             assert!(PlanAction::parse(input).is_ok(), "{input}");
         }
         for input in [
             "{",
-            r#"{"action":"start","topic":"x"}"#,
-            r#"{"action":"update","markdown":42}"#,
+            r#"{"action":"write","topic":"x"}"#,
+            r#"{"action":"write","markdown":"y"}"#,
+            r#"{"action":"write","topic":"x","markdown":42}"#,
+            r#"{"action":"edit","old_string":"x"}"#,
+            r#"{"action":"edit","new_string":"y"}"#,
+            r#"{"action":"edit","old_string":"x","new_string":"y","replace_all":"yes"}"#,
+            r#"{"action":"edit","old_string":"x","new_string":"y","path":"z"}"#,
+            r#"{"action":"start","topic":"x","markdown":"y"}"#,
+            r#"{"action":"update","markdown":"y"}"#,
             r#"{"action":"enter","markdown":"y"}"#,
             r#"{"action":"request_approval","decision":"yes"}"#,
             r#"{"action":"read","action":"enter"}"#,
@@ -95,6 +114,18 @@ mod tests {
         ] {
             assert!(PlanAction::parse(input).is_err(), "{input}");
         }
+    }
+
+    #[test]
+    fn the_schema_accepts_what_parsing_accepts() {
+        let mut registry = crate::ToolRegistry::default();
+        registry
+            .register(std::sync::Arc::new(PlanTool::new()))
+            .unwrap();
+        let edit = json!({"action":"edit","old_string":"x","new_string":"y","replace_all":true});
+        assert!(registry.lookup("plan", &edit, "plan").is_ok());
+        let update = json!({"action":"update","markdown":"y"});
+        assert!(registry.lookup("plan", &update, "plan").is_err());
     }
 
     #[test]

@@ -20,7 +20,7 @@ pub(super) fn snapshot(
     let name = live
         .session()
         .active_plan()
-        .ok_or_else(|| ToolError::failure("plan_file", "Start a draft first"))?
+        .ok_or_else(|| ToolError::failure("plan_file", "Write a draft first"))?
         .filename();
     Ok(PlanReview {
         tool_item_id: id,

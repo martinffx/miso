@@ -22,6 +22,34 @@ fn plan_review_with_history(
     streaming: bool,
     history: &str,
 ) -> (Run, Option<miso_session::WriterFaults>) {
+    plan_review_scripted(connected, streaming, history, &[])
+}
+
+fn plan_calls(actions: &[&str]) -> Vec<miso_core::provider::types::ProviderEvent> {
+    use miso_core::provider::types::ProviderEvent;
+    let mut events = Vec::new();
+    for arguments in actions {
+        let item_id = Uuid::new_v4().to_string();
+        events.push(ProviderEvent::ToolCallStarted {
+            item_id: item_id.clone(),
+            call_id: Uuid::new_v4().to_string(),
+            name: "plan".into(),
+        });
+        events.push(ProviderEvent::ToolCallArgumentsDone {
+            item_id,
+            arguments: arguments.to_string(),
+        });
+    }
+    events
+}
+
+/// `after_review` are the plan calls of the response that follows the review's answer.
+fn plan_review_scripted(
+    connected: bool,
+    streaming: bool,
+    history: &str,
+    after_review: &[&str],
+) -> (Run, Option<miso_session::WriterFaults>) {
     use crate::config_owner::ConfigOwner;
     use miso_core::config::ToolLimits;
     use miso_core::config::{ConfigState, ModelNames, ProviderTable};
@@ -63,27 +91,12 @@ fn plan_review_with_history(
             ))
             .unwrap();
     }
-    let mut events = Vec::new();
-    for (i, args) in [
-        r#"{"action":"start","topic":"test","markdown":"first"}"#,
-        r#"{"action":"update","markdown":"second"}"#,
+    let mut events = plan_calls(&[
+        r#"{"action":"write","topic":"test","markdown":"first"}"#,
+        r#"{"action":"edit","old_string":"first","new_string":"second"}"#,
         r#"{"action":"request_approval"}"#,
         r#"{"action":"request_approval"}"#,
-    ]
-    .iter()
-    .enumerate()
-    {
-        let item_id = format!("p{i}");
-        events.push(ProviderEvent::ToolCallStarted {
-            item_id: item_id.clone(),
-            call_id: format!("call_{i}"),
-            name: "plan".into(),
-        });
-        events.push(ProviderEvent::ToolCallArgumentsDone {
-            item_id,
-            arguments: args.to_string(),
-        });
-    }
+    ]);
     let done = ProviderEvent::Done {
         stop_reason: StopReason::EndTurn,
     };
@@ -94,10 +107,14 @@ fn plan_review_with_history(
         StreamScript::Finite(events)
     };
     let observations = ProviderObservations::default();
-    let provider = ScriptedProvider::new(
-        vec![first, StreamScript::Finite(vec![done])],
-        observations.clone(),
-    );
+    let mut scripts = vec![first];
+    if !after_review.is_empty() {
+        let mut events = plan_calls(after_review);
+        events.push(done.clone());
+        scripts.push(StreamScript::Finite(events));
+    }
+    scripts.push(StreamScript::Finite(vec![done]));
+    let provider = ScriptedProvider::new(scripts, observations.clone());
     let mut config = workspace_config(
         rx,
         provider,
@@ -434,6 +451,44 @@ async fn plan_build_rechecks_both_destinations_and_continues_here_once_with_lite
         drop(commands);
         handle.await.unwrap().unwrap();
     }
+}
+
+#[tokio::test]
+async fn plan_write_after_approval_creates_a_new_draft() {
+    let Run {
+        _dir,
+        _terminal,
+        commands,
+        observations,
+        handle,
+    } = plan_review_scripted(
+        true,
+        false,
+        "",
+        &[
+            r#"{"action":"enter"}"#,
+            r#"{"action":"write","topic":"test","markdown":"third"}"#,
+        ],
+    )
+    .0;
+    let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
+    let review = session.plan_review().unwrap();
+    commands
+        .send(Action::PlanDecision {
+            session_id: session.id(),
+            review_id: review.review_id,
+            decision: PlanDecision::BuildHere,
+        })
+        .unwrap();
+    wait_for_prompt_count(&observations, 3).await;
+    let after = wait_for_snapshot(5000, |s| !s.is_in_flight()).await;
+    let next = after.active_plan().expect("a new draft is active");
+    assert_ne!(next, session.active_plan().unwrap());
+    assert_eq!(std::fs::read_to_string(&review.path).unwrap(), "second");
+    let next = std::path::Path::new(&review.path).with_file_name(next.filename());
+    assert_eq!(std::fs::read_to_string(next).unwrap(), "third");
+    drop(commands);
+    handle.await.unwrap().unwrap();
 }
 
 #[tokio::test]
