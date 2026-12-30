@@ -45,11 +45,18 @@ pub fn activity_props(
     let tick = ui.borrow().select(|state| state.phase);
     let awaiting = awaiting(agent.borrow().state()).is_some();
     let prompting = waits_on_user(agent.borrow().state());
+    let wait = wait_text(agent.borrow().root(), ui.borrow().select(|state| state.now));
     // The Agent being gone is shown over the turn as a failure, unless the turn already failed.
     let gone = agent_gone(agent.borrow().state());
     let turn = match (agent_error(agent.borrow().state()), shown.summary) {
         (Some(error), summary) if !matches!(summary, TurnSummary::Error(_)) => {
             TurnSummary::Error(error.to_string())
+        }
+        // While a call waits, the Session's own interruption is an earlier turn's.
+        (_, TurnSummary::Interrupted)
+            if wait.is_some() && shown.own == TurnSummary::Interrupted =>
+        {
+            TurnSummary::Idle
         }
         (_, summary) => summary,
     };
@@ -65,10 +72,7 @@ pub fn activity_props(
         tick,
     )
     .with_working(working(ui, agent.borrow().root(), shown.current))
-    .with_wait(wait_text(
-        agent.borrow().root(),
-        ui.borrow().select(|state| state.now),
-    ))
+    .with_wait(wait)
 }
 
 /// Selector: the Activity Row's props for the Viewed Agent `id`: the working line of its own
@@ -753,6 +757,25 @@ mod tests {
         assert_eq!(row.desired_height(40), ACTIVITY_HEIGHT);
         ui.borrow_mut().dispatch(UiAction::Inspect(None));
         assert_eq!(drawn(&mut row), "", "main holds no wait");
+    }
+
+    #[test]
+    fn a_deliverys_wait_is_shown_over_an_earlier_interruption_until_the_user_stops_it() {
+        let (mut row, ui, mut fixture) = over_root(|root| {
+            apply_start_assistant_turn(root).unwrap();
+            apply_certain_decider(root, |s| {
+                s.interrupt_assistant_turn(InterruptCause::UserStop)
+            });
+            delivering(root);
+        });
+        assert_eq!(drawn(&mut row), "   ■  interrupted");
+
+        publish(&row, &mut fixture, wait_until(3_000));
+        assert_eq!(drawn(&mut row), "rate limited · retrying in 3s");
+
+        ui.borrow_mut()
+            .dispatch(UiAction::Turn(TurnAction::Hold(Some(1))));
+        assert_eq!(drawn(&mut row), "   ■  interrupted");
     }
 
     #[test]
