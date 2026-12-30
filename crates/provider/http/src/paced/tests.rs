@@ -20,6 +20,8 @@ enum Reply {
     Events(Vec<ProviderEvent>),
     After(Duration, Vec<ProviderEvent>),
     Never,
+    /// Ends with no event, from a stream that panics if polled again.
+    Ends,
 }
 
 /// Answers each model's calls from its script, then accepts them.
@@ -86,6 +88,7 @@ impl Provider for Fake {
                     .flat_map(move |()| futures::stream::iter(events.clone())),
             ),
             Reply::Never => Box::pin(futures::stream::pending()),
+            Reply::Ends => Box::pin(futures::stream::unfold((), |()| async { None })),
         }
     }
 
@@ -465,6 +468,14 @@ async fn dropping_a_waiting_stream_sends_nothing_more() {
     assert_eq!(first.collect::<Vec<_>>().await, accepted());
     sleep(Duration::from_secs(60)).await;
     assert_eq!(fake.sent(), [0.0, 10.0]);
+}
+
+#[tokio::test]
+async fn a_stream_that_ends_with_no_event_is_not_polled_again() {
+    let fake = Fake::new(vec![Reply::Ends]);
+
+    assert_eq!(call(&paced(&fake), "m").await, []);
+    assert_eq!(fake.sent().len(), 1);
 }
 
 #[tokio::test(start_paused = true)]

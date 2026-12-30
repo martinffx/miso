@@ -96,7 +96,7 @@ impl<P: Provider + Send + Sync + 'static> Provider for Paced<P> {
                         pauses.accepted(model);
                         yield event;
                     }
-                    None => {}
+                    None => break,
                 }
                 while let Some(event) = events.next().await {
                     yield event;

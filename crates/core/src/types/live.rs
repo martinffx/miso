@@ -376,6 +376,7 @@ impl LiveState {
         };
         // A refusal means the copy is already settled, which is the state wanted.
         let _ = crate::types::apply_decider(child, |s| s.settle_delegation(outcome));
+        child.live_mut().provider_pause = None;
         child.live_mut().set_error(error);
     }
 
@@ -878,9 +879,15 @@ mod tests {
         live.fail_child(child.id(), AgentError::Other("early".into()));
         assert!(live.children().is_empty());
 
-        live.put_child(child.clone());
+        let mut waiting = child.clone();
+        waiting.live_mut().provider_pause = Some(ProviderPause {
+            reason: crate::provider::types::RefusalReason::RateLimited,
+            retry_at: chrono::Utc::now(),
+        });
+        live.put_child(waiting);
         live.fail_child(child.id(), AgentError::Other("boom".into()));
         let (_, listed) = &live.children()[0];
+        assert_eq!(listed.live().provider_pause(), None);
         assert_eq!(listed.live().error().unwrap().to_string(), "boom");
         assert!(!listed.same(&child));
     }

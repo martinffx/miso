@@ -7,7 +7,9 @@ use miso_core::config::ModelId;
 use miso_core::projection::PromptProjection;
 use miso_core::protocol::Reply;
 use miso_core::provider::types::{ProviderEvent, StopReason};
-use miso_core::types::{Turn, TurnStatus};
+use miso_core::types::{
+    AssignmentProvenance, DelegatedAssignment, DelegationMetadata, RunOutcome, Turn, TurnStatus,
+};
 use std::pin::Pin;
 use tokio::sync::oneshot;
 
@@ -94,4 +96,42 @@ impl Provider for CompletingChild {
             },
         ]))
     }
+}
+
+/// Hands the test each call's prompt and the sender that drives its stream.
+pub(crate) struct DeliveryProvider(
+    pub(crate) mpsc::UnboundedSender<(PromptProjection, mpsc::UnboundedSender<ProviderEvent>)>,
+);
+impl Provider for DeliveryProvider {
+    async fn stream(
+        &self,
+        _: &miso_core::provider::types::CallScope,
+        prompt: &PromptProjection,
+        _: &CallSettings,
+    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.0.send((prompt.clone(), tx)).unwrap();
+        Box::pin(futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|event| (event, rx))
+        }))
+    }
+}
+
+/// The Session of a Subagent of `parent` whose Assignment settled with `outcome`.
+pub(crate) fn terminal_child(parent: uuid::Uuid, outcome: RunOutcome) -> Session {
+    Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            parent,
+            "receipt-unchanged".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "inspect".into(),
+            },
+            "Inspector".into(),
+        )
+        .settled(outcome),
+    )
 }

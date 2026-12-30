@@ -1,41 +1,21 @@
 //! A call held back by a Provider Pause: the wait is published, and a Cancel ends it.
 use crate::agent_loop::harness::follower::Follower;
-use crate::agent_loop::harness::turns::{inert_child, submit};
+use crate::agent_loop::harness::turns::{DeliveryProvider, inert_child, submit, terminal_child};
 use crate::agent_loop::harness::{HoldTool, LoopHarness, RootOptions, seed};
 use miso_core::config::ToolLimits;
 use miso_core::projection::{PromptProjection, PromptTurn};
 use miso_core::protocol::Action;
-use miso_core::provider::trait_def::Provider;
 use miso_core::provider::types::{ProviderEvent, ProviderPause, RefusalReason, StopReason};
 use miso_core::session_log::SessionUpdate;
 use miso_core::types::{
-    AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, InterruptCause,
-    LiveChange, ResultDeliveryState, RunOutcome, Session, Turn, UserTurnStatus,
+    InterruptCause, LiveChange, ResultDeliveryState, RunOutcome, Session, Turn, UserTurnStatus,
 };
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
 type Stream = mpsc::UnboundedSender<ProviderEvent>;
 type Calls = mpsc::UnboundedReceiver<(PromptProjection, Stream)>;
-
-/// Hands the test each call's prompt and the sender that drives its stream.
-struct HandDriven(mpsc::UnboundedSender<(PromptProjection, Stream)>);
-impl Provider for HandDriven {
-    async fn stream(
-        &self,
-        _: &miso_core::provider::types::CallScope,
-        prompt: &PromptProjection,
-        _: &CallSettings,
-    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
-        let (stream, events) = mpsc::unbounded_channel();
-        self.0.send((prompt.clone(), stream)).unwrap();
-        Box::pin(futures::stream::unfold(events, |mut events| async move {
-            events.recv().await.map(|event| (event, events))
-        }))
-    }
-}
 
 fn wait() -> ProviderPause {
     ProviderPause {
@@ -57,7 +37,7 @@ impl Main {
         let tool = HoldTool::new("hold");
         let (entered, release) = (tool.entered.clone(), tool.release.clone());
         let harness = LoopHarness::root_with_options(
-            HandDriven(provider),
+            DeliveryProvider(provider),
             inert_child(),
             vec![Arc::new(tool)],
             RootOptions {
@@ -77,7 +57,7 @@ impl Main {
         let (provider, calls) = mpsc::unbounded_channel();
         let harness = LoopHarness::child(
             "inspect",
-            HandDriven(provider),
+            DeliveryProvider(provider),
             Vec::new(),
             ToolLimits::default(),
         );
@@ -137,23 +117,10 @@ impl Main {
     }
 
     fn finish_child(&self) {
-        let child = Session::delegated(
-            Default::default(),
-            DelegationMetadata::new(
-                self.harness.root,
-                "spawn".into(),
-                "general".into(),
-                None,
-                DelegatedAssignment {
-                    provenance: AssignmentProvenance::DelegatingAssistant,
-                    text: "inspect".into(),
-                },
-                "Inspector".into(),
-            )
-            .settled(RunOutcome::Completed {
-                response: "child answer".into(),
-            }),
-        );
+        let outcome = RunOutcome::Completed {
+            response: "child answer".into(),
+        };
+        let child = terminal_child(self.harness.root, outcome);
         seed(&self.harness.store, &child);
         self.harness.finish_child(child);
     }
@@ -257,7 +224,7 @@ fn said(prompt: &PromptProjection, text: &str) -> usize {
 }
 
 #[tokio::test]
-async fn a_message_stays_submitting_through_the_wait_and_a_later_one_follows_the_reply() {
+async fn a_message_stays_submitting_through_the_wait_and_a_later_one_is_sent_after_the_reply() {
     let mut main = Main::root();
     main.queue("first").await;
     let (_, stream) = main.call().await;
@@ -285,10 +252,14 @@ async fn a_message_stays_submitting_through_the_wait_and_a_later_one_follows_the
     reply(&stream, "first reply");
     let (prompt, _stream) = main.call().await;
     said(&prompt, "first reply");
-    said(&prompt, "second");
+    assert!(prompt.submits(said(&prompt, "second")));
+    assert!(!prompt.submits(said(&prompt, "first")));
     let session = main.harness.session();
     assert_eq!(session.live().provider_pause(), None);
-    assert_eq!(statuses(&session)[0], UserTurnStatus::Done);
+    assert_eq!(
+        statuses(&session),
+        [UserTurnStatus::Done, UserTurnStatus::Submitting]
+    );
 }
 
 #[tokio::test]
