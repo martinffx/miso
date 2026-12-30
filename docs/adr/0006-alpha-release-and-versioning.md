@@ -2,28 +2,30 @@
 
 ## Status
 
-Accepted. Amended 2026-12: versioning starts at 1.0.0 instead of 0.x alpha, and
-release-plz and cargo-dist, which never shipped a release, are replaced by a draft
-release per push to `main`.
+Accepted. Amended 2026-12 to start at 0.1.0 and draft a GitHub Release on
+each push to `main`.
 
 ## Context
 
 Miso still expects breaking changes to configuration, the session format, and CLI
-flags, and users need to see them coming from the version number. Users need
-prebuilt binaries, and the maintainer wants releasing to be one click with no
+flags. Users need prebuilt binaries and a way to tell which upgrades can break
+compatibility. The maintainer wants releasing to be one click with no
 tokens to rotate. The crate name `miso` is already taken
 on crates.io by an unrelated project.
 
 ## Decision
 
 - **Versioning.** Semver derived from Conventional Commits by `scripts/release.sh`.
-  The first release is 1.0.0. A breaking change (`type!:` or a `BREAKING CHANGE:`
-  footer) bumps the major; `feat` bumps the minor; everything else bumps the patch.
+  The first release is 0.1.0. A breaking change (`type!:` or a `BREAKING CHANGE:`
+  footer) bumps the minor during 0.x. Shipping 1.0.0 requires an explicit decision.
+  From 1.0.0 onward, breaking changes bump the major. Features (`feat`) always
+  bump the minor and everything else bumps the patch.
   Pre-release tags such as `-alpha.N` are not used, so `releases/latest` always
   resolves and the installer URL stays stable.
 - **Draft releases.** Every push to `main` replaces the one draft GitHub Release
-  with the next version and notes generated from the commit messages since the last
-  tag. Publishing the draft by hand creates the `vX.Y.Z` tag; nothing runs after it.
+  with the next version and release notes. The first release has a short introduction.
+  Later notes come from commits since the last tag, with breaking changes first.
+  Publishing the draft by hand creates the `vX.Y.Z` tag.
   There is no release PR and no `CHANGELOG.md`; the release notes are the changelog.
   The workflow stamps the version into `Cargo.toml` and `Cargo.lock` at build time,
   so the committed version is not bumped per release.
@@ -45,5 +47,5 @@ on crates.io by an unrelated project.
   accurate; a missed `!` ships a breaking change as a patch.
 - Every push to `main` builds all four targets, including two macOS runners.
 - Windows is unsupported until shell execution is.
-- Major versions will climb quickly while config and the session format still move.
+- During 0.x, check the release notes for breaking changes before each minor upgrade.
 - Still to do: code signing and a Homebrew tap.

@@ -4,9 +4,8 @@
 #   scripts/release.sh version   prints the next version, e.g. 0.2.0
 #   scripts/release.sh notes     prints Markdown release notes
 #
-# Semver: a breaking change (`type!:` or a `BREAKING CHANGE:` footer) bumps the
-# major; `feat` bumps the minor; anything else the patch. With no tag yet the
-# first release is 1.0.0.
+# Start at 0.1.0. Breaking changes bump the minor until we explicitly ship 1.0.0,
+# then the major. Features bump the minor and everything else bumps the patch.
 set -eu
 
 last_tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
@@ -36,7 +35,7 @@ classified() {
 
 next_version() {
 	if [ -z "$last_tag" ]; then
-		echo 1.0.0
+		echo 0.1.0
 		return
 	fi
 	kinds=$(classified | cut -d' ' -f1)
@@ -44,7 +43,7 @@ next_version() {
 ${last_tag#v}
 EOF
 	if printf '%s\n' "$kinds" | grep -qx breaking; then
-		bump='major'
+		if [ "$major" -eq 0 ]; then bump='minor'; else bump='major'; fi
 	elif printf '%s\n' "$kinds" | grep -qx feat; then
 		bump='minor'
 	else
@@ -64,6 +63,19 @@ section() { # $1: kind, $2: heading
 }
 
 notes() {
+	if [ -z "$last_tag" ]; then
+		cat <<'EOF'
+Miso is a keyboard-first coding agent for the terminal. Start an interactive
+session with `miso` or ask one question from a script with `miso -p "How do I run the tests?"`.
+
+This first release includes session resume, plan review, shell approvals and
+support for skills, subagents and MCP servers. Configuration, session formats
+and CLI flags can change between minor releases while Miso is on 0.x.
+
+[Install and get started](https://github.com/martinffx/miso/blob/v0.1.0/README.md#install)
+EOF
+		return
+	fi
 	all=$(classified)
 	section breaking 'Breaking changes'
 	section feat 'Features'
