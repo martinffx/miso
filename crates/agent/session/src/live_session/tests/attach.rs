@@ -499,3 +499,30 @@ async fn a_feed_ends_when_its_live_session_is_dropped() {
     assert_eq!(*seq, written);
     assert!(ended(after).await);
 }
+
+#[tokio::test]
+async fn an_attach_holds_the_provider_pause_that_is_on_and_gets_its_clear_next() {
+    use miso_core::provider::types::{ProviderPause, RefusalReason};
+    use miso_core::types::LiveChange;
+    let (_dir, mut live) = new_live();
+    commit_turn(&mut live, "first");
+    let pause = ProviderPause {
+        reason: RefusalReason::Overloaded,
+        retry_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+    };
+    live.change(|draft| draft.emit(LiveChange::ProviderPause(Some(pause))));
+
+    let mut during = live.attach(Some(0)).await.unwrap();
+    assert_eq!(during.provider_pause, Some(pause));
+
+    live.change(|draft| draft.emit(LiveChange::ProviderPause(None)));
+    assert!(matches!(
+        during.recv().await,
+        Ok(Some(SessionUpdate::Live {
+            change: LiveChange::ProviderPause(None),
+            ..
+        }))
+    ));
+    let after = live.attach(Some(0)).await.unwrap();
+    assert_eq!(after.provider_pause, None);
+}

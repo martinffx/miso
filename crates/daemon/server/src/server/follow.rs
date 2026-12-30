@@ -143,11 +143,18 @@ impl Follow {
                 id,
                 caught: Some(Caught { lines, attachment }),
             } => {
+                let after_seq = lines.last().map_or(0, |line| line.seq);
                 if !lines.is_empty() {
                     self.send(id, Update::Committed { lines });
                 }
                 match attachment {
-                    Some(attachment) => self.read(attachment),
+                    Some(attachment) => {
+                        if let Some(pause) = attachment.provider_pause {
+                            let change = LiveChange::ProviderPause(Some(pause));
+                            self.send(id, Update::Live { after_seq, change });
+                        }
+                        self.read(attachment);
+                    }
                     None => self.child_done(id),
                 }
             }
@@ -269,13 +276,15 @@ impl From<Result<Option<SessionUpdate>, Lagged>> for Read {
     }
 }
 
-// review-decision: catch-up replays a child's committed lines, not its earlier live updates — Live
-// Changes emitted before its ChildStarted reaches the Server (its first Mode, an early Error) are
-// not replayed, and a child joined mid-turn shows its first streamed turn only once that turn
-// commits; a child's failure also arrives as ChildEnded{Failed}. The Transcript reads
-// child.live().error(), which a reattach fills in, so an early error before a reattach is an
-// accepted narrow gap. Reconsider if the Transcript must show an early error before a reattach,
-// or when the P3 Client shows a child's turn as it streams.
+// review-decision: catch-up replays a child's committed lines and the Provider Pause that is still
+// on, not its other earlier live updates — a pause can last minutes, and a Subagent that starts
+// during one publishes it before the Server joins its feed. Other Live Changes emitted before its
+// ChildStarted reaches the Server (its first Mode, an early Error) are not replayed, and a child
+// joined mid-turn shows its first streamed turn only once that turn commits; a child's failure also
+// arrives as ChildEnded{Failed}. The Transcript reads child.live().error(), which a reattach fills
+// in, so an early error before a reattach is an accepted narrow gap. Reconsider if the Transcript
+// must show an early error before a reattach, when the P3 Client shows a child's turn as it
+// streams, or when a Client shows another part of a child's live state.
 /// What a running or finished child has logged so far, and its feed if it is still running (its
 /// log is read only when it has no feed, so it has finished);
 /// `None` when it can be neither followed nor read, which the Client recovers from by attaching
@@ -461,5 +470,6 @@ mod tests {
         assert_eq!(mode & 0o777, 0o600);
     }
 
+    mod pause;
     mod restart;
 }
