@@ -87,6 +87,8 @@ pub fn test_build_id() -> semver::Version {
 /// The same release must cover `LiveChange::ProviderPause`, `Snapshot::provider_pause` and
 /// `ChildSnapshot::provider_pause`: an older Client ignores the update it cannot read and the
 /// fields it does not know, so it shows no wait and follows the Session as before.
+/// The same release must cover `LiveChange::ContextBreakdown` and the `context_breakdown` fields
+/// on root and child Snapshots. An older Client ignores both the unknown update and the fields.
 /// It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
 pub(crate) const MIN_SUPPORTED: &str = "0.1.0";
 

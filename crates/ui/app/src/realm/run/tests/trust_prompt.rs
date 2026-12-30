@@ -46,6 +46,7 @@ fn started(
         seq: 0,
         session,
         live: Vec::new(),
+        context_breakdown: None,
         children: Vec::new(),
         mcp: None,
         project_servers: None,

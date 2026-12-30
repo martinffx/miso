@@ -81,11 +81,13 @@ fn snapshot(root: &Session, children: &[&Session]) -> Snapshot {
         session: (*child).clone(),
         live: Vec::new(),
         provider_pause: None,
+        context_breakdown: None,
     });
     Snapshot {
         seq: 1,
         session: root.clone(),
         live: Vec::new(),
+        context_breakdown: None,
         children: children.collect(),
         mcp: None,
         project_servers: None,

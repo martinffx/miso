@@ -31,6 +31,7 @@ impl World {
                 seq: 0,
                 session: root.clone(),
                 live: Vec::new(),
+                context_breakdown: None,
                 children,
                 mcp: None,
                 project_servers: None,
@@ -375,6 +376,49 @@ fn snapshot_of(child: &Session, live: Vec<LiveChange>) -> ChildSnapshot {
         session: over_the_wire(child),
         live,
         provider_pause: None,
+        context_breakdown: None,
+    }
+}
+
+#[test]
+fn a_reconnect_snapshot_restores_main_and_settled_child_context_then_clears_old_details() {
+    use miso_core::types::{ContextBreakdown, ContextFill, ContextItem, ContextKind};
+
+    let world = World::new();
+    let child = child_with_outcome(&world.root, "general", Some(completed()));
+    let report = |used| {
+        LiveChange::ContextBreakdown(Some(Arc::new(ContextBreakdown {
+            model: "openai/gpt-test".parse().unwrap(),
+            fill: ContextFill { used, window: None },
+            items: vec![ContextItem {
+                kind: ContextKind::Other,
+                tokens: used,
+            }],
+        })))
+    };
+    let main = world.root.apply_live(&report(31));
+    let finished = child.apply_live(&report(19));
+    for (root, copy) in [(&main, &finished), (&world.root, &child)] {
+        world.root_update(Update::Lagged);
+        let attach = world.wire.sent().last().unwrap().id;
+        let listed = ChildSnapshot::of(child.id(), 3, over_the_wire(&child), copy.live());
+        let snapshot = Snapshot::of(5, root.clone(), vec![listed]);
+        let wire = serde_json::to_value(snapshot).unwrap();
+        world.wire.arrive(answer(
+            attach,
+            ServerResult::Snapshot(serde_json::from_value(wire).unwrap()),
+        ));
+        world.frame();
+        assert_eq!(
+            world.root_copy().live().context_breakdown(),
+            root.live().context_breakdown()
+        );
+        let store = world.store.borrow();
+        let restored = self::child(store.state(), child.id()).unwrap().session();
+        assert_eq!(
+            restored.live().context_breakdown(),
+            copy.live().context_breakdown()
+        );
     }
 }
 
@@ -397,6 +441,7 @@ fn a_snapshot_with_children_replaces_the_copies() {
             seq: 5,
             session: root.clone(),
             live: Vec::new(),
+            context_breakdown: None,
             children: vec![
                 snapshot_of(
                     &kept,

@@ -370,6 +370,7 @@ async fn a_loaded_session_with_a_finished_subagent_answers_a_later_prompt() {
             session: child,
             live: Vec::new(),
             provider_pause: None,
+            context_breakdown: None,
         }],
     }]);
     let mut editor = Editor::connect(&Threads::new(stub.target())).await;

@@ -50,6 +50,7 @@ impl Snapshot {
         Self {
             seq,
             live: live_changes(session.live(), true),
+            context_breakdown: session.live().context_breakdown().cloned(),
             mcp: session.live().mcp().cloned(),
             project_servers: session.live().project_servers().cloned(),
             sandbox: None,
@@ -70,13 +71,14 @@ impl ChildSnapshot {
             session,
             live: live_changes(live, false),
             provider_pause: live.provider_pause(),
+            context_breakdown: live.context_breakdown().cloned(),
         }
     }
 }
 
 /// The live state a snapshot's Session lacks, as the Live Changes that rebuild it. Config is the
-/// root's alone; children are not here, they travel in `children`. The MCP state is the root's
-/// too. It and the Provider Pause have fields of their own in the Snapshot.
+/// root's alone and children travel in `children`. MCP state, Provider Pause and Context Breakdown
+/// have separate fields so older Clients can read this list.
 fn live_changes(live: &LiveState, root: bool) -> Vec<LiveChange> {
     let mut changes = Vec::new();
     if !live.mode().is_empty() {
@@ -180,6 +182,80 @@ mod tests {
 
         assert_eq!(snapshot.seq, 5);
         assert!(matches!(snapshot.live.as_slice(), [LiveChange::Mode(mode)] if mode == "plan"));
+    }
+
+    #[test]
+    fn a_late_snapshot_matches_live_context_and_keeps_a_settled_childs_breakdown() {
+        use crate::Replicas;
+        use miso_core::test_support::child_with_outcome;
+        use miso_core::types::{
+            ContextBreakdown, ContextFill, ContextItem, ContextKind, RunOutcome,
+        };
+
+        let report = |used| {
+            LiveChange::ContextBreakdown(Some(Arc::new(ContextBreakdown {
+                model: "openai/gpt-test".parse().unwrap(),
+                fill: ContextFill {
+                    used,
+                    window: Some(200),
+                },
+                items: vec![ContextItem {
+                    kind: ContextKind::Other,
+                    tokens: used,
+                }],
+            })))
+        };
+        let root = Session::default();
+        let running = child_with_outcome(&root, "running", None);
+        let listed = ChildSnapshot::of(running.id(), 3, running.clone(), running.live());
+        let old = serde_json::to_value(Snapshot::of(7, root.clone(), vec![listed])).unwrap();
+        assert!(old.get("context_breakdown").is_none());
+        assert!(old["children"][0].get("context_breakdown").is_none());
+        let mut early = Replicas::new(serde_json::from_value(old).unwrap());
+        let update = |after_seq, used| Update::Live {
+            after_seq,
+            change: report(used),
+        };
+        early.apply(root.id(), update(7, 42)).unwrap();
+        early.apply(running.id(), update(3, 23)).unwrap();
+        let root = early.root();
+        let running = early.subagents().next().unwrap().session;
+        let settled = child_with_outcome(
+            root,
+            "finished",
+            Some(RunOutcome::Completed {
+                response: "done".into(),
+            }),
+        )
+        .apply_live(&report(17));
+        // A settled child's durable Session comes from the log. Only the root's copy has details.
+        let stored: miso_core::types::RawSession =
+            serde_json::from_value(serde_json::to_value(&settled).unwrap()).unwrap();
+        let replayed = Session::try_from(stored).unwrap();
+        assert!(replayed.live().context_breakdown().is_none());
+        let children = vec![
+            ChildSnapshot::of(running.id(), 3, running.clone(), running.live()),
+            ChildSnapshot::of(settled.id(), 5, replayed, settled.live()),
+        ];
+        let wire = serde_json::to_value(Snapshot::of(7, root.clone(), children)).unwrap();
+        assert_eq!(wire["live"], serde_json::json!([]));
+        for child in wire["children"].as_array().unwrap() {
+            assert_eq!(child["live"], serde_json::json!([]));
+        }
+        let late = Replicas::new(serde_json::from_value(wire).unwrap());
+        assert_eq!(
+            late.root().live().context_breakdown(),
+            root.live().context_breakdown()
+        );
+        assert_eq!(
+            late.subagents()
+                .map(|copy| copy.session.live().context_breakdown())
+                .collect::<Vec<_>>(),
+            [
+                running.live().context_breakdown(),
+                settled.live().context_breakdown()
+            ],
+        );
     }
 
     fn mcp_state() -> Arc<miso_core::types::McpState> {

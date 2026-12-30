@@ -359,6 +359,7 @@ impl LoopFeed {
             seq: *seq,
             session: (**session).clone(),
             live: Vec::new(),
+            context_breakdown: None,
             children: Vec::new(),
             mcp: None,
             project_servers: None,

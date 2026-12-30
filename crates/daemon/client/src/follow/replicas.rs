@@ -2,6 +2,7 @@
 //! No IO: what a failure means is the owner's.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use uuid::Uuid;
 
@@ -14,7 +15,8 @@ use miso_core::session_log::Seq;
 use miso_core::session_log::SessionUpdate;
 use miso_core::tool::ToolResult;
 use miso_core::types::{
-    DelegationMetadata, Item, LiveChange, RunOutcome, Session, ToolItemStatus, Turn,
+    ContextBreakdown, DelegationMetadata, Item, LiveChange, RunOutcome, Session, ToolItemStatus,
+    Turn,
 };
 
 /// What a Subagent is doing: running, or ended with how it did when that is known.
@@ -79,12 +81,13 @@ impl Replicas {
             session,
             live,
             children,
+            context_breakdown,
             mcp: _,
             project_servers: _,
             sandbox: _,
             provider_pause,
         } = snapshot;
-        let session = with_live(session, &live, provider_pause);
+        let session = with_live(session, &live, provider_pause, context_breakdown);
         let imported = imported_results(&session);
         let mut seen = HashSet::new();
         let mut unfinished = HashSet::new();
@@ -96,8 +99,9 @@ impl Replicas {
                 session,
                 live,
                 provider_pause,
+                context_breakdown,
             } = child;
-            let session = with_live(session, &live, provider_pause);
+            let session = with_live(session, &live, provider_pause, context_breakdown);
             // A Snapshot also holds finished children, read from their logs, for which no
             // `ChildEnded` follows: one that settled in its own log, or whose result the root
             // imported, has ended.
@@ -286,10 +290,16 @@ impl Replicas {
 }
 
 /// A Snapshot's `session` with the live state sent beside it.
-fn with_live(session: Session, live: &[LiveChange], pause: Option<ProviderPause>) -> Session {
+fn with_live(
+    session: Session,
+    live: &[LiveChange],
+    pause: Option<ProviderPause>,
+    context_breakdown: Option<Arc<ContextBreakdown>>,
+) -> Session {
     live.iter()
         .fold(session, |session, change| session.apply_live(change))
         .apply_live(&LiveChange::ProviderPause(pause))
+        .apply_live(&LiveChange::ContextBreakdown(context_breakdown))
 }
 
 /// The Subagent Assignments whose Delegated Results the root holds.
