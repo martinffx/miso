@@ -8,10 +8,15 @@ use uuid::Uuid;
 
 use super::*;
 use crate::feed_commit;
+use crate::protocol::{ChildSnapshot, Snapshot};
 use miso_core::protocol::{AgentError, RequestId};
+use miso_core::provider::types::{ProviderPause, RefusalReason};
 use miso_core::session_log::Seq;
 use miso_core::types::event::SessionDraft;
-use miso_core::types::{InterruptCause, LiveChange, Session, TurnId, UserMessage};
+use miso_core::types::{
+    AssignmentProvenance, DelegatedAssignment, DelegationMetadata, InterruptCause, LiveChange,
+    Session, TurnId, UserMessage,
+};
 
 /// A root Session as the Daemon writes it, and the Client following it one commit at a time.
 struct Scene {
@@ -294,4 +299,53 @@ fn a_session_with_a_queued_turn_or_an_open_reply_is_busy() {
             .unwrap();
     });
     assert!(!scene.follow.is_busy(), "everything has settled");
+}
+
+/// What a Client reads of `snapshot`.
+fn received(snapshot: &Snapshot) -> Snapshot {
+    serde_json::from_str(&serde_json::to_string(snapshot).unwrap()).unwrap()
+}
+
+#[test]
+fn a_client_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
+    let pause = ProviderPause {
+        reason: RefusalReason::RateLimited,
+        retry_at: chrono::Utc::now(),
+    };
+    let waiting = LiveChange::ProviderPause(Some(pause));
+    let root = Session::default();
+    let child = Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            root.id(),
+            "call".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "inspect".into(),
+            },
+            "Inspector".into(),
+        ),
+    );
+    let snapshot = |root: &Session, child: &Session| {
+        let listed = ChildSnapshot::of(child.id(), 1, child.clone(), child.live());
+        received(&Snapshot::of(0, root.clone(), vec![listed]))
+    };
+    let waits = |replicas: &Replicas| {
+        let child = replicas.subagents().next().expect("the Subagent");
+        (
+            replicas.root().live().provider_pause(),
+            child.session.live().provider_pause(),
+        )
+    };
+
+    let mut replicas = Replicas::new(snapshot(
+        &root.apply_live(&waiting),
+        &child.apply_live(&waiting),
+    ));
+    assert_eq!(waits(&replicas), (Some(pause), Some(pause)));
+
+    replicas.reattach(snapshot(&root, &child));
+    assert_eq!(waits(&replicas), (None, None));
 }

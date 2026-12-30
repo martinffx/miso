@@ -251,6 +251,7 @@ async fn a_subagent_a_session_loaded_while_it_runs_is_replayed_and_followed() {
         seq: 7,
         session: working.session().clone(),
         live: Vec::new(),
+        provider_pause: None,
     };
     let daemon = Daemon::storing(vec![Stored {
         session: root.clone(),
@@ -304,6 +305,7 @@ async fn a_subagent_a_session_resumed_while_it_runs_is_announced_and_followed_wi
         seq: 7,
         session: child.script.session().clone(),
         live: Vec::new(),
+        provider_pause: None,
     };
     let daemon = Daemon::storing(vec![Stored {
         session: root.clone(),
@@ -362,6 +364,7 @@ async fn a_session_loaded_with_finished_subagents_replays_each_and_shows_them_id
             seq: 3,
             session: child.script.session().clone(),
             live: Vec::new(),
+            provider_pause: None,
         });
         ended.push((child.id, text));
     }
@@ -554,10 +557,12 @@ async fn a_subagent_whose_feed_does_not_fold_attaches_again_and_the_thread_goes_
             seq: child.script.seq(),
             session: child.script.session().clone(),
             live: Vec::new(),
+            provider_pause: None,
         }],
         mcp: None,
         project_servers: None,
         sandbox: None,
+        provider_pause: None,
     });
     child.end(&mut open.conn, done());
     open.tell("marker");

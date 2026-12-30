@@ -311,6 +311,7 @@ impl Conn {
                         mcp: None,
                         project_servers: None,
                         sandbox: None,
+                        provider_pause: None,
                     };
                     conn.send(&ServerMessage::ok(
                         id,
@@ -467,6 +468,7 @@ impl Conn {
             mcp: None,
             project_servers: None,
             sandbox: None,
+            provider_pause: None,
         };
         self.serve_attach(snapshot);
         open

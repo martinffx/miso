@@ -562,6 +562,7 @@ impl Child {
             seq: self.seq,
             session: self.session.clone(),
             live: Vec::new(),
+            provider_pause: None,
         }
     }
 }

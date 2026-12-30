@@ -27,11 +27,13 @@ pub(super) fn install(session: &mut Session, children: Vec<ChildSnapshot>) -> Fo
         seq,
         session: mut child,
         live,
+        provider_pause,
     } in children
     {
         for change in &live {
             child = child.apply_live(change);
         }
+        child = child.apply_live(&LiveChange::ProviderPause(provider_pause));
         if child.id() != session_id || child.delegation().is_none() {
             tracing::warn!(%session_id, "a snapshot listed a child that is not a delegated session");
             continue;

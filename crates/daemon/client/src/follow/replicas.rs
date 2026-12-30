@@ -8,6 +8,7 @@ use uuid::Uuid;
 use super::waiting::Waiting;
 use crate::protocol::{ChildSnapshot, Snapshot, Unfollowable, Update};
 use miso_core::identity::Same;
+use miso_core::provider::types::ProviderPause;
 use miso_core::replica::{NeedsAttach, Replica};
 use miso_core::session_log::Seq;
 use miso_core::session_log::SessionUpdate;
@@ -81,10 +82,9 @@ impl Replicas {
             mcp: _,
             project_servers: _,
             sandbox: _,
+            provider_pause,
         } = snapshot;
-        let session = live
-            .iter()
-            .fold(session, |session, change| session.apply_live(change));
+        let session = with_live(session, &live, provider_pause);
         let imported = imported_results(&session);
         let mut seen = HashSet::new();
         let mut unfinished = HashSet::new();
@@ -95,10 +95,9 @@ impl Replicas {
                 seq,
                 session,
                 live,
+                provider_pause,
             } = child;
-            let session = live
-                .iter()
-                .fold(session, |session, change| session.apply_live(change));
+            let session = with_live(session, &live, provider_pause);
             // A Snapshot also holds finished children, read from their logs, for which no
             // `ChildEnded` follows: one that settled in its own log, or whose result the root
             // imported, has ended.
@@ -283,6 +282,13 @@ impl Replicas {
             | LiveChange::ProviderPause(_) => false,
         }
     }
+}
+
+/// A Snapshot's `session` with the live state sent beside it.
+fn with_live(session: Session, live: &[LiveChange], pause: Option<ProviderPause>) -> Session {
+    live.iter()
+        .fold(session, |session, change| session.apply_live(change))
+        .apply_live(&LiveChange::ProviderPause(pause))
 }
 
 /// The Subagent Assignments whose Delegated Results the root holds.

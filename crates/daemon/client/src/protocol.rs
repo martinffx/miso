@@ -84,6 +84,9 @@ pub fn test_build_id() -> semver::Version {
 /// field, so it opens the Session but neither shows the piped text nor sends it to the model.
 /// The same release must cover `Action::SendQueued`: an older Daemon answers it `InvalidParams`,
 /// so the Client settles the request as refused and the queued messages wait as before.
+/// The same release must cover `LiveChange::ProviderPause`, `Snapshot::provider_pause` and
+/// `ChildSnapshot::provider_pause`: an older Client ignores the update it cannot read and the
+/// fields it does not know, so it shows no wait and follows the Session as before.
 /// It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
 pub(crate) const MIN_SUPPORTED: &str = "0.1.0";
 

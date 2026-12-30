@@ -92,6 +92,7 @@ pub(super) fn snapshot(session: Session) -> Snapshot {
         mcp: None,
         project_servers: None,
         sandbox: None,
+        provider_pause: None,
     }
 }
 
@@ -222,6 +223,7 @@ fn the_snapshot_the_store_starts_from_is_its_root() {
         mcp: None,
         project_servers: None,
         sandbox: None,
+        provider_pause: None,
     });
 
     assert_eq!(rig.store.root().map(Session::id), Some(rig.root));
@@ -338,6 +340,7 @@ fn lagged_attaches_again_and_the_snapshot_replaces_the_copy() {
             mcp: None,
             project_servers: None,
             sandbox: None,
+            provider_pause: None,
         })),
     ));
     assert_eq!(todo_texts(&rig.session()), ["fresh"]);

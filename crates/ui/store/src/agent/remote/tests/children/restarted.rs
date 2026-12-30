@@ -87,6 +87,7 @@ fn a_restarted_child_follows_on_from_the_line_its_snapshot_copy_holds() {
             seq: 3,
             session: over_the_wire(&settled),
             live: Vec::new(),
+            provider_pause: None,
         }],
     );
     assert!(
