@@ -2,7 +2,8 @@
 //! with it, so it is written once the shell is given back, and logged.
 //!
 //! A panic on the thread that holds the screen ends the UI: the screen is given back at once,
-//! before anything unwinds, as a second panic would abort. A panic on any other thread leaves the
+//! before anything unwinds (unless it is suspended and so given back already), as a second panic
+//! would abort. A panic on any other thread leaves the
 //! UI running, so its report waits for quit.
 
 use std::backtrace::{Backtrace, BacktraceStatus};

@@ -3,8 +3,8 @@
 //! beats more slowly while there is neither input nor a busy frame.
 
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event as crossterm;
@@ -19,6 +19,12 @@ const REST_INTERVAL: Duration = Duration::from_millis(40);
 /// no two blinks of a cursor or steps of a spinner. A few steps of the start screen's logo, while a
 /// click plays it, are this close: they end the rest for a moment.
 const BUSY_PAIR: Duration = Duration::from_millis(100);
+/// The longest a pause waits for the read in progress: a read waits at most `REST_INTERVAL`, so
+/// one that takes this long is stuck.
+const PAUSE_LIMIT: Duration = Duration::from_millis(500);
+/// How long the input must be quiet for what a pause left over to be all read. More than a poll
+/// of no time, which stops at a terminal's reply without reading what follows it.
+const DRAIN_QUIET: Duration = Duration::from_millis(10);
 
 /// Set by the Runtime for a frame that changed the screen or left work for the next Tick, and
 /// taken by the clock, on the listener's thread.
@@ -57,6 +63,120 @@ impl InputSource for TerminalInput {
         } else {
             Ok(None)
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Input {
+    #[default]
+    Open,
+    Paused,
+    /// Resumed: what is waiting was not typed for Miso and is read and dropped first.
+    Stale,
+}
+
+#[derive(Debug, Default)]
+struct Gate {
+    input: Input,
+    /// Reads in progress.
+    reading: usize,
+}
+
+/// Stops the input thread reading the terminal while another program has it.
+#[derive(Debug, Clone, Default)]
+pub(super) struct InputGate(Arc<(Mutex<Gate>, Condvar)>);
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the editor hand-over calls these")
+)]
+impl InputGate {
+    /// Returns once no read is in progress; none starts until `resume`. Fails, leaving input as
+    /// it was, if the read in progress does not end.
+    pub(super) fn pause(&self) -> io::Result<()> {
+        let mut gate = self.lock();
+        let before = std::mem::replace(&mut gate.input, Input::Paused);
+        let (mut gate, waited) = self
+            .0
+            .1
+            .wait_timeout_while(gate, PAUSE_LIMIT, |gate| gate.reading > 0)
+            .unwrap_or_else(PoisonError::into_inner);
+        if waited.timed_out() {
+            gate.input = before;
+            return Err(io::Error::other("the terminal's input did not stop"));
+        }
+        Ok(())
+    }
+
+    /// Reads again, first dropping what arrived meanwhile. Call it once the terminal is in raw
+    /// mode. Events already sent to the Application are not the gate's to drop: the caller
+    /// restarts its listener.
+    pub(super) fn resume(&self) {
+        let mut gate = self.lock();
+        if gate.input == Input::Paused {
+            gate.input = Input::Stale;
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Gate> {
+        self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Leave to read, unless paused.
+    fn enter(&self) -> Option<Reading<'_>> {
+        let mut gate = self.lock();
+        if gate.input == Input::Paused {
+            return None;
+        }
+        let stale = std::mem::take(&mut gate.input) == Input::Stale;
+        gate.reading += 1;
+        Some(Reading { gate: self, stale })
+    }
+}
+
+/// One read in progress; ends when dropped, by a panic too.
+struct Reading<'a> {
+    gate: &'a InputGate,
+    stale: bool,
+}
+
+impl Drop for Reading<'_> {
+    fn drop(&mut self) {
+        self.gate.lock().reading -= 1;
+        self.gate.0.1.notify_all();
+    }
+}
+
+/// A source behind an [`InputGate`].
+pub(super) struct Gated<S> {
+    source: S,
+    gate: InputGate,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the editor hand-over wraps the input")
+)]
+impl<S> Gated<S> {
+    pub(super) fn new(source: S, gate: InputGate) -> Self {
+        Self { source, gate }
+    }
+}
+
+impl<S: InputSource> InputSource for Gated<S> {
+    fn now(&self) -> Instant {
+        self.source.now()
+    }
+
+    fn read(&mut self, wait: Duration) -> io::Result<Option<crossterm::Event>> {
+        let Some(reading) = self.gate.enter() else {
+            std::thread::sleep(wait);
+            return Ok(None);
+        };
+        if reading.stale {
+            while self.source.read(DRAIN_QUIET)?.is_some() {}
+        }
+        self.source.read(wait)
     }
 }
 

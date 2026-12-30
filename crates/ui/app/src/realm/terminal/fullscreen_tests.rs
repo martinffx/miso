@@ -11,6 +11,18 @@ thread_local! {
     static SIZE: Cell<(u16, u16)> = const { Cell::new((40, 10)) };
     /// A write containing this fails, to stop a start half way.
     static BROKEN: Cell<Option<&'static str>> = const { Cell::new(None) };
+    /// Raw mode: the bytes written when it was last turned on, while it is on.
+    static RAW: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+fn raw_on() -> io::Result<()> {
+    RAW.set(Some(OUTPUT.with(|out| out.borrow().len())));
+    Ok(())
+}
+
+fn raw_off() -> io::Result<()> {
+    RAW.set(None);
+    Ok(())
 }
 
 struct Pipe;
@@ -45,7 +57,12 @@ fn start(keyboard: bool) -> io::Result<RealmTerminal<Pipe>> {
         cursor: || Err(io::Error::other("the cursor was asked for")),
         ..SCREEN
     };
-    RealmTerminal::fullscreen(|| Pipe, screen, keyboard)
+    let tty = Tty {
+        held: Box::leak(Box::default()),
+        enable_raw: raw_on,
+        disable_raw: raw_off,
+    };
+    RealmTerminal::take_over(|| Pipe, screen, keyboard, tty)
 }
 
 /// Buttons (1000) and drags (1002), reported in SGR form (1006); never every pointer move (1003).
@@ -175,7 +192,7 @@ fn a_panic_gives_the_shell_back() {
 fn a_hard_exit_gives_the_shell_back() {
     let terminal = start(true).unwrap();
 
-    give_back_modes(&mut Pipe, true).unwrap();
+    give_back_for_good(&mut Pipe, terminal.tty.held, raw_off).unwrap();
     // The process ends here, so nothing is dropped.
     std::mem::forget(terminal);
 
@@ -281,4 +298,164 @@ fn a_clipboard_sequence_is_written_verbatim() {
     terminal.write_clipboard("\x1b]52;c;aGVsbG8=\x07").unwrap();
 
     assert_eq!(output(), "\x1b]52;c;aGVsbG8=\x07");
+}
+
+/// Everything a suspend writes, with keyboard flags.
+fn given_back() -> String {
+    format!("{MOUSE_OFF}\x1b[<1u\x1b[?1049l\x1b[?2004l\x1b[0 q\x1b[?25h")
+}
+
+#[test]
+fn suspend_gives_every_mode_back_and_resume_takes_each_again_in_the_start_order() {
+    let mut terminal = start(true).unwrap();
+    output();
+
+    terminal.suspend().unwrap();
+    assert_eq!(output(), given_back());
+    assert_eq!(RAW.get(), None);
+
+    terminal.resume().unwrap();
+    let raw_after = RAW.get();
+    let bytes = output();
+    assert!(bytes.starts_with(&started()), "{bytes:?}");
+    assert_eq!(raw_after, Some(started().len()));
+    // Nothing is asked of the terminal, so no reply can arrive as keys.
+    for query in ["\x1b[?u", "\x1b[c", "\x1b[6n"] {
+        assert!(!bytes.contains(query), "{bytes:?}");
+    }
+}
+
+#[test]
+fn a_resume_redraws_the_whole_screen_the_editor_wrote_over() {
+    let mut terminal = start(true).unwrap();
+    let mut parser = vt100::Parser::new(
+        NonZeroU16::new(10).unwrap(),
+        NonZeroU16::new(40).unwrap(),
+        100,
+    );
+    draw(&mut terminal, "frame");
+    parser.process(output().as_bytes());
+
+    for (width, height) in [(40, 10), (20, 6)] {
+        terminal.suspend().unwrap();
+        parser.process(output().as_bytes());
+        parser.process(b"\x1b[?1049h\x1b[2J\x1b[Hthe editor\x1b[?1049l");
+        SIZE.set((width, height));
+        parser.screen_mut().set_size(
+            NonZeroU16::new(height).unwrap(),
+            NonZeroU16::new(width).unwrap(),
+        );
+        terminal.resume().unwrap();
+        // The same text as before: only a full repaint puts it back.
+        draw(&mut terminal, "frame");
+        parser.process(output().as_bytes());
+
+        assert!(parser.screen().alternate_screen());
+        assert_eq!(shown(&parser), rows("frame", height));
+    }
+}
+
+#[test]
+fn nothing_is_drawn_while_suspended() {
+    let mut terminal = start(false).unwrap();
+    terminal.suspend().unwrap();
+    output();
+
+    draw(&mut terminal, "frame");
+
+    assert_eq!(output(), "");
+}
+
+#[test]
+fn a_second_suspend_or_resume_does_nothing() {
+    let mut terminal = start(true).unwrap();
+    terminal.resume().unwrap();
+    assert_eq!(output(), started());
+
+    terminal.suspend().unwrap();
+    output();
+    terminal.suspend().unwrap();
+    assert_eq!(output(), "");
+
+    terminal.resume().unwrap();
+    output();
+    terminal.resume().unwrap();
+    assert_eq!(output(), "");
+}
+
+#[test]
+fn an_exit_while_suspended_gives_nothing_back_twice_and_ends_the_handover() {
+    let mut terminal = start(true).unwrap();
+    terminal.suspend().unwrap();
+    output();
+
+    terminal.restore().unwrap();
+    terminal.resume().unwrap();
+    drop(terminal);
+
+    assert_eq!(output(), "");
+    assert_eq!(RAW.get(), None);
+}
+
+#[test]
+fn a_hard_exit_while_suspended_leaves_the_editors_screen_alone() {
+    let mut terminal = start(true).unwrap();
+    terminal.suspend().unwrap();
+    output();
+
+    give_back_for_good(&mut Pipe, terminal.tty.held, raw_off).unwrap();
+    terminal.resume().unwrap();
+    drop(terminal);
+
+    assert_eq!(output(), "");
+}
+
+/// Whichever step fails, the terminal is taken back whole and later given back whole, with each
+/// keyboard flag push popped once.
+#[test]
+fn a_suspend_that_fails_half_way_keeps_the_terminal() {
+    for broken in ["\x1b[<1u", "\x1b[?1049l"] {
+        let mut terminal = start(true).unwrap();
+        BROKEN.set(Some(broken));
+
+        assert!(terminal.suspend().is_err());
+        assert!(RAW.get().is_some());
+        BROKEN.set(None);
+        let mut bytes = output();
+        draw(&mut terminal, "frame");
+        assert!(!output().is_empty(), "still Miso's to draw on");
+        drop(terminal);
+        let last = output();
+        assert!(last.starts_with(&given_back()), "{last:?}");
+        bytes.push_str(&last);
+
+        let shell = Shell::after(&bytes);
+        assert_eq!(
+            (shell.alternate, shell.flags, shell.stray_pops, shell.paste),
+            (false, [0, 0], 0, false),
+            "{bytes:?}"
+        );
+        assert_eq!(RAW.get(), None);
+    }
+}
+
+#[test]
+fn a_resume_that_fails_half_way_says_so_and_what_it_took_is_given_back() {
+    let mut terminal = start(true).unwrap();
+    terminal.suspend().unwrap();
+    let mut bytes = output();
+    BROKEN.set(Some("\x1b[?2004h"));
+
+    assert!(terminal.resume().is_err());
+    BROKEN.set(None);
+    drop(terminal);
+
+    bytes.push_str(&output());
+    let shell = Shell::after(&bytes);
+    assert_eq!(
+        (shell.alternate, shell.flags, shell.stray_pops, shell.paste),
+        (false, [0, 0], 0, false),
+        "{bytes:?}"
+    );
+    assert_eq!((shell.entered, shell.left), (2, 2));
 }
