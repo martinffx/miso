@@ -195,6 +195,12 @@ impl AgentStore {
         self.dispatch_to(session_id, Action::Cancel { turn_id })
     }
 
+    /// Asks the root Session to send its queued messages now, stopping the current reply; the
+    /// Agent ignores it when none can be sent. Says whether it reached the Agent.
+    pub fn send_queued(&mut self) -> bool {
+        self.dispatch(Action::SendQueued)
+    }
+
     /// Asks the Agent to switch to the prompt Mode `mode` and says whether it reached the Agent.
     pub fn set_mode(&mut self, mode: String) -> bool {
         self.dispatch(Action::SetMode(mode))

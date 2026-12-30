@@ -243,7 +243,7 @@ mod tests {
         );
         assert_eq!(
             resolve(&map, "ctrl+enter"),
-            Resolution::Bound(KeyAction::Newline)
+            Resolution::Bound(KeyAction::SendQueued)
         );
         assert_eq!(resolve(&map, "ctrl+shift+enter"), Resolution::Unbound);
     }

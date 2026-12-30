@@ -31,7 +31,7 @@ use miso_ui_store::agent::{SubmissionSource, awaiting, child};
 use miso_ui_store::screen::{Keys, Screen, current};
 use miso_ui_store::turn::SessionTurns;
 use miso_ui_store::ui::{
-    DisplayMode, UiAction, cursor_style, display_mode, inspected, phase, terminal_size,
+    DisplayMode, UiAction, cursor_style, display_mode, inspected, key_hints, phase, terminal_size,
     transcript_mode, transcript_position, verbosity,
 };
 use miso_ui_store::{AgentStore, Shared, UiStore};
@@ -342,6 +342,7 @@ fn transcript_props(
         clock_secs,
         thinking_clock_secs: (animates && verbosity == Verbosity::Quiet)
             .then(|| ui.select(|ui| ui.now.timestamp())),
+        send_key: ui.select(key_hints).send_queued,
     })
 }
 

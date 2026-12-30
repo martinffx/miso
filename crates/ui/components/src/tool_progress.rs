@@ -163,6 +163,7 @@ mod tests {
                 width: 60,
                 thinking_tick: 0,
                 verbosity,
+                last_queued: None,
             },
             &tool_progress_output(session, clock_secs),
             true,
@@ -204,6 +205,7 @@ mod tests {
             clock_secs: None,
             thinking_clock_secs: None,
             opened: Default::default(),
+            send_key: None,
         };
         TranscriptCache::default()
             .lay_out(props)

@@ -54,6 +54,8 @@ pub struct KeyHints {
     pub cycle: Option<Arc<str>>,
     /// The key that toggles the Checklist.
     pub checklist_toggle: Option<Arc<str>>,
+    /// The key that sends the queued messages now.
+    pub send_queued: Option<Arc<str>>,
 }
 
 impl KeyHints {
@@ -67,6 +69,7 @@ impl KeyHints {
             exit: key(KeyAction::Cancel),
             cycle: key(KeyAction::CycleMode),
             checklist_toggle: key(KeyAction::ChecklistToggle),
+            send_queued: key(KeyAction::SendQueued),
         }
     }
 }

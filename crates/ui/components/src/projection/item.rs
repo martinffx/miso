@@ -1,7 +1,8 @@
 use super::block::{
-    AnswerBlock, AssistantBlockStreaming, BadgeRender, CardMarker, ItemCard, ItemKind, LiveOutput,
-    ParagraphBlock, PreBlock, ProjectedAssistantBlock, RenderBlock, RenderedContentBlock,
-    RenderedPreLine, RenderedPreLineKind, Repeat, ShellTail, UserBlock, Work,
+    AnswerBlock, AssistantBlockStreaming, BadgeRender, CardMarker, ItemCard, ItemKind, LastQueued,
+    LiveOutput, ParagraphBlock, PreBlock, ProjectedAssistantBlock, QueueHint, RenderBlock,
+    RenderedContentBlock, RenderedPreLine, RenderedPreLineKind, Repeat, ShellTail, UserBlock,
+    UserBlockState, Work,
 };
 use super::render::summarize_tool_input;
 use super::runs::{SKILL_TITLE_PREFIX, mark_runs};
@@ -11,13 +12,65 @@ use miso_core::shell::{ShellOutputChunk, ShellResult};
 use miso_core::tool::FileDiff;
 use miso_core::types::{
     DelegatedMessageStatus, DelegatedMessageTurn, Item, ItemId, MessageContent,
-    ReasoningItemStatus, ToolItemStatus, ToolKind, UserTurn, UserTurnStatus,
+    ReasoningItemStatus, Session, ToolItemStatus, ToolKind, UserTurn, UserTurnStatus,
 };
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct AssistantProjectionState {
     empty_response_before: bool,
+}
+
+impl LastQueued {
+    /// The last queued message of `session`, or none. `send_key` names the key that sends queued
+    /// messages now, which only main's offers: stopping a Subagent ends its Assignment.
+    pub fn of(session: &Session, send_key: Option<&Arc<str>>) -> Option<Self> {
+        // Queued turns follow the last one the model took.
+        let user = session
+            .turns()
+            .iter()
+            .rev()
+            .filter_map(|turn| turn.as_user())
+            .take_while(|user| user.status() != UserTurnStatus::Done)
+            .find(|user| is_queued(user) && !user_texts(user).is_empty())?;
+        let hint = match (user.status(), send_key) {
+            (UserTurnStatus::Submitting, _) => QueueHint::Sending,
+            (UserTurnStatus::Ready, Some(key))
+                if session.delegation().is_none() && session.has_active_assistant_turn() =>
+            {
+                QueueHint::SendNow(Arc::clone(key))
+            }
+            _ => QueueHint::Queued,
+        };
+        Some(Self {
+            turn: user.id(),
+            hint,
+        })
+    }
+}
+
+fn is_queued(user: &UserTurn) -> bool {
+    matches!(
+        user.status(),
+        UserTurnStatus::Pending | UserTurnStatus::Ready | UserTurnStatus::Submitting
+    )
+}
+
+/// The messages a User Turn shows. A User Shell Call's card shows its turn instead.
+fn user_texts(user: &UserTurn) -> Vec<String> {
+    let holds_shell_call = user
+        .tool_items()
+        .iter()
+        .any(|tool| tool.kind() == ToolKind::Shell);
+    if holds_shell_call {
+        return Vec::new();
+    }
+    user.items()
+        .iter()
+        .filter(|item| !item.text().is_empty())
+        .map(|item| item.text().to_owned())
+        .collect()
 }
 
 /// A User Turn's text, a note if it had Piped Text, then its Skill receipts and User Shell Calls.
@@ -27,19 +80,18 @@ struct AssistantProjectionState {
 pub(super) fn project_user_blocks(
     user: &UserTurn,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
+    last_queued: Option<&LastQueued>,
 ) -> Vec<(Option<ItemId>, RenderBlock)> {
     let mut blocks = Vec::new();
-    let text = user_turn_text(user);
-    let holds_shell_call = user
-        .tool_items()
-        .iter()
-        .any(|tool| tool.kind() == ToolKind::Shell);
-    if !text.is_empty() && !holds_shell_call {
-        let queued = matches!(
-            user.status(),
-            UserTurnStatus::Pending | UserTurnStatus::Ready | UserTurnStatus::Submitting
-        );
-        blocks.push((None, RenderBlock::UserBlock(UserBlock { text, queued })));
+    let texts = user_texts(user);
+    if !texts.is_empty() {
+        let state = if is_queued(user) {
+            let hint = last_queued.filter(|last| last.is_under(user.id()));
+            UserBlockState::Queued(hint.map(|last| last.hint.clone()))
+        } else {
+            UserBlockState::Sent
+        };
+        blocks.push((None, RenderBlock::UserBlock(UserBlock { texts, state })));
     }
     if user.items().iter().any(|item| item.piped().is_some()) {
         // Named by the turn's id: a second block without one would share the text's scroll anchor.
@@ -569,10 +621,6 @@ fn pre_block(text: &str, classify_diff_lines: bool) -> PreBlock {
             })
             .collect(),
     }
-}
-
-fn user_turn_text(user: &UserTurn) -> String {
-    user.text()
 }
 
 /// The most lines of a running shell call that show.

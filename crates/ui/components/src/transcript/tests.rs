@@ -183,6 +183,7 @@ impl View {
             opened: Some(self.opened.clone()),
             clock_secs: self.clock_secs,
             thinking_clock_secs: self.thinking_clock_secs,
+            send_key: None,
         }
     }
 
@@ -324,6 +325,7 @@ fn draws_the_rows_scrollback_draws() {
                     width,
                     thinking_tick: 0,
                     verbosity,
+                    last_queued: None,
                 },
                 &tool_progress_output(&session, Some(1_014)),
                 true,
@@ -943,6 +945,7 @@ fn every_row_is_the_whole_transcript_however_far_past_a_view_it_goes() {
         clock_secs: None,
         thinking_clock_secs: None,
         opened: Some(Arc::default()),
+        send_key: None,
     });
 
     assert_eq!(rows.len(), 70_001);

@@ -238,6 +238,7 @@ fn the_turn_cache_resets_when_verbosity_changes() {
                 width: 60,
                 thinking_tick: 0,
                 verbosity,
+                last_queued: None,
             },
             &HashMap::new(),
             true,

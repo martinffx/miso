@@ -19,5 +19,6 @@ use uuid::Uuid;
 mod cancellation;
 mod pending_steering;
 mod reasoning_items;
+mod send_queued;
 mod stream_termination;
 mod tool_responses;

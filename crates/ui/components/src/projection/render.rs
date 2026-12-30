@@ -1,8 +1,10 @@
 use super::block::{
-    AnswerBlock, BadgeTone, CardMarker, ItemCard, ItemKind, RenderBlock, RenderedContentBlock,
-    RenderedLine, RenderedPreLineKind, Repeat, ShellTail, UserBlock, Verbosity,
+    AnswerBlock, BadgeTone, CardMarker, ItemCard, ItemKind, QueueHint, RenderBlock,
+    RenderedContentBlock, RenderedLine, RenderedPreLineKind, Repeat, ShellTail, UserBlock,
+    UserBlockState, Verbosity,
 };
 use super::logical::{Content, Fill, LogicalLine, Wrap};
+use crate::markdown::copy::CopyLine;
 use crate::text::{WrappedRow, sanitize_terminal_text};
 use crate::theme::UiTheme;
 use ratatui::style::Style;
@@ -63,20 +65,49 @@ pub(super) fn block_lines(
 }
 
 fn user_block_lines(user: &UserBlock, theme: &UiTheme) -> Vec<LogicalLine> {
-    let style = if user.queued {
-        theme.muted
-    } else {
-        theme.user_block_text
+    let (style, hint) = match &user.state {
+        UserBlockState::Sent => (theme.user_block_text, None),
+        UserBlockState::Queued(hint) => (theme.muted, hint.as_ref()),
     };
-    // Only the first line carries the `>`; the rest line up under it.
-    text_lines(
-        sanitize_terminal_text(&user.text)
-            .split('\n')
-            .map(|line| (line.to_string(), style)),
-        "> ",
-        Wrap::Character,
-        Fill::Row(theme.user_block),
-    )
+    let mut lines = Vec::new();
+    for text in &user.texts {
+        if !lines.is_empty() {
+            lines.extend(text_lines(
+                std::iter::once((String::new(), Style::default())),
+                "",
+                Wrap::Character,
+                Fill::None,
+            ));
+        }
+        // Only the first line carries the `>`; the rest line up under it.
+        lines.extend(text_lines(
+            sanitize_terminal_text(text)
+                .split('\n')
+                .map(|line| (line.to_string(), style)),
+            "> ",
+            Wrap::Character,
+            Fill::Row(theme.user_block),
+        ));
+    }
+    lines.extend(hint.map(|hint| hint_line(hint, theme)));
+    lines
+}
+
+/// The row under the last queued message. It is all gutter and marked as drawn only, so no copy
+/// or find holds it.
+fn hint_line(hint: &QueueHint, theme: &UiTheme) -> LogicalLine {
+    let text = match hint {
+        QueueHint::Queued => "⎿  Queued".to_string(),
+        QueueHint::SendNow(key) => format!("⎿  Queued · {key} to send now"),
+        QueueHint::Sending => "⎿  Sending…".to_string(),
+    };
+    let content = Content::Spans {
+        prefix: vec![Span::styled(text, theme.muted)],
+        text: Vec::new(),
+    };
+    let mut line = LogicalLine::new(content, Fill::None);
+    line.copy = Some(Box::new(CopyLine::Spacer));
+    line
 }
 
 /// One block of source lines, whose first row alone carries the `gutter`.

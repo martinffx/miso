@@ -212,7 +212,7 @@ fn a_modified_arrow_moves_one_character() {
 fn a_bound_newline_inserts_a_line_break() {
     let mut editor = editor();
     typed(&mut editor, "a");
-    press(&mut editor, Key::Enter, KeyModifiers::CONTROL);
+    press(&mut editor, Key::Enter, KeyModifiers::SHIFT);
     typed(&mut editor, "b");
     assert_eq!(editor.text(), "a\nb");
 }

@@ -156,6 +156,8 @@ impl AgentRowsView {
                     thinking_tick: 0,
                     // The latest call header, not a body or a running shell's output.
                     verbosity: Verbosity::Normal,
+                    // A preview line shows the message, not how it waits.
+                    last_queued: None,
                 },
                 &std::collections::HashMap::new(),
                 false,

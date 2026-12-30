@@ -24,6 +24,7 @@ fn live_shell_output_is_rendered_without_persisting_streams() {
             width: 80,
             thinking_tick: 0,
             verbosity: Verbosity::Verbose,
+            last_queued: None,
         },
         &HashMap::from([(
             tool_id,
@@ -71,6 +72,7 @@ fn runtime_tool_progress_uses_generic_fallback() {
             width: 80,
             thinking_tick: 0,
             verbosity: Verbosity::Verbose,
+            last_queued: None,
         },
         &HashMap::from([(
             tool_id,

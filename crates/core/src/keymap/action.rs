@@ -39,6 +39,7 @@ pub enum KeyAction {
     Command(SlashCommandId),
     Submit,
     Newline,
+    SendQueued,
     Interrupt,
     Cancel,
     CycleMode,
@@ -84,7 +85,13 @@ const ROWS: &[Row] = &[
         "composer.newline",
         KeyAction::Newline,
         "Insert a newline",
-        &["shift+enter", "ctrl+enter", "alt+enter"],
+        &["shift+enter", "alt+enter"],
+    ),
+    row(
+        "composer.send_queued",
+        KeyAction::SendQueued,
+        "Send queued messages now",
+        &["ctrl+enter"],
     ),
     row(
         "composer.interrupt",

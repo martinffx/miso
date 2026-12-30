@@ -121,11 +121,7 @@ fn up_and_down_move_within_multi_line_text() {
 
 #[test]
 fn enter_with_a_modifier_inserts_a_newline_and_plain_enter_submits() {
-    for modifiers in [
-        KeyModifiers::SHIFT,
-        KeyModifiers::CONTROL,
-        KeyModifiers::ALT,
-    ] {
+    for modifiers in [KeyModifiers::SHIFT, KeyModifiers::ALT] {
         let (mut composer, mut rx) = sending_composer();
         type_text(&mut composer, "h");
 

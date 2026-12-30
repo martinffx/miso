@@ -44,7 +44,8 @@ pub enum InterruptCause {
     /// The user cancelled.
     #[default]
     UserStop,
-    /// Queued steering ended the turn at a tool boundary; no work was stopped.
+    /// Queued steering ended the turn: at a tool boundary, or at once when the user sent it
+    /// early, which stops the work in flight.
     Steering,
     /// The provider call failed after acceptance, or a response overflowed its tool call limit.
     ProviderFailure,

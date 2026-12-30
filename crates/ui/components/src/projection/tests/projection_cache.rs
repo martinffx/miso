@@ -27,6 +27,7 @@ fn verbose_ctx(theme: &UiTheme, width: u16) -> RenderContext<'_> {
         width,
         thinking_tick: 0,
         verbosity: Verbosity::Verbose,
+        last_queued: None,
     }
 }
 

@@ -51,6 +51,10 @@ pub(super) enum StopPoint {
     /// Cancel in `stage`. The idle stage drains only if a turn, a read or a User Shell Call is in
     /// flight, or a call that could start is held.
     Cancel(CallStage),
+    /// The user sends the queued messages now: the turn is interrupted as by steering, and the
+    /// queued User Turns start the next call. Nothing is restored to the Composer, so the caller
+    /// takes this only with a Ready User Turn and none loading or being sent.
+    SendQueued,
     /// The loop is ending. Durable Materializing text is kept for activation recovery.
     Shutdown,
 }
@@ -737,10 +741,12 @@ impl Work {
         live.change(|draft| draft.apply_certain_decider(Session::revert_child_results));
         self.shell_answer_due = false;
         self.deferred_interrupt = false;
-        // Shutdown is a crash to the Daemon; every other stop is the user's.
+        // Shutdown is a crash to the Daemon; sending queued messages is steering, not a user
+        // stop; every other stop is the user's.
         let cause = match at {
             StopPoint::Shutdown => InterruptCause::Restart,
             StopPoint::Cancel(_) => InterruptCause::UserStop,
+            StopPoint::SendQueued => InterruptCause::Steering,
         };
         let cancelled = matches!(at, StopPoint::Cancel(_));
         match at {
@@ -798,6 +804,11 @@ impl Work {
                     live.change(|draft| draft.interrupt_assistant_turn(cause));
                     self.after_interrupt(live.session());
                 }
+            }
+            StopPoint::SendQueued => {
+                self.drain_for(live, cause).await?;
+                live.change(|draft| draft.interrupt_assistant_turn(cause));
+                self.after_interrupt(live.session());
             }
             StopPoint::Shutdown => {
                 self.drain_for(live, cause).await?;

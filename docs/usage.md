@@ -167,7 +167,8 @@ Setting one action twice, in two of these forms, is an error.
 | `command.mode`, `agents`, `permissions`, `auto`, `yolo` | `<leader>o`, `a`, `s`, `u`, `y` |
 | `command.config`, `mcp`, `trust`, `reload`, `restart`, `exit` | `<leader>c`, `i`, `d`, `e`, `r`, `x` |
 | `composer.submit` | `enter` |
-| `composer.newline` | `shift+enter,ctrl+enter,alt+enter` |
+| `composer.newline` | `shift+enter,alt+enter` |
+| `composer.send_queued` | `ctrl+enter` |
 | `composer.interrupt` | `esc` |
 | `composer.cancel` | `ctrl+c` |
 | `composer.cycle_mode` | `shift+tab` |
@@ -185,14 +186,21 @@ Setting one action twice, in two of these forms, is an error.
 | `editor.tab` | `tab` |
 
 Terminals without the Kitty keyboard protocol cannot report `shift+enter` or
-`ctrl+enter`, so those bindings never fire there. A binding on a printable key
-wins over typing it.
+`ctrl+enter`, so those bindings never fire there; rebind
+`composer.send_queued` to send queued messages from one. Binding
+`composer.newline` to `ctrl+enter` leaves `composer.send_queued` without a key.
+A binding on a printable key wins over typing it.
 
 ## The Composer
 
 **Steering.** You can type while the assistant is busy. Your message is queued
 and reaches the model at the next safe point: when the reply finishes, on cancel
-of a reply that has started, or when a tool settles. It can cut the current reply short there. If preparing it
+of a reply that has started, or when a tool settles. It can cut the current reply short there. Each message
+starts with its own `>`, and a line under the last queued one says how it
+waits. Ctrl+Enter sends queued messages now: it stops the current reply and any
+running tool, keeps your unsent draft, and does nothing when no message is
+queued or one is still loading its files. It works in main only, because
+stopping a Subagent ends its Assignment. If preparing a message
 fails (for example a bad `@path`), the text returns to the Composer above any
 newer draft.
 

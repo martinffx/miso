@@ -196,8 +196,8 @@ fn user_turns_produce_user_blocks() {
     assert_eq!(
         projected.blocks,
         vec![RenderBlock::UserBlock(UserBlock {
-            text: "ship it".to_string(),
-            queued: false,
+            texts: vec!["ship it".to_string()],
+            state: UserBlockState::Sent,
         })]
     );
 }

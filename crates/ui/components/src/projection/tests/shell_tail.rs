@@ -73,6 +73,7 @@ fn render_width(
             width,
             thinking_tick: 0,
             verbosity,
+            last_queued: None,
         },
         &HashMap::from([(tool_id, live)]),
     );

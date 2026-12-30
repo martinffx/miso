@@ -340,6 +340,16 @@ mod tests {
     }
 
     #[test]
+    fn newline_bound_to_ctrl_enter_leaves_send_queued_unbound() {
+        let map = keymap(r#""composer.newline" = "ctrl+enter""#);
+        assert_eq!(
+            resolve(&map, "ctrl+enter"),
+            Resolution::Bound(KeyAction::Newline)
+        );
+        assert_eq!(map.keys_for(KeyAction::SendQueued), None);
+    }
+
+    #[test]
     fn an_entry_replaces_the_actions_defaults() {
         let map = keymap(r#""command.model" = "ctrl+o,alt+m""#);
         assert_eq!(resolve(&map, "ctrl+x m"), Resolution::Unbound);

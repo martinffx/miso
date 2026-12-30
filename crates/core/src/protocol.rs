@@ -173,6 +173,10 @@ pub enum Action {
     Cancel {
         turn_id: TurnId,
     },
+    /// Send the queued messages now, stopping the current reply and any running tool. It acts
+    /// only while an Assistant Turn is active with a Ready User Turn and none still loading or
+    /// being sent; otherwise it is accepted and changes nothing. A Subagent refuses it.
+    SendQueued,
     /// Update the active session model for future provider calls. Another provider is switched
     /// to only while the Agent is idle, and the switch can fail.
     SetModel(ModelId),
@@ -510,6 +514,7 @@ mod wire_tests {
     fn actions_round_trip() {
         let rule = crate::shell_permissions::PermissionRule::try_from("ls *".to_owned()).unwrap();
         for action in [
+            Action::SendQueued,
             Action::SubmitComposer {
                 submission_id: Uuid::new_v4(),
                 text: "hello".into(),

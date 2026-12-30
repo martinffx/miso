@@ -345,6 +345,8 @@ fn answer_while_switching(
             _ => live.record_rejection(Rejection::SwitchInProgress),
         },
         Action::SubmitPiped { .. } => live.record_rejection(Rejection::SwitchInProgress),
+        // No turn is active while a switch waits, so there is nothing to send now.
+        Action::SendQueued => {}
         other => refuse_reply(
             live,
             other,
