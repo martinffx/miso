@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use super::{FRAME_INTERVAL, Runtime};
 use crate::realm::clipboard::{ClipboardWorker, Native, Route};
-use crate::realm::frame_clock::{FrameBusy, FrameClock, TerminalInput};
+use crate::realm::editor::{ExternalEditor, ShellEditor};
+use crate::realm::frame_clock::{FrameBusy, FrameClock, Gated, InputGate, TerminalInput};
 use crate::realm::git_probe::ProbeSchedule;
 use crate::realm::terminal::{MisoTerminal, RealmTerminal};
 use miso_core::config::ThemeName;
@@ -78,13 +79,25 @@ impl RuntimeOpts<RealmTerminal> {
     }
 }
 
+/// Terminal input and the frame Tick, both from the one frame clock. Nothing else wakes the UI:
+/// the Agent's Session, what the Daemon sent and its closing are read at the start of each frame.
+fn event_listener_config(frame_busy: FrameBusy, gate: InputGate) -> EventListenerCfg<NoUserEvent> {
+    let input = Gated::new(TerminalInput, gate);
+    let clock = FrameClock::new(input, FRAME_INTERVAL, frame_busy);
+    // The clock's own wait paces the worker, so it is polled again at once, for one event.
+    EventListenerCfg::default().add_port(Box::new(clock), Duration::ZERO, 1)
+}
+
 impl Runtime<RealmTerminal> {
     pub(crate) fn new_with_io(
         agent: AgentStore,
         theme: ThemeName,
         selection_metadata: StartupSelectionMetadata,
     ) -> io::Result<Self> {
-        let runtime = Self::new(RuntimeOpts::runtime(agent, theme, selection_metadata)?)?;
+        // Resolved once, from the environment Miso started in.
+        let editor = ShellEditor::resolve(|name| std::env::var_os(name));
+        let opts = RuntimeOpts::runtime(agent, theme, selection_metadata)?;
+        let runtime = Self::new(opts, editor)?;
         // Only here, so no other Runtime can reach the machine's clipboard or its tmux.
         let route = Route::parse(|name| std::env::var_os(name));
         *runtime.clipboard.borrow_mut() =
@@ -94,13 +107,23 @@ impl Runtime<RealmTerminal> {
 }
 
 impl<T: MisoTerminal> Runtime<T> {
-    pub(super) fn new(opts: RuntimeOpts<T>) -> io::Result<Self> {
+    pub(super) fn new(opts: RuntimeOpts<T>, editor: ShellEditor) -> io::Result<Self> {
+        let gate = InputGate::default();
+        let listener = {
+            let (frame_busy, gate) = (opts.frame_busy.clone(), gate.clone());
+            move || event_listener_config(frame_busy.clone(), gate.clone())
+        };
         let parts = RuntimeParts {
-            listener_cfg: Self::event_listener_config(opts.frame_busy.clone()),
+            listener_cfg: listener(),
             #[cfg(test)]
             publisher: None,
         };
-        Self::build(opts, parts).map_err(|err| io::Error::other(err.to_string()))
+        let mut runtime =
+            Self::build(opts, parts).map_err(|err| io::Error::other(err.to_string()))?;
+        let name = UiAction::EditorNamed(editor.name().into());
+        runtime.ui.borrow_mut().dispatch(name);
+        runtime.editor = Some(ExternalEditor::new(editor, gate, listener));
+        Ok(runtime)
     }
 
     /// The one place a Runtime is put together; `new` and `new_test` differ only in `parts`.
@@ -226,6 +249,7 @@ impl<T: MisoTerminal> Runtime<T> {
             last_tick_frame: None,
             frame_busy: opts.frame_busy,
             external_quit: None,
+            editor: None,
             selection_metadata: opts.selection_metadata,
             startup_banner_inserted: false,
         };
@@ -376,15 +400,6 @@ impl<T: MisoTerminal> Runtime<T> {
 
     fn global_event_subscriptions() -> Vec<Sub<Id, NoUserEvent>> {
         vec![Sub::new(EventClause::Tick, SubClause::Always)]
-    }
-
-    /// Terminal input and the frame Tick, both from the one frame clock. Nothing else wakes the UI:
-    /// the Agent's Session, what the Daemon sent and its closing are read at the start of each
-    /// frame.
-    fn event_listener_config(frame_busy: FrameBusy) -> EventListenerCfg<NoUserEvent> {
-        let clock = FrameClock::new(TerminalInput, FRAME_INTERVAL, frame_busy);
-        // The clock's own wait paces the worker, so it is polled again at once, for one event.
-        EventListenerCfg::default().add_port(Box::new(clock), Duration::ZERO, 1)
     }
 
     /// The startup Default and Config rules and paths, formatted once when the panel is mounted so the

@@ -46,20 +46,32 @@ fn styled(text: &str, width: usize, style: Style) -> Vec<Line<'static>> {
         .collect()
 }
 
-/// The path and how to leave, on one row if it fits, with the path cut to its file name if that
-/// makes it fit, else the name on rows of its own.
-fn footer(path: &str, width: usize, theme: &UiTheme) -> Vec<Line<'static>> {
+/// The editor key, the path and how to leave, on one row if they fit, with the path cut to its
+/// file name if that makes them fit, else the name on rows of its own.
+fn footer(path: &str, editor: Option<&str>, width: usize, theme: &UiTheme) -> Vec<Line<'static>> {
     let path = shown_path(path);
     let name = path.rsplit('/').next().unwrap_or(&path);
-    let one_row = |path: &str| format!("{path} · {CANCEL}");
+    let edit = editor.map(|editor| format!("ctrl+g to edit in {editor}"));
+    let keys = edit
+        .as_ref()
+        .map_or_else(|| CANCEL.to_owned(), |edit| format!("{edit} · {CANCEL}"));
     for path in [path.as_str(), name] {
-        let row = one_row(path);
+        let row = match &edit {
+            Some(edit) => format!("{edit} · {path} · {CANCEL}"),
+            None => format!("{path} · {CANCEL}"),
+        };
         if row.width() <= width {
             return vec![Line::styled(row, theme.secondary)];
         }
     }
     let mut rows = styled(name, width, theme.secondary);
-    rows.extend(styled(CANCEL, width, theme.secondary));
+    match &edit {
+        Some(edit) if keys.width() > width => {
+            rows.extend(styled(edit, width, theme.secondary));
+            rows.extend(styled(CANCEL, width, theme.secondary));
+        }
+        _ => rows.extend(styled(&keys, width, theme.secondary)),
+    }
     rows
 }
 
@@ -233,7 +245,8 @@ impl PlanReviewView {
         }
         let hint = hint(width, theme);
         let path = self.reviewed.as_ref().map_or("", |last| &last.path);
-        let footer = footer(path, width, theme);
+        let editor = self.ui.borrow().select(|ui| ui.editor.clone());
+        let footer = footer(path, editor.as_deref(), width, theme);
 
         // Share out the rows under the plan's first, most needed first.
         let mut left = usize::from(area.height) - 1;

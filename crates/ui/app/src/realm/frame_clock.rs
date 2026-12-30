@@ -86,10 +86,6 @@ struct Gate {
 #[derive(Debug, Clone, Default)]
 pub(super) struct InputGate(Arc<(Mutex<Gate>, Condvar)>);
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the editor hand-over calls these")
-)]
 impl InputGate {
     /// Returns once no read is in progress; none starts until `resume`. Fails, leaving input as
     /// it was, if the read in progress does not end.
@@ -153,10 +149,6 @@ pub(super) struct Gated<S> {
     gate: InputGate,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the editor hand-over wraps the input")
-)]
 impl<S> Gated<S> {
     pub(super) fn new(source: S, gate: InputGate) -> Self {
         Self { source, gate }

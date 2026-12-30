@@ -12,6 +12,7 @@ arboard = { version = "3.7", default-features = false, features = ["wayland-data
 base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
 imbl = { version = "7", features = ["serde"] }
+libc = "0.2"
 miso-client = { path = "../../daemon/client" }
 miso-core = { path = "../../core" }
 miso-ui-components = { path = "../components" }

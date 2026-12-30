@@ -17,6 +17,7 @@ use std::time::Instant;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use uuid::Uuid;
 
+mod editor;
 mod keys;
 mod layout;
 mod marks;

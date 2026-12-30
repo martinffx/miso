@@ -3,6 +3,7 @@
 //! the Activity Row and the Runtime act on (the frame's phase, the Git Snapshot, the Exit
 //! Confirmation, whether to quit, the active theme), each written by the event that changes it.
 
+use crate::agent::ReviewKey;
 use crate::turn::{TurnAction, TurnState};
 use chrono::{DateTime, Utc};
 use miso_core::config::ThemeName;
@@ -191,6 +192,10 @@ pub struct UiState {
     pub key_hints: KeyHints,
     /// The start of a Key Sequence the Composer is waiting to see finished.
     pub pending: Option<Pending>,
+    /// The short name of the user's editor, set once at startup.
+    pub editor: Option<Arc<str>>,
+    /// The Plan Review whose draft the user asked to edit, until the Runtime takes it.
+    pub edit_plan: Option<ReviewKey>,
 }
 
 /// The defaults that cost something to build. `UiStore::dispatch` takes the state and so makes a
@@ -240,6 +245,8 @@ impl Default for UiState {
             keymap: keymap.clone(),
             key_hints: key_hints.clone(),
             pending: None,
+            editor: None,
+            edit_plan: None,
         }
     }
 }
@@ -292,6 +299,10 @@ pub enum UiAction {
     KeyPending(Chord),
     /// No Key Sequence is pending.
     ClearPending,
+    /// The user's editor has this short name.
+    EditorNamed(Arc<str>),
+    /// Ctrl+G asked to edit this Plan Review's draft, or the request was taken.
+    EditPlan(Option<ReviewKey>),
     /// Views this child, or main for `None`. Another view opens at its latest output.
     Inspect(Option<Uuid>),
     /// The Transcript is read from here.
@@ -529,6 +540,11 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             pending: None,
             ..state
         },
+        UiAction::EditorNamed(name) => UiState {
+            editor: Some(name),
+            ..state
+        },
+        UiAction::EditPlan(edit_plan) => UiState { edit_plan, ..state },
         UiAction::Inspect(inspected) => UiState {
             transcript: if inspected == state.inspected {
                 state.transcript

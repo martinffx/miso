@@ -192,6 +192,16 @@ impl PlanReviewView {
         self.agent.borrow_mut().decide_plan(key, decision);
     }
 
+    /// Asks the Runtime to open the draft in the editor, unless a decision is on its way. The
+    /// wait starts again on return, so a key held through the editor cannot approve.
+    fn edit(&mut self, (key, state): (ReviewKey, ItemState)) {
+        if state == ItemState::Open {
+            let request = UiAction::EditPlan(Some(key));
+            self.ui.borrow_mut().dispatch(request);
+            self.drawn = None;
+        }
+    }
+
     /// The typed text as the text of a decision: `None` when it is blank. Text over the limit
     /// is flagged and sends nothing.
     fn note(&mut self) -> Result<Option<ApprovalNote>, NoteError> {
@@ -235,6 +245,7 @@ impl PlanReviewView {
         let page = isize::try_from(self.page.max(1)).unwrap_or(isize::MAX);
         match key.code {
             Key::Char('c' | 'C') if ctrl => self.decide(address, PlanDecision::Dismiss),
+            Key::Char('g' | 'G') if ctrl => self.edit(review),
             Key::Esc => self.decide(address, PlanDecision::Dismiss),
             Key::Up if ctrl => self.scroll_by(-SCROLL_STEP),
             Key::Down if ctrl => self.scroll_by(SCROLL_STEP),
