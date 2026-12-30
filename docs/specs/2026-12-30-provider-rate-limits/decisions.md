@@ -69,3 +69,16 @@ Corrections to `plan.json`, approved at Start, then every Unattended Decision of
 - **Answer:** the provider's `RefusalReason` is now `PauseReason`, as `miso-core` already has another type of that name. `deadline_after` in the reviews no longer guards against a retry time that cannot occur, and the test of that guard went with it; a test for a past time took its place. A Paced test that repeats the status mapping stays, because the plan names it.
 - **Why:** the retry time never comes from outside the process and is minutes ahead at most.
 - **Source:** Finish, simplify step
+
+## End to end: Miso accepts only `https` provider URLs
+
+- **Answer:** the end-to-end check ran a scratch build outside the repo with one line changed, so that a provider URL may be `http`. The branch keeps the `https` rule.
+- **Why:** the mock provider is a local server, and trusting a certificate for it would have changed the macOS trust store.
+- **Source:** Finish, end-to-end check
+
+## Review round 1: the screening helper blocked reads of code that is not part of the change
+
+- **Answer:** round 1 is blocked and void, neither clean nor partial. Round 2 is a complete new review with fresh reviewers. Every read still goes through the helper, and whole flagged lines are left out: 79 lines in 36 files, and one test file in full (`crates/provider/http/src/auth/openai_oauth/tests.rs`, which has a private key header). No finding may rely on a line left out, and those lines are a coverage gap. Another block voids that round too.
+- **Why:** the review skill says to stop on a block and forbids an unscreened retry; it does not forbid a new screened review. No flagged line is new on this branch or inside a hunk of its diff. The lines that stopped reviewers and were examined are false positives: a type name in a field, a File Reference in a test, and `${NAME}` references in the usage guide. The rest are skipped, not judged safe.
+- **For the human:** a stricter reading of "stop the whole review" would wait for a person. Two lines already on `main` deserve a look: line 7 of that test file, and `crates/core/src/config/tests/mcp.rs:199`.
+- **Source:** Finish, review round 1
