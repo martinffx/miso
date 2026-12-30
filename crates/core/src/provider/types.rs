@@ -148,15 +148,15 @@ pub struct DecisionRequest {
     pub questions: std::collections::BTreeMap<String, ChoiceQuestion>,
 }
 
-/// One answered question. A refusal, or an answer type Miso does not know,
-/// is `Refusal`: the model did not answer.
+/// One answered question. `Declined` is the model declining to answer, or an answer type Miso
+/// does not know.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
     Choice {
         choice: String,
         probabilities: std::collections::BTreeMap<String, f64>,
     },
-    Refusal,
+    Declined,
 }
 
 /// A Decisions Model's answers, keyed by question key.

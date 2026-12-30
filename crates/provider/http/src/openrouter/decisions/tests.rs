@@ -101,8 +101,8 @@ fn answers_parse_choice_refusal_and_unknown_types() {
     };
     assert_eq!(choice, "deny");
     assert_eq!(probabilities["deny"], 0.9);
-    assert_eq!(answers.get("refused"), Some(&Answer::Refusal));
-    assert_eq!(answers.get("other"), Some(&Answer::Refusal));
+    assert_eq!(answers.get("refused"), Some(&Answer::Declined));
+    assert_eq!(answers.get("other"), Some(&Answer::Declined));
     assert_eq!(answers.get("missing"), None);
 }
 

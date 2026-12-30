@@ -9,6 +9,7 @@ use miso_core::prompt::SystemContext;
 use miso_core::provider::types::{CallPurpose, PauseReason, ProviderPause, StopReason};
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
 use tokio::time::{Instant, sleep};
@@ -104,6 +105,10 @@ impl Provider for Fake {
             },
             _ => std::future::pending().await,
         }
+    }
+
+    async fn model_endpoint(&self, _model: &str) -> ModelEndpoint {
+        ModelEndpoint::Decisions
     }
 }
 
@@ -393,6 +398,34 @@ async fn calls_to_one_model_share_a_pause_and_other_models_are_sent() {
     assert_eq!(first.collect::<Vec<_>>().await, accepted());
     assert_eq!(second.collect::<Vec<_>>().await, accepted());
     assert_eq!(fake.sent(), [0.0, 0.0, 10.0, 10.0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn calls_waiting_on_one_pause_go_again_at_different_moments() {
+    thread_local!(static DRAWS: Cell<u32> = const { Cell::new(0) });
+    /// Longer on every draw.
+    fn growing_jitter(max: Duration) -> Duration {
+        DRAWS.set(DRAWS.get() + 1);
+        max * DRAWS.get() / 10
+    }
+    let fake = Fake::new(vec![refused(40)]);
+    let paced = Paced::with(fake.clone(), growing_jitter, wall);
+    let mut first = open(&paced, "m").await;
+    wait(first.next().await);
+    let mut second = open(&paced, "m").await;
+    wait(second.next().await);
+
+    tokio::join!(first.collect::<Vec<_>>(), second.collect::<Vec<_>>());
+
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 3);
+    assert!(40.0 < sent[1] && sent[1] < sent[2], "{sent:?}");
+}
+
+#[tokio::test]
+async fn the_endpoint_of_a_model_is_the_one_its_provider_reports() {
+    let paced = paced(&Fake::new(Vec::new()));
+    assert_eq!(paced.model_endpoint("m").await, ModelEndpoint::Decisions);
 }
 
 #[tokio::test(start_paused = true)]
