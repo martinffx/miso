@@ -1,0 +1,523 @@
+//! One visit to /usage or /context. Inspecting a call here never changes the Viewed Agent.
+use crate::types::UiMsg;
+use miso_core::identity::Same;
+use miso_core::keymap::{Chord, EditCommand, KeyAction, Resolution};
+use miso_core::types::{ContextBreakdown, SessionUsage};
+use miso_ui_components::context::{self, Group, RowId};
+use miso_ui_components::{Memo, text::one_line, theme::UiTheme, usage};
+use miso_ui_store::agent::{
+    ChildrenSlice, child, children_in_launch_order, children_slice, session_label,
+};
+use miso_ui_store::ui::{UiAction, UsageTab, usage_context};
+use miso_ui_store::{AgentStore, Shared, UiStore};
+use ratatui::text::{Line, Span};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use tuirealm::command::{Cmd, CmdResult};
+use tuirealm::component::{AppComponent, Component};
+use tuirealm::event::{Event, Key, MouseButton, MouseEventKind, NoUserEvent};
+use tuirealm::props::{AttrValue, Attribute, QueryResult};
+use tuirealm::ratatui::Frame;
+use tuirealm::ratatui::layout::Rect;
+use tuirealm::state::State;
+use uuid::Uuid;
+
+#[derive(Clone, PartialEq, Eq)]
+enum Target {
+    Selector,
+    Session(Option<Uuid>),
+    Detail(RowId),
+}
+
+struct Row {
+    line: Line<'static>,
+    target: Option<Target>,
+}
+
+impl Row {
+    fn plain(line: Line<'static>) -> Self {
+        Self { line, target: None }
+    }
+}
+
+struct Props {
+    tab: UsageTab,
+    usage: SessionUsage,
+    breakdown: Option<Arc<ContextBreakdown>>,
+    expanded: BTreeSet<Group>,
+    theme: UiTheme,
+    width: u16,
+}
+
+impl Same for Props {
+    fn same(&self, other: &Self) -> bool {
+        self.tab == other.tab
+            && self.width == other.width
+            && self.theme == other.theme
+            && self.breakdown.same(&other.breakdown)
+            && self.expanded == other.expanded
+            && self.usage == other.usage
+    }
+}
+
+impl Props {
+    fn rows(&self) -> Vec<Row> {
+        match self.tab {
+            UsageTab::Usage => usage::lines(&self.usage, &self.theme, self.width)
+                .into_iter()
+                .map(Row::plain)
+                .collect(),
+            UsageTab::Context => context::lines(
+                &self.usage,
+                self.breakdown.as_deref(),
+                &self.expanded,
+                &self.theme,
+                self.width,
+            )
+            .into_iter()
+            .map(|row| Row {
+                line: row.line,
+                target: row.id.map(Target::Detail),
+            })
+            .collect(),
+        }
+    }
+}
+
+struct Visit {
+    opening: Arc<UsageTab>,
+    tab: UsageTab,
+    usage_offset: usize,
+    context_offset: usize,
+    session: Option<Uuid>,
+    choosing: bool,
+    expanded: BTreeSet<Group>,
+    focus: Target,
+}
+
+impl Visit {
+    fn new(opening: Arc<UsageTab>) -> Self {
+        Self {
+            tab: *opening,
+            opening,
+            usage_offset: 0,
+            context_offset: 0,
+            session: None,
+            choosing: false,
+            expanded: BTreeSet::new(),
+            focus: Target::Selector,
+        }
+    }
+
+    fn offset(&mut self) -> &mut usize {
+        match self.tab {
+            UsageTab::Usage => &mut self.usage_offset,
+            UsageTab::Context => &mut self.context_offset,
+        }
+    }
+
+    fn choose(&mut self, id: Option<Uuid>) {
+        self.choosing = false;
+        self.focus = Target::Selector;
+        self.context_offset = 0;
+        if self.session != id {
+            self.session = id;
+            self.expanded.clear();
+        }
+    }
+
+    fn activate(&mut self, target: Target) {
+        match target {
+            Target::Selector => {
+                self.choosing = !self.choosing;
+                self.focus = if self.choosing {
+                    Target::Session(self.session)
+                } else {
+                    Target::Selector
+                };
+            }
+            Target::Session(id) => self.choose(id),
+            Target::Detail(RowId::Group(ref group)) => {
+                if !self.expanded.remove(group) {
+                    self.expanded.insert(group.clone());
+                }
+                self.focus = target;
+            }
+            Target::Detail(_) => self.focus = target,
+        }
+    }
+}
+
+/// A tab's lines retain their identities when the grid changes height or a row wraps.
+struct Page<'a> {
+    selector: &'a [Row],
+    body: &'a [Row],
+}
+
+impl Page<'_> {
+    fn len(&self) -> usize {
+        self.selector.len() + self.body.len()
+    }
+
+    fn row(&self, index: usize) -> Option<&Row> {
+        if index < self.selector.len() {
+            self.selector.get(index)
+        } else {
+            self.body.get(index - self.selector.len())
+        }
+    }
+
+    fn target(&self, index: usize) -> Option<&Target> {
+        self.row(index)?.target.as_ref()
+    }
+
+    fn find(&self, target: &Target) -> Option<usize> {
+        (0..self.len()).find(|&at| self.target(at) == Some(target))
+    }
+
+    fn next(&self, start: usize, down: bool) -> Option<usize> {
+        let start_id = self.target(start);
+        let selectable = |&at: &usize| self.target(at).is_some_and(|id| Some(id) != start_id);
+        if down {
+            (start + 1..self.len()).find(selectable)
+        } else {
+            (0..start).rev().find(selectable)
+        }
+    }
+}
+
+pub struct UsageContext {
+    agent: Shared<AgentStore>,
+    ui: Shared<UiStore>,
+    visit: Visit,
+    rows: Memo<Props, Vec<Row>>,
+    agents: Memo<Arc<ChildrenSlice>, Vec<(Option<Uuid>, String)>>,
+    totals: Memo<miso_core::types::Session, SessionUsage>,
+    area: Rect,
+    body: Rect,
+    selector: Vec<Row>,
+}
+
+impl UsageContext {
+    pub fn new(agent: Shared<AgentStore>, ui: Shared<UiStore>) -> Self {
+        Self {
+            agent,
+            ui,
+            visit: Visit::new(Arc::new(UsageTab::Usage)),
+            rows: Memo::new(),
+            agents: Memo::new(),
+            totals: Memo::new(),
+            area: Rect::default(),
+            body: Rect::default(),
+            selector: Vec::new(),
+        }
+    }
+
+    fn follow_opening(&mut self) {
+        if let Some(request) = self.ui.borrow().select(usage_context)
+            && !Arc::ptr_eq(&request, &self.visit.opening)
+        {
+            self.visit = Visit::new(request);
+        }
+    }
+
+    fn refresh(&mut self, width: u16, theme: &UiTheme) {
+        let agent = self.agent.borrow();
+        let state = agent.state();
+        let mut usage = SessionUsage::default();
+        let mut breakdown = None;
+        self.selector.clear();
+        match self.visit.tab {
+            UsageTab::Usage => {
+                if let Some(root) = agent.root() {
+                    usage = self
+                        .totals
+                        .get(root.clone(), |root| root.usage_with_running_subagents())
+                        .clone();
+                }
+            }
+            UsageTab::Context => {
+                if self
+                    .visit
+                    .session
+                    .is_some_and(|id| child(state, id).is_none())
+                {
+                    self.visit.choose(None);
+                }
+                let session = self
+                    .visit
+                    .session
+                    .and_then(|id| child(state, id))
+                    .map(|view| view.session())
+                    .or_else(|| agent.root());
+                if let Some(session) = session {
+                    usage = session.usage().clone();
+                    breakdown = session.live().context_breakdown().cloned();
+                }
+                let label = self
+                    .visit
+                    .session
+                    .and_then(|id| session_label(state, id))
+                    .map_or_else(|| "main".to_owned(), one_line);
+                let marker = if self.visit.choosing { "▾" } else { "▸" };
+                self.selector.push(Row {
+                    line: Line::styled(format!("{marker} {label}"), theme.primary_bold),
+                    target: Some(Target::Selector),
+                });
+                if self.visit.choosing {
+                    let options = self.agents.get(children_slice(state), |_| {
+                        let mut agents = vec![(None, "main".to_owned())];
+                        for entry in children_in_launch_order(state) {
+                            if let Some(meta) = entry.session().delegation() {
+                                agents.push((Some(entry.session().id()), one_line(&meta.label)));
+                            }
+                        }
+                        agents
+                    });
+                    for (id, name) in options {
+                        let current = if *id == self.visit.session {
+                            "✓"
+                        } else {
+                            " "
+                        };
+                        self.selector.push(Row {
+                            line: Line::styled(format!("  {current} {name}"), theme.primary),
+                            target: Some(Target::Session(*id)),
+                        });
+                    }
+                }
+            }
+        }
+        let props = Props {
+            tab: self.visit.tab,
+            usage,
+            breakdown,
+            expanded: self.visit.expanded.clone(),
+            theme: theme.clone(),
+            width,
+        };
+        self.rows.get(props, Props::rows);
+    }
+
+    fn page(&self) -> Page<'_> {
+        Page {
+            selector: &self.selector,
+            body: self.rows.cached().map_or(&[], Vec::as_slice),
+        }
+    }
+
+    fn scroll(&mut self, delta: isize) {
+        let end = self.page().len().saturating_sub(self.body.height.into());
+        let offset = self.visit.offset();
+        *offset = offset.saturating_add_signed(delta).min(end);
+    }
+
+    fn navigate(&mut self, down: bool) {
+        if self.visit.tab == UsageTab::Usage {
+            self.scroll(if down { 1 } else { -1 });
+            return;
+        }
+        let page = self.page();
+        let current = page.find(&self.visit.focus).unwrap_or(0);
+        let top = self.visit.context_offset;
+        let height = usize::from(self.body.height);
+        let bottom = top + height.saturating_sub(1);
+        let next = if current < top || current > bottom {
+            if down {
+                (top..=bottom).find(|&i| page.target(i).is_some())
+            } else {
+                (top..=bottom).rev().find(|&i| page.target(i).is_some())
+            }
+        } else {
+            page.next(current, down)
+        };
+        if let Some(index) = next {
+            self.visit.focus = page.target(index).unwrap().clone();
+            self.visit.context_offset =
+                top.clamp(index.saturating_sub(height.saturating_sub(1)), index);
+        } else {
+            self.scroll(if down { 1 } else { -1 });
+        }
+    }
+
+    fn switch(&mut self, tab: UsageTab) {
+        self.visit.tab = tab;
+    }
+
+    fn key(&mut self, key: &tuirealm::event::KeyEvent) {
+        let action = self
+            .ui
+            .borrow()
+            .select(|s| s.keymap.resolve(&[], Chord::from(key)));
+        match key.code {
+            Key::Esc => {
+                self.ui.borrow_mut().dispatch(UiAction::CloseUsageContext);
+                // Drop references to the closed Session and its last report.
+                self.totals = Memo::new();
+                self.rows = Memo::new();
+                self.agents = Memo::new();
+                self.selector.clear();
+            }
+            Key::Tab | Key::BackTab => self.switch(match self.visit.tab {
+                UsageTab::Usage => UsageTab::Context,
+                UsageTab::Context => UsageTab::Usage,
+            }),
+            Key::Enter if self.visit.tab == UsageTab::Context => {
+                self.visit.activate(self.visit.focus.clone())
+            }
+            Key::Up => self.navigate(false),
+            Key::Down => self.navigate(true),
+            Key::PageUp => self.scroll(-isize::try_from(self.body.height).unwrap_or_default()),
+            Key::PageDown => self.scroll(isize::try_from(self.body.height).unwrap_or_default()),
+            Key::Home => {
+                *self.visit.offset() = 0;
+                if self.visit.tab == UsageTab::Context {
+                    self.visit.focus = Target::Selector;
+                }
+            }
+            Key::End => {
+                self.scroll(isize::MAX);
+                if self.visit.tab == UsageTab::Context {
+                    let page = self.page();
+                    if let Some(id) = (0..page.len()).rev().find_map(|i| page.target(i)) {
+                        self.visit.focus = id.clone();
+                    }
+                }
+            }
+            _ => match action {
+                Resolution::Bound(KeyAction::Edit(EditCommand::CursorUp)) => self.navigate(false),
+                Resolution::Bound(KeyAction::Edit(EditCommand::CursorDown)) => self.navigate(true),
+                _ => {}
+            },
+        }
+    }
+
+    fn mouse(&mut self, mouse: &tuirealm::event::MouseEvent) {
+        if !self.area.contains((mouse.column, mouse.row).into()) {
+            return;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollUp => self.scroll(-3),
+            MouseEventKind::ScrollDown => self.scroll(3),
+            MouseEventKind::Down(MouseButton::Left) if mouse.row == self.area.y => {
+                match mouse.column - self.area.x {
+                    0..=8 => self.switch(UsageTab::Usage),
+                    9..=19 => self.switch(UsageTab::Context),
+                    _ => {}
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left)
+                if self.visit.tab == UsageTab::Context
+                    && self.body.contains((mouse.column, mouse.row).into()) =>
+            {
+                let idx = self.visit.context_offset + usize::from(mouse.row - self.body.y);
+                if let Some(target) = self.page().target(idx).cloned() {
+                    self.visit.activate(target);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Component for UsageContext {
+    fn view(&mut self, frame: &mut Frame, area: Rect) {
+        self.follow_opening();
+        self.area = area;
+        let theme = self.ui.borrow().select(crate::theme);
+        let active = self.visit.tab;
+        let tab = |label, tab| {
+            Span::styled(
+                label,
+                if active == tab {
+                    theme.accent_reversed
+                } else {
+                    theme.secondary
+                },
+            )
+        };
+        let tabs = Line::from(vec![
+            tab("  Usage  ", UsageTab::Usage),
+            tab("  Context  ", UsageTab::Context),
+        ]);
+        frame.render_widget(tabs, area);
+        let height = area.height.saturating_sub(2);
+        let body_changed = self.body.width != area.width || self.body.height != height;
+        self.body = Rect::new(area.x, area.y.saturating_add(1), area.width, height);
+        self.refresh(self.body.width, &theme);
+        let page = self.page();
+        if self.visit.tab == UsageTab::Context {
+            match page.find(&self.visit.focus) {
+                Some(index) if body_changed => {
+                    let last = usize::from(height.saturating_sub(1));
+                    self.visit.context_offset = self
+                        .visit
+                        .context_offset
+                        .clamp(index.saturating_sub(last), index);
+                }
+                None => {
+                    self.visit.focus = Target::Selector;
+                    self.visit.context_offset = 0;
+                }
+                _ => {}
+            }
+        }
+        self.scroll(0);
+        let offset = *self.visit.offset();
+        let page = self.page();
+        for (i, row) in page
+            .selector
+            .iter()
+            .chain(page.body)
+            .skip(offset)
+            .take(usize::from(height))
+            .enumerate()
+        {
+            let at = Rect::new(self.body.x, self.body.y + i as u16, self.body.width, 1);
+            let line = if row.target.as_ref() == Some(&self.visit.focus) {
+                row.line.clone().patch_style(theme.accent_reversed)
+            } else {
+                row.line.clone()
+            };
+            frame.render_widget(line, at);
+        }
+        if area.height >= 2 {
+            let hint = if area.width < 58 {
+                "Tab switch   Esc close"
+            } else if active == UsageTab::Usage {
+                "Tab switch   ↑↓ scroll   Esc close"
+            } else {
+                "Tab switch   ↑↓ navigate   Enter expand/fold   Esc close"
+            };
+            frame.render_widget(
+                Line::styled(hint, theme.secondary),
+                Rect::new(area.x, area.bottom() - 1, area.width, 1),
+            );
+        }
+    }
+    fn query<'a>(&'a self, _attr: Attribute) -> Option<QueryResult<'a>> {
+        None
+    }
+    fn attr(&mut self, _attr: Attribute, _value: AttrValue) {}
+    fn state(&self) -> State {
+        State::None
+    }
+    fn perform(&mut self, cmd: Cmd) -> CmdResult {
+        CmdResult::Invalid(cmd)
+    }
+}
+
+impl AppComponent<UiMsg, NoUserEvent> for UsageContext {
+    fn on(&mut self, event: &Event<NoUserEvent>) -> Option<UiMsg> {
+        if crate::footer_selection::dismiss(&self.ui, event) {
+            return None;
+        }
+        self.follow_opening();
+        match event {
+            Event::Keyboard(key) => self.key(key),
+            Event::Mouse(mouse) => self.mouse(mouse),
+            _ => {}
+        }
+        None
+    }
+}

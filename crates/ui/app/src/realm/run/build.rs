@@ -233,6 +233,14 @@ impl<T: MisoTerminal> Runtime<T> {
         runtime.mount_transcript()?;
         runtime.mount_footer()?;
         runtime.mount_permissions()?;
+        runtime.app.mount(
+            Id::UsageContext,
+            Box::new(miso_ui_views::UsageContext::new(
+                runtime.agent.clone(),
+                runtime.ui.clone(),
+            )),
+            Vec::new(),
+        )?;
         runtime.read_terminal_size();
         Ok(runtime)
     }

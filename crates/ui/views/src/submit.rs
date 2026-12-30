@@ -7,12 +7,13 @@ use miso_ui_components::Activity;
 use miso_ui_store::agent::{SubmissionSource, agent_gone, auto_approval, composer_free, yolo};
 use miso_ui_store::composer::DraftKind;
 use miso_ui_store::turn::{SessionTurnMemo, TurnAction, TurnSummary, write_notice, write_turn};
-use miso_ui_store::ui::{ConfigTab, PickerRequest, UiAction, permissions_open};
+use miso_ui_store::ui::{ConfigTab, PickerRequest, UiAction, UsageTab, permissions_open};
 use miso_ui_store::{AgentStore, ComposerStore, Shared, UiStore};
 
 /// What a built-in that only opens UI opens.
 enum LocalBuiltin {
     Picker(PickerRequest),
+    UsageContext(UsageTab),
     Permissions,
     /// The Config Prompt on its MCP tab, without asking the Agent.
     Mcp,
@@ -40,6 +41,8 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
                 SlashCommandId::Theme => Some(Picker(PickerRequest::Themes)),
                 SlashCommandId::Mode => Some(Picker(PickerRequest::Modes)),
                 SlashCommandId::Agents => Some(Picker(PickerRequest::Agents)),
+                SlashCommandId::Usage => Some(LocalBuiltin::UsageContext(UsageTab::Usage)),
+                SlashCommandId::Context => Some(LocalBuiltin::UsageContext(UsageTab::Context)),
                 SlashCommandId::Permissions => Some(Permissions),
                 SlashCommandId::Mcp => Some(LocalBuiltin::Mcp),
                 SlashCommandId::Trust => Some(LocalBuiltin::Trust),
@@ -168,6 +171,10 @@ fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuil
             agent.borrow_mut().set_yolo(on);
         }
         LocalBuiltin::Picker(request) => ui.borrow_mut().dispatch(UiAction::OpenPicker(request)),
+        LocalBuiltin::UsageContext(tab) => {
+            ui.borrow_mut().dispatch(UiAction::ClosePicker);
+            ui.borrow_mut().dispatch(UiAction::OpenUsageContext(tab));
+        }
         LocalBuiltin::Permissions => {
             if !ui.borrow().select(permissions_open) {
                 ui.borrow_mut().dispatch(UiAction::ClosePicker);

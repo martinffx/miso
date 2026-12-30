@@ -416,6 +416,7 @@ impl<T: MisoTerminal> Runtime<T> {
         let target = match screen.keys {
             Keys::Prompt(kind) => app::prompt_id(kind),
             Keys::Picker => Id::Picker,
+            Keys::UsageContext => Id::UsageContext,
             Keys::Permissions => Id::Permissions,
             Keys::Composer | Keys::AgentList | Keys::Transcript => Id::Composer,
         };

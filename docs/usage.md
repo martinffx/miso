@@ -63,6 +63,8 @@ with it, then the rest.
 | `/trust` | Trust or distrust this folder. For the shell Sandbox it applies from the next Session; the folder's approved `.mcp.json` servers start or stop between turns |
 | `/reload` | Re-read `miso.toml`, Modes, instruction files, skills and agent definitions. Open Sessions keep their [MCP servers](#when-changes-apply) running |
 | `/agents` | View child agents |
+| `/usage` | Show token counts, cache share and cost by model for this Session and its Subagents |
+| `/context` | Inspect the latest reported context window of main or a Subagent |
 | `/permissions` | View and edit shell permission rules and [MCP rules](#mcp-servers) |
 | `/auto` | Toggle automated approval review for this Session |
 | `/yolo` | Toggle [Yolo Mode](#yolo-mode) for this Session |
@@ -152,8 +154,9 @@ Setting one action twice, in two of these forms, is an error.
   error); a lone `esc` binding is fine.
 - `composer.newline`, `composer.interrupt`, `composer.cancel` and every `editor.*` action take single
   keys, not sequences.
-- Keys inside the file picker, command picker, prompts and the permissions
-  panel are fixed. So are PageUp, PageDown, the Esc that returns to the latest
+- Keys inside the file picker, command picker, prompts, permissions panel and
+  Usage and Context Panel are fixed. The panel also accepts `editor.cursor.up`
+  and `editor.cursor.down`. Fixed keys also include PageUp, PageDown, the Esc that returns to the latest
   output, the keys inside keyboard selection, and find's Ctrl+N, Ctrl+P, Enter and
   Esc in the [fullscreen transcript](#the-fullscreen-transcript). Find's query is
   edited with your `editor.*` keys.
@@ -166,6 +169,7 @@ Setting one action twice, in two of these forms, is an error.
 | --- | --- |
 | `command.help`, `clear`, `quit`, `model`, `theme` | `<leader>h`, `n`, `q`, `m`, `t` |
 | `command.mode`, `agents`, `permissions`, `auto`, `yolo` | `<leader>o`, `a`, `s`, `u`, `y` |
+| `command.usage`, `context` | `<leader>b`, `w` |
 | `command.config`, `mcp`, `trust`, `reload`, `restart`, `exit` | `<leader>c`, `i`, `d`, `e`, `r`, `x` |
 | `composer.submit` | `enter` |
 | `composer.newline` | `shift+enter,alt+enter` |
@@ -248,6 +252,14 @@ estimated from [models.dev](https://models.dev) prices, which Miso caches at
 `$XDG_CACHE_HOME/miso/models-dev.json` (or `~/.cache/miso/models-dev.json`) and
 refreshes at startup when the cache is more than a day old. A `+` after the cost
 means some calls could not be priced. The segment is hidden until the first call reports usage.
+
+`/usage` opens the Session totals and costs by model, including running and
+completed Subagents. `/context` shows the latest reported model call on main.
+Press Enter on main to choose a Subagent. The estimates marked `~` show how
+the prompt divides up. After a daemon restart the next call supplies the details.
+
+Tab or click a tab to switch. Use ↑ and ↓ or the wheel to scroll. Press Enter
+or click a group to expand or fold it. Esc returns to your conversation and draft.
 
 The bottom row shows the active Mode (`</> code mode (shift+tab to cycle)`), with
 its own icon and colour (`</>` code, `≡` plan, `◆` a custom Mode),

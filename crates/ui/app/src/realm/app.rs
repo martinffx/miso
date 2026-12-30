@@ -191,7 +191,11 @@ pub(super) fn view<T: MisoTerminal>(
     let prompt_wanted = measured.prompt_wanted.unwrap_or(0);
     let prompt_rows = prompt_wanted.min(layout::PROMPT_MAX_HEIGHT);
     let modal_shown = status.picker.is_some_and(|picker| picker.modal);
-    let permissions_open = screen.base == Base::Permissions;
+    let panel = match screen.base {
+        Base::UsageContext(_) => Some(Id::UsageContext),
+        Base::Permissions => Some(Id::Permissions),
+        Base::Root | Base::Subagent(_) => None,
+    };
     // A prompt squeezed below a usable height cannot show what it asks about, so it takes
     // the whole frame and can be read.
     let prompt_fills_frame = screen.prompt_fills_frame(
@@ -199,7 +203,7 @@ pub(super) fn view<T: MisoTerminal>(
         layout::PROMPT_MIN_ROWS,
         prompt_wanted,
     );
-    let viewport_height = if permissions_open || prompt_fills_frame {
+    let viewport_height = if panel.is_some() || prompt_fills_frame {
         height
     } else {
         metrics.viewport_height
@@ -209,7 +213,7 @@ pub(super) fn view<T: MisoTerminal>(
     terminal.draw_with_height(viewport_height, |frame| {
         // Given no area when something covers the frame, the Transcript forgets what it last
         // drew, so the mouse reaches nothing there.
-        if prompt_fills_frame || permissions_open {
+        if prompt_fills_frame || panel.is_some() {
             app.view(&Id::Transcript, frame, Rect::default());
         }
         if prompt_fills_frame {
@@ -219,12 +223,12 @@ pub(super) fn view<T: MisoTerminal>(
             view_selection(app, frame, Rect::default(), Rect::default());
             return;
         }
-        if permissions_open {
+        if let Some(panel) = panel {
             let area = frame.area();
             let rows = prompt_rows.min(area.height / 2);
             let page = Rect::new(area.x, area.y, area.width, area.height - rows);
             let bottom = Rect::new(area.x, area.bottom() - rows, area.width, rows);
-            app.view(&Id::Permissions, frame, page);
+            app.view(&panel, frame, page);
             if let (Some(id), true) = (&prompt, rows > 0) {
                 app.view(id, frame, bottom);
             }

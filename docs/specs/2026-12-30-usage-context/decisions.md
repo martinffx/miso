@@ -9,3 +9,9 @@
 - **Answer:** Serialize the expected Skill listing with `serde_json::json!` in the same field order as `SkillTool::new`. Keep the rendered content and byte-count assertions.
 - **Why:** The ACP dependencies enable `serde_json/preserve_order` in the workspace. The Agent alone sorts keys, so the fixed JSON string failed the workspace check.
 - **Source:** `feat/usage-context`, batch 1, workspace test gate and T3 Resolver.
+
+## T10: Leader menu fixtures count the original 16 commands
+
+- **Answer:** Update both Which-key counts and its column check for 18 built-ins. Describe `/usage` as “Show session token counts and costs”.
+- **Why:** Both new commands have default bindings. The original description also matched the Command Picker's `/mod` filter, which should list `/mode` and `/model`. The Which-key and picker tests verify both behaviours.
+- **Source:** `feat/usage-context`, batch 2, T10 Resolver.

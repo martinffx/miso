@@ -234,11 +234,11 @@ mod tests {
         let rows = which_key.desired_height(80);
         let screen = drawn(&mut which_key, 80, rows);
 
-        assert!(rows > 0 && rows < 16, "16 commands share columns: {rows}");
+        assert!(rows > 0 && rows < 18, "18 commands share columns: {rows}");
         let text = screen.join("\n");
         assert!(text.contains("m  Choose the active model"), "{text}");
         let listed = Keymap::default().continuations(&[chord("ctrl+x")]).len();
-        assert_eq!(listed, 16);
+        assert_eq!(listed, 18);
         assert!(
             screen.iter().any(|row| row.matches("  ").count() > 2),
             "a row holds two entries: {text}"
@@ -316,7 +316,7 @@ mod tests {
         pressed(&ui, &["ctrl+x"]);
         assert!(which_key.desired_height(80) > 0);
         // Too narrow for columns: one column, every entry kept (the footer clamps the height).
-        assert_eq!(which_key.desired_height(10), 16);
+        assert_eq!(which_key.desired_height(10), 18);
 
         ui.borrow_mut().dispatch(UiAction::ClearPending);
         assert_eq!(which_key.desired_height(80), 0);
