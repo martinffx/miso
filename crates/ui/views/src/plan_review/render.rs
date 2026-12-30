@@ -159,6 +159,7 @@ impl PlanReviewView {
             return;
         };
         if area.is_empty() {
+            self.drawn = None;
             return;
         }
         let (active, cursor) = self
@@ -175,6 +176,7 @@ impl PlanReviewView {
             self.drawn = Some(Drawn {
                 review,
                 since: (self.clock)(),
+                on_screen: [false; 3],
             });
         }
         let theme = colors(active);
@@ -183,6 +185,8 @@ impl PlanReviewView {
         let text = self.editor.text();
         let feedback = !text.trim().is_empty();
         let mut choices = Vec::new();
+        // Where each Approve choice starts in them.
+        let mut starts = [0; 2];
         // The rows of the highlighted Approve choice; Revise comes after them.
         let mut highlighted = None;
         for (number, choice, label) in [
@@ -191,6 +195,7 @@ impl PlanReviewView {
         ] {
             let selected = self.highlight == choice;
             let start = choices.len();
+            starts[number - 1] = start;
             choices.extend(approve_rows(
                 number, label, selected, feedback, width, theme,
             ));
@@ -270,6 +275,16 @@ impl PlanReviewView {
             band(approve_shown),
         );
         let revise = band(choice_count - approve_shown);
+        if let Some(drawn) = &mut self.drawn {
+            // A label starts after the marker and number, so a narrower frame shows none of it.
+            let labels = width > INDENT;
+            let rows = skip..skip + approve_shown;
+            drawn.on_screen = [
+                labels && rows.contains(&starts[0]),
+                labels && rows.contains(&starts[1]),
+                labels && !revise.is_empty(),
+            ];
+        }
 
         messages.truncate(message_count);
         put(messages, band(message_count));

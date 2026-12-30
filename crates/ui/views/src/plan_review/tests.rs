@@ -2,8 +2,10 @@ use super::*;
 use crate::prompt::test_support::{self, advance, shows};
 use crate::prompt::{Clock, HELD_KEY_DWELL};
 use miso_core::protocol::{Action, Reply};
+use miso_core::types::event::Rejection;
 use miso_core::types::{
-    PlanReview, Session, apply_certain_decider, apply_decider, apply_start_assistant_turn,
+    InterruptCause, PlanReview, Session, apply_certain_decider, apply_decider,
+    apply_start_assistant_turn,
 };
 use miso_ui_store::agent::{PromptFailure, WaitingKind};
 use miso_ui_store::test_support::{ActionReceiver, LiveFixture};
@@ -27,14 +29,19 @@ fn plan(rows: usize) -> String {
     format!("# Plan\n\n{items}\nThe end")
 }
 
-fn pending(path: &str, markdown: &str) -> Session {
-    let mut session = Session::default();
-    apply_start_assistant_turn(&mut session).unwrap();
-    let id = apply_decider(&mut session, |s| {
-        s.append_provider_tool_call("fp", "call_p", "plan", r#"{"action":"request_approval"}"#)
+/// A new turn whose `plan` call, the `call`th, asks for approval.
+fn ask(session: &mut Session, call: usize, path: &str, markdown: &str) {
+    apply_start_assistant_turn(session).unwrap();
+    let id = apply_decider(session, |s| {
+        s.append_provider_tool_call(
+            format!("fp{call}"),
+            format!("call_p{call}"),
+            "plan",
+            r#"{"action":"request_approval"}"#,
+        )
     })
     .unwrap();
-    apply_decider(&mut session, |s| {
+    apply_decider(session, |s| {
         s.request_plan_review(PlanReview {
             tool_item_id: id,
             review_id: Uuid::new_v4(),
@@ -43,8 +50,7 @@ fn pending(path: &str, markdown: &str) -> Session {
         })
     })
     .unwrap();
-    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
-    session
+    assert!(apply_certain_decider(session, |s| s.await_tool_response()));
 }
 
 struct Rig {
@@ -76,8 +82,9 @@ impl Rig {
             ui,
             now,
             view,
-            session: pending(path, markdown),
+            session: Session::default(),
         };
+        ask(&mut rig.session, 0, path, markdown);
         rig.publish();
         rig
     }
@@ -108,6 +115,16 @@ impl Rig {
         review.path = path.into();
         review.markdown = markdown.into();
         apply_decider(&mut self.session, |s| s.request_plan_review(review)).unwrap();
+        self.publish();
+    }
+
+    /// Another terminal settles the request, and the model asks again in the same Session.
+    fn request_again(&mut self, path: &str, markdown: &str) {
+        let call = self.session.turns().len();
+        apply_certain_decider(&mut self.session, |s| {
+            s.interrupt_assistant_turn(InterruptCause::UserStop)
+        });
+        ask(&mut self.session, call, path, markdown);
         self.publish();
     }
 
@@ -220,24 +237,25 @@ impl Rig {
 
     /// The Agent fails the decision sent last, as the reply step reports it.
     fn fail(&mut self, reason: &str) {
+        self.refuse(Reply::Failed {
+            message: reason.into(),
+        });
+    }
+
+    /// The Agent answers the decision sent last with `reply`, which did not take it.
+    fn refuse(&mut self, reply: Reply) {
         let id = self.commands.last_request_id().unwrap();
-        self.commands.reply_to(
-            id,
-            Reply::Failed {
-                message: reason.into(),
-            },
-        );
+        self.commands.reply_to(id, reply);
         let mut store = self.agent.borrow_mut();
         store.drain_inbound();
         let failures = store.drain_replies().prompt_failures;
-        assert!(matches!(
-            failures.as_slice(),
-            [PromptFailure::PlanReview { .. }]
-        ));
+        let [PromptFailure::PlanReview { reason, .. }] = failures.as_slice() else {
+            panic!("expected a plan review failure: {failures:?}")
+        };
         store.reopen_prompts(&failures);
         self.ui
             .borrow_mut()
-            .dispatch(UiAction::Turn(TurnAction::ReviewFailed(reason.into())));
+            .dispatch(UiAction::Turn(TurnAction::ReviewFailed(reason.clone())));
     }
 }
 

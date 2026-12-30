@@ -206,12 +206,6 @@ fn the_mouse_reaches_nothing_under_a_plan_review() {
     assert_eq!(transcript_rows(&harness.frame()), transcript_rows(&held));
 }
 
-/// The rows under the Transcript, where a picker is.
-fn picker_rows_of(frame: &str) -> String {
-    let rows: Vec<&str> = frame.lines().collect();
-    rows[rows.len() - 8..].join("\n")
-}
-
 /// Picks the second choice, which the review alone offers.
 fn build_with_clean_context(harness: &mut UiHarness) {
     harness.frame();
@@ -235,42 +229,50 @@ fn build_with_clean_context(harness: &mut UiHarness) {
 }
 
 #[test]
-fn a_modal_open_when_the_review_arrives_is_there_after_it() {
+fn a_modal_open_when_the_review_arrives_closes() {
     let mut harness = long_root(20);
     harness.frame();
     harness.open_picker(PickerKind::Help);
     let help = harness.frame();
 
-    let base = review(&mut harness);
+    review(&mut harness);
     assert_only_the_review(&mut harness);
     build_with_clean_context(&mut harness);
-    harness.root(base);
+    // The clean context is a Code Session of its own.
+    harness.root(Session::new());
+    let frame = harness.frame();
 
     assert!(help.contains("Esc to close"), "{help}");
-    assert_eq!(picker_rows_of(&harness.frame()), picker_rows_of(&help));
-    assert_eq!(harness.focus(), Some(Id::Picker));
+    assert!(!frame.contains("Esc to close"), "{frame}");
+    assert!(!harness.model.ui.borrow().select(modal_picker_open));
+    assert_eq!(harness.focus(), Some(Id::Composer), "{frame}");
 }
 
 #[test]
-fn the_command_picker_open_when_the_review_arrives_is_there_after_it() {
+fn the_command_picker_closes_for_a_review_and_the_draft_returns_after_it() {
     let mut harness = long_root(20);
     harness.frame();
+    harness.model.composer_store.borrow_mut().edit("keep me", 0);
+    // The Command Picker writes its query in front of the draft.
     harness.key(Key::Char('/'));
     harness.key(Key::Char('h'));
+    assert_eq!(harness.model.composer_text(), "/h keep me");
     let picking = harness.frame();
 
     let base = review(&mut harness);
     assert_only_the_review(&mut harness);
     build_with_clean_context(&mut harness);
     harness.root(base);
+    let frame = harness.frame();
 
     assert!(picking.contains("/help"), "{picking}");
-    assert_eq!(picker_rows_of(&harness.frame()), picker_rows_of(&picking));
-    assert_eq!(harness.model.composer_text(), "/h");
+    assert!(!frame.contains("/help"), "{frame}");
+    assert_eq!(harness.model.composer_text(), "keep me");
+    assert_eq!(harness.focus(), Some(Id::Composer), "{frame}");
 }
 
 #[test]
-fn an_approval_that_follows_a_review_closes_the_picker_the_review_kept() {
+fn an_approval_that_follows_a_review_has_the_keys_and_no_picker() {
     let mut harness = long_root(20);
     harness.frame();
     harness.open_picker(PickerKind::Help);

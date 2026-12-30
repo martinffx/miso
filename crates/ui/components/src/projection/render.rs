@@ -8,12 +8,11 @@ use super::tool_input::file_name;
 use crate::markdown::HighlightCache;
 use crate::markdown::copy::CopyLine;
 use crate::markdown::review::review_lines;
-use crate::text::{WrappedRow, approval_text, sanitize_terminal_text};
+use crate::text::{WrappedRow, approval_text, cells, sanitize_terminal_text};
 use crate::theme::UiTheme;
 use miso_core::types::ApprovedPlan;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthChar;
 
 const SESSION_WRAP_RIGHT_MARGIN: usize = 1;
 /// The gutter of an answer's first row.
@@ -27,7 +26,7 @@ pub fn truncate_to_display_width(text: &str, max_width: usize) -> String {
     let mut result = String::new();
     let mut used_width = 0;
     for ch in text.chars() {
-        let ch_width = char_display_width(ch);
+        let ch_width = cells(ch);
         if used_width + ch_width > max_width {
             break;
         }
@@ -518,7 +517,7 @@ pub(crate) fn wrap_logical_line(logical_line: &str, width: usize) -> Vec<Wrapped
     let mut current_width = 0;
 
     for (at, ch) in logical_line.char_indices() {
-        let ch_width = char_display_width(ch);
+        let ch_width = cells(ch);
         if current_width > 0 && current_width + ch_width > width {
             lines.push(std::mem::take(&mut current));
             current_width = 0;
@@ -535,12 +534,8 @@ pub(crate) fn wrap_logical_line(logical_line: &str, width: usize) -> Vec<Wrapped
     lines
 }
 
-fn char_display_width(ch: char) -> usize {
-    UnicodeWidthChar::width(ch).unwrap_or(0)
-}
-
 pub(super) fn display_width(text: &str) -> usize {
-    text.chars().map(char_display_width).sum()
+    text.chars().map(cells).sum()
 }
 
 pub(super) fn content_width(width: usize, indent_width: usize) -> usize {

@@ -35,6 +35,41 @@ fn a_failed_decision_shows_its_reason_keeps_the_text_and_can_be_retried() {
 }
 
 #[test]
+fn a_rejected_decision_shows_its_reason_keeps_the_text_and_can_be_sent_again() {
+    let mut rig = Rig::typed_then_on("keep me", 0);
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), Some(approve(BuildContext::Keep, "keep me")));
+
+    rig.refuse(Reply::Rejected {
+        reason: Rejection::NotWaiting,
+    });
+
+    let screen = rig.draw();
+    assert!(
+        shows(&screen, &Rejection::NotWaiting.to_string()),
+        "{screen:#?}"
+    );
+    assert!(shows(&screen, "keep me"), "{screen:#?}");
+    rig.wait();
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), Some(approve(BuildContext::Keep, "keep me")));
+}
+
+#[test]
+fn a_new_request_for_the_same_plan_starts_over() {
+    let mut rig = Rig::typed_then_on("old text", 0);
+    rig.press_with(Key::Down, KeyModifiers::CONTROL);
+    rig.request_again(PATH, &plan(80));
+    let screen = rig.draw();
+    assert!(!shows(&screen, "old text"), "{screen:#?}");
+    assert_eq!(screen[0], "   # Plan", "{screen:#?}");
+    assert!(highlighted(&screen).starts_with("❯ 1."), "{screen:#?}");
+    rig.wait();
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), Some(approve(BuildContext::Keep, "")));
+}
+
+#[test]
 fn the_reason_stays_on_a_replacement_review_until_a_decision_is_accepted() {
     let mut rig = Rig::ready();
     rig.press(Key::Enter);
@@ -67,7 +102,7 @@ fn an_accepted_revise_leaves_no_text_for_the_next_review() {
     rig.press(Key::Enter);
     assert_eq!(rig.sent(), Some(revise("split step 2")));
     rig.accept();
-    rig.replace(PATH, &plan(3));
+    rig.request_again(PATH, &plan(3));
     let screen = rig.draw();
     assert!(!shows(&screen, "split step 2"), "{screen:#?}");
     assert!(highlighted(&screen).starts_with("❯ 1."), "{screen:#?}");
@@ -76,9 +111,9 @@ fn an_accepted_revise_leaves_no_text_for_the_next_review() {
     assert_eq!(rig.sent(), Some(approve(BuildContext::Keep, "")));
 }
 
-/// A Refresh is not sent by this View, so its acceptance leaves the text alone.
+/// A Refresh replaces the review of the same request, so the text stays.
 #[test]
-fn an_accepted_decision_from_elsewhere_keeps_the_text() {
+fn an_accepted_refresh_keeps_the_text() {
     let mut rig = Rig::typed_then_on("keep me", 0);
     let key = rig.agent.borrow().shown_plan_review().unwrap().0;
     rig.agent

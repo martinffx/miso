@@ -10,7 +10,7 @@
 
 mod lines;
 
-use super::copy::{LineKind, Marks};
+use super::copy::{CopyLine, LineKind, Marks};
 use super::html::web_destination;
 use super::streaming::{BlockStart, Place};
 use super::table::{Part, Table};
@@ -274,9 +274,14 @@ impl<'t> Writer<'t> {
     fn overflows(&self, from: usize) -> bool {
         let width = usize::from(self.width);
         width > 0
-            && self.lines[from..]
-                .iter()
-                .any(|line| line.rows(self.width).iter().any(|row| row.width() > width))
+            && self.lines[from..].iter().any(|line| {
+                line.rows(self.width).iter().any(|row| {
+                    // A sound mark is drawn in a cell the row's width leaves out.
+                    let marks = row.spans.iter().flat_map(|span| span.content.chars());
+                    let marks = marks.filter(|c| matches!(c, '\u{ff9e}' | '\u{ff9f}'));
+                    row.width() + marks.count() > width
+                })
+            })
     }
 
     fn start(&mut self, tag: Tag<'_>) {
@@ -493,9 +498,16 @@ impl<'t> Writer<'t> {
             let span = |line: &str| vec![Span::raw(line.to_string())];
             code.lines().map(span).collect()
         };
+        // The model reads the fence's word, so a review shows it.
+        let label = info.filter(|word| self.as_source.is_some() && !word.is_empty());
+        let mut label_prefixes = label.map(|word| self.draw_label(word));
         for spans in lines.unwrap_or_else(plain) {
             let spans = spans.into_iter();
             let line = self.open_line(Wrap::Character);
+            // The first row of code copies the marker the label took.
+            if let Some((prefix, item_prefix)) = label_prefixes.take() {
+                (line.copy.prefix, line.copy.item_prefix) = (prefix, item_prefix);
+            }
             line.copy.kind = LineKind::Code(Arc::clone(&language));
             line.text
                 .extend(spans.map(|span| Span::styled(span.content, style.patch(span.style))));
@@ -505,6 +517,20 @@ impl<'t> Writer<'t> {
             self.containers.pop();
         }
         self.place.needs_blank = true;
+    }
+
+    /// Draws a fence's word on its own row, which is not copied: the copied fence says it. Returns
+    /// the prefix and item prefix the row would copy with.
+    fn draw_label(&mut self, word: &str) -> (String, String) {
+        let style = self.style().patch(self.theme.muted);
+        let line = self.open_line(Wrap::Character);
+        line.text.push(Span::styled(word.to_string(), style));
+        let prefixes = (line.copy.prefix.clone(), line.copy.item_prefix.clone());
+        self.flush();
+        if let Some(line) = self.lines.last_mut() {
+            line.copy = Some(Box::new(CopyLine::Spacer));
+        }
+        prefixes
     }
 
     fn end_html_block(&mut self, html: &str) {

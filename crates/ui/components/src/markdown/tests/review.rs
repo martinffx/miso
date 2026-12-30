@@ -1,7 +1,10 @@
 //! The review mode: nothing the user approves goes unseen.
 
-use crate::markdown::review::review_rows;
+use crate::markdown::HighlightCache;
+use crate::markdown::copy::{markdown, with_selected};
+use crate::markdown::review::{review_lines, review_rows};
 use crate::theme::default_theme;
+use ratatui::widgets::Paragraph;
 
 /// The rows of `source`, without their padding.
 fn rows(source: &str, width: u16) -> Vec<String> {
@@ -32,6 +35,7 @@ fn ordinary_blocks_are_rendered() {
             "",
             "  ———",
             "",
+            "  rust",
             "  fn a() {}",
             "",
             "   a          b",
@@ -124,14 +128,51 @@ fn only_the_block_that_hides_something_is_drawn_as_typed() {
 fn a_markdown_fence_stays_code() {
     assert_eq!(
         rows("```md\n| a |\n|---|\n<!-- hidden -->\n```", 80),
-        ["  | a |", "  |---|", "  <!-- hidden -->"]
+        ["  md", "  | a |", "  |---|", "  <!-- hidden -->"]
     );
+}
+
+#[test]
+fn a_fence_in_a_list_item_stays_rendered_with_its_language_in_the_item() {
+    assert_eq!(
+        rows("1. one\n\n   ```sh\n   ls\n   ```\n2. two", 80),
+        ["  1. one", "", "     sh", "     ls", "", "  2. two"]
+    );
+}
+
+#[test]
+fn a_fence_is_labelled_with_the_word_it_is_tagged_with() {
+    for (source, drawn) in [
+        ("```text\nx\n```", vec!["  text", "  x"]),
+        ("```\nx\n```", vec!["  x"]),
+        ("    x", vec!["      x"]),
+        ("```sh\n```", vec!["  sh"]),
+    ] {
+        assert_eq!(rows(source, 80), drawn, "{source:?}");
+    }
+}
+
+/// The Markdown a selection of all of `source`, as reviewed, copies as.
+fn copied(source: &str) -> Option<String> {
+    let theme = default_theme();
+    let lines = review_lines(source, &theme, 80, &mut HighlightCache::default());
+    with_selected(&lines, 0..usize::MAX, markdown)
+}
+
+#[test]
+fn copying_a_labelled_block_gives_one_fence_with_its_language() {
+    assert_eq!(
+        copied("Run:\n\n```sh\nls\n```").as_deref(),
+        Some("Run:\n\n```sh\nls\n```")
+    );
+    let list = copied("- a\n- ```sh\n  ls\n  ```").expect("copied");
+    assert_eq!(list, "- a\n\n- ```sh\n  ls\n  ```");
 }
 
 #[test]
 fn characters_that_draw_nothing_are_escapes() {
     let hidden = [
-        0x00, 0x07, 0x09, 0x0d, 0x1b, 0x7f, 0x85, 0x9b, 0xad, 0x34f, 0x61c, 0x115f, 0x180e, 0x200b,
+        0x00, 0x07, 0x0d, 0x1b, 0x7f, 0x85, 0x9b, 0xad, 0x34f, 0x61c, 0x115f, 0x180e, 0x200b,
         0x200c, 0x200d, 0x200e, 0x200f, 0x2028, 0x2029, 0x202a, 0x202e, 0x2060, 0x2066, 0x2069,
         0x3164, 0xfe00, 0xfe0f, 0xfeff, 0xffa0, 0xfff9, 0xe0000, 0xe0041, 0xe007f, 0xe0100,
     ];
@@ -153,6 +194,61 @@ fn characters_that_draw_nothing_are_escapes() {
     }
     // An escape sequence keeps what follows it.
     assert_eq!(rows("\u{1b}]0;hidden", 80), ["  \\u{1B}]0;hidden"]);
+}
+
+#[test]
+fn tabs_draw_as_spaces_to_the_next_stop() {
+    assert_eq!(
+        rows("```\nfunc a() {\n\tb()\t// c\n}\n```", 80),
+        ["  func a() {", "      b() // c", "  }"]
+    );
+    assert_eq!(
+        rows("- a\n\t- b\n\n\tc", 80),
+        rows("- a\n    - b\n\n    c", 80)
+    );
+}
+
+#[test]
+fn a_crlf_is_a_line_end_and_a_lone_cr_an_escape() {
+    let source = "# Plan\n\n- one\n- two\n\n```rust\nfn a() {}\n```\n\nhard\\\nbreak";
+    assert_eq!(rows(&source.replace('\n', "\r\n"), 80), rows(source, 80));
+    assert_eq!(
+        rows("```\na\r\r\nb\rc\n```", 80),
+        [r"  a\u{D}", r"  b\u{D}c"]
+    );
+}
+
+#[test]
+fn the_selector_of_an_emoji_or_keycap_is_left_out() {
+    for (source, drawn) in [
+        ("\u{26a0}\u{fe0f} x", "\u{26a0} x"),
+        ("\u{2b50}\u{fe0f}", "\u{2b50}"),
+        ("1\u{fe0f}\u{20e3}", "1\u{20e3}"),
+        ("1\u{fe0f}", r"1\u{FE0F}"),
+        ("\u{65e5}\u{fe0f}", "\u{65e5}\\u{FE0F}"),
+        ("\u{26a0}\u{fe0e}", "\u{26a0}\\u{FE0E}"),
+        ("\u{26a0}\u{fe0f}\u{fe0f}", "\u{26a0}\\u{FE0F}"),
+        (
+            "\u{26a0}\u{fe0f}\u{e0148}\u{e0165}",
+            "\u{26a0}\\u{E0148}\\u{E0165}",
+        ),
+        ("\u{1f469}\u{200d}\u{1f4bb}", "\u{1f469}\\u{200D}\u{1f4bb}"),
+    ] {
+        assert_eq!(rows(source, 80), [format!("  {drawn}")], "{source:?}");
+    }
+    let many = format!("{}hidden", "\u{26a0}\u{fe0f}".repeat(100));
+    for width in [10, 40, 80] {
+        let drawn = rows(&many, width).concat().replace(' ', "");
+        assert!(drawn.ends_with("hidden"), "{width}: {drawn:?}");
+    }
+}
+
+#[test]
+fn a_typed_escape_keeps_its_single_backslash() {
+    assert_eq!(
+        rows("```\n\\u{200B} \"\\n\"\n```", 80),
+        [r#"  \u{200B} "\n""#]
+    );
 }
 
 #[test]
@@ -194,6 +290,7 @@ fn no_document_loses_a_character_of_its_text() {
         "| h | i |\n|---|---|\n| j |\n| k | l | m | n |\nspill\n\n|o|\n|-|",
         "*p **q** r* ~~s~~ `` t ` u `` <b\nv> w\n\n10) x\n11) y\n\n3. z\n3. z",
         "\u{200b}a\u{e0041}b\r\nc\td\u{0}e",
+        "- h\n\n  ```rust\n  fn i() {}\n  ```",
     ];
     let visible = |text: &str| -> Vec<char> {
         text.chars()
@@ -214,4 +311,74 @@ fn no_document_loses_a_character_of_its_text() {
             }
         }
     }
+}
+
+/// What the terminal gets of `row`, without spaces.
+fn on_screen(row: &ratatui::text::Line<'_>, width: u16) -> String {
+    let area = ratatui::layout::Rect::new(0, 0, width, 1);
+    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    ratatui::widgets::Widget::render(Paragraph::new(row.clone()), area, &mut buffer);
+    let drawn: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+    drawn.replace(' ', "")
+}
+
+/// The wrap counts columns and ratatui draws them: where they differ, a row's end is cut off.
+#[test]
+fn no_wide_or_combining_character_cuts_off_a_row() {
+    let units = [
+        "\u{ff76}\u{ff9e}",
+        "\u{ff8a}\u{ff9f}",
+        "\u{ff9e}",
+        "a\u{ff9f}",
+        "\u{304b}\u{3099}",
+        "e\u{301}",
+        "\u{65e5}",
+        "\u{ff21}",
+        "\u{1f44d}\u{1f3fd}",
+        "\u{261d}\u{1f3fd}",
+        "\u{1f3fd}",
+        "\u{1f1ef}\u{1f1f5}",
+        "\u{1f469}\u{200d}\u{1f4bb}",
+        "\u{26a0}\u{fe0f}",
+        "1\u{fe0f}\u{20e3}",
+        "a\u{20dd}",
+        "\u{1100}\u{1161}\u{11a8}",
+        "\u{ac00}\u{11a8}",
+        "\u{e01}\u{e33}",
+        "\u{e81}\u{eb3}",
+        "\u{915}\u{94d}\u{937}\u{93f}",
+        "\u{915}\u{93e}",
+        "\u{995}\u{9be}",
+        "\u{644}\u{627}",
+        "\u{628}\u{650}",
+        "\u{600}1",
+        "\u{1780}\u{17d2}\u{1780}",
+        "\u{1a15}\u{1a17}\u{200d}\u{1a10}",
+        "\u{2d31}\u{2d7f}\u{2d31}",
+        "\u{a4f8}\u{a4fc}",
+        "\u{fffd}",
+    ];
+    let mut cut = std::collections::BTreeMap::new();
+    for unit in units {
+        let text = unit.repeat(60);
+        for source in [
+            format!("{text}END"),
+            format!("- {text} END"),
+            format!("```\n{text}END\n```"),
+            format!("| {text}END |\n|---|"),
+            format!("| a | {}END |\n|---|---|", unit.repeat(8)),
+        ] {
+            for width in [9, 10, 20, 21, 40, 41, 79, 80] {
+                let rows = review_rows(&source, &default_theme(), width);
+                for row in &rows {
+                    let text = row.to_string().replace(' ', "");
+                    let drawn = on_screen(row, width);
+                    if drawn != text {
+                        cut.entry(unit).or_insert((width, text, drawn));
+                    }
+                }
+            }
+        }
+    }
+    assert!(cut.is_empty(), "{cut:#?}");
 }

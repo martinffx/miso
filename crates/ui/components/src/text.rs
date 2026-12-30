@@ -1,4 +1,5 @@
 use std::ops::Range;
+use unicode_width::UnicodeWidthChar;
 
 pub use miso_core::text::one_line;
 pub use miso_core::text::sanitize_terminal_text;
@@ -108,6 +109,15 @@ impl AsRef<str> for SafeText {
     }
 }
 
+/// The terminal cells `ch` is drawn in. ratatui gives each halfwidth katakana sound mark a cell,
+/// which its Unicode width of zero leaves out.
+pub(crate) fn cells(ch: char) -> usize {
+    match ch {
+        '\u{ff9e}' | '\u{ff9f}' => 1,
+        _ => ch.width().unwrap_or(0),
+    }
+}
+
 /// A row of wrapped text, with the part of its line it shows.
 #[derive(Default)]
 pub struct WrappedRow {
@@ -136,9 +146,7 @@ impl WrappedRow {
 /// terminal would wrap on screen and break the row counts), and a word wider than a row is split by
 /// display width. Every other character is kept, in order.
 pub fn wrap_words(line: &str, width: usize) -> Vec<WrappedRow> {
-    use unicode_width::UnicodeWidthChar;
     let max = width.max(1);
-    let cells = |ch: char| ch.width().unwrap_or(0);
     let mut rows = Vec::new();
     let mut row = WrappedRow::default();
     let mut row_width = 0;

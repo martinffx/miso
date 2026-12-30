@@ -390,6 +390,11 @@ impl WriterFaults {
         self.0.fail_next_write.store(true, Ordering::SeqCst);
     }
 
+    /// The next batch fails to serialise: unlike a failed write, its commit sees the error.
+    pub fn fail_next_serialize(&self) {
+        self.0.fail_next_serialize.store(true, Ordering::SeqCst);
+    }
+
     /// Holds the writer from handling anything it receives until the returned guard is dropped,
     /// as `SessionLog::pause_writer_for_test` does for a log the test itself holds. Lets a test
     /// arm a failure and still watch the Session as if the writes had landed.

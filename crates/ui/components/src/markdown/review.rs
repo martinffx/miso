@@ -11,6 +11,7 @@ use crate::theme::UiTheme;
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Parser, Tag, TagEnd};
 use ratatui::text::Line;
 use std::ops::Range;
+use unicode_width::UnicodeWidthStr;
 
 /// The deepest nesting that is drawn: each level indents every line in it.
 const MAX_DEPTH: usize = 16;
@@ -37,25 +38,37 @@ pub(crate) fn review_lines(
         .0
 }
 
-/// `source` with every character but `\n` that draws nothing, or moves what follows, as an escape.
+/// `source` with every character that draws nothing, or moves what follows, as an escape. Three
+/// ordinary cases are not: a tab draws as spaces, CRLF as a line end, and the one U+FE0F that
+/// asks for an emoji is left out, as the wrap would count it one column short.
 fn escape_hidden(source: &str) -> String {
+    let source = source.replace("\r\n", "\n");
     let moves = |c: char| {
-        c != '\n'
+        !matches!(c, '\n' | '\t')
             && (c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{fff9}'..='\u{fffb}'))
     };
     let mut shown = String::with_capacity(source.len());
-    let mut rest = source;
-    while let Some(at) = rest.find(moves) {
-        // Only the characters that move are left for this: `approval_text` would drop them.
-        shown.push_str(&approval_text(&rest[..at]));
-        let mut after = rest[at..].chars();
-        if let Some(c) = after.next() {
+    let mut chars = source.chars().peekable();
+    let mut before = None;
+    while let Some(c) = chars.next() {
+        if moves(c) {
             shown.push_str(&format!("\\u{{{:X}}}", u32::from(c)));
+        } else if c != '\u{fe0f}'
+            || !before.is_some_and(|base| takes_emoji_selector(base, chars.peek()))
+        {
+            shown.push(c);
         }
-        rest = after.as_str();
+        before = Some(c);
     }
-    shown.push_str(&approval_text(rest));
-    shown
+    // Only what draws nothing is left for this: it would drop the characters that move.
+    approval_text(&shown)
+}
+
+/// Whether U+FE0F after `base`, and before `next`, picks its emoji form. An ASCII base only does
+/// so in a keycap.
+fn takes_emoji_selector(base: char, next: Option<&char>) -> bool {
+    let width = |selector: char| format!("{base}{selector}").width();
+    (!base.is_ascii() || next == Some(&'\u{20e3}')) && width('\u{fe0f}') > width('\u{fe0e}')
 }
 
 /// An element the parser is in, by what of its source the writer leaves out.
@@ -294,7 +307,8 @@ impl Check<'_> {
         }
     }
 
-    /// Whether a fence that says `info` names a language and no more, which is left undrawn.
+    /// Whether a fence that says `info` names a language and no more, which the writer draws
+    /// above the code.
     fn is_language(&mut self, info: &str) -> bool {
         let theme = self.theme.markdown.code_theme;
         highlight::language(info) == info
