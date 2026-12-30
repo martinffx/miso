@@ -20,7 +20,9 @@ use process::LOCK_FILE;
 
 pub use hosted::{FAST_WAIT, Hosted, NotSaved, SAVE_WAIT};
 pub use log_tag::Tagged;
-pub use process::{DaemonInputs, InstanceLock, Stop, acquire_lock, end_runtime, run_foreground};
+pub use process::{
+    DaemonInputs, InstanceLock, Stop, acquire_lock, end_runtime, end_runtime_within, run_foreground,
+};
 
 /// Shuts down the running Daemon, if any, so the next Client starts one that resolves the
 /// credentials afresh. True when one was running. Never starts a Daemon.

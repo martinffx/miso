@@ -444,7 +444,7 @@ async fn cleanup_failure_preserves_completed_output_and_logs_diagnostic() {
     .unwrap();
 
     let result = execute_spawned_shell(
-        ShellProcess::new(Box::new(FailingCleanup(child))),
+        ShellProcess::new(Box::new(FailingCleanup(child))).unwrap(),
         DEFAULT_TIMEOUT_MS,
         tokio_util::sync::CancellationToken::new(),
         None,

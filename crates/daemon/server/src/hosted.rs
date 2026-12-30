@@ -4,8 +4,8 @@
 //!
 //! The Daemon's work outlives its Clients; this must leave nothing behind. `Hosted::stop` is that
 //! way out, in an order that matters: roots stop and save while the runtime still runs, ending the
-//! runtime drops, and so kills, any shell command or `claude` a root still held, and the MCP
-//! servers go last, when no task is left that could start one.
+//! runtime drops, and so kills, any shell command or `claude` a root still held, and the sweep of
+//! MCP servers and shell commands goes last, when no task is left that could start one.
 
 use std::io;
 use std::os::unix::net::UnixStream;
@@ -80,7 +80,7 @@ impl Hosted {
             tokio::time::timeout(wait, registry.stop_roots()).await
         });
         end_runtime_within(runtime, DROP_GRACE);
-        miso_tools::stop_all_servers();
+        miso_tools::stop_all_process_groups();
         match closed {
             Ok(true) => Ok(()),
             Ok(false) | Err(_) => Err(NotSaved),

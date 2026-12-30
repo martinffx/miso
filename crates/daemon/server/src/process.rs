@@ -139,7 +139,8 @@ pub fn end_runtime(runtime: Runtime) {
     end_runtime_within(runtime, EXIT_GRACE);
 }
 
-pub(crate) fn end_runtime_within(runtime: Runtime, grace: Duration) {
+/// `end_runtime` for a stop that cannot wait as long, such as a signal.
+pub fn end_runtime_within(runtime: Runtime, grace: Duration) {
     runtime.shutdown_timeout(grace);
 }
 
