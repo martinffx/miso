@@ -13,7 +13,7 @@ use miso_ui_store::turn::TurnAction;
 use miso_ui_store::ui::UiAction;
 use ratatui::buffer::Buffer;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tuirealm::event::{Key, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use uuid::Uuid;
 
@@ -76,6 +76,9 @@ impl Rig {
         let agent = Shared::new(live.store());
         let ui = Shared::<UiStore>::default();
         let (clock, now): (Clock, _) = test_support::test_clock();
+        // The change marks' comparison runs out of time against the real clock: this one starts
+        // far enough ahead of it that no test on a slow machine does.
+        advance(&now, Duration::from_secs(3600));
         let view = PlanReviewView::new(agent.clone(), ui.clone(), clock);
         let mut rig = Self {
             live,

@@ -505,3 +505,25 @@ fn a_quit_ends_the_editor_and_takes_the_terminal_back_for_the_run_to_restore() {
     assert_eq!(rig.log(), ["suspend", "edit", "resume"]);
     assert!(rig.refreshed().is_empty());
 }
+
+#[test]
+fn a_quit_the_wait_never_saw_still_ends_the_run_without_an_error() {
+    let mut rig = Rig::new();
+    // A closed terminal hangs up the editor too, which can end before the wait reads the flag.
+    rig.terminal.fail_resume = true;
+    let quit = Arc::new(AtomicBool::new(false));
+    rig.ask_to_edit();
+    let signalled = quit.clone();
+
+    rig.open(
+        move |_, _| {
+            signalled.store(true, Ordering::SeqCst);
+            Err("vi was ended by signal 1".into())
+        },
+        Some(&quit),
+    )
+    .unwrap();
+
+    assert_eq!(rig.log(), ["suspend", "edit", "resume"]);
+    assert!(rig.refreshed().is_empty());
+}

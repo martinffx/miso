@@ -9,6 +9,7 @@ use std::fs::File;
 use std::io::{self, IsTerminal};
 use std::ops::ControlFlow;
 use std::os::fd::{AsFd, AsRawFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus};
@@ -131,11 +132,10 @@ impl ExternalEditor {
             show_failure(ui, review.request, reason);
             return Ok(());
         }
-        let mut quitting = false;
+        let quitting = || quit.is_some_and(|quit| quit.load(Ordering::SeqCst));
         let edited = self.editor.edit(Path::new(&review.path), &mut || {
             agent.borrow_mut().drain_inbound();
-            quitting = quit.is_some_and(|quit| quit.load(Ordering::SeqCst));
-            if quitting {
+            if quitting() {
                 ControlFlow::Break(())
             } else {
                 ControlFlow::Continue(())
@@ -143,7 +143,8 @@ impl ExternalEditor {
         });
         // Also on the way out: it clears what a killed editor left behind.
         let resumed = terminal.resume();
-        if quitting {
+        // Read again: a hangup ends the editor too, which the wait may see before the flag.
+        if quitting() {
             // The terminal may be gone, which must not turn a quit into an error.
             if let Err(error) = resumed {
                 tracing::warn!(%error, "failed to take the terminal back while quitting");
@@ -208,7 +209,9 @@ impl ShellEditor {
         let command = ["VISUAL", "EDITOR"]
             .into_iter()
             .filter_map(env)
-            .find(|value| !value.to_string_lossy().trim().is_empty())
+            // A trailing newline would make the path a command of its own.
+            .map(|value| OsString::from_vec(value.as_bytes().trim_ascii().to_vec()))
+            .find(|value| !value.is_empty())
             .unwrap_or_else(|| "vi".into());
         Self {
             command,
@@ -220,6 +223,7 @@ impl ShellEditor {
     pub(super) fn name(&self) -> String {
         let command = self.command.to_string_lossy();
         let program = words(&command)
+            .0
             .into_iter()
             .find(|word| !is_assignment(word))
             .unwrap_or_default();
@@ -244,10 +248,12 @@ impl ShellEditor {
 
     /// `path` reaches the editor as a positional argument, so no character of it is read as
     /// shell. `exec` makes the process Miso holds the editor itself, which `sh` does not do on
-    /// its own everywhere; it cannot go before an assignment.
+    /// its own everywhere; it cannot go before an assignment, and before shell operators it
+    /// would replace the shell too soon, so those run as git runs them.
     fn command(&self, path: &Path) -> Command {
         let mut script = OsString::new();
-        if !is_assignment(self.command.to_string_lossy().trim_start()) {
+        let command = self.command.to_string_lossy();
+        if !is_assignment(&command) && !words(&command).1 {
             script.push("exec ");
         }
         script.push(&self.command);
@@ -394,9 +400,11 @@ fn is_assignment(text: &str) -> bool {
     })
 }
 
-/// The shell words of `command` without their quotes and backslashes; expansions stay as typed.
-fn words(command: &str) -> Vec<String> {
+/// The shell words of `command` without their quotes and backslashes, expansions as typed, and
+/// whether an operator outside quotes makes it more than a simple command.
+fn words(command: &str) -> (Vec<String>, bool) {
     let mut words = Vec::new();
+    let mut operators = false;
     let mut word: Option<String> = None;
     let mut quote = None;
     let mut chars = command.chars();
@@ -409,12 +417,16 @@ fn words(command: &str) -> Vec<String> {
                 quote = Some(c);
                 word.get_or_insert_default();
             }
+            (None, ';' | '&' | '|' | '\n') => {
+                operators = true;
+                words.extend(word.take());
+            }
             (None, c) if c.is_whitespace() => words.extend(word.take()),
             (_, c) => word.get_or_insert_default().push(c),
         }
     }
     words.extend(word);
-    words
+    (words, operators)
 }
 
 #[cfg(test)]

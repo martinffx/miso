@@ -58,9 +58,9 @@ pub(in crate::agent_loop) fn answer<P>(
     };
     let id = review.tool_item_id;
     match decision {
-        PlanDecision::Revise(feedback) => {
-            let feedback = PlanDecision::revision_result(feedback.as_str());
-            let result = ToolResult::from_execution(Ok(feedback.into()), false);
+        PlanDecision::Revise(note) => {
+            let told = PlanDecision::revision_result(note.as_str());
+            let result = ToolResult::from_execution(Ok(told.into()), false);
             live.change(|draft| draft.apply_decider(|s| s.settle_provider_tool(id, result)))?;
         }
         PlanDecision::Approve { context, note } => {

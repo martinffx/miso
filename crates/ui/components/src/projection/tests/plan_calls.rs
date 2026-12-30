@@ -207,7 +207,7 @@ fn an_unreadable_plan_call_is_the_tool_name_without_input() {
 }
 
 #[test]
-fn revise_feedback_shows_when_the_call_is_open() {
+fn the_revise_note_shows_when_the_call_is_open() {
     let input = r#"{"action":"request_approval"}"#;
     let drawn = lines(
         input,

@@ -1365,7 +1365,8 @@ building anything.
   the same as `/plan`. Typing a space after `/plan` closes the command picker and
   keeps the text, so one Enter sends `/plan <task>`, and `@` file references,
   paste and Shift+Enter work in the task as in any message. A task that is itself
-  a command, such as `/plan /clear`, is refused. If you have a Skill named `plan`, reach it with `/skill:plan`.
+  a built-in command, such as `/plan /clear`, is refused. If you have a Skill
+  named `plan`, reach it with `/skill:plan`.
 - Pick Plan with `/mode` or Shift+Tab.
 - Ask for a plan in Code Mode. The model then switches by itself; if it thinks a
   change needs a plan and you haven't asked, it asks you first. A custom prompt
@@ -1434,7 +1435,8 @@ as it is now. An editor that returns at once must be told to wait, for example
 the review stays open and says why.
 
 **What changed.** When a later review shows a different version of a plan this
-terminal has already shown, a coloured bar marks the lines that are new or changed.
+terminal has already shown, a coloured bar marks the lines that are new or changed,
+in their text or only their formatting, such as newly struck-through text.
 Removed text isn't shown, and a terminal that hasn't seen the plan marks nothing.
 
 **Nothing is hidden.** The model gets the plan's source, so the review shows all of

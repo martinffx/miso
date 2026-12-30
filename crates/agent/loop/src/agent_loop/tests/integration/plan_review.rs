@@ -211,7 +211,7 @@ async fn plan_review_does_not_depend_on_the_size_of_the_reconnect_snapshot() {
 }
 
 #[tokio::test]
-async fn plan_review_accepts_only_current_feedback_and_keeps_the_draft() {
+async fn plan_review_accepts_only_a_current_revise_and_keeps_the_draft() {
     let Run {
         _dir,
         _terminal,
@@ -250,16 +250,16 @@ async fn plan_review_accepts_only_current_feedback_and_keeps_the_draft() {
             .unwrap(),
         Reply::Rejected { .. }
     ));
-    let feedback = |review_id| Action::PlanDecision {
+    let revise = |review_id| Action::PlanDecision {
         session_id: id,
         review_id,
         decision: PlanDecision::Revise(note("revise")),
     };
     assert!(matches!(
-        commands.request(feedback(Uuid::new_v4())).await.unwrap(),
+        commands.request(revise(Uuid::new_v4())).await.unwrap(),
         miso_core::protocol::Reply::Rejected { .. }
     ));
-    let reply = commands.request(feedback(review.review_id)).await.unwrap();
+    let reply = commands.request(revise(review.review_id)).await.unwrap();
     assert!(
         matches!(reply, miso_core::protocol::Reply::Accepted { .. }),
         "{reply:?}"
@@ -267,7 +267,7 @@ async fn plan_review_accepts_only_current_feedback_and_keeps_the_draft() {
     wait_for_prompt_count(&observations, 2).await;
     let session = wait_for_snapshot(5000, |s| !s.is_in_flight() && s.plan_review().is_none()).await;
     assert!(matches!(
-        commands.request(feedback(review.review_id)).await.unwrap(),
+        commands.request(revise(review.review_id)).await.unwrap(),
         Reply::Rejected { .. }
     ));
     assert!(session.active_plan().is_some());

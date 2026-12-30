@@ -139,6 +139,73 @@ fn the_bar_takes_the_themes_colour_and_draws_the_same_twice() {
     }
 }
 
+/// The barred rows after `before` is drawn and replaced by `after`.
+fn marks_between(before: &str, after: &str) -> Vec<String> {
+    let mut rig = Rig::with(PATH, before);
+    rig.screen(80, 30);
+    rig.replace(PATH, after);
+    marked(&mut rig)
+}
+
+#[test]
+fn a_change_of_style_alone_is_marked() {
+    let before = "Keep the old step\n\nRun the tests";
+    for (after, row) in [
+        (
+            "~~Keep the old step~~\n\nRun the tests",
+            "Keep the old step",
+        ),
+        (
+            "Keep the **old** step\n\nRun the tests",
+            "Keep the old step",
+        ),
+        ("Keep the old step\n\nRun the *tests*", "Run the tests"),
+        ("Keep the old step\n\nRun the `tests`", "Run the tests"),
+    ] {
+        assert_eq!(marks_between(before, after), [row], "{after:?}");
+    }
+}
+
+#[test]
+fn highlighted_code_marks_only_the_changed_line_and_nothing_before_it() {
+    let code = "```rust\nlet a = 1;\nlet b = 2;\nlet c = 3;\n```";
+    let marks = marks_between(code, &code.replace("b = 2", "b = 20"));
+    assert_eq!(marks, ["let b = 20;"]);
+}
+
+#[test]
+fn another_theme_marks_nothing_more() {
+    let code = format!("{FIRST}\n\n```rust\nlet a = 1;\n```");
+    let mut rig = Rig::with(PATH, &code);
+    rig.screen(80, 30);
+    rig.ui
+        .borrow_mut()
+        .dispatch(UiAction::Theme(ThemeName::Dracula));
+    assert_eq!(marked(&mut rig), [""; 0]);
+
+    rig.replace(PATH, &code.replace("Bravo", "Bravo two"));
+    assert_eq!(marked(&mut rig), ["Bravo two"]);
+    rig.ui
+        .borrow_mut()
+        .dispatch(UiAction::Theme(ThemeName::Gruvbox));
+    assert_eq!(marked(&mut rig), ["Bravo two"]);
+}
+
+#[test]
+fn the_comparisons_time_is_counted_from_the_views_clock() {
+    let mut rig = Rig::with(PATH, FIRST);
+    rig.screen(80, 30);
+    // Out of time before it starts, so what lies between the two changes is marked too.
+    *rig.now.lock().unwrap() = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
+    rig.replace(
+        PATH,
+        &FIRST
+            .replace("Alpha", "Alpha two")
+            .replace("Charlie", "Charlie two"),
+    );
+    assert_eq!(marked(&mut rig), ["Alpha two", "Bravo", "Charlie two"]);
+}
+
 #[test]
 fn a_removal_under_an_approval_gives_the_reason_without_a_mark() {
     let mut rig = Rig::with(PATH, FIRST);

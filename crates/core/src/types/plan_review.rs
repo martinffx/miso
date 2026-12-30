@@ -33,19 +33,19 @@ pub enum PlanDecision {
 }
 
 /// Opens the settled result of a `Revise`; the Transcript shows the results that start with it.
-const FEEDBACK_PREFIX: &str = "Plan feedback: ";
+const REVISION_PREFIX: &str = "Plan feedback: ";
 
 impl PlanDecision {
     /// What the model is told on a `Revise`.
-    pub fn revision_result(feedback: &str) -> String {
+    pub fn revision_result(note: &str) -> String {
         format!(
-            "{FEEDBACK_PREFIX}{feedback}\n\n\
+            "{REVISION_PREFIX}{note}\n\n\
              Read the draft before you change it; the user may have edited it."
         )
     }
 
     pub fn is_revision_result(output: &str) -> bool {
-        output.starts_with(FEEDBACK_PREFIX)
+        output.starts_with(REVISION_PREFIX)
     }
 }
 

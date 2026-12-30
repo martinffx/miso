@@ -259,8 +259,8 @@ impl PlanReviewView {
                 self.armed();
                 self.highlight = self.highlight.down();
             }
-            Key::BackTab if plain || shift => self.approve_with_feedback(address),
-            Key::Tab if shift => self.approve_with_feedback(address),
+            Key::BackTab if plain || shift => self.approve_with_note(address),
+            Key::Tab if shift => self.approve_with_note(address),
             Key::Enter if plain => self.enter(address),
             Key::Char(digit @ '0'..='9') if plain && !typing => self.digit(address, digit),
             _ if typing => {
@@ -276,7 +276,7 @@ impl PlanReviewView {
     }
 
     /// Shift+Tab: approve in this context with the typed text, which it needs.
-    fn approve_with_feedback(&mut self, key: ReviewKey) {
+    fn approve_with_note(&mut self, key: ReviewKey) {
         if self.may_decide(self.highlight)
             && let Ok(Some(note)) = self.note()
         {
