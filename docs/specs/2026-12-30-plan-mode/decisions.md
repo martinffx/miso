@@ -10,7 +10,7 @@
 
 ## T10: US-3 doesn't say what Enter on an Approve choice does with text typed
 
-- **Answer:** Enter on either Approve choice sends the typed text as the note, in the context that choice names. Blank text sends no note. While an Approve choice is highlighted, `1` and `2` act as Enter on that choice and `3` highlights Revise. While Revise is highlighted, every digit is text. Both Approve rows say `· with this feedback` while text is typed. Shift+Tab is unchanged. After an accepted Revise, the next review starts with no text and Approve highlighted.
+- **Answer:** Enter on either Approve choice sends the typed text as the note, in the context that choice names. Blank text sends no note. While an Approve choice is highlighted, `1` and `2` act as Enter on that choice and `3` highlights Revise (digits: superseded below). While Revise is highlighted, every digit is text. Both Approve rows say `· with this feedback` while text is typed. Shift+Tab is unchanged. After an accepted Revise, the next review starts with no text and Approve highlighted.
 - **Why:** US-6 opens a clean-context Session with the user's note, and only this choice can send it there, because Shift+Tab keeps the context. The other prompts already send the note this way (`crates/ui/views/src/prompt.rs`).
 - **Source:** `feat/planning`, before batch 2
 
@@ -52,3 +52,55 @@
 - **Answer:** `/plan /clear` is refused with a reason, and the Mode doesn't change.
 - **Why:** the Agent would run the command instead of reading it as a task, and `/clear` would drop the Session.
 - **Source:** `feat/planning`, T14
+
+## T10: a digit could approve with unfinished feedback
+
+- **Answer:** digits decide only while no text is typed and after the one-second wait; before it they only restart the wait. While text is typed, a character or paste on an Approve choice goes into the text and highlights Revise. Up and Down move through the text's rows first; Up leaves only from the first row, and leaving typed text starts the wait again. This supersedes the digit part of T10.
+- **Why:** with text typed, Up then a digit built at once with a half-written note. Letters return to the text so that fixing a word and pressing Enter can only send a Revise. The cost: a deliberate type, Up, Enter needs a one-second pause.
+- **Source:** Resolver, whole-branch review round 1
+
+## T10: Esc with typed text
+
+- **Answer:** one Esc or Ctrl+C dismisses the review on any choice and drops the typed text.
+- **Why:** US-3 says Esc closes the review, the mock-up dismisses while typing and the footer says so. Esc can't build anything, so the only loss is unsent text.
+- **Source:** Resolver, whole-branch review round 1
+
+## T2: `write` over an unapproved draft
+
+- **Answer:** `write` replaces the active draft whatever the topic. Known limit.
+- **Why:** the agreed rule ignores `topic` for an active draft, and US-2 keeps one file across re-entry. A new file for a reworded topic would split a plan and lose its change marks.
+- **Source:** Resolver, whole-branch review round 1
+
+## T4: Approve with an unreadable draft
+
+- **Answer:** unchanged. The review closes, the draft stays active and planning resumes with the error; a typed note isn't sent.
+- **Why:** the user agreed to this rule (`docs/specs/2026-12-27-plan-tool/decisions.md`, T5), and the harm is small: nothing is built and the failed call shows its error.
+- **Source:** Resolver, whole-branch review round 1
+
+## T6: a cancelled build could be sent without the person
+
+- **Answer:** only a Cancel records a plan turn, and it goes only with a call that also takes a Ready User Turn, so a `!` command, its follow-up calls and a restart never send it. It ends no Assistant Turn. A plan turn a crash or a failed call left unsent returns to Ready, like a typed prompt, so a resumed Session starts the build.
+- **Why:** the person stopped that build. One they didn't stop was approved, and the Daemon resumes running work without asking (ADR-0015).
+- **Source:** Resolver, whole-branch review round 1
+
+## T10: long typed text pushed the plan off the screen
+
+- **Answer:** the text takes its first row plus at most a third of the frame's height, then scrolls with the cursor.
+- **Why:** the choices are laid out first, so the cap only gives rows back to the plan.
+- **Source:** Resolver, whole-branch review round 1
+
+## T7: emphasis marks inside names, globs and paths were dropped
+
+- **Answer:** ordinary `**bold**` is drawn without its marks. Every other emphasis mark (`*`, `_`, `__`, `~`, `~~`) stays as typed, `~~` text struck through and a single `~` unstyled. `**` marks stay where a letter or digit touches them from outside, or the text ends in `/` or starts with a quote, a comma or closing punctuation. No block falls back to source because of emphasis. This adds to the other T7 entries and covers strikethrough.
+- **Why:** no text the model receives may go unseen, and visible `**` would mark nearly every list item while single marks rarely appear. A visible `~~` shows a struck step even where the terminal can't strike text.
+- **Source:** Resolver, whole-branch review round 1
+
+## Review findings left as they are
+
+- **B1** (Approve closes the review on an unreadable draft): the user agreed to the rule in `docs/specs/2026-12-27-plan-tool/decisions.md`, T5.
+- **B2** (a message queued before the review stays in the planning Session on Approve and clear context): predates this branch; tracker issue `miso-7ois`.
+- **H6** (a format case sits in `golden_tests.rs`): `log_tests.rs` is at 995 lines.
+- **F6, F7, I2** (a late terminal reply, or a second signal or a panic while the editor runs): no reachable trigger, or no fix that would run.
+- **C5** (two failed plan edits fold into one card): the existing rule for every tool.
+- **G8** (the Shift+Tab hint shows with no text): the design and mock-up show the hint always.
+- **Source:** Resolver, whole-branch review round 1
