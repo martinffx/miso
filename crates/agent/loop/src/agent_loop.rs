@@ -531,11 +531,12 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             rule_watch = RuleWatch::new(state.env.rules.reader());
         }
         let env = state.env.clone();
-        live.finish_request();
-        // A queued message holds its Mode before its call: a command may keep it waiting.
+        // A queued message holds its Mode before its call: a command may keep it waiting. Ahead
+        // of the request ending, so that what the request still holds is written with it.
         if live.session().has_ready_user_turn() {
             record_mode(live, state.choice.mode().id());
         }
+        live.finish_request();
         // However a call ended (a Cancel, Send Now), no call is left to wait.
         if state.call.stage() == CallStage::Idle {
             publish_pause(live, None);

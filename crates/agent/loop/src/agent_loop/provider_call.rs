@@ -58,8 +58,9 @@ enum CallPhase {
         tool_names: Vec<String>,
         registry: Arc<ToolRegistry>,
         limits: ToolLimits,
-        continuation_start: bool,
-        earlier_calls: usize,
+        /// `None` for a call that begins a turn, and otherwise the number of tool calls the
+        /// open turn already holds, which count against its limit.
+        continuing: Option<usize>,
     },
     /// A provider stream is being consumed; `tools` assembles its tool calls.
     Streaming {
@@ -134,10 +135,8 @@ impl ProviderCall {
 
     pub(super) fn stage(&self) -> CallStage {
         match &self.phase {
-            CallPhase::Starting {
-                continuation_start, ..
-            } => CallStage::Starting {
-                continuation_start: *continuation_start,
+            CallPhase::Starting { continuing, .. } => CallStage::Starting {
+                continuation_start: continuing.is_some(),
             },
             CallPhase::Streaming { .. } => CallStage::Streaming,
             CallPhase::Idle | CallPhase::DrainingTools { .. } => CallStage::Idle,
@@ -146,7 +145,7 @@ impl ProviderCall {
 
     /// Request a stream. Once it opens, `next` reports `Started` and the call consumes
     /// it. `continuing` is `None` for a call that begins a turn, and otherwise the number of tool
-    /// calls the open turn already holds, which count against its limit.
+    /// calls the open turn already holds.
     pub(super) fn start(
         &mut self,
         startup: Startup,
@@ -169,8 +168,7 @@ impl ProviderCall {
             tool_names,
             registry,
             limits,
-            continuation_start: continuing.is_some(),
-            earlier_calls: continuing.unwrap_or(0),
+            continuing,
         };
     }
 
@@ -194,8 +192,7 @@ impl ProviderCall {
                     tool_names,
                     registry,
                     limits,
-                    continuation_start,
-                    earlier_calls,
+                    continuing,
                     ..
                 } = std::mem::replace(&mut self.phase, CallPhase::Idle)
                 else {
@@ -204,9 +201,16 @@ impl ProviderCall {
                 self.phase = CallPhase::Streaming {
                     stream,
                     context,
-                    tools: ToolCallAssembly::new(registry, tool_names, limits, earlier_calls),
+                    tools: ToolCallAssembly::new(
+                        registry,
+                        tool_names,
+                        limits,
+                        continuing.unwrap_or(0),
+                    ),
                 };
-                CallEvent::Started { continuation_start }
+                CallEvent::Started {
+                    continuation_start: continuing.is_some(),
+                }
             }
             CallPhase::Streaming { stream, .. } => CallEvent::Event(stream.next().await),
             _ => std::future::pending().await,
