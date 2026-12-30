@@ -642,6 +642,7 @@ impl Remote {
             mcp,
             project_servers,
             sandbox,
+            provider_pause,
         } = snapshot;
         if sandbox.is_some() {
             self.sandbox = sandbox;
@@ -649,6 +650,7 @@ impl Remote {
         for change in &live {
             session = session.apply_live(change);
         }
+        session = session.apply_live(&LiveChange::ProviderPause(provider_pause));
         if let Some(mcp) = mcp {
             session = session.apply_live(&LiveChange::Mcp(mcp));
         }

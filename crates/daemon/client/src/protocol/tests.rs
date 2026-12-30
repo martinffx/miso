@@ -136,10 +136,12 @@ fn server_messages() -> Vec<ServerMessage> {
                 seq: 2,
                 session: child,
                 live: Vec::new(),
+                provider_pause: None,
             }],
             mcp: None,
             project_servers: None,
             sandbox: None,
+            provider_pause: None,
         })),
         ServerResult::Snapshot(Box::new(Snapshot {
             sandbox: Some(SandboxStatus::On(SandboxBackend::Seatbelt)),

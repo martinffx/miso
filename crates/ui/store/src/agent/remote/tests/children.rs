@@ -7,6 +7,7 @@ use crate::Shared;
 use crate::agent::{child, children_in_launch_order, children_slice};
 use crate::test_support::child_with_outcome;
 use miso_client::ChildSnapshot;
+use miso_core::provider::types::{ProviderPause, RefusalReason};
 use miso_core::types::RunOutcome;
 
 /// A remote store over a fake Daemon, held as the Components hold it.
@@ -34,6 +35,7 @@ impl World {
                 mcp: None,
                 project_servers: None,
                 sandbox: None,
+                provider_pause: None,
             },
         );
         let world = Self {
@@ -372,6 +374,7 @@ fn snapshot_of(child: &Session, live: Vec<LiveChange>) -> ChildSnapshot {
         seq: 1,
         session: over_the_wire(child),
         live,
+        provider_pause: None,
     }
 }
 
@@ -404,6 +407,7 @@ fn a_snapshot_with_children_replaces_the_copies() {
             mcp: None,
             project_servers: None,
             sandbox: None,
+            provider_pause: None,
         })),
     ));
     world.frame();
@@ -437,6 +441,46 @@ fn a_snapshot_with_children_replaces_the_copies() {
         },
     );
     assert_eq!(world.held(), [kept.id(), added.id()]);
+}
+
+#[test]
+fn a_store_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
+    let pause = ProviderPause {
+        reason: RefusalReason::RateLimited,
+        retry_at: chrono::Utc::now(),
+    };
+    let root = Session::default();
+    let child = child_with_outcome(&root, "general", None);
+    let waiting = ChildSnapshot {
+        provider_pause: Some(pause),
+        ..snapshot_of(&child, Vec::new())
+    };
+    let world = World::over(Session::default(), Vec::new());
+    let waits = || {
+        let store = world.store.borrow();
+        let child = self::child(store.state(), child.id()).expect("listed");
+        (
+            store.root().expect("pinned").live().provider_pause(),
+            child.session().live().provider_pause(),
+        )
+    };
+    let attach_to = |children, provider_pause| {
+        world.receive(world.root.id(), Update::Lagged);
+        let attach = world.wire.sent().last().expect("an attach").id;
+        let result = ServerResult::Snapshot(Box::new(Snapshot {
+            provider_pause,
+            children,
+            ..snapshot(world.root.clone())
+        }));
+        world.wire.arrive(answer(attach, result));
+        world.frame();
+    };
+
+    attach_to(vec![waiting], Some(pause));
+    assert_eq!(waits(), (Some(pause), Some(pause)));
+
+    attach_to(vec![snapshot_of(&child, Vec::new())], None);
+    assert_eq!(waits(), (None, None));
 }
 
 mod restarted;

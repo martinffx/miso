@@ -363,6 +363,7 @@ impl LoopFeed {
             mcp: None,
             project_servers: None,
             sandbox: None,
+            provider_pause: None,
         };
         Self {
             harness,

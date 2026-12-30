@@ -32,6 +32,7 @@ fn listed(child: &Session) -> ChildSnapshot {
         seq: 1,
         session: child.clone(),
         live: Vec::new(),
+        provider_pause: None,
     }
 }
 

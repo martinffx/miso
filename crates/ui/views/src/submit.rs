@@ -482,6 +482,7 @@ mod tests {
             mcp: None,
             project_servers: None,
             sandbox: None,
+            provider_pause: None,
         };
         let open = OpenParams {
             start: OpenStart::New,
@@ -521,6 +522,7 @@ mod tests {
             mcp: None,
             project_servers: None,
             sandbox: None,
+            provider_pause: None,
         };
         let open = OpenParams {
             start: OpenStart::New,

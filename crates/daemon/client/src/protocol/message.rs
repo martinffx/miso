@@ -11,6 +11,7 @@ use miso_core::git_snapshot::GitSnapshot;
 use miso_core::project::SessionOrigin;
 use miso_core::prompt::ModeCatalogEntry;
 use miso_core::protocol::{Action, Reply, RequestId};
+use miso_core::provider::types::ProviderPause;
 use miso_core::session_log::ListedSession;
 use miso_core::session_log::{LogLine, Seq};
 use miso_core::shell_permissions::PermissionsOverview;
@@ -324,6 +325,11 @@ pub struct Snapshot {
     /// predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox: Option<SandboxStatus>,
+    /// The wait of the root's call in progress, applied after `live` as
+    /// `LiveChange::ProviderPause`. A field of its own for the same reason as `mcp`. Absent when
+    /// no call waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_pause: Option<ProviderPause>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -333,6 +339,9 @@ pub struct ChildSnapshot {
     #[serde(deserialize_with = "parse_session")]
     pub session: Session,
     pub live: Vec<LiveChange>,
+    /// As `Snapshot::provider_pause`, for the child's call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_pause: Option<ProviderPause>,
 }
 
 /// The most characters of a title the Protocol carries. A title is the raw text of a whole first

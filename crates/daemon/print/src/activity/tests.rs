@@ -75,6 +75,7 @@ fn replicas(root: &Session, children: &[&Session]) -> Replicas {
         seq: 1,
         session: (*child).clone(),
         live: Vec::new(),
+        provider_pause: None,
     });
     Replicas::new(Snapshot {
         seq: 1,
@@ -84,6 +85,7 @@ fn replicas(root: &Session, children: &[&Session]) -> Replicas {
         mcp: None,
         project_servers: None,
         sandbox: None,
+        provider_pause: None,
     })
 }
 

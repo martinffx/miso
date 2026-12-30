@@ -53,6 +53,7 @@ impl Snapshot {
             mcp: session.live().mcp().cloned(),
             project_servers: session.live().project_servers().cloned(),
             sandbox: None,
+            provider_pause: session.live().provider_pause(),
             session,
             children,
         }
@@ -68,13 +69,14 @@ impl ChildSnapshot {
             seq,
             session,
             live: live_changes(live, false),
+            provider_pause: live.provider_pause(),
         }
     }
 }
 
 /// The live state a snapshot's Session lacks, as the Live Changes that rebuild it. Config is the
 /// root's alone; children are not here, they travel in `children`. The MCP state is the root's
-/// too and has a field of its own in the Snapshot.
+/// too. It and the Provider Pause have fields of their own in the Snapshot.
 fn live_changes(live: &LiveState, root: bool) -> Vec<LiveChange> {
     let mut changes = Vec::new();
     if !live.mode().is_empty() {
@@ -118,6 +120,7 @@ pub fn progress(session: &Session, seq: Seq) -> Vec<Update> {
 mod tests {
     use super::*;
     use chrono::Utc;
+    use miso_core::provider::types::{ProviderPause, RefusalReason};
     use miso_core::session_log::LogLine;
     use miso_core::types::event::{SessionEvent, SessionField};
     use uuid::Uuid;
@@ -226,6 +229,45 @@ mod tests {
             let decoded: Snapshot = serde_json::from_value(json).unwrap();
             assert!(decoded.mcp.is_none());
         }
+    }
+
+    fn paused() -> (ProviderPause, Session) {
+        let pause = ProviderPause {
+            reason: RefusalReason::Overloaded,
+            retry_at: Utc::now(),
+        };
+        let change = LiveChange::ProviderPause(Some(pause));
+        (pause, Session::default().apply_live(&change))
+    }
+
+    #[test]
+    fn a_snapshot_carries_the_wait_in_a_field_of_its_own() {
+        let (pause, session) = paused();
+        let child = ChildSnapshot::of(Uuid::new_v4(), 2, Session::default(), session.live());
+
+        let snapshot = Snapshot::of(5, session, vec![child]);
+
+        assert!(
+            snapshot.live.is_empty() && snapshot.children[0].live.is_empty(),
+            "a peer that reads `live` meets no new variant"
+        );
+        let wire = serde_json::to_string(&snapshot).unwrap();
+        let received: Snapshot = serde_json::from_str(&wire).unwrap();
+        assert_eq!(received.provider_pause, Some(pause));
+        assert_eq!(received.children[0].provider_pause, Some(pause));
+    }
+
+    #[test]
+    fn a_snapshot_with_no_wait_leaves_the_field_out_and_one_without_it_decodes() {
+        let child = ChildSnapshot::of(Uuid::new_v4(), 2, Session::default(), &Default::default());
+
+        let wire = serde_json::to_value(Snapshot::of(5, Session::default(), vec![child])).unwrap();
+
+        assert!(wire.get("provider_pause").is_none());
+        assert!(wire["children"][0].get("provider_pause").is_none());
+        let decoded: Snapshot = serde_json::from_value(wire).unwrap();
+        assert_eq!(decoded.provider_pause, None);
+        assert_eq!(decoded.children[0].provider_pause, None);
     }
 
     #[test]

@@ -50,6 +50,7 @@ fn started(
         mcp: None,
         project_servers: None,
         sandbox: None,
+        provider_pause: None,
     };
     let mut opts =
         RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(FakeTerminal {

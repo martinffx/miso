@@ -44,6 +44,7 @@ fn snapshot(script: &Script) -> Snapshot {
         mcp: None,
         project_servers: None,
         sandbox: None,
+        provider_pause: None,
     }
 }
 
@@ -344,6 +345,7 @@ async fn a_lag_leaves_what_each_subagent_sent_sent_once() {
         seq: child.seq(),
         session: child.session().clone(),
         live: Vec::new(),
+        provider_pause: None,
     };
     open.conn.serve_attach(Snapshot {
         children: vec![listed],
@@ -413,6 +415,7 @@ async fn a_subagent_that_lags_is_rebuilt_and_its_approval_is_asked_on_it() {
         seq: child.seq(),
         session: child.session().clone(),
         live: Vec::new(),
+        provider_pause: None,
     };
     open.conn.serve_attach(Snapshot {
         children: vec![listed],

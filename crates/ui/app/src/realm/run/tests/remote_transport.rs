@@ -36,6 +36,7 @@ fn a_frame_folds_what_the_daemon_sent_into_the_session_it_shows() {
         mcp: None,
         project_servers: None,
         sandbox: None,
+        provider_pause: None,
     };
     let mut opts =
         RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(FakeTerminal {
@@ -76,6 +77,7 @@ fn runtime_over(root: Session) -> (Runtime<FakeTerminal>, FakeConnection) {
         mcp: None,
         project_servers: None,
         sandbox: None,
+        provider_pause: None,
     };
     let mut opts =
         RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(FakeTerminal {
@@ -302,6 +304,7 @@ fn clear_to_a_fresh_root(runtime: &mut Runtime<FakeTerminal>, wire: &FakeConnect
             mcp: None,
             project_servers: None,
             sandbox: None,
+            provider_pause: None,
         })),
     }));
     runtime.draw();
@@ -377,6 +380,7 @@ fn reconnects_to(wire: &FakeConnection, root: &Session) {
         mcp: None,
         project_servers: None,
         sandbox: None,
+        provider_pause: None,
     }));
 }
 
