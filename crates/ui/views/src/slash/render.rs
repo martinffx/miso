@@ -28,7 +28,6 @@ pub(crate) fn picker_title(kind: PickerKind) -> &'static str {
         PickerKind::Agents => "Agents",
         PickerKind::Models => "Models",
         PickerKind::Modes => "Modes",
-        PickerKind::Providers => "Providers",
         PickerKind::Themes => "Themes",
     }
 }
@@ -101,11 +100,11 @@ pub(crate) fn render_list(
         .into_iter()
         .zip(picker.visible_items())
         .map(|(row, item)| {
-            let mut spans = vec![
-                Span::styled(row.primary, theme.primary_bold),
-                Span::styled(" - ", theme.secondary),
-                Span::styled(row.secondary, theme.secondary),
-            ];
+            let mut spans = vec![Span::styled(row.primary, theme.primary_bold)];
+            if !row.secondary.is_empty() {
+                spans.push(Span::styled(" - ", theme.secondary));
+                spans.push(Span::styled(row.secondary, theme.secondary));
+            }
             if let Some((name, color)) = &item.agent_badge {
                 if picker.kind() == PickerKind::Files {
                     spans[0] = miso_ui_components::agent_header::badge(name, *color, theme);

@@ -27,12 +27,6 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         description: "Choose the active model",
     },
     SlashCommand {
-        id: SlashCommandId::Provider,
-        name: "provider",
-        aliases: &[],
-        description: "Choose the active provider",
-    },
-    SlashCommand {
         id: SlashCommandId::Theme,
         name: "theme",
         aliases: &[],
@@ -113,7 +107,6 @@ pub enum SlashCommandId {
     Clear,
     Quit,
     Model,
-    Provider,
     Theme,
     Mode,
     Permissions,
@@ -137,7 +130,6 @@ impl SlashCommandId {
     pub fn builtin(self) -> Builtin {
         match self {
             SlashCommandId::Help
-            | SlashCommandId::Model
             | SlashCommandId::Theme
             | SlashCommandId::Mode
             | SlashCommandId::Agents
@@ -148,7 +140,7 @@ impl SlashCommandId {
             | SlashCommandId::Trust
             | SlashCommandId::Reload => Builtin::ClientOnly,
             SlashCommandId::Restart | SlashCommandId::Exit => Builtin::ClientOnly,
-            SlashCommandId::Provider => Builtin::ChooseProvider,
+            SlashCommandId::Model => Builtin::ChooseModel,
             SlashCommandId::Config => Builtin::OpenConfig,
             SlashCommandId::Clear => Builtin::NewSession,
             SlashCommandId::Quit => Builtin::Exit,
@@ -291,7 +283,6 @@ mod tests {
                 "clear",
                 "quit",
                 "model",
-                "provider",
                 "theme",
                 "mode",
                 "agents",
@@ -306,7 +297,7 @@ mod tests {
                 "exit",
             ]
         );
-        assert_eq!(commands().len(), 17);
+        assert_eq!(commands().len(), 16);
     }
 
     #[test]

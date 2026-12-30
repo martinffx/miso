@@ -31,7 +31,9 @@ fn composer_beside_modal() -> Composer {
     composer
         .ui
         .borrow_mut()
-        .dispatch(UiAction::OpenPicker(PickerRequest::Models));
+        .dispatch(UiAction::OpenPicker(PickerRequest::from(
+            PickerKind::Models,
+        )));
     composer
 }
 

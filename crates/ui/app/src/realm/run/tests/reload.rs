@@ -101,3 +101,33 @@ fn applying_a_reload_gives_the_pickers_the_new_provider_table_and_model_names() 
     );
     assert_eq!(*harness.model.ui.borrow().select(model_names), names);
 }
+
+#[test]
+fn applying_a_reload_keeps_where_model_picks_are_remembered() {
+    use miso_core::recent_models::RecentModels;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("recent-models.json");
+    let mut harness = UiHarness::build_with(
+        FakeTerminal::default(),
+        FakeClock::new().clock(),
+        |mut opts| {
+            opts.selection_metadata.recent_models = Some(RecentModels::at(path.clone()));
+            opts
+        },
+    );
+    let state = ConfigState::for_test(Default::default(), std::path::Path::new("/cfg/miso.toml"));
+    harness.model.apply_reload(Reloaded {
+        catalogs: Catalogs::default(),
+        config: LoadedConfig {
+            config: Config::default(),
+            saved: (*state.saved).clone(),
+            env_locks: Default::default(),
+            warnings: Vec::new(),
+        },
+        model_names: Default::default(),
+    });
+
+    let kept = &harness.model.selection_metadata.recent_models;
+    kept.as_ref().unwrap().record(&"openai/a".parse().unwrap());
+    assert_eq!(RecentModels::at(path).list().len(), 1);
+}

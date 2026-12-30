@@ -111,8 +111,7 @@ mod tests {
         use Builtin::*;
         for (text, expected) in [
             ("/help", ClientOnly),
-            ("/model", ClientOnly),
-            ("/provider", ChooseProvider),
+            ("/model", ChooseModel),
             ("/theme", ClientOnly),
             ("/mode", ClientOnly),
             ("/agents", ClientOnly),

@@ -246,10 +246,10 @@ fn republish_unrelated(model: &mut Runtime<FakeTerminal>, times: usize) {
 fn builtin_providers_config_exit_and_clear_act_exactly_once() {
     use miso_core::protocol::Outcome;
 
-    // The providers picker opens once; after it is closed, later frames do not reopen it.
+    // The Model Picker opens once; after it is closed, later frames do not reopen it.
     let (mut model, mut rx) = sink_model();
     model.publish(Session::default());
-    let id = submit_pasted(&mut model, &mut rx, "/provider");
+    let id = submit_pasted(&mut model, &mut rx, "/model");
     let closed = rendered_picker(&mut model);
     accept(&mut model, &rx, id, Outcome::Providers(Vec::new()));
     assert_ne!(rendered_picker(&mut model), closed);

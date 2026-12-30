@@ -1,24 +1,21 @@
-//! The Modal pickers: Help, Agents, Models, Modes, Themes and Providers. They take the keys from
+//! The Modal pickers: Help, Agents, Models, Modes and Themes. They take the keys from
 //! the Screen, hide the Composer, and act on the stores themselves.
 
 use super::*;
-use crate::slash::ModeCatalogEntry;
 use crate::submit::send_submission;
 use miso_core::config::ThemeName;
-use miso_core::config::{ConfigState, EnvLock, ModelNames, ProviderId, Setting, SettingKey};
+use miso_core::config::{ConfigState, EnvLock, ProviderId, Setting, SettingKey};
 use miso_core::credentials::CredentialStatus;
 use miso_core::protocol::ProviderStatus;
 use miso_ui_store::agent::SubmissionSource;
 use miso_ui_store::test_support::{LiveFixture, child_with_outcome, publish_child};
-use miso_ui_store::turn::{SessionTurnMemo, TurnSummary, shown_turn};
 use miso_ui_store::ui::{inspected, modal_picker_open};
-use std::collections::BTreeMap;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 
 impl Fixture {
-    /// Something asks for `kind`, as the Composer does for `?` or the Agent does for `/model`.
-    fn asks_for(&mut self, kind: PickerKind) {
-        let request = kind.try_into().expect("a kind with no providers to list");
+    /// Something asks for `kind`, as the Composer does for `?`.
+    pub(super) fn asks_for(&mut self, kind: PickerKind) {
+        let request = kind.into();
         self.ui.borrow_mut().dispatch(UiAction::OpenPicker(request));
         self.event();
         self.screen_gives_the_keys();
@@ -30,11 +27,11 @@ impl Fixture {
         self.picker.attr(Attribute::Focus, AttrValue::Flag(focus));
     }
 
-    /// The Agent asks for the Providers picker over `entries`.
-    fn asks_for_providers(&mut self, entries: Vec<ProviderStatus>) {
+    /// The Agent answers `/model` with `entries`.
+    pub(super) fn asks_for_models(&mut self, entries: Vec<ProviderStatus>) {
         self.ui
             .borrow_mut()
-            .dispatch(UiAction::OpenPicker(PickerRequest::Providers(Arc::new(
+            .dispatch(UiAction::OpenPicker(PickerRequest::Models(Arc::new(
                 entries,
             ))));
         self.event();
@@ -42,7 +39,7 @@ impl Fixture {
     }
 
     /// A key reaches the Picker, which has the keys.
-    fn presses(&mut self, code: Key) {
+    pub(super) fn presses(&mut self, code: Key) {
         self.presses_with(code, KeyModifiers::NONE);
     }
 
@@ -51,33 +48,22 @@ impl Fixture {
             .on(&Event::Keyboard(KeyEvent { code, modifiers }));
     }
 
-    fn types(&mut self, text: &str) {
+    pub(super) fn types(&mut self, text: &str) {
         for ch in text.chars() {
             self.presses(Key::Char(ch));
         }
     }
 
-    fn sent_commands(&mut self) -> Vec<Action> {
+    pub(super) fn sent_commands(&mut self) -> Vec<Action> {
         std::iter::from_fn(|| self.sent.try_recv().ok()).collect()
     }
 
     fn theme_name(&self) -> &'static str {
         self.ui.borrow().select(|ui| ui.theme.as_str())
     }
-
-    fn turn_summary(&self) -> TurnSummary {
-        let agent = self.agent.borrow();
-        self.ui
-            .borrow()
-            .select(|ui| shown_turn(&agent, &ui.turn, &mut SessionTurnMemo::default()).summary)
-    }
-
-    fn requested(&self) -> Option<PickerKind> {
-        self.ui.borrow().select(picker_open)
-    }
 }
 
-fn providers(openrouter: CredentialStatus) -> Vec<ProviderStatus> {
+pub(super) fn providers(openrouter: CredentialStatus) -> Vec<ProviderStatus> {
     vec![
         ProviderStatus {
             kind: ProviderId::new("openai").unwrap(),
@@ -221,16 +207,15 @@ fn a_model_pick_with_a_config_is_saved_and_one_locked_by_the_environment_is_not(
 }
 
 #[test]
-fn the_providers_chain_saves_its_model_pick_with_a_config() {
+fn a_model_from_another_provider_is_saved_with_a_config() {
     let mut fixture = fixture_with_config(&[]);
-    fixture.asks_for_providers(providers(CredentialStatus::Available));
-    fixture.presses(Key::Down);
-    fixture.presses(Key::Enter);
+    fixture.asks_for_models(providers(CredentialStatus::Available));
+    fixture.types("kimi-k3.1");
     fixture.presses(Key::Enter);
 
     assert_eq!(
         fixture.sent_commands(),
-        ["openrouter/anthropic/claude-opus-5.5"
+        ["openrouter/moonshotai/kimi-k3.1-pro"
             .parse()
             .map(|model| Action::SetSetting(Setting::Model(model)))
             .unwrap()]
@@ -536,135 +521,6 @@ fn the_agents_rows_follow_the_children_while_it_is_open() {
 }
 
 #[test]
-fn the_providers_chain_picks_a_provider_then_one_of_its_models() {
-    let mut fixture = fixture();
-    fixture.asks_for_providers(providers(CredentialStatus::Available));
-    let drawn = fixture.drawn();
-    assert!(drawn.contains("Providers"), "{drawn}");
-    assert!(drawn.contains("openrouter"), "{drawn}");
-
-    fixture.presses(Key::Down);
-    fixture.presses(Key::Enter);
-    assert!(
-        fixture.sent_commands().is_empty(),
-        "a provider is not a model"
-    );
-    let drawn = fixture.drawn();
-    assert!(drawn.contains("Models"), "{drawn}");
-    assert!(drawn.contains("moonshotai/kimi-k3.1-pro"), "{drawn}");
-    assert!(
-        !drawn.contains("gpt-6.1-sol"),
-        "only the chosen provider's: {drawn}"
-    );
-    assert_eq!(fixture.requested(), Some(PickerKind::Providers));
-
-    fixture.presses(Key::Enter);
-    assert_eq!(
-        fixture.sent_commands(),
-        ["openrouter/anthropic/claude-opus-5.5"
-            .parse()
-            .map(Action::SetModel)
-            .unwrap()]
-    );
-    assert!(!fixture.is_open());
-}
-
-#[test]
-fn escape_drops_the_whole_providers_chain_at_either_step() {
-    for steps in [0, 1] {
-        let mut fixture = fixture();
-        fixture.asks_for_providers(providers(CredentialStatus::Available));
-        if steps == 1 {
-            fixture.presses(Key::Enter);
-        }
-
-        fixture.presses(Key::Esc);
-
-        assert!(!fixture.is_open(), "{steps}");
-        fixture.presses(Key::Enter);
-        assert!(fixture.sent_commands().is_empty(), "{steps}");
-    }
-}
-
-#[test]
-fn a_provider_without_a_credential_says_why_and_ends_the_chain() {
-    let mut fixture = fixture();
-    let missing = CredentialStatus::Missing {
-        hint: "set OPENROUTER_API_KEY".to_string(),
-    };
-    fixture.asks_for_providers(providers(missing));
-    assert!(fixture.drawn().contains("set OPENROUTER_API_KEY"));
-
-    fixture.presses(Key::Down);
-    fixture.presses(Key::Enter);
-
-    assert!(fixture.sent_commands().is_empty());
-    assert!(!fixture.is_open());
-    assert_eq!(
-        fixture.turn_summary(),
-        TurnSummary::Error("openrouter has no credential: set OPENROUTER_API_KEY".to_string())
-    );
-}
-
-#[test]
-fn claude_agent_without_claude_shows_the_hint_and_still_opens_its_models() {
-    for (status, shown) in [
-        (CredentialStatus::Available, "Claude Code found"),
-        (
-            CredentialStatus::Missing {
-                hint: "install Claude Code".to_string(),
-            },
-            "install Claude Code",
-        ),
-    ] {
-        let mut fixture = fixture();
-        let mut entries = providers(CredentialStatus::Available);
-        entries.push(ProviderStatus {
-            kind: ProviderId::new("claude-agent").unwrap(),
-            status,
-            current: false,
-        });
-        fixture.asks_for_providers(entries);
-        assert!(fixture.drawn().contains(shown), "{shown}");
-
-        fixture.presses(Key::Down);
-        fixture.presses(Key::Down);
-        fixture.presses(Key::Enter);
-
-        assert!(fixture.is_open(), "{shown}");
-        assert!(fixture.drawn().contains("claude-opus-5-5"), "{shown}");
-        assert_ne!(
-            fixture.turn_summary(),
-            TurnSummary::Error("claude-agent has no credential: install Claude Code".to_string())
-        );
-        fixture.presses(Key::Enter);
-        assert_eq!(
-            fixture.sent_commands(),
-            ["claude-agent/claude-opus-5-5"
-                .parse()
-                .map(Action::SetModel)
-                .unwrap()]
-        );
-    }
-}
-
-#[test]
-fn only_the_current_providers_catalog_marks_a_current_model() {
-    let marked = |down: bool| {
-        let mut fixture = fixture();
-        fixture.asks_for_providers(providers(CredentialStatus::Available));
-        if down {
-            fixture.presses(Key::Down);
-        }
-        fixture.presses(Key::Enter);
-        fixture.drawn().contains("[current]")
-    };
-    // The Picker's startup model belongs to OpenAI.
-    assert!(marked(false));
-    assert!(!marked(true));
-}
-
-#[test]
 fn a_child_published_while_another_modal_is_open_changes_none_of_its_rows() {
     let (mut fixture, mut live, _child) = with_a_running_child();
     fixture.asks_for(PickerKind::Themes);
@@ -680,124 +536,8 @@ fn a_child_published_while_another_modal_is_open_changes_none_of_its_rows() {
     assert_eq!(fixture.drawn(), rows);
 }
 
-#[test]
-fn a_configured_profile_lists_its_mapping_then_its_extra_models() {
-    let config: miso_core::config::Config = toml::from_str(
-        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"dev\"]\nmodels = [\"extra/b\", \"extra/a\"]\n",
-    )
-    .unwrap();
-    let names = ModelNames::new(BTreeMap::from([(
-        "dev".to_string(),
-        vec!["zeta".to_string(), "alpha".to_string()],
-    )]));
-    let mut live = LiveFixture::new();
-    live.edit(|session| miso_core::types::apply_model(session, "cf/alpha".parse().unwrap()));
-    let mut fixture = fixture_over(live.store(), live.receiver())
-        .with_model_sources(config.providers.clone(), names);
-    fixture.asks_for(PickerKind::Models);
-
-    let drawn = fixture.drawn();
-    let order: Vec<usize> = ["alpha", "zeta", "extra/a", "extra/b"]
-        .iter()
-        .map(|label| {
-            drawn
-                .find(label)
-                .unwrap_or_else(|| panic!("{label} is listed:\n{drawn}"))
-        })
-        .collect();
-    assert!(
-        order.windows(2).all(|pair| pair[0] < pair[1]),
-        "mapping then extra models, each alphabetical:\n{drawn}"
-    );
-}
-
-#[test]
-fn built_ins_list_every_models_dev_model_alphabetically() {
-    let (table, names) = test_model_sources();
-    for (provider, model, expected) in [
-        (
-            "openai",
-            "gpt-6.1-sol",
-            [
-                "openai/gpt-6-luna",
-                "openai/gpt-6.1-sol",
-                "openai/gpt-6.2-sol",
-            ],
-        ),
-        (
-            "openrouter",
-            "moonshotai/kimi-k3",
-            [
-                "anthropic/claude-opus-5.5",
-                "moonshotai/kimi-k3",
-                "moonshotai/kimi-k3.1-pro",
-            ],
-        ),
-    ] {
-        let mut fixture = fixture_on(&format!("{provider}/{model}"))
-            .with_model_sources(table.clone(), names.clone());
-        fixture.asks_for(PickerKind::Models);
-
-        let drawn = fixture.drawn();
-        let order: Vec<usize> = expected
-            .iter()
-            .map(|label| {
-                drawn
-                    .find(label)
-                    .unwrap_or_else(|| panic!("{label} is listed for {provider}:\n{drawn}"))
-            })
-            .collect();
-        assert!(
-            order.windows(2).all(|pair| pair[0] < pair[1]),
-            "{provider} lists every model alphabetically:\n{drawn}"
-        );
-    }
-}
-
-#[test]
-fn an_empty_cache_lists_no_models_for_a_configured_profile() {
-    let config: miso_core::config::Config = toml::from_str(
-        "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\n",
-    )
-    .unwrap();
-    let mut fixture = fixture().with_model_sources(config.providers.clone(), ModelNames::default());
-    fixture.asks_for_providers(vec![ProviderStatus {
-        kind: ProviderId::new("cf").unwrap(),
-        status: CredentialStatus::Available,
-        current: false,
-    }]);
-    fixture.presses(Key::Enter);
-    fixture.presses(Key::Enter);
-
-    assert!(
-        fixture.sent_commands().is_empty(),
-        "no model is listed from an empty cache"
-    );
-}
-
-/// A Picker over an Agent whose Session is on `model`, as a Client's always is.
-fn fixture_on(model: &str) -> Fixture {
-    let mut live = LiveFixture::new();
-    live.edit(|session| miso_core::types::apply_model(session, model.parse().unwrap()));
-    fixture_over(live.store(), live.receiver())
-}
-
-/// A startup selection whose model is `custom/model`, which no catalog lists.
-fn custom_model_startup() -> StartupSelectionMetadata {
-    StartupSelectionMetadata {
-        provider_profile: miso_core::config::OPENAI_OAUTH_PROVIDER.to_string(),
-        current_model: "custom/model".to_string(),
-        modes: vec![
-            ModeCatalogEntry::new("code", "Code"),
-            ModeCatalogEntry::new("plan", "Plan"),
-        ],
-        current_mode: "code".to_string(),
-        ..StartupSelectionMetadata::default()
-    }
-}
-
 /// The drawn row marked `[current]`.
-fn current_row(drawn: &str) -> String {
+pub(super) fn current_row(drawn: &str) -> String {
     drawn
         .lines()
         .find(|row| row.contains("[current]"))
@@ -806,82 +546,8 @@ fn current_row(drawn: &str) -> String {
 }
 
 #[test]
-fn the_models_start_on_the_model_in_force_and_enter_sends_it_unchanged() {
-    let mut fixture = fixture_on("openai/custom/model").with_startup(custom_model_startup());
-    fixture.asks_for(PickerKind::Models);
-
-    let drawn = fixture.drawn();
-    assert!(
-        drawn.contains("custom/model - Current session model [current]"),
-        "an unlisted model in force is added and marked:\n{drawn}"
-    );
-    fixture.presses(Key::Enter);
-
-    assert_eq!(
-        fixture.sent_commands(),
-        ["openai/custom/model".parse().map(Action::SetModel).unwrap()]
-    );
-}
-
-#[test]
-fn a_model_pick_is_pending_so_the_picker_reopens_on_it_before_the_session_carries_it() {
-    let mut fixture = fixture_on("openai/custom/model").with_startup(custom_model_startup());
-    fixture.asks_for(PickerKind::Models);
-
-    fixture.presses(Key::Up);
-    fixture.presses(Key::Enter);
-    assert_eq!(
-        fixture.sent_commands(),
-        ["openai/gpt-6.2-sol".parse().map(Action::SetModel).unwrap()]
-    );
-    assert!(!fixture.is_open());
-    fixture.asks_for(PickerKind::Models);
-
-    let row = current_row(&fixture.drawn());
-    assert!(row.contains("openai/gpt-6.2-sol"), "{row}");
-    assert!(
-        row.starts_with(crate::slash::render::PICKER_HIGHLIGHT_SYMBOL),
-        "it reopens with the pending model highlighted: {row}"
-    );
-}
-
-#[test]
-fn a_model_the_agent_cannot_be_sent_is_not_marked_current() {
-    let mut live = LiveFixture::new();
-    live.edit(|session| {
-        miso_core::types::apply_model(session, "openai/custom/model".parse().unwrap())
-    });
-    let mut gone = live.store();
-    miso_ui_store::test_support::disconnect(&live.wire, &mut gone);
-    let mut fixture = fixture_over(gone, live.receiver()).with_startup(custom_model_startup());
-    fixture.asks_for(PickerKind::Models);
-
-    fixture.presses(Key::Up);
-    fixture.presses(Key::Enter);
-    fixture.asks_for(PickerKind::Models);
-
-    let row = current_row(&fixture.drawn());
-    assert!(row.contains("custom/model"), "{row}");
-}
-
-#[test]
-fn the_models_list_the_sessions_provider_and_the_themes_mark_the_one_in_force() {
-    let mut live = LiveFixture::new();
-    live.edit(|session| {
-        miso_core::types::apply_model(session, "openrouter/moonshotai/kimi-k3".parse().unwrap())
-    });
-    let sent = live.receiver();
-    let mut agent = live.store();
-    agent.pin_root();
-    let mut fixture = fixture_over(agent, sent);
-
-    fixture.asks_for(PickerKind::Models);
-    let drawn = fixture.drawn();
-    assert!(drawn.contains("anthropic/claude-opus-5.5"), "{drawn}");
-    assert!(
-        !drawn.contains("gpt-6.1-sol"),
-        "the provider's, not OpenAI's:\n{drawn}"
-    );
+fn the_themes_mark_the_one_in_force() {
+    let mut fixture = fixture();
 
     fixture
         .ui
@@ -899,26 +565,6 @@ fn the_models_list_the_sessions_provider_and_the_themes_mark_the_one_in_force() 
 }
 
 #[test]
-fn the_providers_chain_reads_the_model_in_force_when_a_provider_is_chosen() {
-    let mut live = LiveFixture::new();
-    let sent = live.receiver();
-    let mut agent = live.store();
-    agent.pin_root();
-    let mut fixture = fixture_over(agent, sent);
-    fixture.asks_for_providers(providers(CredentialStatus::Available));
-
-    live.edit(|session| {
-        miso_core::types::apply_model(session, "openai/zz-custom".parse().unwrap())
-    });
-    fixture.agent.borrow_mut().drain_inbound();
-    fixture.agent.borrow_mut().pin_root();
-    fixture.presses(Key::Enter);
-
-    let row = current_row(&fixture.drawn());
-    assert!(row.contains("openai/zz-custom"), "{row}");
-}
-
-#[test]
 fn the_help_modal_lists_the_minimal_shortcuts_only() {
     let mut fixture = fixture();
     fixture.asks_for(PickerKind::Help);
@@ -930,33 +576,4 @@ fn the_help_modal_lists_the_minimal_shortcuts_only() {
     for hidden in ["! for bash mode", "/clear", "/model"] {
         assert!(!drawn.contains(hidden), "{hidden}:\n{drawn}");
     }
-}
-
-#[test]
-fn a_configured_profile_without_its_variable_is_unavailable_with_a_hint_naming_it() {
-    let mut fixture = fixture();
-    let status = |name: &str, status, current| ProviderStatus {
-        kind: ProviderId::new(name).unwrap(),
-        status,
-        current,
-    };
-    fixture.asks_for_providers(vec![
-        status(
-            "cf",
-            CredentialStatus::Missing {
-                hint: "set CF_TOKEN".to_string(),
-            },
-            true,
-        ),
-        status("openai", CredentialStatus::Available, false),
-    ]);
-
-    let drawn = fixture.drawn();
-    assert!(drawn.contains("No credential: set CF_TOKEN"), "{drawn}");
-
-    fixture.presses(Key::Enter);
-    assert_eq!(
-        fixture.turn_summary(),
-        TurnSummary::Error("cf has no credential: set CF_TOKEN".to_string())
-    );
 }

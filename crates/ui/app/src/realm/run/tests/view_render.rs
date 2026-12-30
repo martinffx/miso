@@ -233,7 +233,7 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
         before_projection
     );
     let terminal = model.terminal.as_ref().unwrap();
-    // One row per builtin command (10 with /provider), the picker chrome and the Mode Line.
+    // One row per builtin command , the picker chrome and the Mode Line.
     assert_eq!(terminal.last_height, 16);
     let buffer = &terminal.terminal.backend().buffer();
     let rendered = buffer

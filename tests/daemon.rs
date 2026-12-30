@@ -242,7 +242,7 @@ fn a_daemon_with_no_credential_starts_and_its_session_says_how_to_sign_in() {
 
     let snapshot = client.attach(id).to_string();
     assert!(snapshot.contains("miso auth openai"), "{snapshot}");
-    assert!(snapshot.contains("/provider"), "{snapshot}");
+    assert!(snapshot.contains("/model"), "{snapshot}");
 }
 
 #[test]

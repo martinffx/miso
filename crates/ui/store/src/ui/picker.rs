@@ -13,7 +13,6 @@ pub enum PickerKind {
     Files,
     Models,
     Modes,
-    Providers,
     Themes,
 }
 
@@ -35,17 +34,16 @@ pub enum PickerKey {
     Close,
 }
 
-/// A picker asked for. The Providers picker carries the Agent's providers it lists.
+/// A picker asked for. The Model Picker carries the Agent's providers it lists models from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PickerRequest {
     Commands,
     Files,
     Help,
     Agents,
-    Models,
+    Models(Arc<Vec<ProviderStatus>>),
     Modes,
     Themes,
-    Providers(Arc<Vec<ProviderStatus>>),
 }
 
 impl PickerRequest {
@@ -55,29 +53,25 @@ impl PickerRequest {
             Self::Files => PickerKind::Files,
             Self::Help => PickerKind::Help,
             Self::Agents => PickerKind::Agents,
-            Self::Models => PickerKind::Models,
+            Self::Models(_) => PickerKind::Models,
             Self::Modes => PickerKind::Modes,
             Self::Themes => PickerKind::Themes,
-            Self::Providers(_) => PickerKind::Providers,
         }
     }
 }
 
-/// A request for `kind` in a test; the Providers kind has no list to ask with.
+/// A request for `kind` in a test; the Model Picker has no providers to list.
 #[cfg(any(test, feature = "test-support"))]
-impl TryFrom<PickerKind> for PickerRequest {
-    type Error = PickerKind;
-
-    fn try_from(kind: PickerKind) -> Result<Self, PickerKind> {
+impl From<PickerKind> for PickerRequest {
+    fn from(kind: PickerKind) -> Self {
         match kind {
-            PickerKind::Commands => Ok(Self::Commands),
-            PickerKind::Files => Ok(Self::Files),
-            PickerKind::Help => Ok(Self::Help),
-            PickerKind::Agents => Ok(Self::Agents),
-            PickerKind::Models => Ok(Self::Models),
-            PickerKind::Modes => Ok(Self::Modes),
-            PickerKind::Themes => Ok(Self::Themes),
-            PickerKind::Providers => Err(kind),
+            PickerKind::Commands => Self::Commands,
+            PickerKind::Files => Self::Files,
+            PickerKind::Help => Self::Help,
+            PickerKind::Agents => Self::Agents,
+            PickerKind::Models => Self::Models(Arc::default()),
+            PickerKind::Modes => Self::Modes,
+            PickerKind::Themes => Self::Themes,
         }
     }
 }
@@ -119,10 +113,10 @@ pub fn picker_keys(state: &UiState) -> Vec<PickerKey> {
     state.picker.keys.clone()
 }
 
-/// Selector: the providers the Providers picker lists.
+/// Selector: the providers the Model Picker lists models from.
 pub fn picker_providers(state: &UiState) -> Option<Arc<Vec<ProviderStatus>>> {
     match &state.picker.open {
-        Some(PickerRequest::Providers(entries)) => Some(entries.clone()),
+        Some(PickerRequest::Models(entries)) => Some(entries.clone()),
         _ => None,
     }
 }
@@ -162,7 +156,6 @@ mod tests {
             (PickerRequest::Files, false),
             (PickerRequest::Help, true),
             (PickerRequest::Agents, true),
-            (PickerRequest::Models, true),
             (PickerRequest::Modes, true),
             (PickerRequest::Themes, true),
         ] {
@@ -172,19 +165,14 @@ mod tests {
         }
 
         let providers = Arc::new(Vec::new());
-        store.dispatch(UiAction::OpenPicker(PickerRequest::Providers(
+        store.dispatch(UiAction::OpenPicker(PickerRequest::Models(
             providers.clone(),
         )));
         assert!(store.select(modal_picker_open));
-        assert_eq!(store.select(picker_open), Some(PickerKind::Providers));
+        assert_eq!(store.select(picker_open), Some(PickerKind::Models));
         assert_eq!(store.select(picker_providers), Some(providers));
-        assert_eq!(store.select(picker_opens), 8);
+        assert_eq!(store.select(picker_opens), 7);
 
-        store.dispatch(UiAction::OpenPicker(PickerRequest::Models));
-        assert_eq!(store.select(picker_providers), None);
-        store.dispatch(UiAction::OpenPicker(PickerRequest::Providers(Arc::new(
-            Vec::new(),
-        ))));
         store.dispatch(UiAction::ClosePicker);
         assert_eq!(store.select(picker_providers), None);
         assert!(!store.select(modal_picker_open));

@@ -286,7 +286,7 @@ fn accepting_clear_clears_the_draft_and_sends_no_command() {
 fn a_builtin_does_not_open_over_a_prompt_that_arrived_meanwhile() {
     let mut rig = Rig::new();
     rig.publish(|_| {});
-    rig.submit("/provider");
+    rig.submit("/model");
 
     rig.publish(asking);
     rig.accept(Outcome::Providers(vec![]));

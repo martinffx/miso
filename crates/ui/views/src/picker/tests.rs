@@ -183,3 +183,4 @@ impl Fixture {
 mod commands;
 mod files;
 mod modal;
+mod models;

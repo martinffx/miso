@@ -3,7 +3,7 @@
 
 use super::active_choice::ActiveChoice;
 use super::work::Work;
-use super::{LoopEnv, LoopRole, TurnActivity};
+use super::{LoopEnv, LoopRole};
 use crate::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::file_reference::parse_file_references_with_catalog;
 use miso_core::definitions::AgentCatalog;
@@ -25,7 +25,6 @@ pub(super) async fn handle_submission<P>(
     live: &mut LiveSession,
     work: &mut Work,
     (submission_id, text): (SubmissionId, &str),
-    activity: TurnActivity,
 ) -> Result<(), AgentError> {
     clear_last_failure(live, submission_id);
     match resolve_submission(text, &env.skills) {
@@ -41,12 +40,10 @@ pub(super) async fn handle_submission<P>(
             let entries = choice.provider_statuses(current).unwrap_or_default();
             live.record_outcome(Outcome::Config(entries));
         }
-        Ok(ResolvedSubmission::Builtin(Builtin::ChooseProvider)) => {
+        Ok(ResolvedSubmission::Builtin(Builtin::ChooseModel)) => {
             let current = live.session().settings().model.provider();
-            match choice.choose_provider(current, activity) {
-                Ok(entries) => live.record_outcome(Outcome::Providers(entries)),
-                Err(rejection) => live.record_rejection(rejection),
-            }
+            let entries = choice.provider_statuses(current).unwrap_or_default();
+            live.record_outcome(Outcome::Providers(entries));
         }
         // The Client opens the pure-UI built-ins itself; one that reaches the Agent changes nothing.
         Ok(ResolvedSubmission::Builtin(Builtin::ClientOnly)) => {}

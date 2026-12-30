@@ -525,7 +525,7 @@ fn finish_accepted(
         Some(Outcome::Providers(entries)) => {
             if !prompt_active {
                 ui.borrow_mut()
-                    .dispatch(UiAction::OpenPicker(PickerRequest::Providers(Arc::new(
+                    .dispatch(UiAction::OpenPicker(PickerRequest::Models(Arc::new(
                         entries,
                     ))));
             }

@@ -117,5 +117,5 @@ async fn a_stored_login_that_cannot_be_used_is_unavailable_with_the_fix() {
 
     let reason = provider.unavailable().expect("unusable, so unavailable");
     assert!(reason.contains("miso auth openrouter"), "{reason}");
-    assert!(reason.contains("/provider"), "{reason}");
+    assert!(reason.contains("/model"), "{reason}");
 }
