@@ -39,6 +39,7 @@ pub(super) async fn apply<P: Provider + Send + Sync + 'static>(
         scope,
         mcp,
         reload_epoch,
+        held_reloads,
         ..
     } = state;
 
@@ -117,6 +118,7 @@ pub(super) async fn apply<P: Provider + Send + Sync + 'static>(
             live,
             work,
             call,
+            held_reloads,
         );
         if wait.is_some() && choice.set_model(model, wait, live).await == Change::Shutdown {
             return Ok(Next::Shutdown);
