@@ -124,7 +124,7 @@ The `plan` tool stays one root-only tool that the Agent loop handles in order. T
 
 ### Consent
 
-The Code prompt tells the model to call `enter` when the user asked for a plan. Otherwise it asks first with `question`, and calls `enter` only on yes. Miso can't tell whose idea it was, so this is guidance.
+The Code prompt tells the model to call `enter` when the user asked for a plan. When the model thinks one is needed, it asks first with `question`, and calls `enter` only on yes. Miso can't tell whose idea it was, so this is guidance.
 
 ### `/plan`
 
@@ -136,18 +136,20 @@ The Code prompt tells the model to call `enter` when the user asked for a plan. 
 
 1. The rendered plan, with a one-column gutter for change marks.
 2. A dashed and a solid rule.
-3. `Would you like to proceed?` and the three choices. Typed text replaces the Revise label and wraps. While text is typed, both Approve rows also end in `· with this feedback`, which wraps and is never cut.
+3. `Would you like to proceed?` and the three choices. Typed text replaces the Revise label and wraps. Beyond its first row it takes at most a third of the frame, then scrolls with the cursor. While text is typed, both Approve rows also end in `· with this feedback`, which wraps and is never cut.
 4. `shift+tab to approve with this feedback`.
 5. The lines hidden above and below, such as `↑ 9 · ↓ 13 more lines`.
 6. `ctrl+g to edit in <editor> · <path> · esc to cancel`. In a narrow terminal the path shortens to the file name, then moves to its own row.
 
 The typed text has the 32,000-character input limit. A keystroke or paste that would pass it is refused whole and the review shows the limit message, so text is never cut. The text belongs to one approval request. It stays, with the highlight, through a Refresh, a file that changed on disk and a failed decision, until that request is settled in this terminal or another. The next request starts at the top of the plan, with no text and Approve highlighted.
 
-Enter on either Approve choice sends the typed text as the approval's note, in the context that choice names. Blank text sends no note. While an Approve choice is highlighted, `1` and `2` act as Enter on that choice, and `3` highlights Revise without sending. While Revise is highlighted, every digit is text and ↑/↓ move to another choice. Shift+Tab always keeps the context, whichever choice is highlighted.
+Enter on either Approve choice sends the typed text as the approval's note, in the context that choice names. Blank text sends no note. With no text typed, `1` and `2` act as Enter on that choice and `3` highlights Revise; before the one-second wait is over they do nothing. While Revise is highlighted, every digit is text. While text is typed, a character or paste on an Approve choice goes into the text and highlights Revise again. ↑/↓ on Revise move through the rows of the text first; ↑ leaves only from its first row, and leaving typed text starts the one-second wait again. Shift+Tab always keeps the context, whichever choice is highlighted.
 
 The layout gives a Plan Review the whole frame, with every other band at zero rows. The Transcript keeps its scroll position. An open picker closes, as it does for every other prompt, and the Composer's draft returns after the review. In a terminal too short for everything, the choices win and the plan keeps at least one row. Where no choice fits, in a frame of one row or a few columns, the plan shows and the keys that decide do nothing until the terminal grows. The existing one-second held-key delay (`HELD_KEY_DWELL`) covers Enter, digits and Shift+Tab.
 
 Characters in the plan that draw nothing or move what follows, such as control, zero-width and direction characters, show as escapes such as `\u{200B}`, so no text the model receives goes unseen. Three ordinary cases don't: a tab draws as spaces to the next 4-column stop, CRLF as a line end, and an emoji or keycap without its single U+FE0F. Backslashes aren't doubled, so a typed `\u{200B}` looks like a real one; either way the code is on screen.
+
+Bold typed with `**` is drawn without its marks. Every other emphasis mark (`*`, `_`, `__`, `~`, `~~`) stays as typed, because names, globs and paths hold them too; a single `~` adds no style. The `**` marks stay as well where they may be part of the text: with a letter or digit against them from outside, or around text that ends in `/` or starts with a quote, a comma or closing punctuation.
 
 A block that holds anything rendering would leave out, such as a comment or a link title, shows as its source. A code block fenced with one known language word stays highlighted, with that word as typed on a muted row above the code.
 
@@ -165,9 +167,9 @@ A small module in `miso-ui` owns the handover, behind a trait with a fake for te
 2. Give the terminal modes back, as `restore` does.
 3. Start the editor through the shell with the plan's path as an argument, so `EDITOR="code --wait"` works.
 4. While it runs, keep handling Agent and Daemon updates but draw nothing.
-5. Retake the terminal modes, resume input, redraw everything and send Refresh.
+5. Retake the terminal modes, resume input and redraw everything. If the editor succeeded, send Refresh.
 
-Steps 2 and 5 also run if the editor fails. A panic or a signal while the editor runs must not give the terminal back twice. The module takes no path from the model: it uses the one in the published review.
+The terminal is given back and retaken also if the editor fails. No Refresh is sent then, and the review says why. A panic or a signal while the editor runs must not give the terminal back twice. The module takes no path from the model: it uses the one in the published review.
 
 Refresh rereads the file and always publishes a new `review_id`, even if the text is the same. That reuses the existing flow for a replaced review.
 
@@ -229,7 +231,10 @@ enum PlanDecision {
 
 Known limits:
 
-- `write` replaces outside edits. The model is told to read first after a review.
+- `write` replaces the whole active draft, including outside edits and an unapproved plan for another task. The model is told to read first after a review.
+- Esc and Ctrl+C close the review at once and drop typed text.
+- A `**` pair that is part of the text but matches none of the cases under Review View, as in `/**x**/`, is drawn as bold without its marks.
+- An editor started through an interactive zsh (`zsh -ic '...'`) keeps the terminal, which stops or ends Miso. Add `; true` after the command, or use a script.
 - An editor that returns at once needs its wait flag, or the review refreshes before the user has edited.
 - A shell command the user allows can still change files in Plan Mode (ADR-0026).
 - A crash during a clean-context handoff can still leave both Sessions, as today.
