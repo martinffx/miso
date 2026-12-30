@@ -268,9 +268,9 @@ mod tests {
             "code".into(),
             system_clock(),
         );
-        assert_eq!(drawn(&mut line), "  ⏵⏵ code mode (shift+tab to cycle)");
+        assert_eq!(drawn(&mut line), "  </> code mode (shift+tab to cycle)");
         let first = line.current_line();
-        assert_eq!(drawn(&mut line), "  ⏵⏵ code mode (shift+tab to cycle)");
+        assert_eq!(drawn(&mut line), "  </> code mode (shift+tab to cycle)");
         assert!(
             Arc::ptr_eq(&line.current_line(), &first),
             "an unchanged frame reuses the line"
@@ -317,7 +317,7 @@ mod tests {
                 at: start,
             })
         };
-        let mode = "  ⏵⏵ code mode (shift+tab to cycle)";
+        let mode = "  </> code mode (shift+tab to cycle)";
 
         for (outcome, text) in [
             (CopyOutcome::Copied, "  Copied to clipboard"),
@@ -364,7 +364,7 @@ mod tests {
 
         composer.borrow_mut().edit("x", 1);
 
-        assert_eq!(drawn(&mut line), "  ⏵⏵ code mode (shift+tab to cycle)");
+        assert_eq!(drawn(&mut line), "  </> code mode (shift+tab to cycle)");
     }
 
     fn rebound(entries: &[(&str, &str)]) -> Shared<UiStore> {
@@ -396,7 +396,7 @@ mod tests {
     #[test]
     fn a_rebound_cycle_mode_shows_its_key() {
         let ui = rebound(&[("composer.cycle_mode", "ctrl+y")]);
-        assert_eq!(row_with(ui, false), "  ⏵⏵ code mode (ctrl+y to cycle)");
+        assert_eq!(row_with(ui, false), "  </> code mode (ctrl+y to cycle)");
     }
 
     #[test]
@@ -408,13 +408,13 @@ mod tests {
     #[test]
     fn an_unbound_cycle_mode_drops_the_hint() {
         let ui = rebound(&[("composer.cycle_mode", "none")]);
-        assert_eq!(row_with(ui, false), "  ⏵⏵ code mode");
+        assert_eq!(row_with(ui, false), "  </> code mode");
     }
 
     #[test]
     fn an_unbound_cancel_omits_the_exit_prompt_key() {
         let ui = rebound(&[("composer.cancel", "none")]);
-        assert_eq!(row_with(ui, true), "  ⏵⏵ code mode (shift+tab to cycle)");
+        assert_eq!(row_with(ui, true), "  </> code mode (shift+tab to cycle)");
     }
 
     #[test]
@@ -432,18 +432,18 @@ mod tests {
 
         let ui = selecting();
         ui.borrow_mut().dispatch(UiAction::TranscriptMode(None));
-        assert_eq!(row_with(ui, false), "  ⏵⏵ code mode (shift+tab to cycle)");
+        assert_eq!(row_with(ui, false), "  </> code mode (shift+tab to cycle)");
     }
 
     #[test]
     fn the_row_shows_the_mode_or_the_exit_prompt() {
         let cases = [
-            (row("code", false), "  ⏵⏵ code mode (shift+tab to cycle)"),
-            (row("plan", false), "  ⏵⏵ plan mode (shift+tab to cycle)"),
+            (row("code", false), "  </> code mode (shift+tab to cycle)"),
+            (row("plan", false), "  ≡ plan mode (shift+tab to cycle)"),
             (row("code", true), "  Press ctrl+c again to exit"),
             (
                 row("bad\u{1b}[31mmode", false),
-                "  ⏵⏵ badmode mode (shift+tab to cycle)",
+                "  ◆ badmode mode (shift+tab to cycle)",
             ),
         ];
         for (drawn, text) in cases {
@@ -500,7 +500,7 @@ mod tests {
         assert!(Arc::ptr_eq(&line.current_line(), &after_on));
         assert_eq!(
             drawn(&mut line),
-            "  ⏵⏵ code mode (shift+tab to cycle) · yolo"
+            "  </> code mode (shift+tab to cycle) · yolo"
         );
 
         fixture.edit(|session| {
@@ -510,7 +510,7 @@ mod tests {
         agent.borrow_mut().pin_root();
         assert_eq!(
             drawn(&mut line),
-            "  ⏵⏵ code mode (shift+tab to cycle) · yolo · auto"
+            "  </> code mode (shift+tab to cycle) · yolo · auto"
         );
 
         fixture.edit(|session| {
@@ -520,7 +520,7 @@ mod tests {
         agent.borrow_mut().pin_root();
         assert_eq!(
             drawn(&mut line),
-            "  ⏵⏵ code mode (shift+tab to cycle) · auto"
+            "  </> code mode (shift+tab to cycle) · auto"
         );
     }
 
@@ -573,7 +573,7 @@ mod tests {
             "code".into(),
             system_clock(),
         );
-        assert_eq!(drawn(&mut line), "  ⏵⏵ code mode (shift+tab to cycle)");
+        assert_eq!(drawn(&mut line), "  </> code mode (shift+tab to cycle)");
 
         composer.borrow_mut().edit("!", 1);
         assert_eq!(drawn(&mut line), "  ! shell command (esc to exit)");
@@ -584,7 +584,7 @@ mod tests {
         );
 
         composer.borrow_mut().close_shell();
-        assert_eq!(drawn(&mut line), "  ⏵⏵ code mode (shift+tab to cycle)");
+        assert_eq!(drawn(&mut line), "  </> code mode (shift+tab to cycle)");
     }
 
     #[test]

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
+use crate::agent_header::identity_color;
 use crate::text::SafeText;
 use crate::theme::UiTheme;
 use miso_core::provider::types::{MicroUsd, TokenCounts};
@@ -298,9 +299,14 @@ pub fn mode_line_armed(
             theme.error_accent,
         ));
     }
+    let (icon, color) = match mode_id {
+        "code" => ("</>", theme.mode_code),
+        "plan" => ("≡", theme.mode_plan),
+        _ => ("◆", identity_color(mode_id, None, theme)),
+    };
     let mut spans = vec![Span::styled(
-        format!("  ⏵⏵ {} mode", safe(mode_id)),
-        theme.accent_bold,
+        format!("  {icon} {} mode", safe(mode_id)),
+        Style::default().fg(color).bold(),
     )];
     if let Some(cycle) = &keys.cycle {
         spans.push(Span::styled(
@@ -678,7 +684,7 @@ mod tests {
             &Arc::from(""),
             &UiTheme::default(),
         );
-        assert_eq!(text(&line), "  ⏵⏵ plan mode (shift+tab to cycle)");
+        assert_eq!(text(&line), "  ≡ plan mode (shift+tab to cycle)");
     }
 
     #[test]
@@ -702,7 +708,7 @@ mod tests {
         let theme = UiTheme::default();
         assert_eq!(
             text(&mode_line_armed("code", false, &keys, false, false, &theme)),
-            "  ⏵⏵ code mode (ctrl+y to cycle)"
+            "  </> code mode (ctrl+y to cycle)"
         );
         assert_eq!(
             text(&mode_line_armed("code", true, &keys, false, false, &theme)),
@@ -721,7 +727,7 @@ mod tests {
             text(&mode_line_armed(
                 "code", false, &no_cycle, false, false, &theme
             )),
-            "  ⏵⏵ code mode"
+            "  </> code mode"
         );
         let no_exit = ModeLineKeys {
             exit: None,
@@ -731,7 +737,7 @@ mod tests {
             text(&mode_line_armed(
                 "code", true, &no_exit, false, false, &theme
             )),
-            "  ⏵⏵ code mode (shift+tab to cycle)"
+            "  </> code mode (shift+tab to cycle)"
         );
     }
 
@@ -748,35 +754,58 @@ mod tests {
             &draft,
             &UiTheme::default(),
         );
-        assert_eq!(text(&line), "  ⏵⏵ code mode (shift+tab to cycle)");
+        assert_eq!(text(&line), "  </> code mode (shift+tab to cycle)");
     }
 
     #[test]
-    fn mode_line_styles_mode_in_accent_and_hint_muted() {
-        let theme = UiTheme::default();
-        let line = mode_line(
-            "code",
-            &ExitConfirmation::Disarmed,
-            Instant::now(),
-            &Arc::from(""),
-            &theme,
+    fn mode_line_gives_each_mode_its_icon_and_colour_and_mutes_the_hint() {
+        for name in ["default", "catppuccin", "dracula", "gruvbox", "solarized"] {
+            let theme = crate::theme::resolve(name);
+            for (mode, label, color) in [
+                ("code", "  </> code mode", theme.mode_code),
+                ("plan", "  ≡ plan mode", theme.mode_plan),
+                (
+                    "review",
+                    "  ◆ review mode",
+                    identity_color("review", None, &theme),
+                ),
+            ] {
+                let line = mode_line_armed(mode, false, &keys(), false, false, &theme);
+                assert_eq!(line.spans[0].content, label);
+                assert_eq!(
+                    line.spans[0].style,
+                    Style::default().fg(color).bold(),
+                    "{name}: {mode}"
+                );
+                assert_eq!(line.spans[1].content, " (shift+tab to cycle)");
+                assert_eq!(line.spans[1].style, theme.secondary);
+            }
+        }
+    }
+
+    #[test]
+    fn mode_line_sanitizes_a_custom_mode_id() {
+        let line = mode_line_armed(
+            "bad\u{1b}[31mmode",
+            false,
+            &keys(),
+            false,
+            false,
+            &UiTheme::default(),
         );
-        assert_eq!(line.spans[0].content, "  ⏵⏵ code mode");
-        assert_eq!(line.spans[0].style, theme.accent_bold);
-        assert_eq!(line.spans[1].content, " (shift+tab to cycle)");
-        assert_eq!(line.spans[1].style, theme.secondary);
+        assert_eq!(line.spans[0].content, "  ◆ badmode mode");
     }
 
     #[test]
     fn mode_line_shows_yolo_and_auto_badges_only_when_enabled_and_disarmed() {
         let theme = UiTheme::default();
         let off = mode_line_armed("code", false, &keys(), false, false, &theme);
-        assert_eq!(text(&off), "  ⏵⏵ code mode (shift+tab to cycle)");
+        assert_eq!(text(&off), "  </> code mode (shift+tab to cycle)");
 
         let yolo_only = mode_line_armed("code", false, &keys(), true, false, &theme);
         assert_eq!(
             text(&yolo_only),
-            "  ⏵⏵ code mode (shift+tab to cycle) · yolo"
+            "  </> code mode (shift+tab to cycle) · yolo"
         );
         assert!(
             yolo_only
@@ -788,7 +817,7 @@ mod tests {
         let auto_only = mode_line_armed("code", false, &keys(), false, true, &theme);
         assert_eq!(
             text(&auto_only),
-            "  ⏵⏵ code mode (shift+tab to cycle) · auto"
+            "  </> code mode (shift+tab to cycle) · auto"
         );
         assert!(
             auto_only
@@ -800,7 +829,7 @@ mod tests {
         let both = mode_line_armed("code", false, &keys(), true, true, &theme);
         assert_eq!(
             text(&both),
-            "  ⏵⏵ code mode (shift+tab to cycle) · yolo · auto"
+            "  </> code mode (shift+tab to cycle) · yolo · auto"
         );
 
         let armed = mode_line_armed("code", true, &keys(), true, true, &theme);

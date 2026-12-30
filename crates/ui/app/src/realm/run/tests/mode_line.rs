@@ -30,7 +30,7 @@ fn ticks_past_the_window_restore_the_mode_line() {
 
     assert_eq!(
         mode_line_text(&model),
-        "  ⏵⏵ code mode (shift+tab to cycle)"
+        "  </> code mode (shift+tab to cycle)"
     );
 }
 
@@ -71,7 +71,7 @@ fn running_a_built_in_from_the_command_picker_disarms_the_exit_prompt() {
 
     assert_eq!(
         mode_line_text(&model),
-        "  ⏵⏵ code mode (shift+tab to cycle)"
+        "  </> code mode (shift+tab to cycle)"
     );
 }
 
@@ -84,7 +84,7 @@ fn submitting_disarms_the_exit_prompt() {
 
     assert_eq!(
         mode_line_text(&model),
-        "  ⏵⏵ code mode (shift+tab to cycle)"
+        "  </> code mode (shift+tab to cycle)"
     );
 }
 
@@ -98,10 +98,7 @@ fn a_mode_change_while_armed_shows_once_the_window_ends() {
 
     clock.advance(Duration::from_millis(1500));
     model.handle_event(vec![(UiMsg::Tick)]);
-    assert_eq!(
-        mode_line_text(&model),
-        "  ⏵⏵ plan mode (shift+tab to cycle)"
-    );
+    assert_eq!(mode_line_text(&model), "  ≡ plan mode (shift+tab to cycle)");
 }
 
 #[test]
