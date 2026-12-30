@@ -19,7 +19,7 @@ fn marked(harness: &UiHarness, (column, row): Cell) -> bool {
 #[test]
 fn a_drag_copies_the_draft_through_the_agent_rows_in_either_direction() {
     for reverse in [false, true] {
-        let (mut harness, clipboard) = with_clipboard(viewing_a_child(DisplayMode::Fullscreen));
+        let (mut harness, clipboard) = with_clipboard(viewing_a_child());
         for ch in "draft界".chars() {
             harness.key(Key::Char(ch));
         }
@@ -135,17 +135,10 @@ fn a_footer_drag_leaves_find_in_charge_of_the_transcript() {
 }
 
 #[test]
-fn a_click_or_a_scrollback_drag_in_the_footer_copies_nothing() {
+fn a_click_in_the_footer_copies_nothing() {
     let (mut harness, clipboard) = selectable();
     let start = at(&harness, "code mode");
     click(&mut harness, start);
-    assert!(clipboard.copied().is_empty());
-
-    let (mut harness, clipboard) = with_clipboard(viewing_a_child(DisplayMode::Scrollback));
-    let idle = harness.last_frame();
-    assert_eq!(select(&mut harness, "code", "mode"), idle);
-    let end = after(&harness, "mode");
-    release(&mut harness, end);
     assert!(clipboard.copied().is_empty());
 }
 
@@ -182,7 +175,7 @@ fn dragging_up_past_the_composer_stops_at_its_top_divider() {
 
 #[test]
 fn switching_agents_before_the_next_frame_discards_the_footer_drag() {
-    let (mut harness, clipboard) = with_clipboard(viewing_a_child(DisplayMode::Fullscreen));
+    let (mut harness, clipboard) = with_clipboard(viewing_a_child());
     select(&mut harness, "code", "mode");
     let end = after(&harness, "mode");
     harness
@@ -196,7 +189,7 @@ fn switching_agents_before_the_next_frame_discards_the_footer_drag() {
 
 #[test]
 fn dragging_across_only_the_agent_gap_leaves_the_clipboard_alone() {
-    let (mut harness, clipboard) = with_clipboard(viewing_a_child(DisplayMode::Fullscreen));
+    let (mut harness, clipboard) = with_clipboard(viewing_a_child());
     let (_, row) = at(&harness, "○ main");
     let gap = row - 1;
     let frame = harness.last_frame();

@@ -96,7 +96,6 @@ fn saved_defaults_ignore_env_overrides() {
             read_roots: Vec::new(),
             decision_model: None,
             auto_approval: false,
-            fullscreen: settings::default_fullscreen(),
             verbosity: Verbosity::Normal,
             cursor: CursorStyle::default(),
             flush_on_exit: false,
@@ -134,15 +133,10 @@ fn saved_defaults_from_a_daemon_without_auto_approval_still_read() {
 }
 
 #[test]
-fn saved_defaults_from_a_daemon_without_fullscreen_read_the_default() {
-    let mut saved = load_state("", &[]).unwrap().saved;
-    saved.fullscreen = !settings::default_fullscreen();
+fn saved_defaults_without_fullscreen_read_the_same() {
+    let saved = load_state("", &[]).unwrap().saved;
     let mut wire = serde_json::to_value(&saved).unwrap();
-    wire.as_object_mut().unwrap().remove("fullscreen");
-
-    let read: SavedDefaults = serde_json::from_value(wire).unwrap();
-
-    assert_eq!(read.fullscreen, settings::default_fullscreen());
+    assert_eq!(wire.as_object_mut().unwrap().remove("fullscreen"), None);
 }
 
 #[test]
@@ -207,7 +201,6 @@ fn settings_report_when_they_apply() {
         ToolLimit(self::ToolLimit::ReadLines),
         ShellRules,
         ReadRoots,
-        Fullscreen,
         Verbosity,
     ] {
         assert!(key.applies_on_restart(), "{key:?}");

@@ -9,7 +9,7 @@ const BAR: CursorStyle = CursorStyle {
 fn the_cursor_row_sends_each_shape_and_shows_it_at_once() {
     for (steps, shape) in CursorShape::ALL.into_iter().enumerate() {
         let mut rig = rig(Some(state(|_| {})));
-        down(&mut rig, 7);
+        down(&mut rig, 6);
         assert!(shows(&rig.draw(), "cursor: block"));
         rig.tap(Key::Enter);
         down(&mut rig, steps);
@@ -30,7 +30,7 @@ fn turning_the_blink_off_keeps_the_shape() {
         saved(state, |saved| saved.cursor = BAR)
     })));
     rig.ui.borrow_mut().dispatch(UiAction::Cursor(BAR));
-    down(&mut rig, 8);
+    down(&mut rig, 7);
     assert!(shows(&rig.draw(), "cursor blink: on"));
     rig.tap(Key::Enter);
     rig.tap(Key::Down);

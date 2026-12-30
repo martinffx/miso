@@ -12,7 +12,7 @@ export default meta;
 const story = (position: Position, props: TranscriptProps = {}): StoryObj => ({
   render: () => (
     <AgentStoreProvider session={sessions.longConversation}>
-      <UiStoreProvider initial={{ ...initialUiState, display_mode: 'Fullscreen', transcript: position }}>
+      <UiStoreProvider initial={{ ...initialUiState, transcript: position }}>
         <Viewport width={80} height={16}>
           <FullHeight fill={<Transcript {...props} />} />
         </Viewport>

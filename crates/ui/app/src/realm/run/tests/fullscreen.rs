@@ -1,7 +1,6 @@
 //! Fullscreen Mode: the root Transcript, keyboard scrolling and the follow control.
 
 use super::child_inspector::key_in_view;
-use super::rendering::inserted_text;
 use super::*;
 use miso_core::tool::{GateRequest, ToolOutput, ToolResult};
 use miso_core::types::event::SessionDraft;
@@ -10,7 +9,7 @@ use miso_ui_components::transcript::position::Position;
 use miso_ui_store::agent::awaiting;
 use miso_ui_store::composer::DraftKind;
 use miso_ui_store::screen::Keys;
-use miso_ui_store::ui::{DisplayMode, picker_open, transcript_position};
+use miso_ui_store::ui::{picker_open, transcript_position};
 use tuirealm::event::{Key, KeyModifiers};
 
 mod exit_flush;
@@ -22,8 +21,8 @@ mod verbosity;
 const BACK: &str = "↓ Back to bottom";
 const NEW: &str = "New activity";
 
-/// A harness `height` rows tall in `mode`, with its banner placed as the run loop places it.
-fn harness(mode: DisplayMode, height: u16) -> UiHarness {
+/// A harness `height` rows tall, with its banner placed as the run loop places it.
+fn fullscreen(height: u16) -> UiHarness {
     let fake = FakeClock::new();
     let mut harness = UiHarness::build_with(
         FakeTerminal {
@@ -32,7 +31,6 @@ fn harness(mode: DisplayMode, height: u16) -> UiHarness {
         },
         fake.clock(),
         |mut opts| {
-            opts.selection_metadata.display_mode = mode;
             opts.wall_clock = fixed_wall_clock();
             opts
         },
@@ -40,10 +38,6 @@ fn harness(mode: DisplayMode, height: u16) -> UiHarness {
     harness.fake_clock = Some(fake);
     harness.model.insert_startup_banner_once();
     harness
-}
-
-fn fullscreen(height: u16) -> UiHarness {
-    harness(DisplayMode::Fullscreen, height)
 }
 
 fn numbered(prefix: &str, count: usize) -> String {
@@ -373,8 +367,8 @@ fn shift_esc_leaves_a_held_view_held() {
 }
 
 /// A harness whose root and running child each have a long transcript, the child viewed.
-fn viewing_a_child(mode: DisplayMode) -> UiHarness {
-    let mut harness = harness(mode, 20);
+fn viewing_a_child() -> UiHarness {
+    let mut harness = fullscreen(20);
     let mut root = Session::new();
     root.turns_mut_for_test()
         .push(assistant_turn(&numbered("line", 40), TurnStatus::Finalized));
@@ -389,52 +383,34 @@ fn viewing_a_child(mode: DisplayMode) -> UiHarness {
     harness
 }
 
-/// A list the plain projection draws as typed.
+/// A list of answers the Transcript draws as Markdown.
 const MARKDOWN: &str = "**bold** and `code`\n\n- one";
 
 #[test]
-fn fullscreen_and_a_subagents_transcript_draw_formatted_answers() {
-    for mode in [DisplayMode::Fullscreen, DisplayMode::Scrollback] {
-        let mut harness = harness(mode, 20);
-        let mut root = Session::new();
-        root.turns_mut_for_test()
-            .push(assistant_turn(MARKDOWN, TurnStatus::Finalized));
-        let root_id = harness.root(root.clone());
-        if mode == DisplayMode::Fullscreen {
-            let frame = harness.frame();
-            assert!(frame.contains("⏺ bold and code"), "{frame}");
-            assert!(frame.contains("  • one"), "{frame}");
-        }
-        let mut child = viewport_child(&root, "Reviewer");
-        child
-            .turns_mut_for_test()
-            .push(assistant_turn("**child** answer", TurnStatus::Finalized));
-        harness.child(root_id, child);
-        harness.inspect_first_agent();
-
-        let frame = harness.frame();
-
-        assert!(frame.contains("⏺ child answer"), "{mode:?}: {frame}");
-    }
-}
-
-#[test]
-fn scrollback_mode_draws_plain_answers() {
-    let mut harness = harness(DisplayMode::Scrollback, 20);
+fn the_roots_and_a_subagents_transcript_draw_formatted_answers() {
+    let mut harness = fullscreen(20);
     let mut root = Session::new();
     root.turns_mut_for_test()
         .push(assistant_turn(MARKDOWN, TurnStatus::Finalized));
-    harness.root(root);
-    harness.frame();
+    let root_id = harness.root(root.clone());
+    let frame = harness.frame();
+    assert!(frame.contains("⏺ bold and code"), "{frame}");
+    assert!(frame.contains("  • one"), "{frame}");
+    let mut child = viewport_child(&root, "Reviewer");
+    child
+        .turns_mut_for_test()
+        .push(assistant_turn("**child** answer", TurnStatus::Finalized));
+    harness.child(root_id, child);
+    harness.inspect_first_agent();
 
-    let inserted = inserted_text(&harness.model);
-    assert!(inserted.contains("⏺ **bold** and `code`"), "{inserted}");
-    assert!(inserted.contains("  - one"), "{inserted}");
+    let frame = harness.frame();
+
+    assert!(frame.contains("⏺ child answer"), "{frame}");
 }
 
 #[test]
 fn esc_in_a_held_child_view_follows_before_the_agent_list_and_main() {
-    let mut harness = held(viewing_a_child(DisplayMode::Fullscreen));
+    let mut harness = held(viewing_a_child());
     assert!(harness.last_frame().contains(BACK));
     // Down from the child's empty Composer gives the Agent List the keys.
     harness.key(Key::Down);
@@ -463,7 +439,7 @@ fn lose_the_child(harness: &mut UiHarness) {
 
 #[test]
 fn a_viewed_child_the_root_no_longer_lists_gives_way_to_main() {
-    let mut harness = viewing_a_child(DisplayMode::Fullscreen);
+    let mut harness = viewing_a_child();
     lose_the_child(&mut harness);
 
     let frame = harness.frame();
@@ -477,34 +453,13 @@ fn a_viewed_child_the_root_no_longer_lists_gives_way_to_main() {
 
 #[test]
 fn the_permissions_panel_over_a_child_closes_onto_the_child() {
-    let mut harness = viewing_a_child(DisplayMode::Fullscreen);
+    let mut harness = viewing_a_child();
     harness.open_permissions();
     harness.frame();
 
     harness.key(Key::Esc);
 
     assert!(harness.model.screen().viewed().is_some());
-}
-
-#[test]
-fn scrollback_mode_keeps_its_child_view() {
-    let mut harness = viewing_a_child(DisplayMode::Scrollback);
-    let latest = harness.frame();
-    key_in_view(&mut harness, Key::PageUp);
-    let up = harness.frame();
-    assert!(!up.contains(BACK), "{up}");
-    // A page is ten rows.
-    assert_eq!(
-        row_of(&up, "child line 25"),
-        row_of(&latest, "child line 35"),
-        "{latest}\n{up}"
-    );
-
-    harness.key(Key::Esc);
-    assert!(
-        harness.model.screen().viewed().is_none(),
-        "straight to main"
-    );
 }
 
 #[test]
@@ -548,7 +503,7 @@ fn a_visit_to_a_child_keeps_the_roots_place_and_the_child_opens_at_the_latest() 
 
 #[test]
 fn a_child_held_does_not_make_the_roots_output_new() {
-    let mut harness = viewing_a_child(DisplayMode::Fullscreen);
+    let mut harness = viewing_a_child();
     // Back to main, held there, over to the child, held there too, and back.
     harness.key(Key::Esc);
     assert!(harness.model.screen().viewed().is_none());
@@ -627,7 +582,7 @@ fn verbosity_that_shows_the_end_follows_again() {
 
 #[test]
 fn a_new_session_reads_both_views_from_the_latest() {
-    let mut harness = held(viewing_a_child(DisplayMode::Fullscreen));
+    let mut harness = held(viewing_a_child());
     let ui = harness.model.ui.clone();
     let mut next = Session::new();
     next.turns_mut_for_test()
@@ -676,18 +631,6 @@ fn a_shell_command_follows_again() {
     harness.key(Key::Enter);
 
     assert_eq!(position(&harness), Position::Latest);
-}
-
-#[test]
-fn scrollback_modes_held_child_stays_held_when_a_picker_sends_a_message() {
-    let mut harness = held(viewing_a_child(DisplayMode::Scrollback));
-    let held_at = position(&harness);
-
-    harness
-        .model
-        .submit("/compact".into(), SubmissionSource::Picker);
-
-    assert_eq!(position(&harness), held_at);
 }
 
 #[test]
@@ -762,7 +705,7 @@ fn a_very_short_terminal_keeps_the_composer_then_the_follow_control() {
 }
 
 #[test]
-fn nothing_reaches_native_scrollback_over_a_whole_run() {
+fn a_whole_run_over_a_new_session_quits_and_restores_the_terminal() {
     let mut harness = fullscreen(20);
     let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
     harness.model.set_external_quit(flag);
@@ -791,7 +734,6 @@ fn nothing_reaches_native_scrollback_over_a_whole_run() {
 
     let terminal = harness.model.terminal.as_ref().unwrap();
     assert!(terminal.restored);
-    assert!(terminal.inserted.is_empty(), "{:?}", terminal.inserted);
 }
 
 /// Adds `command` to the open turn as a `shell` call that has run.

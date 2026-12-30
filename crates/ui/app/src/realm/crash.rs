@@ -1,4 +1,4 @@
-//! A panic in Fullscreen Mode. The default report would go to the alternate screen and be lost
+//! A panic with the UI running. The default report would go to the alternate screen and be lost
 //! with it, so it is written once the shell is given back, and logged.
 //!
 //! A panic on the thread that holds the screen ends the UI: the screen is given back at once,
@@ -11,7 +11,6 @@ use std::panic::PanicHookInfo;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::terminal::give_back_screen_on_panic;
-use miso_ui_store::ui::DisplayMode;
 
 /// The reports of the panics that left the UI running.
 static HELD: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -28,15 +27,10 @@ pub fn flush_log_with(flush: fn()) {
 pub struct CrashReports;
 
 impl CrashReports {
-    /// Takes over the panic report in Fullscreen Mode. Scrollback Mode keeps the default one.
-    pub fn install(mode: DisplayMode) -> Option<Self> {
-        match mode {
-            DisplayMode::Scrollback => None,
-            DisplayMode::Fullscreen => {
-                std::panic::set_hook(Box::new(report));
-                Some(Self)
-            }
-        }
+    /// Takes over the panic report, so it is seen once the shell has its screen back.
+    pub fn install() -> Self {
+        std::panic::set_hook(Box::new(report));
+        Self
     }
 }
 

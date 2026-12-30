@@ -192,18 +192,12 @@ fn todo_picker_precedence_and_resize_preserve_usable_layout() {
         model.draw();
         assert!(model.terminal.as_ref().unwrap().last_height <= height);
         assert_eq!(model.composer_text(), "first\nsecond\nthird");
-        model.stream.borrow_mut().show_stream_section_for_test(
-            std::sync::Arc::new(miso_ui_components::projection::RenderedSession::from_lines(
-                vec![Line::from("line"); 100],
-            )),
-            0,
-        );
         let metrics = model.layout_at(120, height);
         let areas = metrics.areas(ratatui::layout::Rect::new(0, 0, 120, height));
         assert!(areas.todos.bottom() <= areas.composer.y);
         assert!(areas.composer.bottom() <= areas.status.y);
         if height >= 8 {
-            assert!(areas.stream.height >= MIN_STREAM_HEIGHT);
+            assert!(areas.transcript.height >= MIN_TRANSCRIPT_HEIGHT);
             assert!(areas.composer.height >= MIN_COMPOSER_HEIGHT);
             assert!(areas.status.height >= STATUS_HEIGHT);
         }
@@ -211,7 +205,7 @@ fn todo_picker_precedence_and_resize_preserve_usable_layout() {
 }
 
 #[test]
-fn a_checklist_has_one_blank_row_above_it_and_one_above_the_working_verb() {
+fn the_checklist_sits_under_the_transcript_and_one_blank_row_above_the_working_verb() {
     let mut model = todo_model();
     let mut session = todo_session(2);
     apply_start_assistant_turn(&mut session).unwrap();
@@ -224,10 +218,15 @@ fn a_checklist_has_one_blank_row_above_it_and_one_above_the_working_verb() {
     let checklist = rows.iter().position(|row| row.starts_with("Todos "));
     let working = rows.iter().position(|row| row.contains("working"));
     let (Some(stream), Some(checklist), Some(working)) = (stream, checklist, working) else {
-        panic!("stream, checklist and working verb all draw:\n{frame}");
+        panic!("transcript, checklist and working verb all draw:\n{frame}");
     };
-    assert_eq!(checklist, stream + 2, "{frame}");
-    assert!(rows[stream + 1].trim().is_empty(), "{frame}");
+    assert!(stream < checklist && checklist < working, "{frame}");
+    // The Transcript fills the frame above the Checklist, so the Checklist starts right under
+    // its band; the Activity Row's blank top row stands the working verb off the Checklist.
+    let metrics = model.layout_at(40, 16);
+    let areas = metrics.areas(ratatui::layout::Rect::new(0, 0, 40, 16));
+    assert_eq!(areas.todos.y, areas.transcript.bottom());
+    assert_eq!(u16::try_from(checklist).unwrap(), areas.todos.y);
     assert!(rows[working - 1].trim().is_empty(), "{frame}");
     assert!(!rows[working - 2].trim().is_empty(), "{frame}");
 }

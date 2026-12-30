@@ -3,7 +3,7 @@
 //! a new Session and a change of Viewed Agent reset them, and the Screen and the Composer read
 //! them. What is selected, select mode's cursor and find's query stay in the Transcript.
 
-use super::{DisplayMode, UiState};
+use super::UiState;
 use miso_core::view_state::{CopyOutcome, Position};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -125,10 +125,9 @@ pub fn transcript_position(state: &UiState) -> Position {
     }
 }
 
-/// Selector: whether the view is held where Esc and the follow control bring it back, which is
-/// in Fullscreen Mode alone.
+/// Selector: whether the view is held where Esc and the follow control bring it back.
 pub fn transcript_held(state: &UiState) -> bool {
-    state.display_mode == DisplayMode::Fullscreen && transcript_position(state) != Position::Latest
+    transcript_position(state) != Position::Latest
 }
 
 /// Selector: what the Transcript is doing besides being read.

@@ -6,7 +6,6 @@ use super::*;
 use crate::realm::terminal::Screen;
 use miso_core::types::event::LiveDelta;
 use miso_core::types::fixture_tool_result;
-use miso_ui_store::ui::DisplayMode;
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::io::{self, Write};
@@ -67,10 +66,9 @@ impl Bench {
         OUTPUT.with(|out| out.borrow_mut().clear());
         let terminal = RealmTerminal::fullscreen(|| Sink, SINK_SCREEN, false).unwrap();
         let clock = FakeClock::new();
-        let mut opts = RuntimeOpts::test(ThemeName::Default)
+        let opts = RuntimeOpts::test(ThemeName::Default)
             .with_terminal(terminal)
             .with_clock(clock.clock());
-        opts.selection_metadata.display_mode = DisplayMode::Fullscreen;
         let mut model = Runtime::new_test(opts).unwrap();
         let mut session = model.publisher.as_ref().unwrap().live.session().clone();
         session.turns_mut_for_test().push(user_turn("Go on."));

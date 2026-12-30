@@ -28,7 +28,7 @@ fn live_shell_output_renders_while_the_tool_is_running_and_disappears_when_it_se
             },
         )
     });
-    assert!(live_text(&mut model).contains("live-output-marker"));
+    assert!(frame_text(&mut model).contains("live-output-marker"));
 
     model.update_published(|session| {
         session.live_mut().set_tool_progress(
@@ -40,7 +40,7 @@ fn live_shell_output_renders_while_the_tool_is_running_and_disappears_when_it_se
             },
         )
     });
-    let frame = live_text(&mut model);
+    let frame = frame_text(&mut model);
     assert!(frame.contains("second-marker"), "{frame}");
     assert!(!frame.contains("live-output-marker"), "{frame}");
 
@@ -49,6 +49,6 @@ fn live_shell_output_renders_while_the_tool_is_running_and_disappears_when_it_se
         session_with_tool(&base, "shell", tool_id, false),
         tool_id,
     );
-    let frame = live_text(&mut model);
+    let frame = frame_text(&mut model);
     assert!(!frame.contains("second-marker"), "{frame}");
 }

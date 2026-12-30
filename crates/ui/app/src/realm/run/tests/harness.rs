@@ -90,11 +90,9 @@ impl UiHarness {
         clock: Clock,
         adjust: impl FnOnce(RuntimeOpts<FakeTerminal>) -> RuntimeOpts<FakeTerminal>,
     ) -> Self {
-        let mut opts = RuntimeOpts::test(miso_core::config::ThemeName::Default)
+        let opts = RuntimeOpts::test(miso_core::config::ThemeName::Default)
             .with_terminal(terminal)
             .with_clock(clock);
-        // The harness tests Scrollback Mode unless `adjust` says otherwise.
-        opts.selection_metadata.display_mode = miso_ui_store::ui::DisplayMode::Scrollback;
         let model = Runtime::new_test(adjust(opts)).unwrap();
         Self {
             commands_rx: model.receiver(),

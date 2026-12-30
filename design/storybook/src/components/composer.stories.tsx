@@ -19,6 +19,6 @@ export default meta;
 type Story = StoryObj<Args>;
 
 export const Empty: Story = {};
-export const Draft: Story = { args: { initialDraft: 'explain the stream section' } };
+export const Draft: Story = { args: { initialDraft: 'explain the transcript' } };
 /** Shift/Ctrl/Alt+Enter adds a line. Toggle `hidden` to check the draft survives. */
 export const MultiLine: Story = { name: 'Multi-line', args: { initialDraft: 'first line\nsecond line\nthird line' } };

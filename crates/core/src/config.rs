@@ -35,7 +35,7 @@ pub use providers::{
 };
 pub use sandbox::SandboxMode;
 pub use settings::{ConfigState, EnvLock, SavedDefaults, Setting, SettingKey, ToolLimit};
-use settings::{default_cursor_blink, default_fullscreen, read_cursor_shape};
+use settings::{default_cursor_blink, read_cursor_shape};
 pub use spinner_verbs::SpinnerVerbs;
 pub use theme_name::ThemeName;
 pub use trust::{DirectoryTrust, Projects, TrustKey, TrustStanding, home_of};
@@ -311,9 +311,6 @@ pub struct Config {
     /// Whether Claude Code's own prompt stays under Miso's for `claude-agent`. Read at startup
     /// only: it is not a setting in `/config`.
     pub claude_code_prompt: bool,
-    /// Whether the UI draws the fullscreen transcript. Read at launch: the mode never changes
-    /// mid-run.
-    pub fullscreen: bool,
     /// The starting level before any command-line override.
     pub verbosity: Verbosity,
     pub cursor: CursorStyle,
@@ -354,8 +351,6 @@ struct RawConfig {
     /// Accepted and type-checked here; read through Saved Defaults.
     #[serde(default, rename = "auto_approval")]
     _auto_approval: bool,
-    #[serde(default = "default_fullscreen")]
-    fullscreen: bool,
     #[serde(default, deserialize_with = "read_verbosity")]
     verbosity: Verbosity,
     #[serde(default, deserialize_with = "read_cursor_shape")]
@@ -424,7 +419,6 @@ impl Config {
             permissions: raw.permissions,
             spinner_verbs: raw.spinner_verbs.into(),
             claude_code_prompt: raw.claude_code_prompt,
-            fullscreen: raw.fullscreen,
             verbosity: raw.verbosity,
             cursor: CursorStyle {
                 shape: raw.cursor,
@@ -530,7 +524,6 @@ impl Default for Config {
             permissions: PermissionsConfig::default(),
             spinner_verbs: SpinnerVerbs::default(),
             claude_code_prompt: default_claude_code_prompt(),
-            fullscreen: default_fullscreen(),
             verbosity: Verbosity::default(),
             cursor: CursorStyle::default(),
             keymap: crate::keymap::Keymap::default(),

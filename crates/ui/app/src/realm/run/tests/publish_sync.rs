@@ -91,22 +91,18 @@ fn a_new_session_id_resets_the_prompt_and_the_transcript() {
 
     let frame = harness.frame();
     assert!(!frame.contains("old call"), "{frame}");
+    assert!(frame.contains("new words"), "{frame}");
     assert_eq!(harness.focus(), Some(Id::Composer));
-    // The new Session's turn reaches scrollback exactly once, however often it is drawn.
-    harness.frame();
-    let committed = |harness: &UiHarness| {
-        harness
-            .model
-            .terminal
-            .as_ref()
-            .unwrap()
-            .inserted
+    // The new Session's turn shows once, however often it is drawn.
+    let rest = harness.frame();
+    assert_eq!(rest, frame);
+    let count = |harness: &mut UiHarness| {
+        line_texts(&harness.model.exit_rows())
             .iter()
-            .flatten()
-            .filter(|line| line_texts(std::slice::from_ref(line))[0].contains("new words"))
+            .filter(|line| line.contains("new words"))
             .count()
     };
-    assert_eq!(committed(&harness), 1);
+    assert_eq!(count(&mut harness), 1);
 }
 
 #[test]

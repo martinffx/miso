@@ -1,15 +1,11 @@
-// crates/ui/store/src/ui.rs, subset: phase, awaiting, git, exit, display_mode, transcript.
+// crates/ui/store/src/ui.rs, subset: phase, awaiting, git, exit, transcript.
 import { createContext, createElement, useContext, useReducer, type Dispatch, type ReactNode } from 'react';
 import { arm, type ExitConfirmation, type GitSnapshot } from '../views/footer';
-
-export type DisplayMode = 'Scrollback' | 'Fullscreen';
 
 /** Where the Transcript is read from: the latest output, or held with this row at the top. */
 export type Position = 'Latest' | { Reading: number };
 
 export type UiState = {
-  /** The launch-time display mode. */
-  display_mode: DisplayMode;
   /** Main's Position; the mock has no Subagent's view. */
   transcript: Position;
   /** The animation phase of the current frame. */
@@ -23,7 +19,6 @@ export type UiState = {
 };
 
 export const initialUiState: UiState = {
-  display_mode: 'Scrollback',
   transcript: 'Latest',
   phase: 0,
   awaiting: null,

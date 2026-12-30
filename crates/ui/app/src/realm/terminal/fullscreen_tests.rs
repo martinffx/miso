@@ -175,37 +175,13 @@ fn a_panic_gives_the_shell_back() {
 fn a_hard_exit_gives_the_shell_back() {
     let terminal = start(true).unwrap();
 
-    restore_modes_to(&mut Pipe, DisplayMode::Fullscreen).unwrap();
+    give_back_modes(&mut Pipe, true).unwrap();
     // The process ends here, so nothing is dropped.
     std::mem::forget(terminal);
 
     let bytes = output();
     assert_eq!(bytes, whole_run());
     assert_eq!(Shell::after(&bytes), GIVEN_BACK);
-}
-
-#[test]
-fn a_hard_exit_in_scrollback_mode_leaves_the_alternate_screen_before_popping() {
-    output();
-
-    restore_modes_to(&mut Pipe, DisplayMode::Scrollback).unwrap();
-
-    assert_eq!(output(), "\x1b[?1049l\x1b[<1u\x1b[?2004l\x1b[0 q\x1b[?25h");
-}
-
-#[test]
-fn scrollback_mode_sends_no_mouse_mode() {
-    let mut terminal =
-        RealmTerminal::over(|| Pipe, SCREEN, Rect::new(0, 0, 40, 8)).expect("a terminal");
-    // As a started one, which has modes to give back.
-    terminal.restored = false;
-
-    terminal.set_inspection(true).unwrap();
-    drop(terminal);
-
-    let bytes = output();
-    assert!(bytes.contains("\x1b[?2004l"), "{bytes:?}");
-    assert!(!bytes.contains("\x1b[?100"), "{bytes:?}");
 }
 
 #[test]
@@ -295,19 +271,6 @@ fn the_first_frame_replaces_the_shells_text_where_the_alternate_screen_is_ignore
     parser.process(output().replace("\x1b[?1049h", "").as_bytes());
 
     assert_eq!(shown(&parser), rows("frame", 10));
-}
-
-#[test]
-fn inspection_is_ignored_and_history_is_refused_without_writing() {
-    let mut terminal = start(false).unwrap();
-    output();
-
-    terminal.set_inspection(true).unwrap();
-    terminal.set_inspection(false).unwrap();
-    let inserted = terminal.insert_history(vec![Line::from("history")]);
-
-    assert!(inserted.is_err());
-    assert_eq!(output(), "");
 }
 
 #[test]

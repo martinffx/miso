@@ -785,7 +785,7 @@ fn a_prompt_that_fills_the_frame_ends_the_selection() {
 
 #[test]
 fn another_viewed_agent_ends_the_selection() {
-    let (mut harness, clipboard) = with_clipboard(viewing_a_child(DisplayMode::Fullscreen));
+    let (mut harness, clipboard) = with_clipboard(viewing_a_child());
     let child = harness.model.screen().viewed();
     let view = |harness: &mut UiHarness, agent| {
         harness
@@ -924,20 +924,6 @@ fn the_composers_cursor_stays_visible_during_a_selection() {
 
     assert!(cursor_shows(&harness));
     assert_eq!(harness.focus(), Some(Id::Composer));
-}
-
-#[test]
-fn scrollback_modes_child_view_takes_no_selection() {
-    let (mut harness, clipboard) = with_clipboard(viewing_a_child(DisplayMode::Scrollback));
-    let plain = harness.last_frame();
-
-    let frame = select(&mut harness, "child line 38", "child line 39");
-    let end = after(&harness, "child line 39");
-    release(&mut harness, end);
-
-    assert_eq!(frame, plain);
-    assert_eq!(highlighted(&harness), "");
-    assert!(clipboard.copied().is_empty());
 }
 
 /// A root whose answer draws without its Markdown delimiters.

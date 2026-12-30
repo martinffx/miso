@@ -138,8 +138,6 @@ fn cached_output_is_identical_to_uncached_output() {
                 Verbosity::Verbose,
             );
             assert_eq!(line_texts_of(&cached), line_texts_of(&plain));
-            assert_eq!(cached.stable_line_count, plain.stable_line_count);
-            assert_eq!(cached.boundary, plain.boundary);
         }
     }
     apply_decider(&mut session, |s| s.finalize_assistant_turn()).unwrap();
@@ -153,8 +151,6 @@ fn cached_output_is_identical_to_uncached_output() {
     let plain =
         render_session_lines_with_style_and_tick(&session, &theme, 40, 0, Verbosity::Verbose);
     assert_eq!(line_texts_of(&cached), line_texts_of(&plain));
-    assert_eq!(cached.stable_line_count, plain.stable_line_count);
-    assert_eq!(cached.boundary, plain.boundary);
 }
 
 fn line_texts_of(rendered: &RenderedSession) -> Vec<String> {

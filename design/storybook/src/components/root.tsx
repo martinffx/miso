@@ -6,7 +6,6 @@ import type { InterruptSource, UiMsg } from '../realm/types';
 import { useAgentDispatch, useAgentStore } from '../store/agent';
 import { screen } from '../store/screen';
 import { useUiDispatch, useUiStore } from '../store/ui';
-import { Column } from '../tui/column';
 import { FullHeight } from '../tui/viewport';
 import { isArmed } from '../views/footer';
 import { ActivityRow } from './activity';
@@ -14,7 +13,6 @@ import { Composer } from './composer';
 import { ModeLine } from './mode_line';
 import { PermissionPrompt } from './permission_prompt';
 import { StatusBar } from './status_bar';
-import { StreamSection } from './stream_section';
 import { Transcript } from './transcript';
 
 /** PHASE_PERIOD: how often the animation phase advances. */
@@ -29,7 +27,6 @@ export function Root({ initialNote }: { initialNote?: { option: number; text: st
   const dispatchUi = useUiDispatch();
   const awaiting = useUiStore((ui) => ui.awaiting);
   const exit = useUiStore((ui) => ui.exit);
-  const fullscreen = useUiStore((ui) => ui.display_mode === 'Fullscreen');
   const held = useUiStore((ui) => ui.transcript !== 'Latest');
 
   // Derived each render, never stored. The mock has no Subagent's view or permissions panel.
@@ -57,7 +54,7 @@ export function Root({ initialNote }: { initialNote?: { option: number; text: st
   /** `Model::interrupt`. */
   const interrupt = (source: InterruptSource) => {
     // The Composer's `follow_held_view`: Esc on a held view follows and does nothing else.
-    if (source === 'Esc' && fullscreen && held && !current.prompt) {
+    if (source === 'Esc' && held && !current.prompt) {
       dispatchUi({ ReadFrom: 'Latest' });
       return;
     }
@@ -90,7 +87,7 @@ export function Root({ initialNote }: { initialNote?: { option: number; text: st
       dispatchAgent({ SubmitComposer: { submission_id, text: msg.SubmitComposer } });
       dispatchUi({ Awaiting: submission_id });
       dispatchUi({ Exit: null }); // composer_changed disarms
-      if (fullscreen) dispatchUi({ ReadFrom: 'Latest' }); // MessageSent
+      dispatchUi({ ReadFrom: 'Latest' }); // MessageSent
     } else if ('Decide' in msg) {
       const [tool_item_id, decision] = msg.Decide;
       dispatchAgent(scoped({ ToolApproval: { tool_item_id, decision } }));
@@ -110,11 +107,5 @@ export function Root({ initialNote }: { initialNote?: { option: number; text: st
     <ModeLine key="mode" />,
   ];
 
-  if (fullscreen) return <FullHeight fill={<Transcript />}>{footer}</FullHeight>;
-  return (
-    <Column>
-      <StreamSection />
-      {footer}
-    </Column>
-  );
+  return <FullHeight fill={<Transcript />}>{footer}</FullHeight>;
 }

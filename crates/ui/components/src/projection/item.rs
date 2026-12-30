@@ -1,6 +1,6 @@
 use super::block::{
-    AnswerBlock, AssistantBlockStreaming, BadgeRender, CardMarker, ItemCard, ItemKind, LastQueued,
-    LiveOutput, ParagraphBlock, PreBlock, ProjectedAssistantBlock, QueueHint, RenderBlock,
+    AnswerBlock, BadgeRender, CardMarker, ItemCard, ItemKind, LastQueued, LiveOutput,
+    ParagraphBlock, PreBlock, ProjectedAssistantBlock, QueueHint, RenderBlock,
     RenderedContentBlock, RenderedPreLine, RenderedPreLineKind, Repeat, ShellTail, UserBlock,
     UserBlockState, Work,
 };
@@ -16,11 +16,6 @@ use miso_core::types::{
 };
 use std::collections::HashMap;
 use std::sync::Arc;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct AssistantProjectionState {
-    empty_response_before: bool,
-}
 
 impl LastQueued {
     /// The last queued message of `session`, or none. `send_key` names the key that sends queued
@@ -115,13 +110,8 @@ pub(super) fn project_user_blocks(
     for tool in user.tool_items() {
         let card = match tool.kind() {
             ToolKind::Skill => Some(RenderBlock::ItemCard(skill_receipt(tool))),
-            ToolKind::Shell => tool_card_block(
-                tool,
-                CardMarker::User,
-                AssistantProjectionState::default(),
-                live_shell_output,
-            )
-            .map(|projected| projected.block),
+            ToolKind::Shell => tool_card_block(tool, CardMarker::User, live_shell_output)
+                .map(|projected| projected.block),
             _ => None,
         };
         blocks.extend(card.map(|block| (Some(tool.id()), block)));
@@ -238,23 +228,18 @@ pub(super) fn project_assistant_blocks(
     let mut blocks = Vec::new();
     let mut response_start = None;
     let mut response_buffer = String::new();
-    let mut state = AssistantProjectionState::default();
 
     for item in items {
         if let Item::Response(response) = &**item {
-            if response.is_empty() {
-                state.empty_response_before = true;
-            } else {
+            if !response.is_empty() {
                 response_start.get_or_insert(response.id());
                 response.append_text_to(&mut response_buffer);
-                state.empty_response_before = false;
             }
             continue;
         }
         flush_response(&mut blocks, &mut response_start, &mut response_buffer);
         blocks.extend(project_assistant_item_block(
             item,
-            state,
             thinking_tick,
             live_shell_output,
             thought,
@@ -288,13 +273,12 @@ fn flush_response(
                 text: response_text.clone(),
             })],
         }),
-        streaming: AssistantBlockStreaming::Answer { response_text },
+        answer: Some(response_text),
     });
 }
 
 fn project_assistant_item_block(
     item: &Item,
-    state: AssistantProjectionState,
     thinking_tick: usize,
     live_shell_output: &HashMap<miso_core::types::ItemId, LiveOutput>,
     thought: fn(&str) -> String,
@@ -349,20 +333,16 @@ fn project_assistant_item_block(
                     body_in_normal: false,
                     repeat: Repeat::Single,
                 }),
-                streaming: AssistantBlockStreaming::ItemCard {
-                    stable_while_streaming: !state.empty_response_before
-                        && thinking.status() == ReasoningItemStatus::Completed,
-                },
+                answer: None,
             })
         }
-        Item::Tool(tool) => tool_card_block(tool, CardMarker::Item, state, live_shell_output),
+        Item::Tool(tool) => tool_card_block(tool, CardMarker::Item, live_shell_output),
     }
 }
 
 fn tool_card_block(
     tool: &miso_core::types::ToolItem,
     marker: CardMarker,
-    state: AssistantProjectionState,
     live_shell_output: &HashMap<miso_core::types::ItemId, LiveOutput>,
 ) -> Option<ProjectedAssistantBlock> {
     let tool_kind = tool.kind();
@@ -371,13 +351,7 @@ fn tool_card_block(
             item: tool.id(),
             work: Some(Work::Call(tool.status())),
             block: RenderBlock::ItemCard(skill_receipt(tool)),
-            streaming: AssistantBlockStreaming::ItemCard {
-                stable_while_streaming: !state.empty_response_before
-                    && matches!(
-                        tool.status(),
-                        ToolItemStatus::Completed | ToolItemStatus::Failed
-                    ),
-            },
+            answer: None,
         });
     }
     let mut kind = ItemKind::from_tool_name(&tool.name);
@@ -498,13 +472,7 @@ fn tool_card_block(
             body_in_normal: tool_kind == ToolKind::Shell && tool.status() == ToolItemStatus::Failed,
             repeat: Repeat::Single,
         }),
-        streaming: AssistantBlockStreaming::ItemCard {
-            stable_while_streaming: !state.empty_response_before
-                && matches!(
-                    tool.status(),
-                    ToolItemStatus::Completed | ToolItemStatus::Failed
-                ),
-        },
+        answer: None,
     })
 }
 

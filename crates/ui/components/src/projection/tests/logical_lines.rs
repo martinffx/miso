@@ -1,5 +1,5 @@
 //! Fixed output of the wrap, span by span and style by style, so that a change to how lines are
-//! built cannot move a cell in scrollback.
+//! built cannot move a cell.
 
 use super::*;
 use crate::agent_header::final_line;
@@ -480,7 +480,7 @@ _:X[⏺ ]{Some(White) on Some(Blue)}[ general ]_[ Inspect the 日本 parser · f
 }
 
 #[test]
-fn a_streaming_answer_commits_the_rows_its_complete_lines_wrap_to() {
+fn a_streaming_answer_and_the_finished_one_agree_on_the_complete_lines() {
     let complete = "a first paragraph that wraps over several rows\n\n日本語の長い文章です";
     let answer = |status, text: &str| {
         let mut session = Session::default();
@@ -493,8 +493,11 @@ fn a_streaming_answer_commits_the_rows_its_complete_lines_wrap_to() {
     let finished = answer(TurnStatus::Finalized, complete);
 
     for width in 0..=80 {
-        let stable = render_session_lines_with_style(&streaming, &theme(), width);
-        let rows = render_session_lines_with_style(&finished, &theme(), width);
-        assert_eq!(stable.stable_line_count, rows.len(), "width {width}");
+        let streaming = render_session_lines_with_style(&streaming, &theme(), width).to_vec();
+        let finished = render_session_lines_with_style(&finished, &theme(), width).to_vec();
+        assert!(
+            finished.len() <= streaming.len(),
+            "width {width}: {finished:?} {streaming:?}"
+        );
     }
 }

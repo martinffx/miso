@@ -74,18 +74,6 @@ fn the_setting_is_read_at_quit_and_is_off_until_published() {
 }
 
 #[test]
-fn scrollback_mode_ignores_it() {
-    let mut harness = super::harness(DisplayMode::Scrollback, 20);
-    let mut root = Session::new();
-    root.turns_mut_for_test()
-        .push(assistant_turn("answer", TurnStatus::Finalized));
-    harness.root(root);
-    publish_flush(&mut harness, true);
-
-    assert_eq!(printed(&mut harness), Vec::<String>::new());
-}
-
-#[test]
 fn the_root_prints_at_the_width_and_verbosity_of_the_quit() {
     let mut harness = long_root(20);
     publish_flush(&mut harness, true);
@@ -119,7 +107,7 @@ fn the_root_prints_at_the_width_and_verbosity_of_the_quit() {
 
 #[test]
 fn the_root_prints_while_a_subagent_is_viewed() {
-    let mut harness = viewing_a_child(DisplayMode::Fullscreen);
+    let mut harness = viewing_a_child();
     publish_flush(&mut harness, true);
     assert!(harness.frame().contains("child line 40"));
 

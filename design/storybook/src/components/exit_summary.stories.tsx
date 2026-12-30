@@ -3,7 +3,7 @@ import { Line } from '../tui/text';
 import { Viewport } from '../tui/viewport';
 import { header, lines, type Amounts, type SessionUsage } from '../views/exit_summary';
 
-/** What the shell shows after quitting Fullscreen Mode: `app/remote.rs` prints these lines. */
+/** What the shell shows after quitting: `app/remote.rs` prints these lines. */
 const meta: Meta = { title: 'components/Exit Summary' };
 export default meta;
 

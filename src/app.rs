@@ -14,7 +14,6 @@ use miso_core::shell_permissions::PermissionsOverview;
 use miso_core::skills::SkillCatalog;
 use miso_ui::{AtQuit, LoadWarning, Options, StartupSelectionMetadata};
 use miso_ui_store::AgentStore;
-use miso_ui_store::ui::DisplayMode;
 
 /// The UI for a run: the theme, the Agent Catalog the Picker lists and what the banner and panels
 /// show.
@@ -48,11 +47,6 @@ fn selection_metadata(
     StartupSelectionMetadata {
         verbosity: config.verbosity,
         cursor: config.cursor,
-        display_mode: if config.fullscreen {
-            DisplayMode::Fullscreen
-        } else {
-            DisplayMode::Scrollback
-        },
         skills,
         provider_table: config.providers.clone(),
         model_names: model_names.clone(),
@@ -88,7 +82,6 @@ impl MisoUi {
         let mut selection_metadata = self.selection_metadata;
         selection_metadata.recent_models = Some(RecentModels::in_state_dir());
         let catalog = self.catalog;
-        let mode = selection_metadata.display_mode;
         let options = Options {
             theme,
             selection_metadata,
@@ -97,14 +90,14 @@ impl MisoUi {
         };
         tokio::task::spawn_blocking(move || miso_ui::run(agent, options))
             .await
-            .map_err(|error| ui_stopped(&error, mode))?
+            .map_err(|error| ui_stopped(&error))?
     }
 }
 
 /// Why the UI's task did not finish.
-fn ui_stopped(error: &tokio::task::JoinError, mode: DisplayMode) -> io::Error {
-    // Fullscreen Mode has reported the panic itself; the task's error would say it again.
-    if error.is_panic() && mode == DisplayMode::Fullscreen {
+fn ui_stopped(error: &tokio::task::JoinError) -> io::Error {
+    // The panic hook has reported the panic itself; the task's error would say it again.
+    if error.is_panic() {
         io::Error::other("the UI stopped on a panic")
     } else {
         io::Error::other(error.to_string())
@@ -150,11 +143,11 @@ fn shutdown_on_signals(
 const HARD_EXIT_RESTORE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// Leaves at once, after giving the terminal back.
-fn hard_exit(mode: DisplayMode) {
+fn hard_exit() {
     hard_exit_with(
-        move || {
+        || {
             miso_ui::clear_if_herdr();
-            let _ = miso_ui::restore_terminal_modes(mode);
+            let _ = miso_ui::restore_terminal_modes();
         },
         HARD_EXIT_RESTORE_TIMEOUT,
         || std::process::exit(1),

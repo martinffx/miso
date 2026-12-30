@@ -1,4 +1,4 @@
-//! What quitting Fullscreen Mode leaves in the shell: the banner's header, the command that
+//! What quitting leaves in the shell: the banner's header, the command that
 //! reopens the Session and its usage by model, as lines the application prints.
 
 use uuid::Uuid;

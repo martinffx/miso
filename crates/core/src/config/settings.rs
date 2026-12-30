@@ -32,7 +32,6 @@ pub enum SettingKey {
     ReadRoots,
     DecisionModel,
     AutoApproval,
-    Fullscreen,
     Verbosity,
     Cursor,
     CursorBlink,
@@ -116,7 +115,6 @@ impl std::fmt::Display for SettingKey {
             Self::ReadRoots => "permissions.read_roots",
             Self::DecisionModel => "decision_model",
             Self::AutoApproval => "auto_approval",
-            Self::Fullscreen => "fullscreen",
             Self::Verbosity => "verbosity",
             Self::Cursor => "cursor",
             Self::CursorBlink => "cursor_blink",
@@ -139,7 +137,6 @@ impl SettingKey {
                 | Self::ToolLimit(_)
                 | Self::ShellRules
                 | Self::ReadRoots
-                | Self::Fullscreen
                 | Self::Verbosity
                 | Self::SandboxMode
                 | Self::ProjectTrust
@@ -165,7 +162,6 @@ pub enum Setting {
     ReadRoots(Vec<String>),
     DecisionModel(Option<ModelId>),
     AutoApproval(bool),
-    Fullscreen(bool),
     Verbosity(Verbosity),
     Cursor(CursorShape),
     CursorBlink(bool),
@@ -195,7 +191,6 @@ impl Setting {
             Self::ReadRoots(_) => SettingKey::ReadRoots,
             Self::DecisionModel(_) => SettingKey::DecisionModel,
             Self::AutoApproval(_) => SettingKey::AutoApproval,
-            Self::Fullscreen(_) => SettingKey::Fullscreen,
             Self::Verbosity(_) => SettingKey::Verbosity,
             Self::Cursor(_) => SettingKey::Cursor,
             Self::CursorBlink(_) => SettingKey::CursorBlink,
@@ -224,16 +219,13 @@ pub struct SavedDefaults {
     /// Missing means `false`, so a Client still reads the Snapshot of a Daemon built before it.
     #[serde(default)]
     pub auto_approval: bool,
-    /// Missing in an older Daemon's state, which then reads as on.
-    #[serde(default = "default_fullscreen")]
-    pub fullscreen: bool,
     /// Older Daemons omit the starting level.
     #[serde(default)]
     pub verbosity: Verbosity,
     /// Older Daemons omit it.
     #[serde(default)]
     pub cursor: CursorStyle,
-    /// Whether quitting Fullscreen Mode prints the transcript. Missing in an older Daemon's state.
+    /// Whether quitting prints the transcript. Missing in an older Daemon's state.
     #[serde(default)]
     pub flush_on_exit: bool,
     pub sandbox_mode: SandboxMode,
@@ -334,10 +326,6 @@ impl SavedDefaults {
             .get("auto_approval")
             .and_then(toml::Value::as_bool)
             .unwrap_or(false);
-        let fullscreen = table
-            .get("fullscreen")
-            .and_then(toml::Value::as_bool)
-            .unwrap_or_else(default_fullscreen);
         let flush_on_exit = table
             .get("flush_on_exit")
             .and_then(toml::Value::as_bool)
@@ -358,7 +346,6 @@ impl SavedDefaults {
             read_roots: strings("read_roots"),
             decision_model,
             auto_approval,
-            fullscreen,
             verbosity: table
                 .get("verbosity")
                 .and_then(|value| super::read_verbosity(value.clone()).ok())
@@ -380,11 +367,6 @@ impl SavedDefaults {
             disabled_servers: super::mcp::disabled(table.get("mcp")),
         }
     }
-}
-
-/// Whether fullscreen is on when nothing says.
-pub(super) fn default_fullscreen() -> bool {
-    true
 }
 
 /// Whether the cursor blinks when nothing says.
@@ -495,7 +477,6 @@ impl ConfigState {
             read_roots: Vec::new(),
             decision_model: None,
             auto_approval: false,
-            fullscreen: default_fullscreen(),
             verbosity: Verbosity::default(),
             cursor: CursorStyle::default(),
             flush_on_exit: false,
@@ -692,7 +673,6 @@ mod wire_tests {
             Setting::DecisionModel(None),
             Setting::AutoApproval(true),
             Setting::AutoApproval(false),
-            Setting::Fullscreen(true),
             Setting::Verbosity(Verbosity::Verbose),
             Setting::Cursor(CursorShape::Bar),
             Setting::CursorBlink(false),

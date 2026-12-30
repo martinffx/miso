@@ -1,6 +1,6 @@
 # UI
 
-This context defines the language for terminal rendering, session projection, and the distinction between the live viewport and terminal scrollback. This is part of Miso's single language: product-wide terms such as UI, Agent, Session, Turn, and Provider are defined once in the root `CONTEXT.md`.
+This context defines the language for terminal rendering and session projection. This is part of Miso's single language: product-wide terms such as UI, Agent, Session, Turn, and Provider are defined once in the root `CONTEXT.md`.
 
 ## Language
 
@@ -36,7 +36,7 @@ The Store of the drafts the user is writing: for each agent (main and each Subag
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Views share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart) and whether it has a selection or is in Select Mode or Find, how the last copy ended, the display mode, the active Theme Name, what was asked of the pickers (the picker to open, the providers the Model Picker lists models from, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It holds no colours: those are resolved from the Theme Name where they are drawn. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or a View. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Views share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart) and whether it has a selection or is in Select Mode or Find, how the last copy ended, the active Theme Name, what was asked of the pickers (the picker to open, the providers the Model Picker lists models from, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It holds no colours: those are resolved from the Theme Name where they are drawn. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or a View. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -52,7 +52,7 @@ One named part of a Frame that applies one slice of the Replica, or of the repli
 _Avoid_: Effect, reconcile, sync.
 
 **Runtime**:
-What owns the terminal, the Views' application, the Store handles, the Stream Section, the clock and the Frame loop. Each Frame it reads the terminal size and what the Daemon sent since the last Frame, has the Agent Store pin the root Session, runs the Frame Steps, derives the Screen and sets focus, in Scrollback Mode commits the Stream Section to scrollback, and draws through the App View. Apart from the Stream Section it holds no UI state: that lives in the Stores and the Views.
+What owns the terminal, the Views' application, the Store handles, the clock and the Frame loop. Each Frame it reads the terminal size and what the Daemon sent since the last Frame, has the Agent Store pin the root Session, runs the Frame Steps, derives the Screen and sets focus, and draws through the App View. It holds no UI state: that lives in the Stores and the Views.
 _Avoid_: Model, App, controller.
 
 **App View**:
@@ -88,15 +88,11 @@ An exact known `@name` in user-authored text naming an Agent Definition. It does
 _Avoid_: Assignment, UI launch command.
 
 **Fullscreen Mode**:
-The UI fills the terminal's alternate screen and Miso scrolls the Transcript itself. It is how Miso draws unless the user asks for Scrollback Mode.
+The UI fills the terminal's alternate screen and Miso scrolls the Transcript itself. It is how Miso draws, and the only mode.
 _Avoid_: Fullscreen TUI, alternate screen mode.
 
-**Scrollback Mode**:
-The UI is a Viewport at the bottom, and finished lines go to Native Scrollback. The Stream Section and the Committed Line Cursor exist only here. The user opts into it; it is frozen and temporary.
-_Avoid_: Inline mode.
-
 **Transcript**:
-The scrollable view of the Viewed Agent's whole Session Projection at the current Verbosity. Main's starts with the startup banner, a Subagent's with its prompt. Each keeps its own Position and remembers which thoughts and calls the user opened at each Verbosity. In Scrollback Mode only a Subagent's Transcript is shown.
+The scrollable view of the Viewed Agent's whole Session Projection at the current Verbosity. Main's starts with the startup banner, a Subagent's with its prompt. Each keeps its own Position and remembers which thoughts and calls the user opened at each Verbosity.
 _Avoid_: Inspector, Agent Inspector, transcript view.
 
 **Verbosity**:
@@ -145,7 +141,7 @@ The full-width rendered session block used to present a User Turn, each of its m
 _Avoid_: Bubble when the terminal rendering is not box-shaped.
 
 **Queued Hint**:
-The muted line under the last queued message saying how it waits: `Queued`, with the key that sends it now when main can send it, or `Sending…`. It is never copied with the message or written to Native Scrollback.
+The muted line under the last queued message saying how it waits: `Queued`, with the key that sends it now when main can send it, or `Sending…`. It is never copied with the message.
 
 **ItemCard**:
 The header and optional indented body of one durable Item. In normal and verbose, a running shell call's card shows the last three lines of output, the count of earlier lines and a timer. A User Shell Call starts with `>` and shows the same detail at every level. Once it ends it has one header line. If it failed (a non-zero exit, a timeout, a signal or an error), it also shows its last three lines of output, stderr included, or why it could not run.
@@ -162,7 +158,7 @@ Stored common results render without requiring a registered implementation.
 _Avoid_: Tool result, Session output.
 
 **AnswerBlock**:
-The rendered assistant conclusion after any preceding ItemCards: drawn from its Markdown in the Transcript, and as plain prose in Scrollback Mode's Stream Section and Native Scrollback.
+The rendered assistant conclusion after any preceding ItemCards: drawn from its Markdown in the Transcript.
 _Avoid_: Event card, tool output.
 
 **Composer**:
@@ -265,22 +261,6 @@ _Avoid_: Git status, live git state.
 The 1.5 second window after a first press of the cancel key with an empty Composer, on an idle turn or on one whose cancel has not landed yet, during which the Mode Line reads `Press ctrl+c again to exit`, naming the key bound to cancel (Ctrl-C by default; with it unbound the window shows no prompt), and a second press of that key quits. Only the cancel key opens or confirms it, never Esc, and it does not open while a prompt is on screen or a Shell Draft is open. Editing the Composer or submitting closes it; the key bound to cycling the Mode does not.
 _Avoid_: Double-press timer.
 
-**Stream Section**:
-The region of the Viewport that shows the visible tail of the Session Projection.
-_Avoid_: History pane.
-
-**Native Scrollback**:
-The terminal emulator's own retained history outside the live Viewport.
-_Avoid_: Session history.
-
-**Rendered Session Lines**:
-The line-oriented UI rendering of a Session Projection.
-_Avoid_: Turns when referring to terminal output lines.
-
-**Committed Line Cursor**:
-The count of Rendered Session Lines already inserted into Native Scrollback.
-_Avoid_: Turn cursor.
-
 **Content Block**:
 A renderable block of user or assistant content, such as paragraph, code, or preformatted output.
 _Avoid_: Token stream.
@@ -349,12 +329,12 @@ _Avoid_: Persistent settings screen, Agent control.
 
 - Once the Agent has disconnected nothing can answer a submission, so `/quit` exits locally. While it is connected, `/quit` exits the UI as soon as the Agent acknowledges it; the parent process then shuts the Agent down.
 
-- The Agent List sits under the Mode Line, after a blank row: `main` first, then one Agent Row per running Subagent; rows that do not fit collapse into "+N more" and keep the highlighted row shown, or the Viewed Agent's when none is. Identity colors remain consistent across rows, picker, Viewed Agent and scrollback.
+- The Agent List sits under the Mode Line, after a blank row: `main` first, then one Agent Row per running Subagent; rows that do not fit collapse into "+N more" and keep the highlighted row shown, or the Viewed Agent's when none is. Identity colors remain consistent across rows, picker and Viewed Agent.
 - Plain Down from an empty unlocked Composer, with nothing newer to recall, gives the Agent List the keys, with the cursor on the Viewed Agent. While it has them, Up and Down move the cursor along the list (Down on the last row stays), Enter views the highlighted agent, and Enter, Up from main, typing or Esc give the keys back as under List Focus. A highlighted Subagent that finishes keeps its row until the cursor leaves it. In main, Up from the Composer still recalls Composer History, which is root-only. `/agents` reaches finished children.
 - The Composer is shown while viewing a child, drawn as the root's is, with the placeholder `Message @name…` and the child's label in its top border in the child's identity color. A message goes to the Viewed Agent, the draft is the child's own and is kept per agent, and a refused message keeps its text and shows the reason. A prompt or a Modal replaces it as it does over the root.
 - Esc in a child's view, with no Shell Draft open and no prompt shown, returns to the root with its own draft; in Fullscreen Mode a held view takes that Esc first. Ctrl-C clears a draft there first, then stops the Viewed Agent only, and never arms the Exit Confirmation there; a first Esc or Ctrl-C only closes an open Shell Draft.
 - PgUp, or the wheel in Fullscreen Mode, holds the Transcript at the same text through new output and a resize (in a table, the same row). A held view usually follows again as soon as the end comes into view. Opening detail with a click or leaving a held view with Enter in Find keeps it held even when the whole Transcript fits. The Follow Control offers the way back even there. Closing detail at the bottom resumes following. So do Esc, a click on the Follow Control, scrolling down to the end (PgDn or the wheel, even when already there) and sending a message. Once scrolled elsewhere the view is an ordinary held view. A Subagent's view opens at its latest output. Main keeps its place while one is viewed.
-- Ctrl-O switches between quiet and normal when Fullscreen Mode starts in quiet. Otherwise it switches between normal and verbose. In Scrollback Mode quiet reads as normal.
+- Ctrl-O switches between quiet and normal when Fullscreen Mode starts in quiet. Otherwise it switches between normal and verbose.
 - In Fullscreen Mode the wheel and a click reach the Transcript whoever has the keys, a prompt included, but not under a Modal or the permissions panel.
 - A click anywhere on a header marked `▸` opens it. The header stays above the indented detail and shows `▾`. A click on the same header closes it.
 - In quiet, the thinking time and tool count open and close independently. The open tool list shows one header per call, including repeats. Only the closed count lists failures separately. Folding the list preserves each call's open or closed state.
@@ -363,41 +343,34 @@ _Avoid_: Persistent settings screen, Agent control.
 - A following view follows on until Find has a current match or it is scrolled. Choosing or stepping to a match brings it into view and holds the view, and Find never follows once it holds it. Enter ends Find where the view stands: a held view stays held until followed again, and a following one keeps following. Another width, more or less tool detail, or a scroll can take the match out of view until the next step. Find searches the text drawn at the current Verbosity, including opened calls. It skips cut-off text and hidden Markdown. Its query takes the Follow Control's row. A mouse press on the text ends it where it stands, opening it drops a Mouse Selection, and showing another agent or Session ends it. Ctrl-C keeps its meaning there, as does the key that toggles Verbosity. Every other key outside Find does nothing.
 - A Mouse Selection holds the view and never follows: a press that selects nothing leaves a following view following. It ends when its copy succeeds, on any key or paste the Composer gets (Esc does nothing more; Ctrl-C and the rest then act as usual), on a press elsewhere in the Transcript or on the Follow Control, under a Modal, the permissions panel or a prompt that fills the frame, and when another agent or Session is shown. Any other prompt keeps it, and so does a resize unless one of its ends is in a table, which ends it; a failed copy keeps it too.
 - In Fullscreen Mode, Esc on a held view follows again and does nothing else, before it leaves the Agent List or a child's view, closes a Shell Draft or cancels work. A Modal, a Composer Picker, a Pending Prefix and a prompt keep their own Esc; Ctrl-C is not affected.
-- A Subagent that finishes while not viewed leaves the rows; main's Transcript, or Native Scrollback in Scrollback Mode, gets one line with the outcome of each finished Assignment.
-- Keep root updates separate from child projections. Cache root output during inspection and commit it once on return to Native Scrollback.
+- A Subagent that finishes while not viewed leaves the rows; main's Transcript gets one line with the outcome of each finished Assignment.
 - Prompts keep immutable Session ownership. A prompt replaces the Composer and has the keyboard while shown; the Composer keeps its draft and gets the keyboard back when the prompt goes. Queue simultaneous prompts by Waiting Session in the order each first had something waiting; each decision takes effect on its own. A key the prompt does not bind is dropped, never typed into the Composer.
 
 - Retain submitted Composer text and block edits, paste, picker replacement, and duplicate submission until its matching acceptance. Send failure or correlated submission failure preserves text and unlocks editing.
 - Insert session-scoped restored User Item text in original order before any newer draft, separated by blank lines. Deduplicate by Session ID and Turn ID, and buffer restoration while submission acknowledgment is pending. Acknowledge restoration only after insertion; the resulting Composer text is then an ordinary unsaved draft.
 - Ctrl-C clears the draft before it cancels active work; Esc cancels the work and leaves the draft. While a cancel has not landed, a further Ctrl-C opens the Exit Confirmation, so work that never settles cannot keep Miso open.
 - Pending submission and File Reference preparation count as active work for Ctrl-C, and the text they hold is not a draft to clear. Show `Reading files...` during materialization, including preparation continuing after a Provider error.
-- Only Done User Blocks may enter Native Scrollback. An unaccepted User Block closes the stable prefix, so later lines cannot commit ahead of it. User-owned read Tool Items remain hidden.
-- In Scrollback Mode the Viewport grows to fit uncommitted Rendered Session Lines, reserving space for the Composer, Checklist, Activity Row, Status Bar, and Mode Line. At terminal height it follows the newest lines without committing the hidden lines. It shrinks as content commits or is removed, retaining a one-row minimum Stream Section.
 - The Checklist view is local UI state. Resume, clearing, and approval
   start the Focus View; unrelated Session changes preserve it. Neither view edits Todos or changes Composer
   typing, paste, arrow-key, or Esc behavior.
 
 ## Diagram
 
-### UI Rendering Flow in Scrollback Mode
+### UI Rendering Flow
 
 ```mermaid
 flowchart TD
     Session[Session]
     SessionProjection[Session Projection]
-    RenderedLines[Rendered Session Lines]
-    NativeScrollback[Native Scrollback]
-    StreamSection[Stream Section]
+    Transcript[Transcript]
     Composer[Composer]
     Status[Status]
     Viewport[Viewport]
 
     Session --> SessionProjection
-    SessionProjection --> RenderedLines
-    RenderedLines --> NativeScrollback
-    RenderedLines --> StreamSection
+    SessionProjection --> Transcript
+    Transcript --> Viewport
     Composer --> Viewport
-    StreamSection --> Viewport
     Status --> Viewport
 ```
 
@@ -409,8 +382,4 @@ Domain expert: "No. The UI renders a `Session Projection`; the `Agent` owns the 
 
 Developer: "What stays visible after Miso exits?"
 
-Domain expert: "In Scrollback Mode, the committed portion in `Native Scrollback`, not the live `Viewport`. In Fullscreen Mode, the exit summary, under the root's whole Transcript when `flush_on_exit` is on."
-
-Developer: "What is the stream showing?"
-
-Domain expert: "The `Stream Section` shows the visible tail of the `Rendered Session Lines`."
+Domain expert: "The exit summary, under the root's whole Transcript when `flush_on_exit` is on."

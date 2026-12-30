@@ -250,7 +250,7 @@ fn the_wheel_does_nothing_under_a_prompt_that_fills_the_frame() {
 
 #[test]
 fn the_wheel_scrolls_the_viewed_childs_transcript() {
-    let mut harness = viewing_a_child(DisplayMode::Fullscreen);
+    let mut harness = viewing_a_child();
     let latest = harness.frame();
 
     wheel_up(&mut harness, 0);
@@ -263,18 +263,8 @@ fn the_wheel_scrolls_the_viewed_childs_transcript() {
 }
 
 #[test]
-fn scrollback_modes_child_view_takes_no_mouse() {
-    let mut harness = viewing_a_child(DisplayMode::Scrollback);
-    let latest = harness.frame();
-
-    wheel_up(&mut harness, 0);
-
-    assert_eq!(harness.frame(), latest);
-}
-
-#[test]
-fn scrollback_modes_child_view_takes_no_modified_page_key() {
-    let mut harness = viewing_a_child(DisplayMode::Scrollback);
+fn a_child_view_takes_no_modified_page_key() {
+    let mut harness = viewing_a_child();
     let latest = harness.frame();
     let page_up = |harness: &mut UiHarness, modifiers| {
         deliver(

@@ -27,9 +27,9 @@ fn run_restores_terminal_when_initial_view_fails() {
 }
 
 #[test]
-fn restore_terminal_restores_even_when_leaving_inspection_fails() {
+fn restore_terminal_reports_the_terminals_error_and_still_restores() {
     let terminal = FakeTerminal {
-        fail_inspection: true,
+        fail_restore: true,
         ..FakeTerminal::default()
     };
     let mut model = Runtime::new_test(
@@ -39,38 +39,34 @@ fn restore_terminal_restores_even_when_leaving_inspection_fails() {
 
     let error = model.restore_terminal().unwrap_err();
 
-    assert_eq!(error.to_string(), "inspection failed");
+    assert_eq!(error.to_string(), "restore failed");
     assert!(model.terminal.as_ref().unwrap().restored);
 }
 
 #[test]
-fn startup_banner_is_inserted_once_before_first_view() {
-    let terminal = FakeTerminal {
-        last_height: 24,
-        ..FakeTerminal::default()
-    };
+fn startup_banner_is_set_once_before_first_view() {
     let mut model = Runtime::new_test(
-        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(terminal),
+        RuntimeOpts::test(miso_core::config::ThemeName::Default)
+            .with_terminal(FakeTerminal::default()),
     )
     .unwrap();
 
     model.insert_startup_banner_once();
     model.insert_startup_banner_once();
 
-    let terminal = model.terminal.as_ref().unwrap();
-    assert_eq!(terminal.inserted.len(), 1);
-    let inserted = line_texts(&terminal.inserted[0]);
-    assert_eq!(inserted[0], "");
-    assert!(inserted[1].contains(concat!("version: ", env!("CARGO_PKG_VERSION"))));
-    assert!(
-        inserted
-            .iter()
-            .any(|line| line.contains("run unsandboxed with full OS authority"))
-    );
-    assert!(inserted[2].contains("provider: openai_oauth"));
-    assert!(inserted[4].contains("cwd: ."));
-    assert!(inserted[5].contains("theme: default"));
-    assert_eq!(inserted.last().cloned(), Some(String::new()));
+    let banner_row = |model: &mut Runtime<FakeTerminal>| {
+        line_texts(
+            &model
+                .component_mut::<Transcript>(Id::Transcript)
+                .unwrap()
+                .exit_rows(),
+        )[1]
+        .clone()
+    };
+    let once = banner_row(&mut model);
+    assert!(once.contains(concat!("version: ", env!("CARGO_PKG_VERSION"))));
+    // A second call does not replace the banner.
+    assert_eq!(banner_row(&mut model), once);
 }
 
 #[test]
@@ -246,20 +242,13 @@ fn the_exit_header_fits_the_terminal_as_it_is_at_quit() {
 }
 
 #[test]
-fn only_a_banner_printed_to_scrollback_is_fitted_to_the_width() {
+fn the_startup_banner_keeps_the_whole_cwd_and_its_draw_clips_it() {
     let mut harness = UiHarness::new();
     harness.model.selection_metadata.current_working_directory = LONG_CWD.into();
     harness.model.terminal.as_mut().unwrap().width = 70;
     harness.frame();
     let cwd = |harness: &UiHarness| line_texts(&harness.model.startup_banner())[4].clone();
-    let show = |harness: &UiHarness, mode| {
-        let mut ui = harness.model.ui.borrow_mut();
-        ui.dispatch(UiAction::DisplayMode(mode));
-    };
 
-    show(&harness, DisplayMode::Scrollback);
-    assert!(cwd(&harness).ends_with("…/.worktrees/banner"));
-    show(&harness, DisplayMode::Fullscreen);
     assert!(cwd(&harness).ends_with(LONG_CWD));
 }
 

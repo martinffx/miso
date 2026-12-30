@@ -370,7 +370,7 @@ fn a_terminal_with_no_row_for_the_transcript_starts_nothing() {
 
 #[test]
 fn a_viewed_child_selects_too_and_leaving_its_view_ends_it() {
-    let (mut harness, clipboard) = with_clipboard(viewing_a_child(DisplayMode::Fullscreen));
+    let (mut harness, clipboard) = with_clipboard(viewing_a_child());
     start(&mut harness);
     keys(&mut harness, &[Key::Char(' '), Key::End, Key::Enter]);
     assert_eq!(clipboard.copied(), ["child line 40"]);
@@ -397,9 +397,9 @@ fn bind(harness: &mut UiHarness, id: &str, keys: &str) {
         .dispatch(miso_ui_store::ui::UiAction::Keymap(keymap));
 }
 
-/// A fullscreen harness with `id` bound to `keys`.
-fn rebound(mode: DisplayMode, id: &str, keys: &str) -> UiHarness {
-    let mut harness = harness(mode, 20);
+/// A harness with `id` bound to `keys`.
+fn rebound(id: &str, keys: &str) -> UiHarness {
+    let mut harness = super::super::fullscreen(20);
     bind(&mut harness, id, keys);
     let mut root = Session::new();
     root.turns_mut_for_test()
@@ -426,7 +426,7 @@ fn the_select_key_works_while_the_composer_is_locked() {
 
 #[test]
 fn a_rebound_select_key_starts_it_and_the_default_no_longer_does() {
-    let mut harness = rebound(DisplayMode::Fullscreen, "transcript.select", "<leader>v");
+    let mut harness = rebound("transcript.select", "<leader>v");
 
     start(&mut harness);
     assert_eq!(owner(&harness), Keys::Composer);
@@ -434,14 +434,4 @@ fn a_rebound_select_key_starts_it_and_the_default_no_longer_does() {
     pressed(&mut harness, Key::Char('x'), KeyModifiers::CONTROL);
     key(&mut harness, Key::Char('v'));
     assert_eq!(owner(&harness), Keys::Transcript);
-}
-
-#[test]
-fn in_scrollback_mode_the_action_does_nothing_and_its_key_is_not_swallowed() {
-    let mut harness = rebound(DisplayMode::Scrollback, "transcript.select", "s");
-
-    key(&mut harness, Key::Char('s'));
-
-    assert_eq!(owner(&harness), Keys::Composer);
-    assert_eq!(draft(&harness), "s");
 }

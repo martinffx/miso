@@ -6,7 +6,7 @@ use miso_ui_components::transcript::position::Position;
 use miso_ui_store::agent::SubmissionSource;
 use miso_ui_store::composer::DraftKind;
 use miso_ui_store::ui::{
-    DisplayMode, PickerRequest, TranscriptMode, UiAction, transcript_mode, transcript_position,
+    PickerRequest, TranscriptMode, UiAction, transcript_mode, transcript_position,
 };
 use ratatui::style::Modifier;
 use tuirealm::component::{AppComponent, Component};
@@ -159,11 +159,11 @@ impl Viewer {
         self.transcript.on(&key(code));
     }
 
-    /// Enter after a message to the viewed child: it follows the latest output.
+    /// Sending a message follows the latest output again.
     fn follow(&mut self) {
         let to = viewed(&self.ui).expect("a child is viewed");
         send_to(self, to);
-        self.key(Key::Enter);
+        self.ui.borrow_mut().dispatch(UiAction::MessageSent);
     }
 
     /// Pages up until the first row shows.
@@ -218,17 +218,21 @@ fn shows(body: &[String], text: &str) -> bool {
 
 #[test]
 fn end_then_page_up_moves_a_page_even_in_one_wake() {
-    let mut viewer = on_a_long_transcript();
+    let mut viewer = viewer();
+    let child = viewer.list("transcript", 60);
+    viewer.open(child.id());
     viewer.body(20);
     viewer.follow();
     let at_end = viewer.body(20);
-    assert!(shows(&at_end, "transcript line 30"), "{at_end:?}");
+    assert!(shows(&at_end, "transcript line 60"), "{at_end:?}");
 
+    // A page is the view's height less the two rows it keeps in sight; the bottom row is the
+    // follow control.
     viewer.key(Key::PageUp);
     let up_page = viewer.body(20);
     assert_ne!(up_page, at_end);
-    assert!(!shows(&up_page, "transcript line 30"), "{up_page:?}");
-    assert_eq!(up_page[10..], at_end[..at_end.len() - 10]);
+    assert!(!shows(&up_page, "transcript line 60"), "{up_page:?}");
+    assert_eq!(up_page[17..19], at_end[..2]);
 
     // End and PageUp handled before the next draw: still one page from the end.
     viewer.scroll_to_top();
@@ -329,15 +333,15 @@ fn new_output_moves_a_following_view_and_leaves_a_held_view_in_place() {
     assert!(!shows(&held, "later line 1"), "{held:?}");
     viewer.grow(child);
 
-    assert_eq!(viewer.body(12), held);
+    // The held rows stay; only the follow control row learns of the new output.
+    let after = viewer.body(12);
+    assert_eq!(after[..11], held[..11]);
+    assert!(shows(&after, "New activity"), "{after:?}");
 }
 
 #[test]
 fn output_a_held_child_put_out_is_new_activity() {
     let mut viewer = viewer();
-    viewer.ui.borrow_mut().dispatch(UiAction::DisplayMode(
-        miso_ui_store::ui::DisplayMode::Fullscreen,
-    ));
     let child = viewer.list("transcript", 30);
     viewer.open(child.id());
     viewer.body(12);
@@ -451,7 +455,7 @@ fn send_to(viewer: &Viewer, to: uuid::Uuid) {
 }
 
 #[test]
-fn sending_a_message_to_the_viewed_child_follows_its_output_again() {
+fn a_sent_message_follows_the_latest_output_and_enter_alone_does_not() {
     let mut viewer = viewer();
     let child = viewer.list("transcript", 30).id();
     viewer.open(child);
@@ -460,29 +464,13 @@ fn sending_a_message_to_the_viewed_child_follows_its_output_again() {
     let held = viewer.body(12);
     assert!(!shows(&held, "transcript line 30"), "{held:?}");
 
-    // Enter that sent nothing, a blank or refused draft, leaves the view where it is.
+    // Enter alone sends nothing and leaves the view where it is.
     viewer.key(Key::Enter);
     assert_eq!(viewer.body(12), held);
 
-    send_to(&viewer, child);
-    viewer.key(Key::Enter);
+    viewer.ui.borrow_mut().dispatch(UiAction::MessageSent);
     let body = viewer.body(12);
     assert!(shows(&body, "transcript line 30"), "{body:?}");
-}
-
-#[test]
-fn a_message_sent_to_another_agent_does_not_move_the_view() {
-    let mut viewer = viewer();
-    let child = viewer.list("transcript", 30).id();
-    viewer.open(child);
-    viewer.body(12);
-    viewer.key(Key::PageUp);
-    let held = viewer.body(12);
-
-    send_to(&viewer, uuid::Uuid::new_v4());
-    viewer.key(Key::Enter);
-
-    assert_eq!(viewer.body(12), held);
 }
 
 #[test]
@@ -545,13 +533,8 @@ fn a_child_times_its_quiet_thought_but_its_shell_shows_only_output() {
         TurnStatus,
     };
     use miso_ui_store::test_support::{child_with_outcome, publish_child};
-    use miso_ui_store::ui::DisplayMode;
 
     let mut viewer = viewer();
-    viewer
-        .ui
-        .borrow_mut()
-        .dispatch(UiAction::DisplayMode(DisplayMode::Fullscreen));
     let mut child = child_with_outcome(viewer.fixture.live.session(), "general", None);
     let shell = ToolItem::fixture("shell", "{}", ToolItemStatus::Running, None);
     let start = chrono::DateTime::from_timestamp(100, 0).unwrap();
@@ -734,7 +717,11 @@ fn a_change_of_width_keeps_the_same_text_at_the_top_of_a_held_view() {
         viewer.transcript.view(frame, frame.area())
     });
 
-    assert_eq!(narrow[0], held[0]);
+    // The same line is at the top; the narrower terminal wraps it early.
+    assert!(
+        held[0].starts_with(narrow[0].trim_end()),
+        "{narrow:?} {held:?}"
+    );
 }
 
 #[test]
@@ -812,7 +799,7 @@ fn a_held_row_of_a_running_thought_stays_as_it_pulses() {
     }
 }
 
-/// A Fullscreen view of a child that answered with a table, a grid at width 40 and records at 18.
+/// A view of a child that answered with a table, a grid at width 40 and records at 18.
 fn on_a_table() -> Viewer {
     let mut viewer = viewer();
     let mut child = miso_ui_store::test_support::child_with_outcome(
@@ -827,10 +814,6 @@ fn on_a_table() -> Viewer {
         &mut viewer.agent.borrow_mut(),
         child.clone(),
     );
-    viewer
-        .ui
-        .borrow_mut()
-        .dispatch(UiAction::DisplayMode(DisplayMode::Fullscreen));
     viewer.open(child.id());
     viewer
 }

@@ -17,7 +17,7 @@ fn the_verbosity_row_shows_the_saved_level_and_sends_each_choice() {
         let mut rig = rig(Some(state(|state| {
             saved(state, |saved| saved.verbosity = Verbosity::Verbose)
         })));
-        down(&mut rig, 5);
+        down(&mut rig, 4);
         let screen = tap_narrow(&mut rig, Key::Down);
         assert!(shows(&screen, "verbosity: verbose"), "{screen:?}");
         assert!(shows(&screen, RESTART), "{screen:?}");
@@ -39,7 +39,7 @@ fn the_verbosity_row_shows_the_saved_level_and_sends_each_choice() {
 #[test]
 fn a_failed_verbosity_save_keeps_focus_on_the_general_row() {
     let mut rig = rig(Some(state(|_| {})));
-    down(&mut rig, 6);
+    down(&mut rig, 5);
     rig.tap(Key::Enter);
     rig.tap(Key::Down);
     rig.tap(Key::Enter);

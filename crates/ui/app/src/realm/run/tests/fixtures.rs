@@ -233,19 +233,6 @@ pub(super) fn show_verbose(model: &mut Runtime<FakeTerminal>) {
         ));
 }
 
-pub(super) fn scrollback_model(width: u16) -> Runtime<FakeTerminal> {
-    let terminal = FakeTerminal {
-        width,
-        last_height: 24,
-        screen_height: Some(24),
-        ..FakeTerminal::default()
-    };
-    Runtime::new_test(
-        RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(terminal),
-    )
-    .unwrap()
-}
-
 pub(super) fn assert_once_in_order(history: &str, needles: &[&str]) {
     let mut previous = 0;
     for needle in needles {

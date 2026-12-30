@@ -26,7 +26,6 @@ mod permissions;
 pub mod projection;
 mod scroll_list;
 mod status_bar;
-mod stream_section;
 pub mod text;
 pub mod theme;
 pub mod thinking_indicator;
@@ -50,5 +49,4 @@ pub use permissions::{
 };
 pub use scroll_list::ScrollList;
 pub use status_bar::StatusBarProps;
-pub use stream_section::StreamProps;
 pub use tool_progress::tool_progress_output;

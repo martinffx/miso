@@ -46,7 +46,6 @@ fn running_agent_is_visible_while_root_idle() {
     clock.advance(Duration::from_millis(250));
     model.draw();
     assert_eq!(model.phase(), before + 2);
-    assert!(model.terminal.as_ref().unwrap().inserted.is_empty());
     // `main` leads the list; the child's name carries its identity colour.
     let automatic = agent_viewport_lines(&mut model, 80, 10)[1].spans[1]
         .style
@@ -117,8 +116,12 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     root.turns_mut_for_test()
         .push(assistant_turn("Root accumulated", TurnStatus::Finalized));
     harness.root(root);
-    harness.frame();
-    assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
+    let while_viewing = harness.frame();
+    assert!(while_viewing.contains("Child only"), "{while_viewing}");
+    assert!(
+        !while_viewing.contains("Root accumulated"),
+        "{while_viewing}"
+    );
 
     harness.key_with_modifiers(Key::Char('c'), KeyModifiers::CONTROL);
     assert_eq!(harness.requests(), vec![(child_id, child_cancel)]);
@@ -126,27 +129,7 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     harness.key(Key::Esc);
     harness.frame();
     let after_close = harness.frame();
-    let history = harness
-        .model
-        .terminal
-        .as_ref()
-        .unwrap()
-        .inserted
-        .iter()
-        .flatten()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert_eq!(history.matches("Root accumulated").count(), 1);
-    assert!(!history.contains("Child"));
+    assert!(harness.model.screen().viewed().is_none());
+    assert!(after_close.contains("Root accumulated"), "{after_close}");
     assert!(!after_close.contains("Message @"));
-    assert_eq!(
-        harness
-            .model
-            .terminal
-            .as_ref()
-            .unwrap()
-            .inspection_transitions,
-        [true, false]
-    );
 }

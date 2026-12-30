@@ -2,13 +2,9 @@ use super::*;
 use crate::realm::herdr_status::ProgramStatus;
 
 pub(super) struct FakeTerminal {
-    pub(super) inserted: Vec<Vec<Line<'static>>>,
-    pub(super) inspection: bool,
     pub(super) draws: usize,
-    pub(super) inspection_transitions: Vec<bool>,
     pub(super) fail_draw: bool,
-    pub(super) fail_insert: bool,
-    pub(super) fail_inspection: bool,
+    pub(super) fail_restore: bool,
     pub(super) restored: bool,
     pub(super) statuses: Vec<ProgramStatus>,
     pub(super) clipboard: Vec<String>,
@@ -25,13 +21,9 @@ pub(super) struct FakeTerminal {
 impl Default for FakeTerminal {
     fn default() -> Self {
         Self {
-            inserted: Vec::new(),
-            inspection: false,
             draws: 0,
-            inspection_transitions: Vec::new(),
             fail_draw: false,
-            fail_insert: false,
-            fail_inspection: false,
+            fail_restore: false,
             restored: false,
             statuses: Vec::new(),
             clipboard: Vec::new(),
@@ -86,29 +78,6 @@ impl MisoTerminal for FakeTerminal {
         Ok((self.width, self.screen_height.unwrap_or(self.last_height)))
     }
 
-    fn set_inspection(&mut self, active: bool) -> io::Result<()> {
-        if self.fail_inspection {
-            return Err(io::Error::other("inspection failed"));
-        }
-        if self.inspection != active {
-            self.inspection_transitions.push(active);
-        }
-        self.inspection = active;
-        Ok(())
-    }
-
-    fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
-        assert!(
-            !self.inspection,
-            "root history inserted into alternate screen"
-        );
-        if self.fail_insert {
-            return Err(io::Error::other("insert failed"));
-        }
-        self.inserted.push(lines);
-        Ok(())
-    }
-
     fn report_status(&mut self, status: ProgramStatus) -> io::Result<()> {
         self.statuses.push(status);
         Ok(())
@@ -121,6 +90,9 @@ impl MisoTerminal for FakeTerminal {
 
     fn restore(&mut self) -> io::Result<()> {
         self.restored = true;
+        if self.fail_restore {
+            return Err(io::Error::other("restore failed"));
+        }
         Ok(())
     }
 }
@@ -129,7 +101,6 @@ impl MisoTerminal for FakeTerminal {
 /// is actually invoked in tests.
 pub(super) struct TestBackendTerminal {
     pub(super) terminal: ratatui::Terminal<ratatui::backend::TestBackend>,
-    pub(super) inserted: Vec<Vec<Line<'static>>>,
     pub(super) last_height: u16,
 }
 
@@ -139,7 +110,6 @@ impl TestBackendTerminal {
         let terminal = ratatui::Terminal::new(backend).expect("TestBackend never fails");
         Self {
             terminal,
-            inserted: Vec::new(),
             last_height: height,
         }
     }
@@ -167,11 +137,6 @@ impl MisoTerminal for TestBackendTerminal {
     fn size(&self) -> io::Result<(u16, u16)> {
         let size = self.terminal.size().expect("TestBackend never fails");
         Ok((size.width, size.height))
-    }
-
-    fn insert_history(&mut self, lines: Vec<Line<'static>>) -> io::Result<()> {
-        self.inserted.push(lines);
-        Ok(())
     }
 
     fn restore(&mut self) -> io::Result<()> {

@@ -153,7 +153,7 @@ mod tests {
             .collect()
     }
 
-    /// The root's lines as the Stream Section plans them.
+    /// The root's lines as the block renderer draws them.
     fn planned(session: &Session, verbosity: Verbosity, clock_secs: Option<i64>) -> Vec<String> {
         let theme = UiTheme::default();
         rendered_text(&render_session_cached(

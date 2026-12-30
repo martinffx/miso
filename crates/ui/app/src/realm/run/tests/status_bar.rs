@@ -133,18 +133,12 @@ fn a_new_root_takes_effect_once_and_frames_over_an_unchanged_root_repeat_nothing
             .push(assistant_turn("first answer", TurnStatus::Finalized))
     });
     spaced_tick(&mut model, &clock);
-    let history = inserted_text(&model);
-    assert_eq!(history.matches("first answer").count(), 1, "{history}");
     let frame = frame_text(&mut model);
+    assert_eq!(frame.matches("first answer").count(), 1, "{frame}");
 
     for _ in 0..3 {
         spaced_tick(&mut model, &clock);
     }
-    assert_eq!(
-        inserted_text(&model),
-        history,
-        "an unchanged root commits nothing again"
-    );
     assert_eq!(
         frame_text(&mut model),
         frame,
@@ -164,9 +158,9 @@ fn a_new_root_takes_effect_once_and_frames_over_an_unchanged_root_repeat_nothing
     });
     spaced_tick(&mut model, &clock);
     spaced_tick(&mut model, &clock);
-    let history = inserted_text(&model);
-    assert_eq!(history.matches("first answer").count(), 1, "{history}");
-    assert_eq!(history.matches("second answer").count(), 1, "{history}");
+    let frame = frame_text(&mut model);
+    assert_eq!(frame.matches("first answer").count(), 1, "{frame}");
+    assert_eq!(frame.matches("second answer").count(), 1, "{frame}");
     assert_eq!(model.composer_text(), "draft");
     assert!(rx.try_recv().is_err());
 }

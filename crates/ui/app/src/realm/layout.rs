@@ -6,17 +6,15 @@
 
 use ratatui::layout::{Constraint, Direction, Rect};
 
-use miso_ui_store::ui::DisplayMode;
 use miso_ui_views::ACTIVITY_HEIGHT;
 
-/// Rows the stream keeps at least, however little room there is.
-pub(super) const MIN_STREAM_HEIGHT: u16 = 1;
+/// Rows the Transcript keeps at least: its Follow Control row.
+pub(super) const MIN_TRANSCRIPT_HEIGHT: u16 = 1;
 /// Most rows a prompt may take above the composer.
 pub(super) const PROMPT_MAX_HEIGHT: u16 = 28;
 /// Fewest rows a prompt needs to be usable above the composer: borders, a banner, the footer, a
 /// few options and a few rows of the call. Below this it takes the whole frame.
 pub(super) const PROMPT_MIN_ROWS: u16 = 12;
-pub(super) const STREAM_COMPOSER_GAP_HEIGHT: u16 = 1;
 pub(super) const STATUS_HEIGHT: u16 = 1;
 const MODE_LINE_HEIGHT: u16 = 1;
 const COMPOSER_BORDER_HEIGHT: u16 = 2;
@@ -35,10 +33,8 @@ pub(super) struct PickerFooter {
 /// What the layout needs to know, as plain values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct LayoutInputs {
-    pub display_mode: DisplayMode,
     pub terminal_height: u16,
     pub composer_lines: u16,
-    pub stream_lines: u16,
     /// Rows the Activity Row wants with its blank one, 0 while hidden. Those past [`ACTIVITY_HEIGHT`]
     /// come from what the prompt and the Agent Rows leave, before the MCP status.
     pub activity_rows: u16,
@@ -46,7 +42,7 @@ pub(super) struct LayoutInputs {
     /// Rows the Checklist wants.
     pub todo_rows: u16,
     /// Rows the MCP status wants; they give way to a prompt and the Agent Rows, and always leave
-    /// the stream its minimum row.
+    /// the Transcript its minimum row.
     pub mcp_rows: u16,
     /// Rows the prompt on screen wants; a prompt on screen hides the Composer. `None` with none.
     pub prompt_rows: Option<u16>,
@@ -56,10 +52,8 @@ pub(super) struct LayoutInputs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Layout {
     pub viewport_height: u16,
-    /// Main's Transcript and its follow control, 0 in Scrollback Mode.
+    /// Main's Transcript and its Follow Control.
     pub transcript_height: u16,
-    pub stream_height: u16,
-    pub stream_composer_gap_height: u16,
     pub activity_height: u16,
     pub todo_height: u16,
     pub mcp_height: u16,
@@ -73,9 +67,7 @@ pub(super) struct Layout {
 /// Where each band sits in a frame area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Areas {
-    /// Empty in Fullscreen Mode, which has no Stream Section.
-    pub stream: Rect,
-    /// Main's Transcript and its follow control, empty in Scrollback Mode.
+    /// Main's Transcript and its Follow Control.
     pub transcript: Rect,
     pub activity: Rect,
     pub todos: Rect,
@@ -89,18 +81,19 @@ pub(super) struct Areas {
 
 /// Measures the frame in two passes. The first sizes everything but the prompt and the Agent
 /// Rows; the prompt then takes what it needs above the composer, up to a cap, and always leaves
-/// the stream its minimum. `rows_for` is given the rows the Agent Rows may take (at most
-/// [`AGENT_ROWS_MAX`], and never the stream's minimum row) and returns the rows they want. Rows
-/// come last, so they shrink to nothing before the Status Bar or the Mode Line, which the first
-/// pass has already kept. The MCP status comes after the Agent Rows and shrinks first of all. The
-/// second pass sizes the rest in what remains.
+/// the Transcript its minimum. `rows_for` is given the rows the Agent Rows may take (at most
+/// [`AGENT_ROWS_MAX`], and never the Transcript's minimum row) and returns the rows they want.
+/// Rows come last, so they shrink to nothing before the Status Bar or the Mode Line, which the
+/// first pass has already kept. The MCP status comes after the Agent Rows and shrinks first of
+/// all. The second pass sizes the rest in what remains, and [`Layout::fill`] gives the Transcript
+/// what the frame leaves.
 pub(super) fn measure(inputs: LayoutInputs, rows_for: impl FnOnce(u16) -> u16) -> Layout {
     let base = pass(&inputs, inputs.terminal_height);
     let available = inputs.terminal_height.saturating_sub(
         base.composer_height
             + base.status_height
             + base.mode_line_height
-            + base.stream_composer_gap_height
+            + gap_rows(&base)
             + base.activity_height
             + base.todo_height,
     );
@@ -111,7 +104,7 @@ pub(super) fn measure(inputs: LayoutInputs, rows_for: impl FnOnce(u16) -> u16) -
     );
     let spare = available
         .saturating_sub(prompt_height + agents_height)
-        .saturating_sub(MIN_STREAM_HEIGHT);
+        .saturating_sub(MIN_TRANSCRIPT_HEIGHT);
     let activity_extra = activity_extra(inputs.activity_rows, spare);
     let mcp_height = inputs.mcp_rows.min(spare - activity_extra);
     let mut layout = pass(
@@ -124,27 +117,16 @@ pub(super) fn measure(inputs: LayoutInputs, rows_for: impl FnOnce(u16) -> u16) -
     layout.agents_height = agents_height;
     layout.prompt_height = prompt_height;
     layout.mcp_height = mcp_height;
-    layout.viewport_height = layout
-        .viewport_height
-        .saturating_add(agents_height)
-        .saturating_add(prompt_height)
-        .saturating_add(mcp_height)
-        .saturating_add(activity_extra)
-        .min(inputs.terminal_height);
-    if inputs.display_mode == DisplayMode::Fullscreen {
-        layout.fill(inputs.terminal_height);
-    }
+    layout.fill(inputs.terminal_height);
     layout
 }
 
 impl Layout {
-    /// Fullscreen Mode takes all `height` rows. The Composer and a prompt keep theirs first, then
-    /// the follow control its row; the other bands keep what is left in turn, and the Transcript,
-    /// in the place of the stream and its gap, has the rest.
+    /// Takes all `height` rows. The Composer and a prompt keep theirs first, then the Follow
+    /// Control its row; the other bands keep what is left in turn, and the Transcript has the
+    /// rest of the frame.
     fn fill(&mut self, height: u16) {
-        self.stream_height = 0;
-        self.stream_composer_gap_height = 0;
-        self.transcript_height = STREAM_COMPOSER_GAP_HEIGHT;
+        self.transcript_height = MIN_TRANSCRIPT_HEIGHT;
         let mut spare = height;
         for band in [
             &mut self.composer_height,
@@ -169,10 +151,7 @@ impl Layout {
         let chunks = ratatui::layout::Layout::default()
             .direction(Direction::Vertical)
             .constraints([
-                // One constraint, as one of the two is always 0: another, even of 0 rows,
-                // changes which bands give way when they do not all fit.
-                Constraint::Length(self.transcript_height + self.stream_height),
-                Constraint::Length(self.stream_composer_gap_height),
+                Constraint::Length(self.transcript_height),
                 Constraint::Length(self.todo_height),
                 Constraint::Length(self.activity_height),
                 Constraint::Length(self.mcp_height),
@@ -184,22 +163,16 @@ impl Layout {
             ])
             .split(area);
 
-        let (stream, transcript) = if self.transcript_height > 0 {
-            (Rect::default(), chunks[0])
-        } else {
-            (chunks[0], Rect::default())
-        };
         Areas {
-            stream,
-            transcript,
-            todos: chunks[2],
-            activity: chunks[3],
-            mcp: chunks[4],
-            prompt: chunks[5],
-            composer: chunks[6],
-            status: chunks[7],
-            mode_line: chunks[8],
-            agents: below_gap(chunks[9]),
+            transcript: chunks[0],
+            todos: chunks[1],
+            activity: chunks[2],
+            mcp: chunks[3],
+            prompt: chunks[4],
+            composer: chunks[5],
+            status: chunks[6],
+            mode_line: chunks[7],
+            agents: below_gap(chunks[8]),
         }
     }
 }
@@ -245,13 +218,13 @@ pub(super) fn subagent_footer(
 ) -> SubagentFooter {
     let composer_reserve = composer_lines.map_or(0, |_| MIN_COMPOSER_HEIGHT);
     let activity = if activity_rows > 0
-        && terminal_height >= MIN_STREAM_HEIGHT + ACTIVITY_HEIGHT + composer_reserve
+        && terminal_height >= MIN_TRANSCRIPT_HEIGHT + ACTIVITY_HEIGHT + composer_reserve
     {
         ACTIVITY_HEIGHT
     } else {
         0
     };
-    let above = MIN_STREAM_HEIGHT + activity;
+    let above = MIN_TRANSCRIPT_HEIGHT + activity;
     let (status, mode_line) = footer_rows_in(terminal_height, above + composer_reserve, picker);
     let composer = composer_lines.map_or(0, |lines| {
         composer_height(lines, terminal_height, above, status, mode_line)
@@ -259,7 +232,7 @@ pub(super) fn subagent_footer(
     let available = terminal_height.saturating_sub(activity + composer + status + mode_line);
     let prompt = prompt_band(prompt_rows, available);
     let agents = agents_band(agents_cap(available.saturating_sub(prompt)), rows_for);
-    let spare = available.saturating_sub(prompt + agents + MIN_STREAM_HEIGHT);
+    let spare = available.saturating_sub(prompt + agents + MIN_TRANSCRIPT_HEIGHT);
     let activity = if activity > 0 {
         activity + activity_extra(activity_rows, spare)
     } else {
@@ -309,26 +282,37 @@ pub(super) fn subagent_areas(area: Rect, footer: SubagentFooter) -> SubagentArea
     }
 }
 
+/// The rows a pass's bands keep besides the Transcript's own: the Follow Control's row, unless a
+/// visible Activity Row's blank top row already stands it off the Composer with no Checklist
+/// between them.
+fn gap_rows(layout: &Layout) -> u16 {
+    if layout.activity_height > 0 && layout.todo_height == 0 {
+        0
+    } else {
+        MIN_TRANSCRIPT_HEIGHT
+    }
+}
+
 /// The rows past [`ACTIVITY_HEIGHT`] that a long message in the Activity Row gets of the `spare`.
 fn activity_extra(wanted: u16, spare: u16) -> u16 {
     wanted.saturating_sub(ACTIVITY_HEIGHT).min(spare)
 }
 
-/// The prompt band: the rows it wants, up to its cap, leaving the stream's minimum row of the
-/// `available` rows. It is sized before the Agent Rows.
+/// The prompt band: the rows it wants, up to its cap, leaving the Transcript its minimum row of
+/// the `available` rows. It is sized before the Agent Rows.
 fn prompt_band(wanted: u16, available: u16) -> u16 {
     wanted
         .min(PROMPT_MAX_HEIGHT)
-        .min(available.saturating_sub(MIN_STREAM_HEIGHT))
+        .min(available.saturating_sub(MIN_TRANSCRIPT_HEIGHT))
 }
 
 /// Most rows of the Agent List: `main` and five Subagents. More scroll within them.
 pub(super) const AGENT_ROWS_MAX: u16 = 6;
 
 /// Most rows the Agent Rows' band may take: [`AGENT_ROWS_MAX`] and the blank row above them, and
-/// never the stream's minimum row of the `spare` rows left once everything else is sized.
+/// never the Transcript's minimum row of the `spare` rows left once everything else is sized.
 fn agents_cap(spare: u16) -> u16 {
-    (AGENT_ROWS_MAX + 1).min(spare.saturating_sub(MIN_STREAM_HEIGHT))
+    (AGENT_ROWS_MAX + 1).min(spare.saturating_sub(MIN_TRANSCRIPT_HEIGHT))
 }
 
 /// The Agent Rows band within `cap`: a blank row above the rows, or nothing when there are none.
@@ -349,15 +333,15 @@ fn below_gap(band: Rect) -> Rect {
     }
 }
 
-/// Rows that must stay free for the stream, its gap and the Activity Row; the Composer's own
-/// minimum is reserved on top unless the Composer is hidden.
+/// Rows that must stay free for the Transcript, its Follow Control and the Activity Row; the
+/// Composer's own minimum is reserved on top unless the Composer is hidden.
 fn rows_above_composer(activity_visible: bool) -> u16 {
-    // A visible Activity Row's blank top row stands in for the gap.
-    MIN_STREAM_HEIGHT
+    // A visible Activity Row's blank top row stands in for the Follow Control's.
+    MIN_TRANSCRIPT_HEIGHT
         + if activity_visible {
             ACTIVITY_HEIGHT
         } else {
-            STREAM_COMPOSER_GAP_HEIGHT
+            MIN_TRANSCRIPT_HEIGHT
         }
 }
 
@@ -454,7 +438,7 @@ fn pass(inputs: &LayoutInputs, terminal_height: u16) -> Layout {
             mode_line_height,
         )
     };
-    let reserved_height = STREAM_COMPOSER_GAP_HEIGHT
+    let reserved_height = MIN_TRANSCRIPT_HEIGHT
         + activity_height
         + status_height
         + mode_line_height
@@ -462,34 +446,10 @@ fn pass(inputs: &LayoutInputs, terminal_height: u16) -> Layout {
     // The Composer takes priority: long drafts may intentionally hide the checklist entirely.
     let todo_height = inputs
         .todo_rows
-        .min(terminal_height.saturating_sub(reserved_height + MIN_STREAM_HEIGHT));
-    // The Activity Row's own blank row stands it off the stream, so the gap is only needed
-    // when a Checklist sits between them or the row is hidden.
-    let stream_composer_gap_height = if activity_height > 0 && todo_height == 0 {
-        0
-    } else {
-        STREAM_COMPOSER_GAP_HEIGHT
-    };
-    let reserved_height =
-        reserved_height - STREAM_COMPOSER_GAP_HEIGHT + stream_composer_gap_height + todo_height;
-    let desired_stream_height = inputs.stream_lines.max(MIN_STREAM_HEIGHT);
-    let viewport_height = reserved_height
-        .saturating_add(desired_stream_height)
-        .min(terminal_height);
-    let stream_height = viewport_height
-        .saturating_sub(status_height)
-        .saturating_sub(mode_line_height)
-        .saturating_sub(stream_composer_gap_height)
-        .saturating_sub(activity_height)
-        .saturating_sub(todo_height)
-        .saturating_sub(composer_height)
-        .max(MIN_STREAM_HEIGHT.min(viewport_height));
-
+        .min(terminal_height.saturating_sub(reserved_height + MIN_TRANSCRIPT_HEIGHT));
     Layout {
-        viewport_height,
+        viewport_height: terminal_height,
         transcript_height: 0,
-        stream_height,
-        stream_composer_gap_height,
         activity_height,
         todo_height,
         agents_height: 0,
