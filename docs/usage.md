@@ -101,17 +101,35 @@ prompt, picker, permissions panel or unfinished key sequence open, Esc returns t
 latest output and does nothing else. Ctrl+C is not affected. Otherwise:
 
 1. While an approval or question [prompt](#approval-prompts) is on screen,
-   either one acts on it.
-2. Otherwise, while the assistant is working, either one cancels the turn
-   (`interrupted` appears). If the model has not started replying, no turn
-   starts: the messages you sent, and any queued behind them, return to the
-   Composer above your draft, and nothing is sent with your next message. A
-   `!` shell command you ran stays in the history. If the call was delivering a
-   Subagent's result, the result is kept and goes with your next message;
-   nothing is sent before that.
-3. Otherwise, if the Composer has a draft, either one clears it.
-4. Otherwise Ctrl+C asks you to press it again within 1.5 seconds to exit. Esc
+   either one acts on it. Only main's approval can reach the exit, and only while
+   a cancel it sent has not landed: Ctrl+C cancels the turn once, the next Ctrl+C
+   asks to exit without clearing your draft, and a further Ctrl+C within 1.5
+   seconds quits. Esc cancels again and resets that sequence, so Esc then Ctrl+C
+   cancels instead of asking to exit. A Subagent's approval and a question never
+   ask to exit.
+2. While you are writing a `!` shell command (below), either one closes it first
+   and keeps the text as an ordinary draft; the next press acts as below. Not
+   while its submission waits for an answer: that is work like any other.
+3. In a Subagent's view, Esc returns to main and leaves that Subagent's draft;
+   Ctrl+C clears that draft in one press and stops the Subagent in the next.
+   Neither touches main's work, and Ctrl+C never asks to exit there.
+4. Otherwise on main, while the assistant is working, Esc cancels the work and
+   leaves the draft, while Ctrl+C clears a non-empty draft in one press and
+   cancels the work in the next. Only the text a submission still holds is not a
+   draft to clear. Cancelling the turn shows `interrupted`. If the model has not
+   started replying, no turn starts: the messages you sent, and any queued
+   behind them, return to the Composer above your draft, and nothing is sent
+   with your next message. A `!` shell command you ran stays in the history. If
+   the call was delivering a Subagent's result, the result is kept and goes
+   with your next message; nothing is sent before that.
+5. Otherwise, if the Composer has a draft, either one clears it.
+6. Otherwise Ctrl+C asks you to press it again within 1.5 seconds to exit. Esc
    does nothing.
+
+On main, with no prompt on screen, once Ctrl+C has sent a cancel that has not
+landed, another Ctrl+C clears a draft as usual and with nothing to clear it
+asks to exit rather than cancel again, so work that never settles cannot keep
+Miso open. Esc cancels again.
 
 ### Keybindings
 
@@ -217,7 +235,9 @@ as `!git status`. It runs as in your own shell: outside the [sandbox](#the-shell
 with Miso's full environment and your permissions, with no prompt, in any Mode and any
 folder. A finished command is one line, `> shell(git status)`; a failed one (non-zero
 exit, timeout or error) also shows the last three lines of its output. The model is sent
-the command and its output, and answers it unless you cancelled it.
+the command and its output, and answers it unless you cancelled it. While you write one
+the Mode Line reads `! shell command (esc to exit)`: the first Esc or Ctrl+C closes it,
+keeping the text as an ordinary draft (see [Ctrl+C and Esc](#ctrlc-and-esc)).
 
 **History.** Up on the first line recalls older submissions and Down on the last
 line moves back toward newer ones; going past the newest restores your draft.
@@ -865,7 +885,7 @@ You can also open `/agents` to choose any child, including finished ones.
 | Esc (viewing a child) | Back to the root |
 | PageUp/PageDown | Scroll the child's transcript; reaching the bottom follows new output again |
 | Enter (in `/agents`) | View the selected child |
-| Ctrl+C (while viewing) | Stop that child |
+| Ctrl+C (while viewing) | Stop that child (clears its draft first, and never exits) |
 
 A prompt takes the keys from the list while it is shown, and the list has them back
 once it is answered. When the list hides, because the last running child finished,
@@ -1485,9 +1505,11 @@ token limit, but look the same to Miso: it keeps waiting until you stop it.
 
 While a call waits, the line above the Composer, or a running child's row, reads
 `rate limited · retrying in 12s` or `provider overloaded · retrying in 4s`. On
-main, Esc stops it, and so does Ctrl+C once the Composer is empty. Ctrl+C stops a
-child you are viewing in the same way. An Auto Approval review waits too, and its
-tool row keeps reading `reviewing…`. `miso acp` shows nothing while it waits.
+main, Esc stops it and leaves a draft alone. Ctrl+C stops it too, once there is
+nothing to clear: a draft or an open `!` shell command costs it a press of its
+own. In a child's view, Esc returns to main and Ctrl+C stops that child the same
+way. An Auto Approval review waits too, and its tool row keeps reading
+`reviewing…`. `miso acp` shows nothing while it waits.
 
 This covers `openai`, `openrouter` and configured providers. Claude Code does its
 own retrying for `claude-agent`. An error in a reply that has already started is
