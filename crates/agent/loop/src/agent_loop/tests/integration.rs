@@ -8,6 +8,7 @@ mod materialization;
 mod persistence;
 mod piped_text;
 mod plan_review;
+mod provider_pause;
 mod questions;
 mod settings;
 mod shell_progress;

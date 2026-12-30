@@ -4,9 +4,9 @@ use super::{AgentError, send_error};
 use futures::StreamExt;
 use miso_core::config::{ModelId, ToolLimits};
 use miso_core::model_catalog::{ModelCatalog, ModelInfo};
-use miso_core::provider::types::{ProviderError, ProviderEvent, ProviderUsage};
+use miso_core::provider::types::{ProviderError, ProviderEvent, ProviderPause, ProviderUsage};
 use miso_core::types::event::SessionDraft;
-use miso_core::types::{CallCost, CallUsage, ContextFill, InterruptCause};
+use miso_core::types::{CallCost, CallUsage, ContextFill, InterruptCause, LiveChange};
 use miso_core::types::{ItemId, Session};
 use miso_session::LiveSession;
 use miso_tools::{ToolInvocation, ToolRegistry};
@@ -284,6 +284,13 @@ impl ProviderCall {
     }
 }
 
+/// Publishes the Provider Pause the call is waiting out, or that it is over.
+pub(super) fn publish_pause(live: &mut LiveSession, pause: Option<ProviderPause>) {
+    if live.session().live().provider_pause() != pause {
+        live.change(|draft| draft.emit(LiveChange::ProviderPause(pause)));
+    }
+}
+
 /// Apply `maybe_event` to the Session. The second value is true when the
 /// stream is over.
 fn apply_event(
@@ -294,6 +301,12 @@ fn apply_event(
     model: &ModelId,
     drain_plans: impl FnOnce(&mut LiveSession, &mut ToolCallAssembly) -> Result<(), AgentError>,
 ) -> Result<(CallOutcome, bool), AgentError> {
+    // Any event but another pause, and the stream ending, means the wait is over.
+    let pause = match &maybe_event {
+        Some(ProviderEvent::Paused(pause)) => Some(*pause),
+        _ => None,
+    };
+    publish_pause(live, pause);
     if live.session().has_submitting_child_results()
         && matches!(
             &maybe_event,

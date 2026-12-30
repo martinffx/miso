@@ -279,7 +279,8 @@ impl Replicas {
             | LiveChange::PreparationFailed { .. }
             | LiveChange::Mcp(_)
             | LiveChange::ProjectServers(_)
-            | LiveChange::TurnOutput(_) => false,
+            | LiveChange::TurnOutput(_)
+            | LiveChange::ProviderPause(_) => false,
         }
     }
 }

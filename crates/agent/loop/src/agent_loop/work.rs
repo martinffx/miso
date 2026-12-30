@@ -741,6 +741,8 @@ impl Work {
         live: &mut LiveSession,
         at: StopPoint,
     ) -> Result<(), AgentError> {
+        // Read before the revert: a Delegated Result delivery the model has not answered.
+        let delivering = live.session().has_submitting_child_results();
         live.change(|draft| draft.apply_certain_decider(Session::revert_child_results));
         self.shell_answer_due = false;
         self.deferred_interrupt = false;
@@ -793,10 +795,10 @@ impl Work {
                 }
             }
             StopPoint::Cancel(CallStage::Streaming) => {
-                if live.session().has_submitting_user_turn()
+                if (delivering || live.session().has_submitting_user_turn())
                     && !live.session().has_active_assistant_turn()
                 {
-                    // No event arrived, so no Assistant Turn took the messages up.
+                    // No event arrived, so no Assistant Turn took the call up.
                     self.restore_unsent_messages(live)?;
                     self.drain_for(live, cause).await?;
                     self.close();
