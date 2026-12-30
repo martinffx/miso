@@ -243,6 +243,8 @@ async fn set_mode_changes_future_projection_without_session_turn() {
         &[vec!["read", "shell", "skill", "todo", "question", "plan"]]
     );
     let json = serde_json::to_string(&session).unwrap();
-    assert!(!json.contains("plan"));
+    // The Session records which Mode it runs in, never that Mode's prompt.
+    assert_eq!(session.logged_mode(), Some("plan"));
+    assert!(!json.contains("plan system"));
     assert!(!json.contains("global instruction"));
 }

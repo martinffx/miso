@@ -79,6 +79,40 @@ impl Run {
 }
 
 #[test]
+fn a_mode_is_recorded_once_and_never_for_a_root_without_turns() {
+    assert!(Session::new().record_mode("plan").events.is_empty());
+
+    let mut run = Run::new(Session::new());
+    run.queue_user_turn();
+    run.step(|s| Ok::<_, ()>(s.record_mode("plan")));
+    run.assert_replays_to_live();
+
+    assert_eq!(run.live.logged_mode(), Some("plan"));
+    assert!(run.live.record_mode("plan").events.is_empty());
+}
+
+#[test]
+fn only_work_left_to_continue_needs_the_logged_mode() {
+    let mut run = Run::new(Session::new());
+    run.queue_user_turn();
+    run.step(|s| Ok::<_, ()>(s.record_mode("plan")));
+    assert_eq!(run.live.mode_to_continue(), Some("plan"));
+
+    run.set(Continuation::Stopped);
+    assert_eq!(run.live.mode_to_continue(), None);
+    run.set(Continuation::GivenUp);
+    assert_eq!(run.live.mode_to_continue(), None);
+
+    run.set(FRESH);
+    run.select();
+    run.step(|s| {
+        let selected: Vec<_> = s.turns().iter().map(|turn| turn.id()).collect();
+        s.mark_submitting_user_turns_done(&selected)
+    });
+    assert_eq!(run.live.mode_to_continue(), None);
+}
+
+#[test]
 fn a_stored_session_without_the_field_is_allowed_with_no_cut_offs() {
     let stored = serde_json::to_value(Session::new()).unwrap();
 

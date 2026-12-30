@@ -4,12 +4,37 @@
 
 use super::tool_call_assembly::ToolCallAssembly;
 use super::{LoopRole, LoopState, plan, send_error};
+use miso_core::prompt::PromptModeRegistry;
 use miso_core::protocol::AgentError;
 use miso_core::types::{
     Item, ResultDeliveryState, Session, ToolItem, ToolItemStatus, Turn, TurnStatus,
 };
 use miso_session::LiveSession;
 use std::sync::Arc;
+
+/// The Mode a root starts in: the logged one while cut-off work or a question waits on it, else
+/// `saved`, the Saved Default. Work whose logged Mode no longer exists is ended, since another
+/// Mode may offer it tools it was not to have.
+pub(super) fn opening_mode(
+    live: &mut LiveSession,
+    modes: &PromptModeRegistry,
+    saved: String,
+) -> String {
+    let Some(logged) = live.session().mode_to_continue().map(str::to_owned) else {
+        return saved;
+    };
+    if modes.get(&logged).is_some() {
+        return logged;
+    }
+    live.change(|draft| draft.apply_certain_decider(Session::abandon_cut_off_work));
+    send_error(
+        live,
+        AgentError::Config(format!(
+            "Mode '{logged}' no longer exists, so the work a restart cut off was ended"
+        )),
+    );
+    saved
+}
 
 /// Runs once, when the loop starts. Without a turn awaiting its tools it does nothing.
 pub(super) fn continue_cut_off_turn<P>(

@@ -623,3 +623,213 @@ async fn a_stopped_root_holds_a_queued_message_until_a_new_one() {
         .session_until(|session| last_answer(session) == Some(TurnStatus::Finalized))
         .await;
 }
+
+/// A tool that only modes other than Plan Mode are offered, as the file-changing tools are.
+struct NotInPlan {
+    definition: miso_core::tool::ToolDefinition,
+    held: Arc<HoldTool>,
+}
+
+#[async_trait::async_trait]
+impl Tool for NotInPlan {
+    fn definition(&self) -> &miso_core::tool::ToolDefinition {
+        &self.definition
+    }
+
+    async fn execute(
+        &self,
+        arguments: serde_json::Value,
+        context: miso_core::tool::ToolContext,
+    ) -> Result<miso_core::tool::ToolOutput, miso_core::tool::ToolError> {
+        self.held.execute(arguments, context).await
+    }
+}
+
+fn write_tool() -> (Arc<HoldTool>, Arc<dyn Tool>) {
+    let held = Arc::new(HoldTool::new("write").approval(shell_approval()));
+    let definition = miso_core::tool::ToolDefinition {
+        eligibility: miso_core::tool::ToolEligibility::NonPlanModes,
+        ..held.definition().clone()
+    };
+    let tool = NotInPlan {
+        definition,
+        held: held.clone(),
+    };
+    (held, Arc::new(tool))
+}
+
+async fn enter_plan_mode(harness: &mut LoopHarness) {
+    harness.send(Action::SetMode("plan".into()));
+    harness
+        .session_until(|session| session.live().mode() == "plan")
+        .await;
+}
+
+fn offers_write(prompt: &PromptProjection) -> bool {
+    prompt.tool_names().iter().any(|name| name == "write")
+}
+
+/// A root cut off mid-answer in Plan Mode, under a Code default.
+async fn cut_off_in_plan_mode() -> Restart {
+    let (first_provider, mut calls) = provider();
+    let mut first = root(first_provider, vec![write_tool().1], RootOptions::default());
+    enter_plan_mode(&mut first).await;
+    submit(&first, "go");
+    let (prompt, call) = next_call(&mut calls).await;
+    assert!(!offers_write(&prompt));
+    call.send(ProviderEvent::TextDelta("half".into())).unwrap();
+    Restart::of(&first).await
+}
+
+/// Rewrites the Mode the log of `restart` holds, keeping its lines.
+fn replace_logged_mode(restart: &Restart, field: &str) {
+    let path = restart.store.log_path(restart.id);
+    let log = std::fs::read_to_string(&path).unwrap();
+    let logged = r#""Mode":"plan""#;
+    assert!(log.contains(logged), "{log}");
+    std::fs::write(path, log.replace(logged, field)).unwrap();
+}
+
+#[tokio::test]
+async fn work_cut_off_in_plan_mode_cannot_write_after_a_restart() {
+    let restart = cut_off_in_plan_mode().await;
+
+    let (held, write) = write_tool();
+    let (second_provider, mut calls) = provider();
+    let second = restart.start(second_provider, vec![write]);
+    let (prompt, call) = next_call(&mut calls).await;
+    assert!(!offers_write(&prompt));
+    call_tools(&call, &[("write", "{}")]);
+    next_call(&mut calls).await;
+
+    assert_eq!(second.session().live().mode(), "plan");
+    assert_eq!(statuses(&second.session()), [ToolItemStatus::Failed]);
+    assert_eq!(held.executions(), 0);
+}
+
+#[tokio::test]
+async fn a_switch_to_plan_mode_during_a_shell_call_survives_the_cut_off() {
+    let shell = shell_tool();
+    let (first_provider, mut calls) = provider();
+    let mut offered = tools(&[&shell]);
+    offered.push(write_tool().1);
+    let mut first = root(first_provider, offered, RootOptions::default());
+    submit(&first, "go");
+    call_tools(
+        &next_call(&mut calls).await.1,
+        &[("shell", "{}"), ("write", "{}")],
+    );
+    let waiting = first
+        .session_until(|session| statuses(session) == [ToolItemStatus::AwaitingApproval; 2])
+        .await;
+    approve(&first, items(&waiting)[0].id());
+    soon(shell.entered.notified()).await;
+    enter_plan_mode(&mut first).await;
+    let restart = Restart::of(&first).await;
+
+    let (held, write) = write_tool();
+    let (second_provider, mut calls) = provider();
+    let second = restart.start(second_provider, vec![write]);
+    let (prompt, _) = next_call(&mut calls).await;
+
+    assert!(!offers_write(&prompt));
+    assert_eq!(
+        statuses(&second.session()),
+        [ToolItemStatus::Interrupted, ToolItemStatus::Failed]
+    );
+    assert_eq!(held.executions(), 0);
+}
+
+#[tokio::test]
+async fn a_message_queued_behind_a_command_in_plan_mode_is_sent_in_plan_mode() {
+    let shell = Arc::new(HoldTool::new("shell"));
+    let (first_provider, _calls) = provider();
+    let mut first = root(first_provider, tools(&[&shell]), RootOptions::default());
+    enter_plan_mode(&mut first).await;
+    first.send(Action::SubmitShell {
+        submission_id: uuid::Uuid::new_v4(),
+        command: "sleep".into(),
+    });
+    soon(shell.entered.notified()).await;
+    submit(&first, "go");
+    first.session_until(Session::has_ready_user_turn).await;
+    let restart = Restart::of(&first).await;
+
+    let (second_provider, mut calls) = provider();
+    let _second = restart.start(second_provider, vec![write_tool().1]);
+    let (prompt, _) = next_call(&mut calls).await;
+
+    assert_eq!(times(&prompt, "go"), 1);
+    assert!(!offers_write(&prompt));
+}
+
+#[tokio::test]
+async fn an_idle_resume_uses_the_saved_default_mode() {
+    let (first_provider, mut calls) = provider();
+    let mut first = root(first_provider, Vec::new(), RootOptions::default());
+    submit(&first, "go");
+    answer(&next_call(&mut calls).await.1, "done");
+    first
+        .session_until(|session| last_answer(session) == Some(TurnStatus::Finalized))
+        .await;
+    enter_plan_mode(&mut first).await;
+    let restart = Restart::of(&first).await;
+
+    let (second_provider, mut calls) = provider();
+    let second = restart.start(second_provider, vec![write_tool().1]);
+    submit(&second, "next");
+    let (prompt, _) = next_call(&mut calls).await;
+
+    assert!(offers_write(&prompt));
+}
+
+#[tokio::test]
+async fn a_log_without_a_mode_continues_in_the_saved_default() {
+    let restart = cut_off_in_plan_mode().await;
+    replace_logged_mode(&restart, r#""Continuation":{"Allowed":{"cut_offs":0}}"#);
+
+    let (second_provider, mut calls) = provider();
+    let _second = restart.start(second_provider, vec![write_tool().1]);
+    let (prompt, _) = next_call(&mut calls).await;
+
+    assert!(offers_write(&prompt));
+}
+
+#[tokio::test]
+async fn work_whose_mode_was_removed_ends_interrupted_and_stays_ended() {
+    let restart = cut_off_in_plan_mode().await;
+    replace_logged_mode(&restart, r#""Mode":"review""#);
+
+    let (second_provider, mut calls) = provider();
+    let mut second = restart.start(second_provider, Vec::new());
+    let opened = second
+        .session_until(|session| session.live().mode() == "code")
+        .await;
+    assert!(matches!(
+        last_answer(&opened),
+        Some(TurnStatus::Interrupted)
+    ));
+    assert_eq!(opened.continuation(), Continuation::Stopped);
+    let error = opened.live().error().expect("an error is shown");
+    assert!(error.to_string().contains("review"), "{error}");
+    assert!(calls.try_recv().is_err());
+
+    let again = Restart::of(&second).await;
+    let (third_provider, mut calls) = provider();
+    let third = again.start(third_provider, Vec::new());
+    submit(&third, "next");
+    // The first call the loop makes is for the new message, so nothing was sent again before it.
+    let (prompt, _) = next_call(&mut calls).await;
+    assert_eq!(times(&prompt, "next"), 1);
+    assert!(third.session().live().error().is_none());
+}
+
+#[tokio::test]
+async fn a_mode_change_on_an_empty_session_makes_no_log() {
+    let (first_provider, _calls) = provider();
+    let mut first = root(first_provider, Vec::new(), RootOptions::default());
+    enter_plan_mode(&mut first).await;
+    first.flush().await;
+
+    assert!(!first.store.log_path(first.root).exists());
+}

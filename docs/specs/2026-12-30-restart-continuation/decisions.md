@@ -80,3 +80,9 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Answer:** Dropping the Client's seat must not let the parked root end its turn before the process exits. T8 covers this with a SIGTERM test.
 - **Why:** That close logs the turn Interrupted, so the approval would not be asked again (US-4).
 - **Source:** `feat/restart-continuation`, batch 1 review. Carried by T8.
+
+## T7: when the Mode is logged, and what a removed Mode leaves
+
+- **Answer:** The Mode is also logged when a message is queued. When a cut-off turn's Mode no longer exists, the turn ends Interrupted, the Session is `Stopped`, unsent messages are marked done, and an error names the Mode.
+- **Why:** A message queued in Plan Mode before the first Provider Call was otherwise sent in the default Mode. `GivenUp` would show the "5 restarts" text, which would be untrue.
+- **Source:** `feat/restart-continuation`, batch 2. T10 decides what the root's Subagents do then.
