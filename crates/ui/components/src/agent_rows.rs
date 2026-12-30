@@ -38,6 +38,8 @@ pub struct AgentRow {
     pub outcome: Option<OutcomeKind>,
     /// How long its Current Run has gone on and what it has written, whole seconds, if it has one.
     pub progress: Option<TurnProgress>,
+    /// What its Provider Pause reads, shown as its latest activity while it runs.
+    pub wait: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +86,7 @@ impl Same for AgentRowsProps {
             a.id == b.id
                 && a.outcome == b.outcome
                 && a.progress == b.progress
+                && a.wait == b.wait
                 && a.session.same(&b.session)
         }) && self.viewed == other.viewed
             && self.cursor == other.cursor
@@ -242,6 +245,7 @@ impl AgentRowsView {
                 &props.theme,
             ));
             let (marker_style, activity) = match row.outcome {
+                None if let Some(wait) = &row.wait => (identity, Activity::Latest(wait.clone())),
                 None => {
                     let latest = self.activity(row.id, &row.session, props.width.max(1));
                     // Until it has said anything, the row says what it was asked.
@@ -341,6 +345,7 @@ mod tests {
                         .and_then(|d| d.outcome())
                         .map(OutcomeKind::from),
                     progress: None,
+                    wait: None,
                 })
                 .collect(),
             viewed,

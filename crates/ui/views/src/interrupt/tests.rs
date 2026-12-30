@@ -3,7 +3,7 @@ use miso_core::protocol::Action;
 use miso_core::protocol::{QuestionId, QuestionResponse};
 use miso_core::question::QuestionReply;
 use miso_core::types::Session;
-use miso_core::types::apply_start_assistant_turn;
+use miso_core::types::{RunOutcome, apply_certain_decider, apply_start_assistant_turn};
 use miso_ui_store::Shared;
 use miso_ui_store::agent::prompt_head;
 use miso_ui_store::agent::{ApprovalCall, SubmissionSource};
@@ -733,4 +733,44 @@ fn carrying_out_the_view_interrupts_stops_only_the_viewed_subagent_or_returns_to
     scene.interrupter().press(Esc, false);
     assert_eq!(scene.ui.borrow().select(inspected), None);
     assert!(scene.requests().is_empty());
+}
+
+/// An idle main with a finished child's result on its way to the model.
+fn delivering() -> Scene {
+    let mut scene = Scene::over(settled());
+    let root = scene.agent.borrow().root().unwrap().clone();
+    let outcome = RunOutcome::Completed {
+        response: "done".into(),
+    };
+    let child = test_support::child_with_outcome(&root, "general", Some(outcome));
+    scene._live.edit(|root| {
+        assert!(apply_certain_decider(root, |s| s.import_child_result(&child)));
+        apply_certain_decider(root, |s| s.select_child_results());
+    });
+    scene.agent.borrow_mut().drain_inbound();
+    scene.agent.borrow_mut().pin_root();
+    scene
+}
+
+#[test]
+fn an_unanswered_delivery_is_active_work_that_esc_and_ctrl_c_cancel() {
+    for (source, draft) in [(Esc, ""), (Esc, "keep"), (CtrlC, "")] {
+        let mut scene = delivering().drafting(draft);
+
+        scene.interrupter().press(source, false);
+
+        assert_eq!(
+            scene.requests(),
+            vec![(
+                scene.root_id(),
+                miso_ui_store::test_support::cancel_of(scene.agent.borrow().root().unwrap())
+            )],
+            "{source:?} {draft:?}"
+        );
+        assert_eq!(&**scene.composer.borrow().draft(), draft);
+    }
+    assert_eq!(
+        delivering().drafting("keep").press(CtrlC, false),
+        ClearDraft
+    );
 }
