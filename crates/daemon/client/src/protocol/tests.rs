@@ -783,6 +783,20 @@ fn opened_catalogs_with_skills_agents_and_rules_round_trip() {
     let wire = serde_json::to_string(&opened).unwrap();
 
     assert_eq!(serde_json::from_str::<Opened>(&wire).unwrap(), opened);
+
+    let mut previous = serde_json::to_value(&opened).unwrap();
+    assert!(
+        previous["catalogs"]["skills"]["skills"]["review"]
+            .as_object_mut()
+            .unwrap()
+            .remove("source")
+            .is_some()
+    );
+    let old: Opened = serde_json::from_value(previous).unwrap();
+    assert_eq!(
+        old.catalogs.skills.get("review").unwrap().source(),
+        &miso_core::skills::SkillSource::User(None)
+    );
 }
 
 #[test]
