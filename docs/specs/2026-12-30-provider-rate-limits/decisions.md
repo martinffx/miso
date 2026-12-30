@@ -56,3 +56,10 @@ Corrections to `plan.json`, approved at Start, then every Unattended Decision of
 - **Answer:** kept. Tests: `crates/daemon/client/src/follow/tests.rs` (T4), `crates/agent/tools/src/auto_approval/reviews/tests/pauses.rs` (T5, new), `crates/ui/views/src/interrupt/tests.rs` (T6) and the T8 assertion above. Test support: `with_base_url` in `crates/provider/http/src/openrouter.rs` is visible in its crate (T2), and the batch 1 fixes share a provider through `crates/agent/loop/src/agent_loop/harness/turns.rs`.
 - **Why:** each holds a test the plan asks for, in the file where that module's tests already are, or where there is room under the 1000-line limit. No production behaviour is in them.
 - **Source:** batches 1 and 2
+
+## T4: a Subagent that starts during a pause shows no wait
+
+- **Answer:** when the Server joins a Subagent's feed, it sends the Provider Pause that is still on after the caught-up lines, as an ordinary Live Change. `Attachment` in `crates/agent/session/src/live_session/attach.rs` holds the pause as of the subscription; `crates/daemon/server/src/server/follow.rs` sends it. Neither file was in the plan. The Protocol does not change.
+- **Why:** US-3. The end-to-end check on the real binary showed one of four Subagents without its wait: it had published the wait before the Server followed its feed.
+- **Amends:** B15 in `docs/specs/2026-12-01-agent-daemon/decisions.md`, for the pause only. That decision rested on nothing reading a child's live state, which the Agent Rows and `miso -p` now do. Other early Live Changes are still not replayed, and the `review-decision:` comment in `follow.rs` says so.
+- **Source:** batch 2, end-to-end check

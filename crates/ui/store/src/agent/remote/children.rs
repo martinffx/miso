@@ -5,7 +5,7 @@
 //! The root announces a child (`ChildStarted`) before the child's lines arrive, and ends it
 //! (`ChildEnded`) after the child's last update: the copy stays listed, settled with the outcome.
 //! A child's earlier Live Changes are not replayed to a follower that joined late (decisions.md,
-//! B15); its Snapshot carries what it had.
+//! B15), except a Provider Pause that is still on; its Snapshot carries what it had.
 
 use super::{Recovery, Remote};
 use miso_client::{ChildSnapshot, Update};

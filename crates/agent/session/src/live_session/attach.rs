@@ -5,6 +5,7 @@
 use super::{LiveSession, lock};
 use crate::session_store::log::{LogError, LogFlusher, LogLine, Seq, SessionLog, read_log};
 use miso_core::identity::Same;
+use miso_core::provider::types::ProviderPause;
 pub(crate) use miso_core::session_log::SessionUpdate;
 use miso_core::types::Session;
 use miso_core::types::event::{DraftDelta, DraftUpdate};
@@ -154,13 +155,14 @@ impl FeedHandle {
     /// last written seq (a client of an older log), else the lines after `since`, read off the
     /// runtime's threads. Lines the receiver also carries are dropped by `Attachment::recv`.
     pub async fn attach(&self, since: Option<Seq>) -> Result<Attachment, LogError> {
-        let (updates, current, session, path) = {
+        let (updates, current, session, path, provider_pause) = {
             let state = lock(&self.state);
             (
                 state.followers.subscribe(),
                 state.seq,
                 state.session.clone(),
                 state.path.clone(),
+                state.session.live().provider_pause(),
             )
         };
         let session_id = session.id();
@@ -181,6 +183,7 @@ impl FeedHandle {
             session_id,
             start,
             updates,
+            provider_pause,
             seen,
         })
     }
@@ -234,6 +237,9 @@ pub struct Attachment {
     pub session_id: Uuid,
     pub start: Start,
     pub updates: broadcast::Receiver<SessionUpdate>,
+    /// The Provider Pause on when the updates begin. Lines do not hold it; a later change to it
+    /// arrives as an update.
+    pub provider_pause: Option<ProviderPause>,
     /// The last seq the start covered: lines at or below it are the overlap.
     seen: Seq,
 }
@@ -403,6 +409,7 @@ mod tests {
             session_id: Uuid::nil(),
             start: Start::Events(vec![line(1), line(2)]),
             updates,
+            provider_pause: None,
             seen: 2,
         };
 
