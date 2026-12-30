@@ -13,3 +13,10 @@
 - **Answer:** Enter on either Approve choice sends the typed text as the note, in the context that choice names. Blank text sends no note. While an Approve choice is highlighted, `1` and `2` act as Enter on that choice and `3` highlights Revise. While Revise is highlighted, every digit is text. Both Approve rows say `· with this feedback` while text is typed. Shift+Tab is unchanged. After an accepted Revise, the next review starts with no text and Approve highlighted.
 - **Why:** US-6 opens a clean-context Session with the user's note, and only this choice can send it there, because Shift+Tab keeps the context. The other prompts already send the note this way (`crates/ui/views/src/prompt.rs`).
 - **Source:** `feat/planning`, before batch 2
+
+## T7: escaping every control character makes ordinary plans unreadable
+
+- **Answer:** a tab draws as spaces to the next 4-column stop, CRLF draws as a line end, and one U+FE0F right after an emoji or in a keycap is left out. Every other character that draws nothing stays an escape, including a lone CR, other variation selectors and joiners. Backslashes are not doubled. The original wording was "Control, zero-width and direction characters show as escapes".
+- **Why:** escaped tabs and `⚠\u{FE0F}` would fill plans that hold Go code or common emoji, and US-3 needs a readable plan. What stays unseen is the kind of whitespace and at most one style selector per visible emoji, and neither carries readable text. The selector is dropped, not passed through, because the wrap counts `⚠️` as one column and the terminal draws two, which would cut off the end of a row.
+- **Checked by:** tests for each case in `crates/ui/components/src/markdown/tests/review.rs`, including that a row of such emoji is never clipped.
+- **Source:** `feat/planning`, batch 2
