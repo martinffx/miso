@@ -8,6 +8,7 @@ mod configured;
 mod http_errors;
 mod openai;
 mod openrouter;
+mod paced;
 mod responses_client;
 mod sse;
 #[cfg(any(test, feature = "test-support"))]
@@ -25,5 +26,6 @@ pub use auth::{
 pub use configured::ConfiguredProvider;
 pub use openai::OpenAiProvider;
 pub use openrouter::OpenRouterProvider;
+pub use paced::Paced;
 #[cfg(test)]
 pub(crate) use test_tools::test_tools;

@@ -297,7 +297,10 @@ fn apply_event(
     if live.session().has_submitting_child_results()
         && matches!(
             &maybe_event,
-            Some(event) if !matches!(event, ProviderEvent::Error(_) | ProviderEvent::Usage(_))
+            Some(event) if !matches!(
+                event,
+                ProviderEvent::Error(_) | ProviderEvent::Usage(_) | ProviderEvent::Paused(_)
+            )
         )
     {
         live.change(SessionDraft::accept_submitting_turn_on_first_provider_event)?;
@@ -377,6 +380,7 @@ fn apply_event(
             outcome.admit = tool_calls.take_admissible();
             false
         }
+        Some(ProviderEvent::Paused(_)) => false,
         Some(ProviderEvent::Usage(usage)) => {
             let usage = call_usage(usage, models.lookup(model));
             live.change(|draft| draft.apply_certain_decider(|s| s.record_usage(model, usage)));

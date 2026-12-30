@@ -17,6 +17,8 @@ pub enum ProviderEvent {
     ReasoningStarted { provider_id: Option<String> },
     /// The provider has finished emitting a native reasoning item.
     ReasoningDone(ProviderReasoningItem),
+    /// The call is waiting out a Provider Pause. Nothing has come from the model yet.
+    Paused(ProviderPause),
     /// The model started a function call.
     ToolCallStarted {
         item_id: String,
@@ -176,10 +178,35 @@ pub struct Refusal {
 }
 
 /// Why a call was refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RefusalReason {
     RateLimited,
     Overloaded,
+}
+
+/// A call held back by a Provider Pause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProviderPause {
+    pub reason: RefusalReason,
+    /// When the held call is sent again.
+    pub retry_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl ProviderPause {
+    /// What a user reads at `now`, or `None` once `retry_at` has passed.
+    pub fn text(&self, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
+        let left = self.retry_at - now;
+        if left <= chrono::TimeDelta::zero() {
+            return None;
+        }
+        // Rounded up, so it never reads 0s.
+        let seconds = left.num_seconds() + i64::from(left.subsec_nanos() > 0);
+        let reason = match self.reason {
+            RefusalReason::RateLimited => "rate limited",
+            RefusalReason::Overloaded => "provider overloaded",
+        };
+        Some(format!("{reason} · retrying in {seconds}s"))
+    }
 }
 
 /// Errors that can occur in the provider layer.
@@ -290,6 +317,28 @@ mod tests {
             ProviderError::Configuration("bad provider".to_string()).to_string(),
             "bad provider"
         );
+    }
+
+    #[test]
+    fn a_provider_pause_counts_down_in_whole_seconds_rounded_up() {
+        let retry_at: chrono::DateTime<chrono::Utc> = "2026-12-30T10:00:12Z".parse().unwrap();
+        let pause = |reason| ProviderPause { reason, retry_at };
+        let before = |ms| retry_at - chrono::TimeDelta::milliseconds(ms);
+
+        assert_eq!(
+            pause(RefusalReason::RateLimited).text(before(12_000)),
+            Some("rate limited · retrying in 12s".to_string())
+        );
+        assert_eq!(
+            pause(RefusalReason::Overloaded).text(before(3_001)),
+            Some("provider overloaded · retrying in 4s".to_string())
+        );
+        assert_eq!(
+            pause(RefusalReason::RateLimited).text(before(1)),
+            Some("rate limited · retrying in 1s".to_string())
+        );
+        assert_eq!(pause(RefusalReason::RateLimited).text(retry_at), None);
+        assert_eq!(pause(RefusalReason::RateLimited).text(before(-1_000)), None);
     }
 
     #[test]
