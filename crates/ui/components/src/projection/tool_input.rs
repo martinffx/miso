@@ -4,6 +4,7 @@
 use super::render::{summarize_tool_input, truncate_to_display_width};
 use crate::text::sanitize_terminal_text;
 use miso_core::types::{ToolItem, ToolItemStatus, ToolKind};
+use std::path::Path;
 
 /// A tool card's header, rendered as `title(summary)`. Both parts are one
 /// sanitized line of at most 80 columns, so model text can never add a line
@@ -20,6 +21,8 @@ impl ToolHeader {
         let input: serde_json::Value = serde_json::from_str(tool.input()).unwrap_or_default();
         let field = |key: &str| input.get(key).and_then(|v| v.as_str()).and_then(one_line);
         let (title, key) = match (tool.kind(), tool.name.as_str()) {
+            // Returns early: a plan's input holds the draft, so it is never the summary.
+            (ToolKind::Other, "plan") => return Some(Self::plan(tool, field("action"))),
             (ToolKind::Read | ToolKind::Write | ToolKind::Edit, name) => {
                 (name.to_string(), field("path"))
             }
@@ -46,6 +49,30 @@ impl ToolHeader {
             title: one_line(&title).unwrap_or_else(|| tool.name.clone()),
             summary: key.or_else(|| summarize_tool_input(tool.input())),
         })
+    }
+
+    /// A plan call, named by its action and, once completed, by the draft's file name.
+    fn plan(tool: &ToolItem, action: Option<String>) -> Self {
+        // `start` and `update` are what saved logs call `write` and `edit`.
+        let (title, names_draft) = match action.as_deref() {
+            Some("write" | "start") => ("WritePlan", true),
+            Some("edit" | "update") => ("UpdatePlan", true),
+            Some("read") => ("ReadPlan", true),
+            Some("enter") => ("EnterPlanMode", false),
+            Some("request_approval") => ("RequestApproval", false),
+            _ => ("plan", false),
+        };
+        // The result is the draft's path, followed by its text for `read`.
+        let summary = tool
+            .result()
+            .filter(|_| names_draft && tool.status() == ToolItemStatus::Completed)
+            .and_then(|result| result.output())
+            .and_then(|output| Path::new(output.text.lines().next()?).file_name())
+            .and_then(|name| one_line(&name.to_string_lossy()));
+        Self {
+            title: title.into(),
+            summary,
+        }
     }
 
     /// The header of an answered question card: the first question's text.
