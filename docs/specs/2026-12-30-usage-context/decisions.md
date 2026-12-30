@@ -141,3 +141,9 @@
 - **Answer:** Keep the restart and its assertions in each test. Check the first model before replay and after retirement, compare the full retained breakdown and check the case without details separately.
 - **Why:** Comparing two optional reports allowed the preservation test to pass when the first report never arrived.
 - **Source:** `feat/usage-context`, fifth completed review, F3 Resolver.
+
+## T4 CI: Reload needs an existing Workspace Root
+
+- **Answer:** Run the reload test in the harness's temporary workspace and fail on an unexpected Provider switch.
+- **Why:** Reload rebuilds tools at the Session's original Workspace Root. The fixed test path `/tmp/projects/miso` was missing on Linux, so the loop closed its Feed before reporting usage.
+- **Source:** `feat/usage-context`, CI run 52772713751, T4 Resolver.
