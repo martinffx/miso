@@ -12,6 +12,7 @@ mod plan_review;
 pub use plan_review::{PlanDecision, PlanReview};
 mod assistant_deciders;
 mod assistant_turn;
+mod context_breakdown;
 mod decider;
 mod delegated_message;
 mod delegation;
@@ -36,6 +37,7 @@ mod usage;
 mod user_turn;
 
 pub use active_plan::ActivePlan;
+pub use context_breakdown::{ContextBreakdown, ContextItem, ContextKind, MessageKind};
 pub use delegated_message::{DelegatedMessageStatus, DelegatedMessageTurn, MessageContent};
 pub use delegation::SessionKind;
 pub use delegation::{

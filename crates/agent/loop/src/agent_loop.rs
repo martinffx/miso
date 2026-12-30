@@ -7,6 +7,8 @@ mod assistant_turns;
 mod child_run;
 mod command;
 mod config_saves;
+#[cfg(test)]
+mod context_breakdown;
 mod delegated_messages;
 mod mcp_servers;
 mod plan;
