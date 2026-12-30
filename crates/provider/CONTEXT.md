@@ -118,7 +118,9 @@ _Avoid_: Transcript, Session history, request body when the domain boundary matt
 
 Settled Tool Items project their correlated call and common result in history order,
 independently of execution order. Open calls do not enter Prompt Projection, and
-cancelled or interrupted ones enter it only in a Stopped Reply. Results include model-facing text and structured data, excluding
+cancelled ones enter it only in a Stopped Reply. An interrupted call in a turn that goes on projects
+with a result saying it may have partially run; in an Interrupted turn it enters only in a Stopped
+Reply. Results include model-facing text and structured data, excluding
 UI-only metadata. Domain error codes are owned by implementations.
 
 The Agent snapshots eligible definitions from its Tool Registry for each Provider

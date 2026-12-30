@@ -10,6 +10,10 @@ use crate::types::{
     ToolKind, Turn, TurnStatus, UserTurnStatus,
 };
 
+/// The output of a call that a stop of Miso interrupted, in a turn that goes on.
+const INTERRUPTED_BY_RESTART: &str = "Interrupted by a restart of Miso. It may have partially run. \
+    Check the current state before repeating it.";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptTurn {
     User {
@@ -361,6 +365,8 @@ fn prompt_assistant_turns(
     let mut turns = Vec::new();
     let mut blocks = Vec::new();
     let mut response = String::new();
+    // An ended turn lists its unfinished calls in its Stopped turn instead.
+    let continues = assistant.status() != TurnStatus::Interrupted;
 
     let flush_text =
         |turns: &mut Vec<PromptTurn>, blocks: &mut Vec<String>, response: &mut String| {
@@ -395,7 +401,9 @@ fn prompt_assistant_turns(
                 }
             }
             Item::Tool(tool) => {
-                if let Some((call, result)) = prompt_tool_item_call_and_result(tool, skill_bodies) {
+                if let Some((call, result)) =
+                    prompt_tool_item_call_and_result(tool, continues, skill_bodies)
+                {
                     flush_text(&mut turns, &mut blocks, &mut response);
                     turns.push(call);
                     turns.push(result);
@@ -447,29 +455,33 @@ fn stopped_calls(assistant: &AssistantTurn) -> Vec<StoppedCall> {
 
 fn prompt_tool_item_call_and_result(
     tool: &ToolItem,
+    continues: bool,
     skill_bodies: &mut HashMap<(String, String), String>,
 ) -> Option<(PromptTurn, PromptTurn)> {
-    let call_id = tool.call_id();
-    let output = tool.model_output()?;
-    match tool.status() {
-        ToolItemStatus::Completed | ToolItemStatus::Denied | ToolItemStatus::Failed => Some((
-            PromptTurn::ToolCall {
-                call_id: call_id.to_string(),
-                name: tool.name.clone(),
-                arguments: tool.input().to_string(),
-            },
-            PromptTurn::ToolOutput {
-                call_id: call_id.to_string(),
-                output: projected_skill_output(tool, output, skill_bodies),
-            },
-        )),
+    let output = match tool.status() {
+        ToolItemStatus::Completed | ToolItemStatus::Denied | ToolItemStatus::Failed => {
+            projected_skill_output(tool, tool.model_output()?, skill_bodies)
+        }
+        ToolItemStatus::Interrupted if continues => INTERRUPTED_BY_RESTART.to_string(),
         ToolItemStatus::Pending
         | ToolItemStatus::AwaitingApproval
         | ToolItemStatus::Approved
         | ToolItemStatus::Running
         | ToolItemStatus::Cancelled
-        | ToolItemStatus::Interrupted => None,
-    }
+        | ToolItemStatus::Interrupted => return None,
+    };
+    let call_id = tool.call_id();
+    Some((
+        PromptTurn::ToolCall {
+            call_id: call_id.to_string(),
+            name: tool.name.clone(),
+            arguments: tool.input().to_string(),
+        },
+        PromptTurn::ToolOutput {
+            call_id: call_id.to_string(),
+            output,
+        },
+    ))
 }
 
 /// A completed skill call's identity (name + source directory), parsed once

@@ -152,16 +152,9 @@ fn multiple_response_items_concatenate_without_inserted_separator() {
 
 #[test]
 fn response_text_around_an_unprojected_tool_joins_into_one_turn_with_a_blank_line() {
-    for status in [
-        ToolItemStatus::Cancelled,
-        ToolItemStatus::Running,
-        ToolItemStatus::Interrupted,
-    ] {
-        let output = matches!(
-            status,
-            ToolItemStatus::Cancelled | ToolItemStatus::Interrupted
-        )
-        .then(|| crate::types::fixture_tool_result(status, "partial".to_string()));
+    for status in [ToolItemStatus::Cancelled, ToolItemStatus::Running] {
+        let output = (status == ToolItemStatus::Cancelled)
+            .then(|| crate::types::fixture_tool_result(status, "partial".to_string()));
         let session = Session::with_turns_for_test(vec![assistant_turn(
             TurnStatus::Finalized,
             vec![
@@ -298,28 +291,24 @@ fn correlated_settled_tool_items_project_native_call_and_result_pairs() {
 }
 
 #[test]
-fn correlated_in_flight_and_interrupted_tool_items_are_excluded() {
+fn correlated_in_flight_and_cancelled_tool_items_are_excluded() {
     let session = Session::with_turns_for_test(vec![assistant_turn(
         TurnStatus::Finalized,
         [
             ToolItemStatus::AwaitingApproval,
             ToolItemStatus::Running,
             ToolItemStatus::Cancelled,
-            ToolItemStatus::Interrupted,
         ]
         .into_iter()
         .map(|status| {
-            // Only the terminal statuses here (Cancelled/Interrupted) can
-            // carry a result; the non-terminal ones (AwaitingApproval/
-            // Running) are exercised without one. Exclusion from the
+            // Only the terminal status here (Cancelled) can carry a
+            // result; the non-terminal ones (AwaitingApproval/Running)
+            // are exercised without one. Exclusion from the
             // projection depends only on `status`, not on whether a
             // result is present, so this preserves the test's intent
             // exactly.
-            let output = matches!(
-                status,
-                ToolItemStatus::Cancelled | ToolItemStatus::Interrupted
-            )
-            .then(|| crate::types::fixture_tool_result(status, "partial".to_string()));
+            let output = (status == ToolItemStatus::Cancelled)
+                .then(|| crate::types::fixture_tool_result(status, "partial".to_string()));
             Item::Tool(
                 ToolItem::fixture("shell", "pwd", status, output).with_origin(
                     ToolItemOrigin::provider("fc_123".to_string(), "call_123".to_string()),

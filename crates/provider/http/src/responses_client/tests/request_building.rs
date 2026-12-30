@@ -596,3 +596,47 @@ fn a_stopped_reply_is_not_sent() {
         request(vec![user("one"), user("two")])
     );
 }
+
+#[test]
+fn a_call_interrupted_by_a_restart_is_sent_with_its_output() {
+    use miso_core::projection::prompt_turns_for_pending_call;
+    use miso_core::types::{
+        AssistantTurn, Item, Session, ToolItem, ToolItemOrigin, ToolItemStatus, Turn, TurnStatus,
+        fixture_tool_result,
+    };
+
+    let interrupted = Item::Tool(
+        ToolItem::fixture(
+            "shell",
+            "{}",
+            ToolItemStatus::Interrupted,
+            Some(fixture_tool_result(
+                ToolItemStatus::Interrupted,
+                String::new(),
+            )),
+        )
+        .with_origin(ToolItemOrigin::provider("fc_1", "call_1")),
+    );
+    let session = Session::with_turns_for_test(vec![Turn::Assistant(AssistantTurn::for_test(
+        TurnStatus::AwaitingToolResponse,
+        chrono::Utc::now(),
+        vec![interrupted],
+    ))]);
+
+    let request = build_request(
+        &projection("", prompt_turns_for_pending_call(&session)),
+        &CallSettings::default(),
+        &test_policy(),
+    );
+
+    let json = serde_json::to_value(request).unwrap();
+    assert_eq!(json["input"][0]["type"], "function_call");
+    assert_eq!(json["input"][0]["call_id"], "call_1");
+    assert_eq!(json["input"][1]["type"], "function_call_output");
+    assert_eq!(json["input"][1]["call_id"], "call_1");
+    assert_eq!(
+        json["input"][1]["output"],
+        "Interrupted by a restart of Miso. It may have partially run. \
+         Check the current state before repeating it."
+    );
+}
