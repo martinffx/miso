@@ -57,7 +57,7 @@ fn startup_recovery_gives_the_preserved_outcome_by_value() {
     );
     assert_eq!(
         recovered.tool_item_status(tool_id),
-        Some(ToolItemStatus::Cancelled)
+        Some(ToolItemStatus::Pending)
     );
     let interrupted = recovered
         .turns()
@@ -66,7 +66,7 @@ fn startup_recovery_gives_the_preserved_outcome_by_value() {
             |turn| matches!(&***turn, Turn::Assistant(a) if a.status() == TurnStatus::Interrupted),
         )
         .count();
-    assert_eq!(interrupted, 1);
+    assert_eq!(interrupted, 0, "the open turn continues");
 }
 
 #[test]

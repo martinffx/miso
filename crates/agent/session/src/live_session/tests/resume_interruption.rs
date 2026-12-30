@@ -3,7 +3,7 @@ use miso_core::types::apply_decider;
 use miso_core::types::apply_start_assistant_turn;
 
 #[test]
-fn resume_interrupts_stored_awaiting_tool_response_turn_and_cancels_open_tools() {
+fn resume_keeps_a_stored_awaiting_tool_response_turn_and_its_open_tools() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let (session, tool_id) = awaiting_tool_response_session();
@@ -16,15 +16,15 @@ fn resume_interrupts_stored_awaiting_tool_response_turn_and_cancels_open_tools()
     let Turn::Assistant(assistant) = resumed.turns().back().map(|turn| &**turn).unwrap() else {
         panic!("expected assistant turn");
     };
-    assert_eq!(assistant.status(), TurnStatus::Interrupted);
+    assert_eq!(assistant.status(), TurnStatus::AwaitingToolResponse);
     assert_eq!(
         resumed.tool_item_status(tool_id),
-        Some(ToolItemStatus::Cancelled)
+        Some(ToolItemStatus::Pending)
     );
 }
 
 #[test]
-fn resume_interrupts_stale_shell_calls_and_cancels_other_open_tools() {
+fn resume_returns_calls_that_had_not_started_to_pending() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let shell_id = Uuid::new_v4();
@@ -62,16 +62,16 @@ fn resume_interrupts_stale_shell_calls_and_cancels_other_open_tools() {
 
     assert_eq!(
         resumed.tool_item_status(shell_id),
-        Some(ToolItemStatus::Cancelled)
+        Some(ToolItemStatus::Pending)
     );
     assert_eq!(
         resumed.tool_item_status(other_id),
-        Some(ToolItemStatus::Cancelled)
+        Some(ToolItemStatus::Pending)
     );
 }
 
 #[test]
-fn resume_interrupts_every_stale_shell_state_with_a_structured_result() {
+fn resume_drops_approvals_and_interrupts_a_running_shell_call() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().to_path_buf(), project());
     let shell_ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
@@ -123,7 +123,7 @@ fn resume_interrupts_every_stale_shell_state_with_a_structured_result() {
         let expected = if index == 2 {
             ToolItemStatus::Interrupted
         } else {
-            ToolItemStatus::Cancelled
+            ToolItemStatus::Pending
         };
         assert_eq!(resumed.tool_item_status(shell_id), Some(expected));
     }
@@ -149,7 +149,7 @@ fn persist_and_recover_streaming_tool_checkpoint() {
     let Turn::Assistant(assistant) = resumed.turns().back().map(|turn| &**turn).unwrap() else {
         panic!("expected assistant turn");
     };
-    assert_eq!(assistant.status(), TurnStatus::Interrupted);
+    assert_eq!(assistant.status(), TurnStatus::AwaitingToolResponse);
     assert_eq!(
         resumed.tool_item_status(tool_id),
         Some(ToolItemStatus::Cancelled)

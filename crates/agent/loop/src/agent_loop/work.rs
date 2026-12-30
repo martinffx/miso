@@ -187,6 +187,17 @@ impl Work {
         self.start_latch = has_user_turn_start(session);
     }
 
+    /// At a start: open for a turn a stop of Miso cut off that has nothing left to run.
+    pub(super) fn continue_turn(&mut self, session: &Session) {
+        self.open_if(session.has_assistant_continuation_ready());
+    }
+
+    /// At a start: after a stop or giving up, a queued message waits for a new one. Only here,
+    /// because a message queued behind a Cancel is still sent while the loop runs.
+    pub(super) fn hold(&mut self) {
+        self.close();
+    }
+
     /// Opened by a settled call; never closed by one.
     fn open_if(&mut self, allow: bool) {
         self.start_latch |= allow;

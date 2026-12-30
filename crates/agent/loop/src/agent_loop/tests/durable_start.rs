@@ -151,8 +151,8 @@ async fn a_call_does_not_run_when_the_log_never_opened() {
 }
 
 /// Hands the test each call's prompt and the sender that drives its stream.
-struct PromptProvider(
-    mpsc::UnboundedSender<(PromptProjection, mpsc::UnboundedSender<ProviderEvent>)>,
+pub(super) struct PromptProvider(
+    pub(super) mpsc::UnboundedSender<(PromptProjection, mpsc::UnboundedSender<ProviderEvent>)>,
 );
 
 impl Provider for PromptProvider {

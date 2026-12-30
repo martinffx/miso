@@ -302,7 +302,15 @@ impl Rig {
             SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
         let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         // The first durable commit opens the log, which the writer faults need.
-        runtime.change(|draft| miso_session::add_turn(draft, "seed"));
+        // Answered, so that reopening the root does not take it for cut off and send it again.
+        runtime.change(|draft| {
+            miso_session::add_turn(draft, "seed");
+            let started = draft.session().start_assistant_turn().unwrap();
+            draft.stream(&started).unwrap();
+            draft
+                .apply_decider(|s| s.finalize_assistant_turn())
+                .unwrap();
+        });
         runtime.flush_blocking_for_test().unwrap();
         Self::boot(dir, store, runtime, setup)
     }

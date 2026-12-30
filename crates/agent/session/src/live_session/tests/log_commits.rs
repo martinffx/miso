@@ -377,7 +377,7 @@ async fn close_reports_the_failure_when_the_log_is_broken() {
 }
 
 #[tokio::test]
-async fn a_crash_after_the_settled_lines_reopens_with_them_and_the_turn_interrupted() {
+async fn a_crash_after_the_settled_lines_reopens_with_them_and_the_turn_continuing() {
     let (_dir, mut live) = new_live();
     let id = live.session().id();
     // A turn whose tool call is open: the shape a kill -9 mid-turn leaves in the log.
@@ -418,7 +418,7 @@ async fn a_crash_after_the_settled_lines_reopens_with_them_and_the_turn_interrup
         "the settled user turn and the assistant turn"
     );
     let assistant = recovered.turns()[1].as_assistant().unwrap();
-    assert_eq!(assistant.status(), TurnStatus::Interrupted);
+    assert_eq!(assistant.status(), TurnStatus::AwaitingToolResponse);
 }
 
 #[test]

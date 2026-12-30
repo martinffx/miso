@@ -254,11 +254,17 @@ fn startup_reconciles_child_outcomes_and_deduplicates_after_restart() {
             LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(parent.id()))
                 .unwrap();
         let recovered = runtime.session().clone();
-        assert!(recovered.has_pending_child_results());
-        assert!(!recovered.has_submitting_child_results());
+        // The answer to it was cut off, so it stays on its way to the model.
+        assert!(!recovered.has_pending_child_results());
+        assert!(recovered.has_submitting_child_results());
         runtime.change(|draft| {
-            draft.apply_certain_decider(|s| s.select_child_results());
             draft.apply_certain_decider(Session::accept_child_results);
+            // Answered, so that the next restart has nothing to send again.
+            let started = draft.session().start_assistant_turn().unwrap();
+            draft.stream(&started).unwrap();
+            draft
+                .apply_decider(|s| s.finalize_assistant_turn())
+                .unwrap();
         });
         runtime.session().clone()
     };

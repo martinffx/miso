@@ -652,7 +652,7 @@ async fn answered_questions_continue_once_and_replay_without_registration() {
 }
 
 #[tokio::test]
-async fn crash_recovery_withdraws_a_waiting_question_without_reopening_it() {
+async fn crash_recovery_keeps_a_waiting_question_open() {
     let root = tempfile::tempdir().unwrap();
     let store = session_store(root.path());
     let agent = ShellTestAgent::start(
@@ -674,28 +674,15 @@ async fn crash_recovery_withdraws_a_waiting_question_without_reopening_it() {
         StartupSessionMode::Resume(id.session_id),
         vec![],
     );
-    let recovered = wait_for_snapshot(5000, |s| {
-        s.tool_item_status(id.tool_item_id) == Some(ToolItemStatus::Interrupted)
+    // `wait_for_question` skips a question it has offered before, which this one is.
+    wait_for_snapshot(5000, |s| {
+        s.asked_questions()
+            .iter()
+            .any(|(tool_item_id, _)| *tool_item_id == id.tool_item_id)
     })
     .await;
-    assert!(!recovered.has_open_tool_item());
-    assert!(recovered.asked_questions().is_empty());
-    flush_store(&store).await;
-    assert_eq!(
-        store
-            .read(id.session_id)
-            .unwrap()
-            .session
-            .durable_snapshot(),
-        recovered.durable_snapshot()
-    );
-    resumed.commands.send_command(Command::Shutdown).unwrap();
-    let ended = resumed.task.await.unwrap().unwrap();
-    assert!(
-        ended.asked_questions().is_empty(),
-        "reopened a recovered question"
-    );
     assert!(resumed.observations.prompts.lock().unwrap().is_empty());
+    resumed.shutdown().await;
 }
 
 #[tokio::test]

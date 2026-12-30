@@ -14,6 +14,7 @@ mod plan;
 mod prompt_decisions;
 mod provider_call;
 mod reload;
+mod resume;
 mod review_outcomes;
 mod root_close;
 mod root_subagents;
@@ -506,6 +507,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         &mut state.work,
     )
     .await?;
+    resume::continue_cut_off_turn(role, live, state)?;
 
     let mut last_review_session: Option<Session> = None;
     let mut rule_watch = RuleWatch::new(state.env.rules.reader());
@@ -779,6 +781,9 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
     };
     let settings = state.choice.settings().clone();
     let model = settings.model.clone();
+    // The tool-call limit is per turn: read off the Session, it also counts the calls made
+    // before a restart.
+    let continuing = continuation_start.then(|| resume::turn_calls(live.session()).count());
     let provider = state.choice.provider();
     // The startup owns its provider handle so the call can hold it; the choice swaps in a new
     // handle only while no call is open.
@@ -790,7 +795,7 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
         Arc::clone(state.mcp.registry()),
         tool_names,
         env.tool_limits.clone(),
-        continuation_start,
+        continuing,
     );
     state.work.call_requested();
 }

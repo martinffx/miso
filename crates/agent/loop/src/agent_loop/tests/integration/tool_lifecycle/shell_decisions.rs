@@ -293,41 +293,46 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
         );
 
         flush_store(&store).await;
+        // A call that was running is not run again; the model is told and answers. One that had
+        // not started is asked again, whatever approved it before.
+        let running = status == ToolItemStatus::Running;
+        let expected = if running {
+            ToolItemStatus::Interrupted
+        } else {
+            ToolItemStatus::AwaitingApproval
+        };
         let agent = ShellTestAgent::start(
             &store,
             workspace.path(),
             StartupSessionMode::Resume(session.id()),
-            vec![],
+            if running {
+                vec![StreamScript::Finite(vec![ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                }])]
+            } else {
+                vec![]
+            },
         );
-        let restored = wait_for_snapshot(500, |session| {
-            session.tool_item_status(tool_item_id)
-                == Some(if status == ToolItemStatus::Running {
-                    ToolItemStatus::Interrupted
-                } else {
-                    ToolItemStatus::Cancelled
-                })
+        wait_for_snapshot(500, |session| {
+            session.tool_item_status(tool_item_id) == Some(expected)
         })
         .await;
-        let result = provider_tool_items(&restored.turns()[1])[0]
-            .result()
-            .unwrap();
-        assert_eq!(
-            result.status(),
-            if status == ToolItemStatus::Running {
-                miso_core::tool::ToolStatus::Interrupted
-            } else {
-                miso_core::tool::ToolStatus::Cancelled
-            }
-        );
-        agent
-            .commands
-            .send(Action::ToolApproval {
-                tool_item_id,
-                decision: Decision::Approve { note: None },
-            })
-            .unwrap();
+        // An approval arriving late for a call that was running is refused. A call asked again
+        // takes a new one, so none is sent for it here.
+        if running {
+            agent
+                .commands
+                .send(Action::ToolApproval {
+                    tool_item_id,
+                    decision: Decision::Approve { note: None },
+                })
+                .unwrap();
+        }
         agent.assert_no_execution(&marker).await;
-        assert!(agent.observations.prompts.lock().unwrap().is_empty());
+        assert_eq!(
+            agent.observations.prompts.lock().unwrap().len(),
+            usize::from(running)
+        );
         agent.shutdown().await;
         assert!(!marker.exists(), "restored {status:?} call executed");
         flush_store(&store).await;
@@ -337,7 +342,7 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
                 .unwrap()
                 .session
                 .tool_item_status(tool_item_id),
-            Some(if status == ToolItemStatus::Running {
+            Some(if running {
                 ToolItemStatus::Interrupted
             } else {
                 ToolItemStatus::Cancelled
