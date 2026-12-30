@@ -131,18 +131,26 @@ impl Remote {
         &mut self,
         id: Uuid,
         outcome: &RunOutcome,
-        details: Option<&Arc<ContextBreakdown>>,
+        report: Option<&(u32, Arc<ContextBreakdown>)>,
     ) {
-        self.children.remove(&id);
-        let Some(child) = self.child(id).cloned() else {
+        let child = self.child(id).cloned();
+        // A snapshot or a catch-up can already hold the next Assignment.
+        if let Some((number, _)) = report
+            && child
+                .as_ref()
+                .and_then(Session::delegation)
+                .is_some_and(|d| d.assignment_number() != *number)
+        {
             return;
-        };
+        }
+        self.children.remove(&id);
+        let Some(child) = child else { return };
         // A finished child's log can already hold its outcome but lacks the live report.
         let mut draft = SessionDraft::new(child);
         let settled = draft
             .apply_decider(|child| child.settle_delegation(outcome.clone()))
             .is_ok();
-        if let Some(details) = details
+        if let Some((_, details)) = report
             && draft.session().live().context_breakdown().is_none()
         {
             draft.live_mut().set_context_breakdown(details.clone());

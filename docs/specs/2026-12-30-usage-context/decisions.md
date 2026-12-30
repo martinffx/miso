@@ -57,3 +57,15 @@
 - **Answer:** Extend the Provider Pause catch-up decision from provider-rate-limits T4 and daemon B15 to include Context Breakdown.
 - **Why:** A child can report usage before the Server joins. Its committed lines carry counts, while the attachment or ChildEnded supplies the live details. Early errors still reach the Transcript on reattachment.
 - **Source:** `feat/usage-context`, first completed review, F8 Resolver.
+
+## T7 F1: A child snapshot can precede a queued end for an older Assignment
+
+- **Answer:** Supersede T7 F2's announcement check. Pair the optional Context Breakdown on ChildEnded with the ending Assignment number from the child, including on failure. Both Clients ignore an end whose report names a different Assignment from the one they folded. Keep the settled snapshot check.
+- **Why:** A child snapshot can already show the next Assignment when the root still has an earlier end queued. Equal Context Fills and replayed lines cannot identify that report. The Replicas and remote store tests check the model before and after the second Assignment ends.
+- **Source:** `feat/usage-context`, second completed review, F1 Resolver.
+
+## T10 F4: SelectorProps needs an exhaustive Same comparison
+
+- **Answer:** Destructure every selector field in Same.
+- **Why:** A new input must force a decision about whether it affects the cached rows. ADR-0012 requires that check at compile time.
+- **Source:** `feat/usage-context`, second completed review, F4.

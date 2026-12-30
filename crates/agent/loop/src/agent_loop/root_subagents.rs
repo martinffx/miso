@@ -634,7 +634,7 @@ pub(super) fn forward_child_event(
                             draft.emit(LiveChange::ChildEnded {
                                 session_id: child_session_id,
                                 outcome,
-                                context_breakdown: child.live().context_breakdown().cloned(),
+                                context_breakdown: child.assignment_breakdown(),
                             });
                         }
                         imported
@@ -668,8 +668,7 @@ pub(super) fn forward_child_event(
                                 .session()
                                 .live()
                                 .child(child_session_id)
-                                .and_then(|child| child.live().context_breakdown())
-                                .cloned();
+                                .and_then(Session::assignment_breakdown);
                             draft.emit(LiveChange::ChildEnded {
                                 session_id: child_session_id,
                                 outcome,

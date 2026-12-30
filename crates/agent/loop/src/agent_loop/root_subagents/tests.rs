@@ -235,7 +235,7 @@ async fn a_new_child_emits_started_once_and_a_finishing_child_emits_ended_not_cl
     ));
     assert!(matches!(
         &changes[1],
-        Some(LiveChange::ChildEnded { session_id, outcome: miso_core::types::RunOutcome::Completed { response }, context_breakdown: Some(details) })
+        Some(LiveChange::ChildEnded { session_id, outcome: miso_core::types::RunOutcome::Completed { response }, context_breakdown: Some((0, details)) })
             if *session_id == child.id() && response == "done" && details == &report
     ));
     assert!(

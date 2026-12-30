@@ -31,7 +31,7 @@ fn a_context_breakdown_replaces_and_clears_the_shared_estimate() {
         outcome: RunOutcome::Completed {
             response: "done".into(),
         },
-        context_breakdown: restored.live().context_breakdown().cloned(),
+        context_breakdown: Some((3, restored.live().context_breakdown().unwrap().clone())),
     });
     assert!(!restored.same(&Session::default()));
     assert!(restored.same(&restored.apply_live(&change)));
