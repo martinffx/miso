@@ -295,6 +295,7 @@ async fn an_errored_turn_then_try_again() {
         message: "overloaded".into(),
         status_code: None,
         error_code: None,
+        refusal: None,
     }));
     chat.idle().await;
 

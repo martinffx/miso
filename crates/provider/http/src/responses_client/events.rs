@@ -250,6 +250,7 @@ fn provider_event_for_failure(payload: &ResponseOutcomePayload) -> ProviderEvent
             .unwrap_or_else(|| "Responses request failed".to_string()),
         status_code: None,
         error_code: payload.error_code.clone(),
+        refusal: None,
     })
 }
 
@@ -266,6 +267,7 @@ fn provider_event_for_incomplete(
             message: format!("{provider_label} Responses request incomplete: {reason}"),
             status_code: None,
             error_code: None,
+            refusal: None,
         }),
     }
 }

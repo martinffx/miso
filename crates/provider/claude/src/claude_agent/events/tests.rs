@@ -275,6 +275,7 @@ fn a_usage_limit_keeps_claude_codes_message() {
         message,
         status_code,
         error_code,
+        ..
     } = failure("error-429.jsonl")
     else {
         panic!("an API error")
@@ -299,6 +300,7 @@ fn another_api_failure_keeps_its_status_and_message() {
         message,
         status_code,
         error_code,
+        ..
     } = failure("error-result.jsonl")
     else {
         panic!("an API error")

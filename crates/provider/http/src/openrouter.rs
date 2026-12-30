@@ -492,6 +492,7 @@ mod tests {
                 message: "denied".to_string(),
                 status_code: None,
                 error_code: Some("policy".to_string()),
+                refusal: None,
             })]
         );
     }

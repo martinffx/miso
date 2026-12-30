@@ -99,6 +99,7 @@ async fn aborted_tool_stream_does_not_affect_a_later_tool_free_response() {
                     message: "aborted".to_string(),
                     status_code: Some(500),
                     error_code: None,
+                    refusal: None,
                 }),
             ]),
             StreamScript::Finite(vec![

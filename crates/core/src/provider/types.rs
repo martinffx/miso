@@ -167,6 +167,21 @@ impl DecisionAnswers {
     }
 }
 
+/// A reply that refused a call for load, so the same call may be accepted later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Refusal {
+    pub reason: RefusalReason,
+    /// How long the provider asked the caller to wait.
+    pub retry_after: Option<std::time::Duration>,
+}
+
+/// Why a call was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalReason {
+    RateLimited,
+    Overloaded,
+}
+
 /// Errors that can occur in the provider layer.
 #[derive(thiserror::Error, Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ProviderError {
@@ -176,6 +191,9 @@ pub enum ProviderError {
         message: String,
         status_code: Option<u16>,
         error_code: Option<String>,
+        /// Live only: it is never serialised.
+        #[serde(skip)]
+        refusal: Option<Refusal>,
     },
     /// A network-level error.
     #[error("Network error: {message}")]
@@ -242,6 +260,7 @@ mod tests {
             message: "test".to_string(),
             status_code: None,
             error_code: None,
+            refusal: None,
         });
     }
 
@@ -271,6 +290,30 @@ mod tests {
             ProviderError::Configuration("bad provider".to_string()).to_string(),
             "bad provider"
         );
+    }
+
+    #[test]
+    fn a_refusal_is_not_serialised() {
+        let error = ProviderError::Api {
+            message: "busy".to_string(),
+            status_code: Some(429),
+            error_code: None,
+            refusal: Some(Refusal {
+                reason: RefusalReason::RateLimited,
+                retry_after: Some(std::time::Duration::from_secs(1)),
+            }),
+        };
+
+        let json = serde_json::to_value(&error).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({"Api": {"message": "busy", "status_code": 429, "error_code": null}})
+        );
+        assert!(matches!(
+            serde_json::from_value(json),
+            Ok(ProviderError::Api { refusal: None, .. })
+        ));
     }
 
     #[test]
