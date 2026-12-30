@@ -181,20 +181,17 @@ fn published_mode_drives_the_mode_line_and_a_blank_mode_changes_nothing() {
     .unwrap();
     assert_eq!(
         mode_line_text(&model),
-        "  ⏵⏵ code mode (shift+tab to cycle)"
+        "  </> code mode (shift+tab to cycle)"
     );
 
     model.publish(Session::default());
     assert_eq!(
         mode_line_text(&model),
-        "  ⏵⏵ code mode (shift+tab to cycle)"
+        "  </> code mode (shift+tab to cycle)"
     );
 
     model.update_published(|session| session.live_mut().set_mode("plan"));
-    assert_eq!(
-        mode_line_text(&model),
-        "  ⏵⏵ plan mode (shift+tab to cycle)"
-    );
+    assert_eq!(mode_line_text(&model), "  ≡ plan mode (shift+tab to cycle)");
 }
 
 #[test]

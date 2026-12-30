@@ -233,7 +233,8 @@ estimated from [models.dev](https://models.dev) prices, which Miso caches at
 refreshes at startup when the cache is more than a day old. A `+` after the cost
 means some calls could not be priced. The segment is hidden until the first call reports usage.
 
-The bottom row shows the active Mode (`code mode (shift+tab to cycle)`), with
+The bottom row shows the active Mode (`</> code mode (shift+tab to cycle)`), with
+its own icon and colour (`</>` code, `≡` plan, `◆` a custom Mode),
 a `yolo` badge while [Yolo Mode](#yolo-mode) is on and an `auto` badge while Auto Approval
 is on.
 

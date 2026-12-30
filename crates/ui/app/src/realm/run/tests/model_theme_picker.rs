@@ -19,7 +19,7 @@ fn theme_selection_updates_live_component_styles() {
     let drawn = terminal.backend().buffer();
     assert_eq!(drawn[(0, 0)].fg, model.theme().secondary.fg.unwrap());
 
-    // The mounted Status Bar ("  " then the model, accent) and Mode Line ("  ⏵⏵ code mode", accent)
+    // The mounted Status Bar ("  " then the model, accent) and Mode Line ("  </> code mode", code colour)
     // carry the new theme's colours; column 2 is the first drawn cell after the indent.
     let drawn_fg = |id: Id, model: &mut Runtime<RealmTerminal>| {
         let mut terminal =
@@ -33,7 +33,7 @@ fn theme_selection_updates_live_component_styles() {
         drawn_fg(Id::StatusBar, &mut model),
         model.theme().accent_bold.fg.unwrap()
     );
-    assert_eq!(drawn_fg(Id::ModeLine, &mut model), model.theme().accent);
+    assert_eq!(drawn_fg(Id::ModeLine, &mut model), model.theme().mode_code);
 }
 
 #[test]

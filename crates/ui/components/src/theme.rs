@@ -15,6 +15,9 @@ pub use miso_core::config::ThemeName;
 pub struct UiTheme {
     pub accent: Color,
     pub accent_bold: Style,
+    /// The colours of the built-in Modes, both different from the accent.
+    pub mode_code: Color,
+    pub mode_plan: Color,
     pub secondary: Style,
     pub primary_bold: Style,
     /// Plain body text: the primary colour without the weight.
@@ -74,6 +77,8 @@ pub struct MarkdownStyles {
 #[derive(Debug, Clone, Copy)]
 struct ThemePalette {
     accent: Color,
+    mode_code: Color,
+    mode_plan: Color,
     secondary: Color,
     primary_text: Option<Color>,
     body_text: Color,
@@ -142,6 +147,8 @@ pub fn parse_hex_color(value: &str) -> Result<Color, ParseColorError> {
 pub fn default_theme() -> UiTheme {
     build_theme(ThemePalette {
         accent: Color::Cyan,
+        mode_code: Color::Blue,
+        mode_plan: Color::Yellow,
         secondary: Color::Gray,
         primary_text: None,
         body_text: Color::White,
@@ -174,6 +181,8 @@ pub fn catppuccin_theme() -> UiTheme {
 
     build_theme(ThemePalette {
         accent: lavender,
+        mode_code: Color::Rgb(137, 180, 250),
+        mode_plan: Color::Rgb(250, 179, 135),
         secondary: overlay0,
         primary_text: Some(text),
         body_text: text,
@@ -201,6 +210,8 @@ pub fn catppuccin_theme() -> UiTheme {
 pub fn dracula_theme() -> UiTheme {
     build_theme(ThemePalette {
         accent: Color::Rgb(189, 147, 249),
+        mode_code: Color::Rgb(139, 233, 253),
+        mode_plan: Color::Rgb(255, 121, 198),
         secondary: Color::Rgb(98, 114, 164),
         primary_text: Some(Color::Rgb(248, 248, 242)),
         body_text: Color::Rgb(248, 248, 242),
@@ -228,6 +239,8 @@ pub fn dracula_theme() -> UiTheme {
 pub fn gruvbox_theme() -> UiTheme {
     build_theme(ThemePalette {
         accent: Color::Rgb(250, 189, 47),
+        mode_code: Color::Rgb(131, 165, 152),
+        mode_plan: Color::Rgb(254, 128, 25),
         secondary: Color::Rgb(146, 131, 116),
         primary_text: Some(Color::Rgb(235, 219, 178)),
         body_text: Color::Rgb(235, 219, 178),
@@ -255,6 +268,8 @@ pub fn gruvbox_theme() -> UiTheme {
 pub fn solarized_theme() -> UiTheme {
     build_theme(ThemePalette {
         accent: Color::Rgb(38, 139, 210),
+        mode_code: Color::Rgb(42, 161, 152),
+        mode_plan: Color::Rgb(203, 75, 22),
         secondary: Color::Rgb(88, 110, 117),
         primary_text: Some(Color::Rgb(238, 232, 213)),
         body_text: Color::Rgb(238, 232, 213),
@@ -288,6 +303,8 @@ fn build_theme(palette: ThemePalette) -> UiTheme {
 
     UiTheme {
         accent: palette.accent,
+        mode_code: palette.mode_code,
+        mode_plan: palette.mode_plan,
         accent_bold: Style::default().fg(palette.accent).bold(),
         secondary: Style::default().fg(palette.secondary),
         primary_bold,
@@ -434,6 +451,16 @@ mod tests {
         assert_eq!(theme.accent, Color::Cyan);
         assert_eq!(theme.secondary, Style::default().fg(Color::Gray));
         assert_pretty_session_roles(&theme);
+    }
+
+    #[test]
+    fn every_theme_tells_the_accent_and_the_built_in_modes_apart() {
+        for name in ["default", "catppuccin", "dracula", "gruvbox", "solarized"] {
+            let theme = resolve(name);
+            assert_ne!(theme.mode_code, theme.accent, "{name}: code");
+            assert_ne!(theme.mode_plan, theme.accent, "{name}: plan");
+            assert_ne!(theme.mode_code, theme.mode_plan, "{name}: code and plan");
+        }
     }
 
     #[test]
