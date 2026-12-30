@@ -10,7 +10,9 @@ use super::logical::LogicalLine;
 use super::render::{block_lines, prepend_blank_lines};
 use crate::markdown;
 use crate::theme::UiTheme;
-use miso_core::types::{AssistantTurn, Item, ItemId, ReasoningItemStatus, Session, Turn};
+use miso_core::types::{
+    ApprovedPlan, AssistantTurn, Item, ItemId, ReasoningItemStatus, Session, Turn, UserTurn,
+};
 use ratatui::style::Style;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -220,6 +222,28 @@ pub(crate) enum TranscriptBlock {
         item: ItemId,
         source: String,
     },
+    /// An approved plan, not yet drawn: the Transcript draws it once.
+    Plan {
+        item: ItemId,
+        plan: ApprovedPlan,
+    },
+}
+
+/// What a projected block is to the Transcript when it is not a card: it stands alone, outside
+/// Work Groups.
+pub(super) fn standalone_block(projected: &ProjectedAssistantBlock) -> Option<TranscriptBlock> {
+    let item = projected.item;
+    match (&projected.answer, &projected.block) {
+        (Some(source), _) => Some(TranscriptBlock::Answer {
+            item,
+            source: source.clone(),
+        }),
+        (None, RenderBlock::PlanApproved(plan)) => Some(TranscriptBlock::Plan {
+            item,
+            plan: plan.clone(),
+        }),
+        (None, _) => None,
+    }
 }
 
 /// The Transcript's blocks of `turn` in drawn order.
@@ -251,19 +275,23 @@ pub(crate) fn turn_blocks(
                 false,
             )
             .into_iter()
-            .map(|projected| match projected.answer {
-                Some(response_text) => TranscriptBlock::Answer {
-                    item: projected.item,
-                    source: response_text,
-                },
-                None => {
+            .map(|projected| {
+                standalone_block(&projected).unwrap_or_else(|| {
                     let item = Some(projected.item);
                     TranscriptBlock::Lines(turn_block(item, &projected.block, ctx, false))
-                }
+                })
             })
             .collect()
         }
-        Turn::User(_) | Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
+        Turn::User(user) => user_blocks(user, ctx, live_shell_output)
+            .map(|(item, block, joined)| match (item, block) {
+                (Some(item), RenderBlock::PlanApproved(plan)) => {
+                    TranscriptBlock::Plan { item, plan }
+                }
+                (item, block) => TranscriptBlock::Lines(turn_block(item, &block, ctx, joined)),
+            })
+            .collect(),
+        Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
             unstreamed_blocks(turn, ctx, live_shell_output)
                 .into_iter()
                 .map(TranscriptBlock::Lines)
@@ -302,18 +330,31 @@ pub(super) fn turn_block(
     }
 }
 
-/// The blocks of a turn that does not stream: all but an Assistant Turn's. A User Turn's cards sit
-/// right under its text.
+/// A User Turn's blocks, each with whether it is joined: its cards sit right under its text.
+fn user_blocks(
+    user: &UserTurn,
+    ctx: RenderContext<'_>,
+    live_shell_output: &HashMap<ItemId, LiveOutput>,
+) -> impl Iterator<Item = (Option<ItemId>, RenderBlock, bool)> {
+    project_user_blocks(user, live_shell_output, ctx.last_queued)
+        .into_iter()
+        .enumerate()
+        .map(|(index, (item, block))| {
+            // A message under an approved plan is not part of its block.
+            let joined = index > 0 && !matches!(block, RenderBlock::UserBlock(_));
+            (item, block, joined)
+        })
+}
+
+/// The blocks of a turn that does not stream: all but an Assistant Turn's.
 fn unstreamed_blocks(
     turn: &Turn,
     ctx: RenderContext<'_>,
     live_shell_output: &HashMap<ItemId, LiveOutput>,
 ) -> Vec<TurnBlock> {
     match turn {
-        Turn::User(user) => project_user_blocks(user, live_shell_output, ctx.last_queued)
-            .iter()
-            .enumerate()
-            .map(|(index, (item, block))| turn_block(*item, block, ctx, index > 0))
+        Turn::User(user) => user_blocks(user, ctx, live_shell_output)
+            .map(|(item, block, joined)| turn_block(item, &block, ctx, joined))
             .collect(),
         Turn::DelegatedResult(result) => vec![TurnBlock {
             items: BlockItems::Turn,

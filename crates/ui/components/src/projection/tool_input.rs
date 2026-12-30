@@ -67,8 +67,7 @@ impl ToolHeader {
             .result()
             .filter(|_| names_draft && tool.status() == ToolItemStatus::Completed)
             .and_then(|result| result.output())
-            .and_then(|output| Path::new(output.text.lines().next()?).file_name())
-            .and_then(|name| one_line(&name.to_string_lossy()));
+            .and_then(|output| file_name(output.text.lines().next()?));
         Self {
             title: title.into(),
             summary,
@@ -106,6 +105,11 @@ fn start_title(
         None => fallback.into(),
         Some(_) => field("agent").unwrap_or_else(|| fallback.into()),
     }
+}
+
+/// The draft's file name in `path`, as one safe line.
+pub(super) fn file_name(path: &str) -> Option<String> {
+    one_line(&Path::new(path).file_name()?.to_string_lossy())
 }
 
 /// Model text reduced to one sanitized, whitespace-collapsed line of at most
