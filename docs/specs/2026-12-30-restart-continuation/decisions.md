@@ -86,3 +86,9 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Answer:** The Mode is also logged when a message is queued. When a cut-off turn's Mode no longer exists, the turn ends Interrupted, the Session is `Stopped`, unsent messages are marked done, and an error names the Mode.
 - **Why:** A message queued in Plan Mode before the first Provider Call was otherwise sent in the default Mode. `GivenUp` would show the "5 restarts" text, which would be untrue.
 - **Source:** `feat/restart-continuation`, batch 2. T10 decides what the root's Subagents do then.
+
+## T16: ADRs the plan does not list
+
+- **Answer:** T16 also amends ADR-0016 ("crash recovery cancels every waiting call") and ADR-0017 decision 3 (in-flight calls need a new Provider Call).
+- **Why:** Both became untrue when roots started continuing cut-off calls through the gate.
+- **Source:** `feat/restart-continuation`, batch 2 review. Carried by T16.

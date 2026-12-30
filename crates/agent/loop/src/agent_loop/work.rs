@@ -62,6 +62,7 @@ fn apply_materialization_outcome(
         MaterializationOutcome::Ready(snapshots) => {
             if !snapshots.is_empty() {
                 draft.apply_decider(|s| s.attach_user_turn_snapshots(turn_id, snapshots))?;
+                record_queued_mode(draft);
             }
             Ok(())
         }
@@ -82,6 +83,21 @@ fn apply_materialization_outcome(
         }
         MaterializationOutcome::Cancelled => Ok(()),
     }
+}
+
+/// Records the Mode in the change that queues a message, so that a crash cannot keep the message
+/// without the Mode it was sent in.
+fn record_queued_mode(draft: &mut SessionDraft) {
+    let mode = draft.session().live().mode().to_string();
+    draft.apply_certain_decider(|s| s.record_mode(&mode));
+}
+
+fn mark_ready(live: &mut LiveSession, turn_id: TurnId) -> Result<(), AgentError> {
+    live.change(|draft| {
+        draft.apply_decider(|s| s.mark_user_turn_ready(turn_id))?;
+        record_queued_mode(draft);
+        Ok(())
+    })
 }
 
 /// Whether a restart or a materialization has a turn to start on, or a Delegated Result that ended
@@ -631,7 +647,7 @@ impl Work {
                 coordinator.submission = submission.or(coordinator.submission);
             }
             if status == UserTurnStatus::Pending {
-                live.change(|draft| draft.apply_decider(|s| s.mark_user_turn_ready(turn_id)))?;
+                mark_ready(live, turn_id)?;
             }
             self.resync(live.session());
             return Ok(());
@@ -667,7 +683,7 @@ impl Work {
                     status,
                     UserTurnStatus::Pending | UserTurnStatus::Materializing
                 ) {
-                    live.change(|draft| draft.apply_decider(|s| s.mark_user_turn_ready(turn_id)))?;
+                    mark_ready(live, turn_id)?;
                 }
             }
             Some(MaterializationOutcome::Ready(snapshots)) => {
