@@ -381,6 +381,8 @@ fn tool_card_block(
     let has_file_diff = file_diff.is_some();
     // The header names the path and the output's line numbers show the range.
     let completed_read = tool_kind == ToolKind::Read && tool.status() == ToolItemStatus::Completed;
+    // A plan call's input holds the draft, and so may its completed result.
+    let plan = tool_kind == ToolKind::Other && tool.name == "plan";
     let mut body = Vec::new();
     if let Some(shown) = question.or(file_diff) {
         body = shown;
@@ -389,7 +391,7 @@ fn tool_card_block(
         if marker == CardMarker::Item {
             body = shell_body(tool);
         }
-    } else if tool_kind != ToolKind::Todo && !completed_read && !tool.input().is_empty() {
+    } else if tool_kind != ToolKind::Todo && !completed_read && !plan && !tool.input().is_empty() {
         body.push(RenderedContentBlock::Pre(pre_block(
             tool.input(),
             classify_diff_lines,
@@ -416,6 +418,10 @@ fn tool_card_block(
         && tool_kind != ToolKind::Shell
         && tool_kind != ToolKind::Todo
         && let Some(output) = tool.model_output().filter(|output| !output.is_empty())
+        // Of a completed plan call's results, only the Revise feedback is news.
+        && (!plan
+            || tool.status() != ToolItemStatus::Completed
+            || output.starts_with("Plan feedback: "))
     {
         body.push(RenderedContentBlock::Pre(pre_block(
             &output,
@@ -469,8 +475,9 @@ fn tool_card_block(
             badge: Some(BadgeRender::from_tool(tool)),
             body,
             tail,
-            // A failed shell call keeps its error line in Normal mode.
-            body_in_normal: tool_kind == ToolKind::Shell && tool.status() == ToolItemStatus::Failed,
+            // A failed shell or plan call keeps its error line in Normal mode.
+            body_in_normal: (tool_kind == ToolKind::Shell || plan)
+                && tool.status() == ToolItemStatus::Failed,
             repeat: Repeat::Single,
         }),
         answer: None,
