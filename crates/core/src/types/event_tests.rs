@@ -2,6 +2,9 @@ use super::super::*;
 use super::*;
 use crate::project::SessionOrigin;
 
+#[path = "event_tests/upserts.rs"]
+mod upserts;
+
 fn arcs<T: Clone>(values: Vec<T>) -> imbl::Vector<Arc<T>> {
     values.into_iter().map(Arc::new).collect()
 }
