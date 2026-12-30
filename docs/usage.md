@@ -196,6 +196,13 @@ of a reply that has started, or when a tool settles. It can cut the current repl
 fails (for example a bad `@path`), the text returns to the Composer above any
 newer draft.
 
+**Highlighting.** The Composer draws what it recognises in the accent colour: a
+built-in command or Skill that starts the message, `@agent` names and `@path`
+[file references](#file-references). It does not check that a file exists. A
+shell command (below) has no highlighting. While a Skill with an
+`argument-hint` has no arguments, the hint is shown in muted text after the
+command; it is not part of your message.
+
 **Shell commands.** Type `!` first in an empty Composer to run a command yourself, such
 as `!git status`. It runs as in your own shell: outside the [sandbox](#the-shell-sandbox),
 with Miso's full environment and your permissions, with no prompt, in any Mode and any
@@ -1419,7 +1426,7 @@ Read the relevant code and tests. Report concrete defects with file references.
 - `name` must match the directory: 1–64 lowercase letters, digits, or hyphens, with
   no leading, trailing, or doubled hyphens. `description` is required, at most
   1,024 characters. The two flags default as shown; `argument-hint` is display
-  text; other fields have no effect.
+  text, shown in the [Composer](#the-composer); other fields have no effect.
 - Nearer definitions override farther ones of the same name. An invalid winning
   package blocks that name instead of falling back.
 - Invoke with `/review arguments` or `/skill:review arguments`. Completion lists

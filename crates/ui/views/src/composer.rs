@@ -14,6 +14,8 @@ use miso_core::input_limits::{INPUT_LIMIT_ERROR, input_fits};
 use miso_core::keymap::{
     Chord, EditCommand, KeyAction, Keymap, PickerKind as OpenerKind, Resolution,
 };
+use miso_core::skills::SkillCatalog;
+use miso_ui_components::Memo;
 use miso_ui_components::theme::colors;
 use miso_ui_components::transcript::position::Position;
 use miso_ui_store::agent::{SubmissionSource, awaiting, composer_free, mode};
@@ -26,6 +28,7 @@ use miso_ui_store::ui::{
     picker_opens, transcript_held, transcript_mode, transcript_selected,
 };
 use miso_ui_store::{AgentStore, ComposerStore, Shared, UiStore};
+use std::ops::Range;
 use std::sync::Arc;
 use tuirealm::command::{Cmd, CmdResult, Direction};
 use tuirealm::component::{AppComponent, Component};
@@ -38,6 +41,12 @@ use tuirealm::ratatui::style::Style;
 use tuirealm::ratatui::text::{Line, Text};
 use tuirealm::ratatui::widgets::Paragraph;
 use tuirealm::state::State;
+
+mod highlight;
+
+/// What the highlighted ranges are read from: the draft, whether it is a Shell Draft, and the
+/// Skill Catalog.
+type HighlightDeps = ((Arc<str>, bool), Arc<SkillCatalog>);
 
 /// A controlled input over the Composer Store: each keystroke edits the editor and dispatches
 /// `edit`; when the store's draft is not the `Arc` the editor last matched, another writer
@@ -61,6 +70,7 @@ pub struct Composer {
     /// The modes Shift-Tab cycles through, and the mode in force until a Session says otherwise.
     modes: Vec<ModeCatalogEntry>,
     startup_mode: String,
+    highlights: Memo<HighlightDeps, Vec<Range<usize>>>,
 }
 
 impl Composer {
@@ -87,6 +97,7 @@ impl Composer {
             picker_opens_seen: 0,
             modes: Vec::new(),
             startup_mode: String::new(),
+            highlights: Memo::new(),
         }
     }
 
@@ -343,6 +354,49 @@ impl Composer {
         }
     }
 
+    /// Marks the draft's recognised tokens in the editor, rescanning only when the draft or the
+    /// Skill Catalog changed.
+    fn highlight(&mut self) {
+        let deps = {
+            let store = self.store.borrow();
+            (
+                (self.synced.clone(), store.draft_kind() == DraftKind::Shell),
+                store.skills().clone(),
+            )
+        };
+        let editor = &self.editor;
+        let ranges = self.highlights.get(deps, |((_, shell), skills)| {
+            if *shell {
+                Vec::new()
+            } else {
+                // The editor's text, which the ranges index into, not the store's: they
+                // differ by any `\r`.
+                highlight::ranges(&editor.text(), skills)
+            }
+        });
+        self.editor.set_highlights(ranges);
+    }
+
+    /// Draws the hint for a Skill's arguments one cell after the end of the text in `area`, cut
+    /// to that row. Nothing when there is no room or the end of the text is out of view.
+    fn draw_argument_hint(&self, frame: &mut Frame, area: Rect, style: Style) {
+        let store = self.store.borrow();
+        let hint = store.argument_hint();
+        if hint.is_empty() || self.editor.limit_error() {
+            return;
+        }
+        let Some((column, row)) = self.editor.end_of_text(area) else {
+            return;
+        };
+        let column = column.saturating_add(1);
+        if column < area.right() {
+            frame.render_widget(
+                Paragraph::new(hint).style(style),
+                Rect::new(column, row, area.right() - column, 1),
+            );
+        }
+    }
+
     /// Expands or collapses the Checklist, but only when there are todos.
     fn toggle_checklist(&self) {
         if self
@@ -558,7 +612,6 @@ impl Component for Composer {
         }
         self.editor.blink();
         let theme = self.editor.theme().clone();
-        let argument_hint = self.store.borrow().argument_hint().to_string();
         let viewed = ViewedAgent::of(
             self.agent.borrow().state(),
             self.store.borrow().viewed(),
@@ -586,10 +639,8 @@ impl Component for Composer {
             frame.render_widget(
                 Paragraph::new(if self.editor.limit_error() {
                     INPUT_LIMIT_ERROR.to_string()
-                } else if argument_hint.is_empty() {
-                    separator
                 } else {
-                    format!("─ {argument_hint} ")
+                    separator
                 })
                 .style(border),
                 Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1),
@@ -628,8 +679,10 @@ impl Component for Composer {
             Some(QueryResult::Owned(AttrValue::Flag(true)))
         );
         self.editor.set_focused(focused && !finding);
+        self.highlight();
         self.editor.draw(frame, text);
         self.editor.set_focused(focused);
+        self.draw_argument_hint(frame, text, theme.muted);
         if let Some(viewed) = viewed.filter(|_| !shell && self.editor.text().is_empty()) {
             viewed.draw_placeholder(frame, text, theme.muted);
         }

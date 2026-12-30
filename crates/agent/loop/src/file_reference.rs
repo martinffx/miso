@@ -1,5 +1,6 @@
 use miso_core::definitions::AgentCatalog;
 pub use miso_core::file_path::FileReferenceFailureKind;
+use miso_core::file_path::{AtToken, at_tokens};
 pub(crate) use miso_core::file_path::{is_agent_reference, normalize_path};
 use std::collections::HashSet;
 
@@ -34,25 +35,10 @@ pub fn parse_file_references_with_catalog(
 ) -> Vec<ParsedFileReference> {
     let mut references = Vec::new();
     let mut paths = HashSet::new();
-    let mut index = 0;
 
-    while index < text.len() {
-        let Some(at_offset) = text[index..].find('@') else {
-            break;
-        };
-        let at = index + at_offset;
-        if !is_boundary(text, at) {
-            index = at + '@'.len_utf8();
-            continue;
-        }
-
-        let after_at = at + '@'.len_utf8();
-        let Some((end, path)) = parse_path(text, after_at) else {
-            index = after_at;
-            continue;
-        };
-        let token = text[at..end].to_string();
-        index = end;
+    for AtToken { range, path } in at_tokens(text) {
+        let token = text[range].to_string();
+        let path = path.to_string();
 
         // Classify the raw path first: ./ is the explicit file escape for collisions.
         if is_agent_reference(&path, catalog) {
@@ -76,32 +62,6 @@ pub fn parse_file_references_with_catalog(
     }
 
     references
-}
-
-fn is_boundary(text: &str, at: usize) -> bool {
-    text[..at]
-        .chars()
-        .next_back()
-        .is_none_or(|character| character.is_whitespace() || matches!(character, '(' | '[' | '{'))
-}
-
-fn parse_path(text: &str, start: usize) -> Option<(usize, String)> {
-    let rest = &text[start..];
-    if let Some(quoted) = rest.strip_prefix('"') {
-        let end_quote = quoted.find('"')?;
-        let path_end = start + '"'.len_utf8() + end_quote;
-        return Some((path_end + '"'.len_utf8(), quoted[..end_quote].to_string()));
-    }
-
-    let end = rest
-        .char_indices()
-        .find_map(|(offset, character)| {
-            (character.is_whitespace()
-                || matches!(character, ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}'))
-            .then_some(offset)
-        })
-        .unwrap_or(rest.len());
-    (end > 0).then(|| (start + end, rest[..end].to_string()))
 }
 
 #[cfg(test)]

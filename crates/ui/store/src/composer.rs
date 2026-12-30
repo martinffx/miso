@@ -95,6 +95,11 @@ impl ComposerStore {
         self.skills = skills;
     }
 
+    /// Selector: the Skill Catalog the draft is read against.
+    pub fn skills(&self) -> &Arc<SkillCatalog> {
+        &self.skills
+    }
+
     /// Selector: the draft.
     pub fn draft(&self) -> &Arc<str> {
         &self.shown.text
@@ -110,7 +115,8 @@ impl ComposerStore {
         self.shown.kind
     }
 
-    /// Selector: the hint for the arguments of the Skill the draft names; empty when none.
+    /// Selector: the hint for the arguments of the Skill the draft names; empty when it names
+    /// none or has arguments.
     pub fn argument_hint(&self) -> &str {
         &self.shown.argument_hint
     }
@@ -301,7 +307,7 @@ impl ComposerStore {
 
     fn hint_for(&self, text: &str) -> String {
         match skill_named_by(text, &self.skills) {
-            SkillLookup::Invocable { name, .. } => self
+            SkillLookup::Invocable { name, arguments } if arguments.trim().is_empty() => self
                 .skills
                 .get(name)
                 .and_then(|skill| skill.metadata().argument_hint.clone())
