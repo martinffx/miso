@@ -1,7 +1,7 @@
 use super::common::*;
 use miso_core::projection::PromptTurn;
 use miso_core::protocol::{Action, Decision, Reply};
-use miso_core::types::{ApprovedPlan, BuildContext, PlanDecision};
+use miso_core::types::{ApprovalNote, ApprovedPlan, BuildContext, PlanDecision};
 use uuid::Uuid;
 
 const CHANGED: &str = "The plan changed on disk. Read it again before deciding.";
@@ -11,6 +11,10 @@ fn approve(context: BuildContext) -> PlanDecision {
         context,
         note: None,
     }
+}
+
+fn note(text: &str) -> ApprovalNote {
+    ApprovalNote::parse(text).unwrap()
 }
 
 struct Run {
@@ -232,7 +236,7 @@ async fn plan_review_accepts_only_current_feedback_and_keeps_the_draft() {
     let feedback = |review_id| Action::PlanDecision {
         session_id: id,
         review_id,
-        decision: PlanDecision::Revise("revise".into()),
+        decision: PlanDecision::Revise(note("revise")),
     };
     assert!(matches!(
         commands.request(feedback(Uuid::new_v4())).await.unwrap(),
@@ -370,6 +374,7 @@ async fn plan_build_read_failure_returns_to_planning_and_invalidates_the_review(
             assert_eq!(item.status(), miso_core::types::ToolItemStatus::Failed);
             if oversized {
                 assert!(item.model_output().unwrap().contains("1 MiB"));
+                assert!(!item.model_output().unwrap().contains("Ask the user"));
                 assert_eq!(std::fs::metadata(&review.path).unwrap().len(), size as u64);
             } else {
                 assert!(!std::path::Path::new(&review.path).exists());
@@ -391,7 +396,7 @@ fn build_fresh(
     commands: &RootCommands,
     session_id: Uuid,
     review_id: Uuid,
-    note: Option<&str>,
+    text: Option<&str>,
 ) -> (
     tokio::sync::oneshot::Receiver<Reply>,
     tokio::sync::mpsc::Receiver<(String, miso_core::protocol::ReplySender)>,
@@ -405,7 +410,7 @@ fn build_fresh(
             review_id,
             reply,
             destination,
-            note: note.map(str::to_owned),
+            note: text.map(note),
         })
         .unwrap();
     (result, approved)
@@ -465,7 +470,7 @@ async fn plan_build_rechecks_the_file_and_gives_the_reason_in_both_contexts() {
         assert_eq!(changed.live().mode(), "plan");
         assert_eq!(observations.prompts.lock().unwrap().len(), 1);
         for stale in [
-            PlanDecision::Revise("late".into()),
+            PlanDecision::Revise(note("late")),
             approve(BuildContext::Keep),
         ] {
             assert!(matches!(
@@ -535,7 +540,7 @@ async fn the_note_reaches_the_model_after_the_plan_and_never_the_file() {
                     review_id: review.review_id,
                     decision: PlanDecision::Approve {
                         context,
-                        note: Some("small steps".into()),
+                        note: Some(note("small steps")),
                     },
                 };
                 assert!(matches!(
@@ -556,11 +561,11 @@ async fn the_note_reaches_the_model_after_the_plan_and_never_the_file() {
                     .unwrap();
                 assert_eq!(
                     ApprovedPlan::from_output(&output),
-                    Some(ApprovedPlan::new(
-                        review.path.clone(),
-                        "second".into(),
-                        Some("small steps".into())
-                    ))
+                    Some(ApprovedPlan {
+                        path: review.path.clone(),
+                        markdown: "second".into(),
+                        note: Some(note("small steps")),
+                    })
                 );
             }
             BuildContext::Clear => {
@@ -585,32 +590,6 @@ async fn the_note_reaches_the_model_after_the_plan_and_never_the_file() {
 }
 
 #[tokio::test]
-async fn a_blank_revise_leaves_the_review_waiting() {
-    let Run {
-        _dir,
-        _terminal,
-        commands,
-        observations,
-        handle,
-    } = plan_review_run(true, false);
-    let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
-    let review = session.plan_review().unwrap();
-    let reply = commands
-        .request(Action::PlanDecision {
-            session_id: session.id(),
-            review_id: review.review_id,
-            decision: PlanDecision::Revise(" \n ".into()),
-        })
-        .await
-        .unwrap();
-    assert!(matches!(reply, Reply::Rejected { .. }), "{reply:?}");
-    assert_eq!(attached_now().plan_review(), Some(review));
-    assert_eq!(observations.prompts.lock().unwrap().len(), 1);
-    drop(commands);
-    handle.await.unwrap().unwrap();
-}
-
-#[tokio::test]
 async fn neither_chat_yolo_nor_auto_approval_approves_a_plan() {
     let Run {
         _dir,
@@ -621,8 +600,11 @@ async fn neither_chat_yolo_nor_auto_approval_approves_a_plan() {
     } = plan_review_run(true, false);
     let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
     let review = session.plan_review().unwrap();
+    // The review opens with both on, so each toggle is a change.
     for action in [
+        Action::SetYolo(false),
         Action::SetYolo(true),
+        Action::SetAutoApproval(false),
         Action::SetAutoApproval(true),
         Action::ToolApproval {
             tool_item_id: review.tool_item_id,
@@ -634,6 +616,7 @@ async fn neither_chat_yolo_nor_auto_approval_approves_a_plan() {
         },
     ] {
         commands.request(action).await.unwrap();
+        assert_eq!(attached_now().plan_review(), Some(review));
     }
     drop(commands);
     let after = handle.await.unwrap().unwrap();

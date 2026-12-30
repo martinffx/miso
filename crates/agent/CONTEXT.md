@@ -190,7 +190,7 @@ A Shell Call the user ran from a Shell Draft, recorded as a Tool Item in its own
 _Avoid_: Bash command, bang command, user-approved shell call.
 
 **Approval Note**:
-Optional text the user attaches to an approval decision: trimmed, non-empty and within the user input limit (32,000 characters), parsed once at the UI boundary. The model reads it as `denied by user: <note>` when the call is denied, or as `User note: <note>` after the output of an approved call.
+Optional text the user attaches to an approval decision: trimmed, non-empty and within the user input limit (32,000 characters), parsed once at the UI boundary. The model reads it as `denied by user: <note>` when the call is denied, or as `User note: <note>` after the output of an approved call. On a Plan Review it is optional when approving, where the model reads it after the plan, and required when revising.
 _Avoid_: Comment, reason, feedback.
 
 **Approval Subject**:

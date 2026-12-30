@@ -99,7 +99,7 @@ pub fn write_turn(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, summary: Tur
 #[derive(Debug, Clone)]
 enum Notice {
     UntilSubmit(TurnSummary),
-    PlanReview { review_id: Uuid, reason: String },
+    PlanReview(String),
 }
 
 /// The History-dependent state of the turn summary.
@@ -136,11 +136,11 @@ pub enum TurnAction {
     Override(TurnOverride),
     /// An error or info notice to keep on show until the next submit, or none.
     Notice(Option<TurnSummary>),
-    ReviewFailed {
-        review_id: Uuid,
-        reason: String,
-    },
-    ReviewAccepted(Uuid),
+    /// A plan decision failed, for this reason.
+    ReviewFailed(String),
+    /// A plan decision was accepted. There is one root review at a time, so this settles any
+    /// review error.
+    ReviewAccepted,
     /// An interruption to hold, or none.
     Hold(Option<usize>),
     /// This Agent error was acted on.
@@ -198,11 +198,11 @@ impl TurnState {
         open.unwrap_or(count)
     }
 
-    /// A review error lasts until that review succeeds or another notice replaces it.
+    /// A review error lasts until a plan decision succeeds or another notice replaces it.
     pub fn notice(&self) -> Option<TurnSummary> {
         match self.notice.as_ref()? {
             Notice::UntilSubmit(summary) => Some(summary.clone()),
-            Notice::PlanReview { reason, .. } => Some(TurnSummary::Error(reason.clone())),
+            Notice::PlanReview(reason) => Some(TurnSummary::Error(reason.clone())),
         }
     }
 
@@ -210,12 +210,9 @@ impl TurnState {
         match action {
             TurnAction::Override(turn_override) => self.turn_override = Some(turn_override),
             TurnAction::Notice(notice) => self.notice = notice.map(Notice::UntilSubmit),
-            TurnAction::ReviewFailed { review_id, reason } => {
-                self.notice = Some(Notice::PlanReview { review_id, reason });
-            }
-            TurnAction::ReviewAccepted(id) => {
-                if matches!(self.notice, Some(Notice::PlanReview { review_id, .. }) if review_id == id)
-                {
+            TurnAction::ReviewFailed(reason) => self.notice = Some(Notice::PlanReview(reason)),
+            TurnAction::ReviewAccepted => {
+                if matches!(self.notice, Some(Notice::PlanReview(_))) {
                     self.notice = None;
                 }
             }

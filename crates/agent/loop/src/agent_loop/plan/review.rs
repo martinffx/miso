@@ -16,8 +16,7 @@ pub(super) fn snapshot(
             "Attach a terminal that supports plan review and retry.",
         ));
     }
-    let home = home_of(env)
-        .ok_or_else(|| ToolError::failure("unavailable", "No home directory for plan files"))?;
+    let home = home_of(env).ok_or_else(no_home)?;
     let files = live.store().plan_file(&home).map_err(unreadable)?;
     let name = live
         .session()
@@ -58,13 +57,13 @@ pub(in crate::agent_loop) fn answer<P>(
     };
     let id = review.tool_item_id;
     match decision {
-        PlanDecision::Revise(feedback) if !feedback.trim().is_empty() => {
-            let feedback = PlanDecision::revision_result(&feedback);
+        PlanDecision::Revise(feedback) => {
+            let feedback = PlanDecision::revision_result(feedback.as_str());
             let result = ToolResult::from_execution(Ok(feedback.into()), false);
             live.change(|draft| draft.apply_decider(|s| s.settle_provider_tool(id, result)))?;
         }
         PlanDecision::Approve { context, note } => {
-            let current = match snapshot(live, id, env, choice.supports_review(), file_error) {
+            let current = match snapshot(live, id, env, choice.supports_review(), draft_error) {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
                     let result = ToolResult::from_execution(Err(error), false);
@@ -83,7 +82,11 @@ pub(in crate::agent_loop) fn answer<P>(
                 live.fail_request("The plan changed on disk. Read it again before deciding.");
                 return Ok(Response::Wait);
             }
-            let approved = ApprovedPlan::new(current.path, current.markdown, note);
+            let approved = ApprovedPlan {
+                path: current.path,
+                markdown: current.markdown,
+                note,
+            };
             if context == BuildContext::Clear {
                 return Ok(Response::Fresh(approved.instruction()));
             }
@@ -110,11 +113,6 @@ pub(in crate::agent_loop) fn answer<P>(
                 Err(ToolError::Failure { message, .. }) => live.fail_request(message),
                 Err(error) => live.fail_request(error.to_string()),
             }
-            return Ok(Response::Wait);
-        }
-        // A blank Revise.
-        PlanDecision::Revise(_) => {
-            live.record_rejection(Rejection::NotWaiting);
             return Ok(Response::Wait);
         }
     }

@@ -6,7 +6,7 @@ pub(super) async fn build(
     attached: &mut Attached,
     id: RequestId,
     review_id: Uuid,
-    note: Option<String>,
+    note: Option<miso_core::types::ApprovalNote>,
 ) -> Reply {
     let (destination, mut approved) = tokio::sync::mpsc::channel(1);
     let (reply, settled) = ReplySender::channel();

@@ -67,7 +67,7 @@ fn plan_review_routes_each_choice_once_to_the_displayed_version() {
         (vec![Key::Esc], PlanDecision::Dismiss),
         (
             vec![Key::Down, Key::Down, Key::Enter, Key::Char('x'), Key::Enter],
-            PlanDecision::Revise("x".into()),
+            PlanDecision::Revise(miso_core::types::ApprovalNote::parse("x").unwrap()),
         ),
     ] {
         let mut live = LiveFixture::new();
@@ -112,6 +112,39 @@ fn plan_review_routes_each_choice_once_to_the_displayed_version() {
         assert_eq!(decision, expected);
         assert!(commands.try_recv().is_err());
     }
+}
+
+#[test]
+fn plan_review_keeps_blank_feedback_in_the_editor_and_says_why() {
+    let mut live = LiveFixture::new();
+    let mut commands = live.receiver();
+    let agent = Shared::new(live.store());
+    publish(&mut live, &agent, &pending());
+    let (clock, now) = test_support::test_clock();
+    let mut view = PlanReviewView::new(agent, Shared::<UiStore>::default(), clock);
+    draw(&mut view, 80);
+    test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
+    for key in [Key::Down, Key::Down, Key::Enter, Key::Char(' '), Key::Enter] {
+        press(&mut view, key);
+        draw(&mut view, 80);
+        test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
+    }
+    assert!(shows(
+        &draw(&mut view, 80),
+        "Enter feedback before sending."
+    ));
+    assert!(commands.try_recv().is_err());
+
+    for key in [Key::Char('x'), Key::Enter] {
+        press(&mut view, key);
+        draw(&mut view, 80);
+        test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
+    }
+    let expected = PlanDecision::Revise(miso_core::types::ApprovalNote::parse("x").unwrap());
+    assert!(matches!(
+        commands.try_recv().unwrap(),
+        Action::PlanDecision { decision, .. } if decision == expected
+    ));
 }
 
 #[test]

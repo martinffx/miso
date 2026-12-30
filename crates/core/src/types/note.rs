@@ -25,7 +25,7 @@ pub fn normalize_note(note: Option<String>) -> Result<Option<String>, NoteError>
     Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
 }
 
-/// A note on an approve or deny decision: trimmed, non-empty and within the input limit.
+/// A note on an approve, deny or revise decision: trimmed, non-empty and within the input limit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct ApprovalNote(String);

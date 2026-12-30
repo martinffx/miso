@@ -45,7 +45,7 @@ fn handle<P>(
         action
     };
     if choice.mode().id() == "plan" && matches!(action, Ok(PlanAction::RequestApproval {})) {
-        match review::snapshot(live, id, env, choice.supports_review(), file_error) {
+        match review::snapshot(live, id, env, choice.supports_review(), draft_error) {
             Ok(review) => {
                 live.change(|draft| draft.apply_decider(|s| s.request_plan_review(review)))?;
                 return Ok(());
@@ -80,7 +80,7 @@ fn handle<P>(
             } else {
                 Err(ToolError::failure(
                     "unavailable",
-                    "Plan Mode is unavailable",
+                    "Plan Mode is unavailable. Tell the user and continue without a plan.",
                 ))
             }
         }
@@ -109,13 +109,13 @@ fn handle<P>(
         ("plan", PlanAction::Read {}) => {
             let files = plan_files(live, env)?;
             let name = active_draft(live)?;
+            let text = files.read(name).map_err(draft_error)?;
             let path = draft_path(&files, name)?;
-            let text = files.read(name).map_err(file_error)?;
             Ok(format!("{path}\n{text}").into())
         }
         ("plan", _) => Err(ToolError::failure(
             "unavailable",
-            "This plan action is unavailable",
+            "This plan action is unavailable. Use write, edit, read or request_approval.",
         )),
         _ => Err(ToolError::failure(
             "wrong_mode",
@@ -132,25 +132,38 @@ fn handle<P>(
 
 fn file_error(error: io::Error) -> ToolError {
     let mut message = error.to_string();
-    if error.kind() == io::ErrorKind::NotFound {
-        message.push_str(". Use write to create a new draft.");
-    } else if !message.ends_with('.') {
-        // A message that is a sentence, like the size limit, already names its next step.
+    // The size limit's message already names its next step.
+    if error.kind() != io::ErrorKind::FileTooLarge {
         message.push_str(". Ask the user to fix the plan file or its directory, then try again.");
     }
     ToolError::failure("plan_file", message)
 }
 
+/// A failure to reach the active draft, which `write` replaces if it is missing.
+fn draft_error(error: io::Error) -> ToolError {
+    if error.kind() == io::ErrorKind::NotFound {
+        let message = format!("{error}. Use write to create a new draft.");
+        return ToolError::failure("plan_file", message);
+    }
+    file_error(error)
+}
+
+fn no_home() -> ToolError {
+    ToolError::failure(
+        "unavailable",
+        "No home directory for plan files. Start Miso with HOME set, then try again.",
+    )
+}
+
 fn edit_error(error: PlanEditError) -> ToolError {
     match error {
-        PlanEditError::Io(error) => file_error(error),
+        PlanEditError::Io(error) => draft_error(error),
         error @ PlanEditError::Text(_) => ToolError::failure("plan_file", error.to_string()),
     }
 }
 
 fn plan_files(live: &LiveSession, env: &ClientEnv) -> Result<PlanFile, ToolError> {
-    let home = home_of(env)
-        .ok_or_else(|| ToolError::failure("unavailable", "No home directory for plan files"))?;
+    let home = home_of(env).ok_or_else(no_home)?;
     live.store().plan_file(&home).map_err(file_error)
 }
 
