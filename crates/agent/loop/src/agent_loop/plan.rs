@@ -5,7 +5,7 @@ use miso_core::protocol::AgentError;
 use miso_core::tool::{GateRequest, ToolError, ToolResult};
 use miso_core::types::ActivePlan;
 use miso_core::types::ItemId;
-use miso_session::{LiveSession, PlanFile};
+use miso_session::{LiveSession, PlanEditError, PlanFile};
 use miso_tools::PlanAction;
 use std::io;
 pub(super) mod build;
@@ -39,7 +39,7 @@ fn handle<P>(
     let action = if choice.mode().id() == "plan" && live.session().pending_plan_review().is_some() {
         Err(ToolError::failure(
             "review_pending",
-            "A plan review is already waiting",
+            "A plan review is already waiting. Wait for the decision.",
         ))
     } else {
         action
@@ -76,7 +76,7 @@ fn handle<P>(
     let result = action.and_then(|action| match (choice.mode().id(), action) {
         ("code", PlanAction::Enter {}) => {
             if choice.set_mode("plan", live) == Change::Applied {
-                Ok("Entered Plan Mode. Start a draft or read the active plan.".into())
+                Ok("Entered Plan Mode. Write a draft or read the active plan.".into())
             } else {
                 Err(ToolError::failure(
                     "unavailable",
@@ -84,20 +84,34 @@ fn handle<P>(
                 ))
             }
         }
-        ("plan", PlanAction::Enter {}) => {
-            Err(ToolError::failure("wrong_mode", "Already in Plan Mode"))
+        ("plan", PlanAction::Enter {}) => Err(ToolError::failure(
+            "wrong_mode",
+            "Already in Plan Mode. Write or read the draft.",
+        )),
+        ("plan", PlanAction::Write { topic, markdown }) => {
+            write(live, &plan_files(live, env)?, &topic, &markdown).map(Into::into)
         }
         (
             "plan",
-            action @ (PlanAction::Start { .. } | PlanAction::Read {} | PlanAction::Update { .. }),
+            PlanAction::Edit {
+                old_string,
+                new_string,
+                replace_all,
+            },
         ) => {
-            let home = home_of(env).ok_or_else(|| {
-                ToolError::failure("unavailable", "No home directory for plan files")
-            })?;
-            let files = live.store().plan_file(&home).map_err(file_error)?;
-            draft_action(live, &files, action)
-                .map(Into::into)
-                .map_err(file_error)
+            let files = plan_files(live, env)?;
+            let name = active_draft(live)?;
+            files
+                .edit(name, &old_string, &new_string, replace_all)
+                .map_err(edit_error)?;
+            draft_path(&files, name).map(Into::into)
+        }
+        ("plan", PlanAction::Read {}) => {
+            let files = plan_files(live, env)?;
+            let name = active_draft(live)?;
+            let path = draft_path(&files, name)?;
+            let text = files.read(name).map_err(file_error)?;
+            Ok(format!("{path}\n{text}").into())
         }
         ("plan", _) => Err(ToolError::failure(
             "unavailable",
@@ -117,35 +131,60 @@ fn handle<P>(
 }
 
 fn file_error(error: io::Error) -> ToolError {
-    ToolError::failure("plan_file", error.to_string())
+    let next_step = if error.kind() == io::ErrorKind::NotFound {
+        ". Use write to create a new draft."
+    } else {
+        ""
+    };
+    ToolError::failure("plan_file", format!("{error}{next_step}"))
 }
 
-fn draft_action(
+fn edit_error(error: PlanEditError) -> ToolError {
+    match error {
+        PlanEditError::Io(error) => file_error(error),
+        error @ PlanEditError::Text(_) => ToolError::failure("plan_file", error.to_string()),
+    }
+}
+
+fn plan_files(live: &LiveSession, env: &ClientEnv) -> Result<PlanFile, ToolError> {
+    let home = home_of(env)
+        .ok_or_else(|| ToolError::failure("unavailable", "No home directory for plan files"))?;
+    live.store().plan_file(&home).map_err(file_error)
+}
+
+fn active_draft(live: &LiveSession) -> Result<&str, ToolError> {
+    live.session()
+        .active_plan()
+        .map(ActivePlan::filename)
+        .ok_or_else(|| ToolError::failure("plan_file", "No active plan. Write a draft first."))
+}
+
+fn draft_path(files: &PlanFile, name: &str) -> Result<String, ToolError> {
+    let path = files.path(name).map_err(file_error)?;
+    Ok(path.display().to_string())
+}
+
+/// Replace the active draft, or create one if there is none or its file is missing.
+fn write(
     live: &mut LiveSession,
     files: &PlanFile,
-    action: PlanAction,
-) -> io::Result<String> {
-    if let PlanAction::Start { topic, markdown } = action {
-        let name = files.start(&topic, &markdown)?;
-        let plan = ActivePlan::try_from(name).map_err(io::Error::other)?;
-        let path = files.path(plan.filename())?;
-        live.change(|draft| draft.apply_certain_decider(|s| s.set_active_plan(Some(plan))));
-        return Ok(path.display().to_string());
-    }
-    let name = live
-        .session()
-        .active_plan()
-        .ok_or_else(|| io::Error::other("No active plan. Start a draft first."))?
-        .filename();
-    let path = files.path(name)?;
-    match action {
-        PlanAction::Read {} => Ok(format!("{}\n{}", path.display(), files.read(name)?)),
-        PlanAction::Update { markdown } => {
-            files.update(name, &markdown)?;
-            Ok(path.display().to_string())
+    topic: &str,
+    markdown: &str,
+) -> Result<String, ToolError> {
+    if let Some(plan) = live.session().active_plan() {
+        match files.update(plan.filename(), markdown) {
+            Ok(()) => return draft_path(files, plan.filename()),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(file_error(error));
+            }
+            Err(_) => {}
         }
-        _ => unreachable!("only draft actions access plan files"),
     }
+    let name = files.start(topic, markdown).map_err(file_error)?;
+    let plan = ActivePlan::try_from(name).map_err(|error| file_error(io::Error::other(error)))?;
+    let path = draft_path(files, plan.filename())?;
+    live.change(|draft| draft.apply_certain_decider(|s| s.set_active_plan(Some(plan))));
+    Ok(path)
 }
 
 #[cfg(test)]

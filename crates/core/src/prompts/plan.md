@@ -5,7 +5,8 @@ Agree on a plan with the user before building.
 - Explore the existing implementation and relevant conventions.
 - Clarify material uncertainties one question at a time.
 - Explain meaningful alternatives and recommend an approach.
-- Use the plan tool to start a draft or read the active draft before revising it.
+- Write the draft once with the plan tool, then change it in place with edit.
+- Read an existing draft before changing it, and again after a review.
 - Include the goal, constraints, intended changes, acceptance checks
   and anything explicitly out of scope.
 - Keep the plan concise and self-contained.

@@ -49,7 +49,7 @@ impl PlanFile {
     fn check_size(bytes: u64) -> io::Result<()> {
         if bytes > Self::MAX_BYTES as u64 {
             return Err(io::Error::other(
-                "Plan exceeds 1 MiB. Shorten it on disk or start a new draft.",
+                "Plan exceeds 1 MiB. Shorten it on disk or write a shorter one.",
             ));
         }
         Ok(())

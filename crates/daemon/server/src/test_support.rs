@@ -91,7 +91,7 @@ pub(super) enum Script {
     ParkedWithChild { child: Duration },
     /// One answer made of thousands of streamed chunks.
     Flood,
-    /// Start a draft, request approval and answer the fresh task.
+    /// Write a draft, request approval and answer the fresh task.
     Plan { fail_build: bool },
     /// The first request calls the MCP tool of this name with no arguments; every later one
     /// answers "done".
@@ -156,7 +156,7 @@ pub(super) async fn model(script: Script) -> MockServer {
                         1 => function_call(
                             "draft",
                             "plan",
-                            json!({"action":"start","topic":"demo","markdown":"first"}),
+                            json!({"action":"write","topic":"demo","markdown":"first"}),
                         ),
                         2 => function_call("review", "plan", json!({"action":"request_approval"})),
                         3 if *fail_build => {
