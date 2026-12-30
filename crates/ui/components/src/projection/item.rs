@@ -27,17 +27,32 @@ impl LastQueued {
     /// messages now, which only main's offers: stopping a Subagent ends its Assignment.
     pub fn of(session: &Session, send_key: Option<&Arc<str>>) -> Option<Self> {
         // Queued turns follow the last one the model took.
-        let user = session
-            .turns()
-            .iter()
-            .rev()
-            .filter_map(|turn| turn.as_user())
-            .take_while(|user| user.status() != UserTurnStatus::Done)
-            .find(|user| is_queued(user) && !user_texts(user).is_empty())?;
+        let waiting = || {
+            session
+                .turns()
+                .iter()
+                .rev()
+                .filter_map(|turn| turn.as_user())
+                .take_while(|user| user.status() != UserTurnStatus::Done)
+        };
+        let user = waiting().find(|user| is_queued(user) && !user_texts(user).is_empty())?;
+        // The Agent sends nothing now while a message is loading or being sent.
+        let blocked = || {
+            waiting().any(|user| {
+                matches!(
+                    user.status(),
+                    UserTurnStatus::Pending
+                        | UserTurnStatus::Materializing
+                        | UserTurnStatus::Submitting
+                )
+            })
+        };
         let hint = match (user.status(), send_key) {
             (UserTurnStatus::Submitting, _) => QueueHint::Sending,
             (UserTurnStatus::Ready, Some(key))
-                if session.delegation().is_none() && session.has_active_assistant_turn() =>
+                if session.delegation().is_none()
+                    && session.has_active_assistant_turn()
+                    && !blocked() =>
             {
                 QueueHint::SendNow(Arc::clone(key))
             }

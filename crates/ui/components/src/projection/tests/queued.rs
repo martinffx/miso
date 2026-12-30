@@ -112,6 +112,17 @@ fn each_queued_state_says_how_the_message_waits() {
 }
 
 #[test]
+fn the_hint_names_no_key_while_another_message_loads() {
+    let session = session(vec![
+        replying(),
+        queued("ship", UserTurnStatus::Ready),
+        queued("read @a.rs", UserTurnStatus::Materializing),
+    ]);
+
+    assert_eq!(hints(&rows(&session, KEY)), ["⎿  Queued"]);
+}
+
+#[test]
 fn a_subagents_view_only_says_queued() {
     let mut child = miso_core::test_support::child_with_outcome(&Session::default(), "scout", None);
     child.turns_mut_for_test().push(replying());
