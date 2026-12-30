@@ -378,9 +378,14 @@ mod tests {
             5000,
             None,
         );
-        let listing = r#"{"description":"hidden-description","name":"review"}"#;
+        let listing =
+            serde_json::json!({"name":"review","description":"hidden-description"}).to_string();
         let agent = "general: General-purpose agent for delegated work";
-        for (def, entry) in projection.tool_definitions().iter().zip([listing, agent]) {
+        for (def, entry) in projection
+            .tool_definitions()
+            .iter()
+            .zip([listing.as_str(), agent])
+        {
             assert!(def.description.contains(entry));
             let builtin = breakdown
                 .items
