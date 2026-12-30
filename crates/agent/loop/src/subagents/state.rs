@@ -121,6 +121,7 @@ pub(super) fn deliver_child_command(
     let request_id = match &command {
         Command::Request { request_id, .. } => *request_id,
         Command::Shutdown
+        | Command::Clear
         | Command::BuildFresh { .. }
         | Command::StartPlan { .. }
         | Command::PlanReviews(_)

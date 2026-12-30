@@ -1,5 +1,6 @@
 use super::delegated_messages::{Sending, UserInput, record_stop, stopped_child};
 use super::provider_call::ProviderCall;
+use super::work::log_stop;
 use super::{LoopEnv, LoopRole, SessionRuleChange, apply_session_rule_change, send_error};
 use crate::command::Command;
 use crate::subagents::{
@@ -337,6 +338,10 @@ pub(super) async fn route_command(
             cancel_children(subagents, live);
             return Some(Routed::Shutdown);
         }
+        Command::Clear => {
+            stop_children(subagents, live).await;
+            return Some(Routed::Shutdown);
+        }
         Command::Reload(_)
         | Command::BuildFresh { .. }
         | Command::StartPlan { .. }
@@ -352,7 +357,7 @@ pub(super) async fn route_command(
                 live.record_rejection(Rejection::TurnMoved);
                 return None;
             }
-            cancel_children(subagents.as_deref_mut(), live);
+            stop_children(subagents.as_deref_mut(), live).await;
         }
         return Some(Routed::Action(action));
     }
@@ -473,6 +478,7 @@ pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Opti
             return;
         }
         Command::Shutdown
+        | Command::Clear
         | Command::BuildFresh { .. }
         | Command::StartPlan { .. }
         | Command::PlanReviews(_)
@@ -507,6 +513,19 @@ pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Opti
             .insert(request_id, refusal.clone());
     }
     reply.send(refusal);
+}
+
+/// `cancel_children` for the user's stop, which is saved first: the Subagents are cancelled before
+/// the loop takes the command. A Subagent's own loop has none, and saves its stop as it takes it.
+async fn stop_children(mut subagents: Option<&mut RootSubagents>, live: &mut LiveSession) {
+    if let Some(children) = subagents.as_deref_mut()
+        && live.session().has_work_to_stop()
+    {
+        // Shut first: a message waiting on main's log must not be handed over during the save.
+        children.sending.shut();
+        log_stop(live).await;
+    }
+    cancel_children(subagents, live);
 }
 
 /// Asks every running child to stop; a failure is recorded as the Session's error.

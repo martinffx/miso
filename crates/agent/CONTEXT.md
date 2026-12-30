@@ -383,7 +383,7 @@ A side-effect-free function (no IO, no mutation) that checks a change against th
 _Avoid_: Mutator, handler, reducer.
 
 **Agent Command**:
-What an Agent loop is sent: a request (a Request Id, the target Session and an Action), a message for a Subagent (see Message Delivery), or the in-process shutdown. Only a request gets a Reply.
+What an Agent loop is sent: a request (a Request Id, the target Session and an Action), a message for a Subagent (see Message Delivery), or the in-process shutdown, which stops the work only when `/clear` left the root with no Client. Only a request gets a Reply.
 _Avoid_: UI-only command.
 
 **Action**:
@@ -416,7 +416,7 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 - A child's Session Log is written before the Delegating Session receives its receipt, so a root never holds a child id with no stored Session behind it. A Subagent's identity and Assignment number deduplicate delivery of a Delegated Result Turn into the Delegating Session; attribution remains distinct from human Steering and System Context.
 - Completion means normal execution termination, not assignment success. Failure, cancellation, and interruption retain incomplete response text when available.
 - A Delegated Result that arrives while an Assistant Turn is active ends it at the first tool boundary, and the next Provider call takes every result then waiting, with any Ready User Turns. A streaming reply, a running tool and an open approval or question are never cut off for it. Completed and failed results also wake an idle root; a cancelled or interrupted one never does, and goes with the next call that starts. A User Stop suppresses automatic continuation, including queued results, until explicit user input. A result keeps its place: it moves only behind an Assistant Turn that never saw it. A Provider Pause is waited out inside the call. Any other failure before the first Event retains pending delivery and is not sent again automatically, and after a restart a result waits for the next call.
-- Recovery reconciles child results and marks unfinished children interrupted, and never resumes their execution. Shutdown drains outgoing children; late outcomes retain their original Delegating Session. `/clear` (New Session) leaves the Session as it is: the Daemon opens a fresh root for the Client, and shuts the old one down if no other Client holds it.
+- Recovery reconciles child results and marks unfinished children interrupted, and never resumes their execution. Shutdown drains outgoing children; late outcomes retain their original Delegating Session. `/clear` (New Session) leaves the Session as it is: the Daemon opens a fresh root for the Client, and if no other Client holds the old one, stops its work and shuts it down.
 - A Session owns its current Checklist. The `todo` tool replaces the whole list;
   the Agent records the accepted replacement with the successful Tool result in
   one Session update. Failed, cancelled, and interrupted outcomes preserve the list.
@@ -446,7 +446,7 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 - A Session's `kind` (Root | Delegated) is required, so a child Session cannot load as a root.
 - Every request gets one reply, even one that changes nothing: accepted, rejected, or failed when its Session Events could not be appended to the Session Log. A retry with a known Request Id gets the original reply and changes nothing (after a restart it gets the original seqs without the outcome, and once the Session Log it was written to is deleted, the outcome without seqs); after a restart this holds only when the request's effect reached the Session Log (a request that wrote no line, or ended Failed, is answered only by the live process).
 - The UI sees only the Replica folded from the Feed, so a version it skips loses nothing; a one-off outcome arrives once, as its request's Reply.
-- Logging is best effort: the log writer never delays a provider call or a decision, while a child's `Created` line and shutdown wait for it to sync. A tool call that a restart would not rerun waits until its start is saved, and fails without running when that cannot be written. A root Session with no turns has no Session Log; an existing log is kept to hold Pending Restorations until the UI acknowledges them, then it is deleted. ADR-0011 records the limits.
+- Logging is best effort: the log writer never delays a provider call or a decision, while a child's `Created` line and shutdown wait for it to sync. A tool call that a restart would not rerun waits until its start is saved, and fails without running when that cannot be written. The user's stop (a Cancel, or `/clear` on a root no other Client holds) is saved before any tool is ended or Subagent cancelled, so a restart meanwhile does not continue the work; a failed save does not hold the stop back, and a shutdown of the Daemon is not a stop. A root Session with no turns has no Session Log; an existing log is kept to hold Pending Restorations until the UI acknowledges them, then it is deleted. ADR-0011 records the limits.
 
 Skill body deduplication belongs to Prompt Projection: compare the latest successful
 body hash for each name and canonical directory across both invocation origins.

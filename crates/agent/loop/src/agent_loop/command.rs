@@ -1,5 +1,6 @@
 //! Command routing and dispatch for a live Agent loop.
 
+use super::work::log_stop;
 use super::*;
 use miso_core::protocol::McpServerChange;
 use miso_core::types::UserTurnStatus;
@@ -209,6 +210,10 @@ pub(super) async fn dispatch_command<P: Provider>(
                 applied.settle(live, work);
             }
         }
+        // A Subagent's coordinator names no turn, and sends the same Cancel when Miso stops.
+        Action::Cancel { turn_id } if turn_id.is_nil() && live.session().delegation().is_some() => {
+            end_work(live, work, call, stage).await?
+        }
         Action::Cancel { .. } => cancel(live, work, call, stage).await?,
         Action::SendQueued => send_queued(live, work, call).await?,
         Action::AddSessionShellRules(added) => {
@@ -291,9 +296,22 @@ pub(super) async fn dispatch_command<P: Provider>(
     Ok(Next::Continue)
 }
 
-/// Manual Plan exits cancel through the same path as an explicit user stop.
-/// Work handles held starts, an opening stream and an idle loop.
+/// The user's stop of this loop's work, saved before any of it ends. Manual Plan exits cancel
+/// through the same path as an explicit one.
 pub(super) async fn cancel(
+    live: &mut LiveSession,
+    work: &mut Work,
+    call: &mut ProviderCall,
+    stage: CallStage,
+) -> Result<(), AgentError> {
+    if work.stops_something(live.session(), stage) {
+        log_stop(live).await;
+    }
+    end_work(live, work, call, stage).await
+}
+
+/// Ends the work as a Cancel does. Work handles held starts, an opening stream and an idle loop.
+async fn end_work(
     live: &mut LiveSession,
     work: &mut Work,
     call: &mut ProviderCall,

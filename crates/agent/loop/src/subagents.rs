@@ -648,7 +648,7 @@ async fn coordinate<P: Provider + Send + Sync + 'static>(
                 Some(Request::Command(id, command, reply)) => {
                     let client_reply = match &*command {
                         Command::Request { reply, .. } => reply.clone(),
-                        Command::Shutdown | Command::BuildFresh { .. } | Command::StartPlan { .. } | Command::PlanReviews(_) | Command::Reload(_) | Command::Deliver(_) => {
+                        Command::Shutdown | Command::Clear | Command::BuildFresh { .. } | Command::StartPlan { .. } | Command::PlanReviews(_) | Command::Reload(_) | Command::Deliver(_) => {
                             let _ = reply.send(Ok(ChildCommand::Unknown));
                             continue;
                         }

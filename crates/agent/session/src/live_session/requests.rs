@@ -2,10 +2,10 @@
 //! batch carrying its id, then the one reply is sent and indexed so a retry gets it again.
 
 use super::{LiveSession, Written, lock};
-use crate::session_store::log::RequestId;
+use crate::session_store::log::{LogError, RequestId};
 use miso_core::protocol::{Outcome, Reply, ReplySender};
-use miso_core::types::Session;
-use miso_core::types::event::{Rejection, SessionEvent};
+use miso_core::types::event::{Rejection, SessionEvent, SessionField};
+use miso_core::types::{Continuation, Session};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex};
@@ -105,6 +105,29 @@ impl LiveSession {
             outcome: None,
         });
         true
+    }
+
+    /// Writes that the user stopped the work, at once and outside the open request's held batch,
+    /// so that it reaches the log before anything is ended. Only for this field: the held events
+    /// are written after it, and the fold of a Cancel's events keeps a stop, so the log still
+    /// replays to this Session.
+    pub fn commit_stop(&mut self) -> Result<(), LogError> {
+        let mut draft = self.draft();
+        draft
+            .apply([SessionEvent::SessionSet(SessionField::Continuation(
+                Continuation::Stopped,
+            ))])
+            .expect("a stop folds into any Session");
+        let (after, events, deltas) = draft.into_parts();
+        let before = std::mem::replace(&mut self.session, after);
+        // A log this opens starts from the Session as it was before the held events.
+        let held = self
+            .open_request
+            .as_ref()
+            .and_then(|open| open.before.clone());
+        let written = self.write(held.as_ref().unwrap_or(&before), None, events, deltas);
+        self.sync_feed_if_changed(&before);
+        written.map(drop)
     }
 
     /// Records that the open request changed nothing, so its reply is `Rejected`. Without a
