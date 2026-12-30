@@ -301,6 +301,7 @@ async fn provider_errors_interrupt_active_assistant_and_do_not_repend_consumed_u
                 message: "model error".to_string(),
                 status_code: Some(500),
                 error_code: None,
+                refusal: None,
             }),
         ])],
         observations.clone(),
@@ -374,6 +375,7 @@ async fn raw_reasoning_first_event_marks_submitting_user_turn_done() {
                 message: "model error".to_string(),
                 status_code: Some(500),
                 error_code: None,
+                refusal: None,
             }),
         ])],
         ProviderObservations::default(),
@@ -490,6 +492,7 @@ async fn a_provider_failure_after_acceptance_is_not_projected_as_a_stop() {
             message: "model error".to_string(),
             status_code: Some(500),
             error_code: None,
+            refusal: None,
         }),
     ]);
     let prompt = prompt_after_a_reply_that_said_nothing(failing, |_| {}).await;

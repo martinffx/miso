@@ -1,10 +1,24 @@
 //! HTTP error mapping shared by every provider endpoint client.
 
-use miso_core::provider::types::ProviderError;
-use reqwest::header::HeaderMap;
+use chrono::{DateTime, Utc};
+use miso_core::provider::types::{ProviderError, Refusal, RefusalReason};
+use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{Response, StatusCode};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::time::Duration;
+
+const QUOTA_CODES: &[&str] = &[
+    "insufficient_quota",
+    "credit_balance_exhausted",
+    "organization_usage_limit_exceeded",
+    "organization_spend_limit_exceeded",
+    "project_spend_limit_exceeded",
+    "api_key_spend_limit_exceeded",
+    "spend_limit_reached",
+    "usage_limit_reached",
+    "usage_not_included",
+];
 
 const SAFE_RESPONSE_HEADERS: &[&str] = &[
     "retry-after",
@@ -30,7 +44,7 @@ pub(crate) fn non_success_error(
     headers: &HeaderMap,
     body: &str,
 ) -> ProviderError {
-    let (_body_message, error_code) = extract_error_message_and_code(body);
+    let reply = ErrorReply::parse(body);
     let body_preview = error_body_preview(body);
 
     tracing::warn!(
@@ -43,39 +57,90 @@ pub(crate) fn non_success_error(
         "provider request failed"
     );
 
-    let message = match (model_not_found, error_code.as_deref()) {
+    let used_up = status == StatusCode::TOO_MANY_REQUESTS
+        && [&reply.code, &reply.kind]
+            .into_iter()
+            .flatten()
+            .any(|code| QUOTA_CODES.contains(&code.as_str()));
+    let mut message = match (model_not_found, reply.code.as_deref()) {
         (Some(message), Some("model_not_found")) => message.to_string(),
         (_, code) => user_facing_error_message(provider_label, endpoint_name, status, code),
     };
+    // Only the provider can say which limit ran out.
+    if used_up && let Some(text) = reply.message.as_deref().and_then(error_body_preview) {
+        message = format!("{message}: {text}");
+    }
 
     ProviderError::Api {
         message,
         status_code: Some(status.as_u16()),
-        error_code,
+        error_code: reply.code,
+        refusal: if used_up {
+            None
+        } else {
+            refusal(status, headers, Utc::now())
+        },
     }
 }
 
-fn extract_error_message_and_code(body: &str) -> (Option<String>, Option<String>) {
-    let Ok(value) = serde_json::from_str::<Value>(body) else {
-        return (None, None);
+fn refusal(status: StatusCode, headers: &HeaderMap, now: DateTime<Utc>) -> Option<Refusal> {
+    let reason = match status.as_u16() {
+        429 => RefusalReason::RateLimited,
+        503 | 529 => RefusalReason::Overloaded,
+        _ => return None,
     };
+    let retry_after = headers
+        .get(RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| parse_retry_after(value, now));
 
-    let message = value
-        .pointer("/error/message")
-        .and_then(Value::as_str)
-        .or_else(|| value.pointer("/message").and_then(Value::as_str))
-        .or_else(|| value.pointer("/detail").and_then(Value::as_str))
-        .or_else(|| value.pointer("/error").and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|message| !message.is_empty())
-        .map(str::to_string);
-    let error_code = value
-        .pointer("/error/code")
-        .and_then(Value::as_str)
-        .or_else(|| value.pointer("/code").and_then(Value::as_str))
-        .map(str::to_string);
+    Some(Refusal {
+        reason,
+        retry_after,
+    })
+}
 
-    (message, error_code)
+/// Seconds or an HTTP date. A past date is zero.
+fn parse_retry_after(value: &str, now: DateTime<Utc>) -> Option<Duration> {
+    let value = value.trim();
+    if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
+        // Too many digits for a u64 is still a very long wait.
+        return Some(Duration::from_secs(value.parse().unwrap_or(u64::MAX)));
+    }
+
+    let date = DateTime::parse_from_rfc2822(value).ok()?;
+    Some(date.signed_duration_since(now).to_std().unwrap_or_default())
+}
+
+#[derive(Default)]
+struct ErrorReply {
+    message: Option<String>,
+    code: Option<String>,
+    /// `error.type`.
+    kind: Option<String>,
+}
+
+impl ErrorReply {
+    fn parse(body: &str) -> Self {
+        let Ok(value) = serde_json::from_str::<Value>(body) else {
+            return Self::default();
+        };
+        let text = |pointer: &str| value.pointer(pointer).and_then(Value::as_str);
+
+        Self {
+            message: text("/error/message")
+                .or_else(|| text("/message"))
+                .or_else(|| text("/detail"))
+                .or_else(|| text("/error"))
+                .map(str::trim)
+                .filter(|message| !message.is_empty())
+                .map(str::to_string),
+            code: text("/error/code")
+                .or_else(|| text("/code"))
+                .map(str::to_string),
+            kind: text("/error/type").map(str::to_string),
+        }
+    }
 }
 
 fn user_facing_error_message(
@@ -176,7 +241,141 @@ mod tests {
                     .to_string(),
                 status_code: Some(502),
                 error_code: Some("upstream".to_string()),
+                refusal: None,
             }
+        );
+    }
+
+    fn now() -> DateTime<Utc> {
+        "2026-12-30T10:00:00Z".parse().unwrap()
+    }
+
+    fn failure(status: u16, retry_after: Option<&str>, body: &str) -> (String, Option<Refusal>) {
+        let mut headers = HeaderMap::new();
+        if let Some(value) = retry_after {
+            headers.insert("retry-after", value.parse().unwrap());
+        }
+        let status = StatusCode::from_u16(status).unwrap();
+        let err = non_success_error(
+            "Example",
+            "Gateway",
+            "Responses",
+            None,
+            status,
+            &headers,
+            body,
+        );
+        match err {
+            ProviderError::Api {
+                message, refusal, ..
+            } => (message, refusal),
+            other => panic!("expected an API error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn retry_after_reads_seconds_and_http_dates() {
+        let cases = [
+            ("45", 45),
+            ("0", 0),
+            ("Wed, 30 Dec 2026 10:01:30 GMT", 90),
+            ("Wed, 30 Dec 2026 09:59:00 GMT", 0),
+            ("99999999999999999999999", u64::MAX),
+        ];
+
+        for (value, seconds) in cases {
+            assert_eq!(
+                parse_retry_after(value, now()),
+                Some(Duration::from_secs(seconds)),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unreadable_retry_after_is_none() {
+        for value in ["", "soon", "-5", "1.5"] {
+            assert_eq!(parse_retry_after(value, now()), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_carries_its_reason_and_retry_after() {
+        for (status, reason) in [
+            (429, RefusalReason::RateLimited),
+            (503, RefusalReason::Overloaded),
+            (529, RefusalReason::Overloaded),
+        ] {
+            assert_eq!(
+                failure(status, Some("7"), "").1,
+                Some(Refusal {
+                    reason,
+                    retry_after: Some(Duration::from_secs(7)),
+                }),
+                "{status}"
+            );
+            for retry_after in [None, Some("soon")] {
+                assert_eq!(
+                    failure(status, retry_after, "").1,
+                    Some(Refusal {
+                        reason,
+                        retry_after: None,
+                    }),
+                    "{status}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn other_statuses_are_no_refusal() {
+        for status in [400, 401, 402, 500, 502] {
+            assert_eq!(failure(status, Some("7"), "").1, None, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_used_up_quota_is_no_refusal_and_shows_the_providers_text() {
+        for code in QUOTA_CODES {
+            for field in ["code", "type"] {
+                let body =
+                    format!(r#"{{"error":{{"{field}":"{code}","message":"Out of\n  credit."}}}}"#);
+                let (message, refusal) = failure(429, Some("7"), &body);
+
+                assert_eq!(refusal, None, "{field} {code}");
+                assert!(message.ends_with(": Out of credit."), "{message}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_quota_message_is_cut_to_length() {
+        let body = format!(
+            r#"{{"error":{{"code":"insufficient_quota","message":"{}"}}}}"#,
+            "a".repeat(500)
+        );
+
+        let (message, _) = failure(429, None, &body);
+
+        assert_eq!(
+            message,
+            format!(
+                "Example Responses request failed: 429 Too Many Requests [insufficient_quota]: {}...",
+                "a".repeat(240)
+            )
+        );
+    }
+
+    #[test]
+    fn a_429_with_an_unknown_code_is_a_refusal() {
+        let body = r#"{"error":{"code":"rate_limit_exceeded","message":"Slow down."}}"#;
+
+        let (message, refusal) = failure(429, None, body);
+
+        assert!(refusal.is_some());
+        assert_eq!(
+            message,
+            "Example Responses request failed: 429 Too Many Requests [rate_limit_exceeded]"
         );
     }
 }

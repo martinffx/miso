@@ -380,6 +380,7 @@ async fn provider_error_resolver_failure_and_missing_decision_model_escalate() {
             message: "rate limited".into(),
             status_code: Some(429),
             error_code: None,
+            refusal: None,
         })]]);
     let resolver1 = FakeResolver::ok(model.clone(), err_provider);
     let (session1, ids1) = reviewing_session(&["ls"]);

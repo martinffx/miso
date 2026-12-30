@@ -45,6 +45,7 @@ impl OpenRouterProvider {
                 message: format!("OpenRouter model lookup failed: {status}"),
                 status_code: Some(status.as_u16()),
                 error_code: None,
+                refusal: None,
             });
         }
         let body = response

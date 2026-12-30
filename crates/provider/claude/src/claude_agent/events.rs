@@ -308,6 +308,7 @@ fn result_error(
             message: text,
             status_code: api_error_status,
             error_code: kind.map(str::to_owned),
+            refusal: None,
         },
     }
 }

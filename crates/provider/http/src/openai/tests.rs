@@ -1,7 +1,7 @@
 use super::*;
 use base64::Engine;
 use miso_core::projection::PromptTurn;
-use miso_core::provider::types::{CallPurpose, CallScope, StopReason};
+use miso_core::provider::types::{CallPurpose, CallScope, Refusal, RefusalReason, StopReason};
 use miso_core::types::Effort;
 use std::io;
 
@@ -532,6 +532,7 @@ fn response_failed_event_is_terminal_even_if_done_frame_follows() {
             message: "denied".to_string(),
             status_code: None,
             error_code: Some("nope".to_string()),
+            refusal: None,
         })]
     );
 }
@@ -570,6 +571,7 @@ fn parse_response_event_maps_failed() {
             message: "denied".to_string(),
             status_code: None,
             error_code: Some("nope".to_string()),
+            refusal: None,
         }))
     );
 }
@@ -629,6 +631,10 @@ fn non_success_error_includes_status_and_code() {
                 .to_string(),
             status_code: Some(429),
             error_code: Some("too_many_requests".to_string()),
+            refusal: Some(Refusal {
+                reason: RefusalReason::RateLimited,
+                retry_after: None,
+            }),
         }
     );
 }
@@ -652,6 +658,7 @@ fn a_model_a_chatgpt_login_may_not_use_says_to_pick_another() {
                 .to_string(),
             status_code: Some(400),
             error_code: Some("model_not_found".to_string()),
+            refusal: None,
         }
     );
 }
@@ -685,6 +692,7 @@ fn non_success_error_reads_top_level_message_shape() {
             message: "OpenAI Responses request failed: 400 Bad Request [bad_request]".to_string(),
             status_code: Some(400),
             error_code: Some("bad_request".to_string()),
+            refusal: None,
         }
     );
 }
@@ -704,6 +712,7 @@ fn non_success_error_falls_back_to_plain_text_body_preview() {
             message: "OpenAI Responses request failed: 400 Bad Request".to_string(),
             status_code: Some(400),
             error_code: None,
+            refusal: None,
         }
     );
 }

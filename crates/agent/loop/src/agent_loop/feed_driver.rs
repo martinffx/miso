@@ -272,6 +272,7 @@ impl LoopFeed {
                         message: "overloaded".into(),
                         status_code: Some(503),
                         error_code: None,
+                        refusal: None,
                     })],
                 },
                 reply("two"),
@@ -300,6 +301,7 @@ impl LoopFeed {
                     message: "overloaded".into(),
                     status_code: Some(503),
                     error_code: None,
+                    refusal: None,
                 })],
             }],
             Scenario::Cut => vec![Call {

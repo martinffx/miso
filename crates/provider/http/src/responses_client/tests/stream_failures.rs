@@ -1,4 +1,5 @@
 use super::*;
+use miso_core::provider::types::{Refusal, RefusalReason};
 
 #[test]
 fn non_success_error_includes_status_and_code() {
@@ -17,6 +18,10 @@ fn non_success_error_includes_status_and_code() {
                 .to_string(),
             status_code: Some(429),
             error_code: Some("too_many_requests".to_string()),
+            refusal: Some(Refusal {
+                reason: RefusalReason::RateLimited,
+                retry_after: None,
+            }),
         }
     );
 }
@@ -37,6 +42,7 @@ fn non_success_error_omits_plain_text_body_from_user_message() {
             message: "OpenAI Responses request failed: 400 Bad Request".to_string(),
             status_code: Some(400),
             error_code: None,
+            refusal: None,
         }
     );
 }
@@ -59,6 +65,7 @@ fn same_chunk_delta_and_failed_event_preserves_partial_output() {
                 message: "denied".to_string(),
                 status_code: None,
                 error_code: Some("nope".to_string()),
+                refusal: None,
             }),
         ]
     );
@@ -154,6 +161,7 @@ fn tool_events_before_failure_are_preserved() {
                 message: "denied".to_string(),
                 status_code: None,
                 error_code: None,
+                refusal: None,
             }),
         ]
     );

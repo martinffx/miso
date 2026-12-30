@@ -382,6 +382,7 @@ mod tests {
             message: "api down".to_string(),
             status_code: Some(503),
             error_code: None,
+            refusal: None,
         });
         assert_eq!(err.to_string(), "Provider error: API error: api down");
     }
@@ -392,6 +393,7 @@ mod tests {
             message: "bad request".to_string(),
             status_code: Some(400),
             error_code: None,
+            refusal: None,
         };
         let agent_err: AgentError = provider_err.into();
         assert!(matches!(agent_err, AgentError::Provider(_)));

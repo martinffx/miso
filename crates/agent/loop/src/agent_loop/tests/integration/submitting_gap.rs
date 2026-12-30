@@ -352,6 +352,7 @@ async fn provider_error_before_first_event_reverts_submitting_to_ready() {
                 message: "startup failed".to_string(),
                 status_code: Some(503),
                 error_code: None,
+                refusal: None,
             },
         )])],
         ProviderObservations::default(),

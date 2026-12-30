@@ -307,6 +307,7 @@ fn error_chunk_is_an_api_error() {
             message: "rate limited".into(),
             status_code: None,
             error_code: Some("429".into()),
+            refusal: None,
         })]
     );
 }

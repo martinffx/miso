@@ -363,6 +363,7 @@ fn parse_response_event_maps_failed() {
             message: "denied".to_string(),
             status_code: None,
             error_code: Some("nope".to_string()),
+            refusal: None,
         }))
     );
 }
@@ -372,6 +373,7 @@ fn api_error(message: &str, error_code: Option<&str>) -> Option<ProviderEvent> {
         message: message.to_string(),
         status_code: None,
         error_code: error_code.map(str::to_string),
+        refusal: None,
     }))
 }
 

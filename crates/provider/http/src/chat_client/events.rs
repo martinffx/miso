@@ -396,5 +396,6 @@ fn api_error(error: &Value) -> ProviderError {
             .to_string(),
         status_code: None,
         error_code,
+        refusal: None,
     }
 }

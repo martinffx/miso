@@ -30,6 +30,13 @@ one model after it was refused for load. _Avoid_: retry loop, cooldown, throttle
 
 A *refusal* below means an HTTP 429, 503 or 529 reply.
 
+A 429 for a used-up quota or a billing limit is not a refusal, as waiting does not help. It is one
+whose `error.code` or `error.type` is `insufficient_quota`, `credit_balance_exhausted`,
+`organization_usage_limit_exceeded`, `organization_spend_limit_exceeded`,
+`project_spend_limit_exceeded`, `api_key_spend_limit_exceeded`, `spend_limit_reached`,
+`usage_limit_reached` or `usage_not_included`. It fails at once with the provider's own text, with
+or without `retry-after`.
+
 ## User Stories
 
 **US-1: Keep going (must).** As a user, I want a refused call to wait and go again, so that a
@@ -75,7 +82,7 @@ than stop unattended work.
 |---|---|---|---|
 | One instance per provider | `ProviderPool` (`crates/daemon/server/src/factory.rs`) gives every Session, Subagent and review the same `Arc` | reuse | Loops share a pause (US-2) |
 | Sending a call again | none; the only repeat is one OAuth refresh on a 401 (`crates/provider/http/src/openai.rs`) | new: `Paced` | US-1 |
-| `retry-after` | logged only (`crates/provider/http/src/http_errors.rs`) | modify: parse it into `ProviderError::Api` | US-1 |
+| `retry-after` | logged only (`crates/provider/http/src/http_errors.rs`) | modify: parse it into a `Refusal` on `ProviderError::Api` | US-1 |
 | A refused call in the loop | arrives as an open stream holding one `Error` | reuse | A wait is a stream that has not produced yet |
 | Cancel before the first event | drops the stream and restores the messages (`agent_loop/work.rs`, `StopPoint::Cancel`) | reuse | US-3 |
 | Review timeout | 30s around the whole review (`crates/agent/tools/src/auto_approval/reviews.rs`) | modify: per attempt | US-4 |
@@ -101,14 +108,14 @@ HTTP provider and owns the whole rule. Callers keep calling `Provider::stream` a
   `ProviderEvent::Paused { reason, retry_at }`, sleeps, checks the pause again and calls again. Dropping
   the stream cancels it.
 - **`decide`** uses the same pauses. `model_endpoint`, `end_session` and `unavailable` pass through.
-- It recognises a refusal by the error's HTTP `status_code`. An error event inside a 200 response has
-  none, so it is never sent again.
+- It recognises a refusal by the `Refusal` on the error, which only a non-success HTTP reply gets. An
+  error event inside a 200 response has none, so it is never sent again.
 
 | Module | What it gains |
 |---|---|
 | `crates/daemon/server/src/factory.rs` | `ActiveProvider::{OpenAi, OpenRouter, Configured}` hold a `Paced<_>`; `ClaudeAgent` does not |
-| `crates/core/src/provider/types.rs` | `ProviderEvent::Paused` and its reason (`RateLimited`, `Overloaded`); `retry_after` on `ProviderError::Api` |
-| `crates/provider/http/src/http_errors.rs` | Parses `retry-after` once, as seconds or an HTTP date |
+| `crates/core/src/provider/types.rs` | `Refusal` (a reason, `RateLimited` or `Overloaded`, and an optional `retry_after`) on `ProviderError::Api`; `ProviderEvent::Paused` with that reason |
+| `crates/provider/http/src/http_errors.rs` | Parses `retry-after` once, as seconds or an HTTP date, and tells a refusal from a used-up quota |
 | `crates/provider/http/src/openrouter/decisions.rs` | The 30s timeout on each Decisions request |
 | `crates/agent/loop/src/agent_loop/provider_call.rs` | `Paused` publishes the wait and is not a first event, so messages stay `Submitting`; any other event clears it |
 | `crates/agent/loop/src/agent_loop.rs` | Clears the wait at the loop top when no call is open, which covers a Cancel |
@@ -134,9 +141,8 @@ No request changes. Additions to the Protocol:
   Client ignores it.
 - An optional field on `Snapshot` and `ChildSnapshot`, as `mcp` has, not an entry in `live`, so an older
   Client can still attach.
-- `ProviderError::Api.retry_after`, optional and defaulted.
-
-The `MIN_SUPPORTED` note in `crates/daemon/client/src/protocol.rs` lists the first two.
+The `MIN_SUPPORTED` note in `crates/daemon/client/src/protocol.rs` lists both. The `Refusal` on
+`ProviderError::Api` is not serialised, so it adds nothing to the Protocol.
 
 ## Data Model
 

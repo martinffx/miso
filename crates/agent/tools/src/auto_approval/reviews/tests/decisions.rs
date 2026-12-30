@@ -60,6 +60,7 @@ async fn a_decisions_error_escalates_with_the_error() {
         message: "boom".to_string(),
         status_code: Some(500),
         error_code: None,
+        refusal: None,
     })]);
 
     let Ruling::Escalate(reason) = review_one(&provider, "ls").await else {

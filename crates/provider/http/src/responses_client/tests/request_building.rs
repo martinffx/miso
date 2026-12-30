@@ -565,6 +565,7 @@ fn shared_client_non_success_error_uses_policy_label() {
             message: "OpenAI Responses request failed: 400 Bad Request".to_string(),
             status_code: Some(400),
             error_code: None,
+            refusal: None,
         }
     );
 }
