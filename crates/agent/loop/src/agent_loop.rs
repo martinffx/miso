@@ -362,11 +362,16 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         }
         SessionKind::Delegated(_) => LoopRole::Child(ChildRun::new(handoff.as_ref())),
     };
+    // Before anything reads a Mode: cut-off calls are admitted with its tools and prompt.
+    let mode_id = match role {
+        LoopRole::Root(_) => resume::opening_mode(&mut live, &prompt_modes, initial_mode_id),
+        LoopRole::Child(_) => initial_mode_id,
+    };
     let choice = ActiveChoice::new(
         provider,
         initial_settings,
         prompt_modes,
-        &initial_mode_id,
+        &mode_id,
         provider_switch,
     )?;
     let scheduler = shared_admission.map_or_else(
@@ -526,6 +531,10 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         }
         let env = state.env.clone();
         live.finish_request();
+        // A queued message holds its Mode before its call: a command may keep it waiting.
+        if live.session().has_ready_user_turn() {
+            record_mode(live, state.choice.mode().id());
+        }
         // However a call ended (a Cancel, Send Now), no call is left to wait.
         if state.call.stage() == CallStage::Idle {
             publish_pause(live, None);
@@ -741,6 +750,8 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
     state: &mut LoopState<P>,
 ) {
     let continuation_start = live.session().has_assistant_continuation_ready();
+    // Ahead of the send, so that a call cut off is continued in the Mode it was made in.
+    record_mode(live, state.choice.mode().id());
 
     if !continuation_start && !live.session().has_submitting_user_turn() {
         live.change(|draft| draft.apply_certain_decider(Session::select_ready_user_turns));
@@ -798,6 +809,11 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
         continuing,
     );
     state.work.call_requested();
+}
+
+/// Logs the Mode the work runs in, when the log does not already hold it.
+fn record_mode(live: &mut LiveSession, mode: &str) {
+    live.change(|draft| draft.apply_certain_decider(|s| s.record_mode(mode)));
 }
 
 /// Records the restorations a Cancel queued (those past the first `before`) as its reply's outcome.

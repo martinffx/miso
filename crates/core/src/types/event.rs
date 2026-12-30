@@ -10,6 +10,7 @@ use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
+use std::sync::Arc;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -109,6 +110,9 @@ pub enum SessionField {
     /// changes nothing in memory; the log's readers report the latest one.
     Origin(SessionOrigin),
     Continuation(Continuation),
+    /// The Mode the Session's work runs in, so that cut-off work continues in it. A log without
+    /// one does not say.
+    Mode(Arc<str>),
 }
 
 /// A streaming change: applied and published, never logged.
@@ -688,6 +692,7 @@ impl Session {
             }
             SessionField::Origin(_) => {}
             SessionField::Continuation(continuation) => next.continuation = *continuation,
+            SessionField::Mode(mode) => next.mode = Some(Arc::clone(mode)),
         }
         Ok(next)
     }

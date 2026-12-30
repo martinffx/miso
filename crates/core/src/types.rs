@@ -108,6 +108,8 @@ pub struct Session {
     turns: imbl::Vector<Arc<Turn>>,
     #[serde(skip_serializing_if = "Continuation::is_default")]
     continuation: Continuation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mode: Option<Arc<str>>,
     #[serde(flatten)]
     intake: UserTurnIntake,
     #[serde(skip)]
@@ -128,6 +130,7 @@ impl Same for Session {
             usage,
             turns,
             continuation,
+            mode,
             intake,
             settings:
                 CallSettings {
@@ -144,6 +147,7 @@ impl Same for Session {
             usage: other_usage,
             turns: other_turns,
             continuation: other_continuation,
+            mode: other_mode,
             intake: other_intake,
             settings:
                 CallSettings {
@@ -161,6 +165,7 @@ impl Same for Session {
             && usage == other_usage
             && same_vec_by(turns, other_turns, |a, b| a.same(b))
             && continuation == other_continuation
+            && mode == other_mode
             && intake.same(other_intake)
             && live.same(other_live)
     }
@@ -256,6 +261,7 @@ impl Default for Session {
             todos: imbl::Vector::new(),
             usage: SessionUsage::default(),
             continuation: Continuation::default(),
+            mode: None,
             settings: CallSettings::default(),
             intake: UserTurnIntake::default(),
             live: LiveState::default(),

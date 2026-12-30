@@ -141,7 +141,7 @@ The model identifier selected for a Provider call, such as `openai/gpt-5.5`.
 _Avoid_: Provider, agent.
 
 **Mode**:
-The runtime selection that chooses which Mode Prompt Miso uses as System Context for future provider calls, such as `code`, `plan`, or `review`.
+The runtime selection that chooses which Mode Prompt Miso uses as System Context for future provider calls, such as `code`, `plan`, or `review`. Work a restart cut off continues in the Mode it ran in.
 _Avoid_: Session mode, Provider Profile, Model.
 
 **Mode Prompt**:
@@ -282,7 +282,7 @@ Domain expert: "No. The storage scope is the `Project`, not the worktree path. L
 
 Developer: "When I resume an old Session, do future model calls reuse whatever provider settings were stored at the time?"
 
-Domain expert: "No. The durable `Session` holds conversation history, not runtime model settings. Resume loads the stored `Session`, then future provider calls use the current `Config`."
+Domain expert: "No. The durable `Session` holds conversation history, not runtime model settings. Resume loads the stored `Session`, then future provider calls use the current `Config`, except that work a restart cut off continues in its own `Mode`."
 
 Developer: "What happens when a Session gets too large?"
 

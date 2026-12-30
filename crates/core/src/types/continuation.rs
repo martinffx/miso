@@ -126,6 +126,46 @@ impl Session {
                 })
     }
 
+    /// The Mode the log holds; `None` when it does not say.
+    pub fn logged_mode(&self) -> Option<&str> {
+        self.mode.as_deref()
+    }
+
+    /// Records the Mode the Session's work runs in. A root with no turns records none, so that a
+    /// change of Mode alone never stores a Session.
+    pub fn record_mode(&self, mode: &str) -> Decided<()> {
+        let events = if self.logged_mode() == Some(mode) || self.is_root_without_turns() {
+            Vec::new()
+        } else {
+            vec![SessionEvent::SessionSet(SessionField::Mode(mode.into()))]
+        };
+        Decided::new((), events)
+    }
+
+    /// The Mode this recovered Session continues its work in: the logged one while a turn is
+    /// open or something is still to be sent. Idle or held work needs none.
+    pub fn mode_to_continue(&self) -> Option<&str> {
+        let continues = !self.continuation.holds()
+            && (self.has_active_assistant_turn()
+                || self.has_ready_user_turn()
+                || self.has_submitting_child_results());
+        self.logged_mode().filter(|_| continues)
+    }
+
+    /// Ends recovered work that cannot continue, so that nothing sends it again. It is held as
+    /// stopped work is.
+    pub fn abandon_cut_off_work(&self) -> Decided<()> {
+        // A queued follow-up of an open turn stays queued, as after a Cancel.
+        let open = self.has_active_assistant_turn();
+        let unanswered: Vec<&Turn> = self
+            .turns
+            .iter()
+            .map(|turn| &**turn)
+            .filter(|turn| is_being_sent(turn) || (!open && is_queued(turn)))
+            .collect();
+        Decided::new((), self.end_unanswered(&unanswered, Continuation::Stopped))
+    }
+
     /// Settles what a stop of Miso left open, so that the work can continue, or finishes the
     /// user's stop. A stop of Miso writes nothing, so this reads it off the Session as loaded. An
     /// idle Session yields no events. It goes before any other recovery step: one that returns an
@@ -143,7 +183,7 @@ impl Session {
         let continues = (open.is_some() && !self.is_parked()) || !sends.is_empty() || fresh;
         let cut_offs = cut_offs.saturating_add(u32::from(continues));
         if continues && cut_offs >= MAX_CUT_OFFS {
-            events.extend(self.give_up(&sends));
+            events.extend(self.end_unanswered(&sends, Continuation::GivenUp));
         } else {
             if let Some(turn) = open {
                 events.extend(self.continued_turn(turn));
@@ -347,11 +387,14 @@ impl Session {
         leaving(self, turn, after, ()).events
     }
 
-    /// Ends work that keeps being cut off and gives the Session up. With no answer begun, an empty
-    /// one records that what was sent is not to be sent again.
-    fn give_up(&self, sends: &[&Turn]) -> Vec<SessionEvent> {
+    /// Ends work that is not to continue and leaves the Session holding `left`. With no answer
+    /// begun, an empty one records that what was sent is not to be sent again.
+    fn end_unanswered(&self, sends: &[&Turn], left: Continuation) -> Vec<SessionEvent> {
         let mut events = Vec::new();
-        for turn in sends.iter().filter(|turn| is_being_sent(turn)) {
+        let unsettled = sends
+            .iter()
+            .filter(|turn| is_being_sent(turn) || is_queued(turn));
+        for turn in unsettled {
             match turn {
                 Turn::User(user) => {
                     events.push(user_header(self, user.with_status(UserTurnStatus::Done)));
@@ -374,7 +417,7 @@ impl Session {
                 .or_else(|| self.logged_predecessor(None));
             events.push(empty_answer(after, InterruptCause::Restart));
         }
-        events.push(continuation_set(Continuation::GivenUp));
+        events.push(continuation_set(left));
         events
     }
 }
@@ -394,6 +437,11 @@ fn is_being_sent(turn: &Turn) -> bool {
         }
         Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => false,
     }
+}
+
+fn is_queued(turn: &Turn) -> bool {
+    turn.as_user()
+        .is_some_and(|user| user.status == UserTurnStatus::Ready)
 }
 
 /// An Assistant Turn that ended before saying anything, which records that what it follows is

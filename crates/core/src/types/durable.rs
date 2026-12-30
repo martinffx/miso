@@ -29,6 +29,8 @@ pub struct RawSession {
     #[serde(default)]
     continuation: Continuation,
     #[serde(default)]
+    mode: Option<Arc<str>>,
+    #[serde(default)]
     pending_restorations: imbl::Vector<RestoredUserTurn>,
 }
 
@@ -44,6 +46,7 @@ impl TryFrom<RawSession> for Session {
             usage,
             turns,
             continuation,
+            mode,
             pending_restorations,
         } = raw;
         let session = Session {
@@ -54,6 +57,7 @@ impl TryFrom<RawSession> for Session {
             usage,
             turns,
             continuation,
+            mode,
             intake: UserTurnIntake::restored(pending_restorations),
             settings: CallSettings::default(),
             live: LiveState::default(),
@@ -74,6 +78,7 @@ struct DurableParts<'a> {
     turns: &'a imbl::Vector<Arc<Turn>>,
     streaming: Option<(usize, &'a AssistantTurn)>,
     continuation: Continuation,
+    mode: &'a Option<Arc<str>>,
 }
 
 impl Session {
@@ -120,6 +125,7 @@ impl Session {
             usage: parts.usage.clone(),
             turns,
             continuation: parts.continuation,
+            mode: parts.mode.clone(),
             intake: self.intake.clone(),
             settings: self.settings.clone(),
             live: LiveState::default(),
@@ -137,6 +143,7 @@ impl Session {
             usage,
             turns,
             continuation,
+            mode,
             intake: _,
             settings: _,
             live: _,
@@ -155,6 +162,7 @@ impl Session {
             turns,
             streaming,
             continuation: *continuation,
+            mode,
         }
     }
 

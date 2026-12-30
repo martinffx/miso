@@ -4,7 +4,7 @@
 
 use super::prompt_decisions::refuse_reply;
 use super::root_subagents::{RootSubagents, Routed, route_command};
-use super::{refuse, send_error};
+use super::{record_mode, refuse, send_error};
 use crate::command::Command;
 use crate::command::submission::{ResolvedSubmission, resolve_submission};
 use crate::reload::RootReload;
@@ -155,6 +155,7 @@ impl<P> ActiveChoice<P> {
             return Change::Unchanged;
         };
         self.mode = mode.clone();
+        record_mode(live, mode_id);
         live.change(|draft| draft.emit(LiveChange::Mode(mode_id.to_string())));
         Change::Applied
     }
