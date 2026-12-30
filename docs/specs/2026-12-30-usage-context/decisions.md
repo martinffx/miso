@@ -15,3 +15,9 @@
 - **Answer:** Update both Which-key counts and its column check for 18 built-ins. Describe `/usage` as “Show session token counts and costs”.
 - **Why:** Both new commands have default bindings. The original description also matched the Command Picker's `/mod` filter, which should list `/mode` and `/model`. The Which-key and picker tests verify both behaviours.
 - **Source:** `feat/usage-context`, batch 2, T10 Resolver.
+
+## Final review: Screening stopped a search across all changed files
+
+- **Answer:** Discard the partial results and start a fresh review of the entire diff. Limit supplementary searches to relevant symbols and paths. Keep all required screening and checks.
+- **Why:** The first review stopped when screening blocked a search that returned every line of every changed file. The Resolver confirmed that a fresh review can cover the full diff with targeted searches.
+- **Source:** `feat/usage-context`, first review round, screening Resolver.
