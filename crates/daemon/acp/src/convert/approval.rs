@@ -38,8 +38,9 @@ fn offered_rules(approval: &ApprovalRequest) -> Vec<String> {
 
 /// The question to the editor: the whole command, where and how it runs, what a call asking for
 /// full access needs and why, the reason of an escalation, and the rules "Always allow" would
-/// add, in that option's label. The call is named by its Miso item id, as its updates are. There is no title:
-/// the editor shows the card's own, which was sent first. What is shown never decides anything.
+/// add, in that option's label. The call is named by its Miso item id, as its updates are, and
+/// carries the title its card has, as a `session/resume` sends no call for the editor to have one
+/// from. What is shown never decides anything.
 pub(crate) fn approval_request(
     session: &SessionId,
     tool: &ToolItem,
@@ -109,6 +110,7 @@ pub(crate) fn approval_request(
     ));
     let fields = ToolCallUpdateFields::new()
         .kind(super::kind(tool.kind()))
+        .title(super::title(tool, tool.canonical_arguments()))
         .content(
             blocks
                 .into_iter()
