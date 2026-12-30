@@ -25,6 +25,7 @@ struct Terminal {
     log: Log,
     fail_suspend: bool,
     fail_resume: bool,
+    interrupt_on_suspend: bool,
 }
 
 impl MisoTerminal for Terminal {
@@ -46,6 +47,14 @@ impl MisoTerminal for Terminal {
 
     fn suspend(&mut self) -> io::Result<()> {
         self.log.borrow_mut().push("suspend");
+        if self.interrupt_on_suspend {
+            // What Ctrl-C and Ctrl-\ send while the terminal is no longer raw.
+            // SAFETY: raising a signal has no precondition.
+            unsafe {
+                libc::raise(libc::SIGINT);
+                libc::raise(libc::SIGQUIT);
+            }
+        }
         match self.fail_suspend {
             true => Err(io::Error::other("no suspend")),
             false => Ok(()),
@@ -160,7 +169,7 @@ impl Rig {
             Arc::new(move || *now.lock().unwrap())
         };
         let mut app: RealmApp = tuirealm::application::Application::init(Default::default());
-        let view = PlanReviewView::new(agent.clone(), ui.clone(), clock);
+        let view = PlanReviewView::new(agent.clone(), ui.clone(), clock, "vi".into());
         app.mount(Id::PlanReview, Box::new(view), Vec::new())
             .unwrap();
         let ticks = vec![Sub::new(EventClause::Tick, SubClause::Always)];
@@ -287,6 +296,29 @@ fn the_terminal_is_given_up_for_the_editor_and_the_draft_read_again() {
 }
 
 #[test]
+fn an_interrupt_while_the_terminal_is_given_up_leaves_miso_running() {
+    super::in_child("hand_over::interrupted_suspend_child");
+}
+
+#[test]
+#[ignore = "run by the test above, in its own process"]
+fn interrupted_suspend_child() {
+    // As under a shell with job control, whatever ran the tests.
+    // SAFETY: the default action is valid for both.
+    unsafe {
+        libc::signal(libc::SIGINT, libc::SIG_DFL);
+        libc::signal(libc::SIGQUIT, libc::SIG_DFL);
+    }
+    let mut rig = Rig::new();
+    rig.terminal.interrupt_on_suspend = true;
+
+    rig.hand_over(ok).unwrap();
+
+    assert_eq!(rig.log(), ["suspend", "edit", "resume", "listen"]);
+    super::assert_default_handlers();
+}
+
+#[test]
 fn the_request_is_taken_once() {
     let mut rig = Rig::new();
     rig.hand_over(ok).unwrap();
@@ -329,7 +361,7 @@ fn what_was_typed_before_the_editor_opened_cannot_act_on_the_review() {
     *rig.now.lock().unwrap() += HELD_KEY_DWELL;
     let messages = rig
         .app
-        .tick(PollStrategy::TryFor(Duration::from_millis(30)))
+        .tick(PollStrategy::Once(Duration::from_secs(5)))
         .unwrap();
 
     assert_eq!(rig.refreshed(), [rig.review_id()]);

@@ -22,15 +22,6 @@ fn failed_handoff() -> Rig {
     rig.publish(|s| {
         ask_plan_review(s, "/tmp/plan.md", "# Draft");
     });
-    let request = rig
-        .agent
-        .borrow()
-        .root()
-        .unwrap()
-        .plan_review()
-        .unwrap()
-        .tool_item_id;
-    rig.dispatch(UiAction::Turn(TurnAction::ReviewSent(request)));
     let key = rig.agent.borrow().shown_plan_review().unwrap().0;
     rig.agent
         .borrow_mut()

@@ -576,8 +576,14 @@ fn apply_prompt_failures(
     agent.borrow_mut().reopen_prompts(failures);
     for failure in failures {
         match failure {
-            PromptFailure::PlanReview { reason, .. } => {
-                dispatch_turn(ui, TurnAction::ReviewFailed(reason.clone()));
+            PromptFailure::PlanReview {
+                request, reason, ..
+            } => {
+                let failed = TurnAction::ReviewFailed {
+                    request: *request,
+                    reason: reason.clone(),
+                };
+                dispatch_turn(ui, failed);
                 write_turn(agent, ui, TurnSummary::Error(reason.clone()));
             }
             PromptFailure::Decision { reason, .. } => {

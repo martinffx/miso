@@ -52,7 +52,7 @@ impl Rig {
         // The change marks' comparison runs out of time against the real clock: this one starts
         // far enough ahead of it that no test on a slow machine does.
         advance(&now, Duration::from_secs(3600));
-        let view = PlanReviewView::new(agent.clone(), ui.clone(), clock);
+        let view = PlanReviewView::new(agent.clone(), ui.clone(), clock, "vi".into());
         let mut rig = Self {
             live,
             commands,
@@ -226,13 +226,20 @@ impl Rig {
         let mut store = self.agent.borrow_mut();
         store.drain_inbound();
         let failures = store.drain_replies().prompt_failures;
-        let [PromptFailure::PlanReview { reason, .. }] = failures.as_slice() else {
+        let [
+            PromptFailure::PlanReview {
+                request, reason, ..
+            },
+        ] = failures.as_slice()
+        else {
             panic!("expected a plan review failure: {failures:?}")
         };
         store.reopen_prompts(&failures);
-        self.ui
-            .borrow_mut()
-            .dispatch(UiAction::Turn(TurnAction::ReviewFailed(reason.clone())));
+        let failed = TurnAction::ReviewFailed {
+            request: *request,
+            reason: reason.clone(),
+        };
+        self.ui.borrow_mut().dispatch(UiAction::Turn(failed));
     }
 }
 

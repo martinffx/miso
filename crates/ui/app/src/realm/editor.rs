@@ -78,12 +78,8 @@ fn shown(agent: &Shared<AgentStore>) -> Option<Shown> {
 
 /// Shows `reason` in the review of `request`.
 fn show_failure(ui: &Shared<UiStore>, request: ItemId, reason: String) {
-    for action in [
-        TurnAction::ReviewSent(request),
-        TurnAction::ReviewFailed(reason),
-    ] {
-        ui.borrow_mut().dispatch(UiAction::Turn(action));
-    }
+    let failed = TurnAction::ReviewFailed { request, reason };
+    ui.borrow_mut().dispatch(UiAction::Turn(failed));
 }
 
 impl ExternalEditor {
@@ -126,6 +122,8 @@ impl ExternalEditor {
             show_failure(ui, review.request, reason);
             return Ok(());
         }
+        // Until the terminal is raw again, Ctrl-C and Ctrl-\\ are signals.
+        let _signals = HeldSignals::hold();
         if let Err(error) = terminal.suspend() {
             self.gate.resume();
             let reason = format!("could not open the editor: {error}");
@@ -172,13 +170,9 @@ impl ExternalEditor {
         }
         // A failed editor that changed the file needs no more: approval reads it again.
         match edited {
-            Ok(()) => {
-                let sent = TurnAction::ReviewSent(now.request);
-                ui.borrow_mut().dispatch(UiAction::Turn(sent));
-                agent
-                    .borrow_mut()
-                    .decide_plan(now.key, PlanDecision::Refresh);
-            }
+            Ok(()) => agent
+                .borrow_mut()
+                .decide_plan(now.key, PlanDecision::Refresh),
             Err(reason) => show_failure(ui, now.request, reason),
         }
         Ok(())
@@ -200,6 +194,20 @@ fn process_tty() -> io::Result<File> {
         stdin.as_fd().try_clone_to_owned().map(File::from)
     } else {
         File::options().read(true).write(true).open("/dev/tty")
+    }
+}
+
+/// Drops what the terminal holds that was typed and not read.
+pub(super) fn discard_input() {
+    let flushed = process_tty().and_then(|tty| {
+        // SAFETY: the descriptor is open.
+        match unsafe { libc::tcflush(tty.as_raw_fd(), libc::TCIFLUSH) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    });
+    if let Err(error) = flushed {
+        tracing::warn!(%error, "failed to drop what was typed for the editor");
     }
 }
 
@@ -249,7 +257,8 @@ impl ShellEditor {
     /// `path` reaches the editor as a positional argument, so no character of it is read as
     /// shell. `exec` makes the process Miso holds the editor itself, which `sh` does not do on
     /// its own everywhere; it cannot go before an assignment, and before shell operators it
-    /// would replace the shell too soon, so those run as git runs them.
+    /// would replace the shell too soon, so those run as git runs them. A value whose first word
+    /// is a shell builtin (`exec`, `eval`, `:`) fails with code 127.
     fn command(&self, path: &Path) -> Command {
         let mut script = OsString::new();
         let command = self.command.to_string_lossy();
@@ -259,13 +268,7 @@ impl ShellEditor {
         script.push(&self.command);
         script.push(" \"$1\"");
         let mut command = Command::new("sh");
-        command.arg("-c").arg(script).arg("sh");
-        // A leading dash would read as one of the editor's options.
-        if path.as_os_str().as_encoded_bytes().starts_with(b"-") {
-            command.arg(Path::new(".").join(path));
-        } else {
-            command.arg(path);
-        }
+        command.arg("-c").arg(script).arg("sh").arg(path);
         command
     }
 }

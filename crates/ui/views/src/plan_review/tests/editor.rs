@@ -44,7 +44,7 @@ fn ctrl_g_beats_a_binding_of_the_text_editor() {
     let keymap = Arc::new(Keymap::parse(Some(&table)).unwrap());
     rig.ui.borrow_mut().dispatch(UiAction::Keymap(keymap));
     let (clock, now): (Clock, _) = test_support::test_clock();
-    rig.view = PlanReviewView::new(rig.agent.clone(), rig.ui.clone(), clock);
+    rig.view = PlanReviewView::new(rig.agent.clone(), rig.ui.clone(), clock, "vi".into());
     rig.now = now;
     rig.arm();
     rig.press(Key::Down);
@@ -79,9 +79,8 @@ fn the_wait_before_approval_starts_again_after_the_editor() {
 #[test]
 fn the_footer_names_the_editor_and_keeps_the_way_out_when_narrow() {
     let mut rig = Rig::with("/home/user/.miso/plans/add-the-thing.md", &plan(3));
-    rig.ui
-        .borrow_mut()
-        .dispatch(UiAction::EditorNamed("nvim".into()));
+    let (clock, _) = test_support::test_clock();
+    rig.view = PlanReviewView::new(rig.agent.clone(), rig.ui.clone(), clock, "nvim".into());
 
     let wide = rig.screen(100, 20);
     assert_eq!(

@@ -14,6 +14,10 @@ fn enter_and_digits_approve_in_the_context_of_their_choice_with_the_typed_note()
             (1, Key::Char('1'), BuildContext::Keep),
             (1, Key::Char('2'), BuildContext::Clear),
         ] {
+            // With text typed, a digit is text: see the test below.
+            if text == "use x" && key != Key::Enter {
+                continue;
+            }
             let mut rig = Rig::typed_then_on(text, row);
             rig.press(key);
             assert_eq!(
@@ -63,6 +67,71 @@ fn three_highlights_revise_and_sends_nothing() {
             assert_eq!(rig.sent(), None);
         }
     }
+}
+
+#[test]
+fn with_text_typed_a_digit_or_a_paste_on_approve_goes_into_the_text() {
+    for row in 0..2 {
+        for digit in ['1', '2', '9'] {
+            let mut rig = Rig::typed_then_on("use x", row);
+            rig.press(Key::Char(digit));
+            assert!(highlighted(&rig.draw()).starts_with("❯ 3."));
+            rig.wait();
+            assert_eq!(rig.sent(), None);
+            rig.press(Key::Enter);
+            assert_eq!(rig.sent(), Some(revise(&format!("use x{digit}"))));
+        }
+        let mut rig = Rig::typed_then_on("use x", row);
+        rig.paste(" and y");
+        assert!(highlighted(&rig.draw()).starts_with("❯ 3."));
+        rig.wait();
+        rig.press(Key::Enter);
+        assert_eq!(rig.sent(), Some(revise("use x and y")));
+    }
+}
+
+#[test]
+fn up_and_down_move_through_the_rows_of_the_text_first() {
+    let mut rig = Rig::ready();
+    rig.press(Key::Down);
+    rig.press(Key::Down);
+    rig.paste("one\ntwo");
+    rig.press(Key::Up);
+    rig.type_text("x");
+    rig.press(Key::Down);
+    rig.type_text("y");
+    rig.press(Key::Down);
+    assert!(highlighted(&rig.draw()).starts_with("❯ 3."));
+    rig.wait();
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), Some(revise("onex\ntwoy")));
+}
+
+/// Leaving typed text starts the wait, however long the review has been up.
+#[test]
+fn a_held_up_and_enter_cannot_approve_typed_text() {
+    let mut rig = Rig::typed_then_on("use x", 2);
+    for gap in test_support::held_key() {
+        advance(&rig.now, gap);
+        rig.press(Key::Up);
+    }
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), None);
+    rig.wait();
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), Some(approve(BuildContext::Keep, "use x")));
+}
+
+#[test]
+fn up_fix_a_word_and_enter_sends_a_revise() {
+    let mut rig = Rig::typed_then_on("use x", 2);
+    rig.press(Key::Up);
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), None, "leaving the text starts the wait");
+    rig.wait();
+    rig.type_text("more");
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), Some(revise("use xmore")));
 }
 
 #[test]
@@ -133,28 +202,57 @@ fn a_held_key_cannot_approve() {
 }
 
 #[test]
-fn an_early_digit_moves_the_highlight_and_restarts_the_wait() {
-    let mut rig = Rig::new();
-    rig.draw();
-    rig.press(Key::Char('2'));
-    assert!(highlighted(&rig.draw()).starts_with("❯ 2."));
-    advance(&rig.now, HELD_KEY_DWELL / 2);
-    rig.press(Key::Enter);
-    advance(&rig.now, HELD_KEY_DWELL / 2);
-    rig.press(Key::Enter);
-    assert_eq!(rig.sent(), None);
-    rig.wait();
-    rig.press(Key::Enter);
-    assert_eq!(rig.sent(), Some(approve(BuildContext::Clear, "")));
+fn an_early_digit_only_restarts_the_wait() {
+    for digit in ['1', '2', '3'] {
+        let mut rig = Rig::new();
+        rig.draw();
+        advance(&rig.now, HELD_KEY_DWELL / 2);
+        rig.press(Key::Char(digit));
+        assert!(highlighted(&rig.draw()).starts_with("❯ 1."), "{digit}");
+        advance(&rig.now, HELD_KEY_DWELL / 2);
+        rig.press(Key::Enter);
+        assert_eq!(rig.sent(), None, "{digit}");
+        rig.wait();
+        rig.press(Key::Enter);
+        assert_eq!(rig.sent(), Some(approve(BuildContext::Keep, "")));
+    }
 }
 
 #[test]
 fn typing_never_waits() {
     let mut rig = Rig::new();
     rig.draw();
-    rig.press(Key::Char('3'));
+    rig.press(Key::Down);
+    rig.press(Key::Down);
     rig.type_text("now");
     assert!(shows(&rig.draw(), "now"));
+}
+
+/// The wait is on the review as the user sees it, not as its draw began.
+#[test]
+fn the_wait_starts_once_the_plan_has_been_drawn() {
+    let mut rig = Rig::new();
+    // A clock that runs on each time it is read during a draw, as a slow render makes it.
+    let drawing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let clock: Clock = {
+        let (now, drawing) = (rig.now.clone(), drawing.clone());
+        Arc::new(move || {
+            let mut now = now.lock().unwrap();
+            if drawing.load(std::sync::atomic::Ordering::SeqCst) {
+                *now += HELD_KEY_DWELL;
+            }
+            *now
+        })
+    };
+    rig.view = PlanReviewView::new(rig.agent.clone(), rig.ui.clone(), clock, "vi".into());
+    rig.draw();
+    // Only a replacement is compared with the plan before it, which reads the clock.
+    rig.replace(PATH, "# Again");
+    drawing.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.draw();
+    drawing.store(false, std::sync::atomic::Ordering::SeqCst);
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), None);
 }
 
 #[test]

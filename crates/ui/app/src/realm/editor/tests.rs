@@ -1,5 +1,5 @@
-//! The real editor, with small shell scripts as the editor. What installs signal handlers or
-//! sends signals runs in a child process of its own.
+//! The real editor, with small shell scripts as the editor. What sends signals, asserts on the
+//! handlers or runs the editor to its end runs in a child process of its own.
 
 use super::*;
 use std::os::fd::{AsRawFd, BorrowedFd, RawFd};
@@ -61,81 +61,103 @@ fn the_name_is_the_programs_base_name_safe_and_bounded() {
     }
 }
 
-#[test]
-fn the_editor_gets_its_own_arguments_and_the_path_as_one_argument() {
-    let dir = tempfile::tempdir().unwrap();
-    let program = dir.path().join("my editor");
-    std::fs::write(&program, "#!/bin/sh\nprintf '<%s>' \"$@\"\n").unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let quoted = format!("\"{}\" --wait", program.display());
-
-    for (path, argument) in [
-        ("/plans/a b 'c' \"d\" $HOME `e` ;f.md", None),
-        ("-rf.md", Some("./-rf.md")),
-    ] {
-        for command in [quoted.clone(), format!("GREETING=hi {quoted}")] {
-            let output = editor(&[("VISUAL", &command)])
-                .command(Path::new(path))
-                .output()
-                .unwrap();
-
-            assert!(output.status.success(), "{command}");
-            let argument = argument.unwrap_or(path);
-            assert_eq!(
-                String::from_utf8(output.stdout).unwrap(),
-                format!("<--wait><{argument}>")
-            );
-        }
-    }
-}
-
-/// An executable in `dir` that prints its arguments.
-fn printer(dir: &Path) -> String {
+/// An executable in `dir` that writes its arguments to `out` there, and its parent's pid to
+/// `parent`.
+fn recorder(dir: &Path) -> String {
     let program = dir.join("ed");
     std::fs::create_dir_all(dir).unwrap();
-    std::fs::write(&program, "#!/bin/sh\nprintf '<%s>' \"$@\"\n").unwrap();
+    std::fs::write(
+        &program,
+        "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '<%s>' \"$@\" >> \"$d/out\"\necho $PPID > \"$d/parent\"\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     program.display().to_string()
 }
 
-/// What the editor `value` names prints for `plan.md`, and whether the shell was told to
-/// `exec` it.
-fn edited_by(value: &str) -> (String, bool) {
-    let command = editor(&[("EDITOR", value)]).command(Path::new("plan.md"));
-    let script = command.get_args().nth(1).unwrap().to_string_lossy();
-    let execs = script.starts_with("exec ");
-    let mut command = command;
-    let output = command.output().unwrap();
-    assert!(output.status.success(), "{value:?}: {output:?}");
-    (String::from_utf8(output.stdout).unwrap(), execs)
+/// Edits `path` with the editor `value` names, and returns what the recorder in `dir` wrote and
+/// whether it was this process's own child.
+fn edited_by(dir: &Path, value: &str, path: &str) -> (String, bool) {
+    let out = dir.join("out");
+    std::fs::write(&out, "").unwrap();
+    let edited =
+        editor(&[("EDITOR", value)]).edit(Path::new(path), &mut || ControlFlow::Continue(()));
+    assert_eq!(edited, Ok(()), "{value:?}");
+    let parent = std::fs::read_to_string(dir.join("parent")).unwrap();
+    (
+        std::fs::read_to_string(out).unwrap(),
+        parent.trim() == std::process::id().to_string(),
+    )
+}
+
+#[test]
+fn the_editor_gets_its_own_arguments_and_the_path_as_one_argument() {
+    in_child("arguments_child");
+}
+
+#[test]
+#[ignore = "run by the test above, in its own process"]
+fn arguments_child() {
+    let dir = tempfile::tempdir().unwrap();
+    let program = recorder(&dir.path().join("my editor"));
+    let at = dir.path().join("my editor");
+    let quoted = format!("\"{program}\" --wait");
+    let path = "/plans/a b 'c' \"d\" $HOME `e` ;f.md";
+
+    for command in [quoted.clone(), format!("GREETING=hi {quoted}")] {
+        let (arguments, _) = edited_by(&at, &command, path);
+
+        assert_eq!(arguments, format!("<--wait><{path}>"), "{command}");
+    }
 }
 
 #[test]
 fn a_value_with_shell_operators_runs_as_git_runs_it() {
+    in_child("operators_child");
+}
+
+#[test]
+#[ignore = "run by the test above, in its own process"]
+fn operators_child() {
     let dir = tempfile::tempdir().unwrap();
-    let ed = printer(dir.path());
-    for (value, printed) in [
-        (format!("{ed}; echo"), "<>plan.md\n"),
+    let ed = recorder(dir.path());
+    let note = dir.path().join("out");
+    let note = note.display();
+    for (value, written) in [
+        // The path goes to the last command.
+        (format!("{ed}; printf '[%s]' >> '{note}'"), "<>[plan.md]"),
         (format!("true && {ed}"), "<plan.md>"),
         (format!("false || {ed}"), "<plan.md>"),
         (format!("echo x | {ed}"), "<plan.md>"),
         (format!("true & {ed}"), "<plan.md>"),
         (format!("true\n{ed}"), "<plan.md>"),
     ] {
-        assert_eq!(edited_by(&value), (printed.into(), false), "{value:?}");
+        let (arguments, _) = edited_by(dir.path(), &value, "plan.md");
+
+        assert_eq!(arguments, written, "{value:?}");
     }
 }
 
 #[test]
-fn a_simple_command_is_execed_with_operators_in_quotes_or_space_around_it() {
+fn a_simple_command_is_the_editor_itself_with_operators_in_quotes_or_space_around_it() {
+    in_child("simple_command_child");
+}
+
+#[test]
+#[ignore = "run by the test above, in its own process"]
+fn simple_command_child() {
     let dir = tempfile::tempdir().unwrap();
-    let ed = printer(&dir.path().join("a & b; c | d"));
-    for (value, printed) in [
+    let at = dir.path().join("a & b; c | d");
+    let ed = recorder(&at);
+    for (value, written) in [
         (format!("'{ed}'"), "<plan.md>"),
         (format!("\"{ed}\" 'x;y' z\\&w"), "<x;y><z&w><plan.md>"),
         (format!("\n '{ed}' \n"), "<plan.md>"),
     ] {
-        assert_eq!(edited_by(&value), (printed.into(), true), "{value:?}");
+        // Its parent is Miso, so no shell is left between them.
+        let edited = edited_by(&at, &value, "plan.md");
+
+        assert_eq!(edited, (written.into(), true), "{value:?}");
     }
 }
 

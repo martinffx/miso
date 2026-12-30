@@ -171,3 +171,27 @@ fn esc_closes_the_review_once_the_agent_is_gone() {
     assert!(rig.agent.borrow().shown_plan_review().is_none());
     assert_eq!(rig.sent(), None);
 }
+
+/// The Activity Row is not drawn under the review, so it says itself that the Agent is gone.
+#[test]
+fn a_lost_agent_shows_in_the_review_at_once_in_place_of_the_wait() {
+    for sent in [false, true] {
+        let mut rig = Rig::ready();
+        if sent {
+            rig.press(Key::Enter);
+            rig.sent();
+        }
+        miso_ui_store::test_support::disconnect(&rig.live.wire, &mut rig.agent.borrow_mut());
+        // As the frame that sees the loss does.
+        rig.agent.borrow_mut().mark_closed();
+        // The shortest frame with room for a message has the error.
+        for height in [20, 6] {
+            let screen = rig.screen(80, height);
+            assert!(
+                shows(&screen, "agent command channel closed"),
+                "{sent}: {screen:#?}"
+            );
+            assert!(!shows(&screen, "Sent; waiting"), "{screen:#?}");
+        }
+    }
+}

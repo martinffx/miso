@@ -73,6 +73,7 @@ impl<T: MisoTerminal> Runtime<T> {
     ) -> ApplicationResult<Self> {
         let parts = RuntimeParts {
             listener_cfg: EventListenerCfg::default(),
+            editor_name: "vi".into(),
             publisher: fixture,
         };
         let mut model = Self::build(opts, parts)?;

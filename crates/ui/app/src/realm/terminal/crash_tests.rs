@@ -62,6 +62,7 @@ fn process_terminal() -> RealmTerminal {
         held: &PROCESS_MODES,
         enable_raw: || Ok(()),
         disable_raw: || Ok(()),
+        discard_input: || (),
     };
     RealmTerminal::take_over(io::stdout, screen, true, tty).unwrap()
 }
@@ -314,4 +315,69 @@ fn a_hard_exit_from_another_thread_gives_the_terminal_back_once() {
         ran.shell
     );
     assert_eq!(ran.shell.matches("\x1b[<1u").count(), 1, "{:?}", ran.shell);
+}
+
+/// Reads what a key at the terminal now gets Miso: all that is there once `last` is.
+fn read_to(last: u8) -> Vec<u8> {
+    let mut read = Vec::new();
+    while read.last() != Some(&last) {
+        let mut bytes = [0u8; 16];
+        // SAFETY: `bytes` is valid for its length.
+        let count = unsafe { libc::read(0, bytes.as_mut_ptr().cast(), bytes.len()) };
+        assert!(count > 0, "{}", io::Error::last_os_error());
+        read.extend_from_slice(&bytes[..count.unsigned_abs()]);
+    }
+    read
+}
+
+#[test]
+#[ignore = "run by the tests below, in its own process"]
+fn typed_but_not_read_child() {
+    let _reports = install();
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: both are valid for a descriptor; the rest asks for the defaults.
+    let opened = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(opened, 0);
+    // SAFETY: `slave` is open, and this process has no other use for its stdin.
+    assert_eq!(unsafe { libc::dup2(slave, 0) }, 0);
+    let type_in = |key: u8| {
+        // SAFETY: one byte from a valid pointer to the open master.
+        assert_eq!(
+            unsafe { libc::write(master, (&raw const key).cast(), 1) },
+            1
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let screen = Screen {
+        size: || Ok((40, 10)),
+        cursor: || Ok((0, 0)),
+    };
+
+    // Typed while Miso was starting: it is Miso's.
+    type_in(b'a');
+    let mut terminal = RealmTerminal::take_over(io::sink, screen, false, Tty::PROCESS).unwrap();
+    type_in(b'b');
+    assert_eq!(read_to(b'b'), b"ab");
+
+    // A line typed for the editor and not ended: it is not.
+    terminal.suspend().unwrap();
+    type_in(b'1');
+    terminal.resume().unwrap();
+    type_in(b'c');
+    assert_eq!(read_to(b'c'), b"c");
+}
+
+#[test]
+fn a_resume_drops_what_was_typed_for_the_other_program() {
+    let ran = run("typed_but_not_read_child", false);
+
+    assert!(ran.status.success(), "{}", ran.shell);
 }

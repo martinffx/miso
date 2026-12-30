@@ -9,7 +9,7 @@ use miso_core::input_limits::INPUT_LIMIT_ERROR;
 use miso_ui_components::review_rows;
 use miso_ui_components::text::{approval_text, char_escape, moves_what_follows};
 use miso_ui_components::theme::{UiTheme, colors};
-use miso_ui_store::agent::ItemState;
+use miso_ui_store::agent::{ItemState, agent_error};
 use miso_ui_store::ui::{active_theme, cursor_style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -27,15 +27,15 @@ const CHANGED: &str = "▎";
 /// The path is the model's to choose: every character that draws nothing or moves what follows
 /// shows as an escape, as in the plan.
 fn shown_path(path: &str) -> String {
-    path.chars()
-        .map(|c| {
-            if moves_what_follows(c) {
-                char_escape(c)
-            } else {
-                approval_text(c.encode_utf8(&mut [0; 4]))
-            }
-        })
-        .collect()
+    let escaped = |c| {
+        if moves_what_follows(c) {
+            char_escape(c)
+        } else {
+            String::from(c)
+        }
+    };
+    // What draws nothing depends on what is beside it, so the path is escaped as one text.
+    approval_text(&path.chars().map(escaped).collect::<String>())
 }
 
 /// The editor key, the path and how to leave, on one row if they fit, with the path cut to its
@@ -173,18 +173,11 @@ impl PlanReviewView {
         }
         self.editor.set_cursor(cursor);
         self.editor.set_focused(self.highlight == Choice::Revise);
-        if self.drawn.is_none_or(|drawn| drawn.review != review) {
-            self.drawn = Some(Drawn {
-                review,
-                since: (self.clock)(),
-                on_screen: [false; 3],
-            });
-        }
         let theme = colors(active);
         let width = usize::from(area.width);
 
         let text = self.editor.text();
-        let noted = !text.trim().is_empty();
+        let noted = self.typed();
         let mut choices = Vec::new();
         // Where each Approve choice starts in them.
         let mut starts = [0; 2];
@@ -206,7 +199,11 @@ impl PlanReviewView {
         let editor_rows = usize::from(self.editor.rows(editor_width));
 
         let mut messages = Vec::new();
-        if review.1 == ItemState::Sent {
+        // First, as a short frame keeps only one message row. A decision sent is not waited for.
+        let gone = agent_error(self.agent.borrow().state());
+        if let Some(error) = gone {
+            messages.extend(wrapped_lines(error, area.width, theme.error_accent));
+        } else if review.1 == ItemState::Sent {
             messages.extend(wrapped_lines(
                 "Sent; waiting for the agent.",
                 area.width,
@@ -232,8 +229,7 @@ impl PlanReviewView {
         }
         let hint = hint(area.width, theme);
         let path = self.reviewed.as_ref().map_or("", |last| &last.path);
-        let editor = self.ui.borrow().select(|ui| ui.editor.clone());
-        let footer = footer(path, &editor, area.width, theme);
+        let footer = footer(path, &self.editor_name, area.width, theme);
 
         // Share out the rows under the plan's first, most needed first.
         let mut left = usize::from(area.height) - 1;
@@ -243,7 +239,9 @@ impl PlanReviewView {
         let hint_count = take(&mut left, hint.len());
         let footer_count = take(&mut left, footer.len());
         message_count += take(&mut left, messages.len().saturating_sub(1));
-        choice_count += take(&mut left, editor_rows - 1);
+        // A long text scrolls, so it leaves most of the frame to the plan.
+        let more_text = (editor_rows - 1).min(usize::from(area.height / 3));
+        choice_count += take(&mut left, more_text);
         let count_row = take(&mut left, 1);
         let question_row = take(&mut left, 1);
         let solid_row = take(&mut left, 1);
@@ -280,16 +278,24 @@ impl PlanReviewView {
             band(approve_shown),
         );
         let revise = band(choice_count - approve_shown);
-        if let Some(drawn) = &mut self.drawn {
-            // A label starts after the marker and number, so a narrower frame shows none of it.
-            let labels = width > INDENT;
-            let rows = skip..skip + approve_shown;
-            drawn.on_screen = [
-                labels && rows.contains(&starts[0]),
-                labels && rows.contains(&starts[1]),
-                labels && !revise.is_empty(),
-            ];
-        }
+        // A label starts after the marker and number, so a narrower frame shows none of it.
+        let labels = width > INDENT;
+        let rows = skip..skip + approve_shown;
+        let on_screen = [
+            labels && rows.contains(&starts[0]),
+            labels && rows.contains(&starts[1]),
+            labels && !revise.is_empty(),
+        ];
+        // The wait begins once the plan is drawn, however long that took.
+        let since = self
+            .drawn
+            .filter(|drawn| drawn.review == review)
+            .map_or_else(|| (self.clock)(), |drawn| drawn.since);
+        self.drawn = Some(Drawn {
+            review,
+            since,
+            on_screen,
+        });
 
         messages.truncate(message_count);
         put(messages, band(message_count));
@@ -324,14 +330,14 @@ impl PlanReviewView {
             theme: self.theme,
         };
         let agent = self.agent.borrow();
-        let (path, markdown) = agent
-            .root()
-            .and_then(|session| session.plan_review())
-            .map_or(("", ""), |plan| (&plan.path, &plan.markdown));
         // Only here is a plan row certain to be drawn, so only here is the plan seen.
         let last_seen = &mut self.last_seen;
         let clock = &self.clock;
         let rows = self.rows.get(key, |key| {
+            let (path, markdown) = agent
+                .root()
+                .and_then(|session| session.plan_review())
+                .map_or(("", ""), |plan| (&plan.path, &plan.markdown));
             let rows_of = |text| review_rows(text, colors(key.theme), key.width);
             let rows = rows_of(markdown);
             let marked = match LastSeen::draw(last_seen, path, markdown) {
