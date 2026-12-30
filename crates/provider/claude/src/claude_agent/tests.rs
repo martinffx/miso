@@ -8,11 +8,14 @@ use super::*;
 use futures::StreamExt;
 use miso_core::config::ModelId;
 use miso_core::project::ClientEnv;
-use miso_core::projection::PromptTurn;
+use miso_core::projection::{PromptTurn, prompt_turns_for_pending_call};
 use miso_core::prompt::SystemContext;
 use miso_core::provider::types::{ProviderError, StopReason};
 use miso_core::tool::{ToolDefinition, ToolEligibility, ToolScope};
-use miso_core::types::Effort;
+use miso_core::types::{
+    AssistantTurn, Effort, Item, Session, ToolItem, ToolItemOrigin, ToolItemStatus, Turn,
+    TurnStatus, fixture_tool_result,
+};
 use serde_json::json;
 use std::rc::Rc;
 use std::time::Duration;
@@ -639,4 +642,48 @@ async fn two_processes_of_one_scripted_claude_never_play_the_same_reply() {
     let mut every: Vec<_> = (0..2 * ROUNDS).map(|n| format!("r{n}")).collect();
     every.sort();
     assert_eq!(played, every);
+}
+
+#[tokio::test]
+async fn a_call_interrupted_by_a_restart_is_replayed_and_then_matches() {
+    let interrupted = Item::Tool(
+        ToolItem::fixture(
+            "read",
+            PATH,
+            ToolItemStatus::Interrupted,
+            Some(fixture_tool_result(
+                ToolItemStatus::Interrupted,
+                String::new(),
+            )),
+        )
+        .with_origin(ToolItemOrigin::provider("toolu_1", "toolu_1")),
+    );
+    let session = Session::with_turns_for_test(vec![Turn::Assistant(AssistantTurn::for_test(
+        TurnStatus::AwaitingToolResponse,
+        std::time::SystemTime::UNIX_EPOCH.into(),
+        vec![interrupted],
+    ))]);
+    let mut chat = Chat::new();
+    chat.turns = prompt_turns_for_pending_call(&session);
+    chat.claude.reply(says("checking"));
+    assert_eq!(chat.call().await, said("checking"));
+
+    // The next call projects the Session again, so the process still matches.
+    chat.turns = prompt_turns_for_pending_call(&session);
+    chat.assistant("checking");
+    chat.exchange("more", "sure").await;
+
+    let [start] = chat.claude.starts().try_into().ok().unwrap();
+    let [Given::Text(replayed), more] = start.given.as_slice() else {
+        panic!("{:?}", start.given);
+    };
+    assert!(replayed.contains("<tool_call>"), "{replayed}");
+    assert!(
+        replayed.contains(
+            "Interrupted by a restart of Miso. It may have partially run. \
+             Check the current state before repeating it."
+        ),
+        "{replayed}"
+    );
+    assert_eq!(*more, text("more"));
 }

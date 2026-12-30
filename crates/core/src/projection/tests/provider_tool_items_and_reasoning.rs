@@ -116,3 +116,72 @@ fn reasoning_replays_only_to_the_provider_that_produced_it() {
     );
     assert_eq!(summaries(&session), ["openrouter", "untagged"]);
 }
+
+/// A `shell` call that a stop of Miso settled Interrupted.
+fn interrupted_call() -> Item {
+    Item::Tool(
+        ToolItem::fixture(
+            "shell",
+            "{\"command\":\"make\"}",
+            ToolItemStatus::Interrupted,
+            Some(crate::types::fixture_tool_result(
+                ToolItemStatus::Interrupted,
+                "partial".to_string(),
+            )),
+        )
+        .with_origin(ToolItemOrigin::provider("fc_1", "call_1")),
+    )
+}
+
+#[test]
+fn a_call_interrupted_in_a_continuing_turn_says_it_may_have_partially_run() {
+    for status in [TurnStatus::AwaitingToolResponse, TurnStatus::Finalized] {
+        let session = Session::with_turns_for_test(vec![assistant_turn(
+            status,
+            vec![response_item("a"), interrupted_call(), response_item("b")],
+        )]);
+
+        assert_eq!(
+            prompt_turns_for_pending_call(&session),
+            vec![
+                PromptTurn::Assistant {
+                    content: "a".to_string()
+                },
+                PromptTurn::ToolCall {
+                    call_id: "call_1".to_string(),
+                    name: "shell".to_string(),
+                    arguments: "{\"command\":\"make\"}".to_string(),
+                },
+                PromptTurn::ToolOutput {
+                    call_id: "call_1".to_string(),
+                    output: "Interrupted by a restart of Miso. It may have partially run. \
+                             Check the current state before repeating it."
+                        .to_string(),
+                },
+                PromptTurn::Assistant {
+                    content: "b".to_string()
+                },
+            ],
+            "{status:?}"
+        );
+    }
+}
+
+#[test]
+fn a_call_interrupted_in_a_turn_the_user_stopped_stays_in_the_stopped_reply() {
+    let session = Session::with_turns_for_test(vec![assistant_turn(
+        TurnStatus::Interrupted,
+        vec![interrupted_call()],
+    )]);
+
+    let turns = prompt_turns_for_pending_call(&session);
+
+    assert!(
+        matches!(
+            turns.as_slice(),
+            [PromptTurn::Stopped { calls }]
+                if calls.len() == 1 && !calls[0].output.contains("restart")
+        ),
+        "{turns:?}"
+    );
+}

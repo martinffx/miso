@@ -722,3 +722,40 @@ async fn extra_body_fields_do_not_change_misos_own_fields() {
     assert_eq!(messages[3], json!({"role": "user", "content": "second"}));
     assert_eq!(messages.len(), 4);
 }
+
+#[test]
+fn a_call_interrupted_by_a_restart_is_sent_with_its_output() {
+    let interrupted = Item::Tool(
+        ToolItem::fixture(
+            "shell",
+            "{}",
+            ToolItemStatus::Interrupted,
+            Some(fixture_tool_result(
+                ToolItemStatus::Interrupted,
+                String::new(),
+            )),
+        )
+        .with_origin(ToolItemOrigin::provider("fc_1", "call_1")),
+    );
+    let turn = Turn::Assistant(AssistantTurn::for_test(
+        TurnStatus::AwaitingToolResponse,
+        at(),
+        vec![interrupted],
+    ));
+
+    let body = body("", vec![user("go"), turn]);
+
+    let messages = messages(&body);
+    assert_eq!(
+        messages[1],
+        assistant_call(Value::Null, "call_1", "shell", "{}")
+    );
+    assert_eq!(
+        messages[2],
+        tool_output(
+            "call_1",
+            "Interrupted by a restart of Miso. It may have partially run. \
+             Check the current state before repeating it."
+        )
+    );
+}
