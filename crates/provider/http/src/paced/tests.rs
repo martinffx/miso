@@ -2,7 +2,7 @@ use super::*;
 use crate::auth::SecretValue;
 use crate::http_errors::non_success_error;
 use crate::{ConfiguredProvider, OpenAiProvider, OpenRouterProvider};
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta, Utc};
 use futures::StreamExt;
 use miso_core::config::{Endpoint, ProviderDefinition};
 use miso_core::prompt::SystemContext;
@@ -152,8 +152,13 @@ fn full_jitter(max: Duration) -> Duration {
     max
 }
 
+/// A wall clock that stands still on a whole second, so a reported wait reads exactly.
+fn wall() -> DateTime<Utc> {
+    DateTime::UNIX_EPOCH
+}
+
 fn paced(fake: &Fake) -> Paced<Fake> {
-    Paced::with_jitter(fake.clone(), no_jitter)
+    Paced::with(fake.clone(), no_jitter, wall)
 }
 
 fn scope() -> CallScope {
@@ -201,7 +206,7 @@ fn wait(event: Option<ProviderEvent>) -> (RefusalReason, f64) {
     let Some(ProviderEvent::Paused(ProviderPause { reason, retry_at })) = event else {
         panic!("expected a wait, got {event:?}");
     };
-    let left = (retry_at - Utc::now()).to_std().unwrap_or_default();
+    let left = (retry_at - wall()).to_std().unwrap_or_default();
     (reason, seconds(left))
 }
 
@@ -229,6 +234,25 @@ async fn a_refused_call_waits_for_retry_after_and_is_sent_again() {
         wait(stream.next().await),
         (RefusalReason::RateLimited, 10.0)
     );
+    assert_eq!(stream.collect::<Vec<_>>().await, accepted());
+    assert_eq!(fake.sent(), [0.0, 10.0]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_reported_retry_at_is_a_whole_second_and_never_before_the_send() {
+    fn mid_second() -> DateTime<Utc> {
+        wall() + TimeDelta::milliseconds(250)
+    }
+    let fake = Fake::new(vec![refused(10)]);
+    let paced = Paced::with(fake.clone(), no_jitter, mid_second);
+    let mut stream = open(&paced, "m").await;
+
+    let event = stream.next().await;
+
+    let Some(ProviderEvent::Paused(pause)) = event else {
+        panic!("expected a wait, got {event:?}");
+    };
+    assert_eq!(pause.retry_at, wall() + TimeDelta::seconds(11));
     assert_eq!(stream.collect::<Vec<_>>().await, accepted());
     assert_eq!(fake.sent(), [0.0, 10.0]);
 }
@@ -307,7 +331,7 @@ async fn every_refusal_status_pauses_with_its_reason() {
 async fn each_waiting_call_adds_up_to_a_quarter_of_the_pause_or_a_second() {
     for (retry_after, expected) in [(2, 3.0), (100, 125.0)] {
         let fake = Fake::new(vec![refused(retry_after)]);
-        let paced = Paced::with_jitter(fake.clone(), full_jitter);
+        let paced = Paced::with(fake.clone(), full_jitter, wall);
 
         assert_eq!(waits(&paced, "m").await, [expected]);
         assert_eq!(fake.sent(), [0.0, expected]);
@@ -564,7 +588,7 @@ async fn refusing_once(route: &str, ok: ResponseTemplate) -> MockServer {
 }
 
 async fn assert_waits_then_answers<P: Provider + Send + Sync + 'static>(provider: P) {
-    let paced = Paced::with_jitter(provider, no_jitter);
+    let paced = Paced::with(provider, no_jitter, wall);
     let events = call(&paced, "m").await;
 
     assert!(
@@ -631,7 +655,7 @@ async fn a_429_then_a_200_succeeds_on_decisions() {
     let provider = OpenRouterProvider::new(SecretValue::from("sk-test"))
         .unwrap()
         .with_base_url(&server.uri());
-    let paced = Paced::with_jitter(provider, no_jitter);
+    let paced = Paced::with(provider, no_jitter, wall);
 
     let answers = paced.decide("m", &request()).await;
 

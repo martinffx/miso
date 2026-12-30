@@ -1,6 +1,6 @@
 //! Provider Pauses: waiting out a refusal for load, shared by every call to a model.
 
-use chrono::Utc;
+use chrono::{DateTime, DurationRound, TimeDelta, Utc};
 use futures::{Stream, StreamExt};
 use miso_core::projection::PromptProjection;
 use miso_core::provider::trait_def::Provider;
@@ -24,6 +24,9 @@ const MAX_RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 /// The most a waiting call may add to a pause, to a random amount of it.
 type Jitter = fn(Duration) -> Duration;
 
+/// The wall clock a wait's `retry_at` is read from.
+type WallClock = fn() -> DateTime<Utc>;
+
 /// A provider that waits out refusals for load and sends the call again.
 #[derive(Debug)]
 pub struct Paced<P> {
@@ -33,15 +36,16 @@ pub struct Paced<P> {
 
 impl<P> Paced<P> {
     pub fn new(provider: P) -> Self {
-        Self::with_jitter(provider, |max| max.mul_f64(fastrand::f64()))
+        Self::with(provider, |max| max.mul_f64(fastrand::f64()), Utc::now)
     }
 
-    fn with_jitter(provider: P, jitter: Jitter) -> Self {
+    fn with(provider: P, jitter: Jitter, wall: WallClock) -> Self {
         Self {
             inner: Arc::new(provider),
             pauses: Arc::new(Pauses {
                 models: Mutex::default(),
                 jitter,
+                wall,
             }),
         }
     }
@@ -146,6 +150,7 @@ impl<P: Provider + Send + Sync + 'static> Provider for Paced<P> {
 struct Pauses {
     models: Mutex<HashMap<String, Pause>>,
     jitter: Jitter,
+    wall: WallClock,
 }
 
 #[derive(Debug)]
@@ -186,12 +191,15 @@ impl Pauses {
             }
         };
         let until = end + (self.jitter)((length / 4).max(Duration::from_secs(1)));
+        // Whole seconds, so a countdown reads the same from a clock cut to whole seconds. A wait
+        // is minutes at most, so neither step overflows.
+        let retry_at = (self.wall)() + (until - now);
+        let retry_at = retry_at
+            .duration_round_up(TimeDelta::seconds(1))
+            .unwrap_or(retry_at);
         Turn::Wait {
             until,
-            pause: ProviderPause {
-                reason,
-                retry_at: Utc::now() + (until - now),
-            },
+            pause: ProviderPause { reason, retry_at },
         }
     }
 

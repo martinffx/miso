@@ -46,12 +46,16 @@ fn build_rows(
                 None => CurrentRun::of(session.turns()),
                 Some(_) => None,
             };
+            let wait = match outcome {
+                None => wait_text(Some(session), now),
+                Some(_) => None,
+            };
             Some(AgentRow {
                 id,
                 session: session.clone(),
                 outcome,
                 progress: run.map(|run| TurnProgress::of(now, session, run)),
-                wait: None,
+                wait,
             })
         })
         .collect()
@@ -119,22 +123,13 @@ impl AgentRows {
                 current(&agent, ui).keys == Keys::AgentList,
             )
         });
-        let mut rows = self
+        let rows = self
             .rows
             .get(
                 ((children_slice(state), (viewed, cursor)), now_secs),
                 |_| build_rows(state, viewed, cursor, whole),
             )
             .clone();
-        // A wait ends partway through a second, so it is read on each frame at the clock as is.
-        for index in 0..rows.len() {
-            let row = &rows[index];
-            if row.outcome.is_none()
-                && let Some(wait) = wait_text(Some(&row.session), now)
-            {
-                rows[index].wait = Some(wait);
-            }
-        }
         // Main's figures, only where its row is drawn. Its turn scan is memoized by its turns.
         let main = if rows.is_empty() {
             None
@@ -413,7 +408,7 @@ mod tests {
             assert_eq!(rows.height_within(80, 10), 2);
             rows.view_for_test().lines(10).remove(1).to_string()
         };
-        // Within a second, so the countdown must not read the clock in whole seconds.
+        // Within a second, where the whole-second clock must still give the exact count.
         clock(900);
         assert!(drawn(&mut rows).contains("latest words"));
 
@@ -421,7 +416,7 @@ mod tests {
             id,
             LiveChange::ProviderPause(Some(ProviderPause {
                 reason: RefusalReason::Overloaded,
-                retry_at: at(4_500),
+                retry_at: at(4_000),
             })),
         );
         {
@@ -440,7 +435,7 @@ mod tests {
         assert_eq!(drawn(&mut rows), waiting);
         clock(1_500);
         assert!(drawn(&mut rows).contains("retrying in 3s"));
-        clock(4_500);
+        clock(4_000);
         assert!(drawn(&mut rows).contains("latest words"));
     }
 
