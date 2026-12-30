@@ -244,7 +244,7 @@ impl AgentRowsView {
                 delegation.color,
                 &props.theme,
             ));
-            let (marker_style, activity) = match row.outcome {
+            let (marker_style, activity) = match &row.outcome {
                 None if let Some(wait) = &row.wait => (identity, Activity::Latest(wait.clone())),
                 None => {
                     let latest = self.activity(row.id, &row.session, props.width.max(1));
@@ -258,7 +258,7 @@ impl AgentRowsView {
                 }
                 Some(outcome) => (
                     outcome.style(&props.theme),
-                    Activity::Ended(outcome.label()),
+                    Activity::Ended(outcome.clone()),
                 ),
             };
             let at = ListCursor::Child(row.id);
@@ -544,6 +544,77 @@ mod tests {
             let lines = view.lines(10);
             assert!(lines[1].to_string().contains(label), "{label}: {lines:?}");
             assert_eq!(lines[1].spans[0].style.fg, colour, "{label}");
+        }
+    }
+
+    /// The row of a failed child and its Delegated Result line, both at `width`.
+    fn failed_lines(error: &str, width: u16) -> (String, String) {
+        let outcome = RunOutcome::Failed {
+            error: error.into(),
+            incomplete_response: "partial".into(),
+        };
+        let mut view = AgentRowsView::default();
+        let mut p = props(&[child("worker", Some(outcome.clone()))], None);
+        p.width = width;
+        view.sync(&p);
+        let attribution = miso_core::types::ResultAttribution {
+            child_session_id: Uuid::nil(),
+            definition: "worker".into(),
+            color: None,
+            label: "label".into(),
+            assignment_number: 0,
+            outcome,
+            delivery: miso_core::types::ResultDeliveryState::Accepted,
+        };
+        let result = crate::agent_header::final_line(&attribution, &p.theme, width).rows(width);
+        assert!(result.iter().all(|line| line.width() <= usize::from(width)));
+        assert_eq!(result.len(), 1, "{result:?}");
+        let row = view.lines(10)[1].to_string();
+        (row, result[0].to_string().trim_end().to_string())
+    }
+
+    #[test]
+    fn a_failed_child_says_why_in_the_same_words_on_its_row_and_result_line() {
+        let (row, result) = failed_lines("API error: 500 boom", 80);
+        assert!(row.ends_with("  failed · API error: 500 boom"), "{row:?}");
+        assert!(
+            result.ends_with(" · failed · API error: 500 boom"),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn a_narrow_line_cuts_the_reason_and_keeps_failed_whole() {
+        let error = "API error: the upstream provider gave up";
+        let (row, result) = failed_lines(error, 40);
+        for line in [&row, &result] {
+            let (_, reason) = line.split_once("failed · ").expect(line);
+            assert!(error.starts_with(reason) && reason.len() >= 8, "{line:?}");
+            assert!(reason.len() < error.len(), "{line:?}");
+        }
+        // Too little room for a piece of the reason, so none of it is drawn.
+        let (row, _) = failed_lines(error, 22);
+        assert!(row.ends_with("  failed"), "{row:?}");
+        let (_, result) = failed_lines(error, 28);
+        assert!(result.ends_with(" · failed"), "{result:?}");
+        for width in 1..40 {
+            failed_lines(error, width);
+        }
+        // Wide characters are cut by the cells they take.
+        let (row, result) = failed_lines(&"失敗".repeat(20), 40);
+        assert!(row.contains("failed · 失敗") && result.contains("failed · 失敗"));
+        assert!(Span::raw(row).width() <= 40);
+    }
+
+    #[test]
+    fn the_reason_is_the_first_line_that_says_something() {
+        let (row, result) = failed_lines("\n \u{1b}[31m\n\tfirst\u{7} line\r\nsecond", 80);
+        for line in [&row, &result] {
+            assert!(line.ends_with("failed · first line"), "{line:?}");
+        }
+        let (row, result) = failed_lines(" \n\n", 80);
+        for line in [&row, &result] {
+            assert!(line.ends_with("failed"), "{line:?}");
         }
     }
 

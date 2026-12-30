@@ -76,7 +76,7 @@ The Agent List having the keys, separate from which agent is viewed. Down from a
 _Avoid_: Agent List mode, list selection, focus handoff.
 
 **Agent Row**:
-One line of the Agent List: `❯` when the row is highlighted, else `●` when the agent is the Viewed Agent, else `○`, then the name in the agent's identity color and the columns. A finished Subagent's row says how it ended in place of its activity, and a running one whose call waits out a Provider Pause says why and for how long.
+One line of the Agent List: `❯` when the row is highlighted, else `●` when the agent is the Viewed Agent, else `○`, then the name in the agent's identity color and the columns. A finished Subagent's row says how it ended in place of its activity (a failed one also why, in the words of its Delegated Result's line), and a running one whose call waits out a Provider Pause says why and for how long.
 _Avoid_: Agent Block, Foreground Agent, task list.
 
 **Current Run**:
