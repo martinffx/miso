@@ -202,6 +202,9 @@ where
         live.close().await;
         return unchanged(messages, settled, Rejection::DeliveryFailed(error));
     }
+    if let Some(breakdown) = settled.breakdown {
+        live.change(|draft| draft.live_mut().set_context_breakdown(breakdown));
+    }
     handoff.start = commands_held.into_iter().cloned().collect();
     let feed = wiring.register(&live);
     // Each further message is a request of its own, so a crash between two leaves the first

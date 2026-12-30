@@ -587,6 +587,7 @@ pub(super) async fn read_settled(store: SessionStore, parent: Uuid, id: Uuid) ->
         .and_then(|metadata| {
             Some(Settled {
                 outcome: metadata.outcome().cloned()?,
+                breakdown: None,
                 replies: SharedReplies::default(),
                 definition: metadata.definition.clone(),
             })

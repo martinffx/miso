@@ -293,6 +293,17 @@ async fn a_later_assignments_result_wakes_main_and_adds_only_its_own_usage() {
         .send(ProviderEvent::TextDelta("read the first result".into()))
         .unwrap();
     stream
+        .send(ProviderEvent::Usage(
+            miso_core::provider::types::ProviderUsage {
+                tokens: miso_core::provider::types::TokenCounts {
+                    input: 42,
+                    ..Default::default()
+                },
+                billed: None,
+            },
+        ))
+        .unwrap();
+    stream
         .send(ProviderEvent::Done {
             stop_reason: StopReason::EndTurn,
         })
@@ -306,6 +317,9 @@ async fn a_later_assignments_result_wakes_main_and_adds_only_its_own_usage() {
         })
         .await;
     assert!(rig.streams.try_recv().is_err(), "main is idle");
+    let before = rig.follower.session();
+    assert_eq!(before.usage().tokens.input, 42 + CountingProvider::INPUT);
+    assert_eq!(before.live().context_breakdown().unwrap().fill.used, 42);
 
     rig.release.notify_one();
 
@@ -316,8 +330,13 @@ async fn a_later_assignments_result_wakes_main_and_adds_only_its_own_usage() {
         .await;
     assert_eq!(
         session.usage().tokens.input,
-        2 * CountingProvider::INPUT,
+        42 + 2 * CountingProvider::INPUT,
         "one call's usage from each Assignment"
+    );
+    assert_eq!(session.usage_with_running_subagents(), *session.usage());
+    assert_eq!(
+        session.live().context_breakdown(),
+        before.live().context_breakdown()
     );
     rig.shut_down().await;
 }
