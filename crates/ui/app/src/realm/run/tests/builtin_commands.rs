@@ -1,5 +1,6 @@
 use super::*;
 use miso_core::types::apply_model;
+use miso_ui_store::ui::picker_open;
 
 #[test]
 fn pure_ui_builtins_open_their_picker_at_once_and_send_nothing() {
@@ -299,20 +300,21 @@ mod mcp {
     }
 }
 
-/// Typed key by key, `/plan` opens the Command Picker, which keeps the arguments as its query:
-/// the first Enter leaves it with the text as typed, as for a Skill, and the draft is then
-/// written and sent as any other.
+/// Typed key by key, `/plan` opens the Command Picker, which the space after it closes: the task
+/// is then written and sent as any other draft.
 #[test]
 fn a_typed_plan_task_switches_the_mode_sends_the_task_and_is_recalled_whole() {
     use tuirealm::event::{Key, KeyModifiers};
     let mut harness = UiHarness::new();
     harness.root(Session::default());
-    let typed = "/plan add @src/lib.rs";
-    for ch in typed.chars() {
-        harness.key(Key::Char(ch));
-    }
-    harness.key(Key::Enter);
-    assert_eq!(harness.model.composer_text(), typed, "the picker is left");
+    type_keys(&mut harness, "/plan add @");
+    assert_eq!(
+        harness.model.ui.borrow().select(picker_open),
+        Some(PickerKind::Files)
+    );
+    harness.key(Key::Esc);
+    paste_text(&mut harness.model, "src/lib.rs");
+    assert_eq!(harness.model.composer_text(), "/plan add @src/lib.rs");
     harness.key_with_modifiers(Key::Enter, KeyModifiers::SHIFT);
     for ch in "then test it".chars() {
         harness.key(Key::Char(ch));
@@ -350,6 +352,100 @@ fn a_typed_plan_task_switches_the_mode_sends_the_task_and_is_recalled_whole() {
         harness.model.composer_text(),
         "/plan add @src/lib.rs\nthen test it"
     );
+}
+
+#[test]
+fn one_enter_sends_a_typed_plan_task_in_plan_mode() {
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    type_keys(&mut harness, "/plan add a cache");
+
+    harness.key(tuirealm::event::Key::Enter);
+
+    assert_plan_task_sent(&mut harness, "add a cache");
+}
+
+#[test]
+fn a_plan_task_that_a_skill_description_mentions_is_sent_as_the_task() {
+    let root = tempfile::tempdir().unwrap();
+    let package = root.path().join(".agents/skills/roadmap");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(
+        package.join("SKILL.md"),
+        "---\nname: roadmap\ndescription: Use to plan work\n---\nBody",
+    )
+    .unwrap();
+    let skills = std::sync::Arc::new(miso_core::skills::SkillCatalog::discover(
+        None,
+        root.path(),
+        None,
+        &miso_core::config::ToolLimits::default(),
+    ));
+    let clock = FakeClock::new();
+    let terminal = FakeTerminal {
+        screen_height: Some(24),
+        ..Default::default()
+    };
+    let mut harness = UiHarness::build_with(terminal, clock.clock(), |mut opts| {
+        opts.selection_metadata.skills = skills;
+        opts
+    });
+    harness.root(Session::default());
+    type_keys(&mut harness, "/plan work");
+
+    harness.key(tuirealm::event::Key::Enter);
+
+    assert_plan_task_sent(&mut harness, "work");
+}
+
+/// The Agent accepts the task, then rejects its File Reference: the task comes back without
+/// `/plan`, the Mode stays Plan and History keeps the whole text.
+#[test]
+fn a_plan_task_with_a_rejected_file_reference_comes_back_as_the_task() {
+    use tuirealm::event::Key;
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    type_keys(&mut harness, "/plan read @");
+    harness.key(Key::Esc);
+    paste_text(&mut harness.model, "nope");
+    harness.key(Key::Enter);
+    let submission_id = assert_plan_task_sent(&mut harness, "read @nope");
+    harness.model.accept_submission(
+        &harness.commands_rx,
+        submission_id,
+        miso_core::protocol::Outcome::UserTurn,
+    );
+
+    harness
+        .model
+        .restores(&mut harness.commands_rx, "read @nope");
+
+    assert_eq!(harness.model.composer_text(), "read @nope");
+    harness.key(Key::Up);
+    assert_eq!(harness.model.composer_text(), "/plan read @nope");
+}
+
+fn type_keys(harness: &mut UiHarness, text: &str) {
+    for ch in text.chars() {
+        harness.key(tuirealm::event::Key::Char(ch));
+    }
+}
+
+/// Asserts that the Mode and then `task` were sent; the submission's id.
+fn assert_plan_task_sent(harness: &mut UiHarness, task: &str) -> uuid::Uuid {
+    let sent = harness.commands();
+    let [
+        Action::SetMode(mode),
+        Action::SubmitComposer {
+            submission_id,
+            text,
+        },
+    ] = sent.as_slice()
+    else {
+        panic!("expected the Mode then the task, got {sent:?}");
+    };
+    assert_eq!((mode.as_str(), text.as_str()), ("plan", task));
+    *submission_id
 }
 
 #[test]
