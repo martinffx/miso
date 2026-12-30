@@ -12,6 +12,7 @@ use crate::tool::{
 use miso_core::config::{MAX_ECHO_CHARS, McpProblem};
 use miso_core::mcp_permissions::ServerName;
 use miso_core::shell_permissions::{McpVerdict, ShellPermissions};
+use miso_core::tool::protocol::ToolAttribution;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -332,6 +333,13 @@ impl Tool for McpTool {
         &self.definition
     }
 
+    fn attribution(&self) -> ToolAttribution<'_> {
+        ToolAttribution::Mcp {
+            server: self.server.as_str(),
+            tool: shown(&self.tool),
+        }
+    }
+
     async fn execute(
         &self,
         arguments: Value,
@@ -468,3 +476,47 @@ fn block_text(block: &McpContent) -> String {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn attribution_preserves_the_server_of_identically_named_tools() {
+    struct UnusedCaller;
+    #[async_trait::async_trait]
+    impl McpCaller for UnusedCaller {
+        async fn call(
+            &self,
+            _: &str,
+            _: Map<String, Value>,
+            _: &CancellationToken,
+        ) -> Result<CallResult, CallFailure> {
+            unreachable!()
+        }
+    }
+    let listed = [ListedTool {
+        name: "search".into(),
+        description: None,
+        input_schema: json!({"type": "object"}),
+        read_only: false,
+    }];
+    let servers = ["docs", "wiki"].map(|name| ServerTools {
+        server: name.to_owned().try_into().unwrap(),
+        only: None,
+        listed: &listed,
+        caller: Arc::new(UnusedCaller),
+    });
+    let mut registry = crate::ToolRegistry::default();
+    for tool in adapt_tools(&servers, &ShellPermissions::prompt_always()).tools {
+        registry.register(Arc::new(tool)).unwrap();
+    }
+    let names = registry
+        .eligible_tools("code")
+        .map(|tool| tool.attribution())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        ["docs", "wiki"].map(|server| ToolAttribution::Mcp {
+            server,
+            tool: "search".into()
+        })
+    );
+}

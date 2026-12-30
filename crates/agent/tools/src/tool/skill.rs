@@ -6,6 +6,7 @@ use crate::tool::{
 use miso_core::config::ToolLimits;
 use miso_core::hash::sha256_hex;
 use miso_core::skills::{SkillCatalog, read_skill_source, split_frontmatter};
+use miso_core::tool::protocol::{SkillListing, ToolAttribution};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -20,20 +21,37 @@ struct SkillArguments {
 
 pub struct SkillTool {
     definition: ToolDefinition,
+    listings: Vec<SkillListing>,
     catalog: Arc<SkillCatalog>,
     source_bytes: usize,
 }
 
 impl SkillTool {
     pub fn new(catalog: Arc<SkillCatalog>, limits: &ToolLimits) -> Self {
-        let available: Vec<_> = catalog.skills().filter(|skill| !skill.metadata().disable_model_invocation)
-            .map(|skill| json!({"name":skill.metadata().name,"description":skill.metadata().description})).collect();
+        let mut listings = Vec::new();
+        let mut available = String::new();
+        for skill in catalog
+            .skills()
+            .filter(|skill| !skill.metadata().disable_model_invocation)
+        {
+            if !available.is_empty() {
+                available.push(',');
+            }
+            let metadata = skill.metadata();
+            let entry =
+                json!({"name":metadata.name,"description":metadata.description}).to_string();
+            available.push_str(&entry);
+            listings.push(SkillListing {
+                name: metadata.name.clone(),
+                source: skill.source().clone(),
+                bytes: entry.len(),
+            });
+        }
         Self {
             definition: ToolDefinition {
                 name: "skill".into(),
                 description: format!(
-                    "Load instructions for a named skill. Arguments are plain text. Resolve supporting resources against the returned base_directory using read. Available skills: {}",
-                    json!(available)
+                    "Load instructions for a named skill. Arguments are plain text. Resolve supporting resources against the returned base_directory using read. Available skills: [{available}]"
                 ),
                 eligibility: ToolEligibility::AllModes,
                 scope: ToolScope::AllSessions,
@@ -41,6 +59,7 @@ impl SkillTool {
                     "name":{"type":"string","minLength":1}, "arguments":{"type":"string"}
                 }, "required":["name"]}),
             },
+            listings,
             catalog,
             source_bytes: limits.skill_source_bytes.get(),
         }
@@ -51,6 +70,10 @@ impl SkillTool {
 impl Tool for SkillTool {
     fn definition(&self) -> &ToolDefinition {
         &self.definition
+    }
+
+    fn attribution(&self) -> ToolAttribution<'_> {
+        ToolAttribution::Skills(&self.listings)
     }
 
     async fn execute(
@@ -194,6 +217,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn attribution_counts_only_the_advertised_json_entry_with_escapes() {
+        let root = tempdir().unwrap();
+        for (name, flags) in [
+            ("review", ""),
+            ("hidden", "disable-model-invocation: true\n"),
+        ] {
+            let dir = root.path().join(".agents/skills").join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: 'say \"hé\"'\n{flags}---\nBody\n"),
+            )
+            .unwrap();
+        }
+        let limits = ToolLimits::default();
+        let catalog = SkillCatalog::discover(None, root.path(), None, &limits);
+        let tool = SkillTool::new(Arc::new(catalog), &limits);
+        let entry = json!({"name":"review","description":"say \"hé\""}).to_string();
+        assert!(
+            tool.definition()
+                .description
+                .ends_with(&format!("[{entry}]"))
+        );
+        let ToolAttribution::Skills(entries) = tool.attribution() else {
+            panic!("expected Skills")
+        };
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "review");
+        assert_eq!(entries[0].bytes, entry.len());
+        assert!(matches!(
+            entries[0].source,
+            miso_core::skills::SkillSource::Project(_)
+        ));
     }
 
     #[tokio::test]
