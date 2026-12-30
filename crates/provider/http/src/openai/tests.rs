@@ -1,7 +1,7 @@
 use super::*;
 use base64::Engine;
 use miso_core::projection::PromptTurn;
-use miso_core::provider::types::{CallPurpose, CallScope, Refusal, RefusalReason, StopReason};
+use miso_core::provider::types::{CallPurpose, CallScope, PauseReason, Refusal, StopReason};
 use miso_core::types::Effort;
 use std::io;
 
@@ -632,7 +632,7 @@ fn non_success_error_includes_status_and_code() {
             status_code: Some(429),
             error_code: Some("too_many_requests".to_string()),
             refusal: Some(Refusal {
-                reason: RefusalReason::RateLimited,
+                reason: PauseReason::RateLimited,
                 retry_after: None,
             }),
         }

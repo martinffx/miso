@@ -106,7 +106,9 @@ latest output and does nothing else. Ctrl+C is not affected. Otherwise:
    (`interrupted` appears). If the model has not started replying, no turn
    starts: the messages you sent, and any queued behind them, return to the
    Composer above your draft, and nothing is sent with your next message. A
-   `!` shell command you ran stays in the history.
+   `!` shell command you ran stays in the history. If the call was delivering a
+   Subagent's result, the result is kept and goes with your next message;
+   nothing is sent before that.
 3. Otherwise, if the Composer has a draft, either one clears it.
 4. Otherwise Ctrl+C asks you to press it again within 1.5 seconds to exit. Esc
    does nothing.
@@ -359,8 +361,8 @@ final Assistant Turn. Tool calls, intermediate text, denials such as
 stderr gives the command to reopen the Session in the TUI.
 
 When a provider refuses a call with a rate limit or because it is overloaded,
-Miso waits and sends the call again. Each wait is one line on stderr, such as
-`rate limited · retrying in 12s`.
+Miso [waits and sends the call again](#rate-limits-and-overload). Each wait is
+one line on stderr, such as `rate limited · retrying in 12s`.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -841,6 +843,8 @@ While children run, the Agent List shows under the Mode Line, after a blank row:
 `main` first, then one row per running child. `●` marks the agent you are viewing
 and `○` the others. Each row has the agent name, its latest activity, then its
 elapsed time and output tokens on the right. On a narrow terminal the activity is cut first.
+A child waiting out a [rate limit](#rate-limits-and-overload) shows the wait in place of its
+latest activity.
 The list has at most six rows, `main` included; past that it scrolls to keep the highlighted
 or viewed agent shown, and the last row is "+N more", counting the rest.
 A prompt on a short terminal takes the rows first. Press
@@ -879,7 +883,8 @@ owner and queue.
 A child that finishes while you are not viewing it leaves the rows. A child you
 are viewing keeps its row until you leave. Each finished assignment adds one line to
 the conversation with its outcome (green completed, red failed, muted canceled or
-interrupted).
+interrupted). A failed one also says why, as does its row while you are viewing it; a narrow
+terminal cuts the reason.
 
 ## Results and cancellation
 
@@ -1465,6 +1470,25 @@ yours does not include the one you picked, the error says so: pick another, such
 `openai/gpt-6-luna`.
 
 **Older configs still work.** `provider` plus a bare `model` (and `MISO_PROVIDER` with `MISO_MODEL`) give the same provider and model as before. The provider names `openai_oauth` and `openai_api_key` are accepted as aliases of `openai`. `openai_api_key` no longer means "API key only": a stored ChatGPT login is used before `OPENAI_API_KEY`; to use the key instead, run `miso auth logout openai`. A `model` that already starts with `openai/` or `claude-agent/` is not doubled. A `model = "<vendor>/<model>"` whose provider is not configured fails config load with an error naming the provider. Only a model without a `/` falls back to the default provider (`openai`). A bare model name that contains a `/` is accepted when the `provider` key names its provider. With a legacy `provider` key in `miso.toml`, `MISO_MODEL` is read as a bare model for that provider.
+
+### Rate limits and overload
+
+When a provider refuses a call with HTTP 429 (rate limit), 503 or 529
+(overloaded), Miso waits and sends it again until it is accepted or you stop it.
+It waits as long as `retry-after` asks, and at least 1s, doubling to 60s while
+refusals go on, plus a little random time. Every agent using that model shares
+the wait. A request to wait more than 5 minutes fails the call. So does a 429
+for a used-up quota or spend limit, with the provider's own message.
+
+While a call waits, the line above the Composer, or a running child's row, reads
+`rate limited · retrying in 12s` or `provider overloaded · retrying in 4s`. On
+main, Esc stops it, and so does Ctrl+C once the Composer is empty. Ctrl+C stops a
+child you are viewing in the same way. An Auto Approval review waits too, and its
+tool row keeps reading `reviewing…`. `miso acp` shows nothing while it waits.
+
+This covers `openai`, `openrouter` and configured providers. Claude Code does its
+own retrying for `claude-agent`. An error in a reply that has already started is
+not retried.
 
 ### Configured providers
 

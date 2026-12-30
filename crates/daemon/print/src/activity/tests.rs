@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use chrono::{TimeDelta, Utc};
 use miso_client::{ChildSnapshot, Replicas, Snapshot};
-use miso_core::provider::types::{ProviderPause, RefusalReason};
+use miso_core::provider::types::{PauseReason, ProviderPause};
 use miso_core::tool::{ApprovalRequest, ApprovalSubject, ToolError, ToolOutput, ToolResult};
 use miso_core::types::{
     AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, Item,
@@ -95,7 +95,7 @@ fn snapshot(root: &Session, children: &[&Session]) -> Snapshot {
 }
 
 /// A wait that ends `seconds` from now, or ended that long ago.
-fn pause(reason: RefusalReason, seconds: i64) -> Option<ProviderPause> {
+fn pause(reason: PauseReason, seconds: i64) -> Option<ProviderPause> {
     let retry_at = Utc::now() + TimeDelta::seconds(seconds);
     Some(ProviderPause { reason, retry_at })
 }
@@ -274,17 +274,17 @@ fn each_wait_is_printed_once_and_a_later_one_again() {
         let replicas = waiting(&root, &child, pause, None);
         reasons(activity(&replicas, &mut printed))
     };
-    let first = pause(RefusalReason::RateLimited, 3_600);
+    let first = pause(PauseReason::RateLimited, 3_600);
     assert_eq!(next(first), ["rate limited"]);
     assert!(next(first).is_empty());
     // A longer pause is a new wait.
     assert_eq!(
-        next(pause(RefusalReason::RateLimited, 7_200)),
+        next(pause(PauseReason::RateLimited, 7_200)),
         ["rate limited"]
     );
     assert!(next(None).is_empty());
     assert_eq!(
-        next(pause(RefusalReason::Overloaded, 3_600)),
+        next(pause(PauseReason::Overloaded, 3_600)),
         ["provider overloaded"]
     );
 }
@@ -293,7 +293,7 @@ fn each_wait_is_printed_once_and_a_later_one_again() {
 fn a_wait_that_has_passed_prints_nothing() {
     let root = root(Vec::new());
     let child = child_of(&root, Vec::new());
-    let past = pause(RefusalReason::RateLimited, -1);
+    let past = pause(PauseReason::RateLimited, -1);
     let replicas = waiting(&root, &child, past, past);
     assert!(activity(&replicas, &mut nothing_printed()).is_empty());
 }
@@ -302,7 +302,7 @@ fn a_wait_that_has_passed_prints_nothing() {
 fn each_session_has_its_own_wait() {
     let root = root(Vec::new());
     let child = child_of(&root, Vec::new());
-    let shared = pause(RefusalReason::RateLimited, 3_600);
+    let shared = pause(PauseReason::RateLimited, 3_600);
     let mut printed = nothing_printed();
     let mut next = |root_pause, child_pause| {
         let replicas = waiting(&root, &child, root_pause, child_pause);

@@ -120,7 +120,7 @@ pub fn progress(session: &Session, seq: Seq) -> Vec<Update> {
 mod tests {
     use super::*;
     use chrono::Utc;
-    use miso_core::provider::types::{ProviderPause, RefusalReason};
+    use miso_core::provider::types::{PauseReason, ProviderPause};
     use miso_core::session_log::LogLine;
     use miso_core::types::event::{SessionEvent, SessionField};
     use uuid::Uuid;
@@ -233,7 +233,7 @@ mod tests {
 
     fn paused() -> (ProviderPause, Session) {
         let pause = ProviderPause {
-            reason: RefusalReason::Overloaded,
+            reason: PauseReason::Overloaded,
             retry_at: Utc::now(),
         };
         let change = LiveChange::ProviderPause(Some(pause));

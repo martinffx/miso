@@ -172,14 +172,14 @@ impl DecisionAnswers {
 /// A reply that refused a call for load, so the same call may be accepted later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Refusal {
-    pub reason: RefusalReason,
+    pub reason: PauseReason,
     /// How long the provider asked the caller to wait.
     pub retry_after: Option<std::time::Duration>,
 }
 
 /// Why a call was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum RefusalReason {
+pub enum PauseReason {
     RateLimited,
     Overloaded,
 }
@@ -187,7 +187,7 @@ pub enum RefusalReason {
 /// A call held back by a Provider Pause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderPause {
-    pub reason: RefusalReason,
+    pub reason: PauseReason,
     /// When the held call is sent again, rounded up to a whole second.
     pub retry_at: chrono::DateTime<chrono::Utc>,
 }
@@ -202,8 +202,8 @@ impl ProviderPause {
         // Rounded up, so it never reads 0s.
         let seconds = left.num_seconds() + i64::from(left.subsec_nanos() > 0);
         let reason = match self.reason {
-            RefusalReason::RateLimited => "rate limited",
-            RefusalReason::Overloaded => "provider overloaded",
+            PauseReason::RateLimited => "rate limited",
+            PauseReason::Overloaded => "provider overloaded",
         };
         Some(format!("{reason} · retrying in {seconds}s"))
     }
@@ -326,19 +326,19 @@ mod tests {
         let before = |ms| retry_at - chrono::TimeDelta::milliseconds(ms);
 
         assert_eq!(
-            pause(RefusalReason::RateLimited).text(before(12_000)),
+            pause(PauseReason::RateLimited).text(before(12_000)),
             Some("rate limited · retrying in 12s".to_string())
         );
         assert_eq!(
-            pause(RefusalReason::Overloaded).text(before(3_001)),
+            pause(PauseReason::Overloaded).text(before(3_001)),
             Some("provider overloaded · retrying in 4s".to_string())
         );
         assert_eq!(
-            pause(RefusalReason::RateLimited).text(before(1)),
+            pause(PauseReason::RateLimited).text(before(1)),
             Some("rate limited · retrying in 1s".to_string())
         );
-        assert_eq!(pause(RefusalReason::RateLimited).text(retry_at), None);
-        assert_eq!(pause(RefusalReason::RateLimited).text(before(-1_000)), None);
+        assert_eq!(pause(PauseReason::RateLimited).text(retry_at), None);
+        assert_eq!(pause(PauseReason::RateLimited).text(before(-1_000)), None);
     }
 
     #[test]
@@ -348,7 +348,7 @@ mod tests {
             status_code: Some(429),
             error_code: None,
             refusal: Some(Refusal {
-                reason: RefusalReason::RateLimited,
+                reason: PauseReason::RateLimited,
                 retry_after: Some(std::time::Duration::from_secs(1)),
             }),
         };

@@ -1,5 +1,5 @@
 use super::*;
-use miso_core::provider::types::{Refusal, RefusalReason};
+use miso_core::provider::types::{PauseReason, Refusal};
 
 #[test]
 fn non_success_error_includes_status_and_code() {
@@ -19,7 +19,7 @@ fn non_success_error_includes_status_and_code() {
             status_code: Some(429),
             error_code: Some("too_many_requests".to_string()),
             refusal: Some(Refusal {
-                reason: RefusalReason::RateLimited,
+                reason: PauseReason::RateLimited,
                 retry_after: None,
             }),
         }

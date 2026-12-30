@@ -296,7 +296,7 @@ impl AppComponent<UiMsg, NoUserEvent> for ActivityRow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use miso_core::provider::types::{ProviderPause, RefusalReason};
+    use miso_core::provider::types::{PauseReason, ProviderPause};
     use miso_core::types::{
         InterruptCause, LiveChange, RunOutcome, apply_certain_decider, apply_start_assistant_turn,
     };
@@ -636,7 +636,7 @@ mod tests {
 
     fn wait_until(ms: i64) -> LiveChange {
         LiveChange::ProviderPause(Some(ProviderPause {
-            reason: RefusalReason::RateLimited,
+            reason: PauseReason::RateLimited,
             retry_at: at(ms),
         }))
     }

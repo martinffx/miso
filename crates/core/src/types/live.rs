@@ -881,7 +881,7 @@ mod tests {
 
         let mut waiting = child.clone();
         waiting.live_mut().provider_pause = Some(ProviderPause {
-            reason: crate::provider::types::RefusalReason::RateLimited,
+            reason: crate::provider::types::PauseReason::RateLimited,
             retry_at: chrono::Utc::now(),
         });
         live.put_child(waiting);

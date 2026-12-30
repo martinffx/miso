@@ -5,8 +5,8 @@ use futures::stream;
 use miso_core::project::ClientEnv;
 use miso_core::projection::PromptProjection;
 use miso_core::provider::types::{
-    CallPurpose, CallScope, DecisionAnswers, DecisionRequest, ProviderError, ProviderPause,
-    RefusalReason, StopReason,
+    CallPurpose, CallScope, DecisionAnswers, DecisionRequest, PauseReason, ProviderError,
+    ProviderPause, StopReason,
 };
 use miso_core::types::{
     AssistantTurn, Item, ResponseItem, ToolItem, ToolItemStatus, Turn, TurnStatus, UserTurn,
@@ -258,7 +258,7 @@ impl Provider for FakeProvider {
 
 fn paused(retry_at: chrono::DateTime<Utc>) -> ProviderEvent {
     ProviderEvent::Paused(ProviderPause {
-        reason: RefusalReason::RateLimited,
+        reason: PauseReason::RateLimited,
         retry_at,
     })
 }

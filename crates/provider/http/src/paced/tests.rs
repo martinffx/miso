@@ -6,7 +6,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use futures::StreamExt;
 use miso_core::config::{Endpoint, ProviderDefinition};
 use miso_core::prompt::SystemContext;
-use miso_core::provider::types::{CallPurpose, ProviderPause, RefusalReason, StopReason};
+use miso_core::provider::types::{CallPurpose, PauseReason, ProviderPause, StopReason};
 use reqwest::StatusCode;
 use reqwest::header::HeaderMap;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -202,7 +202,7 @@ async fn call<P: Provider>(provider: &P, model: &str) -> Vec<ProviderEvent> {
 }
 
 /// The reason and the seconds left of a wait, read as it is reported.
-fn wait(event: Option<ProviderEvent>) -> (RefusalReason, f64) {
+fn wait(event: Option<ProviderEvent>) -> (PauseReason, f64) {
     let Some(ProviderEvent::Paused(ProviderPause { reason, retry_at })) = event else {
         panic!("expected a wait, got {event:?}");
     };
@@ -230,10 +230,7 @@ async fn a_refused_call_waits_for_retry_after_and_is_sent_again() {
     let fake = Fake::new(vec![refused(10)]);
     let mut stream = open(&paced(&fake), "m").await;
 
-    assert_eq!(
-        wait(stream.next().await),
-        (RefusalReason::RateLimited, 10.0)
-    );
+    assert_eq!(wait(stream.next().await), (PauseReason::RateLimited, 10.0));
     assert_eq!(stream.collect::<Vec<_>>().await, accepted());
     assert_eq!(fake.sent(), [0.0, 10.0]);
 }
@@ -316,9 +313,9 @@ async fn a_short_retry_after_does_not_cut_the_step() {
 #[tokio::test(start_paused = true)]
 async fn every_refusal_status_pauses_with_its_reason() {
     for (status, reason) in [
-        (429, RefusalReason::RateLimited),
-        (503, RefusalReason::Overloaded),
-        (529, RefusalReason::Overloaded),
+        (429, PauseReason::RateLimited),
+        (503, PauseReason::Overloaded),
+        (529, PauseReason::Overloaded),
     ] {
         let fake = Fake::new(vec![failed(status, Some("3"))]);
         let mut stream = open(&paced(&fake), "m").await;
@@ -389,10 +386,7 @@ async fn calls_to_one_model_share_a_pause_and_other_models_are_sent() {
     wait(first.next().await);
 
     let mut second = open(&paced, "m").await;
-    assert_eq!(
-        wait(second.next().await),
-        (RefusalReason::RateLimited, 10.0)
-    );
+    assert_eq!(wait(second.next().await), (PauseReason::RateLimited, 10.0));
     assert_eq!(call(&paced, "other").await, accepted());
     assert_eq!(fake.sent_models(), ["m", "other"]);
 
@@ -449,7 +443,7 @@ async fn a_pause_lengthened_during_a_sleep_is_reported_again() {
 
     let (event, _) = tokio::join!(first.next(), second.collect::<Vec<_>>());
 
-    assert_eq!(wait(event), (RefusalReason::Overloaded, 15.0));
+    assert_eq!(wait(event), (PauseReason::Overloaded, 15.0));
     assert_eq!(first.collect::<Vec<_>>().await, accepted());
     assert_eq!(fake.sent(), [0.0, 0.0, 25.0, 25.0]);
 }

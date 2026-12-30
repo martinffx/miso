@@ -10,7 +10,7 @@ use super::*;
 use crate::feed_commit;
 use crate::protocol::{ChildSnapshot, Snapshot};
 use miso_core::protocol::{AgentError, RequestId};
-use miso_core::provider::types::{ProviderPause, RefusalReason};
+use miso_core::provider::types::{PauseReason, ProviderPause};
 use miso_core::session_log::Seq;
 use miso_core::types::event::SessionDraft;
 use miso_core::types::{
@@ -309,7 +309,7 @@ fn received(snapshot: &Snapshot) -> Snapshot {
 #[test]
 fn a_client_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
     let pause = ProviderPause {
-        reason: RefusalReason::RateLimited,
+        reason: PauseReason::RateLimited,
         retry_at: chrono::Utc::now(),
     };
     let waiting = LiveChange::ProviderPause(Some(pause));

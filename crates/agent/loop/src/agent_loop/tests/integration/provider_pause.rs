@@ -5,7 +5,7 @@ use crate::agent_loop::harness::{HoldTool, LoopHarness, RootOptions, seed};
 use miso_core::config::ToolLimits;
 use miso_core::projection::{PromptProjection, PromptTurn};
 use miso_core::protocol::Action;
-use miso_core::provider::types::{ProviderEvent, ProviderPause, RefusalReason, StopReason};
+use miso_core::provider::types::{PauseReason, ProviderEvent, ProviderPause, StopReason};
 use miso_core::session_log::SessionUpdate;
 use miso_core::types::{
     InterruptCause, LiveChange, ResultDeliveryState, RunOutcome, Session, Turn, UserTurnStatus,
@@ -19,7 +19,7 @@ type Calls = mpsc::UnboundedReceiver<(PromptProjection, Stream)>;
 
 fn wait() -> ProviderPause {
     ProviderPause {
-        reason: RefusalReason::RateLimited,
+        reason: PauseReason::RateLimited,
         retry_at: chrono::DateTime::from_timestamp(2_000_000_000, 0).unwrap(),
     }
 }
