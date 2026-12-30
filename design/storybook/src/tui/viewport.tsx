@@ -16,7 +16,7 @@ export function NestedArea({ width, children }: { width: number; children: React
   return <AreaContext.Provider value={{ width, height: 0 }}>{children}</AreaContext.Provider>;
 }
 
-/** Fullscreen Mode's `Layout::vertical`: `fill` takes every row the children below it leave. Needs a Viewport with a `height`. */
+/** The root `Layout::vertical`: `fill` takes every row the children below it leave. Needs a Viewport with a `height`. */
 export function FullHeight({ fill, children }: { fill: ReactNode; children?: ReactNode }) {
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -39,7 +39,7 @@ export function Fill({ follow, children }: { follow: boolean; children: ReactNod
   );
 }
 
-/** The terminal Viewport: a monospace grid, 1 cell = 1ch. Sole source for useArea. `height` is the terminal window's rows, used only for the frame: content sits at the bottom and older lines clip at the top, like scrollback. */
+/** The terminal Viewport: a monospace grid, 1 cell = 1ch. Sole source for useArea. `height` is the terminal window's rows, used only for the frame. */
 export function Viewport({ width = 80, height, children }: { width?: number; height?: number; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => ref.current?.focus(), []);

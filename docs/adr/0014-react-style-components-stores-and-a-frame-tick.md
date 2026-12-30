@@ -35,7 +35,7 @@ ADR-0008 says `update` is the one place UI state changes, but a draw also record
 
 ## Amendment 2026-11-28: leaf stores and no root Model
 
-Refines the Decision; the spec is [`docs/specs/2026-11-27-model-god-object/design.md`](../specs/2026-11-27-model-god-object/design.md). `src/ui/realm/model.rs` had become the hub this ADR rejected: it held the Composer, the prompt band, the pickers, the Stream Section and `AgentViews`, and pushed state into components. It was deleted across the four stacked PRs of the spec.
+Refines the Decision; the spec is [`docs/specs/2026-11-27-model-god-object/design.md`](../specs/2026-11-27-model-god-object/design.md). `src/ui/realm/model.rs` had become the hub this ADR rejected: it held the Composer, the prompt band, the pickers and `AgentViews`, and pushed state into components. It was deleted across the four stacked PRs of the spec.
 
 - **Stores never call stores.** Every store is a leaf: none holds or calls another, so a `Shared` (`RefCell`) double borrow cannot be written. A component, a step or the Runtime that changes two stores calls each in turn (submit is an Agent Store call, then a Composer Store call).
 - **Store or local.** State goes in a store only if someone besides its owner reads it: the layout, the Screen, a step or another component. Otherwise it is component-local (picker query and rows, prompt tabs and arming, the Inspector's scroll).
@@ -54,7 +54,7 @@ The Transcript replaced the Agent Inspector, and its scroll, named above as comp
 
 What this ADR calls a component is now a View: state ownership, Selectors, `Memo`, stores and the frame tick apply to Views unchanged. Component now means the reusable part that draws Props, as in tuirealm.
 
-The Runtime now owns the Stream Section, in Scrollback Mode only. The UI Store held it before, but it caches drawn lines, and the Stores and the Components no longer know each other ([ADR-0025](0025-workspace-crates.md)).
+The Runtime holds no UI state, and holds no Stream Section either: Scrollback Mode, which was the one exception, is removed ([ADR-0024](0024-fullscreen-mode.md)). The UI Store held it before, and the Stores and the Components no longer know each other ([ADR-0025](0025-workspace-crates.md)).
 
 ## Amendment 2026-12-28: the frame clock
 

@@ -72,9 +72,6 @@ pub fn test_build_id() -> semver::Version {
 /// Client would ask again about a file that is answered. The same release must cover
 /// `Action::McpServer`: an older Daemon answers it `InvalidParams`, so the Client settles the
 /// request as refused and the server is not reconnected. The same release must cover
-/// `Setting::Fullscreen`: an older Daemon answers it `InvalidParams` and saves nothing. It must
-/// cover `SettingKey::Fullscreen` too, which an older Client cannot decode in a `save_error`, and
-/// `SavedDefaults::fullscreen`, which it ignores. The same release must cover
 /// `Setting::FlushOnExit` in the same three ways: the setting, `SettingKey::FlushOnExit` and
 /// `SavedDefaults::flush_on_exit`. The same applies to `Setting::Verbosity`, `SettingKey::Verbosity`
 /// and `SavedDefaults::verbosity`. A Client reads an omitted level as normal. It applies to

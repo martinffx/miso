@@ -7,6 +7,7 @@ use super::root_subagents::{RootSubagents, Routed, route_command};
 use super::{refuse, send_error};
 use crate::command::Command;
 use crate::command::submission::{ResolvedSubmission, resolve_submission};
+use crate::reload::RootReload;
 use miso_core::config::{ConfigState, ModelId, ProviderId, Setting};
 use miso_core::prompt::{PromptMode, PromptModeRegistry};
 use miso_core::protocol::{Action, AgentError, Builtin, Outcome, ProviderStatus};
@@ -15,6 +16,7 @@ use miso_core::providers::SharedProviders;
 use miso_core::types::event::Rejection;
 use miso_core::types::{CallSettings, LiveChange};
 use miso_session::LiveSession;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
@@ -35,6 +37,9 @@ pub(super) struct SwitchWait<'a> {
     /// Background children, so their approvals and answers still reach them.
     children: Option<&'a mut RootSubagents>,
     skills: &'a miso_core::skills::SkillCatalog,
+    /// A `/reload` that arrived while the switch resolved is kept here, in arrival order, and
+    /// applied by the loop once the switch has ended.
+    held_reloads: &'a mut VecDeque<Box<RootReload>>,
 }
 
 impl<'a> SwitchWait<'a> {
@@ -42,11 +47,13 @@ impl<'a> SwitchWait<'a> {
         commands: &'a mut mpsc::UnboundedReceiver<Command>,
         children: Option<&'a mut RootSubagents>,
         skills: &'a miso_core::skills::SkillCatalog,
+        held_reloads: &'a mut VecDeque<Box<RootReload>>,
     ) -> Self {
         Self {
             commands,
             children,
             skills,
+            held_reloads,
         }
     }
 }
@@ -214,7 +221,6 @@ impl<P> ActiveChoice<P> {
             | Setting::ReadRoots(_)
             | Setting::DecisionModel(_)
             | Setting::AutoApproval(_)
-            | Setting::Fullscreen(_)
             | Setting::Verbosity(_)
             | Setting::Cursor(_)
             | Setting::CursorBlink(_)
@@ -279,6 +285,12 @@ impl<P> ActiveChoice<P> {
                     // its own. Cancel or Shutdown abandons the switch.
                     if let Command::PlanReviews(seat) = cmd {
                         self.attach_terminal(seat);
+                        continue;
+                    }
+                    // A `/reload` is not a Request, so nothing answers it: hold it, and the
+                    // loop applies it through the normal reload path once the switch ends.
+                    if let Command::Reload(reload) = cmd {
+                        wait.held_reloads.push_back(reload);
                         continue;
                     }
                     let switch_request = live.suspend_request();

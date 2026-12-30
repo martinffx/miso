@@ -35,10 +35,9 @@ see the [release notes](https://github.com/martinffx/miso/releases).
 
 # Using Miso
 
-Miso opens fullscreen: it fills the terminal and scrolls the conversation itself,
-so your terminal's scrollback, search and selection work differently. See
-[The fullscreen transcript](#the-fullscreen-transcript), which also says how to
-[turn it off](#going-back-to-scrollback).
+Miso opens a fullscreen transcript: it fills the terminal and scrolls the
+conversation itself, so your terminal's scrollback, search and selection work
+differently. See [The fullscreen transcript](#the-fullscreen-transcript).
 
 ## Keys and commands
 
@@ -95,7 +94,7 @@ appear in the picker; see [Skills](#skills).
 ### Ctrl+C and Esc
 
 While you [select with the keyboard or find](#the-fullscreen-transcript), Esc only
-leaves that; Ctrl+C acts as below. With a [mouse selection](#the-fullscreen-transcript) in fullscreen mode,
+leaves that; Ctrl+C acts as below. With a [mouse selection](#the-fullscreen-transcript),
 and no prompt or Modal open, Esc clears it and does nothing else. With that
 transcript scrolled up, and no
 prompt, picker, permissions panel or unfinished key sequence open, Esc returns to the
@@ -271,16 +270,8 @@ first exits or crashes.
 - `miso --continue` (`-c`) reopens the most recently updated Session whose Workspace Root is the current one.
 - `miso --resume <session-id>` (`-r`) reopens one exact full UUID of this project, from any of its worktrees; the Session runs in its own stored Workspace Root. A Session is tied to its Workspace Root; if that directory was removed, recreating it (for example with `git worktree add`) lets the Session resume.
 
-Quitting prints the command that reopens the Session. With `fullscreen = false`
-that is all it prints:
-
-```text
-
-Resume this session with:
-miso --resume <session-id>
-```
-
-From [the fullscreen transcript](#the-fullscreen-transcript), which by itself leaves nothing
+Quitting prints the command that reopens the Session. From
+[the fullscreen transcript](#the-fullscreen-transcript), which by itself leaves nothing
 in the terminal, it prints the startup banner's header (the cat, version, provider, model,
 working directory, theme and sandbox state, as they are when you quit), the command and the
 Session's usage by model:
@@ -315,13 +306,12 @@ left out. `unattributed` is usage recorded without a model, as by an older Miso.
 A Session with no turns cannot be reopened, so quitting it prints nothing. A
 forced exit (a second SIGHUP or SIGTERM) prints nothing either.
 
-With `flush_on_exit = true` in [`miso.toml`](#misotoml), quitting the fullscreen
-transcript first prints it: the startup banner and the whole conversation with
+With `flush_on_exit = true` in [`miso.toml`](#misotoml), quitting first prints the
+fullscreen transcript: the startup banner and the whole conversation with
 Miso's own agent, even while you view a Subagent. It uses the current width and
 [detail level](#how-much-detail-to-show), including any groups and calls you left
 open in the main transcript. The summary follows. Text still streaming prints as
-it stands. Output that is not a terminal gets plain text. The setting does
-nothing with `fullscreen = false`.
+it stands. Output that is not a terminal gets plain text.
 
 Every root Session records its Model ID, and resuming
 restores it, so the next message goes to that provider. Other settings come from
@@ -632,7 +622,7 @@ running Miso. Limits and design: [ADR-0018](adr/0018-os-native-shell-sandbox.md)
 
 ## How much detail to show
 
-In fullscreen, Ctrl+O switches between quiet and normal if you start in quiet.
+Ctrl+O switches between quiet and normal if you start in quiet.
 If you start in normal or verbose, it switches between those two levels.
 Press it again to return to your starting level.
 Miso keeps your place and remembers what you opened at each level in the
@@ -646,7 +636,7 @@ main and Subagent transcripts separately.
 
 Miso shows thinking time, tool counts, input and output when available.
 
-In [fullscreen](#the-fullscreen-transcript), click anywhere on a header marked
+Click anywhere on a header marked
 `▸` to open it. The header stays above the indented detail. Click the same
 header marked `▾` to fold it again.
 
@@ -679,28 +669,12 @@ To set the default, choose **verbosity** on the General tab of
 `"verbose"` in [`miso.toml`](#misotoml). The saved level applies the next time
 Miso starts. `/reload` keeps the current level.
 
-In [Scrollback Mode](#going-back-to-scrollback), quiet displays normal detail
-and Ctrl+O alternates between normal and verbose. Lines already in the
-terminal's scrollback keep the detail they had when Miso printed them.
-
 ## The fullscreen transcript
 
 Miso fills the terminal's alternate screen and scrolls the conversation itself,
 the startup banner first, instead of writing it to the terminal's scrollback.
 
-### Going back to scrollback
-
-For the earlier behaviour, where finished lines go to your terminal's scrollback,
-put this in [`miso.toml`](#misotoml) and start Miso again:
-
-```toml
-fullscreen = false
-```
-
-This mode gets bug fixes only and will be removed in a later major release
-([ADR-0024](adr/0024-fullscreen-mode.md)).
-
-While fullscreen, what you may be used to works differently:
+What you may be used to works differently:
 
 - **Ctrl+C** is not a copy key: it cancels, clears or quits [as usual](#ctrlc-and-esc).
   Releasing a mouse selection copies it.
@@ -720,8 +694,7 @@ fence, and the fences are not shown. An unknown language or a very large block
 is drawn plain. A table too narrow to read as columns is drawn as records, each
 row a list of column names and values. HTML comments are hidden, an image shows
 its alt text, and other HTML shows as written. A Thought line loses its inline
-markers. Your messages and tool output are drawn as before. Scrollback Mode
-stays plain, except in a child's view.
+markers. Your messages and tool output are drawn as before.
 
 ### Scrolling, selecting and finding
 
@@ -776,9 +749,8 @@ only the terminal or tmux was given the text, and neither says whether it took
 it. On Linux, what the machine's clipboard took outlasts Miso only if a
 clipboard manager runs.
 
-Miso captures the mouse while it is fullscreen. To use the terminal's own
-selection instead, hold its bypass key while you drag: Shift in most terminals,
-Option in iTerm2.
+Miso captures the mouse. To use the terminal's own selection instead, hold its
+bypass key while you drag: Shift in most terminals, Option in iTerm2.
 
 To select with the keyboard, press Ctrl+Space. A cursor appears at the start of
 the last row of text in view, and the line under the Status Bar lists the keys.
@@ -793,7 +765,7 @@ it closes. After a resize, a cursor in a table moves to the start of its row,
 and a mark is cleared if it or the cursor was in a table. A mouse press leaves
 and selects with the mouse instead. Some systems keep Ctrl+Space for themselves
 (on macOS, switching input sources); bind `transcript.select` to another key
-then. Scrollback Mode has no keyboard selection.
+then.
 
 To find text, press F3 and type in the row under the transcript. Find ignores case
 and searches the text as drawn, including [opened calls](#how-much-detail-to-show).
@@ -809,7 +781,7 @@ Enter closes find and stays at the match, and the view holds there until you
 follow again (a following view with no match keeps following); Esc closes it and
 returns to where you were, following included. PageUp, PageDown, the wheel and
 Ctrl+O still work, a paste goes into the query, and a mouse press on the text
-closes find where it stands. Ctrl+C acts as usual. Scrollback Mode has no find.
+closes find where it stands. Ctrl+C acts as usual.
 
 A child's view works the same way and opens at its latest output; main keeps its
 place while you visit it. Here Esc on a scrolled-up child returns to its latest
@@ -903,7 +875,7 @@ While you view a child its transcript fills the screen above the Composer, the
 Status Bar, the Mode Line and the rows, with the child's own working line above the
 Composer. The view opens at the latest output and follows it until you scroll up;
 scrolling back to the bottom follows again (see
-[The fullscreen transcript](#the-fullscreen-transcript) for what that mode adds). The Composer is the child's own, with the
+[The fullscreen transcript](#the-fullscreen-transcript)). The Composer is the child's own, with the
 placeholder `Message @name…`; the active Session does not change. Root output
 continues while you view and appears once on return. Approval requests name their
 owner and queue.
@@ -1045,11 +1017,10 @@ file_reference_git_timeout_ms = 2000
 decision_model = "openai/gpt-6-luna" # optional Model ID for automated approval review
 auto_approval = false            # default for new sessions; requires decision_model
 spinner_verbs = ["Cooking", "Hyperspacing"]  # see below
-fullscreen = true                # false writes to the terminal's scrollback; applies the next time miso starts
 verbosity = "normal"             # quiet | normal | verbose
 cursor = "block"                 # block | bar | underline
 cursor_blink = true              # false keeps the cursor steady
-flush_on_exit = false            # quitting fullscreen prints the transcript to the shell
+flush_on_exit = false            # quitting prints the transcript to the shell
 
 [permissions]
 shell = ["cargo test *", "npm run *"]
@@ -1092,7 +1063,10 @@ skipped. `mcp_json` records whether a root's `.mcp.json` may start servers (see
 and new Sessions after `/reload`, or after a Daemon restart (`/exit`, then start Miso again).
 
 **Removed keys.** `api_key`, `endpoint`, and `modes` are rejected with a message
-saying what replaced them. Miso rewrites your config file only when you save a
+saying what replaced them. `fullscreen` is ignored and logs the same unknown-key
+warning as any other key Miso does not know (see
+[Warnings and logs](#warnings-and-logs)), since Fullscreen Mode is the only mode
+([ADR-0024](adr/0024-fullscreen-mode.md)). Miso rewrites your config file only when you save a
 setting in [`/config`](#the-config-prompt), and then keeps its comments and layout.
 
 ### Spinner verbs
@@ -1127,19 +1101,15 @@ approval review as the default for new sessions; if `auto_approval = true` is
 set without `decision_model`, new sessions start with Auto Approval off and show
 the error "auto_approval disabled: set decision_model".
 
-`fullscreen` (default `true`) draws [the fullscreen transcript](#the-fullscreen-transcript);
-`false` [writes to the terminal's scrollback](#going-back-to-scrollback). It applies
-the next time miso starts.
-
 [`verbosity`](#how-much-detail-to-show) sets the starting level. It defaults to
-`normal`. In Scrollback Mode, `quiet` displays normal detail.
+`normal`.
 
 `cursor` (default `block`) is the shape of the text cursor: `block` fills the cell, `bar` is a
 thin line before the character and `underline` a line under it. `block` and `underline` are in
 the theme's accent colour; `bar` is your terminal's own cursor, in the terminal's cursor colour.
 `cursor_blink` (default `true`) makes it blink.
 
-`flush_on_exit` (default `false`) makes quitting the fullscreen transcript print it
+`flush_on_exit` (default `false`) makes quitting print the fullscreen transcript
 to the shell, ahead of the [exit summary](#sessions). It is read at quit, so a
 value saved in `/config` during the run counts.
 
@@ -1218,7 +1188,7 @@ your [MCP servers](#the-mcp-tab); `/mcp` opens the prompt on it.
 
 | Tab | Fields |
 | --- | --- |
-| General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms`, `fullscreen`, `flush_on_exit`, [`verbosity`](#how-much-detail-to-show), `cursor`, `cursor_blink` |
+| General | `theme`, `agents.max_concurrent`, `log_level`, `file_reference_git_timeout_ms`, `flush_on_exit`, [`verbosity`](#how-much-detail-to-show), `cursor`, `cursor_blink` |
 | Model | provider (with its credential status), `model`, `reasoning_effort`, `mode` |
 | Permissions | `[permissions]` `shell` rules and `read_roots` (each with `+ Add` and `Remove`), `auto_approval`, `decision_model`, `[sandbox]` `mode` |
 | Tools | the 24 `[tools.limits]` values |
@@ -1238,7 +1208,7 @@ The form shows the saved defaults in `miso.toml`, which can differ from this run
 after `/model`, `/theme` or `/mode`, and from a resumed session. Theme,
 cursor, model, mode and reasoning effort apply at once. Max agents, log level, git timeout,
 the permission lists and the tool limits apply on restart; the sandbox mode also applies on
-`/clear` or `/reload`, fullscreen and verbosity the next time miso starts, and `flush_on_exit` at quit. A field
+`/clear` or `/reload`, verbosity the next time miso starts, and `flush_on_exit` at quit. A field
 whose environment variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
 and read-only: its row says `set by VAR` and the tab shows a banner.
 `/theme`, `/model` and `/mode` save their pick as the Saved Default. If an env var locks the key (mode has no env lock) or no config is loaded, the pick applies for the session only and nothing is saved or reported. Shift-Tab mode cycling stays session-only.

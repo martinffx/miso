@@ -677,43 +677,16 @@ fn the_sandbox_row_shows_the_saved_mode_and_that_it_applies_on_restart() {
 }
 
 #[test]
-fn the_fullscreen_row_saves_and_says_it_applies_the_next_time_miso_starts() {
-    let mut rig = rig(Some(state(|state| {
-        saved(state, |saved| saved.fullscreen = false)
-    })));
-    down(&mut rig, 4);
-
-    let screen = rig.draw();
-    let at = screen
-        .iter()
-        .position(|line| line.contains("fullscreen: off"))
-        .expect("the fullscreen row is drawn");
-    assert!(
-        shows(&screen[at..at + 2], "Applies the next time miso starts."),
-        "{screen:?}"
-    );
-
-    rig.tap(Key::Enter);
-    rig.tap(Key::Up);
-    rig.tap(Key::Enter);
-
-    assert_eq!(rig.sent(), [Setting::Fullscreen(true)]);
-}
-
-#[test]
 fn the_flush_on_exit_row_saves_and_says_it_applies_at_quit() {
     let mut rig = rig(Some(state(|_| {})));
-    down(&mut rig, 5);
+    down(&mut rig, 4);
 
     let screen = rig.draw();
     let at = screen
         .iter()
         .position(|line| line.contains("flush on exit: off"))
         .expect("the flush on exit row is drawn");
-    assert!(
-        shows(&screen[at..at + 2], "Applies at quit, in fullscreen."),
-        "{screen:?}"
-    );
+    assert!(shows(&screen[at..at + 2], "Applies at quit."), "{screen:?}");
 
     rig.tap(Key::Enter);
     rig.tap(Key::Up);

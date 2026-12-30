@@ -10,7 +10,6 @@ fn consecutive_response_items_merge_into_one_answer_block() {
     let rendered = render_session_lines(&session);
 
     assert_eq!(line_texts(&rendered.to_vec()), ["⏺ hello world"]);
-    assert_eq!(rendered.stable_line_count, 1);
 }
 
 #[test]

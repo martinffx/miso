@@ -425,9 +425,9 @@ fn close_picker(ui: &Shared<UiStore>) {
 }
 
 /// A new Session starts with no prompt, no children, no failure on show and no work seen, so
-/// leaving a Session mid-turn does not read as that work ending. The stream section
-/// is keyed by the id itself and needs no reset; the Question drafts of the Sessions before it
-/// are forgotten. An open agents picker drops the children's rows on its next event.
+/// leaving a Session mid-turn does not read as that work ending. The Transcript is keyed by the
+/// Session id itself and needs no reset; the Question drafts of the Sessions before it are
+/// forgotten. An open agents picker drops the children's rows on its next event.
 fn reset_for_new_session(
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,

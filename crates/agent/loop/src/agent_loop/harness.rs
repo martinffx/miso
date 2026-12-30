@@ -325,6 +325,46 @@ impl LoopHarness {
         )
     }
 
+    /// A root loop that swaps providers through `switch`, in a Session whose Workspace Root is its
+    /// own temporary directory (so a `/reload` finds a root to build tools from) and whose loaded
+    /// config saves `model`, as the file a `/reload` reads would after the user's pick.
+    pub fn root_with_switch_in_workspace<P, C>(
+        switch: SharedProviders<P>,
+        provider: P,
+        child_provider: Arc<C>,
+        model: miso_core::config::ModelId,
+    ) -> Self
+    where
+        P: Provider + Send + Sync + 'static,
+        C: Provider + Send + Sync + 'static,
+    {
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let path = dir.path().to_owned();
+        let origin = miso_core::project::SessionOrigin::new(path.clone(), path.clone()).unwrap();
+        let project = miso_core::project::Project::from_cwd(dir.path()).unwrap();
+        let store = SessionStore::new(path, project, origin).keeping(&dir);
+        let mut runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        let state = miso_core::config::ConfigState::for_test_on(
+            model,
+            Default::default(),
+            &dir.path().join("miso.toml"),
+        );
+        runtime.change(|draft| draft.live_mut().set_config(Arc::new(state)));
+        Self::spawn_root(
+            dir,
+            store,
+            runtime,
+            provider,
+            child_provider,
+            Vec::new(),
+            LoopRules::None,
+            CallSettings::on_openai(),
+            Some(switch),
+            ModelCatalog::empty(),
+            RootOptions::default(),
+        )
+    }
+
     /// Delivers `event` to the root; needs a root with scripted child events.
     pub(super) fn send_child_event(&self, event: ChildEvent) {
         self.child_events

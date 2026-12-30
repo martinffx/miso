@@ -41,16 +41,10 @@ pub(super) fn general_rows(
             ),
         ),
         setting(
-            SettingKey::Fullscreen,
-            "fullscreen",
-            on_off_name(saved.fullscreen),
-            Some("Applies the next time miso starts."),
-        ),
-        setting(
             SettingKey::FlushOnExit,
             "flush on exit",
             on_off_name(saved.flush_on_exit),
-            Some("Applies at quit, in fullscreen."),
+            Some("Applies at quit."),
         ),
         setting(
             SettingKey::Verbosity,

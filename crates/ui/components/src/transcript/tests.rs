@@ -252,7 +252,7 @@ impl View {
 const WIDTHS: [u16; 5] = [1, 9, 20, 41, 100];
 
 #[test]
-fn draws_the_rows_scrollback_draws() {
+fn draws_the_rows_the_block_renderer_draws() {
     let skill = ToolItem::fixture(
         "skill",
         r#"{"name":"review","arguments":"all of it"}"#,
@@ -318,7 +318,7 @@ fn draws_the_rows_scrollback_draws() {
         for width in WIDTHS {
             view.width = width;
             view.verbosity = verbosity;
-            let scrollback = render_session_cached(
+            let rendered = render_session_cached(
                 &session,
                 RenderContext {
                     theme: &view.theme,
@@ -336,7 +336,7 @@ fn draws_the_rows_scrollback_draws() {
             let rows = view.cache.lay_out(props).rows(Position::Latest, u16::MAX);
             assert_eq!(
                 rows,
-                scrollback.range(0..scrollback.len()),
+                rendered.range(0..rendered.len()),
                 "width {width}, {verbosity:?}"
             );
         }
@@ -906,7 +906,7 @@ fn the_banner_is_the_first_entry_and_outlives_a_change_of_width() {
     view.width = 10;
     view.theme = crate::theme::resolve("dracula");
     view.assert_top(&session, held, "a banner");
-    // Still one row, which the draw clips as scrollback clips it.
+    // Still one row: the draw clips it at the view's top.
     assert_eq!(view.all(&session)[2], "");
 }
 

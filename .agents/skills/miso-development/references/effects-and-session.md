@@ -8,7 +8,7 @@ Flow and diagram: `docs/ui-architecture.md` section 1. Decisions: ADR-0011 (Sess
 2. Nothing wakes the UI. The frame `Tick` (every 8.33 ms, 40 ms at rest) runs `Runtime::begin_frame` (`crates/ui/app/src/realm/run.rs`): terminal size, what the Daemon sent (`drain_inbound`, `take_daemon_git`), then `observe_agent`.
 3. `observe_agent` reads whether the Agent is closed, then `observe_session`, which calls `AgentStore::pin_root`, then `steps::agent_closed` if it was closed, then `probe_when_work_ends` and `focus_keys`. The Remote changes only in `drain_inbound`, which runs earlier in the frame, so the closed state and the pinned Session agree and an update folded before the loss still settles its submission.
 4. `observe` first drains the replies that settled, then returns early when the root is `Same` as the last one (an outcome-bearing reply that settled can still release the interrupt hold). Otherwise it runs the named steps, each running only when its slice moved between the previous root (`Runtime.observed`) and the new one (`crates/ui/app/src/realm/steps.rs`): new-session reset, checklist, agents, prompt queue and arrival, then settle the submission, restorations, refused prompts (the submission and refusals come from replies, not Session cursors), error and `pending_model`, hold release.
-5. In Scrollback Mode `Runtime::prepare_frame` then runs `commit_stream_section` once per frame, before `view`; Fullscreen Mode skips it. A keypress or a publish shows up to one frame later.
+5. `Runtime::prepare_frame` has no Stream Section to commit: Fullscreen Mode has no Native Scrollback. A keypress or a publish shows up to one frame later.
 
 ## Write a step
 

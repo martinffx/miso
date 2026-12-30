@@ -9,7 +9,6 @@ pub enum Id {
     ModeLine,
     ActivityRow,
     McpStatusRows,
-    Stream,
     AgentRows,
     Picker,
     Approval,

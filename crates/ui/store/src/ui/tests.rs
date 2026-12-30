@@ -1,5 +1,6 @@
 use super::*;
 use miso_core::config::ThemeName;
+use miso_core::view_state::{Anchor, EntryKey, Place};
 
 #[test]
 fn the_footer_and_transcript_take_selection_from_each_other() {
@@ -76,11 +77,10 @@ fn the_checklist_toggles_and_collapses() {
 }
 
 #[test]
-fn fullscreen_toggles_between_the_launch_level_and_its_neighbour() {
+fn verbosity_starts_at_the_launch_level_and_toggles_to_its_neighbour() {
     use Verbosity::{Normal, Quiet, Verbose};
 
     let mut store = UiStore::default();
-    store.dispatch(UiAction::DisplayMode(DisplayMode::Fullscreen));
     assert_eq!(store.select(verbosity), Normal);
     for (start, next) in [(Normal, Verbose), (Verbose, Normal), (Quiet, Normal)] {
         store.dispatch(UiAction::Verbosity(start));
@@ -96,23 +96,19 @@ fn fullscreen_toggles_between_the_launch_level_and_its_neighbour() {
 }
 
 #[test]
-fn scrollback_toggles_from_the_level_it_draws() {
-    use Verbosity::{Normal, Quiet, Verbose};
-
+fn a_sent_message_follows_the_transcripts_latest_output() {
     let mut store = UiStore::default();
-    store.dispatch(UiAction::DisplayMode(DisplayMode::Scrollback));
-    for (start, drawn, next) in [
-        (Quiet, Normal, Verbose),
-        (Normal, Normal, Verbose),
-        (Verbose, Verbose, Normal),
-    ] {
-        store.dispatch(UiAction::Verbosity(start));
-        assert_eq!(store.select(verbosity), drawn);
-        store.dispatch(UiAction::ToggleVerbosity);
-        assert_eq!(store.select(verbosity), next);
-        store.dispatch(UiAction::ToggleVerbosity);
-        assert_eq!(store.select(verbosity), drawn);
-    }
+    let anchor = Anchor {
+        entry: EntryKey::Banner,
+        turn_index: 0,
+        movable: false,
+        place: Place::Above,
+        next: None,
+    };
+    store.dispatch(UiAction::ReadFrom(Position::Reading(anchor)));
+    assert_ne!(store.select(transcript_position), Position::Latest);
+    store.dispatch(UiAction::MessageSent);
+    assert_eq!(store.select(transcript_position), Position::Latest);
 }
 
 #[test]

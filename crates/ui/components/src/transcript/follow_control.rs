@@ -1,4 +1,4 @@
-//! The follow control: the row under the Transcript in Fullscreen Mode, blank while the view
+//! The follow control: the row under the Transcript, blank while the view
 //! follows the output.
 
 use crate::theme::UiTheme;

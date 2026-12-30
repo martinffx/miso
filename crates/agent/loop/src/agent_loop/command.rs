@@ -3,9 +3,14 @@
 use super::*;
 use miso_core::protocol::McpServerChange;
 use miso_core::types::UserTurnStatus;
+use std::collections::VecDeque;
 
 /// What a Model change needs to resolve a provider switch: only an idle stage with no active
 /// turn can switch.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the loop's own handles are passed straight through to the switch"
+)]
 pub(super) fn switch_wait<'a>(
     stage: CallStage,
     commands: &'a mut mpsc::UnboundedReceiver<Command>,
@@ -14,9 +19,10 @@ pub(super) fn switch_wait<'a>(
     live: &LiveSession,
     work: &Work,
     call: &ProviderCall,
+    held_reloads: &'a mut VecDeque<Box<crate::reload::RootReload>>,
 ) -> Option<SwitchWait<'a>> {
     (stage == CallStage::Idle && TurnActivity::of(live.session(), work, call) == TurnActivity::Idle)
-        .then(|| SwitchWait::new(commands, role.root_subagents_mut(), skills))
+        .then(|| SwitchWait::new(commands, role.root_subagents_mut(), skills, held_reloads))
 }
 
 /// The one command dispatcher, given the `stage` of the Provider Call the command arrives in
@@ -39,6 +45,7 @@ pub(super) async fn dispatch_command<P: Provider>(
         auto_approval,
         auto_approval_toggle,
         mcp,
+        held_reloads,
         ..
     } = state;
     // Only the daemon can route a verified instruction to another root. Keep the
@@ -233,6 +240,7 @@ pub(super) async fn dispatch_command<P: Provider>(
                 live,
                 work,
                 call,
+                held_reloads,
             );
             if choice.set_model(model, wait, live).await == Change::Shutdown {
                 return Ok(Next::Shutdown);
@@ -253,6 +261,7 @@ pub(super) async fn dispatch_command<P: Provider>(
                 live,
                 work,
                 call,
+                held_reloads,
             );
             match choice.apply_setting(request.setting(), wait, live).await {
                 Change::Applied => saves.commit(request),

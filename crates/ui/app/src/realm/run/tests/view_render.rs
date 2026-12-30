@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn view_calls_draw_with_height_for_exact_height() {
+fn view_draws_the_whole_terminal_height() {
     let terminal = TestBackendTerminal::new(80, 24);
     let mut model = Runtime::new_test(
         RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(terminal),
@@ -11,12 +11,11 @@ fn view_calls_draw_with_height_for_exact_height() {
     model.draw();
 
     let terminal = model.terminal.as_ref().unwrap();
-    // Height = 1 (stream) + 1 (gap) + 3 (composer minimum) + 1 (status) + 1 (mode line) = 7
-    assert_eq!(terminal.last_height, 7);
+    assert_eq!(terminal.last_height, 24);
 }
 
 #[test]
-fn view_height_grows_with_composer_lines() {
+fn view_height_grows_with_composer_lines_within_the_frame() {
     let terminal = TestBackendTerminal::new(80, 24);
     let mut model = Runtime::new_test(
         RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(terminal),
@@ -44,12 +43,13 @@ fn view_height_grows_with_composer_lines() {
     model.draw();
 
     let terminal = model.terminal.as_ref().unwrap();
-    // Height = 1 (stream) + 1 (gap) + 6 (composer: 4 lines + separators) + 1 (status) + 1 (mode line) = 10
-    assert_eq!(terminal.last_height, 10);
+    // The whole frame is drawn; the Composer takes its 4 lines and two borders.
+    assert_eq!(terminal.last_height, 24);
+    assert_eq!(model.layout_at(80, 24).composer_height, 6);
 }
 
 #[test]
-fn view_height_caps_at_terminal_height() {
+fn a_long_draft_still_fills_only_the_terminal_height() {
     let terminal = TestBackendTerminal::new(80, 10);
     let mut model = Runtime::new_test(
         RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(terminal),
@@ -114,7 +114,7 @@ fn a_signal_quits_the_run_loop_when_the_input_listener_sends_nothing() {
 }
 
 #[test]
-fn run_loop_inserts_startup_banner_before_rendering() {
+fn run_loop_puts_the_startup_banner_over_the_transcript_before_rendering() {
     let terminal = FakeTerminal {
         last_height: 24,
         ..FakeTerminal::default()
@@ -127,15 +127,21 @@ fn run_loop_inserts_startup_banner_before_rendering() {
 
     model.run_loop().unwrap();
 
-    let terminal = model.terminal.as_ref().unwrap();
-    assert_eq!(terminal.inserted.len(), 1);
-    let inserted = line_texts(&terminal.inserted[0]);
-    assert_eq!(inserted[0], "");
-    assert!(inserted[1].contains(concat!("version: ", env!("CARGO_PKG_VERSION"))));
+    let rows = model
+        .component_mut::<Transcript>(Id::Transcript)
+        .unwrap()
+        .exit_rows();
+    assert!(rows[0].to_string().trim().is_empty(), "{rows:?}");
+    assert!(
+        rows[1]
+            .to_string()
+            .contains(concat!("version: ", env!("CARGO_PKG_VERSION"))),
+        "{rows:?}"
+    );
 }
 
 #[test]
-fn render_includes_stream_status_and_composer_areas() {
+fn render_includes_activity_composer_and_status_areas() {
     let terminal = TestBackendTerminal::new(80, 24);
     let mut model = Runtime::new_test(
         RuntimeOpts::test(miso_core::config::ThemeName::Default).with_terminal(terminal),
@@ -145,22 +151,24 @@ fn render_includes_stream_status_and_composer_areas() {
     model.submit_composer("hello".to_string());
     model.draw();
 
+    let metrics = model.layout_at(80, 24);
+    let areas = metrics.areas(ratatui::layout::Rect::new(0, 0, 80, 24));
     let terminal = model.terminal.as_ref().unwrap();
     let buffer = &terminal.terminal.backend().buffer();
     let area = buffer.area();
 
-    // Verify layout: stream at top, then the Activity Row (one blank row above its text),
-    // then the separator Composer, then plain status.
+    // The frame fills the terminal: Transcript at top, then the Activity Row (one blank row
+    // above its text), then the separator Composer, then plain status.
     assert_eq!(area.width, 80);
     assert_eq!(area.height, 24);
 
-    let activity_blank_row = buffer_row_string(buffer, 1);
-    let activity_row = buffer_row_string(buffer, 2);
-    let composer_top_separator_row = buffer_row_string(buffer, 3);
+    let activity_blank_row = buffer_row_string(buffer, areas.activity.y);
+    let activity_row = buffer_row_string(buffer, areas.activity.y + 1);
+    let composer_top_separator_row = buffer_row_string(buffer, areas.composer.y);
 
     assert!(
         activity_blank_row.trim().is_empty(),
-        "one blank row stands the activity text off the stream"
+        "one blank row stands the activity text off the Transcript"
     );
     assert!(activity_row.contains("working..."));
     assert!(
@@ -181,17 +189,17 @@ fn main_view_stays_panel_less_with_separator_composer_and_plain_status() {
 
     model.draw();
 
+    let metrics = model.layout_at(80, 24);
+    let areas = metrics.areas(ratatui::layout::Rect::new(0, 0, 80, 24));
     let terminal = model.terminal.as_ref().unwrap();
     let buffer = terminal.terminal.backend().buffer();
 
-    let stream_row = buffer_row_string(buffer, 0);
-    let spacer_row = buffer_row_string(buffer, 1);
-    let composer_top_separator_row = buffer_row_string(buffer, 2);
-    let status_row = buffer_row_string(buffer, 5);
+    let transcript_row = buffer_row_string(buffer, areas.transcript.y);
+    let composer_top_separator_row = buffer_row_string(buffer, areas.composer.y);
+    let status_row = buffer_row_string(buffer, areas.status.y);
 
-    assert!(!stream_row.contains('┌'));
-    assert!(!stream_row.contains('│'));
-    assert!(spacer_row.trim().is_empty());
+    assert!(!transcript_row.contains('┌'));
+    assert!(!transcript_row.contains('│'));
     assert!(
         composer_top_separator_row
             .trim()
@@ -215,26 +223,15 @@ fn rendering_with_picker_replaces_status_area_without_changing_projection() {
         .turns_mut_for_test()
         .push(assistant_turn("hello from stream", TurnStatus::Finalized));
     model.publish(session);
-    let text = live_text(&mut model);
-    let before_projection = (
-        model.stream.borrow().live_tail().committed_line_cursor,
-        text,
-    );
+    let rows = model.exit_rows();
+    let before = line_texts(&rows);
     open_command_picker(&mut model);
 
     model.draw();
 
-    let text = live_text(&mut model);
-    assert_eq!(
-        (
-            model.stream.borrow().live_tail().committed_line_cursor,
-            text
-        ),
-        before_projection
-    );
+    let rows = model.exit_rows();
+    assert_eq!(line_texts(&rows), before);
     let terminal = model.terminal.as_ref().unwrap();
-    // One row per builtin command , the picker chrome and the Mode Line.
-    assert_eq!(terminal.last_height, 16);
     let buffer = &terminal.terminal.backend().buffer();
     let rendered = buffer
         .content()
@@ -256,9 +253,9 @@ fn theme_picker_renders_inline_list_rows() {
 
     model.draw();
 
-    // The Modal replaces the 3-row Composer with a 1-row title.
+    // The Modal replaces the Composer with its title; the frame still fills the terminal.
     let terminal = model.terminal.as_ref().unwrap();
-    assert_eq!(terminal.last_height, 9);
+    assert_eq!(terminal.last_height, 24);
     let rendered = terminal
         .terminal
         .backend()

@@ -69,7 +69,7 @@ struct Cli {
     /// unreadable or outside-workspace shell calls are refused.
     #[arg(long)]
     yolo: bool,
-    /// Summarise thoughts and tool calls in Fullscreen Mode. Scrollback uses normal detail.
+    /// Summarise thoughts and tool calls.
     #[arg(long, group = "verbosity")]
     quiet: bool,
     /// Show tool inputs and outputs.
@@ -478,10 +478,10 @@ mod tests {
     }
 
     #[test]
-    fn help_explains_where_quiet_works() {
+    fn help_explains_quiet() {
         let help = parse_from(["miso", "--help"]).unwrap_err().to_string();
         assert!(
-            help.contains("--quiet") && help.contains("Fullscreen Mode"),
+            help.contains("--quiet") && help.contains("Summarise thoughts and tool calls"),
             "{help}"
         );
         assert!(help.contains("--verbose"), "{help}");

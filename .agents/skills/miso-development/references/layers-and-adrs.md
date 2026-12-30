@@ -26,7 +26,7 @@ Read the ADR itself before changing the area. One line each:
 | 0006-alpha-release-and-versioning | Semver from commits from 1.0.0; draft GitHub Release per push to `main`. |
 | 0007-minimal-terminal-only-scope | Terminal-only, keyboard-first, plugin-free. |
 | 0008-event-driven-layered-architecture | Layered UI / Agent / Provider; Agent actor owns Session. |
-| 0009-native-scrollback-inline-viewport | Scrollback Mode: inline Viewport plus Native Scrollback (amended by 0024). |
+| 0009-native-scrollback-inline-viewport | Scrollback Mode: inline Viewport plus Native Scrollback (superseded by 0024). |
 | 0010-stateless-provider-calls | Every provider request carries the whole projection. |
 | 0011-session-as-persistent-shared-state | Session is persistent immutable data; it changes only by Session Events, saved in an append-only Session Log (amended). |
 | 0012-change-detection-by-structural-sharing | Copy-on-write plus `Same` by pointer; no-ops publish nothing. |
@@ -41,7 +41,7 @@ Read the ADR itself before changing the area. One line each:
 | 0021-providers-are-configuration | Providers are config entries with an open name; built-in profiles keep code for what config cannot express. |
 | 0022-mcp-servers | MCP servers from `miso.toml` (stdio, HTTP); every call gated by MCP Rules, Yolo Mode or approval; servers run outside the Sandbox. |
 | 0023-permissions-decide-the-sandbox-contains | Every model Shell Call is gated by rules, Auto Approval, then the user; the Sandbox only contains it and is never mentioned in a prompt. |
-| 0024-fullscreen-mode | Fullscreen Mode is the default and Miso scrolls the Transcript itself; Scrollback Mode (`fullscreen = false`) is frozen and will be removed. |
+| 0024-fullscreen-mode | Fullscreen Mode is the only mode and Miso scrolls the Transcript itself; Scrollback Mode is removed (supersedes 0009). |
 | 0025-workspace-crates | Miso is a workspace of crates cut along its layers; public traits only where behaviour varies. |
 
 ## CONTEXT.md rules

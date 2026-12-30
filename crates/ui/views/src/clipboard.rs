@@ -17,7 +17,7 @@ pub trait Clipboard {
     fn finished(&mut self) -> Vec<Delivery>;
 }
 
-/// The clipboard the Runtime drains and the Transcript copies to; `None` outside Fullscreen Mode.
+/// The clipboard the Runtime drains and the Transcript copies to; `None` when there is none.
 pub type SharedClipboard = Shared<Option<Box<dyn Clipboard>>>;
 
 /// A copy the clipboard is done with. The terminal may still have to be written.

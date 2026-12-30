@@ -83,7 +83,7 @@ fn wrapped_session_text_uses_terminal_display_width() {
 }
 
 #[test]
-fn streaming_response_stable_count_matches_wrapped_answer_indent() {
+fn a_streaming_answer_wraps_under_its_gutter() {
     let mut session = Session::default();
     session.turns_mut_for_test().push(assistant_turn(
         TurnStatus::Streaming,
@@ -92,7 +92,6 @@ fn streaming_response_stable_count_matches_wrapped_answer_indent() {
 
     let rendered = render_session_lines_with_style(&session, &default_theme(), 10);
 
-    assert_eq!(rendered.stable_line_count, 2);
     assert_eq!(
         line_texts(&rendered.to_vec()),
         ["⏺ 1234567 ", "  89      ", "  partial "]
@@ -100,7 +99,7 @@ fn streaming_response_stable_count_matches_wrapped_answer_indent() {
 }
 
 #[test]
-fn streaming_running_tool_items_remain_unstable() {
+fn a_running_tool_card_draws_in_a_streaming_turn() {
     let mut session = Session::default();
     session.turns_mut_for_test().push(assistant_turn_with_items(
         TurnStatus::Streaming,
@@ -112,9 +111,12 @@ fn streaming_running_tool_items_remain_unstable() {
         ))],
     ));
 
-    let rendered = render_session_lines(&session);
+    let lines = line_texts(&render_session_lines(&session).to_vec());
 
-    assert_eq!(rendered.stable_line_count, 0);
+    assert!(
+        lines.iter().any(|line| line.contains("shell(ls)")),
+        "{lines:?}"
+    );
 }
 
 #[test]

@@ -100,6 +100,23 @@ mod tests {
     }
 
     #[test]
+    fn a_legacy_fullscreen_key_loads_with_an_unknown_key_warning() {
+        for contents in ["fullscreen = true\n", "fullscreen = false\n"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("miso.toml");
+            std::fs::write(&path, contents).unwrap();
+
+            let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
+
+            assert_eq!(
+                loaded.warnings,
+                ["unknown config key 'fullscreen' is ignored"],
+                "{contents}"
+            );
+        }
+    }
+
+    #[test]
     fn known_keys_give_no_warning() {
         let every_other_key = r#"
             provider = "openrouter"
@@ -107,7 +124,6 @@ mod tests {
             reasoning_effort = "low"
             decision_model = "openrouter/a/b"
             auto_approval = false
-            fullscreen = true
             flush_on_exit = false
             spinner_verbs = false
             claude_code_prompt = true

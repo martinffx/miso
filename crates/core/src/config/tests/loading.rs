@@ -733,19 +733,6 @@ fn auto_approval_must_be_a_boolean() {
 }
 
 #[test]
-fn fullscreen_is_read_from_the_file() {
-    let fullscreen = !settings::default_fullscreen();
-    let tempdir = tempfile::tempdir().unwrap();
-    let path = tempdir.path().join("miso.toml");
-    std::fs::write(&path, format!("fullscreen = {fullscreen}\n")).unwrap();
-
-    let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
-
-    assert_eq!(loaded.config.fullscreen, fullscreen);
-    assert_eq!(loaded.saved.fullscreen, fullscreen);
-}
-
-#[test]
 fn verbosity_is_read_from_the_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("miso.toml");
@@ -773,8 +760,17 @@ fn verbosity_rejects_unknown_names_and_wrong_types() {
 }
 
 #[test]
-fn fullscreen_must_be_a_boolean() {
-    assert!(toml::from_str::<Config>(r#"fullscreen = "yes""#).is_err());
+fn a_legacy_fullscreen_key_of_any_type_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("miso.toml");
+    std::fs::write(&path, "fullscreen = \"yes\"\n").unwrap();
+
+    let loaded = Config::load_with_state_from(&path, &ModelNames::default()).unwrap();
+
+    assert_eq!(
+        loaded.warnings,
+        ["unknown config key 'fullscreen' is ignored"]
+    );
 }
 
 fn spinner_verbs_of(toml_str: &str) -> SpinnerVerbs {

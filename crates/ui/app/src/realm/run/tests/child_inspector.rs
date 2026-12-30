@@ -110,13 +110,22 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
         "{opened}"
     );
     // The window is a few rows tall here, so it takes many pages.
-    for _ in 0..20 {
+    for _ in 0..60 {
         key_in_view(&mut harness, Key::PageUp);
     }
     let inspecting_second = harness.frame();
-    assert!(inspecting_second.contains("Recovered child"));
-    assert!(inspecting_second.contains("Assignment from agent"));
-    assert!(inspecting_second.contains("Message @general"));
+    assert!(
+        inspecting_second.contains("Recovered child"),
+        "{inspecting_second}"
+    );
+    assert!(
+        inspecting_second.contains("Assignment from agent"),
+        "{inspecting_second}"
+    );
+    assert!(
+        inspecting_second.contains("Message @general"),
+        "{inspecting_second}"
+    );
     assert!(!inspecting_second.contains("draft stays"));
     assert!(
         !above_composer(&inspecting_second).contains("transcript line 30"),
@@ -238,7 +247,6 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
     );
     // Only the `/agents` submission itself reached the Agent.
     assert!(harness.commands().is_empty());
-    assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
 }
 
 #[test]
@@ -264,7 +272,6 @@ fn child_inspector_root_transition_restores_composer_without_history_leak() {
     let after_new_session = harness.frame();
     assert_eq!(harness.focus(), Some(Id::Composer));
     assert!(!after_new_session.contains("Message @Reviewer"));
-    assert!(harness.model.terminal.as_ref().unwrap().inserted.is_empty());
 }
 
 /// An inspector open on a settled child with a 30-line transcript, in a `height`-row terminal.
@@ -359,7 +366,7 @@ fn a_new_session_reads_from_its_latest_output() {
 }
 
 #[test]
-fn child_inspector_resize_does_not_recommit_existing_root_history() {
+fn child_inspector_resize_leaves_the_root_transcript_as_main_last_drew_it() {
     use tuirealm::event::Key;
     let mut harness = UiHarness::with_terminal(FakeTerminal {
         screen_height: Some(24),
@@ -367,13 +374,13 @@ fn child_inspector_resize_does_not_recommit_existing_root_history() {
     });
     let mut root = Session::new();
     root.turns_mut_for_test().push(assistant_turn(
-        "Already committed long root response with many words wrapping after a resize",
+        "Already drawn long root response with many words wrapping after a resize",
         TurnStatus::Finalized,
     ));
     let root_id = harness.root(root.clone());
     let child = viewport_child(&root, "Reviewer");
     harness.child(root_id, child);
-    let before = harness.model.terminal.as_ref().unwrap().inserted.clone();
+    let main = harness.frame();
 
     harness.open_picker(PickerKind::Agents);
     harness.key(Key::Enter);
@@ -382,7 +389,12 @@ fn child_inspector_resize_does_not_recommit_existing_root_history() {
     harness.frame();
     harness.key(Key::Esc);
     harness.frame();
-    assert_eq!(harness.model.terminal.as_ref().unwrap().inserted, before);
+
+    // Main is drawn again from the Session at the new width, so the text wraps to it.
+    let back = harness.frame();
+    assert_ne!(back, main);
+    assert!(back.contains("Already drawn"), "{back}");
+    assert!(back.contains("long root"), "{back}");
 }
 
 #[test]

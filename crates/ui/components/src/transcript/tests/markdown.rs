@@ -24,9 +24,9 @@ fn an_answer_is_formatted_under_the_answer_gutter() {
 }
 
 #[test]
-fn scrollback_draws_the_answer_as_typed() {
+fn the_block_renderer_draws_the_answer_as_typed() {
     let session = session_of(vec![answer("**bold**\n\n- one")]);
-    let scrollback = render_session_cached(
+    let rendered = render_session_cached(
         &session,
         RenderContext {
             theme: &default_theme(),
@@ -41,7 +41,7 @@ fn scrollback_draws_the_answer_as_typed() {
     );
 
     assert_eq!(
-        text(&scrollback.range(0..scrollback.len())),
+        text(&rendered.range(0..rendered.len())),
         ["⏺ **bold**", "", "  - one"]
     );
 }
@@ -130,9 +130,9 @@ fn a_thought_draws_without_inline_markers_in_its_own_colour() {
 }
 
 #[test]
-fn scrollback_draws_the_thought_as_typed() {
+fn the_block_renderer_draws_the_thought_as_typed() {
     let session = thought(ReasoningItemStatus::Completed);
-    let scrollback = render_session_cached(
+    let rendered = render_session_cached(
         &session,
         RenderContext {
             theme: &default_theme(),
@@ -147,7 +147,7 @@ fn scrollback_draws_the_thought_as_typed() {
     );
 
     assert_eq!(
-        text(&scrollback.range(0..scrollback.len())),
+        text(&rendered.range(0..rendered.len())),
         [
             "+ Thought: **Planning the response.** <!-- --> ...",
             "- `read` it"

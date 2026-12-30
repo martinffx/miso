@@ -3,7 +3,7 @@ use miso_core::config::ThemeName;
 use miso_core::skills::SkillCatalog;
 use miso_ui_components::banner::{self, BannerProps, SandboxNotice};
 use miso_ui_components::logo::{self, Pose, pose_at};
-use miso_ui_store::ui::{DisplayMode, TranscriptMode};
+use miso_ui_store::ui::TranscriptMode;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use std::sync::{Arc, Mutex};
@@ -17,7 +17,7 @@ const OPEN: Duration = Duration::from_millis(900);
 /// A cell of the logo while the banner is at the top, as column and row.
 const ON_LOGO: (u16, u16) = (3, 4);
 
-/// Main's transcript in Fullscreen Mode under the banner, on a clock the test moves.
+/// Main's transcript under the banner, on a clock the test moves.
 struct Banner {
     viewer: Viewer,
     elapsed: Arc<Mutex<Duration>>,
@@ -31,11 +31,10 @@ impl Banner {
         let clock: crate::prompt::Clock = Arc::new(move || start + *now.lock().unwrap());
         viewer.transcript =
             Transcript::new(viewer.agent.clone(), viewer.ui.clone()).with_clock(clock);
-        {
-            let mut ui = viewer.ui.borrow_mut();
-            ui.dispatch(UiAction::DisplayMode(DisplayMode::Fullscreen));
-            ui.dispatch(UiAction::Resized(WIDTH, HEIGHT));
-        }
+        viewer
+            .ui
+            .borrow_mut()
+            .dispatch(UiAction::Resized(WIDTH, HEIGHT));
         viewer.transcript.set_banner(banner::lines(
             "openai",
             "gpt",

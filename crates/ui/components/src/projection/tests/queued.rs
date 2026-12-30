@@ -212,7 +212,7 @@ fn the_transcript_redraws_the_hint_when_the_turn_or_the_key_changes() {
 }
 
 #[test]
-fn a_queued_message_and_its_hint_are_never_stable() {
+fn a_queued_message_draws_dimmed_with_its_hint_under_it() {
     let session = session(vec![
         queued("done", UserTurnStatus::Done),
         replying(),
@@ -220,18 +220,11 @@ fn a_queued_message_and_its_hint_are_never_stable() {
     ]);
 
     let rendered = render(&session, KEY, &mut TurnRenderCache::default());
-    let stable = text(&rendered.range(0..rendered.stable_line_count));
-    let plan = plan_line_commit(&rendered, 0);
+    let rows = text(&rendered.to_vec());
 
-    assert!(stable.iter().any(|row| row == "> done"), "{stable:?}");
-    for committed in [stable, text(&plan.newly_committed)] {
-        assert!(
-            !committed
-                .iter()
-                .any(|row| row == "> ship" || row.starts_with('⎿')),
-            "{committed:?}"
-        );
-    }
+    assert!(rows.iter().any(|row| row == "> done"), "{rows:?}");
+    assert!(rows.iter().any(|row| row == "> ship"), "{rows:?}");
+    assert!(rows.iter().any(|row| row == SEND_NOW), "{rows:?}");
 }
 
 #[test]

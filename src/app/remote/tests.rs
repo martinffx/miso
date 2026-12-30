@@ -727,16 +727,6 @@ fn a_daemon_this_miso_is_too_old_for_after_a_drop_ends_the_store_and_says_why() 
     );
 }
 
-#[test]
-fn the_resume_hint_names_the_command_that_reopens_the_session() {
-    let id = Uuid::new_v4();
-
-    assert_eq!(
-        resume_hint(id),
-        format!("\nResume this session with:\nmiso --resume {id}")
-    );
-}
-
 fn left_behind() -> ResumableSession {
     ResumableSession {
         id: Uuid::new_v4(),
@@ -745,31 +735,15 @@ fn left_behind() -> ResumableSession {
 }
 
 #[test]
-fn quitting_fullscreen_prints_the_exit_summary() {
+fn quitting_prints_the_exit_summary() {
     let session = left_behind();
 
     let header = vec![Line::from("header")];
 
     assert_eq!(
-        exit_text(DisplayMode::Fullscreen, header.clone(), &session),
+        exit_text(header.clone(), &session),
         miso_ui::exit_summary::lines(header, &session)
     );
-}
-
-#[test]
-fn quitting_scrollback_mode_prints_the_resume_hint_alone() {
-    let session = left_behind();
-
-    let text: Vec<String> = exit_text(
-        DisplayMode::Scrollback,
-        vec![Line::from("header")],
-        &session,
-    )
-    .iter()
-    .map(ToString::to_string)
-    .collect();
-
-    assert_eq!(text.join("\n"), resume_hint(session.id));
 }
 
 fn shown_error(app: &ClientApp) -> Option<String> {

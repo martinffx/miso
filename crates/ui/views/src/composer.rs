@@ -23,9 +23,9 @@ use miso_ui_store::composer::DraftKind;
 use miso_ui_store::screen::{Keys, current};
 use miso_ui_store::turn::SessionTurnMemo;
 use miso_ui_store::ui::{
-    DisplayMode, Pending, PickerKey, PickerKind, PickerRequest, TranscriptMode, UiAction,
-    active_theme, cursor_style, display_mode, keymap, modal_picker_open, pending, picker_open,
-    picker_opens, transcript_held, transcript_mode, transcript_selected,
+    Pending, PickerKey, PickerKind, PickerRequest, TranscriptMode, UiAction, active_theme,
+    cursor_style, keymap, modal_picker_open, pending, picker_open, picker_opens, transcript_held,
+    transcript_mode, transcript_selected,
 };
 use miso_ui_store::{AgentStore, ComposerStore, Shared, UiStore};
 use std::ops::Range;
@@ -270,17 +270,10 @@ impl Composer {
         self.ui.borrow_mut().dispatch(UiAction::ToggleVerbosity);
     }
 
-    /// Select mode and find are Fullscreen Mode's alone.
-    fn fullscreen(&self) -> bool {
-        self.ui.borrow().select(display_mode) == DisplayMode::Fullscreen
-    }
-
     fn start_transcript_mode(&self, mode: TranscriptMode) {
-        if self.fullscreen() {
-            self.ui
-                .borrow_mut()
-                .dispatch(UiAction::TranscriptMode(Some(mode)));
-        }
+        self.ui
+            .borrow_mut()
+            .dispatch(UiAction::TranscriptMode(Some(mode)));
     }
 
     /// A key or a paste ends a Mouse Selection, and is then handled as usual; Esc alone does
@@ -795,15 +788,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             }
             return None;
         }
-        let resolution = match self.resolve(chords, key) {
-            // Elsewhere the key is as if nothing were bound to it.
-            Resolution::Bound(KeyAction::TranscriptSelect | KeyAction::TranscriptFind)
-                if !self.fullscreen() =>
-            {
-                Resolution::Unbound
-            }
-            resolution => resolution,
-        };
+        let resolution = self.resolve(chords, key);
         if resolution == Resolution::Prefix {
             // Keys queued behind the one that showed a prompt are the prompt's, not a sequence's.
             if composer_free(self.agent.borrow().state()) {

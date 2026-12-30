@@ -9,12 +9,9 @@ use miso_core::recent_models::RecentModels;
 pub use miso_core::shell_permissions::PermissionsOverview;
 use miso_core::view_state::CursorStyle;
 use miso_core::view_state::Verbosity;
-use miso_ui_store::ui::DisplayMode;
 
 #[derive(Debug, Clone)]
 pub struct StartupSelectionMetadata {
-    /// Chosen at launch; `/reload` keeps it.
-    pub display_mode: DisplayMode,
     /// Applied once, before the first frame.
     pub verbosity: Verbosity,
     pub cursor: CursorStyle,
@@ -94,7 +91,6 @@ impl Default for StartupSelectionMetadata {
             vec!["gpt-5.5".to_string(), "gpt-6-luna".to_string()],
         )]));
         Self {
-            display_mode: DisplayMode::default(),
             verbosity: Verbosity::default(),
             cursor: CursorStyle::default(),
             skills: Arc::default(),
