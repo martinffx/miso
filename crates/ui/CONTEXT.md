@@ -76,7 +76,7 @@ The Agent List having the keys, separate from which agent is viewed. Down from a
 _Avoid_: Agent List mode, list selection, focus handoff.
 
 **Agent Row**:
-One line of the Agent List: `❯` when the row is highlighted, else `●` when the agent is the Viewed Agent, else `○`, then the name in the agent's identity color and the columns. A finished Subagent's row says how it ended in place of its activity.
+One line of the Agent List: `❯` when the row is highlighted, else `●` when the agent is the Viewed Agent, else `○`, then the name in the agent's identity color and the columns. A finished Subagent's row says how it ended in place of its activity, and a running one whose call waits out a Provider Pause says why and for how long.
 _Avoid_: Agent Block, Foreground Agent, task list.
 
 **Current Run**:
@@ -238,7 +238,7 @@ Composer keeps focus.
 _Avoid_: Checklist navigation focus.
 
 **Activity Row**:
-The viewport-only line above the Composer that shows generic in-flight assistant activity such as `Working...`, the exceptional state of the last Turn (`interrupted` or an error or success notice such as `error: …` or `Reloaded`), with errors and `interrupted` indented behind an icon in the error colour. A long error wraps, up to five rows and only into rows the Composer, a prompt and the Agent Rows leave, and ends in an ellipsis when it is cut. It hides again after the next submission. Over a Viewed Agent that is a child, it shows that child's working line (elapsed time and output tokens) above the footer.
+The viewport-only line above the Composer that shows generic in-flight assistant activity such as `Working...`, the exceptional state of the last Turn (`interrupted` or an error or success notice such as `error: …` or `Reloaded`), with errors and `interrupted` indented behind an icon in the error colour. A long error wraps, up to five rows and only into rows the Composer, a prompt and the Agent Rows leave, and ends in an ellipsis when it is cut. It hides again after the next submission. Over a Viewed Agent that is a child, it shows that child's working line (elapsed time and output tokens) above the footer. While the call of the Session on screen waits out a Provider Pause, it reads why and for how long instead, a Delegated Result delivery and a child's first call included, unless it says the turn was interrupted or failed.
 _Avoid_: Thought content, status metadata.
 
 **MCP Status Rows**:

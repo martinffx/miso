@@ -113,10 +113,12 @@ pub(crate) fn interrupt_action(
             InterruptSource::Esc => InterruptAction::LeaveView,
         };
     }
+    // A delivery that woke an idle main reads as Idle, yet its call is open.
     let has_active_work = submission_awaits
-        || agent
-            .root()
-            .is_some_and(|session| SessionTurn::of(session).summary.is_active())
+        || agent.root().is_some_and(|session| {
+            let turn = SessionTurn::of(session);
+            turn.summary.is_active() || turn.delivering_results
+        })
         || shown.is_active();
     // While a prompt is on screen Ctrl-C belongs to the prompt or the Composer, so the exit
     // confirmation is not armed here.

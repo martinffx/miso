@@ -38,6 +38,9 @@ pub struct ActivityProps {
     pub phase: usize,
     /// What the working row says beyond the spinner; set only while the spinner shows, like `phase`.
     pub working: Option<Working>,
+    /// What the Provider Pause reads. It takes the row over everything but an interruption or a
+    /// failure.
+    pub wait: Option<String>,
 }
 
 impl ActivityProps {
@@ -59,6 +62,7 @@ impl ActivityProps {
             prompting,
             phase: 0,
             working: None,
+            wait: None,
         };
         if props.spinner_shows() {
             props.phase = phase;
@@ -70,6 +74,19 @@ impl ActivityProps {
     pub fn with_working(mut self, working: Working) -> Self {
         if self.spinner_shows() {
             self.working = Some(working);
+        }
+        self
+    }
+
+    /// These props showing the wait of a Provider Pause, unless the row says why the turn stopped
+    /// or the Agent is gone.
+    pub fn with_wait(mut self, wait: Option<String>) -> Self {
+        let stopped = matches!(self.activity(), Activity::Interrupted | Activity::Error);
+        if wait.is_some() && !stopped && !self.disconnected {
+            // No spinner shows, so its phase and figures must not rebuild the row.
+            self.phase = 0;
+            self.working = None;
+            self.wait = wait;
         }
         self
     }
@@ -93,12 +110,14 @@ impl ActivityProps {
 
     /// Whether the row takes a line of the layout.
     pub fn visible(&self) -> bool {
-        matches!(
-            self.activity(),
-            Activity::Interrupted | Activity::Error | Activity::Notice
-        ) || (!self.disconnected
-            && (self.materializing
-                || matches!(self.activity(), Activity::Awaiting | Activity::Streaming)))
+        self.wait.is_some()
+            || matches!(
+                self.activity(),
+                Activity::Interrupted | Activity::Error | Activity::Notice
+            )
+            || (!self.disconnected
+                && (self.materializing
+                    || matches!(self.activity(), Activity::Awaiting | Activity::Streaming)))
     }
 
     fn spinner_shows(&self) -> bool {
@@ -108,6 +127,9 @@ impl ActivityProps {
     }
 
     pub fn text(&self) -> String {
+        if let Some(wait) = &self.wait {
+            return wait.clone();
+        }
         if !self.disconnected && self.materializing {
             return "Reading files...".into();
         }

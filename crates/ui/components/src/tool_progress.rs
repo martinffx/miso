@@ -184,6 +184,7 @@ mod tests {
                 session: child.clone(),
                 outcome: None,
                 progress: None,
+                wait: None,
             })
             .collect(),
             None,

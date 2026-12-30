@@ -1,6 +1,7 @@
 //! The Agent Rows Component draws the Agent List under the Mode Line: `main`, one line per
 //! running child, and the Viewed Agent, with a cursor on the highlighted row while the list has the keys.
 
+use crate::activity::wait_text;
 use crate::agents::agent_rows;
 use crate::theme;
 use crate::types::UiMsg;
@@ -50,6 +51,7 @@ fn build_rows(
                 session: session.clone(),
                 outcome,
                 progress: run.map(|run| TurnProgress::of(now, session, run)),
+                wait: None,
             })
         })
         .collect()
@@ -107,7 +109,7 @@ impl AgentRows {
         };
         // Figures read whole seconds, so rows rebuild once a second and not on each frame.
         let now_secs = u64::try_from(now.timestamp()).unwrap_or(0);
-        let now = DateTime::from_timestamp(now.timestamp(), 0).unwrap_or(now);
+        let whole = DateTime::from_timestamp(now.timestamp(), 0).unwrap_or(now);
         let agent = self.agent.borrow();
         let state = agent.state();
         // A prompt over the list hides the cursor but not the highlighted row.
@@ -117,20 +119,29 @@ impl AgentRows {
                 current(&agent, ui).keys == Keys::AgentList,
             )
         });
-        let rows = self
+        let mut rows = self
             .rows
             .get(
                 ((children_slice(state), (viewed, cursor)), now_secs),
-                |_| build_rows(state, viewed, cursor, now),
+                |_| build_rows(state, viewed, cursor, whole),
             )
             .clone();
+        // A wait ends partway through a second, so it is read on each frame at the clock as is.
+        for index in 0..rows.len() {
+            let row = &rows[index];
+            if row.outcome.is_none()
+                && let Some(wait) = wait_text(Some(&row.session), now)
+            {
+                rows[index].wait = Some(wait);
+            }
+        }
         // Main's figures, only where its row is drawn. Its turn scan is memoized by its turns.
         let main = if rows.is_empty() {
             None
         } else {
             agent.root().and_then(|root| {
                 let run = self.main_turn.borrow_mut().of(root).current?;
-                Some(TurnProgress::of(now, root, run))
+                Some(TurnProgress::of(whole, root, run))
             })
         };
         AgentRowsProps::new(rows, viewed, main, width, &theme)
@@ -370,6 +381,67 @@ mod tests {
             Arc::ptr_eq(&projection, &again),
             "the child is not reprojected"
         );
+    }
+
+    #[test]
+    fn a_waiting_childs_row_shows_the_wait_and_then_its_latest_activity_again() {
+        use miso_core::provider::types::{ProviderPause, RefusalReason};
+        use miso_core::types::LiveChange;
+        let at = |ms| chrono::DateTime::UNIX_EPOCH + chrono::Duration::milliseconds(ms);
+        let mut fixture = LiveFixture::new();
+        let mut store = fixture.store();
+        store.pin_root();
+        let mut child = child_with_outcome(fixture.live.session(), "general", None);
+        child
+            .turns_mut_for_test()
+            .push(Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::Streaming,
+                chrono::DateTime::UNIX_EPOCH,
+                vec![Item::Response(ResponseItem::for_test("latest words"))],
+            )));
+        let id = child.id();
+        publish_child(&mut fixture, &mut store, child);
+        let ui = Shared::<UiStore>::default();
+        let clock = |ms| {
+            ui.borrow_mut().dispatch(UiAction::Phase {
+                phase: 0,
+                now: at(ms),
+            });
+        };
+        let mut rows = AgentRows::new(Shared::new(store), ui.clone(), Shared::default());
+        let drawn = |rows: &mut AgentRows| {
+            assert_eq!(rows.height_within(80, 10), 2);
+            rows.view_for_test().lines(10).remove(1).to_string()
+        };
+        // Within a second, so the countdown must not read the clock in whole seconds.
+        clock(900);
+        assert!(drawn(&mut rows).contains("latest words"));
+
+        fixture.child_live_change(
+            id,
+            LiveChange::ProviderPause(Some(ProviderPause {
+                reason: RefusalReason::Overloaded,
+                retry_at: at(4_500),
+            })),
+        );
+        {
+            let mut store = rows.agent.borrow_mut();
+            store.drain_inbound();
+            store.pin_root();
+            store.observe_children();
+        }
+
+        let waiting = drawn(&mut rows);
+        assert!(
+            waiting.contains("provider overloaded · retrying in 4s"),
+            "{waiting}"
+        );
+        assert!(!waiting.contains("latest words"), "{waiting}");
+        assert_eq!(drawn(&mut rows), waiting);
+        clock(1_500);
+        assert!(drawn(&mut rows).contains("retrying in 3s"));
+        clock(4_500);
+        assert!(drawn(&mut rows).contains("latest words"));
     }
 
     fn progress(text: &str) -> miso_core::tool::context::ToolProgress {

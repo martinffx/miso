@@ -3,6 +3,7 @@
 use crate::layout::{ACTIVITY_HEIGHT, Measure};
 use crate::theme;
 use crate::types::UiMsg;
+use chrono::{DateTime, Utc};
 use miso_core::types::Session;
 use miso_ui_components::ActivityProps;
 use miso_ui_components::Memo;
@@ -64,6 +65,10 @@ pub fn activity_props(
         tick,
     )
     .with_working(working(ui, agent.borrow().root(), shown.current))
+    .with_wait(wait_text(
+        agent.borrow().root(),
+        ui.borrow().select(|state| state.now),
+    ))
 }
 
 /// Selector: the Activity Row's props for the Viewed Agent `id`: the working line of its own
@@ -103,6 +108,15 @@ fn viewed_activity_props(
         tick,
     )
     .with_working(working(ui, Some(session), own.current))
+    .with_wait(wait_text(
+        Some(session),
+        ui.borrow().select(|state| state.now),
+    ))
+}
+
+/// What the Provider Pause holding the call of `session` reads at `now`, if one does.
+pub(crate) fn wait_text(session: Option<&Session>, now: DateTime<Utc>) -> Option<String> {
+    session?.live().provider_pause()?.text(now)
 }
 
 /// The working row's figures for the Current Run of `session`: its Spinner Verb, and how long it
@@ -282,7 +296,12 @@ impl AppComponent<UiMsg, NoUserEvent> for ActivityRow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use miso_core::provider::types::{ProviderPause, RefusalReason};
+    use miso_core::types::{
+        InterruptCause, LiveChange, RunOutcome, apply_certain_decider, apply_start_assistant_turn,
+    };
     use miso_ui_store::agent::SubmissionSource;
+    use miso_ui_store::test_support::{LiveFixture, child_with_outcome, publish_child};
     use miso_ui_store::turn::TurnAction;
     use miso_ui_store::ui::UiAction;
 
@@ -613,5 +632,141 @@ mod tests {
 
         assert_eq!(drawn(&mut row), "", "a settled Subagent is not reading");
         assert_eq!(row.desired_height(40), 0);
+    }
+
+    fn wait_until(ms: i64) -> LiveChange {
+        LiveChange::ProviderPause(Some(ProviderPause {
+            reason: RefusalReason::RateLimited,
+            retry_at: at(ms),
+        }))
+    }
+
+    fn at(ms: i64) -> chrono::DateTime<chrono::Utc> {
+        chrono::DateTime::UNIX_EPOCH + chrono::Duration::milliseconds(ms)
+    }
+
+    fn clock_at(ui: &Shared<UiStore>, ms: i64) {
+        ui.borrow_mut().dispatch(UiAction::Phase {
+            phase: 0,
+            now: at(ms),
+        });
+    }
+
+    /// A row over the Agent's Session after `change`, with the UI clock at the epoch.
+    fn over_root(change: impl FnOnce(&mut Session)) -> (ActivityRow, Shared<UiStore>, LiveFixture) {
+        let mut fixture = LiveFixture::new();
+        let mut store = fixture.store();
+        fixture.edit(change);
+        store.drain_inbound();
+        store.pin_root();
+        let ui = Shared::new(UiStore::default());
+        let row = ActivityRow::new(Shared::new(store), ui.clone(), Shared::default());
+        (row, ui, fixture)
+    }
+
+    fn publish(row: &ActivityRow, fixture: &mut LiveFixture, change: LiveChange) {
+        fixture.live_change(change);
+        let mut store = row.agent.borrow_mut();
+        store.drain_inbound();
+        store.pin_root();
+    }
+
+    #[test]
+    fn a_wait_counts_down_and_then_gives_the_row_back() {
+        let (mut row, ui, mut fixture) = over_root(|root| {
+            apply_start_assistant_turn(root).unwrap();
+        });
+        let working = drawn(&mut row);
+        publish(&row, &mut fixture, wait_until(12_000));
+
+        assert_eq!(drawn(&mut row), "rate limited · retrying in 12s");
+        assert_eq!(drawn(&mut row), "rate limited · retrying in 12s");
+        assert_eq!(row.desired_height(40), ACTIVITY_HEIGHT);
+        clock_at(&ui, 1_000);
+        assert_eq!(drawn(&mut row), "rate limited · retrying in 11s");
+        clock_at(&ui, 12_000);
+        let after = drawn(&mut row);
+        assert!(after.starts_with(&working), "{after}");
+    }
+
+    /// A root whose finished child's result is on its way to the model, which woke it from idle.
+    fn delivering(root: &mut Session) {
+        let outcome = RunOutcome::Completed {
+            response: "done".into(),
+        };
+        let child = child_with_outcome(root, "general", Some(outcome));
+        assert!(apply_certain_decider(root, |s| s.import_child_result(&child)));
+        apply_certain_decider(root, |s| s.select_child_results());
+    }
+
+    #[test]
+    fn a_delivery_that_woke_an_idle_main_shows_its_wait_and_no_row_after_it() {
+        let (mut row, ui, mut fixture) = over_root(delivering);
+        assert_eq!(drawn(&mut row), "");
+        assert_eq!(row.desired_height(40), 0);
+
+        publish(&row, &mut fixture, wait_until(3_000));
+
+        assert_eq!(drawn(&mut row), "rate limited · retrying in 3s");
+        assert_eq!(row.desired_height(40), ACTIVITY_HEIGHT);
+        clock_at(&ui, 3_000);
+        assert_eq!(drawn(&mut row), "");
+        assert_eq!(row.desired_height(40), 0);
+    }
+
+    #[test]
+    fn a_delivery_that_steered_a_turn_shows_its_wait() {
+        let (mut row, _ui, mut fixture) = over_root(|root| {
+            apply_start_assistant_turn(root).unwrap();
+            apply_certain_decider(root, |s| {
+                s.interrupt_assistant_turn(InterruptCause::Steering)
+            });
+            delivering(root);
+        });
+        publish(&row, &mut fixture, wait_until(3_000));
+
+        assert_eq!(drawn(&mut row), "rate limited · retrying in 3s");
+    }
+
+    #[test]
+    fn a_viewed_subagents_first_call_shows_its_wait() {
+        let mut fixture = LiveFixture::new();
+        let mut store = fixture.store();
+        let child = child_with_outcome(fixture.live.session(), "general", None);
+        let id = child.id();
+        publish_child(&mut fixture, &mut store, child);
+        let ui = Shared::new(UiStore::default());
+        let agent = Shared::new(store);
+        let mut row = ActivityRow::new(agent.clone(), ui.clone(), Shared::default());
+        ui.borrow_mut().dispatch(UiAction::Inspect(Some(id)));
+        assert_eq!(drawn(&mut row), "");
+
+        fixture.child_live_change(id, wait_until(4_000));
+        {
+            let mut store = agent.borrow_mut();
+            store.drain_inbound();
+            store.pin_root();
+            store.observe_children();
+        }
+
+        assert_eq!(drawn(&mut row), "rate limited · retrying in 4s");
+        assert_eq!(row.desired_height(40), ACTIVITY_HEIGHT);
+        ui.borrow_mut().dispatch(UiAction::Inspect(None));
+        assert_eq!(drawn(&mut row), "", "main holds no wait");
+    }
+
+    #[test]
+    fn an_interruption_or_an_error_is_shown_over_a_wait() {
+        for (turn, expected) in [
+            (TurnSummary::Interrupted, "   ■  interrupted"),
+            (TurnSummary::Error("boom".into()), "   ✗  error: boom"),
+        ] {
+            let (mut row, ui, mut fixture) = over_root(delivering);
+            publish(&row, &mut fixture, wait_until(3_000));
+            ui.borrow_mut()
+                .dispatch(UiAction::Turn(TurnAction::Notice(Some(turn))));
+
+            assert_eq!(drawn(&mut row), expected);
+        }
     }
 }
