@@ -394,7 +394,7 @@ async fn always_allow_is_offered_only_with_rules_and_names_them() {
             .iter()
             .find(|o| o.kind == PermissionOptionKind::AllowAlways)
             .map(|o| o.name.clone());
-        // The request has no title of its own: each is keyed by its first block, the command.
+        // Each request is keyed by its first block, the command, which its title repeats.
         seen.push((blocks_of(&asked).remove(0), kinds, label));
     }
     seen.sort_by_key(|(first, _, _)| first.clone());
@@ -436,9 +436,21 @@ async fn the_request_shows_the_whole_command_first_then_miso_facts_then_the_mode
         "a",
         shell_approval(&command, &[], Some("publishing needs the network")),
     )]);
-    let asked = asked_about_one(&mut open).await;
-    // The editor shows the card's own title, sent first.
-    assert_eq!(asked.request.tool_call.fields.title, None);
+    let (updates, asked) = open.editor.asked().await;
+    // The request names the call as its card did, on one line.
+    let card = updates
+        .iter()
+        .find_map(|update| match &update.update {
+            SessionUpdate::ToolCall(call) => Some(call.title.clone()),
+            _ => None,
+        })
+        .expect("the call came first");
+    assert_eq!(
+        asked.request.tool_call.fields.title.as_deref(),
+        Some(card.as_str())
+    );
+    assert!(card.ends_with('…'), "{card}");
+    assert!(!card.contains('\n'), "{card}");
     assert_eq!(
         blocks_of(&asked),
         [
@@ -518,6 +530,11 @@ async fn characters_that_reorder_or_hide_text_are_shown_escaped() {
         })
         .expect("the call came first");
     assert_eq!(card, shown.replace('\t', " "));
+    // The request repeats it, for an editor that was never sent the card.
+    assert_eq!(
+        asked.request.tool_call.fields.title.as_deref(),
+        Some(card.as_str())
+    );
     assert_eq!(asked.request.options[1].name, "Always allow ls \\u{202e}x");
 }
 

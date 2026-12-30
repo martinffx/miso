@@ -8,8 +8,10 @@ use agent_client_protocol::v1::schema::{
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use super::approvals::{await_response, gate, shell_approval};
 use super::follow::subagent;
 use super::harness::{Conn, Daemon, Editor, Script, Seen, Stored, submitted};
+use super::open::start_reply;
 use crate::threads::Threads;
 use miso_client::{
     ChildSnapshot, ClientCall, OpenStart, RpcError, ServerError, SessionEntry, SessionsParams,
@@ -241,6 +243,61 @@ async fn resume_sends_only_new_content_and_the_state_after_it_answers() {
     let (_, lines) = submitted(&session, 0, "from the tui");
     seat.feed(vec![Update::Committed { lines }]);
     assert_eq!(told_next(&mut editor, 1).await, ["user: from the tui"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_session_asks_with_the_call_title_and_sends_no_call_first() {
+    let command = "ls \u{202e}txt.sh\u{200b}\u{7}\ttab\ncargo build";
+    let (session, _) = submitted(&Session::default(), 0, "build it");
+    let mut draft = SessionDraft::new(session);
+    start_reply(&mut draft);
+    let call = gate(&mut draft, "a", shell_approval(command, &[], None));
+    await_response(&mut draft);
+    let session = draft.into_parts().0;
+    let id = asked_with(&session);
+    let stub = stored(&session);
+    let mut editor = Editor::connect(&Threads::new(stub.target())).await;
+
+    editor.resume(&id, cwd().path()).await.unwrap();
+    let (replayed, asked) = editor.asked().await;
+
+    // Nothing of the call is replayed, so the request names it itself: one escaped line.
+    assert!(
+        !replayed
+            .iter()
+            .any(|update| matches!(update.update, SessionUpdate::ToolCall(_))),
+        "{replayed:?}"
+    );
+    assert_eq!(
+        asked.request.tool_call.fields.title.as_deref(),
+        Some("ls \\u{202e}txt.sh\\u{200b}\\u{7} tab cargo build")
+    );
+    assert_eq!(
+        asked.request.tool_call.tool_call_id.to_string(),
+        call.to_string()
+    );
+    assert_eq!(asked.request.session_id, id);
+    let content = asked.request.tool_call.fields.content.as_deref().unwrap();
+    let first = match &content[0] {
+        agent_client_protocol::v1::schema::ToolCallContent::Content(content) => {
+            match &content.content {
+                ContentBlock::Text(text) => text.text.clone(),
+                other => panic!("{other:?}"),
+            }
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        first,
+        "```\nls \\u{202e}txt.sh\\u{200b}\\u{7}\ttab\ncargo build\n```"
+    );
+    let names: Vec<_> = asked
+        .request
+        .options
+        .iter()
+        .map(|option| option.name.as_str())
+        .collect();
+    assert_eq!(names, ["Allow once", "Deny"]);
 }
 
 // ---- opening a Session again
