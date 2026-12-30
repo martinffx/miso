@@ -163,6 +163,8 @@ Known limitations:
 - `/reload` with a changed provider definition forgets its pauses; the next refusal sets one again.
 - A waiting review still reads `reviewing…`, with no countdown.
 - `miso acp` shows nothing while it waits.
+- A message sent during a wait is recorded ahead of the reply it waited for, as is any message sent
+  before a reply begins (miso-gcx3). A wait makes this more likely.
 
 ## Verification
 

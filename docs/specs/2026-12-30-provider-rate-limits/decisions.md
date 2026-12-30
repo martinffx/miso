@@ -37,3 +37,10 @@ Corrections to `plan.json`, approved at Start, then every Unattended Decision of
 - **Answer:** the run does it in tmux against a local server, with temporary config, data and socket paths.
 - **Why:** the same steps and outcomes, observed on the real binary.
 - **Source:** Start
+
+## T3: does a message sent during a wait go behind the reply in the Session?
+
+- **Answer:** no production change. "Goes after the reply" means it is sent after the reply: it is not added to the waiting call. It stays recorded ahead of that reply, as any message sent before a reply begins does today. The T3 test checks when it is sent and does not pin where the reply sits. `miso-gcx3` already tracks the order.
+- **Why:** nothing moves a Ready User Turn when it is selected (`crates/core/src/types/user_turn.rs`), and three tests in `crates/daemon/server/src/wire_tests/closing_message.rs` pin the order for every provider. Changing it would break "queued messages work as now" and "claude-agent is untouched". Both HTTP builders close such a prompt with a user message, so no request is malformed.
+- **Cost:** a wait makes this order more likely, and the model may overlook the second message.
+- **Source:** batch 1
