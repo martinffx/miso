@@ -275,27 +275,31 @@ impl Replicas {
                 context_breakdown,
             } => {
                 self.seen.insert(*session_id);
-                let mut changed = self.unfinished.remove(session_id);
+                let mut changed = false;
                 if let Some(child) = self
                     .children
                     .iter_mut()
                     .find(|child| child.id == *session_id)
                 {
-                    // A late join can replay a later Assignment before this end arrives.
-                    if let Some(details) = context_breakdown
-                        && child.replica.session().delegation().is_some_and(|d| {
-                            d.assignment_number() == child.delegation.assignment_number()
-                        })
-                        && child.replica.session().live().context_breakdown().is_none()
-                    {
-                        let mut session = child.replica.session().clone();
-                        session.live_mut().set_context_breakdown(details.clone());
-                        child.replica = Replica::new(child.replica.seq(), session);
-                        changed = true;
+                    // A snapshot or a catch-up can already hold the next Assignment.
+                    if let Some((number, details)) = context_breakdown {
+                        let listed = child.replica.session();
+                        if listed
+                            .delegation()
+                            .is_none_or(|d| d.assignment_number() != *number)
+                        {
+                            return false;
+                        }
+                        if listed.live().context_breakdown().is_none() {
+                            let mut session = listed.clone();
+                            session.live_mut().set_context_breakdown(details.clone());
+                            child.replica = Replica::new(child.replica.seq(), session);
+                            changed = true;
+                        }
                     }
                     child.outcome = Some(outcome.clone());
                 }
-                changed
+                self.unfinished.remove(session_id) || changed
             }
             LiveChange::Mode(_)
             | LiveChange::Config(_)

@@ -48,11 +48,18 @@ struct SelectorProps {
 
 impl Same for SelectorProps {
     fn same(&self, other: &Self) -> bool {
-        self.children.same(&other.children)
-            && self.selected == other.selected
-            && self.open == other.open
-            && self.theme == other.theme
-            && self.width == other.width
+        let Self {
+            children,
+            selected,
+            open,
+            theme,
+            width,
+        } = self;
+        children.same(&other.children)
+            && *selected == other.selected
+            && *open == other.open
+            && *theme == other.theme
+            && *width == other.width
     }
 }
 

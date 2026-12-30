@@ -4,7 +4,7 @@ use super::*;
 
 /// The lines of a Subagent's log that has worked through two Assignments, `Created` first: usage
 /// of 10 output tokens in the first, the outcome ending it, the next one opening, 7 in it.
-fn two_assignment_lines(child: &Session) -> Vec<LogLine> {
+pub(super) fn two_assignment_lines(child: &Session) -> Vec<LogLine> {
     use miso_core::types::{CallCost, CallUsage, ContextFill};
     let usage = |output| SessionEvent::UsageRecorded {
         model: None,
@@ -32,7 +32,10 @@ fn two_assignment_lines(child: &Session) -> Vec<LogLine> {
     ]
 }
 
-fn restarted_child_is_running_with_every_line_folded_once(world: &World, child: &Session) {
+pub(super) fn restarted_child_is_running_with_every_line_folded_once(
+    world: &World,
+    child: &Session,
+) {
     let store = world.store.borrow();
     let view = self::child(store.state(), child.id()).expect("listed");
     assert_eq!(

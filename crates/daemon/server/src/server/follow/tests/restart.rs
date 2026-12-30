@@ -100,13 +100,13 @@ async fn child_snapshot_only_uses_the_matching_settled_copy() {
 
 #[tokio::test]
 async fn a_delayed_client_only_uses_the_last_replayed_assignments_breakdown() {
-    use miso_client::{Replicas, Snapshot};
+    use miso_client::{ChildSnapshot, Replicas, Snapshot, Work};
     use miso_core::types::RunOutcome;
     let dir = tempfile::tempdir().unwrap();
     let store = store(&dir);
     let root = Session::default();
     let id = root.id();
-    let mut replicas = Replicas::new(Snapshot::of(0, root, vec![]));
+    let mut replicas = Replicas::new(Snapshot::of(0, root.clone(), vec![]));
     let mut child = LiveSession::start_child(store.clone(), child_of(id)).unwrap();
     let child_id = child.session().id();
     let mut assignments = Vec::new();
@@ -127,7 +127,7 @@ async fn a_delayed_client_only_uses_the_last_replayed_assignments_breakdown() {
         let end = LiveChange::ChildEnded {
             session_id: child_id,
             outcome,
-            context_breakdown: child.session().live().context_breakdown().cloned(),
+            context_breakdown: child.session().assignment_breakdown(),
         };
         assignments.push((start, end));
         if label == "openai/first" {
@@ -136,10 +136,62 @@ async fn a_delayed_client_only_uses_the_last_replayed_assignments_breakdown() {
             child.change(|d| d.apply_decider(|s| s.open_assignment()).unwrap());
         }
     }
+    let finished = child.session().clone();
     child.close().await;
 
-    // Both joins read the entire log after the child has finished its second Assignment.
+    // The root saw the first Assignment running, but the child's snapshot already held the
+    // second. The first end is still queued and the second join will replay the same lines.
     let lines = finished_lines(&store, id, child_id).await.unwrap();
+    let snapshot = ChildSnapshot::of(
+        child_id,
+        lines.last().unwrap().seq,
+        finished,
+        Session::default().live(),
+    );
+    let mut attached = Replicas::new(Snapshot::of(0, root, vec![snapshot]));
+    attached
+        .apply(
+            id,
+            Update::Live {
+                after_seq: 0,
+                change: assignments[0].1.clone(),
+            },
+        )
+        .unwrap();
+    let ahead = attached.subagents().next().unwrap();
+    assert!(ahead.session.live().context_breakdown().is_none());
+    for change in [assignments[1].0.clone(), assignments[1].1.clone()] {
+        attached
+            .apply(
+                id,
+                Update::Live {
+                    after_seq: 0,
+                    change,
+                },
+            )
+            .unwrap();
+        attached
+            .apply(
+                child_id,
+                Update::Committed {
+                    lines: lines.clone(),
+                },
+            )
+            .unwrap();
+    }
+    let last = attached.subagents().next().unwrap();
+    assert!(matches!(last.work, Work::Idle(Some(_))));
+    assert_eq!(
+        last.session
+            .live()
+            .context_breakdown()
+            .unwrap()
+            .model
+            .to_string(),
+        "openai/last"
+    );
+
+    // Both joins read the entire log after the child has finished its second Assignment.
     for (number, (start, end)) in assignments.into_iter().enumerate() {
         replicas
             .apply(
@@ -268,7 +320,7 @@ async fn a_child_finished_before_join_matches_its_snapshot_after_lag() {
         draft.emit(LiveChange::ChildEnded {
             session_id: child_id,
             outcome,
-            context_breakdown: finished.live().context_breakdown().cloned(),
+            context_breakdown: finished.assignment_breakdown(),
         });
     });
     for message in read_until(&mut follow, child_ended).await {
