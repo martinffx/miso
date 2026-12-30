@@ -41,7 +41,8 @@ pub(in crate::agent_loop) enum StopPoint {
     /// queued User Turns start the next call. Nothing is restored to the Composer, so the caller
     /// takes this only with a Ready User Turn and none loading or being sent.
     SendQueued,
-    /// The loop is ending. Durable Materializing text is kept for activation recovery.
+    /// The loop was told to end. Durable Materializing text is kept for activation recovery. An
+    /// unattended root close is not a stop.
     Shutdown,
 }
 

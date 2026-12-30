@@ -140,6 +140,11 @@ impl Home {
         writeln!(file, "\n{text}").expect("append to miso.toml");
     }
 
+    /// Miso's config directory, which holds the Session Store.
+    pub(crate) fn config_dir(&self) -> PathBuf {
+        self.config.join("miso")
+    }
+
     /// A directory of this home's own, for the files a test writes.
     pub(crate) fn scratch(&self) -> &Path {
         &self.home

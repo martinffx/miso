@@ -176,11 +176,13 @@ async fn a_root_parked_on_an_approval_with_no_client_stops() {
     drop(client);
 
     eventually("the parked root stops", || f.roots().is_empty()).await;
-    // It recovers by the existing rules on the next open: the call is not run.
+    // The close left the turn open, so the next open is asked again.
     let reopened = f.open_root(OpenStart::Resume { id }).await;
-    let session = snapshot(&reopened).await;
-    assert!(session.awaiting_approvals().is_empty());
-    assert!(session.last_turn_interrupted());
+    let session = until_session(&reopened, |session| {
+        !session.awaiting_approvals().is_empty()
+    })
+    .await;
+    assert!(!session.last_turn_interrupted());
     drop(reopened);
     f.settle().await;
 }

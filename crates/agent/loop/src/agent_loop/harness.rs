@@ -137,6 +137,8 @@ pub(super) struct RootOptions {
     pub(super) skills: Arc<miso_core::skills::SkillCatalog>,
     /// The root's Client Environment.
     pub(super) env: miso_core::project::ClientEnv,
+    /// How the root closes itself unattended, as a daemon root does (default: never).
+    pub(super) close: Option<crate::agent_loop::RootClose>,
 }
 
 impl LoopHarness {
@@ -680,6 +682,7 @@ impl LoopHarness {
                 provider_switch: providers,
                 models,
                 env: options.env,
+                close: options.close,
                 ..LoopWiring::default()
             },
             ..LoopConfig::new(input, provider, runtime, Arc::new(registry))

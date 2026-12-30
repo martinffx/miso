@@ -497,7 +497,8 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
 }
 
 /// The loop itself: serves commands, the provider call, children, rules, the scheduler and config
-/// saves until the command channel closes, a Shutdown arrives or a child has nothing left to do.
+/// saves until the command channel closes, a Shutdown arrives, a root closes unattended or a child
+/// has nothing left to do.
 async fn drive_loop<P: Provider + Send + Sync + 'static>(
     role: &mut LoopRole,
     live: &mut LiveSession,
@@ -603,7 +604,8 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 && !held
                 && close.ready(live, &state.call, command_rx)
             {
-                state.work.stop(live, StopPoint::Shutdown).await?;
+                // Not a stop: nothing is executing, so all that can be open is a turn parked on
+                // the user. It stays open, to be asked again when the Session is next opened.
                 break;
             }
         }
