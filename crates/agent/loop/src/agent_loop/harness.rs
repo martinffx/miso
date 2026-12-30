@@ -23,8 +23,12 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
+mod doubles;
 pub(crate) mod follower;
 pub(super) mod turns;
+pub use doubles::HoldTool;
+#[cfg(test)]
+pub(super) use doubles::{ChannelProvider, CountingProvider};
 use follower::Follower;
 
 const TIMEOUT: Duration = Duration::from_secs(3);
@@ -533,6 +537,37 @@ impl LoopHarness {
         )
     }
 
+    /// `root_resumed` built with `options`.
+    pub(super) fn root_resumed_with_options<P, C>(
+        dir: Arc<tempfile::TempDir>,
+        store: SessionStore,
+        session_id: uuid::Uuid,
+        provider: P,
+        child_provider: Arc<C>,
+        tools: Vec<Arc<dyn Tool>>,
+        options: RootOptions,
+    ) -> Self
+    where
+        P: Provider + Send + Sync + 'static,
+        C: Provider + Send + Sync + 'static,
+    {
+        let runtime =
+            LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(session_id)).unwrap();
+        Self::spawn_root(
+            dir,
+            store,
+            runtime,
+            provider,
+            child_provider,
+            tools,
+            LoopRules::None,
+            CallSettings::on_openai(),
+            None,
+            ModelCatalog::empty(),
+            options,
+        )
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "test harness setup is explicit and a parameter struct adds no clarity"
@@ -859,139 +894,5 @@ impl LoopHarness {
             .await
             .expect("loop did not finish in time")
             .expect("agent loop panicked")
-    }
-}
-
-/// Each `stream()` call hands the test a fresh event channel to drive, so a
-/// test can interleave other setup (corrupting a file, releasing a tool)
-/// between individual provider events within one call.
-#[derive(Clone)]
-pub(super) struct ChannelProvider(
-    pub(super) mpsc::UnboundedSender<mpsc::UnboundedSender<ProviderEvent>>,
-);
-impl Provider for ChannelProvider {
-    async fn stream(
-        &self,
-        _: &miso_core::provider::types::CallScope,
-        _: &miso_core::projection::PromptProjection,
-        _: &CallSettings,
-    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let _ = self.0.send(tx);
-        Box::pin(futures::stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|event| (event, rx))
-        }))
-    }
-}
-
-/// Answers every call with the same text and usage at once, and counts the calls.
-pub(super) struct CountingProvider(pub(super) Arc<AtomicUsize>);
-impl CountingProvider {
-    /// The input tokens each call reports.
-    pub(super) const INPUT: u64 = 100;
-}
-impl Provider for CountingProvider {
-    async fn stream(
-        &self,
-        _: &miso_core::provider::types::CallScope,
-        _: &miso_core::projection::PromptProjection,
-        _: &CallSettings,
-    ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Box::pin(futures::stream::iter([
-            ProviderEvent::TextDelta("answer".into()),
-            ProviderEvent::Usage(ProviderUsage {
-                tokens: TokenCounts {
-                    input: Self::INPUT,
-                    ..TokenCounts::default()
-                },
-                billed: None,
-            }),
-            ProviderEvent::Done {
-                stop_reason: StopReason::EndTurn,
-            },
-        ]))
-    }
-}
-
-/// A tool that blocks until released, notifying distinct signals for "entered"
-/// (permission granted, execution began) and "signalled" (cancellation was
-/// observed while still waiting to be released). It always finishes `Ok`,
-/// cancelled or not, so a cancelled-but-cooperative tool settles as `Completed`
-/// rather than `Interrupted` — matching a real commit-style tool.
-pub struct HoldTool {
-    definition: ToolDefinition,
-    pub entered: Arc<Notify>,
-    pub(super) signalled: Arc<Notify>,
-    pub release: Arc<Notify>,
-    executions: Arc<AtomicUsize>,
-    approval: Option<ApprovalRequest>,
-    output: ToolOutput,
-}
-impl HoldTool {
-    pub fn new(name: &str) -> Self {
-        Self {
-            definition: ToolDefinition {
-                name: name.into(),
-                description: "test".into(),
-                parameters: serde_json::json!({"type":"object"}),
-                eligibility: ToolEligibility::AllModes,
-                scope: ToolScope::AllSessions,
-            },
-            entered: Arc::new(Notify::new()),
-            signalled: Arc::new(Notify::new()),
-            release: Arc::new(Notify::new()),
-            executions: Arc::new(AtomicUsize::new(0)),
-            approval: None,
-            output: "held".into(),
-        }
-    }
-
-    /// Makes the tool approval-gated: `permission()` then blocks (before
-    /// `entered` fires) until the loop has approved the call
-    /// (`Action::ToolApproval`) or a permission rule has.
-    pub(super) fn approval(mut self, approval: ApprovalRequest) -> Self {
-        self.approval = Some(approval);
-        self
-    }
-
-    /// The output returned once released (default: the text `"held"`).
-    pub fn output(mut self, output: impl Into<ToolOutput>) -> Self {
-        self.output = output.into();
-        self
-    }
-
-    /// How many times `execute` has been called. Lets a test assert a retried
-    /// checkpoint replays a captured result instead of re-invoking the tool.
-    pub(super) fn executions(&self) -> usize {
-        self.executions.load(Ordering::SeqCst)
-    }
-}
-#[async_trait::async_trait]
-impl Tool for HoldTool {
-    fn definition(&self) -> &ToolDefinition {
-        &self.definition
-    }
-    async fn execute(
-        &self,
-        args: serde_json::Value,
-        mut context: ToolContext,
-    ) -> Result<ToolOutput, ToolError> {
-        self.executions.fetch_add(1, Ordering::SeqCst);
-        context
-            .permission(GateRequest {
-                approval: self.approval.clone(),
-                ..GateRequest::new(args)
-            })
-            .await?;
-        self.entered.notify_one();
-        tokio::select! {
-            _ = context.cancelled() => {
-                self.signalled.notify_one();
-                self.release.notified().await;
-            }
-            _ = self.release.notified() => {}
-        }
-        Ok(self.output.clone())
     }
 }

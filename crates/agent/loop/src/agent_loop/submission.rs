@@ -108,7 +108,6 @@ pub(super) async fn prepare_activated_session(
     live: &mut LiveSession,
     work: &mut Work,
 ) -> Result<(), AgentError> {
-    let catalog = env.catalog.as_deref();
     work.resync(live.session());
     if let LoopRole::Child(run) = role {
         run.run_start(env, registry, live, work)?;
@@ -116,9 +115,24 @@ pub(super) async fn prepare_activated_session(
     for turn_id in live.session().materializing_user_turn_ids() {
         work.prepare_user_turn(env, registry, live, turn_id, true)?;
     }
-    let Some(turn_id) = live.session().pending_user_turn_id() else {
-        return Ok(());
-    };
+    if let Some(turn_id) = live.session().pending_user_turn_id() {
+        prepare_pending_user_turn(env, registry, live, work, turn_id)?;
+    }
+    // Last, because preparing a turn re-reads the latch.
+    if live.session().continuation().holds() {
+        work.hold();
+    }
+    Ok(())
+}
+
+fn prepare_pending_user_turn(
+    env: &LoopEnv,
+    registry: &ToolRegistry,
+    live: &mut LiveSession,
+    work: &mut Work,
+    turn_id: TurnId,
+) -> Result<(), AgentError> {
+    let catalog = env.catalog.as_deref();
     live.change(|draft| draft.apply_certain_decider(|s| s.reopen_accumulation(turn_id)));
     let prepare = live.session().user_turn(turn_id).is_some_and(|user| {
         user.items()

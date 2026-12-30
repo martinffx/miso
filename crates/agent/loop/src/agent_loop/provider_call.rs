@@ -59,6 +59,7 @@ enum CallPhase {
         registry: Arc<ToolRegistry>,
         limits: ToolLimits,
         continuation_start: bool,
+        earlier_calls: usize,
     },
     /// A provider stream is being consumed; `tools` assembles its tool calls.
     Streaming {
@@ -116,15 +117,11 @@ pub(super) enum AfterEvent {
     DrainThenFail(Option<ProviderError>),
 }
 
-/// A Provider Call: one model request's stream, the tool calls it assembles
-/// and the calls its turn has seen across continuation streams.
+/// A Provider Call: one model request's stream and the tool calls it assembles.
 pub(super) struct ProviderCall {
     phase: CallPhase,
     /// Prices and context windows for the usage each call records.
     models: ModelCatalog,
-    /// Tool calls seen so far in the current turn, carried across the
-    /// continuation streams of a turn to enforce the per-turn call limit.
-    calls_this_turn: usize,
 }
 
 impl ProviderCall {
@@ -132,7 +129,6 @@ impl ProviderCall {
         Self {
             phase: CallPhase::Idle,
             models,
-            calls_this_turn: 0,
         }
     }
 
@@ -149,7 +145,8 @@ impl ProviderCall {
     }
 
     /// Request a stream. Once it opens, `next` reports `Started` and the call consumes
-    /// it.
+    /// it. `continuing` is `None` for a call that begins a turn, and otherwise the number of tool
+    /// calls the open turn already holds, which count against its limit.
     pub(super) fn start(
         &mut self,
         startup: Startup,
@@ -157,7 +154,7 @@ impl ProviderCall {
         registry: Arc<ToolRegistry>,
         tool_names: Vec<String>,
         limits: ToolLimits,
-        continuation_start: bool,
+        continuing: Option<usize>,
     ) {
         debug_assert!(
             matches!(
@@ -172,30 +169,14 @@ impl ProviderCall {
             tool_names,
             registry,
             limits,
-            continuation_start,
+            continuation_start: continuing.is_some(),
+            earlier_calls: continuing.unwrap_or(0),
         };
     }
 
-    /// Begin consuming `stream`. A call that is not a continuation of the turn's previous
-    /// stream starts the turn's call count afresh.
-    fn open(
-        &mut self,
-        stream: EventStream,
-        context: CallContext,
-        registry: Arc<ToolRegistry>,
-        tool_names: Vec<String>,
-        limits: ToolLimits,
-        continuation: bool,
-    ) {
-        if !continuation {
-            self.calls_this_turn = 0;
-        }
-        let tools = ToolCallAssembly::new(registry, tool_names, limits, self.calls_this_turn);
-        self.phase = CallPhase::Streaming {
-            stream,
-            context,
-            tools,
-        };
+    /// Holds calls readmitted after a restart, as if the stream that asked for them had ended.
+    pub(super) fn resume(&mut self, tools: ToolCallAssembly) {
+        self.phase = CallPhase::DrainingTools { tools };
     }
 
     /// The next thing the call yields: its stream opening, then the stream's events. Pends
@@ -214,19 +195,17 @@ impl ProviderCall {
                     registry,
                     limits,
                     continuation_start,
+                    earlier_calls,
                     ..
                 } = std::mem::replace(&mut self.phase, CallPhase::Idle)
                 else {
                     unreachable!("the phase was Starting while its startup was polled");
                 };
-                self.open(
+                self.phase = CallPhase::Streaming {
                     stream,
                     context,
-                    registry,
-                    tool_names,
-                    limits,
-                    continuation_start,
-                );
+                    tools: ToolCallAssembly::new(registry, tool_names, limits, earlier_calls),
+                };
                 CallEvent::Started { continuation_start }
             }
             CallPhase::Streaming { stream, .. } => CallEvent::Event(stream.next().await),
@@ -260,7 +239,7 @@ impl ProviderCall {
 
     /// Apply one event (`None` is the stream ending) to the Session. A
     /// terminal event ends the stream, keeping the assembly for tools still
-    /// settling and remembering how many calls the turn has seen.
+    /// settling.
     pub(super) fn apply_with_plan(
         &mut self,
         live: &mut LiveSession,
@@ -273,10 +252,7 @@ impl ProviderCall {
         let (outcome, ended) = apply_event(live, event, tools, &self.models, context, handle_plan)?;
         if ended {
             self.phase = match std::mem::replace(&mut self.phase, CallPhase::Idle) {
-                CallPhase::Streaming { tools, .. } => {
-                    self.calls_this_turn = tools.calls_seen();
-                    CallPhase::DrainingTools { tools }
-                }
+                CallPhase::Streaming { tools, .. } => CallPhase::DrainingTools { tools },
                 other => other,
             };
         }

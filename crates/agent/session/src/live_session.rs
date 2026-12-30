@@ -825,10 +825,8 @@ fn ensure_root(session: &Session) -> Result<(), LiveSessionError> {
 
 /// The root's own recovery steps, decided onto `draft`.
 fn recover_startup_session(draft: &mut SessionDraft) {
-    draft.apply_certain_decider(|s| s.revert_child_results());
-    draft.apply_certain_decider(|s| s.recover_submitting_user_turns());
-    draft.apply_certain_decider(|s| s.recover_open_tool_response_turns());
-    draft.apply_certain_decider(|s| s.recover_running_user_shell_calls());
+    // First: any step that takes back an unanswered send would hide that it was cut off.
+    draft.apply_certain_decider(Session::recover_cut_off_work);
     draft.apply_certain_decider(|s| s.recover_materializing_user_turns());
 }
 

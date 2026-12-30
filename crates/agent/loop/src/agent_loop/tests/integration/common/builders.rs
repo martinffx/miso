@@ -193,6 +193,21 @@ pub(crate) fn paused_tool_session(
         apply_decider(&mut session, |s| s.start_provider_tool_item(tool_item_id))
             .expect("a prepared provider call can start");
     }
+    if tool_status == ToolItemStatus::Completed {
+        // A second open call keeps the turn paused: with every call settled it would continue.
+        // Prepared, so that the loop does not take it for one a restart cut off.
+        let other = apply_decider(&mut session, |s| {
+            s.append_provider_tool_call("fc_other", "call_other", "approval", "And this?")
+        })
+        .expect("streaming assistant turn should accept tool items");
+        apply_decider(&mut session, |s| {
+            s.prepare_provider_tool(
+                other,
+                miso_core::tool::GateRequest::new(serde_json::json!({})),
+            )
+        })
+        .expect("a pending provider call can be prepared");
+    }
     let _ = apply_certain_decider(&mut session, |s| s.await_tool_response());
     if tool_status == ToolItemStatus::Completed {
         apply_decider(&mut session, |s| {

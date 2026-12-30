@@ -45,7 +45,7 @@ async fn streaming_call(allowed_tool_names: Vec<String>) -> ProviderCall {
         registry,
         allowed_tool_names,
         ToolLimits::default(),
-        false,
+        None,
     );
     call.next().await;
     call
@@ -118,6 +118,7 @@ mod publishing;
 mod reference_materialization;
 mod refusals;
 mod request_replies;
+mod resume;
 mod shell_protocol_errors;
 mod shell_stream_failure;
 mod skills_and_settlement;

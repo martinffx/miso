@@ -1,6 +1,6 @@
 use miso_core::config::ToolLimits;
-use miso_core::types::ItemId;
 use miso_core::types::event::SessionDraft;
+use miso_core::types::{ItemId, ToolItem};
 use miso_tools::{ToolInvocation, ToolRegistry};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -61,9 +61,6 @@ impl ToolCallAssembly {
     #[cfg(test)]
     pub(super) fn item_id(&self, provider_item_id: &str) -> Option<ItemId> {
         self.item_ids.get(provider_item_id).copied()
-    }
-    pub(super) fn calls_seen(&self) -> usize {
-        self.calls_seen
     }
     pub(super) fn overflowed(&self) -> bool {
         self.overflowed
@@ -190,6 +187,36 @@ impl ToolCallAssembly {
             .map_err(|_| {
                 format!("provider protocol error: invalid tool arguments completion '{item_id}'")
             })?;
+        self.check(draft, item_id, id, &arguments)
+    }
+    /// Takes over a call an earlier run of the loop assembled and left open: it goes through the
+    /// checks of a completed call again. It already counts in `calls_seen`.
+    pub(super) fn readmit(
+        &mut self,
+        draft: &mut SessionDraft,
+        call: &ToolItem,
+    ) -> Result<(), String> {
+        let Some(item_id) = call.provider_item_id() else {
+            return Ok(());
+        };
+        let id = call.id();
+        if call.name() == "plan" && self.allowed_tool_names.contains(call.name()) {
+            self.plans.push_back((item_id.into(), id));
+        }
+        self.sequences.insert(item_id.into(), self.item_ids.len());
+        self.item_ids.insert(item_id.into(), id);
+        self.call_ids.insert(call.call_id().into(), id);
+        self.completed.insert(item_id.into());
+        self.check(draft, item_id, id, call.input())
+    }
+    /// Settles a call that cannot run, records a question, or readies the call for the scheduler.
+    fn check(
+        &mut self,
+        draft: &mut SessionDraft,
+        item_id: &str,
+        id: ItemId,
+        arguments: &str,
+    ) -> Result<(), String> {
         let name = draft
             .session()
             .provider_tool_item(id)
@@ -212,7 +239,7 @@ impl ToolCallAssembly {
             // answer, an invalid one fails the call.
             // A call that cannot be recorded would never be offered or scheduled and would hang
             // the turn, so the failure is a protocol error rather than silence.
-            let recorded = match miso_core::question::parse_request(&arguments) {
+            let recorded = match miso_core::question::parse_request(arguments) {
                 Ok(_) => draft.apply_decider(|s| s.ask_provider_question(id)),
                 Err(error) => draft.apply_decider(|s| {
                     s.settle_provider_tool(
@@ -226,7 +253,7 @@ impl ToolCallAssembly {
             })?;
             return Ok(());
         }
-        let result = serde_json::from_str(&arguments)
+        let result = serde_json::from_str(arguments)
             .map_err(|_| {
                 miso_core::tool::ToolError::failure("invalid_arguments", "invalid tool arguments")
             })

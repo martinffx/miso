@@ -554,7 +554,7 @@ fn answer_script() -> StreamScript {
 }
 
 #[tokio::test]
-async fn resuming_from_a_copy_of_the_store_taken_mid_run_interrupts_in_flight_work() {
+async fn resuming_from_a_copy_of_the_store_taken_mid_run_continues_the_turn() {
     let workspace = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
@@ -627,7 +627,7 @@ async fn resuming_from_a_copy_of_the_store_taken_mid_run_interrupts_in_flight_wo
     );
     assert_eq!(
         assistant_turn_status(&resumed.turns()[3]),
-        Some(TurnStatus::Interrupted)
+        Some(TurnStatus::AwaitingToolResponse)
     );
 }
 

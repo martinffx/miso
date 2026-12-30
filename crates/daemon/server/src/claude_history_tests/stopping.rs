@@ -311,21 +311,20 @@ async fn an_errored_turn_then_try_again() {
 }
 
 #[tokio::test]
-async fn a_recovered_turn_names_what_was_running() {
+async fn a_recovered_turn_continues_and_names_what_was_running() {
     let mut chat = Chat::start();
     chat.submit("do the long thing");
     chat.call().await;
     run(&mut chat, "toolu_1").await;
     let mut chat = chat.crash_and_resume().await;
 
-    let (text, _) = replay(&project(&chat.idle().await));
+    let text = chat.call().await.rebuilt();
     let (history, new) = split(&text);
     assert_eq!(new, CONTINUE);
-    assert_stopped_the_command(history);
+    assert!(history.contains("sleep 30"), "{history}");
+    assert!(history.contains("may have partially run"), "{history}");
+    chat.reply("done").await;
+    chat.idle().await;
 
-    let text = chat.exchange("continue", "done").await.rebuilt();
-    let (history, new) = split(&text);
-    assert_eq!(new, "continue");
-    assert_eq!(tagged(history, "user"), ["do the long thing"]);
-    assert_stopped_the_command(history);
+    assert_eq!(chat.exchange("go on", "done").await.sent(), "go on");
 }
