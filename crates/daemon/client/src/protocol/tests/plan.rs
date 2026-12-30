@@ -1,5 +1,5 @@
 use super::*;
-use miso_core::types::{BuildContext, PlanDecision};
+use miso_core::types::{ApprovalNote, BuildContext, PlanDecision};
 
 fn decide(decision: PlanDecision) -> ClientMessage {
     message(ClientCall::Request(RequestParams {
@@ -17,14 +17,14 @@ fn plan_decisions_round_trip() {
     for decision in [
         PlanDecision::Dismiss,
         PlanDecision::Refresh,
-        PlanDecision::Revise("edit".into()),
+        PlanDecision::Revise(ApprovalNote::parse("edit").unwrap()),
         PlanDecision::Approve {
             context: BuildContext::Keep,
             note: None,
         },
         PlanDecision::Approve {
             context: BuildContext::Clear,
-            note: Some("small steps".into()),
+            note: Some(ApprovalNote::parse("small steps").unwrap()),
         },
     ] {
         let call = decide(decision);
@@ -46,5 +46,22 @@ async fn an_old_plan_decision_is_invalid_params() {
         let fault = fault_for(line.clone()).await;
         assert!(matches!(fault.error, RpcError::InvalidParams(_)), "{line}");
         assert!(fault.id.is_some(), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn blank_or_over_long_decision_text_is_invalid_params() {
+    let long = "a".repeat(miso_core::input_limits::MAX_USER_INPUT_CHARS + 1);
+    for text in ["", " \n\t", long.as_str()] {
+        for refused in [
+            json!({"Revise": text}),
+            json!({"Approve": {"context": "Keep", "note": text}}),
+        ] {
+            let mut line = wire(&decide(PlanDecision::Dismiss));
+            line["params"]["action"]["PlanDecision"]["decision"] = refused;
+            let fault = fault_for(line).await;
+            assert!(matches!(fault.error, RpcError::InvalidParams(_)));
+            assert!(fault.id.is_some());
+        }
     }
 }

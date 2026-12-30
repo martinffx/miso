@@ -14,12 +14,12 @@ fn plan_decisions_keep_a_plain_wire_form() {
         (
             PlanDecision::Approve {
                 context: BuildContext::Clear,
-                note: Some("small steps".into()),
+                note: Some(note("small steps")),
             },
             json!({"Approve": {"context": "Clear", "note": "small steps"}}),
         ),
         (
-            PlanDecision::Revise("split".into()),
+            PlanDecision::Revise(note("split")),
             json!({"Revise": "split"}),
         ),
         (PlanDecision::Refresh, json!("Refresh")),
@@ -33,29 +33,48 @@ fn plan_decisions_keep_a_plain_wire_form() {
     }
 }
 
+fn note(text: &str) -> ApprovalNote {
+    ApprovalNote::parse(text).unwrap()
+}
+
+fn plan(note: Option<ApprovalNote>) -> ApprovedPlan {
+    ApprovedPlan {
+        path: "/p.md".into(),
+        markdown: "# Plan".into(),
+        note,
+    }
+}
+
 #[test]
-fn a_blank_note_is_no_note_and_is_not_stored() {
-    for blank in [None, Some(String::new()), Some(" \n\t".into())] {
-        let plan = ApprovedPlan::new("/p.md".into(), "# Plan".into(), blank);
-        assert_eq!(plan.note, None);
+fn a_stored_note_that_does_not_parse_loads_as_no_note() {
+    let long = "a".repeat(crate::input_limits::MAX_USER_INPUT_CHARS + 1);
+    for stored in [None, Some(""), Some(" \n\t"), Some(long.as_str())] {
+        let mut line = json!({"path": "/p.md", "markdown": "# Plan"});
+        if let Some(stored) = stored {
+            line["note"] = stored.into();
+        }
         assert_eq!(
-            serde_json::to_value(&plan).unwrap(),
-            json!({"path": "/p.md", "markdown": "# Plan"})
-        );
-        assert_eq!(
-            plan.instruction(),
-            "Implement the approved plan at /p.md. The approved Markdown follows.\n\n# Plan"
+            serde_json::from_value::<ApprovedPlan>(line).unwrap(),
+            plan(None)
         );
     }
 }
 
 #[test]
-fn the_note_follows_the_plan_under_its_own_heading() {
-    let plan = ApprovedPlan::new(
-        "/p.md".into(),
-        "# Plan".into(),
-        Some(" small steps\n".into()),
+fn a_plan_without_a_note_stores_and_says_none() {
+    assert_eq!(
+        serde_json::to_value(plan(None)).unwrap(),
+        json!({"path": "/p.md", "markdown": "# Plan"})
     );
+    assert_eq!(
+        plan(None).instruction(),
+        "Implement the approved plan at /p.md. The approved Markdown follows.\n\n# Plan"
+    );
+}
+
+#[test]
+fn the_note_follows_the_plan_under_its_own_heading() {
+    let plan = plan(Some(note(" small steps\n")));
     assert_eq!(
         plan.instruction(),
         "Implement the approved plan at /p.md. The approved Markdown follows.\n\n# Plan\n\n\
@@ -67,7 +86,7 @@ fn the_note_follows_the_plan_under_its_own_heading() {
 
 #[test]
 fn a_tool_output_carries_the_instruction_as_text_and_the_plan_for_display() {
-    let plan = ApprovedPlan::new("/p.md".into(), "# Plan".into(), None);
+    let plan = plan(None);
     let output = plan.clone().into_output();
     assert_eq!(output.text, plan.instruction());
     assert_eq!(ApprovedPlan::from_output(&output), Some(plan));

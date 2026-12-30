@@ -11,6 +11,7 @@ async fn run_in(
     store: &SessionStore,
     mode: StartupSessionMode,
     dir: &tempfile::TempDir,
+    home: &std::path::Path,
     actions: &[&str],
 ) -> Session {
     let (live, _) = start_runtime(store.clone(), mode);
@@ -35,7 +36,7 @@ async fn run_in(
         dir.path().to_owned(),
         ToolLimits::default(),
     );
-    config.wiring.env = miso_core::project::ClientEnv::from_vars([("HOME", dir.path())]);
+    config.wiring.env = miso_core::project::ClientEnv::from_vars([("HOME", home)]);
 
     config.prompt_modes = mode_registry();
     config.mode_id = mode_id.into();
@@ -59,7 +60,7 @@ async fn run(
     dir: &tempfile::TempDir,
     actions: &[&str],
 ) -> Session {
-    run_in("plan", store, mode, dir, actions).await
+    run_in("plan", store, mode, dir, dir.path(), actions).await
 }
 
 fn store_in(dir: &tempfile::TempDir) -> SessionStore {
@@ -142,6 +143,7 @@ async fn plan_drafts_keep_one_file_across_writes_edits_resume_and_reentry() {
         &store,
         StartupSessionMode::Resume(id),
         &dir,
+        dir.path(),
         &[r#"{"action":"enter"}"#, READ],
     )
     .await;
@@ -222,4 +224,22 @@ async fn plan_calls_on_a_linked_draft_fail_and_create_nothing() {
         assert_eq!(draft_count(&path), 1);
         assert_eq!(fs::read_to_string(&target).unwrap(), "first");
     }
+}
+
+#[tokio::test]
+async fn plan_write_without_a_home_directory_names_a_next_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store_in(&dir);
+    let session = run_in(
+        "plan",
+        &store,
+        StartupSessionMode::New,
+        &dir,
+        &dir.path().join("no-home"),
+        &[WRITE],
+    )
+    .await;
+    let (statuses, outputs) = results(&session);
+    assert_eq!(statuses, [ToolItemStatus::Failed]);
+    assert!(outputs[0].contains("HOME set"), "{}", outputs[0]);
 }

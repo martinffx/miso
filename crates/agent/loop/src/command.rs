@@ -28,7 +28,7 @@ pub enum Command {
         review_id: Uuid,
         reply: ReplySender,
         destination: tokio::sync::mpsc::Sender<(String, ReplySender)>,
-        note: Option<String>,
+        note: Option<miso_core::types::ApprovalNote>,
     },
     /// A verified literal instruction for a staged, empty root.
     StartPlan {

@@ -132,10 +132,14 @@ The Code prompt tells the model to call `enter` when the user asked for a plan. 
 
 1. The rendered plan, with a one-column gutter for change marks.
 2. A dashed and a solid rule.
-3. `Would you like to proceed?` and the three choices. Typed text replaces the Revise label and wraps.
+3. `Would you like to proceed?` and the three choices. Typed text replaces the Revise label and wraps. While text is typed, both Approve rows also end in `· with this feedback`, which wraps and is never cut.
 4. `shift+tab to approve with this feedback`.
 5. The lines hidden above and below, such as `↑ 9 · ↓ 13 more lines`.
 6. `ctrl+g to edit in <editor> · <path> · esc to cancel`. In a narrow terminal the path shortens to the file name, then moves to its own row.
+
+The typed text has the 32,000-character input limit. A keystroke or paste that would pass it is refused whole and the review shows the limit message, so text is never cut. The text stays until its decision is accepted.
+
+Enter on either Approve choice sends the typed text as the approval's note, in the context that choice names. Blank text sends no note. While an Approve choice is highlighted, `1` and `2` act as Enter on that choice, and `3` highlights Revise without sending. While Revise is highlighted, every digit is text and ↑/↓ move to another choice. Shift+Tab always keeps the context, whichever choice is highlighted.
 
 The layout gives a Plan Review the whole frame, with every other band at zero rows. The Transcript keeps its scroll position. In a terminal too short for everything, the choices win and the plan keeps at least one row. The existing one-second held-key delay (`HELD_KEY_DWELL`) covers Enter, digits and Shift+Tab.
 
@@ -184,16 +188,17 @@ The Plan prompt describes writing once, editing in place and requesting approval
 ## Session data and protocol
 
 ```rust
-struct ApprovedPlan { path: String, markdown: String, note: Option<String> }
+struct ApprovedPlan { path: String, markdown: String, note: Option<ApprovalNote> }
 
 enum PlanDecision {
-    Approve { context: BuildContext, note: Option<String> }, // Keep | Clear
-    Revise(String),
+    Approve { context: BuildContext, note: Option<ApprovalNote> }, // Keep | Clear
+    Revise(ApprovalNote),
     Refresh,
     Dismiss,
 }
 ```
 
+- **User text:** the note and the Revise text are the existing `ApprovalNote`: trimmed, not blank and at most 32,000 characters. The View parses it before sending, and decoding a request parses it again. A request with blank or longer text is refused as invalid params and changes nothing. A stored `ApprovedPlan` whose note doesn't parse loads without the note.
 - **Build here:** the settled tool result carries the instruction as text for the model and `ApprovedPlan` as its display data, as `FileDiff` does for edits.
 - **Clean context:** the first user message has the instruction as its text and an optional `ApprovedPlan` for display. The field defaults to none.
 - **Instruction text:** the current sentence, the approved Markdown, then the note under its own heading if there is one.

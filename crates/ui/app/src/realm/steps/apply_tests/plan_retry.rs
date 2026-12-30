@@ -1,6 +1,7 @@
 use super::*;
 use miso_core::types::{
-    BuildContext, PlanDecision, PlanReview, apply_certain_decider, apply_start_assistant_turn,
+    ApprovalNote, BuildContext, PlanDecision, PlanReview, apply_certain_decider,
+    apply_start_assistant_turn,
 };
 
 fn approve(context: BuildContext) -> PlanDecision {
@@ -43,10 +44,10 @@ fn failed_handoff() -> Rig {
 }
 
 #[test]
-fn plan_retry_clears_only_the_failed_review_notice() {
+fn plan_retry_clears_a_review_notice_and_no_other() {
     for decision in [
         approve(BuildContext::Keep),
-        PlanDecision::Revise("revise".into()),
+        PlanDecision::Revise(ApprovalNote::parse("revise").unwrap()),
     ] {
         let mut rig = failed_handoff();
         let key = rig.agent.borrow().shown_plan_review().unwrap().0;
@@ -69,4 +70,24 @@ fn plan_retry_clears_only_the_failed_review_notice() {
     rig.answer(accepted_without_outcome());
     rig.observe();
     assert_eq!(rig.notice().as_deref(), Some("other"));
+}
+
+#[test]
+fn accepting_a_replacement_review_clears_the_notice_of_the_one_it_replaced() {
+    let mut rig = failed_handoff();
+    rig.publish(|s| {
+        let mut review = s.plan_review().unwrap().clone();
+        review.review_id = Uuid::new_v4();
+        apply_decider(s, |s| s.request_plan_review(review)).unwrap();
+    });
+    assert_eq!(rig.notice().as_deref(), Some("startup failed"));
+
+    let key = rig.agent.borrow().shown_plan_review().unwrap().0;
+    rig.agent
+        .borrow_mut()
+        .decide_plan(key, approve(BuildContext::Keep));
+    rig.sent.try_recv().unwrap();
+    rig.answer(accepted_without_outcome());
+    rig.observe();
+    assert_eq!(rig.notice(), None);
 }

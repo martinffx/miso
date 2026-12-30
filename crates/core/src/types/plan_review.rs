@@ -1,4 +1,4 @@
-use super::ItemId;
+use super::{ApprovalNote, ItemId};
 use crate::tool::ToolOutput;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -23,10 +23,10 @@ pub enum BuildContext {
 pub enum PlanDecision {
     Approve {
         context: BuildContext,
-        note: Option<String>,
+        note: Option<ApprovalNote>,
     },
     /// Change the draft as the text says and keep planning.
-    Revise(String),
+    Revise(ApprovalNote),
     /// Show the file as it is now.
     Refresh,
     Dismiss,
@@ -56,23 +56,28 @@ pub struct ApprovedPlan {
     pub path: String,
     pub markdown: String,
     /// The user's remark on the approval. It is never written to the file.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "stored_note_or_none"
+    )]
+    pub note: Option<ApprovalNote>,
+}
+
+/// A stored note that no longer parses is dropped, so its Session Log stays readable.
+fn stored_note_or_none<'de, D>(deserializer: D) -> Result<Option<ApprovalNote>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let Some(raw) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    Ok(ApprovalNote::parse(&raw)
+        .inspect_err(|error| tracing::warn!(%error, "ignoring an unreadable stored note"))
+        .ok())
 }
 
 impl ApprovedPlan {
-    /// A blank `note` is no note.
-    pub fn new(path: String, markdown: String, note: Option<String>) -> Self {
-        let note = note
-            .map(|note| note.trim().to_owned())
-            .filter(|note| !note.is_empty());
-        Self {
-            path,
-            markdown,
-            note,
-        }
-    }
-
     /// What the model is told to build.
     pub fn instruction(&self) -> String {
         let mut text = format!(
@@ -81,7 +86,7 @@ impl ApprovedPlan {
         );
         if let Some(note) = &self.note {
             text.push_str("\n\n## Note from the user\n\n");
-            text.push_str(note);
+            text.push_str(note.as_str());
         }
         text
     }

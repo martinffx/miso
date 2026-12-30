@@ -193,8 +193,8 @@ pub(super) fn observe(
     composer: &Shared<ComposerStore>,
 ) -> Observed {
     let settled = agent.borrow_mut().drain_replies();
-    for &id in &settled.accepted_reviews {
-        dispatch_turn(ui, TurnAction::ReviewAccepted(id));
+    if settled.review_accepted {
+        dispatch_turn(ui, TurnAction::ReviewAccepted);
     }
     agent.borrow_mut().pin_root();
     // A refused Cancel leaves its turn running, so the hold it set has nothing to wait for.
@@ -576,14 +576,8 @@ fn apply_prompt_failures(
     agent.borrow_mut().reopen_prompts(failures);
     for failure in failures {
         match failure {
-            PromptFailure::PlanReview { review_id, reason } => {
-                dispatch_turn(
-                    ui,
-                    TurnAction::ReviewFailed {
-                        review_id: *review_id,
-                        reason: reason.clone(),
-                    },
-                );
+            PromptFailure::PlanReview { reason, .. } => {
+                dispatch_turn(ui, TurnAction::ReviewFailed(reason.clone()));
                 write_turn(agent, ui, TurnSummary::Error(reason.clone()));
             }
             PromptFailure::Decision { reason, .. } => {

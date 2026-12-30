@@ -1,7 +1,7 @@
 use super::prompt::{BodyLine, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState};
 use crate::layout::Measure;
 use crate::types::UiMsg;
-use miso_core::types::{BuildContext, PlanDecision};
+use miso_core::types::{ApprovalNote, BuildContext, NoteError, PlanDecision};
 use miso_ui_store::agent::{ItemState, ReviewKey};
 use miso_ui_store::ui::{active_theme, keymap};
 use miso_ui_store::{AgentStore, Shared, UiStore};
@@ -137,16 +137,18 @@ impl PlanReviewView {
             Some(PanelOutcome::Commit { key, option, note }) => match option {
                 0 => approve(BuildContext::Keep),
                 1 => approve(BuildContext::Clear),
-                2 if !self.panel.is_editing() || note.trim().is_empty() => {
-                    let error = self
-                        .panel
-                        .is_editing()
-                        .then(|| "Enter feedback before sending.".into());
-                    self.panel.set_editor(Some("Feedback".into()), error);
-                    self.panel.open_editor(key, option, note);
-                    return;
-                }
-                2 => PlanDecision::Revise(note.trim().to_owned()),
+                2 => match self.panel.is_editing().then(|| ApprovalNote::parse(&note)) {
+                    Some(Ok(feedback)) => PlanDecision::Revise(feedback),
+                    refused => {
+                        let error = refused.and_then(Result::err).map(|error| match error {
+                            NoteError::Empty => "Enter feedback before sending.".into(),
+                            NoteError::TooLong => error.to_string(),
+                        });
+                        self.panel.set_editor(Some("Feedback".into()), error);
+                        self.panel.open_editor(key, option, note);
+                        return;
+                    }
+                },
                 _ => return,
             },
             None => return,

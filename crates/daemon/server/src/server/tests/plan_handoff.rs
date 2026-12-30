@@ -1,5 +1,5 @@
 use super::*;
-use miso_core::types::{BuildContext, PlanDecision};
+use miso_core::types::{ApprovalNote, BuildContext, PlanDecision};
 
 async fn terminal(f: &Fixture, start: OpenStart) -> (Client, Uuid) {
     let mut c = f.connect();
@@ -39,7 +39,7 @@ async fn plan_handoff_moves_only_the_winner_and_replays_its_reply() {
         review_id,
         decision: PlanDecision::Approve {
             context: BuildContext::Clear,
-            note: Some("small steps".into()),
+            note: Some(ApprovalNote::parse("small steps").unwrap()),
         },
     };
     let markdown = format!("/clear\n@missing.rs\n{}", "x".repeat(33_000));
@@ -212,6 +212,50 @@ async fn plan_handoff_failed_start_keeps_the_only_terminal_and_allows_retry() {
         Reply::Rejected { .. }
     ));
     drop(destination);
+    client.leave().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blank_revise_leaves_the_review_waiting() {
+    let f = Fixture::new(Script::Plan { fail_build: false }).await;
+    let (mut client, id) = terminal(&f, OpenStart::New).await;
+    client.submit(id, "plan this").await;
+    let original = f.probe(id).await;
+    let shown = until_session(&original, |s| s.plan_review().is_some()).await;
+    let review = shown.plan_review().unwrap();
+    let asked = f.model.received_requests().await.unwrap().len();
+    let action = |decision| Action::PlanDecision {
+        session_id: id,
+        review_id: review.review_id,
+        decision,
+    };
+
+    // No Client can build a blank Revise, so the line is written by hand.
+    let request = Uuid::new_v4();
+    let mut line = serde_json::to_value(ClientMessage {
+        id: request,
+        call: ClientCall::Request(RequestParams {
+            session_id: id,
+            action: action(PlanDecision::Dismiss),
+        }),
+    })
+    .unwrap();
+    line["params"]["action"]["PlanDecision"]["decision"] = json!({"Revise": " \n "});
+    client.writer.send(&line).await.unwrap();
+    let (answered, outcome) = client.recv().await;
+    assert_eq!(answered, Some(request));
+    assert!(
+        matches!(outcome, Err(RpcError::InvalidParams(_))),
+        "{outcome:?}"
+    );
+    let waiting = crate::test_support::snapshot(&original).await;
+    assert_eq!(waiting.plan_review(), Some(review));
+    assert_eq!(f.model.received_requests().await.unwrap().len(), asked);
+
+    let reply = client.request(id, action(PlanDecision::Dismiss)).await;
+    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    drop(original);
     client.leave().await;
     f.settle().await;
 }
