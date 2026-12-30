@@ -115,7 +115,7 @@ Corrections to `plan.json`, approved at Start, then every Unattended Decision of
 
 ## US-3: what Esc does during a wait
 
-- **Answer:** the text is corrected, the code is not. Original: "Esc or Ctrl-C ends the wait at once and restores unsent messages". Now: that holds on main; in a Subagent's view Ctrl-C ends the wait and Esc returns to main; in a continuation the queued messages are sent.
+- **Answer:** the text is corrected, the code is not. Original: "Esc or Ctrl-C ends the wait at once and restores unsent messages". Now: that holds on main before the turn has any reply; in a Subagent's view Ctrl-C ends the wait and Esc returns to main; in a continuation the queued messages are sent; Ctrl-C clears a draft first.
 - **Why:** these are the existing rules for Esc and Cancel, which this change keeps (`interrupt.rs`, `work.rs`).
 - **Source:** Finish, follow-up pass (F19, F20)
 

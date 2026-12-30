@@ -58,10 +58,11 @@ of them learns, so that they do not each hit the limit.
 stop it.
 - While a call waits, the Activity Row, or the Subagent's row, reads
   `rate limited · retrying in 12s`, or `provider overloaded · retrying in 4s` for a 503 or 529.
-- On main, Esc or Ctrl-C ends the wait at once and restores unsent messages, as a Cancel does today.
-  In a Subagent's view, Ctrl-C ends it and Esc returns to main. A root's Cancel while the unanswered
-  call delivers Delegated Results also restores queued messages, keeps each result to be delivered
-  and sends nothing until the user's next input.
+- On main, Esc, or Ctrl-C once the draft is empty, ends the wait at once; before the turn has any
+  reply it restores unsent messages, as a Cancel does today. In a Subagent's view, Ctrl-C once the
+  draft is empty ends it and Esc returns to main. A root's Cancel while the unanswered call delivers
+  Delegated Results also restores queued messages, keeps each result to be delivered and sends
+  nothing until the user's next input.
 - A Client that attaches during the wait sees it.
 - `miso -p` prints the same line to stderr once per wait, for main and for each Subagent; a pause
   that grows longer is a new wait. Stdout holds only the answer.

@@ -82,7 +82,7 @@ async fn a_decisions_error_escalates_with_the_error() {
 }
 
 #[tokio::test]
-async fn a_refusal_escalates() {
+async fn a_declined_answer_escalates() {
     let provider = decisions_provider(vec![Ok(DecisionAnswers(BTreeMap::from([(
         "ruling".to_string(),
         Answer::Declined,
