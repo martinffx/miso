@@ -158,6 +158,10 @@ _Avoid_: Response stream when the durable record matters.
 Why an Assistant Turn ended Interrupted, recorded with it: `UserStop` (the user cancelled; a Session Log from before causes were recorded reads as this), `Steering` (a queued User Turn ended it, at a tool boundary or by Send Now, or a Delegated Result ended it at a tool boundary), `ProviderFailure` (the Provider Call failed after acceptance, or its response overflowed the tool call limit) or `Restart` (the Daemon stopped or restarted, or closed the root on `/clear`, with the turn open). Every cause but `ProviderFailure` is projected to the model as cut-off work, with the calls that may have run in part; a `ProviderFailure` projects as what the turn said and did, since the user stopped nothing.
 _Avoid_: Interrupt reason, stop reason (a Provider's), interrupt status.
 
+**Continuation**:
+Whether a Session's work may continue after a stop of Miso cuts it off: allowed, counting the cut-offs in a row without progress, or stopped, because the user stopped the work or it was cut off five times in a row. Progress is a finished Assistant Turn, a new User Turn or a new Assignment. Sending a message lifts a stop.
+_Avoid_: Resume (opening a Session), retry, Assistant Continuation (one turn taking up its tool results).
+
 **Assistant Item**:
 One durable assistant-authored unit inside an Assistant Turn.
 _Avoid_: User item, raw event.

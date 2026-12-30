@@ -199,3 +199,658 @@ fn only_selecting_a_user_turn_lifts_a_stop() {
     assert_eq!(run.live.continuation(), FRESH);
     run.assert_replays_to_live();
 }
+
+const FIFTH: Continuation = Continuation::Allowed { cut_offs: 4 };
+
+fn cut_offs(cut_offs: u32) -> Continuation {
+    Continuation::Allowed { cut_offs }
+}
+
+impl Run {
+    /// The Session as a new process loads it: nothing of an answer that no tool call logged.
+    fn restart(&mut self) {
+        let mut loaded = Session::default();
+        for event in &self.log {
+            loaded = loaded.fold(event).unwrap();
+        }
+        loaded.validate_folded().unwrap();
+        self.live = loaded;
+    }
+
+    fn recover(&mut self) -> Vec<SessionEvent> {
+        self.restart();
+        let events = self.live.recover_cut_off_work().events().to_vec();
+        self.step(|s| Ok::<_, ()>(s.recover_cut_off_work()));
+        self.live.validate_folded().unwrap();
+        self.assert_replays_to_live();
+        events
+    }
+
+    /// A sent prompt, its call not answered yet.
+    fn send(&mut self) -> TurnId {
+        let id = self.queue_user_turn();
+        self.select();
+        id
+    }
+
+    fn accept(&mut self, id: TurnId) {
+        self.step(|s| s.mark_submitting_user_turns_done(&[id]));
+    }
+
+    fn start_answer(&mut self) {
+        let delta = self.live.start_assistant_turn().unwrap();
+        self.live = self.live.stream(&delta).unwrap();
+    }
+
+    /// An answer to a sent prompt, streaming.
+    fn answering(&mut self) {
+        let id = self.send();
+        self.accept(id);
+        self.start_answer();
+    }
+
+    fn call(&mut self, name: &str) -> ItemId {
+        let key = Uuid::new_v4().to_string();
+        let input = if name == "question" {
+            QUESTION_INPUT
+        } else {
+            "{}"
+        };
+        self.step(|s| s.append_provider_tool_call(key.clone(), key.clone(), name, input))
+    }
+
+    fn prepare(&mut self, id: ItemId, gated: bool) {
+        let mut request = gate_request();
+        if !gated {
+            request.approval = None;
+        }
+        self.step(|s| s.prepare_provider_tool(id, request));
+    }
+
+    fn running(&mut self, name: &str) -> ItemId {
+        let id = self.call(name);
+        self.prepare(id, false);
+        self.step(|s| s.start_provider_tool_item(id));
+        id
+    }
+
+    fn gated(&mut self) -> ItemId {
+        let id = self.call("shell");
+        self.prepare(id, true);
+        id
+    }
+
+    fn asked(&mut self) -> ItemId {
+        let id = self.call("question");
+        self.step(|s| s.ask_provider_question(id));
+        id
+    }
+
+    fn finish(&mut self, id: ItemId) {
+        let result = crate::types::fixture_tool_result(ToolItemStatus::Completed, "done".into());
+        self.step(|s| s.settle_provider_tool(id, result));
+    }
+
+    fn await_tools(&mut self) {
+        self.step(|s| Ok::<_, ()>(s.await_tool_response()));
+    }
+
+    fn finalize(&mut self) {
+        self.step(|s| s.finalize_assistant_turn());
+    }
+
+    /// A settled Subagent's result, imported and Pending.
+    fn import_result(&mut self) {
+        let mut child = child_of(&self.live);
+        apply_decider(&mut child, |s| {
+            s.settle_delegation(RunOutcome::Completed {
+                response: "found".into(),
+            })
+        })
+        .unwrap();
+        self.step(|s| Ok::<_, ()>(s.import_child_result(&child)));
+    }
+
+    fn send_results(&mut self) {
+        self.step(|s| Ok::<_, ()>(s.select_child_results()));
+    }
+
+    fn accept_results(&mut self) {
+        self.step(|s| Ok::<_, ()>(s.accept_child_results()));
+    }
+
+    fn status(&self, id: ItemId) -> ToolItemStatus {
+        self.live.tool_item_status(id).unwrap()
+    }
+
+    fn last_answer(&self) -> &AssistantTurn {
+        self.live
+            .turns()
+            .iter()
+            .rev()
+            .find_map(|turn| turn.as_assistant())
+            .unwrap()
+    }
+
+    fn user_status(&self, id: TurnId) -> UserTurnStatus {
+        self.live.user_turn(id).unwrap().status()
+    }
+
+    fn wakes(&self) -> bool {
+        self.live.has_work_to_wake([])
+    }
+}
+
+fn child_of(root: &Session) -> Session {
+    Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            root.id(),
+            "spawn-1".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Inspect".into(),
+            },
+            "Inspection".into(),
+        ),
+    )
+}
+
+fn deliveries(session: &Session) -> Vec<ResultDeliveryState> {
+    session
+        .turns()
+        .iter()
+        .filter_map(|turn| match &**turn {
+            Turn::DelegatedResult(result) => Some(result.attribution().delivery),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_idle_session_yields_no_events() {
+    let mut run = Run::new(Session::new());
+    assert!(run.recover().is_empty());
+    assert!(!run.wakes());
+
+    run.answering();
+    run.finalize();
+    run.import_result();
+
+    assert!(run.recover().is_empty());
+    assert!(!run.wakes());
+}
+
+#[test]
+fn a_sent_prompt_with_no_answer_is_ready_again_accepted_or_not() {
+    for accepted in [false, true] {
+        let mut run = Run::new(Session::new());
+        let id = run.send();
+        if accepted {
+            run.accept(id);
+        }
+        run.restart();
+        assert!(run.wakes());
+
+        run.recover();
+
+        assert_eq!(run.user_status(id), UserTurnStatus::Ready);
+        assert_eq!(run.live.continuation(), cut_offs(1));
+        assert!(run.wakes());
+    }
+}
+
+#[test]
+fn an_answered_prompt_is_not_sent_again() {
+    let mut run = Run::new(Session::new());
+    let id = run.send();
+    run.accept(id);
+    run.start_answer();
+    run.finalize();
+    run.queue_user_turn();
+
+    assert!(run.recover().is_empty());
+
+    assert_eq!(run.user_status(id), UserTurnStatus::Done);
+}
+
+#[test]
+fn a_queued_follow_up_wakes_and_counts_no_cut_off() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    run.finalize();
+    let queued = run.queue_user_turn();
+
+    assert!(run.recover().is_empty());
+
+    assert_eq!(run.user_status(queued), UserTurnStatus::Ready);
+    assert!(run.wakes());
+}
+
+#[test]
+fn a_fresh_assignment_starts_again() {
+    let mut run = Run::new(child_of(&Session::new()));
+    assert!(run.wakes());
+
+    run.recover();
+
+    assert!(run.live.has_fresh_child_assignment());
+    assert_eq!(run.live.continuation(), cut_offs(1));
+}
+
+#[test]
+fn a_cut_off_streaming_turn_keeps_results_cancels_unstarted_calls_and_continues() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    let done = run.running("shell");
+    run.finish(done);
+    let read = run.running("read");
+    let skill = run.running("skill");
+    let shell = run.running("shell");
+    let unprepared = run.call("read");
+    let waiting = run.gated();
+    let question = run.asked();
+    assert!(run.wakes());
+
+    run.recover();
+
+    assert_eq!(run.status(done), ToolItemStatus::Completed);
+    assert_eq!(run.status(read), ToolItemStatus::Pending);
+    assert_eq!(run.status(skill), ToolItemStatus::Pending);
+    assert_eq!(run.status(shell), ToolItemStatus::Interrupted);
+    assert_eq!(run.status(unprepared), ToolItemStatus::Cancelled);
+    assert_eq!(run.status(waiting), ToolItemStatus::Cancelled);
+    assert_eq!(run.status(question), ToolItemStatus::Running);
+    assert_eq!(run.last_answer().status(), TurnStatus::AwaitingToolResponse);
+    assert_eq!(run.live.continuation(), cut_offs(1));
+}
+
+#[test]
+fn a_running_read_or_skill_is_pending_again_and_any_other_call_is_interrupted() {
+    for (name, expected) in [
+        ("read", ToolItemStatus::Pending),
+        ("skill", ToolItemStatus::Pending),
+        ("shell", ToolItemStatus::Interrupted),
+        ("write", ToolItemStatus::Interrupted),
+        ("edit", ToolItemStatus::Interrupted),
+        ("mcp__server__tool", ToolItemStatus::Interrupted),
+    ] {
+        let mut run = Run::new(Session::new());
+        run.answering();
+        let call = run.running(name);
+        run.await_tools();
+
+        run.recover();
+
+        assert_eq!(run.status(call), expected, "{name}");
+        assert_eq!(run.last_answer().status(), TurnStatus::AwaitingToolResponse);
+        assert_eq!(run.live.continuation(), cut_offs(1));
+        assert!(run.wakes());
+    }
+}
+
+#[test]
+fn unstarted_calls_of_a_waiting_turn_are_pending_again_without_approval() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    let prepared = run.call("read");
+    run.prepare(prepared, false);
+    let waiting = run.gated();
+    let reviewing = run.gated();
+    run.step(|s| s.begin_review(reviewing));
+    let approved = run.gated();
+    run.step(|s| s.approve_provider_tool(approved, Approver::Manual { note: None }));
+    run.await_tools();
+
+    run.recover();
+
+    for id in [prepared, waiting, reviewing, approved] {
+        let tool = run.live.provider_tool_item(id).unwrap();
+        assert_eq!(tool.status(), ToolItemStatus::Pending);
+        assert_eq!(tool.approval(), None);
+        assert_eq!(tool.approver(), None);
+        assert_eq!(tool.canonical_arguments(), None);
+    }
+    assert_eq!(run.live.continuation(), cut_offs(1));
+}
+
+#[test]
+fn asked_questions_and_plan_reviews_stay_open_and_add_no_cut_off() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    let question = run.asked();
+    let plan = run.call("plan");
+    run.step(|s| {
+        s.request_plan_review(PlanReview {
+            tool_item_id: plan,
+            review_id: Uuid::new_v4(),
+            path: "plan.md".into(),
+            markdown: "Plan".into(),
+        })
+    });
+    run.await_tools();
+
+    assert!(!run.wakes());
+    assert!(run.recover().is_empty());
+    assert!(run.recover().is_empty());
+
+    assert_eq!(run.status(question), ToolItemStatus::Running);
+    assert_eq!(run.live.plan_review().unwrap().tool_item_id, plan);
+    assert!(!run.wakes());
+}
+
+#[test]
+fn recovering_a_parked_turn_again_adds_no_cut_off() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    let waiting = run.gated();
+    run.asked();
+    run.await_tools();
+    assert!(!run.wakes());
+
+    for _ in 0..6 {
+        run.recover();
+        assert_eq!(run.live.continuation(), FRESH);
+        assert_eq!(run.status(waiting), ToolItemStatus::Pending);
+        // The gate asks again.
+        run.prepare(waiting, true);
+    }
+}
+
+#[test]
+fn a_turn_with_every_result_in_continues_and_counts_each_cut_off() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    let call = run.running("shell");
+    run.finish(call);
+    run.await_tools();
+
+    run.recover();
+    run.recover();
+
+    assert_eq!(run.live.continuation(), cut_offs(2));
+    assert!(run.live.has_assistant_continuation_ready());
+}
+
+#[test]
+fn running_reasoning_of_a_continuing_turn_is_completed() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    let delta = run.live.start_reasoning_delta(None).unwrap();
+    run.live = run.live.stream(&delta).unwrap();
+    run.running("read");
+
+    run.recover();
+
+    assert!(run.last_answer().items().iter().any(|item| matches!(
+        &**item,
+        Item::Reasoning(r) if r.status() == ReasoningItemStatus::Completed
+    )));
+}
+
+#[test]
+fn a_running_user_shell_call_is_interrupted_and_recorded() {
+    let mut run = Run::new(Session::new());
+    let (turn, item) = run.step(|s| Ok::<_, ()>(s.begin_user_shell_call("make")));
+    assert!(!run.wakes());
+
+    run.recover();
+
+    assert_eq!(run.status(item), ToolItemStatus::Interrupted);
+    assert_eq!(run.user_status(turn), UserTurnStatus::Recorded);
+    assert_eq!(run.live.continuation(), FRESH);
+    assert!(!run.wakes());
+}
+
+#[test]
+fn a_sent_user_shell_call_alone_is_recorded_and_wakes_nothing() {
+    let mut run = Run::new(Session::new());
+    let (turn, _) = run.step(|s| Ok::<_, ()>(s.begin_user_shell_call("make")));
+    let done = crate::types::fixture_tool_result(ToolItemStatus::Completed, "ok".into());
+    run.step(|s| s.settle_user_shell_call(turn, done));
+    run.select();
+    run.accept(turn);
+
+    run.recover();
+
+    assert_eq!(run.user_status(turn), UserTurnStatus::Recorded);
+    assert_eq!(run.live.continuation(), FRESH);
+    assert!(!run.wakes());
+}
+
+#[test]
+fn a_stopped_session_finishes_the_stop_and_continues_nothing() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    let shell = run.running("shell");
+    let waiting = run.gated();
+    run.set(Continuation::Stopped);
+    assert!(!run.wakes());
+
+    run.recover();
+
+    assert_eq!(run.status(shell), ToolItemStatus::Interrupted);
+    assert_eq!(run.status(waiting), ToolItemStatus::Cancelled);
+    assert_eq!(
+        run.last_answer().interrupt_cause(),
+        Some(InterruptCause::UserStop)
+    );
+    assert_eq!(run.live.continuation(), Continuation::Stopped);
+    assert!(!run.wakes());
+    assert!(run.recover().is_empty());
+}
+
+#[test]
+fn a_stopped_session_unsends_what_was_in_flight_and_stays_stopped() {
+    let mut run = Run::new(Session::new());
+    run.import_result();
+    let id = run.queue_user_turn();
+    run.select();
+    run.send_results();
+    run.set(Continuation::Stopped);
+
+    run.recover();
+
+    assert_eq!(run.user_status(id), UserTurnStatus::Ready);
+    assert_eq!(deliveries(&run.live), [ResultDeliveryState::Pending]);
+    assert_eq!(run.live.continuation(), Continuation::Stopped);
+    assert!(!run.wakes());
+    assert!(!run.live.has_results_to_resend());
+}
+
+#[test]
+fn an_ended_turn_is_left_alone_whatever_ended_it() {
+    for cause in [InterruptCause::UserStop, InterruptCause::ProviderFailure] {
+        let mut run = Run::new(Session::new());
+        run.answering();
+        run.running("shell");
+        run.step(|s| Ok::<_, ()>(s.interrupt_assistant_turn(cause)));
+
+        assert!(run.recover().is_empty(), "{cause:?}");
+        assert!(!run.wakes());
+    }
+}
+
+#[test]
+fn the_fifth_cut_off_of_a_begun_answer_ends_the_turn_and_stops() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    let read = run.running("read");
+    run.await_tools();
+    run.set(FIFTH);
+    let queued = run.queue_user_turn();
+    // Queuing reset the count.
+    run.set(FIFTH);
+
+    run.recover();
+
+    assert_eq!(run.status(read), ToolItemStatus::Interrupted);
+    assert_eq!(
+        run.last_answer().interrupt_cause(),
+        Some(InterruptCause::Restart)
+    );
+    assert_eq!(run.live.continuation(), Continuation::Stopped);
+    assert_eq!(run.user_status(queued), UserTurnStatus::Ready);
+    assert!(!run.wakes());
+    assert!(run.recover().is_empty());
+}
+
+#[test]
+fn the_fifth_cut_off_with_no_answer_logs_an_empty_turn_behind_what_was_sent() {
+    for accepted in [false, true] {
+        let mut run = Run::new(Session::new());
+        run.import_result();
+        let id = run.send();
+        run.send_results();
+        if accepted {
+            run.accept_results();
+            run.accept(id);
+        }
+        run.set(FIFTH);
+        let queued = run.queue_user_turn();
+        run.set(FIFTH);
+
+        run.recover();
+
+        assert_eq!(run.user_status(id), UserTurnStatus::Done);
+        assert_eq!(deliveries(&run.live), [ResultDeliveryState::Accepted]);
+        let turns = run.live.turns();
+        let answer = turns[turns.len() - 2].as_assistant().unwrap();
+        assert!(answer.items().is_empty());
+        assert_eq!(answer.interrupt_cause(), Some(InterruptCause::Restart));
+        assert_eq!(run.user_status(queued), UserTurnStatus::Ready);
+        assert_eq!(run.live.continuation(), Continuation::Stopped);
+        assert!(!run.wakes());
+        assert!(run.recover().is_empty());
+    }
+}
+
+#[test]
+fn a_fresh_assignment_is_given_up_on_the_fifth_cut_off() {
+    let mut run = Run::new(child_of(&Session::new()));
+    run.set(FIFTH);
+
+    run.recover();
+
+    assert!(!run.live.has_fresh_child_assignment());
+    assert_eq!(run.live.continuation(), Continuation::Stopped);
+    assert!(!run.wakes());
+}
+
+#[test]
+fn results_sent_with_no_answer_are_sent_again_even_after_a_second_cut_off() {
+    for accepted in [false, true] {
+        let mut run = Run::new(Session::new());
+        run.answering();
+        run.finalize();
+        run.import_result();
+        run.send_results();
+        if accepted {
+            run.accept_results();
+        }
+        run.restart();
+        assert!(run.wakes());
+
+        run.recover();
+
+        assert_eq!(deliveries(&run.live), [ResultDeliveryState::Pending]);
+        assert!(run.live.has_results_to_resend());
+        assert!(run.wakes());
+
+        // Cut off again before the resend.
+        assert!(run.recover().is_empty());
+        assert!(run.live.has_results_to_resend());
+        assert!(run.wakes());
+
+        run.send_results();
+        run.accept_results();
+        run.start_answer();
+        run.finalize();
+        assert!(!run.live.has_results_to_resend());
+        assert!(!run.wakes());
+    }
+}
+
+#[test]
+fn results_that_only_wait_are_not_a_resend() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    let call = run.running("shell");
+    run.finish(call);
+    run.await_tools();
+    run.recover();
+    // Arrived while the turn continues: the next call takes it.
+    run.import_result();
+    assert!(!run.live.has_results_to_resend());
+
+    run.step(|s| Ok::<_, ()>(s.resume_assistant_continuation()));
+    run.finalize();
+
+    assert!(!run.live.has_results_to_resend());
+    assert!(!run.wakes());
+}
+
+#[test]
+fn results_behind_a_parked_turn_are_not_a_resend() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    run.asked();
+    run.await_tools();
+    run.set(cut_offs(1));
+    run.import_result();
+
+    run.recover();
+
+    assert!(!run.live.has_results_to_resend());
+    assert!(!run.wakes());
+}
+
+#[test]
+fn an_unsettled_child_wakes_an_idle_root_unless_it_is_parked_or_stopped() {
+    let mut root = Run::new(Session::new());
+    root.answering();
+    root.finalize();
+
+    let mut child = Run::new(child_of(&root.live));
+    assert!(root.live.has_work_to_wake([&child.live]));
+
+    child.start_answer();
+    child.running("shell");
+    assert!(root.live.has_work_to_wake([&child.live]));
+
+    let mut parked = Run::new(child_of(&root.live));
+    parked.start_answer();
+    parked.asked();
+    parked.await_tools();
+    assert!(!root.live.has_work_to_wake([&parked.live]));
+    assert!(root.live.has_work_to_wake([&parked.live, &child.live]));
+
+    child.set(Continuation::Stopped);
+    assert!(!root.live.has_work_to_wake([&child.live]));
+
+    let mut settled = child_of(&root.live);
+    apply_decider(&mut settled, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "found".into(),
+        })
+    })
+    .unwrap();
+    assert!(!root.live.has_work_to_wake([&settled]));
+}
+
+#[test]
+fn a_parked_root_wakes_for_a_running_child_and_a_stopped_root_for_nothing() {
+    let mut root = Run::new(Session::new());
+    root.answering();
+    root.asked();
+    root.await_tools();
+    let child = child_of(&root.live);
+    assert!(!root.wakes());
+    assert!(root.live.has_work_to_wake([&child]));
+
+    root.set(Continuation::Stopped);
+
+    assert!(!root.live.has_work_to_wake([&child]));
+}

@@ -228,6 +228,20 @@ impl ToolLifecycle {
         self.exec()?.started().map(Self::Exec)
     }
 
+    /// An open call goes back to Pending, unprepared, with any approval dropped, so that one a
+    /// stop of Miso cut off passes the Execution Gate again.
+    pub(super) fn reopened(&self) -> Result<Self, ToolItemUpdateError> {
+        if self.exec()?.is_open() {
+            Ok(Self::pending())
+        } else {
+            Err(ToolItemUpdateError::TerminalToolItem)
+        }
+    }
+
+    pub(super) fn is_unprepared(&self) -> bool {
+        matches!(self, Self::Exec(lifecycle) if lifecycle.is_unprepared())
+    }
+
     /// An unprepared call becomes a waiting question. Only a call that has not been prepared,
     /// started or settled can be asked.
     pub(super) fn asked(&self) -> Result<Self, ToolItemUpdateError> {
