@@ -562,29 +562,53 @@ async fn an_acknowledgment_that_cannot_write_the_earlier_log_replies_failed() {
     harness.run_ended().await.unwrap();
 }
 
-/// A background write failure after a batch was acknowledged on enqueue wakes the loop and
+/// A background write failure after a batch was acknowledged on enqueue wakes the idle loop and
 /// publishes the Session's live error, without needing another append to surface it.
 #[tokio::test]
 async fn a_background_write_failure_wakes_the_idle_loop_and_publishes_the_error() {
+    let (calls_tx, mut calls) = mpsc::unbounded_channel();
     let (mut harness, faults) = LoopHarness::root_with_writer_faults(
-        inert_provider(),
+        ChannelProvider(calls_tx),
         Arc::new(inert_provider()),
         Vec::new(),
     );
-    // Let the loop's startup write land, so the armed failure hits the request below.
-    let warmup = reply_of(send_request(&harness, uuid::Uuid::new_v4(), submit("one"))).await;
+    // A same-provider Model change is one durable commit and nothing else: no provider call and
+    // no follow-up commit. The first one opens the log and lets the loop's startup writes land.
+    let base = CallSettings::on_openai().model;
+    let variant = |suffix: &str| model(&format!("{}/{}-{suffix}", base.provider(), base.model()));
+    let warmup = reply_of(send_request(
+        &harness,
+        uuid::Uuid::new_v4(),
+        Action::SetModel(variant("warm")),
+    ))
+    .await;
     assert!(matches!(warmup, Reply::Accepted { .. }), "{warmup:?}");
     harness.flush().await;
+    let lines = read_log(&harness.store.log_path(harness.id)).unwrap().len();
+    assert!(lines > 0, "the warmup commit opened the log");
+    let turns = harness.session().turns().len();
     faults.fail_write_after(0);
 
-    // The reply is sent when the batch is enqueued; the writer has not failed it yet.
-    let reply = reply_of(send_request(&harness, uuid::Uuid::new_v4(), submit("two"))).await;
+    // The reply is sent when the batch is enqueued, so it says nothing about the write; the
+    // failure surfaces later as the Session's live error. Nothing else is committed after this
+    // batch, so no later commit is there to observe the failed write.
+    let reply = reply_of(send_request(
+        &harness,
+        uuid::Uuid::new_v4(),
+        Action::SetModel(variant("lost")),
+    ))
+    .await;
     assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
-    let turns = harness.session().turns().len();
 
+    // Nothing more is sent to the loop: no command follows, the commits started no provider
+    // call, and nothing further is appended. The failure must surface on its own.
     let session = harness
         .session_until(|session| session.live().error().is_some())
         .await;
+    assert!(
+        calls.try_recv().is_err(),
+        "the commits started no provider call"
+    );
     let error = session.live().error().cloned().expect("reported");
     assert!(
         error.to_string().contains("no longer being saved"),
@@ -594,6 +618,11 @@ async fn a_background_write_failure_wakes_the_idle_loop_and_publishes_the_error(
         session.turns().len(),
         turns,
         "the failure surfaces as a live change, not a further append"
+    );
+    assert_eq!(
+        read_log(&harness.store.log_path(harness.id)).unwrap().len(),
+        lines,
+        "the failed commit and the error wrote no line"
     );
     harness.send_command(Command::Shutdown);
     harness.run_ended().await.unwrap();

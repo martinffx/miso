@@ -7,6 +7,25 @@ use miso_core::protocol::{Outcome, Reply, ReplySender};
 use miso_core::types::event::Rejection;
 use std::os::unix::fs::PermissionsExt;
 
+/// How long a reply or a watcher wake is given before the wait is called a hang.
+const WAIT: tokio::time::Duration = tokio::time::Duration::from_secs(5);
+
+/// The reply a request's channel carries; panics rather than hangs if none arrives.
+async fn await_reply(replied: tokio::sync::oneshot::Receiver<Reply>) -> Reply {
+    tokio::time::timeout(WAIT, replied)
+        .await
+        .expect("the reply arrives")
+        .expect("the reply channel is open")
+}
+
+/// Waits for the writer's background failure report; panics rather than hangs if it never comes.
+async fn await_changed(watcher: &mut tokio::sync::watch::Receiver<Option<(u64, Uuid, String)>>) {
+    tokio::time::timeout(WAIT, watcher.changed())
+        .await
+        .expect("the writer reported its failure")
+        .expect("the failure channel is open");
+}
+
 fn add_turn_request(live: &mut LiveSession, text: &str) -> tokio::sync::oneshot::Receiver<Reply> {
     let (reply, replied) = ReplySender::channel();
     assert!(live.begin_request(Uuid::new_v4(), reply));
@@ -28,14 +47,11 @@ async fn the_reply_is_sent_once_the_batch_is_appended_and_a_retry_gets_it_withou
     live.finish_request();
 
     // The writer is still paused: the reply does not wait for it.
-    let original = tokio::time::timeout(std::time::Duration::from_secs(5), replied)
-        .await
-        .expect("the reply is not held for the writer")
-        .unwrap();
+    let original = await_reply(replied).await;
     assert!(matches!(original, Reply::Accepted { .. }), "{original:?}");
     let (retry, retried) = ReplySender::channel();
     assert!(!live.begin_request(request_id, retry), "a retry is not run");
-    assert_eq!(retried.await.unwrap(), original);
+    assert_eq!(await_reply(retried).await, original);
     assert_eq!(live.settled_reply(request_id), Some(original));
     drop(pause);
 }
@@ -49,11 +65,11 @@ async fn a_write_that_fails_after_the_append_leaves_the_reply_accepted_and_the_n
     live.log_for_test().fail_write_after_for_test(0);
     let first = add_turn_request(&mut live, "two");
     assert!(live.flush().await.is_err(), "the writer failed");
-    let first = first.await.unwrap();
+    let first = await_reply(first).await;
     assert!(matches!(first, Reply::Accepted { .. }), "{first:?}");
 
     let next = add_turn_request(&mut live, "three");
-    let next = next.await.unwrap();
+    let next = await_reply(next).await;
     assert!(matches!(next, Reply::Failed { .. }), "{next:?}");
     let error = live.session().live().error().cloned().expect("reported");
     assert!(
@@ -76,13 +92,13 @@ async fn a_background_write_failure_is_reported_without_a_further_append() {
 
     // The reply is sent when the batch is enqueued; nothing has observed the write yet.
     let replied = add_turn_request(&mut live, "two");
-    let reply = replied.await.unwrap();
+    let reply = await_reply(replied).await;
     assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
     assert!(live.session().live().error().is_none());
 
     // The background write fails.
     assert!(live.flush().await.is_err(), "the writer failed");
-    watcher.changed().await.unwrap();
+    await_changed(&mut watcher).await;
     let (generation, failed_session, message) = watcher
         .borrow_and_update()
         .clone()
@@ -116,10 +132,7 @@ async fn a_failure_published_before_a_watcher_subscribes_is_reported() {
 
     // Taken after the failure landed, as `drive_loop` subscribes after the startup commits.
     let mut watcher = live.failure_watcher();
-    let changed = tokio::time::timeout(std::time::Duration::from_secs(5), watcher.changed())
-        .await
-        .expect("the pre-existing failure wakes a fresh watcher");
-    changed.unwrap();
+    await_changed(&mut watcher).await;
     let (_generation, failed_session, _) = watcher
         .borrow_and_update()
         .clone()
@@ -141,7 +154,7 @@ async fn a_refusal_on_a_log_that_can_no_longer_be_written_is_still_rejected() {
     live.record_rejection(Rejection::NotIdle);
     live.finish_request();
     assert_eq!(
-        replied.await.unwrap(),
+        await_reply(replied).await,
         Reply::Rejected {
             reason: Rejection::NotIdle
         }
@@ -237,7 +250,7 @@ async fn answer_a_request_then_delete_its_log(live: &mut LiveSession) -> (Uuid, 
     let id = live.session().id();
     live.acknowledge_restorations(id, &[turn]).await.unwrap();
     assert!(!live.store().log_path(id).exists(), "the log is deleted");
-    (request_id, replied.await.unwrap())
+    (request_id, await_reply(replied).await)
 }
 
 #[tokio::test]
@@ -254,7 +267,7 @@ async fn a_retry_of_a_request_whose_log_was_deleted_names_no_line_of_the_next_lo
     let (retry, retried) = ReplySender::channel();
     assert!(!live.begin_request(request_id, retry), "a retry is not run");
 
-    let retried = retried.await.unwrap();
+    let retried = await_reply(retried).await;
     let Reply::Accepted {
         seqs: retried_seqs,
         outcome: retried_outcome,
@@ -276,7 +289,7 @@ async fn a_retry_still_names_its_lines_when_the_log_could_not_be_removed() {
     assert!(live.begin_request(request_id, reply));
     live.change(|draft| add_finished_user_turn(draft, "one"));
     live.finish_request();
-    let original = replied.await.unwrap();
+    let original = await_reply(replied).await;
     live.flush().await.unwrap();
     live.edit_for_test(|session| *session = Session::default());
     let path = live.store().log_path(live.session().id());
@@ -291,7 +304,7 @@ async fn a_retry_still_names_its_lines_when_the_log_could_not_be_removed() {
     let (retry, retried) = ReplySender::channel();
     assert!(!live.begin_request(request_id, retry), "a retry is not run");
 
-    assert_eq!(retried.await.unwrap(), original);
+    assert_eq!(await_reply(retried).await, original);
 }
 
 #[tokio::test]
@@ -314,7 +327,7 @@ async fn only_the_open_logs_background_failure_marks_the_session_unsaved() {
     live.log_for_test().fail_write_after_for_test(0);
     live.change(|draft| add_finished_user_turn(draft, "lost"));
     assert!(live.flush().await.is_err(), "the writer failed");
-    watcher.changed().await.unwrap();
+    await_changed(&mut watcher).await;
     let (generation, _, message) = watcher.borrow_and_update().clone().unwrap();
     live.report_background_write_failure(generation, &message);
     assert!(live.session().live().error().is_some());
