@@ -247,7 +247,7 @@ fn startup_reconciles_child_outcomes_and_deduplicates_after_restart() {
         let mut runtime =
             LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(parent.id()))
                 .unwrap();
-        runtime.change(|draft| draft.apply_certain_decider(|s| s.select_child_results(true)));
+        runtime.change(|draft| draft.apply_certain_decider(|s| s.select_child_results()));
     }
     let recovered = {
         let mut runtime =
@@ -257,7 +257,7 @@ fn startup_reconciles_child_outcomes_and_deduplicates_after_restart() {
         assert!(recovered.has_pending_child_results());
         assert!(!recovered.has_submitting_child_results());
         runtime.change(|draft| {
-            draft.apply_certain_decider(|s| s.select_child_results(true));
+            draft.apply_certain_decider(|s| s.select_child_results());
             draft.apply_certain_decider(Session::accept_child_results);
         });
         runtime.session().clone()

@@ -1,4 +1,4 @@
-use crate::types::{Turn, TurnId, TurnStatus};
+use crate::types::{InterruptCause, ResultDeliveryState, Turn, TurnId, TurnStatus};
 use chrono::{DateTime, Utc};
 use std::sync::Arc;
 
@@ -8,7 +8,8 @@ use std::sync::Arc;
 /// are the run's first User or Assistant Turn (an Assistant Turn when a result or a command run
 /// while idle woke the Session), so steering, which appends to the run, moves neither. A Delegated
 /// Result, Delegated Message, Summary Turn or settled User Shell Call (Recorded, Submitting or Done)
-/// never starts or joins a run. `assistant` is the run's open Assistant Turn.
+/// never starts or joins a run. A Delegated Result that steered a turn keeps the run going, unless
+/// it is back to Pending with nothing to deliver it. `assistant` is the run's open Assistant Turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CurrentRun {
     pub first: TurnId,
@@ -21,6 +22,7 @@ impl CurrentRun {
         let mut run: Option<Self> = None;
         // When the run's latest Assistant Turn ended, until a turn joins or ends the run.
         let mut ended: Option<DateTime<Utc>> = None;
+        let mut steered = false;
         for turn in turns {
             let (at, joins) = match &**turn {
                 Turn::Assistant(assistant) => {
@@ -30,6 +32,7 @@ impl CurrentRun {
                         started_at,
                         assistant: None,
                     });
+                    steered = assistant.interrupt_cause() == Some(InterruptCause::Steering);
                     (run.assistant, ended) = match assistant.status() {
                         TurnStatus::Finalized | TurnStatus::Interrupted => {
                             (None, assistant.ended_at().or(Some(started_at)))
@@ -41,7 +44,16 @@ impl CurrentRun {
                     continue;
                 }
                 Turn::User(user) => (user.started_at(), !user.holds_settled_user_shell_call()),
-                Turn::DelegatedResult(result) => (result.delivered_at(), false),
+                Turn::DelegatedResult(result) => {
+                    // One that was there before the turn ended is what steered it.
+                    if steered
+                        && result.attribution().delivery != ResultDeliveryState::Pending
+                        && ended.is_some_and(|end| result.delivered_at() < end)
+                    {
+                        ended = None;
+                    }
+                    (result.delivered_at(), false)
+                }
                 Turn::DelegatedMessage(_) | Turn::Summary(_) => continue,
             };
             if ended.is_some_and(|end| at >= end) {

@@ -150,7 +150,7 @@ fn a_result_on_its_way_to_the_model_reports_working() {
     });
     assert_eq!(pending, Some(ProgramStatus::Idle));
     let submitting = after(&|root| {
-        apply_certain_decider(root, |s| s.select_child_results(true));
+        apply_certain_decider(root, |s| s.select_child_results());
     });
     assert_eq!(submitting, Some(ProgramStatus::Working));
     let accepted = after(&|root| {

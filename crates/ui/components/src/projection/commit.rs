@@ -652,11 +652,11 @@ fn draft_turn(
                     user.status() == miso_core::types::UserTurnStatus::Done
                         || user.holds_settled_user_shell_call()
                 }
-                // Only an Accepted result is committed. Pending results are moved behind every
-                // later turn on delivery (`Session::select_child_results`) and Submitting ones
-                // can revert to Pending, so committing either would duplicate or drop
-                // scrollback. They render live and close the stable prefix, as unaccepted user
-                // turns do.
+                // Only an Accepted result is committed. A reply can still go ahead of a Pending
+                // result, one an old log holds moves behind the reply that never saw it
+                // (`Session::select_child_results`), and Submitting ones can revert to Pending,
+                // so committing either would duplicate or drop scrollback. They render live and
+                // close the stable prefix, as unaccepted user turns do.
                 Turn::DelegatedResult(result) => {
                     result.attribution().delivery == miso_core::types::ResultDeliveryState::Accepted
                 }

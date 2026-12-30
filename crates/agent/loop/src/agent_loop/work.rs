@@ -123,13 +123,15 @@ fn restore_unsent_user_turns(
     })
 }
 
-/// Whether a restart or a materialization has a turn to start on. A Recorded turn is not one: it
-/// starts a call only when a User Shell Call that just ran to its end opens the latch, so a
-/// recovered one waits for the next prompt.
+/// Whether a restart or a materialization has a turn to start on, or a Delegated Result that ended
+/// a turn is waiting for its call. A Recorded turn is not one: it starts a call only when a User
+/// Shell Call that just ran to its end opens the latch, so a recovered one waits for the next
+/// prompt.
 fn has_user_turn_start(session: &Session) -> bool {
     session.has_fresh_child_assignment()
         || session.has_ready_user_turn()
         || session.has_submitting_user_turn()
+        || session.has_submitting_child_results()
 }
 
 /// Whether a provider call has something to run on: a fresh assignment, a queued User Turn
@@ -141,7 +143,8 @@ fn can_start_provider_call(session: &Session) -> bool {
         || ((session.has_ready_user_turn()
             || session.has_recorded_user_turn()
             || session.has_submitting_user_turn()
-            || session.has_pending_child_results())
+            || session.has_pending_child_results()
+            || session.has_submitting_child_results())
             && !session.has_active_assistant_turn())
         || session.has_assistant_continuation_ready()
 }

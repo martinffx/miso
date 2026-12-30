@@ -73,33 +73,35 @@ fn deliveries(session: &Session) -> Vec<ResultDeliveryState> {
 }
 
 #[test]
-fn selecting_child_results_moves_them_to_the_end_on_replay() {
+fn selecting_a_child_result_with_a_later_turn_moves_it_behind_that_turn_on_replay() {
     let mut parent = Session::default();
     let first = child_of(&parent, Some(completed("first")));
     assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&first)));
-    // An answered turn lands after the result while it is still hidden.
+    // An answered turn lands after the result without the model having seen it.
+    apply_certain_decider(&mut parent, |s| s.select_child_results());
     apply_start_assistant_turn(&mut parent).unwrap();
     apply_response_text(&mut parent, "later reply").unwrap();
     apply_decider(&mut parent, |s| s.finalize_assistant_turn()).unwrap();
+    apply_certain_decider(&mut parent, Session::revert_child_results);
     let second = child_of(&parent, Some(completed("second")));
     assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&second)));
     let [first_id, second_id] = result_ids(&parent)[..] else {
         panic!("two results")
     };
 
-    let decided = parent.select_child_results(true);
+    let decided = parent.select_child_results();
     assert!(matches!(
         &decided.events[..],
         [
             SessionEvent::TurnRemoved { turn_id: a },
-            SessionEvent::TurnUpserted { turn: TurnHeader::DelegatedResult(c), .. },
             SessionEvent::TurnUpserted { turn: TurnHeader::DelegatedResult(d), .. },
+            SessionEvent::TurnUpserted { turn: TurnHeader::DelegatedResult(c), .. },
         ] if *a == first_id && c.id == first_id && d.id == second_id
     ));
 
     let replayed = replay(&parent, &decided.events);
     let mut folded = parent.clone();
-    apply_certain_decider(&mut folded, |s| s.select_child_results(true));
+    apply_certain_decider(&mut folded, |s| s.select_child_results());
     assert_eq!(replayed, folded);
     assert!(matches!(
         &**replayed.turns().front().unwrap(),
@@ -127,7 +129,7 @@ fn selecting_child_results_already_at_the_tail_does_not_remove_them() {
     assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&second)));
     let before = result_ids(&parent);
 
-    let decided = parent.select_child_results(true);
+    let decided = parent.select_child_results();
     assert!(
         !decided
             .events
@@ -154,20 +156,6 @@ fn selecting_child_results_already_at_the_tail_does_not_remove_them() {
 }
 
 #[test]
-fn selecting_without_an_explicit_prompt_leaves_a_cancelled_result_pending() {
-    let mut parent = Session::default();
-    let cancelled = child_of(
-        &parent,
-        Some(RunOutcome::Cancelled {
-            incomplete_response: "partial".into(),
-        }),
-    );
-    assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&cancelled)));
-    assert!(parent.select_child_results(false).events.is_empty());
-    assert_eq!(deliveries(&parent), [ResultDeliveryState::Pending]);
-}
-
-#[test]
 fn child_delivery_accepts_and_reverts_by_upsert() {
     let mut parent = Session::default();
     let child = child_of(&parent, Some(completed("done")));
@@ -180,7 +168,7 @@ fn child_delivery_accepts_and_reverts_by_upsert() {
                 && r.attribution.child_session_id == child.id()
     ));
     parent = replay(&parent, &imported.events);
-    parent = replay(&parent, &parent.select_child_results(true).events);
+    parent = replay(&parent, &parent.select_child_results().events);
 
     let reverted = parent.revert_child_results();
     assert!(reverted.value);

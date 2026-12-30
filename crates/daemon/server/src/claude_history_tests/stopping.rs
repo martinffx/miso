@@ -185,7 +185,7 @@ async fn a_delegated_result_a_call_submits_is_new_after_a_stopped_reply() {
     })
     .unwrap();
     apply_certain_decider(&mut session, |s| s.import_child_result(&child));
-    apply_certain_decider(&mut session, |s| s.select_child_results(false));
+    apply_certain_decider(&mut session, |s| s.select_child_results());
 
     let (text, _) = replay(&project(&session));
 
@@ -210,7 +210,7 @@ async fn a_message_and_a_delegated_result_submitted_together_are_both_new() {
     })
     .unwrap();
     apply_certain_decider(&mut session, |s| s.import_child_result(&child));
-    apply_certain_decider(&mut session, |s| s.select_child_results(false));
+    apply_certain_decider(&mut session, |s| s.select_child_results());
     let id = apply_decider(&mut session, |s| {
         s.create_pending_user_turn(UserMessage::new("and check the tests"))
     })

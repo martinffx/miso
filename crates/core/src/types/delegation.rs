@@ -3,7 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use uuid::Uuid;
 
-use super::{AssistantTurn, CallSettings, Effort, Session, SessionUsage, Turn, TurnId};
+use super::{
+    AssistantTurn, CallSettings, Effort, InterruptCause, Session, SessionUsage, Turn, TurnId,
+};
 use crate::config::ModelId;
 use crate::identity::Same;
 use crate::mcp_permissions::McpRules;
@@ -363,9 +365,8 @@ pub enum RunOutcome {
 }
 
 impl RunOutcome {
-    /// Whether a Delegated Result with this outcome reaches the Delegating Session without a
-    /// prompt: completed and failed ones do; cancelled and interrupted ones wait for the user's
-    /// next prompt.
+    /// Whether a Delegated Result with this outcome wakes an idle Delegating Session: completed
+    /// and failed ones do; cancelled and interrupted ones go with the next call that starts.
     pub fn delivers_without_prompt(&self) -> bool {
         matches!(self, Self::Completed { .. } | Self::Failed { .. })
     }
@@ -490,6 +491,38 @@ impl Session {
 
     pub fn has_submitting_child_results(&self) -> bool {
         self.has_child_delivery(ResultDeliveryState::Submitting)
+    }
+
+    /// Whether a Delegated Result ended the latest Assistant Turn and the call that carries it has
+    /// not answered yet.
+    pub fn is_result_steering(&self) -> bool {
+        let mut in_flight = false;
+        for turn in self.turns.iter().rev() {
+            if let Some(assistant) = turn.as_assistant() {
+                return in_flight && assistant.interrupt_cause() == Some(InterruptCause::Steering);
+            }
+            in_flight |= turn
+                .as_delegated_result()
+                .is_some_and(|result| result.delivery_is(ResultDeliveryState::Submitting));
+        }
+        false
+    }
+
+    /// Where the Pending results behind the latest Assistant Turn start, else the end.
+    pub(super) fn unseen_results_start(&self) -> usize {
+        let after_reply = self
+            .turns
+            .iter()
+            .rposition(|turn| turn.as_assistant().is_some())
+            .map_or(0, |last| last + 1);
+        self.turns
+            .iter()
+            .skip(after_reply)
+            .position(|turn| {
+                turn.as_delegated_result()
+                    .is_some_and(|result| result.delivery_is(ResultDeliveryState::Pending))
+            })
+            .map_or(self.turns.len(), |found| after_reply + found)
     }
 
     /// How many Assistant Turns the Session holds. They are never removed or reordered, so a count

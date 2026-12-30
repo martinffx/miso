@@ -345,7 +345,7 @@ impl Daemon {
             draft.apply_certain_decider(|s| s.select_ready_user_turns());
         });
         self.commit(None, |draft| {
-            draft.apply_certain_decider(|s| s.select_child_results(s.has_submitting_user_turn()));
+            draft.apply_certain_decider(|s| s.select_child_results());
         });
     }
 

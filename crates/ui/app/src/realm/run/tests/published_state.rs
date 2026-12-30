@@ -214,7 +214,7 @@ fn a_root_compaction_keeps_the_prompt_order_and_the_delivered_outcomes() {
     .unwrap();
     harness.child(root_id, done.clone());
     apply_certain_decider(&mut root, |s| s.import_child_result(&done));
-    apply_certain_decider(&mut root, |s| s.select_child_results(true));
+    apply_certain_decider(&mut root, |s| s.select_child_results());
     apply_certain_decider(&mut root, Session::accept_child_results);
     harness.root(root.clone());
     assert!(

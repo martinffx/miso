@@ -179,7 +179,7 @@ fn agent_row_badges_and_completion_follow_events_without_runtime_commands() {
     })
     .unwrap();
     apply_certain_decider(&mut root, |s| s.import_child_result(&child));
-    apply_certain_decider(&mut root, |s| s.select_child_results(true));
+    apply_certain_decider(&mut root, |s| s.select_child_results());
     apply_certain_decider(&mut root, Session::accept_child_results);
     // Root attribution wins even before a terminal child snapshot arrives.
     model.publish(root.clone());
@@ -277,7 +277,7 @@ fn terminal_agent_outcome_remains_readable_with_long_labels_in_view_and_history(
         );
         send_focused_key(&mut model, Key::Esc);
         apply_certain_decider(&mut root, |s| s.import_child_result(&child));
-        apply_certain_decider(&mut root, |s| s.select_child_results(true));
+        apply_certain_decider(&mut root, |s| s.select_child_results());
         apply_certain_decider(&mut root, Session::accept_child_results);
         model.publish(root);
         let lines: Vec<_> = model

@@ -510,7 +510,7 @@ fn holds_the_following_text_when_a_delivered_result_moves() {
     ]);
     let delivered = |session: &Session| {
         let mut session = session.clone();
-        apply_certain_decider(&mut session, |session| session.select_child_results(true));
+        apply_certain_decider(&mut session, |session| session.select_child_results());
         session
     };
     let moved = delivered(&start);
@@ -547,7 +547,7 @@ fn holds_the_following_text_when_a_result_reverts_and_then_moves() {
     // The submission fails, and the result is delivered again behind a later turn.
     apply_certain_decider(&mut session, |session| session.revert_child_results());
     push(&mut session, user("a new question"));
-    apply_certain_decider(&mut session, |session| session.select_child_results(true));
+    apply_certain_decider(&mut session, |session| session.select_child_results());
 
     view.assert_top(&session, held, "after 1");
 }
@@ -563,12 +563,12 @@ fn holds_what_took_a_moved_results_place_when_nothing_followed_it() {
     let held = view.scroll(&session, Position::Latest, -1);
     assert_eq!(view.rows(&session, held), [""]);
 
-    push(&mut session, user("a new question"));
-    apply_certain_decider(&mut session, |session| session.select_child_results(true));
+    push(&mut session, answer("a new answer"));
+    apply_certain_decider(&mut session, |session| session.select_child_results());
 
     assert_eq!(view.rows(&session, held), [""]);
     let next = view.scroll(&session, held, 1);
-    view.assert_top(&session, next, "a new question");
+    view.assert_top(&session, next, "a new answer");
 }
 
 #[test]

@@ -121,8 +121,8 @@ fn assistants(root: &Session) -> impl Iterator<Item = TurnId> {
         .map(|turn| turn.id())
 }
 
-/// The turns the loop has taken up that can start an Assistant Turn. A Delegated Result that only
-/// goes along with a prompt cannot.
+/// The turns the loop has taken up that can start an Assistant Turn. A Delegated Result that goes
+/// along with a prompt is not counted as one.
 fn taken_up(root: &Session) -> impl Iterator<Item = &Turn> {
     root.turns()
         .iter()
@@ -168,7 +168,7 @@ mod tests {
     /// The loop takes up all that is queued, and the reply starts.
     fn start(draft: &mut SessionDraft) {
         draft.apply_certain_decider(|s| s.select_ready_user_turns());
-        draft.apply_certain_decider(|s| s.select_child_results(s.has_submitting_user_turn()));
+        draft.apply_certain_decider(|s| s.select_child_results());
         draft
             .accept_submitting_turn_on_first_provider_event()
             .unwrap();

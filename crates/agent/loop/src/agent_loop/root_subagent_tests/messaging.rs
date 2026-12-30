@@ -235,11 +235,8 @@ async fn a_held_message_settles_while_mains_turn_is_still_running_the_call() {
     let (same, status, call) = rig.message_call_until(ToolItemStatus::Completed).await;
 
     assert_eq!(same, turn, "the same turn");
-    // The turn goes on with the call's result; it has not ended.
-    assert!(matches!(
-        status,
-        TurnStatus::AwaitingToolResponse | TurnStatus::Streaming
-    ));
+    // The result main took in ends the turn here, with the call's result: the next call carries it.
+    assert_eq!(status, TurnStatus::Interrupted);
     let output: serde_json::Value = serde_json::from_str(&call.model_output().unwrap()).unwrap();
     assert_eq!(
         output,
@@ -290,28 +287,24 @@ async fn a_later_assignments_result_wakes_main_and_adds_only_its_own_usage() {
     tokio::time::timeout(WAIT, rig.ended.notified())
         .await
         .expect("the second Assignment ends");
-    // Main ends the turn that sent the message, then the one the first result wakes it for.
-    for answer in ["sent", "read the first result"] {
-        let stream = rig.stream().await;
-        stream
-            .send(ProviderEvent::TextDelta(answer.into()))
-            .unwrap();
-        stream
-            .send(ProviderEvent::Done {
-                stop_reason: StopReason::EndTurn,
+    // The first result ended the turn that sent the message, so one call answers both.
+    let stream = rig.stream().await;
+    stream
+        .send(ProviderEvent::TextDelta("read the first result".into()))
+        .unwrap();
+    stream
+        .send(ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        })
+        .unwrap();
+    rig.follower
+        .session_until_within(WAIT, |session| {
+            session.turns().iter().any(|turn| {
+                turn.as_assistant()
+                    .is_some_and(|turn| turn.status() == TurnStatus::Finalized)
             })
-            .unwrap();
-        rig.follower
-            .session_until_within(WAIT, |session| {
-                session.turns().iter().any(|turn| {
-                    turn.as_assistant().is_some_and(|turn| {
-                        turn.status() == TurnStatus::Finalized
-                            && turn.response_text().ends_with(answer)
-                    })
-                })
-            })
-            .await;
-    }
+        })
+        .await;
     assert!(rig.streams.try_recv().is_err(), "main is idle");
 
     rig.release.notify_one();

@@ -27,7 +27,7 @@ A message waiting for a Subagent's next Assignment, because the Subagent is endi
 Main's word that a finished Subagent's result is in its own log, imported and flushed, or that main could not record it. Until it comes the Subagent is ending and still holds a slot of the limit, and it opens no further Assignment.
 
 **Delegated Result**:
-The outcome of one Assignment delivered to its Delegating Session: completed, failed, cancelled or interrupted, with any response text. A Subagent returns one per Assignment, so it can return many, and each adds only its own Assignment's usage to the Delegating Session's.
+The outcome of one Assignment delivered to its Delegating Session: completed, failed, cancelled or interrupted, with any response text. It steers an Assistant Turn that is at work when it arrives, and keeps its place in the transcript. A Subagent returns one per Assignment, so it can return many, and each adds only its own Assignment's usage to the Delegating Session's.
 _Avoid_: Child output, subagent reply.
 
 **Delegated Message**:
@@ -139,7 +139,7 @@ A User Turn that has been accepted into Provider-facing history.
 _Avoid_: Completed assistant response.
 
 **Steering**:
-User-authored input captured while an Assistant Turn is already active, accumulated in the next queued User Turn, and submitted after it is Ready at the first safe boundary.
+What reaches an active Assistant Turn from outside its own work and ends it at the first safe boundary, so the next Provider call carries it: user-authored input, accumulated in the next queued User Turn and submitted once it is Ready, or a Delegated Result.
 _Avoid_: Cancel, retry, tool response.
 
 **Send Now**:
@@ -151,7 +151,7 @@ A Turn that carries one or more assistant-authored Assistant Items.
 _Avoid_: Response stream when the durable record matters.
 
 **Interrupt Cause**:
-Why an Assistant Turn ended Interrupted, recorded with it: `UserStop` (the user cancelled; a Session Log from before causes were recorded reads as this), `Steering` (a queued User Turn ended it, at a tool boundary or by Send Now), `ProviderFailure` (the Provider Call failed after acceptance, or its response overflowed the tool call limit) or `Restart` (the Daemon stopped or restarted, or closed the root on `/clear`, with the turn open). Every cause but `ProviderFailure` is projected to the model as cut-off work, with the calls that may have run in part; a `ProviderFailure` projects as what the turn said and did, since the user stopped nothing.
+Why an Assistant Turn ended Interrupted, recorded with it: `UserStop` (the user cancelled; a Session Log from before causes were recorded reads as this), `Steering` (a queued User Turn ended it, at a tool boundary or by Send Now, or a Delegated Result ended it at a tool boundary), `ProviderFailure` (the Provider Call failed after acceptance, or its response overflowed the tool call limit) or `Restart` (the Daemon stopped or restarted, or closed the root on `/clear`, with the turn open). Every cause but `ProviderFailure` is projected to the model as cut-off work, with the calls that may have run in part; a `ProviderFailure` projects as what the turn said and did, since the user stopped nothing.
 _Avoid_: Interrupt reason, stop reason (a Provider's), interrupt status.
 
 **Assistant Item**:
@@ -407,7 +407,7 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
 - Subagents inherit a launch-time settings snapshot and constrained tools, with fresh context and an assignment from the Delegating Session. They share tool admission with the root but cannot delegate or use the interactive `question` tool. The exception is Session Rules: a Subagent reads its Delegating Session's Session Rules live, so a rule added or removed applies to its next Shell Call or MCP call. It also gets the root's MCP Tools.
 - A child's Session Log is written before the Delegating Session receives its receipt, so a root never holds a child id with no stored Session behind it. A Subagent's identity and Assignment number deduplicate delivery of a Delegated Result Turn into the Delegating Session; attribution remains distinct from human Steering and System Context.
 - Completion means normal execution termination, not assignment success. Failure, cancellation, and interruption retain incomplete response text when available.
-- Completed and failed Subagents wake an idle root or enter at its next safe call boundary. Cancellation suppresses automatic continuation, including queued results, until explicit user input. Pre-acceptance failures retain pending delivery without automatic retry loops.
+- A Delegated Result that arrives while an Assistant Turn is active ends it at the first tool boundary, and the next Provider call takes every result then waiting, with any Ready User Turns. A streaming reply, a running tool and an open approval or question are never cut off for it. Completed and failed results also wake an idle root; a cancelled or interrupted one never does, and goes with the next call that starts. A User Stop suppresses automatic continuation, including queued results, until explicit user input. A result keeps its place: it moves only behind an Assistant Turn that never saw it. Pre-acceptance failures retain pending delivery without automatic retry loops, and after a restart a result waits for the next call.
 - Recovery reconciles child results and marks unfinished children interrupted, and never resumes their execution. Shutdown drains outgoing children; late outcomes retain their original Delegating Session. `/clear` (New Session) leaves the Session as it is: the Daemon opens a fresh root for the Client, and shuts the old one down if no other Client holds it.
 - A Session owns its current Checklist. The `todo` tool replaces the whole list;
   the Agent records the accepted replacement with the successful Tool result in
@@ -491,6 +491,7 @@ flowchart TD
     SafeBoundary -->|cancel after the first Event| SubmitReady
     SafeBoundary -->|cancel before the first Event, root| Restored[Pending Restorations]
     SafeBoundary -->|tool reaches terminal with ready steering| InterruptOld[Interrupt previous Assistant Turn]
+    DelegatedResult[Delegated Result] --> SafeBoundary
     InterruptOld --> SubmitReady
 ```
 

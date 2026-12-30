@@ -42,10 +42,10 @@ fn with_result(state: ResultDeliveryState) -> Session {
     match state {
         ResultDeliveryState::Pending => {}
         ResultDeliveryState::Submitting => {
-            apply_certain_decider(&mut parent, |s| s.select_child_results(true))
+            apply_certain_decider(&mut parent, |s| s.select_child_results())
         }
         ResultDeliveryState::Accepted => {
-            apply_certain_decider(&mut parent, |s| s.select_child_results(true));
+            apply_certain_decider(&mut parent, |s| s.select_child_results());
             assert!(apply_certain_decider(&mut parent, |s| s.accept_child_results()));
         }
     }
@@ -56,11 +56,11 @@ fn with_result(state: ResultDeliveryState) -> Session {
 fn legal_delivery_transitions_walk_pending_submitting_accepted() {
     let mut parent = with_result(ResultDeliveryState::Pending);
     assert_eq!(delivery(&parent), ResultDeliveryState::Pending);
-    apply_certain_decider(&mut parent, |s| s.select_child_results(false));
+    apply_certain_decider(&mut parent, |s| s.select_child_results());
     assert_eq!(delivery(&parent), ResultDeliveryState::Submitting);
     apply_certain_decider(&mut parent, |s| s.revert_child_results());
     assert_eq!(delivery(&parent), ResultDeliveryState::Pending);
-    apply_certain_decider(&mut parent, |s| s.select_child_results(false));
+    apply_certain_decider(&mut parent, |s| s.select_child_results());
     assert!(apply_certain_decider(&mut parent, |s| s.accept_child_results()));
     assert_eq!(delivery(&parent), ResultDeliveryState::Accepted);
 }
@@ -84,26 +84,9 @@ fn refused_delivery_transitions_leave_the_session_same() {
     ] {
         let mut session = with_result(state);
         let before = session.clone();
-        apply_certain_decider(&mut session, |s| s.select_child_results(true));
+        apply_certain_decider(&mut session, |s| s.select_child_results());
         assert!(session.same(&before), "{state:?}");
     }
-}
-
-#[test]
-fn a_cancelled_result_waits_for_an_explicit_prompt_and_stays_same() {
-    let mut parent = Session::new();
-    let child = child_of(
-        &parent,
-        RunOutcome::Cancelled {
-            incomplete_response: "partial".into(),
-        },
-    );
-    assert!(apply_certain_decider(&mut parent, |s| s.import_child_result(&child)));
-    let before = parent.clone();
-    apply_certain_decider(&mut parent, |s| s.select_child_results(false));
-    assert!(parent.same(&before));
-    apply_certain_decider(&mut parent, |s| s.select_child_results(true));
-    assert_eq!(delivery(&parent), ResultDeliveryState::Submitting);
 }
 
 #[test]

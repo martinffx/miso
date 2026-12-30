@@ -76,7 +76,7 @@ impl Open {
                 session_id: settled.id(),
                 outcome: settled.delegation().unwrap().outcome().unwrap().clone(),
             });
-            draft.apply_certain_decider(|s| s.select_child_results(false));
+            draft.apply_certain_decider(|s| s.select_child_results());
         });
         self.conn.feed(ended);
     }

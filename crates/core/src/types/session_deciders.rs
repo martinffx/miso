@@ -189,64 +189,52 @@ impl Session {
         Decided::new(true, events)
     }
 
-    /// A Pending result (in particular a Cancelled outcome, which waits for `explicit_prompt`)
-    /// may sit behind assistant turns that were appended, sent, and answered while it stayed
-    /// invisible to the projection. Newly selected turns are moved to the end, in their relative
-    /// order, so a result that only now becomes visible is presented as new rather than spliced
-    /// into a past position the model has already replied past. A move is a removal followed by
-    /// an upsert.
-    pub fn select_child_results(&self, explicit_prompt: bool) -> Decided<()> {
-        let selectable = |turn: &Turn| {
-            matches!(
-                turn,
-                Turn::DelegatedResult(result)
-                    if result.attribution.delivery == ResultDeliveryState::Pending
-                        && (explicit_prompt || result.attribution.outcome.delivers_without_prompt())
-            )
-        };
-        let selected: Vec<DelegatedResultTurn> = self
+    /// Selects every Pending result for the call that starts now. A result keeps its place,
+    /// unless an Assistant Turn that never saw it follows it: an old log can hold one. Prompt order
+    /// needs it behind that turn, so it moves there (a removal followed by an upsert).
+    pub fn select_child_results(&self) -> Decided<()> {
+        let last_assistant = self
             .turns
             .iter()
-            .filter(|turn| selectable(turn))
-            .filter_map(|turn| match &**turn {
-                Turn::DelegatedResult(result) => Some(result.clone()),
-                Turn::User(_)
-                | Turn::Assistant(_)
-                | Turn::DelegatedMessage(_)
-                | Turn::Summary(_) => None,
-            })
-            .collect();
-        // Only results with a turn that is not selected after them move; results already at the
-        // tail are updated in place. The unlogged streaming turn counts: a result before it must
-        // end up after it.
-        let tail_start = self
-            .turns
-            .iter()
-            .rposition(|turn| !selected.iter().any(|r| r.id == turn.id()))
-            .map_or(0, |last| last + 1);
-        let removed = self
-            .turns
-            .iter()
-            .take(tail_start)
-            .filter(|turn| selected.iter().any(|r| r.id == turn.id()))
-            .map(|turn| SessionEvent::TurnRemoved { turn_id: turn.id() });
-        // The last logged turn once the selected ones are gone, then each result after the one
-        // before it.
-        let mut previous = self
-            .turns
-            .iter()
-            .rev()
-            .find(|turn| is_logged(turn) && !selected.iter().any(|r| r.id == turn.id()))
-            .map(|turn| turn.id());
-        let moved = selected.iter().cloned().map(|mut result| {
+            .rposition(|turn| turn.as_assistant().is_some());
+        let mut events = Vec::new();
+        let mut moved = Vec::new();
+        for (index, turn) in self.turns.iter().enumerate() {
+            let Turn::DelegatedResult(result) = &**turn else {
+                continue;
+            };
+            if result.attribution.delivery != ResultDeliveryState::Pending {
+                continue;
+            }
+            let mut result = result.clone();
             result.attribution.delivery = ResultDeliveryState::Submitting;
+            if last_assistant.is_some_and(|last| index < last) {
+                events.push(SessionEvent::TurnRemoved { turn_id: result.id });
+                moved.push(result);
+            } else {
+                events.push(SessionEvent::TurnUpserted {
+                    after: self.logged_predecessor(Some(result.id)),
+                    turn: TurnHeader::DelegatedResult(result),
+                });
+            }
+        }
+        // Each moved result goes behind that Assistant Turn, after the one moved before it.
+        let mut previous = last_assistant.and_then(|last| {
+            self.turns
+                .iter()
+                .take(last + 1)
+                .rev()
+                .find(|turn| is_logged(turn))
+                .map(|turn| turn.id())
+        });
+        for result in moved {
             let after = previous.replace(result.id);
-            SessionEvent::TurnUpserted {
+            events.push(SessionEvent::TurnUpserted {
                 turn: TurnHeader::DelegatedResult(result),
                 after,
-            }
-        });
-        Decided::new((), removed.chain(moved).collect())
+            });
+        }
+        Decided::new((), events)
     }
 
     /// Marks every Submitting delegated result Accepted. The value is whether there were any.

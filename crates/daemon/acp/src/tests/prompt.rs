@@ -226,7 +226,7 @@ async fn a_background_subagent_and_the_answer_to_its_result_hold_the_prompt() {
     assert!(prompted.still_open().await, "its result is not answered");
 
     let submitting = open.script.commit(None, |draft| {
-        draft.apply_certain_decider(|s| s.select_child_results(false));
+        draft.apply_certain_decider(|s| s.select_child_results());
     });
     open.conn.feed(submitting);
     assert!(prompted.still_open().await, "the result is being sent");

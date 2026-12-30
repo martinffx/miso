@@ -80,7 +80,7 @@ fn importing_a_child_result_leaves_every_untouched_turn_shared() {
 
     // Delivering the result touches only the result turn.
     let mut selected = after.clone();
-    apply_certain_decider(&mut selected, |s| s.select_child_results(true));
+    apply_certain_decider(&mut selected, |s| s.select_child_results());
     assert_turns_shared(&after, &selected, after.turns().len() - 1);
     let mut accepted = selected.clone();
     assert!(apply_certain_decider(

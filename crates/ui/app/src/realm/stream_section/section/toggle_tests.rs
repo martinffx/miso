@@ -99,7 +99,7 @@ fn deliver_result(root: &mut Session, response: &str) {
         }),
     );
     assert!(apply_certain_decider(root, |s| s.import_child_result(&child)));
-    apply_certain_decider(root, |s| s.select_child_results(true));
+    apply_certain_decider(root, |s| s.select_child_results());
     apply_certain_decider(root, Session::accept_child_results);
 }
 
