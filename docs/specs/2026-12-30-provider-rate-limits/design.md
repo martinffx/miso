@@ -30,12 +30,13 @@ one model after it was refused for load. _Avoid_: retry loop, cooldown, throttle
 
 A *refusal* below means an HTTP 429, 503 or 529 reply.
 
-A 429 for a used-up quota or a billing limit is not a refusal, as waiting does not help. It is one
-whose `error.code` or `error.type` is `insufficient_quota`, `credit_balance_exhausted`,
-`organization_usage_limit_exceeded`, `organization_spend_limit_exceeded`,
-`project_spend_limit_exceeded`, `api_key_spend_limit_exceeded`, `spend_limit_reached`,
-`usage_limit_reached` or `usage_not_included`. It fails at once with the provider's own text, with
-or without `retry-after`.
+A 429 for a used-up quota, a billing limit or inactive billing is not a refusal, as waiting does not
+help. It is one whose `error.code` or `error.type` is `insufficient_quota`,
+`credit_balance_exhausted`, `organization_usage_limit_exceeded`,
+`organization_spend_limit_exceeded`, `project_spend_limit_exceeded`,
+`api_key_spend_limit_exceeded`, `spend_limit_reached`, `usage_limit_reached`, `usage_not_included`
+or `billing_not_active`. It fails at once with the provider's own text, with or without
+`retry-after`.
 
 ## User Stories
 
@@ -137,7 +138,7 @@ HTTP provider and owns the whole rule. Callers keep calling `Provider::stream` a
 | `crates/agent/session/src/live_session/attach.rs` | `Attachment` holds the pause as of the subscription |
 | `crates/daemon/server/src/server/follow.rs` | Sends that pause after a joined Subagent's caught-up lines |
 | `crates/daemon/client/src/{protocol,follow/replicas.rs}`, `crates/ui/store/src/agent/remote{.rs,/children.rs}` | The Snapshot field, applied as a Live Change |
-| `crates/ui/views/src/interrupt.rs` | Esc and Ctrl-C treat an unanswered delivery as active work |
+| `crates/ui/views/src/interrupt.rs` | Esc and Ctrl-C treat a call held by a Provider Pause as active work, a delivery that woke an idle main included |
 
 `crates/provider/http` needs `chrono` as a normal dependency and `fastrand`, which is already in the
 lockfile.
@@ -179,6 +180,9 @@ No Session Log change. The wait is live state only. Pauses live in memory in the
 
 Known limitations:
 - `/reload` with a changed provider definition forgets its pauses; the next refusal sets one again.
+- A 429 or 503 that waiting cannot clear, but whose reply has none of the quota codes, waits until it
+  is cancelled: a request larger than the whole token limit, a used-up daily allowance, or OpenRouter's
+  503 when no provider meets the routing requirements. Only its message text tells it from load.
 - A waiting review still reads `reviewing…`, with no countdown.
 - `miso acp` shows nothing while it waits.
 - A refused endpoint lookup of a Decisions Model is not waited out; the review escalates (ADR-0016).

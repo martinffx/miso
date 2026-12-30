@@ -1,9 +1,10 @@
 use super::*;
 use miso_core::protocol::Action;
 use miso_core::protocol::{QuestionId, QuestionResponse};
+use miso_core::provider::types::{PauseReason, ProviderPause};
 use miso_core::question::QuestionReply;
 use miso_core::types::Session;
-use miso_core::types::{RunOutcome, apply_certain_decider, apply_start_assistant_turn};
+use miso_core::types::{LiveChange, RunOutcome, apply_certain_decider, apply_start_assistant_turn};
 use miso_ui_store::Shared;
 use miso_ui_store::agent::prompt_head;
 use miso_ui_store::agent::{ApprovalCall, SubmissionSource};
@@ -752,10 +753,25 @@ fn delivering() -> Scene {
     scene
 }
 
+/// The scene with its root's call held by a Provider Pause. The time to send it again has passed,
+/// so this also covers a call that is being sent again.
+fn paused(scene: Scene) -> Scene {
+    let mut scene = scene;
+    scene
+        ._live
+        .live_change(LiveChange::ProviderPause(Some(ProviderPause {
+            reason: PauseReason::RateLimited,
+            retry_at: chrono::DateTime::UNIX_EPOCH,
+        })));
+    scene.agent.borrow_mut().drain_inbound();
+    scene.agent.borrow_mut().pin_root();
+    scene
+}
+
 #[test]
-fn an_unanswered_delivery_is_active_work_that_esc_and_ctrl_c_cancel() {
+fn a_delivery_held_by_a_provider_pause_is_active_work_that_esc_and_ctrl_c_cancel() {
     for (source, draft) in [(Esc, ""), (Esc, "keep"), (CtrlC, "")] {
-        let mut scene = delivering().drafting(draft);
+        let mut scene = paused(delivering()).drafting(draft);
 
         scene.interrupter().press(source, false);
 
@@ -770,7 +786,14 @@ fn an_unanswered_delivery_is_active_work_that_esc_and_ctrl_c_cancel() {
         assert_eq!(&**scene.composer.borrow().draft(), draft);
     }
     assert_eq!(
-        delivering().drafting("keep").press(CtrlC, false),
+        paused(delivering()).drafting("keep").press(CtrlC, false),
         ClearDraft
     );
+}
+
+#[test]
+fn a_delivery_that_was_not_refused_is_no_work_to_cancel() {
+    assert_eq!(delivering().press(Esc, false), Nothing);
+    assert_eq!(delivering().drafting("keep").press(Esc, false), ClearDraft);
+    assert_eq!(delivering().press(CtrlC, false), ArmExit);
 }

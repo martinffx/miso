@@ -113,11 +113,12 @@ pub(crate) fn interrupt_action(
             InterruptSource::Esc => InterruptAction::LeaveView,
         };
     }
-    // A delivery that woke an idle main reads as Idle, yet its call is open.
+    // A delivery that woke an idle main reads as Idle, yet while a Provider Pause holds its call
+    // there is a wait to stop.
     let has_active_work = submission_awaits
         || agent.root().is_some_and(|session| {
-            let turn = SessionTurn::of(session);
-            turn.summary.is_active() || turn.delivering_results
+            SessionTurn::of(session).summary.is_active()
+                || session.live().provider_pause().is_some()
         })
         || shown.is_active();
     // While a prompt is on screen Ctrl-C belongs to the prompt or the Composer, so the exit

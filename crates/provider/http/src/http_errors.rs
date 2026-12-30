@@ -8,6 +8,10 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+// review-decision: a 429 or 503 that waiting cannot clear, but that has none of these codes, waits
+// until it is cancelled — only its message text tells it from load, and a limit on the wait would end
+// unattended work during a long overload. Reconsider if a provider marks such a reply with a code or
+// type of its own.
 const QUOTA_CODES: &[&str] = &[
     "insufficient_quota",
     "credit_balance_exhausted",
@@ -18,6 +22,7 @@ const QUOTA_CODES: &[&str] = &[
     "spend_limit_reached",
     "usage_limit_reached",
     "usage_not_included",
+    "billing_not_active",
 ];
 
 const SAFE_RESPONSE_HEADERS: &[&str] = &[
