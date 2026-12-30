@@ -7,7 +7,6 @@ mod assistant_turns;
 mod child_run;
 mod command;
 mod config_saves;
-#[cfg(test)]
 mod context_breakdown;
 mod delegated_messages;
 mod mcp_servers;
@@ -762,6 +761,12 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
             .collect(),
         &env.tool_limits,
     );
+    let estimate = context_breakdown::ContextEstimate::measure(
+        &startup_prompt,
+        &env.instruction_set,
+        state.mcp.registry(),
+        state.choice.mode().id(),
+    );
     let tool_names = startup_prompt.tool_names();
     let scope = CallScope {
         session_id: live.session().id(),
@@ -776,7 +781,7 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
         Box::pin(async move { provider.stream(&scope, &startup_prompt, &settings).await });
     state.call.start(
         startup,
-        model,
+        provider_call::CallContext { model, estimate },
         Arc::clone(state.mcp.registry()),
         tool_names,
         env.tool_limits.clone(),

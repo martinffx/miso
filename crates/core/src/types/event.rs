@@ -335,6 +335,8 @@ impl Session {
             SessionEvent::UsageRecorded { usage, model } => {
                 let mut next = self.clone();
                 next.usage.record(*usage, model.as_ref());
+                // Followers can see the new usage before the matching live change.
+                next.live.set_context_breakdown(None);
                 next.live.record_output(usage.tokens.output);
                 next
             }

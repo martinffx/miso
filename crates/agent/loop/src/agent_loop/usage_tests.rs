@@ -91,11 +91,157 @@ async fn usage_of_one_call(
     let stream = streams.recv().await.unwrap();
     stream.send(usage).unwrap();
     stream.send(done()).unwrap();
-    harness
-        .session_until(|session| !session.usage().is_empty())
-        .await
-        .usage()
-        .clone()
+    let session = harness
+        .session_until(|s| s.live().context_breakdown().is_some())
+        .await;
+    let breakdown = session.live().context_breakdown().unwrap();
+    assert_eq!(breakdown.model, model(model_id));
+    assert_eq!(Some(breakdown.fill), session.usage().last_call);
+    assert_eq!(
+        breakdown.items.iter().map(|item| item.tokens).sum::<u64>(),
+        breakdown.fill.used
+    );
+    session.usage().clone()
+}
+
+#[tokio::test]
+async fn every_usage_report_invalidates_the_previous_breakdown_even_at_identical_fill() {
+    use miso_core::replica::Replica;
+    use miso_core::session_log::SessionUpdate;
+    use miso_session::Start;
+
+    let (mut harness, mut streams) = harness_on("openai/gpt-test", catalog());
+    submit(&harness, "hello");
+    let stream = streams.recv().await.unwrap();
+    stream
+        .send(usage_event(tokens(1000, 0, 100), None))
+        .unwrap();
+    let first = harness
+        .session_until(|s| s.live().context_breakdown().is_some())
+        .await;
+    let mut follower = harness.feed.attach(None).await.unwrap();
+    let Start::Snapshot { seq, session } = follower.start.clone() else {
+        unreachable!()
+    };
+    assert_eq!(
+        first.live().context_breakdown(),
+        session.live().context_breakdown()
+    );
+    let mut replica = Replica::new(seq, *session);
+    stream.send(usage_event(tokens(900, 0, 200), None)).unwrap();
+    let recorded = follower.recv().await.unwrap().unwrap();
+    assert!(matches!(recorded, SessionUpdate::Committed(_)));
+    replica.apply(&recorded).unwrap();
+    assert_eq!(replica.session().usage().last_call, first.usage().last_call);
+    assert!(replica.session().live().context_breakdown().is_none());
+    replica
+        .apply(&follower.recv().await.unwrap().unwrap())
+        .unwrap();
+    let detail = replica.session().live().context_breakdown().unwrap();
+    assert_eq!(Some(detail.fill), first.usage().last_call);
+    assert_ne!(Some(detail), first.live().context_breakdown());
+    assert_eq!(replica.session().usage().tokens, tokens(1900, 0, 300));
+    let replay = harness.record(harness.root).await;
+    assert_eq!(replay.usage(), replica.session().usage());
+    assert!(replay.live().context_breakdown().is_none());
+}
+
+#[tokio::test]
+async fn a_reload_changes_the_next_projection_and_preserves_the_pending_estimate() {
+    use miso_core::instructions::{InstructionFile, InstructionScope, InstructionSet};
+    use miso_core::project::{ClientEnv, Project, ProjectContext, SessionOrigin};
+    use miso_core::prompt::PromptModeRegistry;
+    use miso_core::types::ContextKind;
+
+    let (send, mut streams) = mpsc::unbounded_channel();
+    let mut harness = LoopHarness::root(ChannelProvider(send), unused_provider(), Vec::new());
+    submit(&harness, "first");
+    let stream = streams.recv().await.unwrap();
+    let dir = harness.config_path();
+    let cwd = dir.parent().unwrap();
+    let context = ProjectContext {
+        origin: SessionOrigin::new(cwd.to_owned(), cwd.to_owned()).unwrap(),
+        project: Project::from_cwd(cwd).unwrap(),
+        env: ClientEnv::from_vars([("HOME", cwd)]),
+        instructions: InstructionSet::new(vec![InstructionFile::new(
+            InstructionScope::Local,
+            "AGENTS.md",
+            "reloaded instructions",
+        )]),
+        skills: Default::default(),
+        agents: Default::default(),
+    };
+    harness.send_command(Command::Reload(Box::new(crate::RootReload {
+        config: harness.session().live().config().unwrap().clone(),
+        prompt_modes: PromptModeRegistry::built_in(),
+        context: Arc::new(context),
+        tool_limits: Default::default(),
+        shell_rules: Default::default(),
+        config_mcp_rules: Default::default(),
+        read_roots: Vec::new(),
+        sandbox: Arc::new(miso_tools::ShellSandbox::Off),
+        max_children: 1,
+        changed_providers: Vec::new(),
+    })));
+    stream
+        .send(ProviderEvent::TextDelta("answer".into()))
+        .unwrap();
+    stream.send(usage_event(tokens(1000, 0, 0), None)).unwrap();
+    stream.send(done()).unwrap();
+    let first = harness
+        .session_until(|s| s.live().context_breakdown().is_some() && !s.is_in_flight())
+        .await;
+    let has_file = |s: &Session| {
+        s.live()
+            .context_breakdown()
+            .unwrap()
+            .items
+            .iter()
+            .any(|i| matches!(i.kind, ContextKind::Instruction(_)))
+    };
+    assert!(!has_file(&first));
+    submit(&harness, "next");
+    let next = streams.recv().await.unwrap();
+    next.send(usage_event(tokens(2000, 0, 0), None)).unwrap();
+    let second = harness
+        .session_until(|s| {
+            s.live()
+                .context_breakdown()
+                .is_some_and(|d| d.fill.used == 2000)
+        })
+        .await;
+    assert!(has_file(&second));
+}
+
+#[tokio::test]
+async fn cancellation_or_failure_without_usage_keeps_the_last_reported_breakdown() {
+    let (mut harness, mut streams) = harness_on("openai/gpt-test", catalog());
+    submit(&harness, "hello");
+    let stream = streams.recv().await.unwrap();
+    stream.send(usage_event(tokens(200, 0, 0), None)).unwrap();
+    let previous = harness
+        .session_until(|s| s.live().context_breakdown().is_some())
+        .await;
+    stream
+        .send(ProviderEvent::TextDelta("started".into()))
+        .unwrap();
+    harness.session_until(Session::is_in_flight).await;
+    harness.send(harness.cancel_action());
+    let cancelled = harness.session_until(|s| !s.is_in_flight()).await;
+    assert_eq!(
+        cancelled.live().context_breakdown(),
+        previous.live().context_breakdown()
+    );
+    submit(&harness, "again");
+    let stream = streams.recv().await.unwrap();
+    stream
+        .send(ProviderEvent::Error(ProviderError::Parse("bad".into())))
+        .unwrap();
+    let failed = harness.session_until(|s| s.live().error().is_some()).await;
+    assert_eq!(
+        failed.live().context_breakdown(),
+        previous.live().context_breakdown()
+    );
 }
 
 #[tokio::test]
@@ -244,8 +390,12 @@ async fn a_same_provider_model_switch_mid_stream_prices_at_the_calls_original_mo
 
     // gpt-test: 1000 * 2 + 100 * 8. gpt-other would be 1100, with a 100,000 window.
     let session = harness
-        .session_until(|session| !session.usage().is_empty())
+        .session_until(|session| session.live().context_breakdown().is_some())
         .await;
+    assert_eq!(
+        session.live().context_breakdown().unwrap().model,
+        model("openai/gpt-test")
+    );
     let usage = session.usage();
     assert!(usage.by_model.iter().eq(&only_row(
         "openai/gpt-test",
@@ -319,6 +469,7 @@ async fn usage_then_error_records_usage_and_still_reverts_submitted_child_result
         .await;
     // The failed call's own usage counts beside the child's absorbed usage.
     assert_eq!(session.usage().tokens, tokens(5010, 0, 905));
+    assert_eq!(session.live().context_breakdown().unwrap().fill.used, 15);
 }
 
 #[tokio::test]
@@ -341,6 +492,29 @@ async fn a_childs_usage_reaches_the_roots_totals_after_import() {
             by_model: Default::default(),
             last_call: None,
         }
+    );
+}
+
+#[tokio::test]
+async fn absorbing_a_childs_usage_preserves_the_roots_breakdown() {
+    let (mut harness, mut streams) = root_with_children();
+    submit(&harness, "work");
+    let stream = streams.recv().await.unwrap();
+    stream
+        .send(usage_event(tokens(100, 0, 25), Some(1)))
+        .unwrap();
+    let root = harness
+        .session_until(|s| s.live().context_breakdown().is_some())
+        .await;
+    let child = child_with_usage(harness.root);
+    seed(&harness.store, &child);
+    harness.finish_child(child);
+    let session = harness
+        .session_until(|s| s.usage().tokens.input == 5100)
+        .await;
+    assert_eq!(
+        session.live().context_breakdown(),
+        root.live().context_breakdown()
     );
 }
 

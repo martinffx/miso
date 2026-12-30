@@ -25,10 +25,24 @@ fn shell_assembly(allowed_tool_names: Vec<String>, limits: ToolLimits) -> ToolCa
 /// A Provider Call consuming a stream that never yields, for driving `apply` by hand.
 async fn streaming_call(allowed_tool_names: Vec<String>) -> ProviderCall {
     let mut call = ProviderCall::new(miso_core::model_catalog::ModelCatalog::empty());
+    let registry = Arc::new(miso_tools::test_registry());
+    let prompt = miso_core::projection::PromptProjection::new(
+        miso_core::prompt::SystemContext::from_prompt_body("test"),
+        Vec::new(),
+    );
+    let estimate = context_breakdown::ContextEstimate::measure(
+        &prompt,
+        &InstructionSet::default(),
+        &registry,
+        "code",
+    );
     call.start(
         Box::pin(std::future::ready(Box::pin(futures::stream::pending()) as _)),
-        CallSettings::default().model,
-        Arc::new(miso_tools::test_registry()),
+        provider_call::CallContext {
+            model: CallSettings::default().model,
+            estimate,
+        },
+        registry,
         allowed_tool_names,
         ToolLimits::default(),
         false,

@@ -276,6 +276,7 @@ impl Replicas {
             | LiveChange::Config(_)
             | LiveChange::Error(_)
             | LiveChange::PreparationFailed { .. }
+            | LiveChange::ContextBreakdown(_)
             | LiveChange::Mcp(_)
             | LiveChange::ProjectServers(_)
             | LiveChange::TurnOutput(_)
