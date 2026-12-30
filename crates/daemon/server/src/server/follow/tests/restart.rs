@@ -59,7 +59,7 @@ async fn child_snapshot_only_uses_the_matching_settled_copy() {
             .unwrap()
     });
     let previous = child.session().clone();
-    child.close().await;
+    child.close().await.unwrap();
     let mut child = LiveSession::reopen_child(store, id, child_id).unwrap();
     child.change(|d| d.apply_decider(|s| s.open_assignment()).unwrap());
     report(&mut child, 53);
@@ -75,7 +75,7 @@ async fn child_snapshot_only_uses_the_matching_settled_copy() {
             .unwrap()
     });
     let finished = child.session().clone();
-    child.close().await;
+    child.close().await.unwrap();
 
     // The root snapshot saw the earlier call, but the child's feed has gone away.
     for copy in [&running, &previous] {
@@ -131,13 +131,13 @@ async fn a_delayed_client_only_uses_the_last_replayed_assignments_breakdown() {
         };
         assignments.push((start, end));
         if label == "openai/first" {
-            child.close().await;
+            child.close().await.unwrap();
             child = LiveSession::reopen_child(store.clone(), id, child_id).unwrap();
             child.change(|d| d.apply_decider(|s| s.open_assignment()).unwrap());
         }
     }
     let finished = child.session().clone();
-    child.close().await;
+    child.close().await.unwrap();
 
     let lines = finished_lines(&store, id, child_id).await.unwrap();
     // A restart whose write failed can leave only the first Assignment on disk.
@@ -295,7 +295,7 @@ async fn child_catch_up_sends_the_breakdown_at_join_before_later_usage() {
     let mut seen = read_until(&mut follow, child_lines).await;
     report(&mut child, 62);
     child.flush().await.unwrap();
-    child.close().await;
+    child.close().await.unwrap();
     for expected in [31, 62] {
         seen.extend(
             read_until(&mut follow, |message| {
@@ -356,7 +356,7 @@ async fn a_child_finished_before_join_matches_its_snapshot_after_lag() {
             .unwrap()
     });
     let finished = child.session().clone();
-    child.close().await;
+    child.close().await.unwrap();
     root.change(|draft| {
         draft.emit(LiveChange::ChildStarted {
             session_id: child_id,
