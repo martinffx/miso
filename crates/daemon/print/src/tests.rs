@@ -2,6 +2,7 @@
 
 use miso_client::{ClientCall, RpcError, Update};
 use miso_core::protocol::{Action, RequestId};
+use miso_core::provider::types::{ProviderPause, RefusalReason};
 use miso_core::types::event::{LiveDelta, SessionDraft};
 use miso_core::types::{
     AssignmentProvenance, DelegatedAssignment, DelegationMetadata, InterruptCause, LiveChange,
@@ -60,6 +61,46 @@ fn success_prints_only_the_answer_on_stdout_and_ends_stderr_with_the_resume_line
         result.stderr,
         format!("Looking.\n> shell(ls)\n{}", daemon.resume_line())
     );
+}
+
+#[test]
+fn each_wait_is_one_line_on_stderr_and_stdout_holds_only_the_answer() {
+    let (mut daemon, running) = launch(Session::default(), Vec::new(), Launch::default());
+    let (id, _) = daemon.next_request();
+    daemon.accept(id);
+    daemon.submit_queued();
+    let wait = |reason| {
+        let retry_at = chrono::Utc::now() + chrono::TimeDelta::hours(1);
+        LiveChange::ProviderPause(Some(ProviderPause { reason, retry_at }))
+    };
+    daemon.live(wait(RefusalReason::RateLimited));
+    let mut child = daemon.spawn();
+    daemon.commit_in(&mut child, |draft| {
+        draft.emit(wait(RefusalReason::Overloaded));
+    });
+    daemon.commit_in(&mut child, |draft| {
+        draft.emit(LiveChange::ProviderPause(None));
+    });
+    daemon.live(LiveChange::ProviderPause(None));
+    daemon.complete(child);
+    // The result goes with the call that waited.
+    daemon.submit_queued();
+    daemon.first_event();
+    daemon.conclude("3.14");
+
+    let result = running.result();
+    assert_eq!(result.ended, Ended::Finished, "{}", result.stderr);
+    assert_eq!(result.stdout, "3.14");
+    let lines: Vec<&str> = result.stderr.lines().collect();
+    let [root, subagent, resume] = lines.as_slice() else {
+        panic!("one line for each wait: {lines:?}");
+    };
+    assert!(root.starts_with("rate limited · retrying in "), "{root}");
+    assert!(
+        subagent.starts_with("provider overloaded · retrying in "),
+        "{subagent}"
+    );
+    assert_eq!(format!("{resume}\n"), daemon.resume_line());
 }
 
 #[test]
