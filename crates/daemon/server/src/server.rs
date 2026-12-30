@@ -425,13 +425,17 @@ impl<'a> Serving<'a> {
         if let Action::PlanDecision {
             session_id: original,
             review_id,
-            decision: miso_core::types::PlanDecision::BuildFresh,
+            decision:
+                miso_core::types::PlanDecision::Approve {
+                    context: miso_core::types::BuildContext::Clear,
+                    note,
+                },
         } = &action
         {
             if *original != session_id {
                 return Some(not_live(id));
             }
-            let reply = plan_handoff::build(attached, id, *review_id).await;
+            let reply = plan_handoff::build(attached, id, *review_id, note.clone()).await;
             if matches!(
                 reply,
                 Reply::Accepted {

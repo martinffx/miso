@@ -1,7 +1,7 @@
 use super::*;
 use crate::transcript::cache::{TranscriptCache, TranscriptProps};
 use crate::transcript::position::Position;
-use miso_core::types::fixture_tool_result;
+use miso_core::types::{PlanDecision, fixture_tool_result};
 use std::sync::Arc;
 
 const PATH: &str = "/home/u/.miso/plans/add-login.md";
@@ -212,12 +212,16 @@ fn revise_feedback_shows_when_the_call_is_open() {
     let drawn = lines(
         input,
         ToolItemStatus::Completed,
-        "Plan feedback: split step 2",
+        &PlanDecision::revision_result("split step 2"),
         Verbosity::Verbose,
     );
     assert_eq!(
         drawn,
-        ["⏺ RequestApproval", "  - Plan feedback: split step 2"]
+        [
+            "⏺ RequestApproval",
+            "  - Plan feedback: split step 2",
+            "    Read the draft before you change it; the user may have edited it.",
+        ]
     );
 }
 

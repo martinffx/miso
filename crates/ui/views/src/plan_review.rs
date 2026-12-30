@@ -1,7 +1,7 @@
 use super::prompt::{BodyLine, PanelOutcome, PromptOption, PromptPanel, PromptTab, TabState};
 use crate::layout::Measure;
 use crate::types::UiMsg;
-use miso_core::types::PlanDecision;
+use miso_core::types::{BuildContext, PlanDecision};
 use miso_ui_store::agent::{ItemState, ReviewKey};
 use miso_ui_store::ui::{active_theme, keymap};
 use miso_ui_store::{AgentStore, Shared, UiStore};
@@ -25,6 +25,14 @@ fn visible(text: &str, multiline: bool) -> String {
         }
     }
     rendered
+}
+
+// This layout takes no note.
+fn approve(context: BuildContext) -> PlanDecision {
+    PlanDecision::Approve {
+        context,
+        note: None,
+    }
 }
 
 /// Review the published draft and decide where to implement it or return feedback.
@@ -127,8 +135,8 @@ impl PlanReviewView {
         let decision = match self.panel.on_key(key) {
             Some(PanelOutcome::Interrupt) => PlanDecision::Dismiss,
             Some(PanelOutcome::Commit { key, option, note }) => match option {
-                0 => PlanDecision::BuildHere,
-                1 => PlanDecision::BuildFresh,
+                0 => approve(BuildContext::Keep),
+                1 => approve(BuildContext::Clear),
                 2 if !self.panel.is_editing() || note.trim().is_empty() => {
                     let error = self
                         .panel
@@ -138,7 +146,7 @@ impl PlanReviewView {
                     self.panel.open_editor(key, option, note);
                     return;
                 }
-                2 => PlanDecision::Feedback(note.trim().to_owned()),
+                2 => PlanDecision::Revise(note.trim().to_owned()),
                 _ => return,
             },
             None => return,

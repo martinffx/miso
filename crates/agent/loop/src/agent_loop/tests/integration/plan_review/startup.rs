@@ -87,11 +87,16 @@ async fn plan_fresh_acceptance_ends_review_even_when_source_logging_fails() {
         .request(Action::PlanDecision {
             session_id: session.id(),
             review_id,
-            decision: PlanDecision::BuildHere,
+            decision: approve(BuildContext::Keep),
         })
         .await
         .unwrap();
-    assert!(matches!(refresh, Reply::Rejected { .. }));
+    assert_eq!(
+        refresh,
+        Reply::Failed {
+            message: CHANGED.into()
+        }
+    );
     let review_id = attached_now().plan_review().unwrap().review_id;
     assert_ne!(review_id, session.plan_review().unwrap().review_id);
     wait_for_published(5000, |s| {
@@ -109,6 +114,7 @@ async fn plan_fresh_acceptance_ends_review_even_when_source_logging_fails() {
             review_id,
             reply,
             destination,
+            note: None,
         })
         .unwrap();
     let (instruction, confirm) = approved.recv().await.unwrap();
@@ -133,6 +139,7 @@ async fn plan_fresh_acceptance_ends_review_even_when_source_logging_fails() {
             review_id,
             reply,
             destination,
+            note: None,
         })
         .unwrap();
     assert!(retry.recv().await.is_none());
@@ -142,7 +149,7 @@ async fn plan_fresh_acceptance_ends_review_even_when_source_logging_fails() {
             .request(Action::PlanDecision {
                 session_id: session.id(),
                 review_id,
-                decision: PlanDecision::BuildFresh
+                decision: approve(BuildContext::Clear)
             })
             .await
             .unwrap(),

@@ -9,7 +9,7 @@ use crate::identity::{Same, same_vec, same_vec_by};
 
 mod active_plan;
 mod plan_review;
-pub use plan_review::{PlanDecision, PlanReview};
+pub use plan_review::{ApprovedPlan, BuildContext, PlanDecision, PlanReview};
 mod assistant_deciders;
 mod assistant_turn;
 mod context_breakdown;

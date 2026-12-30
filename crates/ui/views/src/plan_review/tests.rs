@@ -2,11 +2,19 @@ use super::*;
 use crate::prompt::test_support::{self, shows};
 use miso_core::protocol::Action;
 use miso_core::types::{
-    PlanReview, Session, apply_certain_decider, apply_decider, apply_start_assistant_turn,
+    BuildContext, PlanReview, Session, apply_certain_decider, apply_decider,
+    apply_start_assistant_turn,
 };
 use miso_ui_store::test_support::LiveFixture;
 use tuirealm::event::{Key, KeyEvent, KeyModifiers};
 use uuid::Uuid;
+
+fn approve(context: BuildContext) -> PlanDecision {
+    PlanDecision::Approve {
+        context,
+        note: None,
+    }
+}
 
 fn pending() -> Session {
     let mut session = Session::default();
@@ -54,12 +62,12 @@ fn press(view: &mut PlanReviewView, code: Key) {
 #[test]
 fn plan_review_routes_each_choice_once_to_the_displayed_version() {
     for (keys, expected) in [
-        (vec![Key::Enter], PlanDecision::BuildHere),
-        (vec![Key::Down, Key::Enter], PlanDecision::BuildFresh),
+        (vec![Key::Enter], approve(BuildContext::Keep)),
+        (vec![Key::Down, Key::Enter], approve(BuildContext::Clear)),
         (vec![Key::Esc], PlanDecision::Dismiss),
         (
             vec![Key::Down, Key::Down, Key::Enter, Key::Char('x'), Key::Enter],
-            PlanDecision::Feedback("x".into()),
+            PlanDecision::Revise("x".into()),
         ),
     ] {
         let mut live = LiveFixture::new();
@@ -129,14 +137,14 @@ fn plan_review_refresh_resets_selection_and_scroll_and_requires_a_new_frame() {
     publish(&mut live, &agent, &session);
     agent
         .borrow_mut()
-        .decide_plan(stale, PlanDecision::BuildFresh);
+        .decide_plan(stale, approve(BuildContext::Clear));
     press(&mut view, Key::Enter);
     assert!(commands.try_recv().is_err());
     assert!(shows(&draw(&mut view, 80), "Updated"));
     test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
     press(&mut view, Key::Enter);
     assert!(
-        matches!(commands.try_recv().unwrap(), Action::PlanDecision{review_id,decision:PlanDecision::BuildHere,..} if review_id==updated.review_id)
+        matches!(commands.try_recv().unwrap(), Action::PlanDecision{review_id,decision,..} if review_id==updated.review_id && decision==approve(BuildContext::Keep))
     );
 }
 
@@ -172,10 +180,8 @@ fn plan_review_retries_the_same_draft_after_rejection_or_failed_startup() {
         press(&mut view, Key::Enter);
         assert!(matches!(
             commands.try_recv().unwrap(),
-            Action::PlanDecision {
-                decision: PlanDecision::BuildFresh,
-                ..
-            }
+            Action::PlanDecision { decision, .. }
+                if decision == approve(BuildContext::Clear)
         ));
         draw(&mut view, 80);
         test_support::advance(&now, crate::prompt::HELD_KEY_DWELL);
@@ -200,10 +206,9 @@ fn plan_review_retries_the_same_draft_after_rejection_or_failed_startup() {
         press(&mut view, Key::Enter);
         assert!(matches!(
             commands.try_recv().unwrap(),
-            Action::PlanDecision {
-                review_id, decision: PlanDecision::BuildFresh,
-                ..
-            } if review_id==session.plan_review().unwrap().review_id
+            Action::PlanDecision { review_id, decision, .. }
+                if review_id == session.plan_review().unwrap().review_id
+                    && decision == approve(BuildContext::Clear)
         ));
     }
 }

@@ -1,8 +1,17 @@
 use super::common::*;
 use miso_core::projection::PromptTurn;
 use miso_core::protocol::{Action, Decision, Reply};
-use miso_core::types::PlanDecision;
+use miso_core::types::{ApprovedPlan, BuildContext, PlanDecision};
 use uuid::Uuid;
+
+const CHANGED: &str = "The plan changed on disk. Read it again before deciding.";
+
+fn approve(context: BuildContext) -> PlanDecision {
+    PlanDecision::Approve {
+        context,
+        note: None,
+    }
+}
 
 struct Run {
     _dir: tempfile::TempDir,
@@ -43,6 +52,13 @@ fn plan_calls(actions: &[&str]) -> Vec<miso_core::provider::types::ProviderEvent
     events
 }
 
+fn store_at(dir: &std::path::Path) -> miso_session::SessionStore {
+    let session_origin =
+        miso_core::project::SessionOrigin::new(dir.to_owned(), dir.to_owned()).unwrap();
+    let workspace = miso_core::project::Project::from_cwd(dir).unwrap();
+    miso_session::SessionStore::new(dir.to_owned(), workspace, session_origin)
+}
+
 /// `after_review` are the plan calls of the response that follows the review's answer.
 fn plan_review_scripted(
     connected: bool,
@@ -58,11 +74,7 @@ fn plan_review_scripted(
     use miso_session::StartupSessionMode;
     use std::sync::Arc;
     let dir = tempfile::tempdir().unwrap();
-    let session_origin =
-        miso_core::project::SessionOrigin::new(dir.path().to_owned(), dir.path().to_owned())
-            .unwrap();
-    let workspace = miso_core::project::Project::from_cwd(dir.path()).unwrap();
-    let store = miso_session::SessionStore::new(dir.path().to_owned(), workspace, session_origin);
+    let store = store_at(dir.path());
     let (mut live, _) = start_runtime(store, StartupSessionMode::New);
     let state = ConfigState::for_test(Default::default(), &dir.path().join("miso.toml"));
     let owner = ConfigOwner::new(
@@ -220,7 +232,7 @@ async fn plan_review_accepts_only_current_feedback_and_keeps_the_draft() {
     let feedback = |review_id| Action::PlanDecision {
         session_id: id,
         review_id,
-        decision: PlanDecision::Feedback("revise".into()),
+        decision: PlanDecision::Revise("revise".into()),
     };
     assert!(matches!(
         commands.request(feedback(Uuid::new_v4())).await.unwrap(),
@@ -238,13 +250,13 @@ async fn plan_review_accepts_only_current_feedback_and_keeps_the_draft() {
         Reply::Rejected { .. }
     ));
     assert!(session.active_plan().is_some());
-    assert!(
+    assert_eq!(
         session
             .provider_tool_item(review.tool_item_id)
             .unwrap()
             .model_output()
-            .unwrap()
-            .contains("revise")
+            .unwrap(),
+        PlanDecision::revision_result("revise")
     );
     drop(commands);
     handle.await.unwrap().unwrap();
@@ -324,7 +336,7 @@ async fn plan_review_stops_on_dismiss_or_manual_exit_even_while_streaming() {
 
 #[tokio::test]
 async fn plan_build_read_failure_returns_to_planning_and_invalidates_the_review() {
-    for decision in [PlanDecision::BuildHere, PlanDecision::BuildFresh] {
+    for decision in [approve(BuildContext::Keep), approve(BuildContext::Clear)] {
         for oversized in [true, false] {
             let Run {
                 _dir,
@@ -374,9 +386,34 @@ async fn plan_build_read_failure_returns_to_planning_and_invalidates_the_review(
     }
 }
 
+/// Approves with a clean context as the Daemon does, giving the reply and the destination.
+fn build_fresh(
+    commands: &RootCommands,
+    session_id: Uuid,
+    review_id: Uuid,
+    note: Option<&str>,
+) -> (
+    tokio::sync::oneshot::Receiver<Reply>,
+    tokio::sync::mpsc::Receiver<(String, miso_core::protocol::ReplySender)>,
+) {
+    let (reply, result) = miso_core::protocol::ReplySender::channel();
+    let (destination, approved) = tokio::sync::mpsc::channel(1);
+    commands
+        .send_command(crate::command::Command::BuildFresh {
+            request_id: Uuid::new_v4(),
+            session_id,
+            review_id,
+            reply,
+            destination,
+            note: note.map(str::to_owned),
+        })
+        .unwrap();
+    (result, approved)
+}
+
 #[tokio::test]
-async fn plan_build_rechecks_both_destinations_and_continues_here_once_with_literal_text() {
-    for decision in [PlanDecision::BuildHere, PlanDecision::BuildFresh] {
+async fn plan_build_rechecks_the_file_and_gives_the_reason_in_both_contexts() {
+    for context in [BuildContext::Keep, BuildContext::Clear] {
         let Run {
             _dir,
             _terminal,
@@ -400,11 +437,24 @@ async fn plan_build_rechecks_both_destinations_and_continues_here_once_with_lite
         };
         let markdown = format!("/clear\n@missing.rs\n{}\nend\n", "a".repeat(33_000));
         std::fs::write(&original.path, &markdown).unwrap();
-        let result = commands
-            .request(reply(original.review_id, decision.clone()))
-            .await
-            .unwrap();
-        assert!(matches!(result, Reply::Rejected { .. }));
+        let result = match context {
+            BuildContext::Keep => commands
+                .request(reply(original.review_id, approve(context)))
+                .await
+                .unwrap(),
+            BuildContext::Clear => {
+                let (result, mut approved) =
+                    build_fresh(&commands, session.id(), original.review_id, None);
+                assert!(approved.recv().await.is_none());
+                result.await.unwrap()
+            }
+        };
+        assert_eq!(
+            result,
+            Reply::Failed {
+                message: CHANGED.into()
+            }
+        );
         let changed = wait_for_snapshot(5000, |s| {
             s.plan_review()
                 .is_some_and(|r| r.review_id != original.review_id)
@@ -412,9 +462,11 @@ async fn plan_build_rechecks_both_destinations_and_continues_here_once_with_lite
         .await;
         let review = changed.plan_review().unwrap();
         assert_eq!(review.markdown, markdown);
+        assert_eq!(changed.live().mode(), "plan");
+        assert_eq!(observations.prompts.lock().unwrap().len(), 1);
         for stale in [
-            PlanDecision::Feedback("late".into()),
-            PlanDecision::BuildHere,
+            PlanDecision::Revise("late".into()),
+            approve(BuildContext::Keep),
         ] {
             assert!(matches!(
                 commands
@@ -424,7 +476,17 @@ async fn plan_build_rechecks_both_destinations_and_continues_here_once_with_lite
                 Reply::Rejected { .. }
             ));
         }
-        let build = reply(review.review_id, PlanDecision::BuildHere);
+        // The new review is in the Session Log, though the request that found it failed.
+        // The log is written on a thread, so the lines can land after the reply.
+        let store = store_at(_dir.path());
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while store.read(session.id()).unwrap().session.plan_review() != Some(review) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the new review was never logged");
+        let build = reply(review.review_id, approve(BuildContext::Keep));
         assert!(matches!(
             commands.request(build.clone()).await.unwrap(),
             Reply::Accepted { .. }
@@ -454,6 +516,139 @@ async fn plan_build_rechecks_both_destinations_and_continues_here_once_with_lite
 }
 
 #[tokio::test]
+async fn the_note_reaches_the_model_after_the_plan_and_never_the_file() {
+    const NOTED: &str = "second\n\n## Note from the user\n\nsmall steps";
+    for context in [BuildContext::Keep, BuildContext::Clear] {
+        let Run {
+            _dir,
+            _terminal,
+            commands,
+            observations,
+            handle,
+        } = plan_review_run(true, false);
+        let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
+        let review = session.plan_review().unwrap();
+        match context {
+            BuildContext::Keep => {
+                let build = Action::PlanDecision {
+                    session_id: session.id(),
+                    review_id: review.review_id,
+                    decision: PlanDecision::Approve {
+                        context,
+                        note: Some("small steps".into()),
+                    },
+                };
+                assert!(matches!(
+                    commands.request(build).await.unwrap(),
+                    Reply::Accepted { .. }
+                ));
+                wait_for_prompt_count(&observations, 2).await;
+                let prompts = observations.prompts.lock().unwrap().clone();
+                assert!(prompts[1].iter().any(|turn| matches!(turn,
+                    PromptTurn::ToolOutput { output, .. } if output.ends_with(NOTED)
+                )));
+                let after = wait_for_snapshot(5000, |s| !s.has_active_assistant_turn()).await;
+                let output = after
+                    .provider_tool_item(review.tool_item_id)
+                    .unwrap()
+                    .result()
+                    .and_then(|result| result.output().cloned())
+                    .unwrap();
+                assert_eq!(
+                    ApprovedPlan::from_output(&output),
+                    Some(ApprovedPlan::new(
+                        review.path.clone(),
+                        "second".into(),
+                        Some("small steps".into())
+                    ))
+                );
+            }
+            BuildContext::Clear => {
+                let (result, mut approved) = build_fresh(
+                    &commands,
+                    session.id(),
+                    review.review_id,
+                    Some("small steps"),
+                );
+                let (instruction, confirm) = approved.recv().await.unwrap();
+                assert!(instruction.ends_with(NOTED), "{instruction}");
+                confirm.send(Reply::Failed {
+                    message: "not now".into(),
+                });
+                assert!(matches!(result.await.unwrap(), Reply::Failed { .. }));
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&review.path).unwrap(), "second");
+        drop(commands);
+        handle.await.unwrap().unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_blank_revise_and_a_refresh_leave_the_review_waiting() {
+    let Run {
+        _dir,
+        _terminal,
+        commands,
+        observations,
+        handle,
+    } = plan_review_run(true, false);
+    let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
+    let review = session.plan_review().unwrap();
+    for decision in [PlanDecision::Revise(" \n ".into()), PlanDecision::Refresh] {
+        let reply = commands
+            .request(Action::PlanDecision {
+                session_id: session.id(),
+                review_id: review.review_id,
+                decision,
+            })
+            .await
+            .unwrap();
+        assert!(matches!(reply, Reply::Rejected { .. }), "{reply:?}");
+    }
+    assert_eq!(attached_now().plan_review(), Some(review));
+    assert_eq!(observations.prompts.lock().unwrap().len(), 1);
+    drop(commands);
+    handle.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn neither_chat_yolo_nor_auto_approval_approves_a_plan() {
+    let Run {
+        _dir,
+        _terminal,
+        commands,
+        observations,
+        handle,
+    } = plan_review_run(true, false);
+    let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
+    let review = session.plan_review().unwrap();
+    for action in [
+        Action::SetYolo(true),
+        Action::SetAutoApproval(true),
+        Action::ToolApproval {
+            tool_item_id: review.tool_item_id,
+            decision: Decision::Approve { note: None },
+        },
+        Action::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "Approved. Build it now.".into(),
+        },
+    ] {
+        commands.request(action).await.unwrap();
+    }
+    drop(commands);
+    let after = handle.await.unwrap().unwrap();
+    assert_eq!(after.live().mode(), "plan");
+    assert_eq!(after.active_plan(), session.active_plan());
+    let prompts = format!("{:?}", observations.prompts.lock().unwrap());
+    assert!(
+        !prompts.contains("Implement the approved plan"),
+        "{prompts}"
+    );
+}
+
+#[tokio::test]
 async fn plan_write_after_approval_creates_a_new_draft() {
     let Run {
         _dir,
@@ -477,7 +672,7 @@ async fn plan_write_after_approval_creates_a_new_draft() {
         .send(Action::PlanDecision {
             session_id: session.id(),
             review_id: review.review_id,
-            decision: PlanDecision::BuildHere,
+            decision: approve(BuildContext::Keep),
         })
         .unwrap();
     wait_for_prompt_count(&observations, 3).await;
