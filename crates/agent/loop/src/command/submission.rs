@@ -114,6 +114,7 @@ mod tests {
             ("/model", ChooseModel),
             ("/theme", ClientOnly),
             ("/mode", ClientOnly),
+            ("/plan", ClientOnly),
             ("/agents", ClientOnly),
             ("/usage", ClientOnly),
             ("/context", ClientOnly),
@@ -138,6 +139,7 @@ mod tests {
         for text in [
             "/help extra words",
             "/clear the cache",
+            "/plan add a cache",
             "/quit now",
             "/usage now",
             "/context now",

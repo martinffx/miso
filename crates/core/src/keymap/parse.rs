@@ -409,6 +409,22 @@ mod tests {
     }
 
     #[test]
+    fn a_users_binding_takes_plans_default_key() {
+        let plan = KeyAction::Command(SlashCommandId::Plan);
+        assert_eq!(
+            resolve(&Keymap::default(), "ctrl+x p"),
+            Resolution::Bound(plan)
+        );
+
+        let map = keymap(r#""command.theme" = "<leader>p""#);
+        assert_eq!(
+            resolve(&map, "ctrl+x p"),
+            Resolution::Bound(KeyAction::Command(SlashCommandId::Theme))
+        );
+        assert_eq!(map.keys_for(plan), None);
+    }
+
+    #[test]
     fn none_and_empty_unbind() {
         for value in ["none", ""] {
             let map = keymap(&format!(r#""composer.cycle_mode" = "{value}""#));

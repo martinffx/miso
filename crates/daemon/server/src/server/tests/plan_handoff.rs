@@ -316,3 +316,40 @@ async fn a_blank_revise_leaves_the_review_waiting() {
     client.leave().await;
     f.settle().await;
 }
+
+/// `/plan <task>` is a Mode change and then a submission, sent without waiting in between.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_sent_right_after_the_mode_change_runs_in_plan_mode() {
+    let f = Fixture::new(instant("planned")).await;
+    let (mut client, id) = f.open(OpenStart::New).await;
+
+    for action in [Action::SetMode("plan".into()), submission("add a cache")] {
+        let call = ClientCall::Request(RequestParams {
+            session_id: id,
+            action,
+        });
+        client.send(Uuid::new_v4(), call).await;
+    }
+
+    for _ in 0..2 {
+        let (_, reply) = client.recv().await;
+        assert!(
+            matches!(reply, Ok(ServerResult::Reply(Reply::Accepted { .. }))),
+            "{reply:?}"
+        );
+    }
+    let probe = f.probe(id).await;
+    until_session(&probe, |s| answered(s, "planned")).await;
+    let requests = f.model.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    let call = requests[0].body_json::<serde_json::Value>().unwrap();
+    let instructions = call["instructions"].as_str().unwrap();
+    assert!(
+        instructions.contains("## Planning-Only Mode"),
+        "{instructions}"
+    );
+    assert!(!instructions.contains("## Coding Mode"));
+    drop(probe);
+    client.leave().await;
+    f.settle().await;
+}

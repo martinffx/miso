@@ -3,6 +3,7 @@
 
 use crate::activity::activity_props;
 use miso_core::command::registry::{RecognizedSlash, SlashCommandId, recognize};
+use miso_core::prompt::PLAN_MODE_ID;
 use miso_ui_components::Activity;
 use miso_ui_store::agent::{SubmissionSource, agent_gone, auto_approval, composer_free, yolo};
 use miso_ui_store::composer::DraftKind;
@@ -27,6 +28,18 @@ enum LocalBuiltin {
     Restart,
     /// Stops the Daemon and quits.
     Exit,
+    /// Switches the root Session to Plan Mode.
+    Plan,
+}
+
+/// The task of `/plan <task>`.
+fn plan_task(text: &str) -> Option<&str> {
+    match recognize(text) {
+        RecognizedSlash::Command(resolved) if resolved.command.id == SlashCommandId::Plan => {
+            Some(resolved.args).filter(|args| !args.is_empty())
+        }
+        _ => None,
+    }
 }
 
 /// The UI a pure-UI built-in opens, or `None` for anything the Agent acts on, including a
@@ -51,6 +64,7 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
                 SlashCommandId::Reload => Some(LocalBuiltin::Reload),
                 SlashCommandId::Restart => Some(LocalBuiltin::Restart),
                 SlashCommandId::Exit => Some(LocalBuiltin::Exit),
+                SlashCommandId::Plan => Some(LocalBuiltin::Plan),
                 SlashCommandId::Model
                 | SlashCommandId::Config
                 | SlashCommandId::Clear
@@ -63,8 +77,8 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
 
 /// Sends `text` to the Agent unchanged and records the submission as awaiting its answer. The
 /// Agent owns what the text means and whether it is acceptable (blank, oversized, blocked
-/// Skill). A pure-UI built-in opens its picker or panel at once and sends nothing: the draft
-/// settles as an accepted one would. A submission already awaiting, or an approval or question
+/// Skill). A pure-UI built-in opens its picker or panel at once and submits nothing: the draft
+/// settles as an accepted one would. `/plan <task>` switches to Plan Mode and submits the task. A submission already awaiting, or an approval or question
 /// on screen, does neither; a new one supersedes an earlier interruption or error and the
 /// notice (a pure-UI built-in dismisses an Agent error until a new one arrives); with the Agent gone, `/quit` is the one built-in that needs no Agent. True when it
 /// was sent or opened.
@@ -118,6 +132,9 @@ pub fn send_submission(
         }
         ui.borrow_mut()
             .dispatch(UiAction::Turn(TurnAction::Notice(None)));
+        if !open_local(agent, ui, local) {
+            return false;
+        }
         if let SubmissionSource::Composer {
             draft,
             kind,
@@ -126,12 +143,30 @@ pub fn send_submission(
         {
             composer.borrow_mut().settle(*written_for, draft, *kind);
         }
-        open_local(agent, ui, local);
         return true;
+    }
+    let task = plan_task(&text);
+    // The Agent would act on a built-in instead of reading it: `/clear` would drop the Session.
+    if task.is_some_and(|task| {
+        matches!(
+            recognize(task),
+            RecognizedSlash::Empty | RecognizedSlash::Command(_)
+        )
+    }) {
+        show_local_error(agent, ui, "a command cannot be a plan task");
+        return false;
     }
     let is_quit = miso_core::command::registry::is_quit(&text);
     let gone = agent_gone(agent.borrow().state());
-    if (gone && is_quit) || agent.borrow_mut().submit(text, source).is_none() {
+    let sent = !(gone && is_quit) && {
+        let mut agent = agent.borrow_mut();
+        match task {
+            Some(task) => agent.submit_plan_task(task.to_owned(), source),
+            None => agent.submit(text.clone(), source),
+        }
+        .is_some()
+    };
+    if !sent {
         if is_quit {
             ui.borrow_mut().dispatch(UiAction::Quit(true));
         }
@@ -148,10 +183,12 @@ fn show_local_error(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, message: &
     write_notice(agent, ui, TurnSummary::Error(message.to_owned()));
 }
 
-/// Applies what `local` names. `/auto` (`set_auto_approval`), `/yolo` (`set_yolo`), `/restart`
-/// and `/exit` call the Agent Store; the others only update UI state.
-fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuiltin) {
+/// Applies what `local` names. `/auto` (`set_auto_approval`), `/yolo` (`set_yolo`), `/plan`
+/// (`set_mode`), `/restart` and `/exit` call the Agent Store; the others only update UI state.
+/// False when the draft must be kept: the Mode `/plan` asks for could not be sent.
+fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuiltin) -> bool {
     match local {
+        LocalBuiltin::Plan => return agent.borrow_mut().set_mode(PLAN_MODE_ID.into()),
         LocalBuiltin::Reload => {
             let _ = agent.borrow_mut().reload();
         }
@@ -200,6 +237,7 @@ fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuil
             agent.borrow_mut().set_auto_approval(next);
         }
     }
+    true
 }
 
 #[cfg(test)]
@@ -586,6 +624,8 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), Action::SetAutoApproval(false));
         assert_eq!(stores.composer.borrow().draft().to_string(), "");
     }
+
+    mod plan;
 
     #[test]
     fn auto_with_arguments_is_submitted_to_the_agent() {

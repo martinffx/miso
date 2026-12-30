@@ -39,6 +39,12 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         description: "Choose the active prompt mode",
     },
     SlashCommand {
+        id: SlashCommandId::Plan,
+        name: "plan",
+        aliases: &[],
+        description: "Start planning: /plan <task>",
+    },
+    SlashCommand {
         id: SlashCommandId::Agents,
         name: "agents",
         aliases: &[],
@@ -121,6 +127,8 @@ pub enum SlashCommandId {
     Model,
     Theme,
     Mode,
+    /// Switches to Plan Mode for this Session; with a task, sends it in that Mode.
+    Plan,
     Usage,
     Context,
     Permissions,
@@ -146,6 +154,7 @@ impl SlashCommandId {
             SlashCommandId::Help
             | SlashCommandId::Theme
             | SlashCommandId::Mode
+            | SlashCommandId::Plan
             | SlashCommandId::Agents
             | SlashCommandId::Usage
             | SlashCommandId::Context
@@ -301,6 +310,7 @@ mod tests {
                 "model",
                 "theme",
                 "mode",
+                "plan",
                 "agents",
                 "usage",
                 "context",
@@ -315,7 +325,7 @@ mod tests {
                 "exit",
             ]
         );
-        assert_eq!(commands().len(), 18);
+        assert_eq!(commands().len(), 19);
     }
 
     #[test]

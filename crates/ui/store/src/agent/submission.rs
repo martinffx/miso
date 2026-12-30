@@ -5,6 +5,7 @@ use super::{AgentState, AgentStore};
 use crate::composer::DraftKind;
 use miso_core::command::registry::{RecognizedSlash, recognize};
 use miso_core::config::{ModelId, ProviderId, Setting, SettingKey};
+use miso_core::prompt::PLAN_MODE_ID;
 use miso_core::protocol::Action;
 use uuid::Uuid;
 
@@ -72,6 +73,20 @@ impl AgentStore {
         self.submit_action(source, to, |submission_id| Action::SubmitComposer {
             submission_id,
             text,
+        })
+    }
+
+    /// Switches this Session to Plan Mode, without saving it, then sends `task` to main as the
+    /// user's message, whichever agent `source` was written for. The Daemon takes requests in the
+    /// order sent, so the turn runs in Plan Mode. None, with nothing awaited, when the Agent is
+    /// gone.
+    pub fn submit_plan_task(&mut self, task: String, source: SubmissionSource) -> Option<Uuid> {
+        if !self.set_mode(PLAN_MODE_ID.into()) {
+            return None;
+        }
+        self.submit_action(source, None, |submission_id| Action::SubmitComposer {
+            submission_id,
+            text: task,
         })
     }
 
