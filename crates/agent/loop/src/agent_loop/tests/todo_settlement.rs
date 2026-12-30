@@ -80,6 +80,7 @@ async fn finish_todo(
             work: miso_tools::SchedulerWork::ProviderTool,
         }),
     );
+    let settled = settled.await;
     *session = runtime.session().clone();
     settled
 }
@@ -300,7 +301,7 @@ async fn todo_completed_result_survives_draining() {
             event,
             Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Started { .. })
         ));
-        work.reduce(&mut runtime, event).unwrap();
+        work.reduce(&mut runtime, event).await.unwrap();
     }
     // Completion is ready, but the Agent has not consumed its terminal event.
     completed_rx.await.unwrap();
