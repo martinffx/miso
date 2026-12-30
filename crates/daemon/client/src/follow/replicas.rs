@@ -281,16 +281,17 @@ impl Replicas {
                     .iter_mut()
                     .find(|child| child.id == *session_id)
                 {
-                    // A snapshot or a catch-up can already hold the next Assignment.
+                    // A snapshot can be ahead of the end. A failed write can leave the log
+                    // behind it, in which case the end still retires the follow.
                     if let Some((number, details)) = context_breakdown {
                         let listed = child.replica.session();
-                        if listed
+                        let folded = listed
                             .delegation()
-                            .is_none_or(|d| d.assignment_number() != *number)
-                        {
+                            .map(DelegationMetadata::assignment_number);
+                        if folded.is_some_and(|n| n > *number) {
                             return false;
                         }
-                        if listed.live().context_breakdown().is_none() {
+                        if folded == Some(*number) && listed.live().context_breakdown().is_none() {
                             let mut session = listed.clone();
                             session.live_mut().set_context_breakdown(details.clone());
                             child.replica = Replica::new(child.replica.seq(), session);
