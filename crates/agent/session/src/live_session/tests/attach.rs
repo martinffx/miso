@@ -502,12 +502,12 @@ async fn a_feed_ends_when_its_live_session_is_dropped() {
 
 #[tokio::test]
 async fn an_attach_holds_the_provider_pause_that_is_on_and_gets_its_clear_next() {
-    use miso_core::provider::types::{ProviderPause, RefusalReason};
+    use miso_core::provider::types::{PauseReason, ProviderPause};
     use miso_core::types::LiveChange;
     let (_dir, mut live) = new_live();
     commit_turn(&mut live, "first");
     let pause = ProviderPause {
-        reason: RefusalReason::Overloaded,
+        reason: PauseReason::Overloaded,
         retry_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
     };
     live.change(|draft| draft.emit(LiveChange::ProviderPause(Some(pause))));

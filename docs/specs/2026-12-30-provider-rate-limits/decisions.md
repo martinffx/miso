@@ -63,3 +63,9 @@ Corrections to `plan.json`, approved at Start, then every Unattended Decision of
 - **Why:** US-3. The end-to-end check on the real binary showed one of four Subagents without its wait: it had published the wait before the Server followed its feed.
 - **Amends:** B15 in `docs/specs/2026-12-01-agent-daemon/decisions.md`, for the pause only. That decision rested on nothing reading a child's live state, which the Agent Rows and `miso -p` now do. Other early Live Changes are still not replayed, and the `review-decision:` comment in `follow.rs` says so.
 - **Source:** batch 2, end-to-end check
+
+## Simplify: names and guards after the build
+
+- **Answer:** the provider's `RefusalReason` is now `PauseReason`, as `miso-core` already has another type of that name. `deadline_after` in the reviews no longer guards against a retry time that cannot occur, and the test of that guard went with it; a test for a past time took its place. A Paced test that repeats the status mapping stays, because the plan names it.
+- **Why:** the retry time never comes from outside the process and is minutes ahead at most.
+- **Source:** Finish, simplify step

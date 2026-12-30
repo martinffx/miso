@@ -1,7 +1,7 @@
 //! HTTP error mapping shared by every provider endpoint client.
 
 use chrono::{DateTime, Utc};
-use miso_core::provider::types::{ProviderError, Refusal, RefusalReason};
+use miso_core::provider::types::{PauseReason, ProviderError, Refusal};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{Response, StatusCode};
 use serde_json::Value;
@@ -85,8 +85,8 @@ pub(crate) fn non_success_error(
 
 fn refusal(status: StatusCode, headers: &HeaderMap, now: DateTime<Utc>) -> Option<Refusal> {
     let reason = match status.as_u16() {
-        429 => RefusalReason::RateLimited,
-        503 | 529 => RefusalReason::Overloaded,
+        429 => PauseReason::RateLimited,
+        503 | 529 => PauseReason::Overloaded,
         _ => return None,
     };
     let retry_after = headers
@@ -302,9 +302,9 @@ mod tests {
     #[test]
     fn a_refusal_carries_its_reason_and_retry_after() {
         for (status, reason) in [
-            (429, RefusalReason::RateLimited),
-            (503, RefusalReason::Overloaded),
-            (529, RefusalReason::Overloaded),
+            (429, PauseReason::RateLimited),
+            (503, PauseReason::Overloaded),
+            (529, PauseReason::Overloaded),
         ] {
             assert_eq!(
                 failure(status, Some("7"), "").1,

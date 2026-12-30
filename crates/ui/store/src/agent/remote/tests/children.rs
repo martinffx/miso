@@ -7,7 +7,7 @@ use crate::Shared;
 use crate::agent::{child, children_in_launch_order, children_slice};
 use crate::test_support::child_with_outcome;
 use miso_client::ChildSnapshot;
-use miso_core::provider::types::{ProviderPause, RefusalReason};
+use miso_core::provider::types::{PauseReason, ProviderPause};
 use miso_core::types::RunOutcome;
 
 /// A remote store over a fake Daemon, held as the Components hold it.
@@ -446,7 +446,7 @@ fn a_snapshot_with_children_replaces_the_copies() {
 #[test]
 fn a_store_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
     let pause = ProviderPause {
-        reason: RefusalReason::RateLimited,
+        reason: PauseReason::RateLimited,
         retry_at: chrono::Utc::now(),
     };
     let root = Session::default();

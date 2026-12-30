@@ -380,7 +380,7 @@ mod tests {
 
     #[test]
     fn a_waiting_childs_row_shows_the_wait_and_then_its_latest_activity_again() {
-        use miso_core::provider::types::{ProviderPause, RefusalReason};
+        use miso_core::provider::types::{PauseReason, ProviderPause};
         use miso_core::types::LiveChange;
         let at = |ms| chrono::DateTime::UNIX_EPOCH + chrono::Duration::milliseconds(ms);
         let mut fixture = LiveFixture::new();
@@ -415,7 +415,7 @@ mod tests {
         fixture.child_live_change(
             id,
             LiveChange::ProviderPause(Some(ProviderPause {
-                reason: RefusalReason::Overloaded,
+                reason: PauseReason::Overloaded,
                 retry_at: at(4_000),
             })),
         );

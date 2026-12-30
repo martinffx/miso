@@ -2,7 +2,7 @@
 
 use miso_client::{ClientCall, RpcError, Update};
 use miso_core::protocol::{Action, RequestId};
-use miso_core::provider::types::{ProviderPause, RefusalReason};
+use miso_core::provider::types::{PauseReason, ProviderPause};
 use miso_core::types::event::{LiveDelta, SessionDraft};
 use miso_core::types::{
     AssignmentProvenance, DelegatedAssignment, DelegationMetadata, InterruptCause, LiveChange,
@@ -73,10 +73,10 @@ fn each_wait_is_one_line_on_stderr_and_stdout_holds_only_the_answer() {
         let retry_at = chrono::Utc::now() + chrono::TimeDelta::hours(1);
         LiveChange::ProviderPause(Some(ProviderPause { reason, retry_at }))
     };
-    daemon.live(wait(RefusalReason::RateLimited));
+    daemon.live(wait(PauseReason::RateLimited));
     let mut child = daemon.spawn();
     daemon.commit_in(&mut child, |draft| {
-        draft.emit(wait(RefusalReason::Overloaded));
+        draft.emit(wait(PauseReason::Overloaded));
     });
     daemon.commit_in(&mut child, |draft| {
         draft.emit(LiveChange::ProviderPause(None));

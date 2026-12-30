@@ -5,8 +5,8 @@ use futures::{Stream, StreamExt};
 use miso_core::projection::PromptProjection;
 use miso_core::provider::trait_def::Provider;
 use miso_core::provider::types::{
-    CallScope, DecisionAnswers, DecisionRequest, ModelEndpoint, ProviderError, ProviderEvent,
-    ProviderPause, Refusal, RefusalReason,
+    CallScope, DecisionAnswers, DecisionRequest, ModelEndpoint, PauseReason, ProviderError,
+    ProviderEvent, ProviderPause, Refusal,
 };
 use miso_core::types::CallSettings;
 use std::collections::HashMap;
@@ -157,7 +157,7 @@ struct Pauses {
 struct Pause {
     end: Instant,
     length: Duration,
-    reason: RefusalReason,
+    reason: PauseReason,
     /// The step of the latest refusal that raised it, `None` once a call is accepted.
     step: Option<Duration>,
     /// Moves when the step is raised, so that calls sent together raise it once.

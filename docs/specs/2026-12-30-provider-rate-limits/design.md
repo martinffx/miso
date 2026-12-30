@@ -44,7 +44,8 @@ transient limit does not end my turn or kill a Subagent.
 - Given a refusal with `retry-after`, the call waits at least that long and is sent again.
 - Given a refusal without it, the wait is 1s, then 2s, 4s and so on up to 60s.
 - Given repeated refusals, the call keeps waiting until it is accepted or cancelled.
-- Given a single `retry-after` over 5 minutes, the call fails at once and says why.
+- Given a single `retry-after` over 5 minutes, the call fails at once and says why, and holds no
+  other call back.
 
 **US-2: Slow down together (must).** As a user running several agents, I want them to share what one
 of them learns, so that they do not each hit the limit.
@@ -56,25 +57,30 @@ of them learns, so that they do not each hit the limit.
 stop it.
 - While a call waits, the Activity Row, or the Subagent's row, reads
   `rate limited · retrying in 12s`, or `provider overloaded · retrying in 4s` for a 503 or 529.
-- Esc or Ctrl-C ends the wait at once and restores unsent messages, as a Cancel does today.
+- Esc or Ctrl-C ends the wait at once and restores unsent messages, as a Cancel does today. A root's
+  Cancel while the unanswered call delivers Delegated Results also restores queued messages, keeps
+  each result to be delivered and sends nothing until the user's next input.
 - A Client that attaches during the wait sees it.
-- `miso -p` prints the same line to stderr once per wait; stdout holds only the answer.
+- `miso -p` prints the same line to stderr once per wait, for main and for each Subagent; a pause
+  that grows longer is a new wait. Stdout holds only the answer.
 
 **US-4: Reviews wait too (must).** As a user of Auto Approval, I want a refused review to wait rather
 than stop unattended work.
 - Given a refused review, it waits and goes again; the 30s timeout covers each attempt, not the wait.
+  The endpoint lookup has its own 30s; each Decisions request is timed by the provider.
 - Turning Auto Approval off during the wait brings up the Permission Prompt at once.
 
 **US-5: See why a Subagent failed (should).**
-- A failed Subagent's row and result line read `failed · <reason>`. When there is no room, the reason
-  is cut and "failed" stays.
+- A failed Subagent's row and result line read `failed · <reason>`, where the reason is the error's
+  first line that says something. When there is no room, the reason is cut and "failed" stays. A cut
+  reason is drawn only if at least 8 cells fit, otherwise the line reads `failed`.
 
 ## Constraints
 
 - The Agent reaches models only through `trait Provider`; the UI never imports providers (ADR-0008).
 - Provider calls are stateless, so a call can be sent again unchanged (ADR-0010).
 - The Protocol is a tolerant reader: an older Client must still read a Snapshot (ADR-0015).
-- Files stay under 1000 lines (ADR-0003). `agent_loop.rs` is at 842.
+- Files stay under 1000 lines (ADR-0003).
 
 ## Context
 
@@ -84,7 +90,7 @@ than stop unattended work.
 | Sending a call again | none; the only repeat is one OAuth refresh on a 401 (`crates/provider/http/src/openai.rs`) | new: `Paced` | US-1 |
 | `retry-after` | logged only (`crates/provider/http/src/http_errors.rs`) | modify: parse it into a `Refusal` on `ProviderError::Api` | US-1 |
 | A refused call in the loop | arrives as an open stream holding one `Error` | reuse | A wait is a stream that has not produced yet |
-| Cancel before the first event | drops the stream and restores the messages (`agent_loop/work.rs`, `StopPoint::Cancel`) | reuse | US-3 |
+| Cancel before the first event | drops the stream and restores the messages (`agent_loop/work.rs`, `StopPoint::Cancel`) | modify: a root's Cancel also does this for an unanswered Delegated Result delivery | US-3 |
 | Review timeout | 30s around the whole review (`crates/agent/tools/src/auto_approval/reviews.rs`) | modify: per attempt | US-4 |
 | Live-only state for the UI | `LiveChange` and `LiveState` (`crates/core/src/types/live.rs`); `Snapshot::mcp` as the compatible-field pattern | modify | US-3 |
 | Failure reason | `RunOutcome::Failed.error` is stored; `OutcomeKind` drops it | modify | US-5 |
@@ -98,23 +104,27 @@ the messages, so the user can switch and resend.
 **`Paced<P: Provider>`** (new, `crates/provider/http/src/paced.rs`) implements `Provider` around an
 HTTP provider and owns the whole rule. Callers keep calling `Provider::stream` and `decide`.
 
-- It holds `Arc<P>` and one pause per model name: when it ends, the current step, and a generation
-  number.
+- It holds `Arc<P>` and one pause per model name: when it ends, its length, its reason, the current
+  step and a generation number.
 - **Pause length** is the longer of `retry-after` and the step (1s doubling to 60s). Each waiting call
-  adds its own random jitter: up to 25% of the pause, or up to 1s if that is longer.
+  adds its own random jitter: up to 25% of the pause, or up to 1s if that is longer. A later refusal
+  can extend the pause and change its reason, never shorten it. `retry_at` is the wall-clock time this
+  call is sent, jitter included, rounded up to a whole second so a countdown from a whole-second clock
+  reads the same.
 - **Step:** calls refused in the same generation raise it once. An accepted call resets it.
 - **`stream`** with no pause awaits the first attempt as today, so the loop's `Starting` phase is
   unchanged. If the first event is a refusal, or a pause is on, the stream yields
-  `ProviderEvent::Paused { reason, retry_at }`, sleeps, checks the pause again and calls again. Dropping
-  the stream cancels it.
-- **`decide`** uses the same pauses. `model_endpoint`, `end_session` and `unavailable` pass through.
+  `ProviderEvent::Paused(ProviderPause { reason, retry_at })`, sleeps, checks the pause again and
+  calls again. Dropping the stream cancels it.
+- **`decide`** uses the same pauses and reports nothing while it waits. `model_endpoint`,
+  `end_session` and `unavailable` pass through.
 - It recognises a refusal by the `Refusal` on the error, which only a non-success HTTP reply gets. An
   error event inside a 200 response has none, so it is never sent again.
 
 | Module | What it gains |
 |---|---|
 | `crates/daemon/server/src/factory.rs` | `ActiveProvider::{OpenAi, OpenRouter, Configured}` hold a `Paced<_>`; `ClaudeAgent` does not |
-| `crates/core/src/provider/types.rs` | `Refusal` (a reason, `RateLimited` or `Overloaded`, and an optional `retry_after`) on `ProviderError::Api`; `ProviderEvent::Paused` with that reason |
+| `crates/core/src/provider/types.rs` | `Refusal` (a `PauseReason` and an optional `retry_after`) on `ProviderError::Api`; `ProviderPause` (reason and `retry_at`), its user text, and `ProviderEvent::Paused(ProviderPause)` |
 | `crates/provider/http/src/http_errors.rs` | Parses `retry-after` once, as seconds or an HTTP date, and tells a refusal from a used-up quota |
 | `crates/provider/http/src/openrouter/decisions.rs` | The 30s timeout on each Decisions request |
 | `crates/agent/loop/src/agent_loop/provider_call.rs` | `Paused` publishes the wait and is not a first event, so messages stay `Submitting`; any other event clears it |
@@ -122,13 +132,18 @@ HTTP provider and owns the whole rule. Callers keep calling `Provider::stream` a
 | `crates/agent/tools/src/auto_approval/reviews.rs` | Restarts the 30s after each wait; no longer times `decide` from outside |
 | `crates/daemon/print/src/activity.rs` | One stderr line per wait |
 | `crates/ui/views/src/{activity,agent_rows}.rs`, `crates/ui/components/src/{activity,agent_rows,agent_header}.rs` | The countdown, from the UI Store clock; the first line of the failure reason |
+| `crates/core/src/types/live.rs` | `LiveChange::ProviderPause` and `LiveState::provider_pause`, cleared when a child fails |
+| `crates/agent/loop/src/agent_loop/work.rs` | The Cancel of an unanswered delivery |
+| `crates/agent/session/src/live_session/attach.rs` | `Attachment` holds the pause as of the subscription |
+| `crates/daemon/server/src/server/follow.rs` | Sends that pause after a joined Subagent's caught-up lines |
+| `crates/daemon/client/src/{protocol,follow/replicas.rs}`, `crates/ui/store/src/agent/remote{.rs,/children.rs}` | The Snapshot field, applied as a Live Change |
+| `crates/ui/views/src/interrupt.rs` | Esc and Ctrl-C treat an unanswered delivery as active work |
 
 `crates/provider/http` needs `chrono` as a normal dependency and `fastrand`, which is already in the
 lockfile.
 
-`crates/agent/CONTEXT.md` has two rules that say "without an automatic retry loop". Both change in the
-same work: a Provider Pause is waited out inside the call; any other failure before the first event
-behaves as now.
+`crates/agent/CONTEXT.md`'s two "without an automatic retry loop" rules now say a Provider Pause is
+waited out inside the call; any other failure before the first event behaves as before.
 
 **Test seams:** `Paced` through `trait Provider` with a fake provider, tokio's paused clock and fixed
 jitter; the HTTP clients with wiremock; the Agent through the loop harness; the UI through frames.
@@ -137,10 +152,13 @@ jitter; the HTTP clients with wiremock; the Agent through the loop harness; the 
 
 No request changes. Additions to the Protocol:
 
-- `LiveChange::ProviderPause`, carrying the reason and `retry_at`, or nothing to clear it. An older
-  Client ignores it.
-- An optional field on `Snapshot` and `ChildSnapshot`, as `mcp` has, not an entry in `live`, so an older
-  Client can still attach.
+- `LiveChange::ProviderPause(Option<ProviderPause>)`; `None` clears it. An older Client ignores it.
+- An optional `provider_pause` field on `Snapshot` and `ChildSnapshot`, as `mcp` has, left out when
+  there is none. It is not an entry in `live`, so an older Client can still attach.
+
+When the Server joins a running Subagent's feed it sends the pause still on as a `Live` update; other
+earlier Live Changes are still not replayed.
+
 The `MIN_SUPPORTED` note in `crates/daemon/client/src/protocol.rs` lists both. The `Refusal` on
 `ProviderError::Api` is not serialised, so it adds nothing to the Protocol.
 
@@ -163,6 +181,7 @@ Known limitations:
 - `/reload` with a changed provider definition forgets its pauses; the next refusal sets one again.
 - A waiting review still reads `reviewing…`, with no countdown.
 - `miso acp` shows nothing while it waits.
+- A refused endpoint lookup of a Decisions Model is not waited out; the review escalates (ADR-0016).
 - A message sent during a wait is recorded ahead of the reply it waited for, as is any message sent
   before a reply begins (miso-gcx3). A wait makes this more likely.
 
@@ -175,8 +194,10 @@ Known limitations:
   event.
 - **HTTP:** a 429 then a 200 succeeds on Responses, Chat Completions and Decisions.
 - **Loop:** a turn and a Subagent survive a 429; Cancel restores the message and clears the wait; a
-  review outlasts a wait longer than 30s; a message sent during the wait goes after the reply.
+  review outlasts a wait longer than 30s; a message sent during the wait is not added to the waiting
+  call and is sent after the reply; a Cancel of a delivery starts nothing.
 - **`miso -p`:** one stderr line per wait; stdout holds only the answer.
+- **Daemon:** a follower sees a pause a Subagent began before it was joined.
 - **UI:** frames for the countdown, the failed row and a narrow row; a Client that attaches mid-wait.
 - **End to end:** a `[providers.<name>]` entry on a local server that answers 429 with `retry-after: 5`
   twice, then streams. Four Subagents wait, go again at different moments and finish; Esc stops a wait

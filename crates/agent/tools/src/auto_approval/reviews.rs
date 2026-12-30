@@ -227,9 +227,7 @@ fn deadline_after(retry_at: SystemTime, timeout: Duration) -> Instant {
     let wait = retry_at
         .duration_since(SystemTime::now())
         .unwrap_or_default();
-    let now = Instant::now();
-    now.checked_add(wait.saturating_add(timeout))
-        .unwrap_or(now + timeout)
+    Instant::now() + wait + timeout
 }
 
 async fn collect_ruling<P: Provider + Send + Sync>(
