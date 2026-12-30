@@ -3,6 +3,16 @@ use super::*;
 #[tokio::test]
 async fn approved_shell_call_executes_then_starts_native_continuation() {
     let observations = ProviderObservations::default();
+    let settings = CallSettings::default();
+    let state = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    // The call prints its output and then waits for the gate file, so it is still Running with
+    // its live output published until this test releases it: a wait cannot miss the output.
+    // The command runs in the workspace, so it names the gate relative: no workspace path reaches
+    // the shell, and a path with spaces or metacharacters cannot break it.
+    let gate = workspace.path().join("release");
+    let command = "printf shell-ok; while [ ! -f release ]; do sleep 0.01; done".to_string();
+    let arguments = serde_json::json!({"timeout_ms": 120_000, "command": command}).to_string();
     let provider = ScriptedProvider::new(
         vec![
             StreamScript::Finite(vec![
@@ -13,13 +23,11 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
                 },
                 ProviderEvent::ToolCallArgumentsDone {
                     item_id: "shell_1".to_string(),
-                    arguments: r#"{"timeout_ms":120000,"command":"printf shell-ok; sleep 0.1"}"#
-                        .to_string(),
+                    arguments: arguments.clone(),
                 },
                 ProviderEvent::ToolCallArgumentsDone {
                     item_id: "shell_1".to_string(),
-                    arguments: r#"{"timeout_ms":120000,"command":"printf shell-ok; sleep 0.1"}"#
-                        .to_string(),
+                    arguments: arguments.clone(),
                 },
                 ProviderEvent::Done {
                     stop_reason: StopReason::EndTurn,
@@ -34,9 +42,6 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
         ],
         observations.clone(),
     );
-    let settings = CallSettings::default();
-    let state = tempfile::tempdir().unwrap();
-    let workspace = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
@@ -80,10 +85,7 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     assert_eq!(approval.calls[0].request.details["shell"], "/bin/sh");
     assert_eq!(approval.calls.len(), 1);
     assert_eq!(approval.calls[0].tool_item_id, tool_item_id);
-    assert_eq!(
-        approval.calls[0].request.details["command"],
-        "printf shell-ok; sleep 0.1"
-    );
+    assert_eq!(approval.calls[0].request.details["command"], command);
     assert_eq!(approval.calls[0].request.details["timeout_ms"], 120_000);
 
     cmd_tx
@@ -99,6 +101,7 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
             .iter()
             .any(|chunk| matches!(chunk, ShellOutputChunk::Stdout(output) if output == "shell-ok"))
     );
+    fs::write(&gate, "go").unwrap();
 
     let session = wait_for_snapshot(500, |session| {
         session
@@ -122,10 +125,7 @@ async fn approved_shell_call_executes_then_starts_native_continuation() {
     );
     let tool = &provider_tool_items(&session.turns()[1])[0];
     assert_eq!(tool.status(), ToolItemStatus::Completed);
-    assert_eq!(
-        tool.input(),
-        r#"{"timeout_ms":120000,"command":"printf shell-ok; sleep 0.1"}"#
-    );
+    assert_eq!(tool.input(), arguments);
     assert_eq!(
         tool.result()
             .unwrap()

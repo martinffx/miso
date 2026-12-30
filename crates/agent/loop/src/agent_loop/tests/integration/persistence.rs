@@ -459,32 +459,53 @@ async fn command_channel_closure_during_incomplete_tool_call_cancels_open_item()
     assert!(!persisted.session.has_open_tool_item());
 }
 
-#[tokio::test]
-async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_states() {
-    let workspace = tempfile::tempdir().unwrap();
+/// A loop whose only tool is `HeldWrite`, with one tool slot: every one of the eight calls is
+/// admitted, the first stays Running until the loop stops, and the rest wait for its slot.
+fn held_write_loop(
+    store: &miso_session::SessionStore,
+) -> (
+    RootCommands,
+    tokio::task::JoinHandle<Result<Session, miso_core::protocol::AgentError>>,
+) {
     let provider = ScriptedProvider::new(
-        vec![StreamScript::Hanging(hanging_write_events(8))],
+        vec![StreamScript::Hanging(held_write_events(8))],
         ProviderObservations::default(),
     );
-    let state = tempfile::tempdir().unwrap();
-    let store = session_store(state.path());
     let settings = CallSettings::default();
     let (runtime, _session) =
         start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
     let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        ..workspace_config(
+        ..held_write_config(
             cmd_rx,
             provider,
             runtime,
-            workspace.path().to_path_buf(),
             ToolLimits {
                 concurrent_tools: NonZeroUsize::new(1).unwrap(),
                 ..ToolLimits::default()
             },
         )
     }));
+    (cmd_tx, handle)
+}
+
+/// There are eight provider calls, and one of them is Running: the held write never settles on
+/// its own, so this state lasts until the loop stops and a wait cannot miss it.
+fn held_writes_in_flight(session: &Session) -> bool {
+    session.turns().get(1).is_some_and(|turn| {
+        provider_tool_items(turn).len() == 8
+            && provider_tool_items(turn)
+                .iter()
+                .any(|tool| tool.status() == ToolItemStatus::Running)
+    })
+}
+
+#[tokio::test]
+async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_states() {
+    let state = tempfile::tempdir().unwrap();
+    let store = session_store(state.path());
+    let (cmd_tx, handle) = held_write_loop(&store);
 
     cmd_tx
         .send(Action::SubmitComposer {
@@ -492,18 +513,7 @@ async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_state
             text: "write repeatedly".into(),
         })
         .unwrap();
-    let active = wait_for_snapshot(500, |session| {
-        session.turns().get(1).is_some_and(|turn| {
-            provider_tool_items(turn).len() == 8
-                && provider_tool_items(turn).iter().any(|tool| {
-                    matches!(
-                        tool.status(),
-                        ToolItemStatus::Pending | ToolItemStatus::Running
-                    )
-                })
-        })
-    })
-    .await;
+    let active = wait_for_snapshot(500, held_writes_in_flight).await;
     drop(cmd_tx);
     handle.await.unwrap().unwrap();
 
@@ -514,30 +524,9 @@ async fn command_channel_closure_drains_admitted_tools_to_durable_terminal_state
 
 #[tokio::test]
 async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
-    let workspace = tempfile::tempdir().unwrap();
-    let provider = ScriptedProvider::new(
-        vec![StreamScript::Hanging(hanging_write_events(8))],
-        ProviderObservations::default(),
-    );
     let state = tempfile::tempdir().unwrap();
     let store = session_store(state.path());
-    let settings = CallSettings::default();
-    let (runtime, _session) =
-        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
-    let handle = tokio::spawn(run_agent_loop(LoopConfig {
-        settings,
-        ..workspace_config(
-            cmd_rx,
-            provider,
-            runtime,
-            workspace.path().to_path_buf(),
-            ToolLimits {
-                concurrent_tools: NonZeroUsize::new(1).unwrap(),
-                ..ToolLimits::default()
-            },
-        )
-    }));
+    let (cmd_tx, handle) = held_write_loop(&store);
 
     cmd_tx
         .send(Action::SubmitComposer {
@@ -545,18 +534,7 @@ async fn explicit_shutdown_drains_admitted_tools_to_durable_terminal_states() {
             text: "write repeatedly".into(),
         })
         .unwrap();
-    let active = wait_for_snapshot(500, |session| {
-        session.turns().get(1).is_some_and(|turn| {
-            provider_tool_items(turn).len() == 8
-                && provider_tool_items(turn).iter().any(|tool| {
-                    matches!(
-                        tool.status(),
-                        ToolItemStatus::Pending | ToolItemStatus::Running
-                    )
-                })
-        })
-    })
-    .await;
+    let active = wait_for_snapshot(500, held_writes_in_flight).await;
 
     cmd_tx.send_command(Command::Shutdown).unwrap();
     handle.await.unwrap().unwrap();

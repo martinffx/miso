@@ -1,4 +1,8 @@
 use super::*;
+use miso_core::tool::{
+    GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
+    ToolScope,
+};
 
 pub(crate) enum StreamScript {
     Finite(Vec<ProviderEvent>),
@@ -21,6 +25,44 @@ pub(crate) struct ProviderObservations {
 pub(crate) struct ScriptedProvider {
     pub(crate) scripts: Arc<Mutex<VecDeque<StreamScript>>>,
     pub(crate) observations: ProviderObservations,
+}
+
+/// A `write` that never finishes on its own: it holds its slot until the loop cancels it, then
+/// settles as cancelled. A test can thus see an admitted call in flight, and stopping the loop
+/// drains it.
+pub(crate) struct HeldWrite {
+    definition: ToolDefinition,
+}
+
+impl HeldWrite {
+    pub(crate) fn new() -> Self {
+        Self {
+            definition: ToolDefinition {
+                name: "write".to_string(),
+                description: "holds a write open".to_string(),
+                parameters: serde_json::json!({"type": "object"}),
+                eligibility: ToolEligibility::AllModes,
+                scope: ToolScope::AllSessions,
+            },
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for HeldWrite {
+    fn definition(&self) -> &ToolDefinition {
+        &self.definition
+    }
+
+    async fn execute(
+        &self,
+        arguments: serde_json::Value,
+        mut context: ToolContext,
+    ) -> Result<ToolOutput, ToolError> {
+        context.permission(GateRequest::new(arguments)).await?;
+        context.cancelled().await;
+        Err(ToolError::cancelled())
+    }
 }
 
 pub(crate) struct BlockingStartupProvider;

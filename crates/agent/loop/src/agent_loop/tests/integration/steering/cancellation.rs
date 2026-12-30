@@ -159,10 +159,9 @@ async fn cancel_during_pending_tool_marks_the_tool_item_cancelled() {
 
 #[tokio::test]
 async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
-    let workspace = tempfile::tempdir().unwrap();
     let provider = ScriptedProvider::new(
         vec![
-            StreamScript::Hanging(hanging_write_events(8)),
+            StreamScript::Hanging(held_write_events(8)),
             StreamScript::Finite(vec![
                 ProviderEvent::TextDelta("still usable".to_string()),
                 ProviderEvent::Done {
@@ -180,11 +179,10 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
     let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
     let handle = tokio::spawn(run_agent_loop(LoopConfig {
         settings,
-        ..workspace_config(
+        ..held_write_config(
             cmd_rx,
             provider,
             runtime,
-            workspace.path().to_path_buf(),
             ToolLimits {
                 concurrent_tools: NonZeroUsize::new(1).unwrap(),
                 ..ToolLimits::default()
@@ -198,15 +196,14 @@ async fn cancel_drains_admitted_tools_and_agent_remains_usable() {
             text: "write repeatedly".into(),
         })
         .unwrap();
+    // The held write never settles on its own, so the calls stay admitted until Cancel drains
+    // them: a wait for that state cannot miss it.
     let _ = wait_for_snapshot(500, |session| {
         session.turns().get(1).is_some_and(|turn| {
             provider_tool_items(turn).len() == 8
-                && provider_tool_items(turn).iter().any(|tool| {
-                    matches!(
-                        tool.status(),
-                        ToolItemStatus::Pending | ToolItemStatus::Running
-                    )
-                })
+                && provider_tool_items(turn)
+                    .iter()
+                    .any(|tool| tool.status() == ToolItemStatus::Running)
         })
     })
     .await;
