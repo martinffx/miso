@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
 use tuirealm::event::{Key, KeyEvent};
 
 const INTERVAL: Duration = Duration::from_millis(10);
@@ -10,6 +11,8 @@ struct Script {
     elapsed: Duration,
     /// What arrives, and when.
     input: VecDeque<(Duration, io::Result<crossterm::Event>)>,
+    /// How often the terminal was read.
+    reads: usize,
 }
 
 /// Input and time that move only when the clock waits or the test says so.
@@ -49,6 +52,7 @@ impl InputSource for Fake {
 
     fn read(&mut self, wait: Duration) -> io::Result<Option<crossterm::Event>> {
         let mut script = self.script.lock().unwrap();
+        script.reads += 1;
         let until = script.elapsed + wait;
         match script.input.front() {
             Some((at, _)) if *at <= until => {
@@ -286,4 +290,130 @@ fn a_lone_change_every_250_ms_leaves_the_clock_resting() {
 
     // Two seconds of 40 ms beats.
     assert!((50..=52).contains(&ticks), "{ticks} ticks");
+}
+
+fn gated() -> (Fake, InputGate, FrameClock<Gated<Fake>>) {
+    let fake = Fake::new();
+    let gate = InputGate::default();
+    let source = Gated::new(fake.clone(), gate.clone());
+    let clock = FrameClock::new(source, INTERVAL, FrameBusy::default());
+    (fake, gate, clock)
+}
+
+/// The next `count` things the clock sends that are not Ticks.
+fn input_from(clock: &mut FrameClock<Gated<Fake>>, count: usize) -> Vec<Event<NoUserEvent>> {
+    std::iter::from_fn(|| clock.poll().unwrap())
+        .filter(|event| *event != Event::Tick)
+        .take(count)
+        .collect()
+}
+
+#[test]
+fn a_paused_source_is_never_read() {
+    let (fake, gate, mut clock) = gated();
+    fake.arrives(0, key('a'));
+    assert_eq!(clock.poll().unwrap(), Some(Event::Tick));
+
+    gate.pause().unwrap();
+    gate.pause().unwrap();
+    for _ in 0..3 {
+        assert_eq!(clock.poll().unwrap(), None);
+    }
+
+    assert_eq!(fake.script.lock().unwrap().reads, 0);
+}
+
+#[test]
+fn input_left_over_from_the_pause_is_dropped_and_later_input_is_read() {
+    let (fake, gate, mut clock) = gated();
+    fake.arrives(0, key('a'));
+    fake.arrives(0, key('b'));
+    fake.arrives(100, key('z'));
+    gate.pause().unwrap();
+    clock.poll().unwrap();
+
+    gate.resume();
+
+    assert_eq!(input_from(&mut clock, 1), [pressed('z')]);
+}
+
+#[test]
+fn a_resume_without_a_pause_drops_nothing() {
+    let (fake, gate, mut clock) = gated();
+    fake.arrives(0, key('a'));
+
+    gate.resume();
+
+    assert_eq!(input_from(&mut clock, 1), [pressed('a')]);
+}
+
+/// A source whose read says it began and ends when the test lets it.
+struct Held {
+    began: mpsc::Sender<()>,
+    end: mpsc::Receiver<()>,
+}
+
+impl InputSource for Held {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn read(&mut self, _wait: Duration) -> io::Result<Option<crossterm::Event>> {
+        self.began.send(()).unwrap();
+        // An error is the test ending without letting go: the thread ends with a panic.
+        self.end.recv().unwrap();
+        Ok(None)
+    }
+}
+
+/// A gate with a read in progress, on its own thread, and the handle that ends it.
+fn reading() -> (InputGate, mpsc::Sender<()>, thread::JoinHandle<()>) {
+    let (began, has_begun) = mpsc::channel();
+    let (let_go, end) = mpsc::channel();
+    let gate = InputGate::default();
+    let mut source = Gated::new(Held { began, end }, gate.clone());
+    let reader = thread::spawn(move || {
+        let _ = source.read(Duration::ZERO);
+    });
+    has_begun.recv().unwrap();
+    (gate, let_go, reader)
+}
+
+#[test]
+fn pausing_returns_only_once_the_read_in_progress_has_ended() {
+    let (gate, let_go, reader) = reading();
+    let (paused, has_paused) = mpsc::channel();
+    let pauser = thread::spawn(move || paused.send(gate.pause().is_ok()).unwrap());
+
+    assert!(has_paused.recv_timeout(Duration::from_millis(50)).is_err());
+    let_go.send(()).unwrap();
+
+    assert!(has_paused.recv().unwrap());
+    pauser.join().unwrap();
+    reader.join().unwrap();
+}
+
+#[test]
+fn pausing_gives_up_on_a_read_that_does_not_end_and_leaves_input_open() {
+    let (gate, let_go, reader) = reading();
+
+    assert!(gate.pause().is_err());
+
+    let (fake, mut source) = {
+        let fake = Fake::new();
+        (fake.clone(), Gated::new(fake, gate.clone()))
+    };
+    source.read(Duration::ZERO).unwrap();
+    assert_eq!(fake.script.lock().unwrap().reads, 1);
+    let_go.send(()).unwrap();
+    reader.join().unwrap();
+}
+
+#[test]
+fn pausing_does_not_wait_for_an_input_thread_that_died_reading() {
+    let (gate, let_go, reader) = reading();
+    drop(let_go);
+    assert!(reader.join().is_err());
+
+    gate.pause().unwrap();
 }

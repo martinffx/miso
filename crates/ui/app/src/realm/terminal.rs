@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
 
 mod screen_backend;
 
@@ -34,6 +35,42 @@ const RELEASE_MOUSE: &str = "\x1b[?1006l\x1b[?1002l\x1b[?1000l";
 /// The terminal's own cursor is shown only as the text cursor's bar, which Miso blinks itself.
 const BAR_CURSOR: SetCursorStyle = SetCursorStyle::SteadyBar;
 
+// What Miso holds of the terminal, one bit a mode, and where the hand-over stands. A mode is
+// given back by whoever clears its bit, so it is given back once, from any thread.
+const ALTERNATE: u8 = 1;
+const MOUSE: u8 = 1 << 1;
+const PASTE: u8 = 1 << 2;
+/// The cursor's shape and whether it shows.
+const CURSOR: u8 = 1 << 3;
+const KEYBOARD: u8 = 1 << 4;
+const RAW: u8 = 1 << 5;
+/// Handed to another program; `resume` takes the modes back.
+const SUSPENDED: u8 = 1 << 6;
+/// Given back for good: nothing takes a mode again.
+const ENDED: u8 = 1 << 7;
+/// What a start takes in one go, and gives back whether or not it got that far.
+const SCREEN_MODES: u8 = ALTERNATE | MOUSE | PASTE | CURSOR;
+
+/// The process's own terminal's modes. All held until a start says otherwise, so an exit that
+/// cannot tell gives everything back.
+static PROCESS_MODES: AtomicU8 = AtomicU8::new(SCREEN_MODES | KEYBOARD | RAW);
+
+/// The terminal's modes and how raw mode, which is not written to the output, is switched.
+#[derive(Debug, Clone, Copy)]
+struct Tty {
+    held: &'static AtomicU8,
+    enable_raw: fn() -> io::Result<()>,
+    disable_raw: fn() -> io::Result<()>,
+}
+
+impl Tty {
+    const PROCESS: Self = Self {
+        held: &PROCESS_MODES,
+        enable_raw: terminal::enable_raw_mode,
+        disable_raw: terminal::disable_raw_mode,
+    };
+}
+
 pub(crate) trait MisoTerminal {
     #[cfg(test)]
     fn draw<F>(&mut self, render: F) -> io::Result<()>
@@ -63,36 +100,37 @@ pub(crate) trait MisoTerminal {
         Err(io::Error::other("this terminal takes no clipboard text"))
     }
 
+    /// Gives the modes back for another program to use the terminal, until `resume`. If it
+    /// fails, Miso keeps the terminal.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the editor hand-over calls it"))]
+    fn suspend(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Takes the modes back after `suspend`; the next frame draws the whole screen.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the editor hand-over calls it"))]
+    fn resume(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn restore(&mut self) -> io::Result<()>;
 }
 
-/// Whether this thread has the alternate screen, for the panic hook, which runs on the panicking
-/// thread and cannot reach the terminal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ThreadScreen {
-    NotHeld,
-    Held,
-    /// The hook gave the shell back; the terminal, dropped as the panic unwinds, writes nothing.
-    GivenBackOnPanic,
-}
-
 thread_local! {
-    static THREAD_SCREEN: Cell<ThreadScreen> = const { Cell::new(ThreadScreen::NotHeld) };
+    /// The modes of the alternate screen this thread holds, for the panic hook, which runs on the
+    /// panicking thread and cannot reach the terminal.
+    static THREAD_SCREEN: Cell<Option<&'static AtomicU8>> = const { Cell::new(None) };
 }
 
 /// For a panic: gives the shell back at once if this thread holds the alternate screen, and says
 /// whether it is the thread that held it.
 pub(super) fn give_back_screen_on_panic() -> bool {
-    match THREAD_SCREEN.get() {
-        ThreadScreen::NotHeld => false,
-        ThreadScreen::Held => {
-            THREAD_SCREEN.set(ThreadScreen::GivenBackOnPanic);
-            // Nothing can be done about a failure here; the report is written whatever it is.
-            let _ = restore_terminal_modes();
-            true
-        }
-        ThreadScreen::GivenBackOnPanic => true,
-    }
+    let Some(held) = THREAD_SCREEN.get() else {
+        return false;
+    };
+    // Nothing can be done about a failure here; the report is written whatever it is.
+    let _ = give_back_for_good(&mut io::stdout(), held, terminal::disable_raw_mode);
+    true
 }
 
 /// The real terminal by default; any other `Write` backend lets a test replay the output on a
@@ -106,15 +144,13 @@ pub(crate) struct RealmTerminal<W: Write = io::Stdout> {
     kbd_enhanced: bool,
     /// Whether the pane is a herdr pane, which takes the Program Status.
     reports_status: bool,
-    restored: bool,
+    tty: Tty,
 }
 
 impl RealmTerminal {
     pub(crate) fn new() -> io::Result<Self> {
         let keyboard = Self::keyboard_enhancement_supported();
-        let mut terminal = Self::fullscreen(io::stdout, Screen::REAL, keyboard)?;
-        // A failure drops the terminal, which leaves the alternate screen again.
-        terminal::enable_raw_mode()?;
+        let mut terminal = Self::take_over(io::stdout, Screen::REAL, keyboard, Tty::PROCESS)?;
         terminal.reports_status = herdr_status::in_herdr();
         Ok(terminal)
     }
@@ -125,9 +161,20 @@ impl RealmTerminal {
 }
 
 impl<W: Write> RealmTerminal<W> {
-    /// Takes the alternate screen for the whole run, leaving raw mode to the caller. A step that
-    /// fails drops the terminal, so what was done before it is undone.
+    /// A terminal of its own, with no raw mode, for a test to replay on a virtual screen.
+    #[cfg(test)]
     pub(super) fn fullscreen(open: fn() -> W, screen: Screen, keyboard: bool) -> io::Result<Self> {
+        let tty = Tty {
+            held: Box::leak(Box::default()),
+            enable_raw: || Ok(()),
+            disable_raw: || Ok(()),
+        };
+        Self::take_over(open, screen, keyboard, tty)
+    }
+
+    /// Takes the alternate screen and every mode for the whole run. A step that fails drops the
+    /// terminal, so what was done before it is undone.
+    fn take_over(open: fn() -> W, screen: Screen, keyboard: bool, tty: Tty) -> io::Result<Self> {
         let (width, height) = (screen.size)().unwrap_or((80, 24));
         let viewport_area = Rect::new(0, 0, width, height);
         let mut this = Self {
@@ -139,31 +186,61 @@ impl<W: Write> RealmTerminal<W> {
             )?,
             screen,
             viewport_area,
-            kbd_enhanced: false,
+            kbd_enhanced: keyboard,
             reports_status: false,
-            restored: false,
+            tty,
         };
-        THREAD_SCREEN.set(ThreadScreen::Held);
-        ratatui::crossterm::execute!(
-            this.terminal.backend_mut(),
-            EnterAlternateScreen,
-            // A terminal that ignores the alternate screen still shows the shell's text.
-            Clear(ClearType::All),
-            Print(CAPTURE_MOUSE),
-            EnableBracketedPaste,
-            BAR_CURSOR
-        )?;
-        // Each screen has its own keyboard flags, so they are pushed after entering this one.
-        if keyboard {
-            this.kbd_enhanced = true;
-            push_keyboard_flags(this.terminal.backend_mut());
-        }
+        tty.held.store(0, SeqCst);
+        THREAD_SCREEN.set(Some(tty.held));
+        this.take_modes()?;
         Ok(this)
     }
 
+    /// Takes each mode not already held, in one order for a start and a resume.
+    fn take_modes(&mut self) -> io::Result<()> {
+        let held = self.tty.held;
+        let had = held.fetch_or(SCREEN_MODES, SeqCst);
+        let out = self.terminal.backend_mut();
+        if had & ALTERNATE == 0 {
+            ratatui::crossterm::execute!(
+                out,
+                EnterAlternateScreen,
+                // A terminal that ignores the alternate screen still shows the shell's text.
+                Clear(ClearType::All)
+            )?;
+        }
+        if had & MOUSE == 0 {
+            ratatui::crossterm::execute!(out, Print(CAPTURE_MOUSE))?;
+        }
+        if had & PASTE == 0 {
+            ratatui::crossterm::execute!(out, EnableBracketedPaste)?;
+        }
+        if had & CURSOR == 0 {
+            ratatui::crossterm::execute!(out, BAR_CURSOR)?;
+        }
+        // Each screen has its own keyboard flags, so they are pushed after entering this one.
+        if self.kbd_enhanced && had & KEYBOARD == 0 {
+            held.fetch_or(KEYBOARD, SeqCst);
+            push_keyboard_flags(out);
+        }
+        if had & RAW == 0 {
+            held.fetch_or(RAW, SeqCst);
+            (self.tty.enable_raw)()?;
+        }
+        Ok(())
+    }
+
+    fn suspended(&self) -> bool {
+        self.tty.held.load(SeqCst) & SUSPENDED != 0
+    }
+
+    fn screen_area(&self) -> Rect {
+        let (width, height) = (self.screen.size)().unwrap_or((80, 24));
+        Rect::new(0, 0, width, height)
+    }
+
     fn fit_screen(&mut self) -> io::Result<()> {
-        let screen_size = (self.screen.size)().unwrap_or((80, 24));
-        let area = Rect::new(0, 0, screen_size.0, screen_size.1);
+        let area = self.screen_area();
         if area != self.viewport_area {
             self.viewport_area = area;
             self.terminal.resize(area)?;
@@ -178,6 +255,9 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
     where
         F: FnOnce(&mut Frame<'_>),
     {
+        if self.suspended() {
+            return Ok(());
+        }
         // A test draws the whole screen, at the size its screen answers with.
         self.fit_screen()?;
         self.terminal.draw(render)?;
@@ -188,6 +268,10 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
     where
         F: FnOnce(&mut Frame<'_>),
     {
+        // The screen is another program's.
+        if self.suspended() {
+            return Ok(());
+        }
         // The whole screen is drawn, whatever height was asked for.
         self.fit_screen()?;
         self.terminal.draw(render)?;
@@ -221,18 +305,39 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
         Backend::flush(backend)
     }
 
+    fn suspend(&mut self) -> io::Result<()> {
+        // Only this thread suspends and resumes; another can only end the hand-over.
+        if self.tty.held.load(SeqCst) & (SUSPENDED | ENDED) != 0 {
+            return Ok(());
+        }
+        self.tty.held.fetch_or(SUSPENDED, SeqCst);
+        let out = self.terminal.backend_mut();
+        let given = give_back_modes(out, self.tty.held, self.tty.disable_raw);
+        if given.is_err()
+            && let Err(error) = self.resume()
+        {
+            tracing::warn!(%error, "failed to take the terminal back after a failed suspend");
+        }
+        given
+    }
+
+    fn resume(&mut self) -> io::Result<()> {
+        if self.tty.held.load(SeqCst) & (SUSPENDED | ENDED) != SUSPENDED {
+            return Ok(());
+        }
+        self.tty.held.fetch_and(!SUSPENDED, SeqCst);
+        self.take_modes()?;
+        // Whatever the other program left is drawn over: a resize makes the next frame whole.
+        // `Terminal::clear` would ask the terminal where its cursor is.
+        self.viewport_area = self.screen_area();
+        self.terminal.resize(self.viewport_area)
+    }
+
     fn restore(&mut self) -> io::Result<()> {
-        if self.restored {
-            return Ok(());
-        }
-        if THREAD_SCREEN.replace(ThreadScreen::NotHeld) == ThreadScreen::GivenBackOnPanic {
-            // Leaving the alternate screen again would move the cursor over the report.
-            self.restored = true;
-            return Ok(());
-        }
-        let result = give_back_modes(self.terminal.backend_mut(), self.kbd_enhanced);
-        self.restored = true;
-        result
+        THREAD_SCREEN.set(None);
+        // After a panic or a hard exit nothing is held, so nothing is written over the report.
+        let out = self.terminal.backend_mut();
+        give_back_for_good(out, self.tty.held, self.tty.disable_raw)
     }
 }
 
@@ -246,31 +351,60 @@ fn push_keyboard_flags(out: &mut impl Write) {
 /// Gives the shell its terminal modes back, whatever state the UI was in, for an exit that skips
 /// `restore`: releases the mouse, pops the keyboard-enhancement flags, leaves the alternate
 /// screen, then turns off bracketed paste, shows the cursor in the user's own shape and disables
-/// raw mode. Every step is attempted; the first error is returned. It touches no `RealmTerminal`
-/// state, so a signal handler can call it too.
+/// raw mode. Only what is still held is given back, so nothing while the terminal is suspended.
+/// Every step is attempted; the first error is returned. It touches no `RealmTerminal`, so
+/// another thread can call it.
 pub fn restore_terminal_modes() -> io::Result<()> {
-    give_back_modes(&mut io::stdout(), true)
+    give_back_for_good(
+        &mut io::stdout(),
+        &PROCESS_MODES,
+        terminal::disable_raw_mode,
+    )
 }
 
-fn give_back_modes(out: &mut impl Write, pop_keyboard_flags: bool) -> io::Result<()> {
-    let mouse = ratatui::crossterm::execute!(out, Print(RELEASE_MOUSE));
-    let keyboard = if pop_keyboard_flags {
-        ratatui::crossterm::execute!(out, PopKeyboardEnhancementFlags)
-    } else {
-        Ok(())
+fn give_back_for_good(
+    out: &mut impl Write,
+    held: &AtomicU8,
+    disable_raw: fn() -> io::Result<()>,
+) -> io::Result<()> {
+    held.fetch_or(ENDED, SeqCst);
+    give_back_modes(out, held, disable_raw)
+}
+
+/// Gives back the modes still held. One that fails stays held, for a later try.
+fn give_back_modes(
+    out: &mut impl Write,
+    held: &AtomicU8,
+    disable_raw: fn() -> io::Result<()>,
+) -> io::Result<()> {
+    let mut first_error = None;
+    let mut release = |mode: u8, step: &mut dyn FnMut() -> io::Result<()>| {
+        if held.fetch_and(!mode, SeqCst) & mode != 0
+            && let Err(error) = step()
+        {
+            held.fetch_or(mode, SeqCst);
+            first_error.get_or_insert(error);
+        }
     };
-    let alternate = ratatui::crossterm::execute!(out, LeaveAlternateScreen);
-    let paste = ratatui::crossterm::execute!(out, DisableBracketedPaste);
-    let shape = ratatui::crossterm::execute!(out, SetCursorStyle::DefaultUserShape);
-    let cursor = ratatui::crossterm::execute!(out, ratatui::crossterm::cursor::Show);
-    let raw_mode = terminal::disable_raw_mode();
-    mouse
-        .and(keyboard)
-        .and(alternate)
-        .and(paste)
-        .and(shape)
-        .and(cursor)
-        .and(raw_mode)
+    release(MOUSE, &mut || {
+        ratatui::crossterm::execute!(out, Print(RELEASE_MOUSE))
+    });
+    release(KEYBOARD, &mut || {
+        ratatui::crossterm::execute!(out, PopKeyboardEnhancementFlags)
+    });
+    release(ALTERNATE, &mut || {
+        ratatui::crossterm::execute!(out, LeaveAlternateScreen)
+    });
+    release(PASTE, &mut || {
+        ratatui::crossterm::execute!(out, DisableBracketedPaste)
+    });
+    release(CURSOR, &mut || {
+        let shape = ratatui::crossterm::execute!(out, SetCursorStyle::DefaultUserShape);
+        let shown = ratatui::crossterm::execute!(out, ratatui::crossterm::cursor::Show);
+        shape.and(shown)
+    });
+    release(RAW, &mut || disable_raw());
+    first_error.map_or(Ok(()), Err)
 }
 
 impl<W: Write> Drop for RealmTerminal<W> {

@@ -51,6 +51,21 @@ fn fullscreen() -> RealmTerminal {
     RealmTerminal::fullscreen(io::stdout, screen, true).unwrap()
 }
 
+/// A terminal held as the process's own is, so `restore_terminal_modes` reaches it, on a stdout
+/// that is a file and with no raw mode to touch.
+fn process_terminal() -> RealmTerminal {
+    let screen = Screen {
+        size: || Ok((40, 10)),
+        cursor: || Ok((0, 0)),
+    };
+    let tty = Tty {
+        held: &PROCESS_MODES,
+        enable_raw: || Ok(()),
+        disable_raw: || Ok(()),
+    };
+    RealmTerminal::take_over(io::stdout, screen, true, tty).unwrap()
+}
+
 /// Runs `run` on a thread named as the one that panics, and says whether it did.
 fn on_thread(name: &str, run: impl FnOnce() + Send + 'static) -> bool {
     std::thread::Builder::new()
@@ -109,6 +124,56 @@ fn a_panic_while_panicking_child() {
         let _second = PanicsOnDrop;
         panic!("first");
     });
+}
+
+#[test]
+#[ignore = "run by the tests below, in its own process"]
+fn a_panic_while_suspended_child() {
+    let reports = install();
+    assert!(on_thread("ui", || {
+        let mut terminal = process_terminal();
+        terminal.suspend().unwrap();
+        mark("<suspended>");
+        panic!("boom");
+    }));
+    drop(reports);
+}
+
+#[test]
+#[ignore = "run by the tests below, in its own process"]
+fn a_quit_while_suspended_child() {
+    let _reports = install();
+    let mut terminal = process_terminal();
+    terminal.suspend().unwrap();
+    mark("<suspended>");
+    terminal.restore().unwrap();
+    drop(terminal);
+}
+
+/// What `hard_exit` does on a second signal, from a thread that does not hold the screen.
+fn hard_exit_from_another_thread() {
+    assert!(!on_thread("signal", || restore_terminal_modes().unwrap()));
+}
+
+#[test]
+#[ignore = "run by the tests below, in its own process"]
+fn a_signal_while_suspended_child() {
+    let _reports = install();
+    let mut terminal = process_terminal();
+    terminal.suspend().unwrap();
+    mark("<suspended>");
+    hard_exit_from_another_thread();
+    terminal.resume().unwrap();
+}
+
+#[test]
+#[ignore = "run by the tests below, in its own process"]
+fn a_signal_child() {
+    let _reports = install();
+    let terminal = process_terminal();
+    hard_exit_from_another_thread();
+    mark("<exited>");
+    drop(terminal);
 }
 
 struct Ran {
@@ -217,4 +282,36 @@ fn a_panic_while_panicking_aborts_with_the_terminal_given_back_and_the_log_writt
     assert!(at(&ran.shell, GIVEN_BACK) < at(&ran.shell, "first"));
     assert!(at(&ran.shell, "first") < at(&ran.shell, "second"));
     assert!(ran.log.contains("first"), "{:?}", ran.log);
+}
+
+#[test]
+fn no_way_out_writes_to_the_screen_of_a_suspended_terminal() {
+    for child in [
+        "a_panic_while_suspended_child",
+        "a_quit_while_suspended_child",
+        "a_signal_while_suspended_child",
+    ] {
+        let ran = run(child, false);
+
+        assert!(ran.status.success(), "{child}: {}", ran.shell);
+        let suspended = at(&ran.shell, "<suspended>");
+        assert!(at(&ran.shell, GIVEN_BACK) < suspended, "{child}");
+        let after = &ran.shell[suspended..];
+        assert!(!after.contains('\x1b'), "{child}: {after:?}");
+    }
+}
+
+#[test]
+fn a_hard_exit_from_another_thread_gives_the_terminal_back_once() {
+    let ran = run("a_signal_child", false);
+
+    assert!(ran.status.success(), "{}", ran.shell);
+    assert!(at(&ran.shell, GIVEN_BACK) < at(&ran.shell, "<exited>"));
+    assert_eq!(
+        ran.shell.matches("\x1b[?1049l").count(),
+        1,
+        "{:?}",
+        ran.shell
+    );
+    assert_eq!(ran.shell.matches("\x1b[<1u").count(), 1, "{:?}", ran.shell);
 }
