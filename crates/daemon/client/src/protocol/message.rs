@@ -17,7 +17,7 @@ use miso_core::session_log::{LogLine, Seq};
 use miso_core::shell_permissions::PermissionsOverview;
 use miso_core::skills::SkillCatalog;
 use miso_core::types::event::LiveDelta;
-use miso_core::types::{LiveChange, McpState};
+use miso_core::types::{ContextBreakdown, LiveChange, McpState};
 use miso_core::types::{RawSession, Session};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -309,6 +309,9 @@ pub struct Snapshot {
     /// Applied to the Session in order with `Session::apply_live`.
     pub live: Vec<LiveChange>,
     pub children: Vec<ChildSnapshot>,
+    /// Kept out of `live` so older Clients can still read the Snapshot, as with `mcp`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_breakdown: Option<std::sync::Arc<ContextBreakdown>>,
     /// The root's MCP servers, applied after `live` as `LiveChange::Mcp`. A field of its own, not
     /// one of `live`, so a peer that does not know it still reads the Snapshot. Absent when the
     /// root has no servers and no MCP problems.
@@ -342,6 +345,9 @@ pub struct ChildSnapshot {
     /// As `Snapshot::provider_pause`, for the child's call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_pause: Option<ProviderPause>,
+    /// The child's own estimate, carried separately for the same reason as the root's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_breakdown: Option<std::sync::Arc<ContextBreakdown>>,
 }
 
 /// The most characters of a title the Protocol carries. A title is the raw text of a whole first

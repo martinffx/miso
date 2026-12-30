@@ -252,6 +252,7 @@ async fn a_subagent_a_session_loaded_while_it_runs_is_replayed_and_followed() {
         session: working.session().clone(),
         live: Vec::new(),
         provider_pause: None,
+        context_breakdown: None,
     };
     let daemon = Daemon::storing(vec![Stored {
         session: root.clone(),
@@ -306,6 +307,7 @@ async fn a_subagent_a_session_resumed_while_it_runs_is_announced_and_followed_wi
         session: child.script.session().clone(),
         live: Vec::new(),
         provider_pause: None,
+        context_breakdown: None,
     };
     let daemon = Daemon::storing(vec![Stored {
         session: root.clone(),
@@ -365,6 +367,7 @@ async fn a_session_loaded_with_finished_subagents_replays_each_and_shows_them_id
             session: child.script.session().clone(),
             live: Vec::new(),
             provider_pause: None,
+            context_breakdown: None,
         });
         ended.push((child.id, text));
     }
@@ -552,12 +555,14 @@ async fn a_subagent_whose_feed_does_not_fold_attaches_again_and_the_thread_goes_
         seq: open.script.seq(),
         session: open.script.session().clone(),
         live: Vec::new(),
+        context_breakdown: None,
         children: vec![ChildSnapshot {
             session_id: child.id,
             seq: child.script.seq(),
             session: child.script.session().clone(),
             live: Vec::new(),
             provider_pause: None,
+            context_breakdown: None,
         }],
         mcp: None,
         project_servers: None,

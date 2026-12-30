@@ -33,6 +33,7 @@ pub(super) fn snapshot(root: Session, children: Vec<ChildSnapshot>) -> Snapshot 
         seq: 0,
         session: root,
         live: Vec::new(),
+        context_breakdown: None,
         children,
         mcp: None,
         project_servers: None,
@@ -113,6 +114,7 @@ fn a_subagents_feed_that_does_not_fold_is_a_gap_and_cannot_end_the_thread() {
         session: child.clone(),
         live: Vec::new(),
         provider_pause: None,
+        context_breakdown: None,
     };
     let mut replicas = Replicas::new(snapshot(root.clone(), vec![listed]));
     let before = replicas.root().clone();

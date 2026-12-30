@@ -639,6 +639,7 @@ impl Remote {
             mut session,
             live,
             children,
+            context_breakdown,
             mcp,
             project_servers,
             sandbox,
@@ -651,6 +652,7 @@ impl Remote {
             session = session.apply_live(change);
         }
         session = session.apply_live(&LiveChange::ProviderPause(provider_pause));
+        session.live_mut().set_context_breakdown(context_breakdown);
         if let Some(mcp) = mcp {
             session = session.apply_live(&LiveChange::Mcp(mcp));
         }
