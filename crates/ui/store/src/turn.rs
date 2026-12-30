@@ -107,6 +107,9 @@ enum Notice {
 pub struct TurnState {
     pub turn_override: Option<TurnOverride>,
     notice: Option<Notice>,
+    /// How many plan decisions were accepted, and how many failed.
+    reviews_accepted: u64,
+    reviews_failed: u64,
     /// The Interrupted hold: the ordinal, among assistant turns, of the cancelled turn. Held
     /// until that turn settles; `None` when no interruption is being held, and for good once
     /// released.
@@ -206,12 +209,30 @@ impl TurnState {
         }
     }
 
+    /// Why the last plan decision failed, until one is accepted.
+    pub fn review_failure(&self) -> Option<&str> {
+        match self.notice.as_ref()? {
+            Notice::PlanReview(reason) => Some(reason),
+            Notice::UntilSubmit(_) => None,
+        }
+    }
+
+    /// How many plan decisions were accepted and how many failed. A View that sent one reads here
+    /// what became of it.
+    pub fn review_replies(&self) -> (u64, u64) {
+        (self.reviews_accepted, self.reviews_failed)
+    }
+
     pub(crate) fn reduce(mut self, action: TurnAction) -> Self {
         match action {
             TurnAction::Override(turn_override) => self.turn_override = Some(turn_override),
             TurnAction::Notice(notice) => self.notice = notice.map(Notice::UntilSubmit),
-            TurnAction::ReviewFailed(reason) => self.notice = Some(Notice::PlanReview(reason)),
+            TurnAction::ReviewFailed(reason) => {
+                self.reviews_failed += 1;
+                self.notice = Some(Notice::PlanReview(reason));
+            }
             TurnAction::ReviewAccepted => {
+                self.reviews_accepted += 1;
                 if matches!(self.notice, Some(Notice::PlanReview(_))) {
                     self.notice = None;
                 }

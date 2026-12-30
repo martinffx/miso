@@ -2,8 +2,9 @@
 
 use super::mouse::{LEFT, mouse, wheel_down, wheel_up};
 use super::*;
+use miso_core::protocol::Reply;
 use miso_core::types::{
-    BuildContext, PlanDecision, PlanReview, apply_certain_decider, apply_decider,
+    ApprovalNote, BuildContext, PlanDecision, PlanReview, apply_certain_decider, apply_decider,
     apply_start_assistant_turn,
 };
 use tuirealm::event::{MouseButton, MouseEventKind};
@@ -43,11 +44,11 @@ fn review(harness: &mut UiHarness) -> Session {
 fn assert_only_the_review(harness: &mut UiHarness) {
     let frame = harness.frame();
     assert_eq!(harness.focus(), Some(Id::PlanReview), "{frame}");
-    // The panel runs from the frame's first row to its last.
+    // The review runs from the frame's first row, the plan's, to its last, the footer.
     let (first, last) = (frame.lines().next(), frame.lines().last());
-    assert!(first.unwrap().contains("Review plan"), "{frame}");
-    assert!(last.unwrap().starts_with('─'), "{frame}");
-    assert!(frame.contains("Build here"), "{frame}");
+    assert!(first.unwrap().contains("plan row 1"), "{frame}");
+    assert!(last.unwrap().contains("esc to cancel"), "{frame}");
+    assert!(frame.contains("Approve and clear context"), "{frame}");
     for under in ["line 40", "code mode", "my draft", "/context", "Reviewer"] {
         assert!(!frame.contains(under), "{under}: {frame}");
     }
@@ -284,4 +285,66 @@ fn an_approval_that_follows_a_review_closes_the_picker_the_review_kept() {
 
     assert_eq!(harness.focus(), Some(Id::Approval), "{frame}");
     assert!(!harness.model.ui.borrow().select(modal_picker_open));
+}
+
+/// Answers the request sent last and runs the frame that reads the reply.
+fn answer(harness: &mut UiHarness, reply: Reply) {
+    let id = harness.commands_rx.last_request_id().unwrap();
+    harness.commands_rx.reply_to(id, reply);
+    harness.model.observe_sent();
+}
+
+/// The decision sent for a key pressed once the review's wait is over.
+fn decided(harness: &mut UiHarness, key: Key) -> Option<PlanDecision> {
+    harness.frame();
+    harness.advance(Duration::from_secs(2));
+    harness.key(key);
+    match harness.commands().pop()? {
+        Action::PlanDecision { decision, .. } => Some(decision),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Highlights Revise and types `text`.
+fn type_on_revise(harness: &mut UiHarness, text: &str) {
+    harness.frame();
+    harness.key(Key::Down);
+    harness.key(Key::Down);
+    for ch in text.chars() {
+        harness.key(Key::Char(ch));
+        harness.frame();
+    }
+}
+
+#[test]
+fn a_failed_decision_shows_its_reason_in_the_review_and_an_accepted_one_clears_the_text() {
+    let mut harness = long_root(20);
+    harness.frame();
+    let base = review(&mut harness);
+    type_on_revise(&mut harness, "split it");
+    let revise = PlanDecision::Revise(ApprovalNote::parse("split it").unwrap());
+    assert_eq!(decided(&mut harness, Key::Enter), Some(revise.clone()));
+
+    answer(
+        &mut harness,
+        Reply::Failed {
+            message: "startup failed".into(),
+        },
+    );
+    let frame = harness.frame();
+    assert!(frame.contains("startup failed"), "{frame}");
+    assert_eq!(decided(&mut harness, Key::Enter), Some(revise));
+
+    answer(
+        &mut harness,
+        Reply::Accepted {
+            seqs: std::ops::RangeInclusive::new(1, 0),
+            outcome: None,
+        },
+    );
+    harness.model.publish(reviewing(&base));
+    let frame = harness.frame();
+    assert!(!frame.contains("split it"), "{frame}");
+    assert!(!frame.contains("startup failed"), "{frame}");
+    assert!(frame.contains("❯ 1. Approve"), "{frame}");
 }

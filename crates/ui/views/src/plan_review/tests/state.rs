@@ -1,0 +1,125 @@
+use super::*;
+
+#[test]
+fn text_and_highlight_survive_highlight_moves_and_a_refresh() {
+    let mut rig = Rig::typed_then_on("keep me", 0);
+    rig.press(Key::Down);
+    rig.replace(PATH, &plan(3));
+    let screen = rig.draw();
+    assert!(shows(&screen, "keep me"), "{screen:#?}");
+    assert!(highlighted(&screen).starts_with("❯ 2."), "{screen:#?}");
+    rig.wait();
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), Some(approve(BuildContext::Clear, "keep me")));
+}
+
+#[test]
+fn a_failed_decision_shows_its_reason_keeps_the_text_and_can_be_retried() {
+    let mut rig = Rig::typed_then_on("keep me", 1);
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), Some(approve(BuildContext::Clear, "keep me")));
+    assert!(shows(&rig.draw(), "Sent; waiting for the agent."));
+    rig.wait();
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), None, "a decision in flight is not sent twice");
+
+    rig.fail("startup failed");
+
+    let screen = rig.draw();
+    assert!(shows(&screen, "startup failed"), "{screen:#?}");
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), None, "the retry waits again");
+    rig.wait();
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), Some(approve(BuildContext::Clear, "keep me")));
+}
+
+#[test]
+fn the_reason_stays_on_a_replacement_review_until_a_decision_is_accepted() {
+    let mut rig = Rig::ready();
+    rig.press(Key::Enter);
+    rig.sent();
+    rig.fail("the plan changed");
+    rig.replace(PATH, "# Changed");
+    let screen = rig.draw();
+    assert!(shows(&screen, "the plan changed"), "{screen:#?}");
+    rig.wait();
+    rig.press(Key::Enter);
+    rig.sent();
+    rig.accept();
+    assert!(!shows(&rig.draw(), "the plan changed"));
+}
+
+#[test]
+fn another_notice_is_not_the_review_reason() {
+    let mut rig = Rig::new();
+    rig.ui
+        .borrow_mut()
+        .dispatch(UiAction::Turn(TurnAction::Notice(Some(
+            miso_ui_store::turn::TurnSummary::Error("unrelated".into()),
+        ))));
+    assert!(!shows(&rig.draw(), "unrelated"));
+}
+
+#[test]
+fn an_accepted_revise_leaves_no_text_for_the_next_review() {
+    let mut rig = Rig::typed_then_on("split step 2", 2);
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), Some(revise("split step 2")));
+    rig.accept();
+    rig.replace(PATH, &plan(3));
+    let screen = rig.draw();
+    assert!(!shows(&screen, "split step 2"), "{screen:#?}");
+    assert!(highlighted(&screen).starts_with("❯ 1."), "{screen:#?}");
+    rig.wait();
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), Some(approve(BuildContext::Keep, "")));
+}
+
+/// A Refresh is not sent by this View, so its acceptance leaves the text alone.
+#[test]
+fn an_accepted_decision_from_elsewhere_keeps_the_text() {
+    let mut rig = Rig::typed_then_on("keep me", 0);
+    let key = rig.agent.borrow().shown_plan_review().unwrap().0;
+    rig.agent
+        .borrow_mut()
+        .decide_plan(key, PlanDecision::Refresh);
+    rig.sent();
+    rig.accept();
+    rig.replace(PATH, &plan(3));
+    assert!(shows(&rig.draw(), "keep me"));
+}
+
+#[test]
+fn a_review_of_another_path_starts_over() {
+    let mut rig = Rig::typed_then_on("old text", 2);
+    rig.press_with(Key::Down, KeyModifiers::CONTROL);
+    rig.replace("/tmp/plans/other.md", &plan(80));
+    let screen = rig.draw();
+    assert!(!shows(&screen, "old text"), "{screen:#?}");
+    assert_eq!(screen[0], "   # Plan", "{screen:#?}");
+    assert!(highlighted(&screen).starts_with("❯ 1."), "{screen:#?}");
+}
+
+#[test]
+fn a_refresh_keeps_the_scroll_within_the_new_plan() {
+    let mut rig = Rig::ready();
+    rig.press(Key::End);
+    rig.replace(PATH, &plan(40));
+    assert!(shows(&rig.draw(), "The end"));
+    rig.replace(PATH, "# Short");
+    assert!(shows(&rig.draw(), "Short"));
+}
+
+#[test]
+fn esc_closes_the_review_once_the_agent_is_gone() {
+    let mut rig = Rig::ready();
+    rig.press(Key::Enter);
+    rig.sent();
+    rig.press(Key::Esc);
+    assert!(rig.agent.borrow().shown_plan_review().is_some());
+    miso_ui_store::test_support::disconnect(&rig.live.wire, &mut rig.agent.borrow_mut());
+    rig.press(Key::Esc);
+    assert!(rig.agent.borrow().shown_plan_review().is_none());
+    assert_eq!(rig.sent(), None);
+}
