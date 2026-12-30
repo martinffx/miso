@@ -188,7 +188,7 @@ pub enum RefusalReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderPause {
     pub reason: RefusalReason,
-    /// When the held call is sent again.
+    /// When the held call is sent again, rounded up to a whole second.
     pub retry_at: chrono::DateTime<chrono::Utc>,
 }
 
