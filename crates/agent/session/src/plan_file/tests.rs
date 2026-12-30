@@ -1,5 +1,6 @@
 use super::*;
 use miso_core::project::Project;
+use miso_core::tool::TextEditError;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use tempfile::tempdir;
 
@@ -74,17 +75,20 @@ fn traversal_and_links_cannot_reach_another_file() {
     ] {
         assert!(plans.read(bad).is_err());
         assert!(plans.update(bad, "changed").is_err());
+        assert!(plans.edit(bad, "private", "changed", false).is_err());
     }
     fs::remove_file(&path).unwrap();
     symlink(&outside, &path).unwrap();
     assert!(plans.read(&name).is_err());
     assert!(plans.update(&name, "changed").is_err());
+    assert!(plans.edit(&name, "private", "changed", false).is_err());
     assert_eq!(fs::read_to_string(&outside).unwrap(), "private");
     assert!(path.is_symlink());
     fs::remove_file(&path).unwrap();
     fs::hard_link(&outside, &path).unwrap();
     assert!(plans.read(&name).is_err());
     assert!(plans.update(&name, "changed").is_err());
+    assert!(plans.edit(&name, "private", "changed", false).is_err());
     assert_eq!(fs::read_to_string(&outside).unwrap(), "private");
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
@@ -106,6 +110,7 @@ fn refuse_links_at_every_directory_even_after_start() {
         symlink(&outside, dir).unwrap();
         assert!(plans.read(&name).is_err());
         assert!(plans.update(&name, "changed").is_err());
+        assert!(plans.edit(&name, "first", "changed", false).is_err());
         assert!(plans.start("other", "second").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "first");
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
@@ -124,15 +129,17 @@ fn sparse_plan_larger_than_transport_is_refused_before_reading() {
         .set_len(64 * 1024 * 1024)
         .unwrap();
     assert!(plans.read(&name).is_err());
-    assert!(plans.update(&name, "short").is_err());
+    assert!(matches!(
+        plans.edit(&name, "a", "b", false),
+        Err(PlanEditError::Io(_))
+    ));
     assert_eq!(fs::metadata(&path).unwrap().len(), 64 * 1024 * 1024);
-    fs::write(&path, "repaired").unwrap();
     plans.update(&name, "short").unwrap();
     assert_eq!(plans.read(&name).unwrap(), "short");
 }
 
 #[test]
-fn plans_allow_one_mib_of_utf8_and_preserve_oversized_external_edits() {
+fn plans_allow_one_mib_of_utf8_and_replace_oversized_external_edits() {
     let home = tempdir().unwrap();
     let project = Project::from_cwd(home.path()).unwrap();
     let plans = PlanFile::new(home.path(), project.key()).unwrap();
@@ -148,6 +155,44 @@ fn plans_allow_one_mib_of_utf8_and_preserve_oversized_external_edits() {
     let path = plans.path(&name).unwrap();
     fs::write(&path, &over).unwrap();
     assert!(plans.read(&name).is_err());
-    assert!(plans.update(&name, "short").is_err());
-    assert_eq!(fs::read_to_string(path).unwrap(), over);
+    assert!(plans.update(&name, &over).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), over);
+    plans.update(&name, "short").unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), "short");
+}
+
+#[test]
+fn an_edit_replaces_text_in_the_draft_as_it_is_now() {
+    let home = tempdir().unwrap();
+    let project = Project::from_cwd(home.path()).unwrap();
+    let plans = PlanFile::new(home.path(), project.key()).unwrap();
+    let name = plans.start("fix", "draft").unwrap();
+    fs::write(plans.path(&name).unwrap(), "one two two").unwrap();
+    plans.edit(&name, "one", "1", false).unwrap();
+    assert_eq!(plans.read(&name).unwrap(), "1 two two");
+    plans.edit(&name, "two", "2", true).unwrap();
+    assert_eq!(plans.read(&name).unwrap(), "1 2 2");
+}
+
+#[test]
+fn a_refused_edit_says_why_and_leaves_the_draft_unchanged() {
+    let home = tempdir().unwrap();
+    let project = Project::from_cwd(home.path()).unwrap();
+    let plans = PlanFile::new(home.path(), project.key()).unwrap();
+    let draft = "a".repeat(PlanFile::MAX_BYTES);
+    let name = plans.start("fix", &draft).unwrap();
+    for (old, new, replace_all, expected) in [
+        ("", "b", true, TextEditError::Invalid),
+        ("a", "a", true, TextEditError::Invalid),
+        ("missing", "b", false, TextEditError::NoMatch),
+        ("a", "b", false, TextEditError::AmbiguousMatch),
+        ("a", "bb", true, TextEditError::TooLarge),
+    ] {
+        let error = plans.edit(&name, old, new, replace_all).unwrap_err();
+        assert!(
+            matches!(error, PlanEditError::Text(actual) if actual == expected),
+            "{expected:?}: {error}"
+        );
+        assert_eq!(plans.read(&name).unwrap(), draft);
+    }
 }

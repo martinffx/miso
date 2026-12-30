@@ -4,6 +4,7 @@
 pub mod context;
 mod file_diff;
 pub mod protocol;
+mod text_edit;
 
 use crate::config::ToolLimits;
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ pub use file_diff::FileDiff;
 pub use protocol::{
     Tool, ToolDefinition, ToolEligibility, ToolError, ToolOutput, ToolResult, ToolScope, ToolStatus,
 };
+pub use text_edit::{TextEdit, TextEditError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolFailure {

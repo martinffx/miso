@@ -7,6 +7,7 @@ use crate::tool::{ResolvedPath, ToolCancellation, ToolFailure};
 use crate::tools::sandbox::hooks_read::FileProtection;
 #[cfg(test)]
 use miso_core::config::ToolLimits;
+use miso_core::tool::{TextEdit, TextEditError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::fs;
@@ -24,14 +25,15 @@ pub(crate) struct EditArguments {
 
 impl EditArguments {
     pub(crate) fn validate(&self) -> Result<(), ToolFailure> {
-        if self.path.trim().is_empty()
-            || self.old_string.is_empty()
-            || self.old_string == self.new_string
-        {
-            Err(ToolFailure::InvalidArguments)
-        } else {
-            Ok(())
+        if self.path.trim().is_empty() {
+            return Err(ToolFailure::InvalidArguments);
         }
+        self.text_edit()?;
+        Ok(())
+    }
+
+    fn text_edit(&self) -> Result<TextEdit<'_>, TextEditError> {
+        TextEdit::new(&self.old_string, &self.new_string, self.replace_all)
     }
 }
 
@@ -160,29 +162,7 @@ pub(crate) fn edit_file_with_cancellation(
     }
     let source = read_source(target, ToolFailure::NotFound, max_source_bytes)?;
     let text = std::str::from_utf8(&source).map_err(|_| ToolFailure::InvalidUtf8)?;
-    let matches = text.match_indices(&arguments.old_string).count();
-    if matches == 0 {
-        return Err(ToolFailure::NoMatch);
-    }
-    if matches > 1 && !arguments.replace_all {
-        return Err(ToolFailure::AmbiguousMatch);
-    }
-
-    let replacement_count = if arguments.replace_all { matches } else { 1 };
-    if replacement_len(
-        source.len(),
-        arguments.old_string.len(),
-        arguments.new_string.len(),
-        replacement_count,
-    )? > max_result_bytes
-    {
-        return Err(ToolFailure::TooLarge);
-    }
-    let replacement = if arguments.replace_all {
-        text.replace(&arguments.old_string, &arguments.new_string)
-    } else {
-        text.replacen(&arguments.old_string, &arguments.new_string, 1)
-    };
+    let (replacement, replacement_count) = arguments.text_edit()?.apply(text, max_result_bytes)?;
     let parent = target.parent().ok_or(ToolFailure::OutsideWorkspace)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|_| ToolFailure::Io)?;
     temporary
@@ -201,24 +181,6 @@ pub(crate) fn edit_file_with_cancellation(
         replacement_count,
         if replacement_count == 1 { "" } else { "s" }
     )))
-}
-
-fn replacement_len(
-    source_len: usize,
-    old_len: usize,
-    new_len: usize,
-    replacements: usize,
-) -> Result<usize, ToolFailure> {
-    let removed = old_len
-        .checked_mul(replacements)
-        .ok_or(ToolFailure::TooLarge)?;
-    let added = new_len
-        .checked_mul(replacements)
-        .ok_or(ToolFailure::TooLarge)?;
-    source_len
-        .checked_sub(removed)
-        .and_then(|length| length.checked_add(added))
-        .ok_or(ToolFailure::TooLarge)
 }
 
 fn read_source(
