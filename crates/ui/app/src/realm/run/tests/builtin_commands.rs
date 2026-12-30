@@ -298,3 +298,72 @@ mod mcp {
         assert!(harness.frame().contains("docs"));
     }
 }
+
+/// Typed key by key, `/plan` opens the Command Picker, which keeps the arguments as its query:
+/// the first Enter leaves it with the text as typed, as for a Skill, and the draft is then
+/// written and sent as any other.
+#[test]
+fn a_typed_plan_task_switches_the_mode_sends_the_task_and_is_recalled_whole() {
+    use tuirealm::event::{Key, KeyModifiers};
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    let typed = "/plan add @src/lib.rs";
+    for ch in typed.chars() {
+        harness.key(Key::Char(ch));
+    }
+    harness.key(Key::Enter);
+    assert_eq!(harness.model.composer_text(), typed, "the picker is left");
+    harness.key_with_modifiers(Key::Enter, KeyModifiers::SHIFT);
+    for ch in "then test it".chars() {
+        harness.key(Key::Char(ch));
+    }
+    assert!(
+        harness.commands().is_empty(),
+        "nothing is sent while typing"
+    );
+
+    harness.key(Key::Enter);
+
+    let sent = harness.commands();
+    let [
+        Action::SetMode(mode),
+        Action::SubmitComposer {
+            submission_id,
+            text,
+        },
+    ] = sent.as_slice()
+    else {
+        panic!("expected the Mode then the task, got {sent:?}");
+    };
+    assert_eq!(mode, "plan");
+    assert_eq!(text, "add @src/lib.rs\nthen test it");
+
+    let submission_id = *submission_id;
+    harness.model.accept_submission(
+        &harness.commands_rx,
+        submission_id,
+        miso_core::protocol::Outcome::UserTurn,
+    );
+    assert_eq!(harness.model.composer_text(), "");
+    harness.key(Key::Up);
+    assert_eq!(
+        harness.model.composer_text(),
+        "/plan add @src/lib.rs\nthen test it"
+    );
+}
+
+#[test]
+fn leader_p_switches_to_plan_mode_and_leaves_the_draft() {
+    use tuirealm::event::{Key, KeyModifiers};
+    let mut harness = UiHarness::new();
+    harness.root(Session::default());
+    for ch in "half a thought".chars() {
+        harness.key(Key::Char(ch));
+    }
+
+    harness.key_with_modifiers(Key::Char('x'), KeyModifiers::CONTROL);
+    harness.key(Key::Char('p'));
+
+    assert_eq!(harness.commands(), [Action::SetMode("plan".into())]);
+    assert_eq!(harness.model.composer_text(), "half a thought");
+}

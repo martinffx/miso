@@ -132,6 +132,48 @@ fn a_built_in_typed_in_a_subagents_view_goes_to_main() {
 }
 
 #[test]
+fn a_plan_task_typed_in_a_subagents_view_goes_to_main_and_settles_that_draft() {
+    let mut rig = Rig::new();
+    let sub = Uuid::new_v4();
+    rig.type_in(None, "main's own words");
+    rig.type_in(Some(sub), "/plan add a cache");
+
+    assert!(rig.enter());
+
+    assert_eq!(
+        rig.sent.try_recv_to().unwrap(),
+        (rig.root(), Action::SetMode("plan".into()))
+    );
+    let (to, action) = rig.sent.try_recv_to().unwrap();
+    assert_eq!(to, rig.root());
+    assert!(
+        matches!(action, Action::SubmitComposer { ref text, .. } if text == "add a cache"),
+        "{action:?}"
+    );
+    assert!(rig.sent.try_recv_to().is_err(), "the Subagent gets nothing");
+
+    rig.answer(accepted(Outcome::UserTurn));
+
+    assert_eq!(rig.draft_of(Some(sub)), "");
+    assert_eq!(rig.draft_of(None), "main's own words");
+}
+
+#[test]
+fn a_refused_plan_task_keeps_the_typed_command() {
+    let mut rig = Rig::new();
+    rig.type_in(None, "/plan /broken");
+    assert!(rig.enter());
+    while rig.sent.try_recv_to().is_ok() {}
+
+    rig.answer(Reply::Rejected {
+        reason: Rejection::TooLarge,
+    });
+
+    assert!(awaiting(rig.agent.borrow().state()).is_none());
+    assert_eq!(rig.draft_of(None), "/plan /broken");
+}
+
+#[test]
 fn clear_sent_from_a_subagents_view_resets_the_session_and_settles_that_draft() {
     let mut rig = Rig::new();
     let sub = Uuid::new_v4();
