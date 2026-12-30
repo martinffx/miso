@@ -239,7 +239,7 @@ async fn stop_during_result_delivery_answers_cancelled() {
             session_id: settled.id(),
             outcome: settled.delegation().unwrap().outcome().unwrap().clone(),
         });
-        draft.apply_certain_decider(|s| s.select_child_results(false));
+        draft.apply_certain_decider(|s| s.select_child_results());
     });
     open.conn.feed(ended);
     open.heard("launched").await;

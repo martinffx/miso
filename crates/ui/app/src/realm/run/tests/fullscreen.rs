@@ -3,6 +3,9 @@
 use super::child_inspector::key_in_view;
 use super::rendering::inserted_text;
 use super::*;
+use miso_core::tool::{GateRequest, ToolOutput, ToolResult};
+use miso_core::types::event::SessionDraft;
+use miso_core::types::{InterruptCause, RunOutcome, apply_decider};
 use miso_ui_components::transcript::position::Position;
 use miso_ui_store::agent::awaiting;
 use miso_ui_store::composer::DraftKind;
@@ -789,4 +792,66 @@ fn nothing_reaches_native_scrollback_over_a_whole_run() {
     let terminal = harness.model.terminal.as_ref().unwrap();
     assert!(terminal.restored);
     assert!(terminal.inserted.is_empty(), "{:?}", terminal.inserted);
+}
+
+/// Adds `command` to the open turn as a `shell` call that has run.
+fn ran(draft: &mut SessionDraft, command: &str) {
+    let arguments = serde_json::json!({ "command": command });
+    let id = draft
+        .apply_decider(|s| {
+            s.append_provider_tool_call(
+                format!("fc_{command}"),
+                format!("call_{command}"),
+                "shell",
+                arguments.to_string(),
+            )
+        })
+        .unwrap();
+    draft
+        .apply_decider(|s| s.prepare_provider_tool(id, GateRequest::new(arguments)))
+        .unwrap();
+    draft
+        .apply_decider(|s| s.start_provider_tool_item(id))
+        .unwrap();
+    let result = ToolResult::from_execution(Ok(ToolOutput::from("ok")), true);
+    draft
+        .apply_decider(|s| s.settle_provider_tool(id, result))
+        .unwrap();
+}
+
+#[test]
+fn a_result_keeps_its_row_and_mains_later_steps_are_drawn_below_it() {
+    let mut harness = fullscreen(60);
+    let mut draft = SessionDraft::new(Session::new());
+    draft.start_assistant_turn().unwrap();
+    ran(&mut draft, "echo before");
+    draft.apply_certain_decider(Session::await_tool_response);
+    let mut child = viewport_child_labeled(draft.session(), "Scout", None, "Inspection".into());
+    apply_decider(&mut child, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "done".into(),
+        })
+    })
+    .unwrap();
+    draft.apply_certain_decider(|s| s.import_child_result(&child));
+    harness.root(draft.session().clone());
+    let arrived = harness.frame();
+    let row = row_of(&arrived, "Inspection");
+    assert!(row_of(&arrived, "echo before") < row, "{arrived}");
+
+    draft.settle_turn(InterruptCause::Steering);
+    harness.root(draft.session().clone());
+    assert_eq!(row_of(&harness.frame(), "Inspection"), row);
+    draft
+        .accept_submitting_turn_on_first_provider_event()
+        .unwrap();
+    for command in ["echo first", "echo second"] {
+        ran(&mut draft, command);
+        harness.root(draft.session().clone());
+        let frame = harness.frame();
+        assert_eq!(row_of(&frame, "Inspection"), row, "{frame}");
+        assert!(row_of(&frame, command) > row, "{frame}");
+    }
+    let frame = harness.frame();
+    assert!(row_of(&frame, "echo first") > row, "{frame}");
 }

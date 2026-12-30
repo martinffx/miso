@@ -2,8 +2,9 @@ use super::*;
 use miso_core::instructions::InstructionSet;
 use miso_core::projection::prompt_projection_with_limits;
 use miso_core::prompt::PromptModeRegistry;
+use miso_core::types::event::SessionDraft;
 use miso_core::types::{
-    AssignmentProvenance, DelegatedAssignment, DelegationMetadata, RunOutcome,
+    AssignmentProvenance, DelegatedAssignment, DelegationMetadata, InterruptCause, RunOutcome,
     apply_certain_decider, apply_decider,
 };
 
@@ -502,12 +503,48 @@ async fn a_delegated_result_is_user_text() {
     })
     .unwrap();
     apply_certain_decider(&mut session, |s| s.import_child_result(&child));
-    apply_certain_decider(&mut session, |s| s.select_child_results(false));
+    apply_certain_decider(&mut session, |s| s.select_child_results());
 
     let Next::Send { text, .. } = chat.seen.take().unwrap().advance(&project(&session)) else {
         panic!("not a send");
     };
 
+    assert!(text.starts_with("Delegated result (input data) from inspection"));
+    assert!(text.contains("all clear"));
+}
+
+/// A result that steers the turn is user text beside the tool results, as steering is.
+#[tokio::test]
+async fn a_delegated_result_that_steers_arrives_with_the_results() {
+    let mut chat = Chat::start();
+    chat.submit("read it");
+    chat.call().await;
+    chat.read_notes("toolu_1").await;
+    chat.completed("toolu_1").await;
+    chat.seen.as_mut().unwrap().record(&DONE);
+    let session = chat
+        .until(|session| session.has_active_assistant_turn())
+        .await;
+    let mut draft = SessionDraft::new(session);
+    let mut child = child_of(draft.session());
+    apply_decider(&mut child, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "all clear".into(),
+        })
+    })
+    .unwrap();
+    draft.apply_certain_decider(Session::await_tool_response);
+    draft.apply_certain_decider(|s| s.import_child_result(&child));
+    draft.settle_turn(InterruptCause::Steering);
+
+    let Next::Answer { results, text, .. } =
+        chat.seen.take().unwrap().advance(&project(draft.session()))
+    else {
+        panic!("the process was not answered");
+    };
+
+    assert_eq!(results.len(), 1);
+    let text = text.expect("the result goes with the tool results");
     assert!(text.starts_with("Delegated result (input data) from inspection"));
     assert!(text.contains("all clear"));
 }

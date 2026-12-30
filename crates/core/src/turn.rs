@@ -104,6 +104,7 @@ impl SessionTurn {
         let summary = if session.is_in_flight()
             || session.has_pending_user_turn()
             || session.has_submitting_user_turn()
+            || session.is_result_steering()
             || working
         {
             TurnSummary::Streaming

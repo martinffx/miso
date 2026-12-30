@@ -159,17 +159,19 @@ fn a_child_result_imported_mid_stream_replays_after_the_streaming_turn() {
 }
 
 #[test]
-fn selecting_child_results_still_moves_them_to_the_end() {
+fn selecting_a_result_a_turn_never_saw_moves_it_behind_that_turn() {
     let mut run = Run::new();
     run.user_turn_done("first");
     let child = child_of(&run.live);
     assert!(run.certain(|s| s.import_child_result(&child)));
+    run.certain(|s| s.select_child_results());
     apply_start_assistant_turn(&mut run.live).unwrap();
     apply_response_text(&mut run.live, "reply").unwrap();
     run.step(|s| s.finalize_assistant_turn());
+    run.certain(|s| s.revert_child_results());
     assert_eq!(kinds(&run.live), ["user", "result", "assistant"]);
 
-    run.certain(|s| s.select_child_results(true));
+    run.certain(|s| s.select_child_results());
 
     assert_eq!(kinds(&run.live), ["user", "assistant", "result"]);
     run.assert_replays_to_live();
@@ -184,7 +186,7 @@ fn selecting_child_results_mid_stream_keeps_them_after_the_streaming_turn() {
     apply_start_assistant_turn(&mut run.live).unwrap();
     apply_response_text(&mut run.live, "partial").unwrap();
 
-    run.certain(|s| s.select_child_results(true));
+    run.certain(|s| s.select_child_results());
     assert_eq!(kinds(&run.live), ["user", "assistant", "result"]);
     run.step(|s| s.finalize_assistant_turn());
 

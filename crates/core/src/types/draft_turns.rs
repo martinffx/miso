@@ -10,7 +10,8 @@ use crate::protocol::AgentError;
 pub enum Settled {
     /// A call is still open, or nothing is ready to continue.
     Waiting,
-    /// A queued User Turn ended the turn, so the loop may start its call.
+    /// Steering (a queued User Turn or a Delegated Result) ended the turn, so the loop may start
+    /// its call.
     Interrupted,
     /// Every call has a result and the turn can continue.
     Continue,
@@ -41,17 +42,27 @@ impl SessionDraft {
     }
 
     /// The one rule for what follows a settled call, read from Session state alone: a queued User
-    /// Turn (Ready or Recorded) interrupts the turn once no call is open, otherwise the turn
-    /// continues when its continuation is ready. Every settle path (a scheduler result, a decision,
-    /// an answer, the end of a response) goes through here. The turn ends for `cause`: steering,
-    /// unless a stop or failure is draining the calls.
+    /// Turn (Ready or Recorded) or a Pending Delegated Result interrupts the turn once no call is
+    /// open, otherwise the turn continues when its continuation is ready. Every settle path (a
+    /// scheduler result, a decision, an answer, the end of a response) goes through here. The turn
+    /// ends for `cause`: steering, unless a stop or failure is draining the calls.
+    ///
+    /// A result steers only a turn whose response is complete and that is not being drained. The
+    /// results are selected in the same change, so no publish shows the turn cut with nothing on
+    /// its way.
     pub fn settle_turn(&mut self, cause: InterruptCause) -> Settled {
         let session = self.session();
         if session.has_open_tool_item() {
             return Settled::Waiting;
         }
-        if session.has_ready_user_turn() || session.has_recorded_user_turn() {
+        let result_steers = cause == InterruptCause::Steering
+            && session.awaiting_assistant_turn().is_some()
+            && session.has_pending_child_results();
+        if session.has_ready_user_turn() || session.has_recorded_user_turn() || result_steers {
             self.interrupt_assistant_turn(cause);
+            if result_steers {
+                self.apply_certain_decider(Session::select_child_results);
+            }
             Settled::Interrupted
         } else if session.has_assistant_continuation_ready() {
             Settled::Continue

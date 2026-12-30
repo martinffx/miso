@@ -908,7 +908,12 @@ interrupted).
 ## Results and cancellation
 
 Completed and failed runs deliver a result to the root. An idle root continues
-automatically; a busy root receives it at its next safe model-call boundary.
+automatically. A working root gets it with its next model call, as soon as the
+tool calls already running settle: a result never cuts off a reply, a running
+tool or an open approval or question, and results waiting together go in one
+call. A cancelled run's result reaches a working root the same way, but never
+starts an idle one: it goes with the next call. The result's line stays where it
+arrived, and the root's later work appears below it.
 "Completed" means the run ended normally, not that the assignment succeeded.
 `subagent` with the action `stop` requests cancellation and returns at once
 (`stopping`, or `idle` when the child was not running); cleanup may still be

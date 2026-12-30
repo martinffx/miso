@@ -91,7 +91,7 @@ fn child_results_are_attributed_input_only_after_selection() {
     ));
     let mut session = Session::with_turns_for_test(vec![result]);
     assert!(prompt_turns_for_pending_call(&session).is_empty());
-    apply_certain_decider(&mut session, |s| s.select_child_results(true));
+    apply_certain_decider(&mut session, |s| s.select_child_results());
     let projected = prompt_turns_for_pending_call(&session);
     assert!(
         matches!(&projected[..], [PromptTurn::User { content }] if content.contains("Inspector") && content.contains("assignment 2") && content.contains("lost connection") && content.contains(&serde_json::to_string(full_answer).unwrap()) && content.contains("Failed"))

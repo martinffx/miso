@@ -108,9 +108,9 @@ fn completed_child_of(root: &Session, response: &str) -> Session {
     child
 }
 
-/// Characterization: a child result is imported Pending and later moved to the
-/// end of the session (`select_child_results`) when it is delivered. Scrollback
-/// must contain every turn and the result exactly once, in delivery order.
+/// Characterization: a child result is imported Pending and keeps its place
+/// (`select_child_results`) when a later prompt delivers it. Scrollback must
+/// contain every turn and the result exactly once, in Session order.
 #[test]
 fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_order() {
     let terminal = FakeTerminal {
@@ -134,10 +134,10 @@ fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_or
     assert!(apply_certain_decider(&mut root, |s| s.import_child_result(&child)));
     model.publish(root.clone());
 
-    // Narrow, then a later prompt delivers the result: it moves behind the new turn.
+    // Narrow, then a later prompt delivers the result where it is.
     model.terminal.as_mut().unwrap().width = 16;
     root.turns_mut_for_test().push(user_turn("ask q2"));
-    apply_certain_decider(&mut root, |s| s.select_child_results(true));
+    apply_certain_decider(&mut root, |s| s.select_child_results());
     apply_certain_decider(&mut root, Session::accept_child_results);
     model.publish(root.clone());
     root.turns_mut_for_test()
@@ -150,8 +150,8 @@ fn delegated_result_delivered_after_later_turns_is_committed_once_in_delivery_or
     for needle in [
         "first question",
         "first answer",
-        "q2",
         "completed",
+        "q2",
         "second answer",
     ] {
         assert_eq!(
@@ -186,7 +186,7 @@ fn accepted_delegated_result_commits_exactly_one_line() {
 
     let child = completed_child_of(&root, "REVIEW one\nREVIEW two\nREVIEW three");
     assert!(apply_certain_decider(&mut root, |s| s.import_child_result(&child)));
-    apply_certain_decider(&mut root, |s| s.select_child_results(true));
+    apply_certain_decider(&mut root, |s| s.select_child_results());
     apply_certain_decider(&mut root, Session::accept_child_results);
     model.publish(root.clone());
 
@@ -212,7 +212,7 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
         .push(assistant_turn("answer a1", TurnStatus::Finalized));
     let child = completed_child_of(&root, "REVIEW");
     assert!(apply_certain_decider(&mut root, |s| s.import_child_result(&child)));
-    apply_certain_decider(&mut root, |s| s.select_child_results(true));
+    apply_certain_decider(&mut root, |s| s.select_child_results());
     model.publish(root.clone());
     let history = inserted_text(&model);
     assert!(
@@ -224,7 +224,7 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
     apply_certain_decider(&mut root, Session::revert_child_results);
     root.turns_mut_for_test().push(user_turn("ask q2"));
     model.publish(root.clone());
-    apply_certain_decider(&mut root, |s| s.select_child_results(true));
+    apply_certain_decider(&mut root, |s| s.select_child_results());
     apply_certain_decider(&mut root, Session::accept_child_results);
     root.turns_mut_for_test()
         .push(assistant_turn("answer a2", TurnStatus::Finalized));
@@ -232,7 +232,7 @@ fn delegated_result_is_committed_only_once_accepted_even_if_delivery_reverts() {
 
     let history = inserted_text(&model);
     let mut previous = 0;
-    for needle in ["q1", "a1", "q2", "completed", "a2"] {
+    for needle in ["q1", "a1", "completed", "q2", "a2"] {
         assert_eq!(history.matches(needle).count(), 1, "{needle}:\n{history}");
         let at = history.find(needle).unwrap();
         assert!(at >= previous, "{needle:?} out of order:\n{history}");
@@ -318,7 +318,7 @@ fn resize_across_delegated_result_delivery_never_duplicates_or_drops_scrollback(
 
     root.turns_mut_for_test()
         .push(user_turn("ask q2 alpha beta gamma delta epsilon"));
-    apply_certain_decider(&mut root, |s| s.select_child_results(true));
+    apply_certain_decider(&mut root, |s| s.select_child_results());
     model.terminal.as_mut().unwrap().width = 70;
     model.publish(root.clone());
     apply_certain_decider(&mut root, Session::accept_child_results);
@@ -338,7 +338,7 @@ fn resize_across_delegated_result_delivery_never_duplicates_or_drops_scrollback(
     // Needles are short enough to survive wrapping at every width used.
     assert_once_in_order(
         &inserted_text(&model),
-        &["q1", "a1", "q2", "completed", "a2"],
+        &["q1", "a1", "completed", "q2", "a2"],
     );
     assert_scrollback_matches_unresized_reference(&model, &[&root]);
 }

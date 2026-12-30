@@ -71,7 +71,7 @@ fn child_delivery_selects_only_pending_and_accepts_only_selected() {
     );
     apply_certain_decider(&mut parent, |s| s.import_child_result(&first));
     assert!(parent.has_pending_child_results());
-    apply_certain_decider(&mut parent, |s| s.select_child_results(true));
+    apply_certain_decider(&mut parent, |s| s.select_child_results());
     let second = child(
         &parent,
         RunOutcome::Completed {
@@ -96,14 +96,14 @@ fn child_delivery_selects_only_pending_and_accepts_only_selected() {
         deliveries,
         [ResultDeliveryState::Accepted, ResultDeliveryState::Pending]
     );
-    apply_certain_decider(&mut parent, |s| s.select_child_results(true));
+    apply_certain_decider(&mut parent, |s| s.select_child_results());
     apply_certain_decider(&mut parent, Session::revert_child_results);
     assert!(parent.has_pending_child_results());
     assert!(!parent.has_submitting_child_results());
 }
 
 #[test]
-fn cancelled_result_selected_later_moves_after_intervening_turns() {
+fn a_pending_result_with_a_later_turn_moves_behind_it_when_selected() {
     let mut parent = Session::new();
     let cancelled = child(
         &parent,
@@ -112,22 +112,18 @@ fn cancelled_result_selected_later_moves_after_intervening_turns() {
         },
     );
     apply_certain_decider(&mut parent, |s| s.import_child_result(&cancelled));
-    // Cancelled outcomes wait for an explicit prompt; a non-explicit selection
-    // must leave it Pending, invisible to the projection.
-    apply_certain_decider(&mut parent, |s| s.select_child_results(false));
-    assert!(parent.has_pending_child_results());
-
-    // Work continues while the result stays hidden: a later turn is appended
-    // and answered without the model ever having seen the pending result.
+    // A turn answered around the result, which an old log can hold: the model never saw it.
+    apply_certain_decider(&mut parent, |s| s.select_child_results());
     apply_start_assistant_turn(&mut parent).unwrap();
     apply_response_text(&mut parent, "later reply").unwrap();
     apply_decider(&mut parent, |s| s.finalize_assistant_turn()).unwrap();
+    apply_certain_decider(&mut parent, Session::revert_child_results);
     assert_eq!(parent.turns().len(), 2);
     assert!(matches!(&*parent.turns()[0], Turn::DelegatedResult(_)));
 
     // Now the result becomes visible. It must be appended after the turn the
     // model already replied to, not spliced back into its original position.
-    apply_certain_decider(&mut parent, |s| s.select_child_results(true));
+    apply_certain_decider(&mut parent, |s| s.select_child_results());
     assert_eq!(parent.turns().len(), 2);
     assert!(matches!(&*parent.turns()[0], Turn::Assistant(_)));
     let Turn::DelegatedResult(result_turn) = &*parent.turns()[1] else {

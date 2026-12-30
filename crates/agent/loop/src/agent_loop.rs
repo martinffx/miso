@@ -717,15 +717,13 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
     if !continuation_start && !live.session().has_submitting_user_turn() {
         live.change(|draft| draft.apply_certain_decider(Session::select_ready_user_turns));
     }
-    // A continuation reopens the earlier turn awaiting a tool response and streams
-    // the model's reaction into it. Selecting a pending child result here would let
-    // it jump ahead of that reaction in every later prompt, so leave the signal
-    // alone (a pending Wake stays set): `can_start_provider_call` still starts a
-    // fresh call for it once the continuation's turn finalizes.
+    // A continuation reopens the turn awaiting a tool response and streams the model's
+    // reaction into it. A result still Pending here arrived after that turn's calls
+    // settled, so it waits for the next boundary: the reaction's own calls end the turn
+    // for it (`settle_turn`), else a fresh call takes it once the turn finalizes. The
+    // Wake signal stays set for that.
     if !continuation_start {
-        live.change(|draft| {
-            draft.apply_certain_decider(|s| s.select_child_results(s.has_submitting_user_turn()))
-        });
+        live.change(|draft| draft.apply_certain_decider(|s| s.select_child_results()));
         if let Some(children) = role.root_subagents_mut() {
             children.clear_wake();
         }

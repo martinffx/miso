@@ -134,7 +134,7 @@ fn the_run_waits_for_subagents_before_it_prints_the_answer() {
             session_id: child.id(),
             outcome,
         });
-        draft.apply_certain_decider(|s| s.select_child_results(false));
+        draft.apply_certain_decider(|s| s.select_child_results());
     });
     daemon.commit(None, |draft| {
         draft.apply_certain_decider(Session::accept_child_results);
@@ -151,6 +151,53 @@ fn the_run_waits_for_subagents_before_it_prints_the_answer() {
         format!("Waiting for it.\nIt is quiet.\n{}", daemon.resume_line()),
         "text that is not the answer is not dropped"
     );
+}
+
+#[test]
+fn a_turn_cut_by_a_result_does_not_end_the_prompt() {
+    let completed = RunOutcome::Completed {
+        response: "quiet".into(),
+    };
+    let cancelled = RunOutcome::Cancelled {
+        incomplete_response: "quiet".into(),
+    };
+    for outcome in [completed, cancelled] {
+        let (mut daemon, running) = launch(Session::default(), Vec::new(), Launch::default());
+        daemon.take_up_prompt();
+        daemon.say("Looking.");
+        daemon.call("shell", json!({"command": "ls"}));
+        let mut child = SessionDraft::new(Session::delegated(
+            Default::default(),
+            DelegationMetadata::new(
+                daemon.session().id(),
+                "spawn".into(),
+                "general".into(),
+                None,
+                DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "look".into(),
+                },
+                "general".into(),
+            ),
+        ));
+        child
+            .apply_decider(|s| s.settle_delegation(outcome))
+            .unwrap();
+        daemon.commit(None, |draft| {
+            draft.apply_certain_decider(Session::await_tool_response);
+            draft.apply_certain_decider(|s| s.import_child_result(child.session()));
+        });
+        daemon.commit(None, |draft| {
+            draft.settle_turn(InterruptCause::Steering);
+        });
+        daemon.first_event();
+        daemon.say("All quiet.");
+        daemon.finish_reply();
+
+        let result = running.result();
+        assert_eq!(result.ended, Ended::Finished, "{}", result.stderr);
+        assert_eq!(result.stdout, "All quiet.");
+    }
 }
 
 #[test]

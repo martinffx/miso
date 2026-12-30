@@ -365,13 +365,18 @@ impl Session {
                 if self.has_active_assistant_turn() {
                     return Err(super::SessionValidationError::MultipleActiveAssistantTurns.into());
                 }
-                next.turns
-                    .push_back(std::sync::Arc::new(Turn::Assistant(AssistantTurn {
+                // A Delegated Result still Pending arrived after the call was made, so the reply
+                // goes ahead of it: the call that takes it then finds it in its place.
+                let at = self.unseen_results_start();
+                next.turns.insert(
+                    at,
+                    std::sync::Arc::new(Turn::Assistant(AssistantTurn {
                         id: *turn_id,
                         started_at: *started_at,
                         items: imbl::Vector::new(),
                         status: super::AssistantTurnStatus::Streaming,
-                    })));
+                    })),
+                );
                 next.live.start_turn_output(*turn_id);
             }
             LiveDelta::TextChunk { item_id, text } => {
