@@ -69,6 +69,7 @@ fn pre_blocks_still_wrap_per_character() {
             width: 20,
             thinking_tick: 0,
             verbosity: Verbosity::Verbose,
+            last_queued: None,
         },
         &HashMap::from([(
             tool_id,

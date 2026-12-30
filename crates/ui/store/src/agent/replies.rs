@@ -95,6 +95,7 @@ fn outcome_bearing(action: &Action) -> bool {
         | Action::RemoveSessionMcpRule(_)
         | Action::McpServer { .. }
         | Action::SetYolo(_)
+        | Action::SendQueued
         | Action::AcknowledgeRestoration { .. } => false,
     }
 }

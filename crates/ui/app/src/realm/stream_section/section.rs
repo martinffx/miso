@@ -5,7 +5,7 @@
 use miso_core::identity::{Same, same_map, same_vec_by};
 use miso_core::types::{DelegationMetadata, ItemId, Session, Turn};
 use miso_ui_components::projection::{
-    CommitBoundary, RenderContext, RenderedSession, TurnRenderCache, Verbosity,
+    CommitBoundary, LastQueued, RenderContext, RenderedSession, TurnRenderCache, Verbosity,
     committed_prefix_line_count, plan_line_commit, render_session_cached,
 };
 use miso_ui_components::theme::UiTheme;
@@ -39,6 +39,8 @@ pub(crate) struct SyncInputs<'a> {
     /// The clock in whole Unix seconds, for a running shell's timer; `None` while no shell runs,
     /// so the section replans for the clock only then.
     pub clock_secs: Option<i64>,
+    /// The key the hint under a queued message names.
+    pub send_key: Option<&'a Arc<str>>,
 }
 
 /// The inputs of the last plan: the Session slices that shape the rendered lines, by identity, and
@@ -52,6 +54,7 @@ struct Memo {
     thinking_tick: usize,
     verbosity: Verbosity,
     clock_secs: Option<i64>,
+    send_key: Option<Arc<str>>,
 }
 
 impl Memo {
@@ -65,6 +68,7 @@ impl Memo {
             thinking_tick: inputs.thinking_tick,
             verbosity: inputs.verbosity,
             clock_secs: inputs.clock_secs,
+            send_key: inputs.send_key.cloned(),
         }
     }
 
@@ -74,6 +78,7 @@ impl Memo {
             && self.thinking_tick == inputs.thinking_tick
             && self.verbosity == inputs.verbosity
             && self.clock_secs == inputs.clock_secs
+            && self.send_key.as_ref() == inputs.send_key
             && &self.theme == inputs.theme
             && same_vec_by(&self.turns, session.turns(), |a, b| a.same(b))
             && same_map(&self.tool_progress, session.live().tool_progress())
@@ -136,8 +141,10 @@ impl StreamSection {
             thinking_tick,
             verbosity,
             clock_secs,
+            send_key,
         } = *inputs;
         let measure = Measure { width, verbosity };
+        let last_queued = LastQueued::of(session, send_key);
         let rendered = Arc::new(render_session_cached(
             session,
             RenderContext {
@@ -145,6 +152,7 @@ impl StreamSection {
                 width,
                 thinking_tick,
                 verbosity,
+                last_queued: last_queued.as_ref(),
             },
             &tool_progress_output(session, clock_secs),
             true,
@@ -286,6 +294,7 @@ mod tests {
             thinking_tick,
             verbosity: Verbosity::Verbose,
             clock_secs: None,
+            send_key: None,
         }
     }
 

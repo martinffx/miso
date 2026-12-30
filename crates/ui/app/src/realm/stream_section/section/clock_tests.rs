@@ -128,6 +128,7 @@ fn sync(
             thinking_tick: 0,
             verbosity: Verbosity::Normal,
             clock_secs,
+            send_key: None,
         },
         |lines| {
             inserted.extend(

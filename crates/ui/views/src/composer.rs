@@ -201,8 +201,17 @@ impl Composer {
         self.interrupter.press(source, false);
     }
 
+    /// Sends the queued messages now, in main only: stopping a Subagent ends its Assignment. The
+    /// draft stays.
+    fn send_queued(&self) {
+        if self.store.borrow().viewed().is_none() {
+            self.agent.borrow_mut().send_queued();
+        }
+    }
+
     /// Whether the Composer is locked: a submission awaits the Agent's answer, so it drops every
-    /// key but an interrupt and refuses a File Reference.
+    /// key but an interrupt, a transcript mode and sending the queued messages, and refuses a File
+    /// Reference.
     fn locked(&self) -> bool {
         awaiting(self.agent.borrow().state()).is_some()
     }
@@ -731,6 +740,8 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
                     Resolution::Bound(KeyAction::TranscriptFind) => {
                         self.start_transcript_mode(TranscriptMode::Find);
                     }
+                    // The message just submitted may be the one to send.
+                    Resolution::Bound(KeyAction::SendQueued) if !modal => self.send_queued(),
                     _ => {}
                 }
             }
@@ -852,6 +863,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             Resolution::Bound(KeyAction::Interrupt) => self.interrupt(InterruptSource::Esc),
             Resolution::Bound(KeyAction::Cancel) => self.interrupt(InterruptSource::CtrlC),
             Resolution::Bound(KeyAction::CycleMode) => self.cycle_mode(),
+            Resolution::Bound(KeyAction::SendQueued) => self.send_queued(),
             Resolution::Bound(KeyAction::Command(id)) => self.run_command(id),
             Resolution::Bound(KeyAction::TranscriptSelect) => {
                 self.start_transcript_mode(TranscriptMode::Select);

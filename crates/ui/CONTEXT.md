@@ -141,8 +141,11 @@ The idle, working or blocked state Miso reports to the hosting terminal, derived
 _Avoid_: Activity, which is the Activity Row's text.
 
 **User Block**:
-The full-width rendered session block used to present a User Turn inside the Stream Section.
+The full-width rendered session block used to present a User Turn, each of its messages behind its own `>`. A queued one is muted.
 _Avoid_: Bubble when the terminal rendering is not box-shaped.
+
+**Queued Hint**:
+The muted line under the last queued message saying how it waits: `Queued`, with the key that sends it now when main can send it, or `Sending…`. It is never copied with the message or written to Native Scrollback.
 
 **ItemCard**:
 The header and optional indented body of one durable Item. In normal and verbose, a running shell call's card shows the last three lines of output, the count of earlier lines and a timer. A User Shell Call starts with `>` and shows the same detail at every level. Once it ends it has one header line. If it failed (a non-zero exit, a timeout, a signal or an error), it also shows its last three lines of output, stderr included, or why it could not run.

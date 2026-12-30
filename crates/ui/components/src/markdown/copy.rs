@@ -16,7 +16,8 @@ pub(crate) use table::{CellText, Fragment, TableLine, delimiter_row};
 
 /// A logical line's copy annotation, in bytes of its source, which no wrap changes.
 pub(crate) enum CopyLine {
-    /// A blank line drawn between list items, which is not copied.
+    /// A line that is drawn and not copied: the blank between list items, and the hint under a
+    /// queued message.
     Spacer,
     Text(LineCopy),
     Table(TableLine),

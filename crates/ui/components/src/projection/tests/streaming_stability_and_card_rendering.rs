@@ -359,8 +359,8 @@ fn user_blocks_and_answer_blocks_do_not_truncate() {
     let blocks = RenderedBlocks {
         blocks: vec![
             RenderBlock::UserBlock(UserBlock {
-                text: "one\ntwo\nthree\nfour\nfive\nsix".to_string(),
-                queued: false,
+                texts: vec!["one\ntwo\nthree\nfour\nfive\nsix".to_string()],
+                state: UserBlockState::Sent,
             }),
             RenderBlock::AnswerBlock(AnswerBlock {
                 blocks: vec![RenderedContentBlock::Paragraph(ParagraphBlock {

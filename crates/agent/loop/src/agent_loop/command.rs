@@ -2,6 +2,7 @@
 
 use super::*;
 use miso_core::protocol::McpServerChange;
+use miso_core::types::UserTurnStatus;
 
 /// What a Model change needs to resolve a provider switch: only an idle stage with no active
 /// turn can switch.
@@ -202,6 +203,7 @@ pub(super) async fn dispatch_command<P: Provider>(
             }
         }
         Action::Cancel { .. } => cancel(live, work, call, stage).await?,
+        Action::SendQueued => send_queued(live, work, call).await?,
         Action::AddSessionShellRules(added) => {
             apply_session_rule_change(env.rules.as_ref(), live, SessionRuleChange::Add(added));
         }
@@ -293,6 +295,35 @@ pub(super) async fn cancel(
     work.stop(live, StopPoint::Cancel(stage)).await?;
     record_restored(live, before);
     Ok(())
+}
+
+/// Stops the current reply so the queued messages go now. Checked here, not by the Client: a
+/// stop with a message still loading or being sent would return its text to the Composer.
+async fn send_queued(
+    live: &mut LiveSession,
+    work: &mut Work,
+    call: &mut ProviderCall,
+) -> Result<(), AgentError> {
+    if !has_message_to_send_now(live.session()) {
+        return Ok(());
+    }
+    call.stop();
+    work.stop(live, StopPoint::SendQueued).await
+}
+
+/// An Assistant Turn is active, a User Turn is Ready, and none is loading or being sent.
+fn has_message_to_send_now(session: &Session) -> bool {
+    let mut ready = false;
+    for user in session.turns().iter().filter_map(|turn| turn.as_user()) {
+        match user.status() {
+            UserTurnStatus::Ready => ready = true,
+            UserTurnStatus::Pending
+            | UserTurnStatus::Materializing
+            | UserTurnStatus::Submitting => return false,
+            UserTurnStatus::Recorded | UserTurnStatus::Done => {}
+        }
+    }
+    ready && session.has_active_assistant_turn()
 }
 
 async fn acknowledge_restorations(

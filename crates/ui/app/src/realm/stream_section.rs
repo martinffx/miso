@@ -7,7 +7,7 @@ use miso_ui_components::agent_header::TickReprojectionMemo;
 use miso_ui_components::projection::render_session_lines_with_style_and_tick;
 use miso_ui_components::theme::colors;
 use miso_ui_store::turn::SessionTurns;
-use miso_ui_store::ui::{active_theme, verbosity};
+use miso_ui_store::ui::{active_theme, key_hints, verbosity};
 use miso_ui_store::{Shared, UiStore};
 use ratatui::text::Line;
 use section::{StreamSection, SyncInputs};
@@ -54,6 +54,7 @@ impl StreamPlanner {
         } else {
             0
         };
+        let send_key = ui.select(key_hints).send_queued;
         let inputs = ui.select(|ui| SyncInputs {
             session,
             theme: colors(ui.theme),
@@ -61,6 +62,7 @@ impl StreamPlanner {
             thinking_tick,
             verbosity: verbosity(ui),
             clock_secs: ui.shell_clock_secs(session),
+            send_key: send_key.as_ref(),
         });
         self.section.sync(&inputs, insert);
     }
@@ -80,6 +82,8 @@ impl StreamPlanner {
             thinking_tick: ui.phase,
             verbosity: verbosity(ui),
             clock_secs: None,
+            // Only stable lines are flushed, which never hold the queued hint.
+            send_key: None,
         });
         let rendered = render_session_lines_with_style_and_tick(
             session,
@@ -185,6 +189,44 @@ mod tests {
         assert!(first.iter().any(|line| line.contains("hello")));
         assert!(commit(&mut store, &session).is_empty(), "same inputs");
         assert_eq!(store.live_line_count(), 0, "everything stable is committed");
+    }
+
+    #[test]
+    fn a_queued_message_and_its_hint_stay_out_of_scrollback() {
+        use miso_core::types::{AssistantTurn, Item, ResponseItem, Turn, TurnStatus};
+        use miso_core::types::{UserTurn, UserTurnStatus};
+        let mut store = StreamPlanner::default();
+        store.dispatch(UiAction::Resized(60, 24));
+        let at = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+        let mut session = user_session("hello");
+        session
+            .turns_mut_for_test()
+            .push(Turn::Assistant(AssistantTurn::for_test(
+                TurnStatus::Streaming,
+                at,
+                vec![Item::Response(ResponseItem::for_test("on it"))],
+            )));
+        session
+            .turns_mut_for_test()
+            .push(Turn::User(UserTurn::for_test(
+                Uuid::new_v4(),
+                at,
+                &["and this"],
+                UserTurnStatus::Ready,
+            )));
+
+        let inserted = commit(&mut store, &session);
+        let flushed = flush(&mut store, &session);
+
+        let live = live_rows(&store);
+        assert_eq!(
+            live[live.len() - 2..],
+            ["> and this", "⎿  Queued · ctrl+enter to send now"]
+        );
+        for lines in [inserted, flushed] {
+            assert_eq!(count(&lines, "and this"), 0, "{lines:?}");
+            assert_eq!(count(&lines, "Queued"), 0, "{lines:?}");
+        }
     }
 
     #[test]

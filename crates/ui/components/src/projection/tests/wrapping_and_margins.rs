@@ -4,8 +4,8 @@ use super::*;
 fn user_block_lines_are_padded_and_styled_to_stream_width() {
     let blocks = RenderedBlocks {
         blocks: vec![RenderBlock::UserBlock(UserBlock {
-            text: "ship".to_string(),
-            queued: false,
+            texts: vec!["ship".to_string()],
+            state: UserBlockState::Sent,
         })],
     };
     let theme = default_theme();
@@ -23,8 +23,8 @@ fn user_block_lines_are_padded_and_styled_to_stream_width() {
 fn multi_line_user_turns_retain_consistent_indentation() {
     let blocks = RenderedBlocks {
         blocks: vec![RenderBlock::UserBlock(UserBlock {
-            text: "first\nsecond".to_string(),
-            queued: false,
+            texts: vec!["first\nsecond".to_string()],
+            state: UserBlockState::Sent,
         })],
     };
 
@@ -40,8 +40,8 @@ fn wrapped_session_text_reserves_a_right_margin_before_wrapping() {
     let user_lines = render_blocks_to_lines(
         &RenderedBlocks {
             blocks: vec![RenderBlock::UserBlock(UserBlock {
-                text: "123456789".to_string(),
-                queued: false,
+                texts: vec!["123456789".to_string()],
+                state: UserBlockState::Sent,
             })],
         },
         &theme,
@@ -70,8 +70,8 @@ fn wrapped_session_text_uses_terminal_display_width() {
     let lines = render_blocks_to_lines(
         &RenderedBlocks {
             blocks: vec![RenderBlock::UserBlock(UserBlock {
-                text: "ab界cd".to_string(),
-                queued: false,
+                texts: vec!["ab界cd".to_string()],
+                state: UserBlockState::Sent,
             })],
         },
         &default_theme(),

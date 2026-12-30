@@ -85,6 +85,8 @@ pub fn test_build_id() -> semver::Version {
 /// The same release must cover `Action::SubmitPiped` and the User Item's `piped` field: an older
 /// Daemon answers the action `InvalidParams` and submits nothing, and an older Miso ignores the
 /// field, so it opens the Session but neither shows the piped text nor sends it to the model.
+/// The same release must cover `Action::SendQueued`: an older Daemon answers it `InvalidParams`,
+/// so the Client settles the request as refused and the queued messages wait as before.
 /// It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
 pub(crate) const MIN_SUPPORTED: &str = "0.1.0";
 

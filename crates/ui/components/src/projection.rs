@@ -7,7 +7,7 @@ mod runs;
 mod tool_input;
 mod work_group;
 
-pub use block::{CommitBoundary, LiveOutput, RenderedSession, Verbosity};
+pub use block::{CommitBoundary, LastQueued, LiveOutput, RenderedSession, Verbosity};
 pub(crate) use commit::{BlockItems, TranscriptBlock, turn_blocks};
 pub use commit::{
     Opened, RenderContext, TurnBlock, TurnRenderCache, assignment_block,

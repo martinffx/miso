@@ -134,6 +134,7 @@ fn frame(
             thinking_tick: 0,
             verbosity,
             clock_secs: None,
+            send_key: None,
         },
         |lines| {
             inserted.extend(lines.iter().map(|line| line.to_string()));

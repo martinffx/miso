@@ -142,12 +142,16 @@ _Avoid_: Completed assistant response.
 User-authored input captured while an Assistant Turn is already active, accumulated in the next queued User Turn, and submitted after it is Ready at the first safe boundary.
 _Avoid_: Cancel, retry, tool response.
 
+**Send Now**:
+The user's request, in a root Session, to send queued messages without waiting for a boundary: it ends the active Assistant Turn as Steering does, stopping the reply and any running tool, and the Ready User Turns are sent. It is not a Cancel: nothing returns to the Composer. It changes nothing unless an Assistant Turn is active, a User Turn is Ready and none is being prepared or sent.
+_Avoid_: Cancel, interrupt, force send.
+
 **Assistant Turn**:
 A Turn that carries one or more assistant-authored Assistant Items.
 _Avoid_: Response stream when the durable record matters.
 
 **Interrupt Cause**:
-Why an Assistant Turn ended Interrupted, recorded with it: `UserStop` (the user cancelled; a Session Log from before causes were recorded reads as this), `Steering` (a queued User Turn ended it at a tool boundary), `ProviderFailure` (the Provider Call failed after acceptance, or its response overflowed the tool call limit) or `Restart` (the Daemon stopped or restarted, or closed the root on `/clear`, with the turn open). Every cause but `ProviderFailure` is projected to the model as cut-off work, with the calls that may have run in part; a `ProviderFailure` projects as what the turn said and did, since the user stopped nothing.
+Why an Assistant Turn ended Interrupted, recorded with it: `UserStop` (the user cancelled; a Session Log from before causes were recorded reads as this), `Steering` (a queued User Turn ended it, at a tool boundary or by Send Now), `ProviderFailure` (the Provider Call failed after acceptance, or its response overflowed the tool call limit) or `Restart` (the Daemon stopped or restarted, or closed the root on `/clear`, with the turn open). Every cause but `ProviderFailure` is projected to the model as cut-off work, with the calls that may have run in part; a `ProviderFailure` projects as what the turn said and did, since the user stopped nothing.
 _Avoid_: Interrupt reason, stop reason (a Provider's), interrupt status.
 
 **Assistant Item**:
@@ -413,7 +417,7 @@ _Avoid_: Enqueue, prepared message, UI-parsed command.
   Checklist separately from durable Turn history.
 
 - The Command Picker submits a built-in immediately (the draft the user already had is neither sent nor cleared) and otherwise only edits the Composer draft; a later Composer Enter sends a Composer Submission. The UI retains and locks the submitted text until the Agent answers that submission: acceptance clears it (ordinary input is accepted once it is enqueued in the live Session; a built-in is accepted after it ran, and the UI then opens the requested picker or exits; `/quit` is accepted as soon as it is recognised: the UI then exits and the parent process sends `Shutdown`, which drains children and waits for the root's Session Log to be written; built-ins take no arguments and a trailing argument fails the submission), and a rejection preserves the text and unlocks editing; a submission taken but not saved (`Failed`) clears it like an acceptance and shows why. Results for other submission IDs change nothing. Appending a recognized reference to an open Ready turn atomically updates the new text and Materializing status before acknowledgment.
-- Only a `Ready User Turn` or a `Recorded User Turn` is actionable Steering: either ends an Assistant Turn at a tool boundary. `Pending` and `Materializing` turns do not interrupt Assistant work.
+- Only a `Ready User Turn` or a `Recorded User Turn` is actionable Steering: either ends an Assistant Turn at a tool boundary, and Send Now ends one at once when a turn is Ready. `Pending` and `Materializing` turns do not interrupt Assistant work.
 - Startup prepares recovered `Pending User Turn`s. These never-submitted turns remain open for accumulation while preparation runs; recovered Ready snapshots remain closed to new input.
 - A Provider call may select an ordered batch of `Ready User Turn`s and `Recorded User Turn`s; a Recorded one opens a call only when its User Shell Call ran to its end. The selected turns become `Submitting` together, then become `Done` together when the first Provider Event arrives.
 - If a Provider call fails before its first Event, every selected `Submitting User Turn` returns to `Ready` (`Recorded` when it holds a User Shell Call) without merging with later Turns. A Cancel before the first Event does not: it removes every `Submitting User Turn` and every `Ready User Turn` queued behind it, and a Materializing one stopped with them, and records each as a Pending Restoration in Session order in one Session update, so none is sent with the next message. A turn holding a User Shell Call is never restored: it becomes or stays `Recorded`. In a Subagent such a Cancel removes nothing: its messages stay queued for its next Assignment. A Cancel after the first Event, or one during an Assistant Continuation, still sends queued Ready turns.

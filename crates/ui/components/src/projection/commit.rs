@@ -1,6 +1,7 @@
 use super::block::{
-    AssistantBlockStreaming, CommitBoundary, LineCommitPlan, LiveOutput, ProjectedAssistantBlock,
-    RenderBlock, RenderedLine, RenderedSession, Repeat, UserBlock, Verbosity,
+    AssistantBlockStreaming, CommitBoundary, LastQueued, LineCommitPlan, LiveOutput,
+    ProjectedAssistantBlock, RenderBlock, RenderedLine, RenderedSession, Repeat, UserBlock,
+    UserBlockState, Verbosity,
 };
 use super::item::{
     project_assistant_blocks, project_assistant_blocks_with_live_shell_output,
@@ -27,6 +28,8 @@ pub struct RenderContext<'a> {
     pub width: u16,
     pub thinking_tick: usize,
     pub verbosity: Verbosity,
+    /// The queued message with the hint under it, from [`LastQueued::of`] the session.
+    pub last_queued: Option<&'a LastQueued>,
 }
 
 /// Renders in Verbose Mode, so the tests that read card bodies see them.
@@ -68,6 +71,7 @@ pub fn render_session_lines_with_style_and_tick(
             width,
             thinking_tick,
             verbosity,
+            last_queued: None,
         },
         &HashMap::new(),
     )
@@ -141,6 +145,7 @@ pub fn committed_prefix_line_count(
             width,
             thinking_tick,
             verbosity,
+            last_queued: None,
         },
         &HashMap::new(),
         true,
@@ -216,6 +221,8 @@ struct TurnCacheEntry {
     prior_empty: bool,
     stable_open_in: bool,
     tick: usize,
+    /// The hint drawn under this turn, which other turns and the Keymap decide.
+    last_queued: Option<LastQueued>,
     render: TurnRender,
 }
 
@@ -379,8 +386,8 @@ pub fn assignment_block(session: &Session, ctx: RenderContext<'_>) -> Option<Tur
         text.push_str(&format!("\nRun failed: {error}"));
     }
     let block = RenderBlock::UserBlock(UserBlock {
-        text,
-        queued: false,
+        texts: vec![text],
+        state: UserBlockState::Sent,
     });
     Some(turn_block(None, &block, ctx, false))
 }
@@ -406,7 +413,7 @@ fn unstreamed_blocks(
     live_shell_output: &HashMap<ItemId, LiveOutput>,
 ) -> Vec<TurnBlock> {
     match turn {
-        Turn::User(user) => project_user_blocks(user, live_shell_output)
+        Turn::User(user) => project_user_blocks(user, live_shell_output, ctx.last_queued)
             .iter()
             .enumerate()
             .map(|(index, (item, block))| turn_block(*item, block, ctx, index > 0))
@@ -526,6 +533,7 @@ fn render_session_until(
     for (turn_index, turn) in session.turns().iter().enumerate() {
         let prior_empty = rendered.len() == 0;
         let tick = turn_tick(turn, ctx.thinking_tick);
+        let last_queued = ctx.last_queued.filter(|last| last.is_under(turn.id()));
         let cacheable = stop.is_none() && !turn_reads_shell_output(turn, live_shell_output);
         let replay = cache
             .as_deref()
@@ -536,6 +544,7 @@ fn render_session_until(
                     && entry.prior_empty == prior_empty
                     && entry.stable_open_in == stable_prefix_open
                     && entry.tick == tick
+                    && entry.last_queued.as_ref() == last_queued
             })
             .map(|entry| entry.render.clone());
         let turn_render = match replay {
@@ -563,6 +572,7 @@ fn render_session_until(
                         prior_empty,
                         stable_open_in: stable_prefix_open,
                         tick,
+                        last_queued: last_queued.cloned(),
                         render: render.clone(),
                     };
                     if turn_index < cache.entries.len() {

@@ -11,9 +11,9 @@ use super::text::TextLayout;
 use crate::Memo;
 use crate::markdown::HighlightCache;
 use crate::projection::{
-    BlockItems, Content, Fill, LiveOutput, LogicalLine, Opened, RenderContext, TranscriptBlock,
-    TurnBlock, Verbosity, Wrap, assignment_block, text_lines, turn_blocks, turn_reads_shell_output,
-    turn_tick,
+    BlockItems, Content, Fill, LastQueued, LiveOutput, LogicalLine, Opened, RenderContext,
+    TranscriptBlock, TurnBlock, Verbosity, Wrap, assignment_block, text_lines, turn_blocks,
+    turn_reads_shell_output, turn_tick,
 };
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
@@ -42,6 +42,8 @@ pub struct TranscriptProps {
     pub clock_secs: Option<i64>,
     /// The frame's Unix second while a quiet Work Group is thinking.
     pub thinking_clock_secs: Option<i64>,
+    /// The key the hint under a queued message names.
+    pub send_key: Option<Arc<str>>,
 }
 
 impl Same for TranscriptProps {
@@ -54,6 +56,7 @@ impl Same for TranscriptProps {
             && self.opened.same(&other.opened)
             && self.clock_secs == other.clock_secs
             && self.thinking_clock_secs == other.thinking_clock_secs
+            && self.send_key == other.send_key
     }
 }
 
@@ -168,6 +171,8 @@ struct CachedTurn {
     turn: Option<Arc<Turn>>,
     tick: usize,
     thinking_clock_secs: Option<i64>,
+    /// The hint drawn under this turn.
+    last_queued: Option<LastQueued>,
     blocks: Vec<Block>,
 }
 
@@ -228,6 +233,10 @@ impl CachedTurn {
             turn: (!reads_shell_output).then(|| Arc::clone(turn)),
             tick: ctx.thinking_tick,
             thinking_clock_secs,
+            last_queued: ctx
+                .last_queued
+                .filter(|last| last.is_under(turn.id()))
+                .cloned(),
             blocks,
         }
     }
@@ -251,11 +260,13 @@ impl Blocks {
             };
         }
         let session = &props.session;
+        let last_queued = LastQueued::of(session, props.send_key.as_ref());
         let ctx = RenderContext {
             theme: &props.theme,
             width: props.width,
             thinking_tick: props.thinking_tick,
             verbosity: props.verbosity,
+            last_queued: last_queued.as_ref(),
         };
         self.lay_out_assignment(session, ctx);
         self.lay_out_turns(props, ctx, &mut code.turns);
@@ -300,6 +311,8 @@ impl Blocks {
                     cached.turn.as_ref().is_some_and(|of| Arc::ptr_eq(of, turn))
                         && cached.tick == ctx.thinking_tick
                         && cached.thinking_clock_secs == thinking_clock_secs
+                        && cached.last_queued.as_ref()
+                            == ctx.last_queued.filter(|last| last.is_under(turn.id()))
                         && cached.same_detail(&self.opened, &props.opened)
                         && !turn_reads_shell_output(turn, &live_shell_output)
                 };

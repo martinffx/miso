@@ -30,7 +30,7 @@ fn project_session_blocks(session: &Session) -> RenderedBlocks {
 
 fn project_turn_blocks(turn: &Turn, thinking_tick: usize) -> Vec<RenderBlock> {
     match turn {
-        Turn::User(user) => project_user_blocks(user, &HashMap::new())
+        Turn::User(user) => project_user_blocks(user, &HashMap::new(), None)
             .into_iter()
             .map(|(_, block)| block)
             .collect(),
@@ -130,6 +130,7 @@ mod piped_text;
 mod projection_cache;
 mod question_card_wrapping;
 mod question_history;
+mod queued;
 mod repeated_calls;
 mod shell_output;
 mod shell_tail;

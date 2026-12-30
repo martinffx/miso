@@ -1,5 +1,5 @@
 use miso_core::shell::ShellOutputChunk;
-use miso_core::types::{ItemId, ToolItemStatus};
+use miso_core::types::{ItemId, ToolItemStatus, TurnId};
 use ratatui::text::Line;
 use std::ops::Range;
 use std::sync::Arc;
@@ -115,9 +115,41 @@ pub(crate) enum RenderBlock {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct UserBlock {
-    pub(crate) text: String,
-    /// A User Turn still queued for the Provider (Pending, Ready or Submitting) is drawn dimmed.
-    pub(crate) queued: bool,
+    /// One text per message, each drawn behind its own `>`. One block holds them all, as User
+    /// Items have no id and a second block would share the turn's scroll anchor.
+    pub(crate) texts: Vec<String>,
+    pub(crate) state: UserBlockState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UserBlockState {
+    Sent,
+    /// A User Turn still queued for the Provider (Pending, Ready or Submitting) is drawn dimmed,
+    /// the last one with a hint under it.
+    Queued(Option<QueueHint>),
+}
+
+/// How the last queued message waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum QueueHint {
+    Queued,
+    /// The named key sends it now.
+    SendNow(Arc<str>),
+    Sending,
+}
+
+/// The queued User Turn the hint belongs under, and what it says. It depends on more than that
+/// turn, so a kept rendering compares it too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastQueued {
+    pub(crate) turn: TurnId,
+    pub(crate) hint: QueueHint,
+}
+
+impl LastQueued {
+    pub(crate) fn is_under(&self, turn: TurnId) -> bool {
+        self.turn == turn
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

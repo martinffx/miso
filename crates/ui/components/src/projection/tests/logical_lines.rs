@@ -341,8 +341,12 @@ _:A[    +    a_much_longer_call(with, arguments);]_[·35]
 fn user_blocks_fill_their_row() {
     let user = |text: &str, queued| {
         RenderBlock::UserBlock(UserBlock {
-            text: text.to_string(),
-            queued,
+            texts: vec![text.to_string()],
+            state: if queued {
+                UserBlockState::Queued(None)
+            } else {
+                UserBlockState::Sent
+            },
         })
     };
     assert_blocks(
@@ -380,8 +384,8 @@ fn wide_and_zero_width_characters_wrap_by_cells() {
     assert_blocks(
         vec![
             RenderBlock::UserBlock(UserBlock {
-                text: text.to_string(),
-                queued: false,
+                texts: vec![text.to_string()],
+                state: UserBlockState::Sent,
             }),
             RenderBlock::AnswerBlock(AnswerBlock {
                 blocks: vec![

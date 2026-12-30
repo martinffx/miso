@@ -7,7 +7,7 @@ pub mod position;
 pub mod search;
 pub mod select_mode;
 pub mod selection;
-mod text;
+pub(crate) mod text;
 
 #[cfg(test)]
 mod tests;
