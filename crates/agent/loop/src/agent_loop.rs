@@ -60,6 +60,7 @@ use root_subagents::{
 };
 use rule_changes::{SessionRuleChange, activate_session_rules, apply_session_rule_change};
 use rule_watch::RuleWatch;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use submission::{handle_submission, prepare_activated_session};
 use tokio::sync::{mpsc, watch};
@@ -306,6 +307,9 @@ struct LoopState<P> {
     env: LoopEnv,
     /// Bumped when `/reload` swaps `env`, so the loop refreshes its rule watch.
     reload_epoch: u64,
+    /// `/reload`s that arrived while a provider switch resolved, in arrival order. The loop
+    /// applies them through the normal reload path once the switch has ended.
+    held_reloads: VecDeque<Box<crate::reload::RootReload>>,
 }
 
 /// The agent loop: a long-lived async task that owns one session.
@@ -422,6 +426,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         },
         env,
         reload_epoch: 0,
+        held_reloads: VecDeque::new(),
     };
 
     // A child writes each reply it settles into the index its coordinator already holds, so a
@@ -691,13 +696,23 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             () = state.mcp.connect_ended() => Next::Continue,
             () = seats => Next::Continue,
         };
-        match next {
-            Next::Continue => {}
-            Next::Shutdown => {
-                state.call.stop();
-                state.work.stop(live, StopPoint::Shutdown).await?;
-                break;
+        let mut next = next;
+        loop {
+            match next {
+                Next::Continue => {}
+                Next::Shutdown => {
+                    state.call.stop();
+                    state.work.stop(live, StopPoint::Shutdown).await?;
+                    return Ok(());
+                }
             }
+            // A `/reload` that arrived while a provider switch resolved was held rather than
+            // dropped; run each one through the normal reload path, in arrival order.
+            let Some(root_reload) = state.held_reloads.pop_front() else {
+                break;
+            };
+            let stage = state.call.stage();
+            next = reload::apply(role, live, state, *root_reload, stage, command_rx).await?;
         }
     }
 

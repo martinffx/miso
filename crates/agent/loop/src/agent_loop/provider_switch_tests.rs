@@ -28,10 +28,15 @@ pub(super) const FINISH_FIRST: &str = "finish or stop the current turn first";
 
 pub(super) type CallLog = Arc<Mutex<Vec<(&'static str, ModelId)>>>;
 
-/// A provider that records `(name, model)` per call and answers, hangs or delegates.
+/// The System Context each call carried, in call order.
+pub(super) type PromptLog = Arc<Mutex<Vec<String>>>;
+
+/// A provider that records `(name, model)` and the System Context per call, and answers, hangs
+/// or delegates.
 struct Tagged {
     name: &'static str,
     log: CallLog,
+    prompts: PromptLog,
     behaviour: Behaviour,
     calls: AtomicUsize,
 }
@@ -49,10 +54,11 @@ pub(super) enum Behaviour {
 }
 
 impl Tagged {
-    fn new(name: &'static str, log: &CallLog, behaviour: Behaviour) -> Self {
+    fn new(name: &'static str, log: &CallLog, prompts: &PromptLog, behaviour: Behaviour) -> Self {
         Self {
             name,
             log: log.clone(),
+            prompts: prompts.clone(),
             behaviour,
             calls: AtomicUsize::new(0),
         }
@@ -63,13 +69,17 @@ impl Provider for Tagged {
     async fn stream(
         &self,
         _: &miso_core::provider::types::CallScope,
-        _: &miso_core::projection::PromptProjection,
+        projection: &miso_core::projection::PromptProjection,
         settings: &CallSettings,
     ) -> Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>> {
         self.log
             .lock()
             .unwrap()
             .push((self.name, settings.model.clone()));
+        self.prompts
+            .lock()
+            .unwrap()
+            .push(projection.system_context().rendered().to_owned());
         let first = self.calls.fetch_add(1, Ordering::SeqCst) == 0;
         let events = match self.behaviour {
             Behaviour::Hang => return futures::future::pending().await,
@@ -126,11 +136,15 @@ pub(super) enum Resolution {
     Stalls,
     /// Succeeds once the gate is notified.
     Gated(&'static tokio::sync::Notify, Behaviour),
+    /// Fails once the gate is notified.
+    GatedFails(&'static tokio::sync::Notify),
 }
 
 pub(super) struct Switching {
     pub(super) harness: LoopHarness,
     pub(super) log: CallLog,
+    /// The System Context of every call, in call order.
+    pub(super) prompts: PromptLog,
     pub(super) resolutions: Arc<AtomicUsize>,
 }
 
@@ -148,24 +162,53 @@ pub(super) fn switching_with_tools(
     child: Arc<impl Provider + Send + Sync + 'static>,
     tools: Vec<Arc<dyn Tool>>,
 ) -> Switching {
+    switching_in(initial, resolution, child, tools, None)
+}
+
+/// As `switching`, in a root whose Workspace Root exists, so a `/reload` rebuilds the workspace
+/// tools instead of failing on a missing root. Its loaded config saves `model`, so a reload
+/// leaves the Model alone.
+pub(super) fn switching_in_workspace(
+    initial: Behaviour,
+    resolution: Resolution,
+    child: Arc<impl Provider + Send + Sync + 'static>,
+    model: ModelId,
+) -> Switching {
+    switching_in(initial, resolution, child, Vec::new(), Some(model))
+}
+
+/// `model` is what the root's loaded config saves; `None` keeps the Session at the harness's fixed
+/// test origin, which no `/reload` can build workspace tools from.
+fn switching_in(
+    initial: Behaviour,
+    resolution: Resolution,
+    child: Arc<impl Provider + Send + Sync + 'static>,
+    tools: Vec<Arc<dyn Tool>>,
+    model: Option<ModelId>,
+) -> Switching {
     let log = CallLog::default();
+    let prompts = PromptLog::default();
     let resolutions = Arc::new(AtomicUsize::new(0));
     let switch = FakeProviders::switch(
         {
-            let (log, resolutions) = (log.clone(), resolutions.clone());
+            let (log, prompts, resolutions) = (log.clone(), prompts.clone(), resolutions.clone());
             move |_| {
                 resolutions.fetch_add(1, Ordering::SeqCst);
-                let log = log.clone();
+                let (log, prompts) = (log.clone(), prompts.clone());
                 Box::pin(async move {
                     match resolution {
                         Resolution::Succeeds(behaviour) => {
-                            Ok(Tagged::new("switched", &log, behaviour))
+                            Ok(Tagged::new("switched", &log, &prompts, behaviour))
                         }
                         Resolution::Fails => Err(AgentError::Other("refresh failed".into())),
                         Resolution::Stalls => futures::future::pending().await,
                         Resolution::Gated(gate, behaviour) => {
                             gate.notified().await;
-                            Ok(Tagged::new("switched", &log, behaviour))
+                            Ok(Tagged::new("switched", &log, &prompts, behaviour))
+                        }
+                        Resolution::GatedFails(gate) => {
+                            gate.notified().await;
+                            Err(AgentError::Other("refresh failed".into()))
                         }
                     }
                 })
@@ -173,11 +216,15 @@ pub(super) fn switching_with_tools(
         },
         statuses,
     );
-    let provider = Tagged::new("initial", &log, initial);
-    let harness = LoopHarness::root_with_switch(switch, provider, child, tools);
+    let provider = Tagged::new("initial", &log, &prompts, initial);
+    let harness = match model {
+        Some(model) => LoopHarness::root_with_switch_in_workspace(switch, provider, child, model),
+        None => LoopHarness::root_with_switch(switch, provider, child, tools),
+    };
     Switching {
         harness,
         log,
+        prompts,
         resolutions,
     }
 }
@@ -287,7 +334,12 @@ async fn a_failed_resolution_changes_nothing_and_reports_the_error() {
 #[tokio::test]
 async fn a_cross_provider_switch_without_a_provider_switch_fails_as_unavailable() {
     let mut harness = LoopHarness::root(
-        Tagged::new("initial", &CallLog::default(), Behaviour::Answer),
+        Tagged::new(
+            "initial",
+            &CallLog::default(),
+            &PromptLog::default(),
+            Behaviour::Answer,
+        ),
         inert_child(),
         Vec::new(),
     );
@@ -598,7 +650,12 @@ async fn a_failed_switch_request_is_rejected_with_the_reason() {
 #[tokio::test]
 async fn a_switch_request_refused_as_unavailable_is_rejected() {
     let harness = LoopHarness::root(
-        Tagged::new("initial", &CallLog::default(), Behaviour::Answer),
+        Tagged::new(
+            "initial",
+            &CallLog::default(),
+            &PromptLog::default(),
+            Behaviour::Answer,
+        ),
         inert_child(),
         Vec::new(),
     );
@@ -609,5 +666,181 @@ async fn a_switch_request_refused_as_unavailable_is_rejected() {
         miso_core::protocol::Reply::Rejected {
             reason: miso_core::types::event::Rejection::ProviderUnavailable
         }
+    );
+}
+
+// `/reload` held while a provider switch resolves.
+
+/// A `/reload` for the harness's own root whose Instruction text is `instructions`, so the next
+/// Provider Call's System Context shows it, and whose definition change names `changed_providers`.
+/// It carries the config the root already shows, as a reload of a file the root follows would.
+fn reload_for(
+    harness: &LoopHarness,
+    instructions: &str,
+    changed_providers: Vec<ProviderId>,
+) -> Command {
+    use miso_core::instructions::{InstructionFile, InstructionScope, InstructionSet};
+    use miso_core::project::{ClientEnv, Project, ProjectContext, SessionOrigin};
+    let path = harness.config_path();
+    let dir = path.parent().expect("the config has a directory");
+    let config = harness
+        .session()
+        .live()
+        .config()
+        .expect("a harness root holds a loaded config")
+        .clone();
+    let context = ProjectContext {
+        origin: SessionOrigin::new(dir.to_owned(), dir.to_owned()).unwrap(),
+        project: Project::from_cwd(dir).unwrap(),
+        env: ClientEnv::from_vars([("HOME", dir)]),
+        instructions: InstructionSet::new(vec![InstructionFile::new(
+            InstructionScope::RepositoryRoot,
+            "reloaded",
+            instructions,
+        )]),
+        skills: Default::default(),
+        agents: Default::default(),
+    };
+    Command::Reload(Box::new(crate::reload::RootReload {
+        config,
+        prompt_modes: miso_core::prompt::PromptModeRegistry::built_in(),
+        context: std::sync::Arc::new(context),
+        tool_limits: Default::default(),
+        shell_rules: Default::default(),
+        config_mcp_rules: Default::default(),
+        read_roots: Vec::new(),
+        sandbox: std::sync::Arc::new(miso_tools::ShellSandbox::Off),
+        max_children: 1,
+        changed_providers,
+    }))
+}
+
+fn gate() -> &'static tokio::sync::Notify {
+    Box::leak(Box::new(tokio::sync::Notify::new()))
+}
+
+/// Whether the last Provider Call carried `text` in its System Context.
+fn last_prompt_has(s: &Switching, text: &str) -> bool {
+    s.prompts
+        .lock()
+        .unwrap()
+        .last()
+        .is_some_and(|prompt| prompt.contains(text))
+}
+
+/// Submits `text` and waits for its answer, sending it again while the loop refuses it as a
+/// provider switch in progress, then waits for the answer to be finalized.
+async fn run_turn_when_ready(harness: &mut LoopHarness, text: &str) {
+    let before = harness.session().turns().len();
+    tokio::time::timeout(WAIT, async {
+        loop {
+            let reply = submit(harness, text);
+            match answer(reply).await {
+                Ok(Outcome::UserTurn) => break,
+                // Refused while the switch or the reload it held is still settling: send again.
+                Err(Rejection::SwitchInProgress) | Err(Rejection::NotIdle) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(other) => panic!("the submission was refused: {other:?}"),
+                Ok(other) => panic!("an unexpected outcome: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("the loop took the turn");
+    harness
+        .session_until(|session| {
+            session.turns().len() >= before + 2
+                && matches!(
+                    session.turns().last().map(|turn| &**turn),
+                    Some(Turn::Assistant(t)) if t.status() == miso_core::types::TurnStatus::Finalized
+                )
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_reload_sent_while_a_switch_resolves_is_applied_once_the_switch_ends() {
+    let gate = gate();
+    let picked = model("openrouter/moonshotai/kimi-k3");
+    let mut s = switching_in_workspace(
+        Behaviour::Answer,
+        Resolution::Gated(gate, Behaviour::Answer),
+        inert_child(),
+        picked.clone(),
+    );
+    run_turn(&mut s.harness, "hello").await;
+    assert!(!last_prompt_has(&s, "first reload"));
+    s.harness.send(Action::SetModel(picked));
+    resolution_started(&s).await;
+
+    s.harness
+        .send_command(reload_for(&s.harness, "first reload", Vec::new()));
+    gate.notify_one();
+    // The switch ends, and the held reload is applied before the next Provider Call.
+    run_turn_when_ready(&mut s.harness, "after").await;
+
+    assert!(
+        last_prompt_has(&s, "first reload"),
+        "the reload sent while the switch resolved reached the next call"
+    );
+}
+
+#[tokio::test]
+async fn a_reload_queued_behind_one_that_switches_the_provider_is_applied_too() {
+    let gate = gate();
+    let mut s = switching_in_workspace(
+        Behaviour::Answer,
+        Resolution::Gated(gate, Behaviour::Answer),
+        inert_child(),
+        model("openai/gpt-6.2-sol"),
+    );
+    run_turn(&mut s.harness, "hello").await;
+    // The provider this root is on changed, so the first reload rebuilds it through the switch.
+    s.harness.send_command(reload_for(
+        &s.harness,
+        "first reload",
+        vec![provider("openai")],
+    ));
+    resolution_started(&s).await;
+
+    // The second reload, queued behind it, arrives while the switch resolves.
+    s.harness
+        .send_command(reload_for(&s.harness, "second reload", Vec::new()));
+    gate.notify_one();
+    run_turn_when_ready(&mut s.harness, "after").await;
+
+    assert!(
+        last_prompt_has(&s, "second reload"),
+        "the reload queued behind the one that switched reached the next call"
+    );
+}
+
+#[tokio::test]
+async fn a_reload_sent_while_a_switch_resolves_is_applied_when_the_switch_fails() {
+    let gate = gate();
+    let mut s = switching_in_workspace(
+        Behaviour::Answer,
+        Resolution::GatedFails(gate),
+        inert_child(),
+        model("openai/gpt-6.2-sol"),
+    );
+    run_turn(&mut s.harness, "hello").await;
+    s.harness
+        .send(Action::SetModel(model("openrouter/moonshotai/kimi-k3")));
+    resolution_started(&s).await;
+
+    s.harness
+        .send_command(reload_for(&s.harness, "first reload", Vec::new()));
+    gate.notify_one();
+    assert_eq!(
+        error_text(&mut s.harness).await,
+        "could not switch to openrouter: credentials unavailable"
+    );
+    run_turn_when_ready(&mut s.harness, "after").await;
+
+    assert!(
+        last_prompt_has(&s, "first reload"),
+        "the reload held across a failed switch reached the next call"
     );
 }
