@@ -14,6 +14,7 @@ pub mod agent_header;
 mod agent_rows;
 pub mod banner;
 mod checklist;
+pub mod context;
 pub mod exit_summary;
 pub mod footer;
 pub mod logo;
