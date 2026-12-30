@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::active_openai;
 use miso_core::config::Setting;
 use miso_core::project::{ClientEnv, UserPaths};
 use miso_core::protocol::Action;
@@ -104,7 +105,7 @@ impl Fixture {
 
     /// A host whose Saved Defaults hold the Directory Trust decisions `projects`.
     fn host_trusting(&self, config: &Config, projects: Projects) -> (Host, Arc<ActiveProvider>) {
-        let provider = Arc::new(ActiveProvider::OpenAi(
+        let provider = Arc::new(active_openai(
             OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
         ));
         let host = Host::new(HostInputs {
@@ -463,7 +464,7 @@ async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_ch
         ),
         ..Config::default()
     };
-    let provider = Arc::new(ActiveProvider::OpenAi(
+    let provider = Arc::new(active_openai(
         OpenAiProvider::for_api_key_at(SecretValue::from("test"), server.uri()).unwrap(),
     ));
     let host = Host::new(HostInputs {
@@ -611,7 +612,7 @@ fn saved_auto_approval_without_a_decision_model_starts_off_with_an_error() {
         decision_model: None,
         ..(*state.saved).clone()
     });
-    let provider = Arc::new(ActiveProvider::OpenAi(
+    let provider = Arc::new(active_openai(
         OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
     ));
     let host = Host::new(HostInputs {
@@ -653,7 +654,7 @@ fn root_with_configured_decision_model(f: &Fixture, credential: &str) -> Root {
         decision_model: Some("cf/llama-1".parse().unwrap()),
         ..(*state.saved).clone()
     });
-    let provider = Arc::new(ActiveProvider::OpenAi(
+    let provider = Arc::new(active_openai(
         OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
     ));
     let host = Host::new(HostInputs {
@@ -761,7 +762,7 @@ async fn a_root_starts_in_the_configured_mode() {
         mode: "review".to_string(),
         ..Config::default()
     };
-    let provider = Arc::new(ActiveProvider::OpenAi(
+    let provider = Arc::new(active_openai(
         OpenAiProvider::for_api_key(SecretValue::from("sk-test")).unwrap(),
     ));
     let host = Host::new(HostInputs {

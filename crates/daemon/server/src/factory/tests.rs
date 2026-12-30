@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::active_openai;
 use futures::StreamExt;
 use miso_core::projection::PromptTurn;
 use miso_core::prompt::SystemContext;
@@ -100,7 +101,7 @@ async fn pool_resolves_oauth_lazily_through_auth_boundary_and_shares_instance() 
     use miso_provider_http::{AuthRecord, AuthStore};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth.json");
-    let root = Arc::new(ActiveProvider::OpenAi(
+    let root = Arc::new(active_openai(
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
     let pool = ProviderPool::new(
@@ -152,7 +153,7 @@ async fn pool_resolves_oauth_lazily_through_auth_boundary_and_shares_instance() 
 
 #[tokio::test]
 async fn pool_does_not_cache_invalid_alternate_credentials() {
-    let root = Arc::new(ActiveProvider::OpenAi(
+    let root = Arc::new(active_openai(
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
     let pool = ProviderPool::new(
@@ -188,7 +189,7 @@ async fn pool_does_not_cache_invalid_alternate_credentials() {
 
 #[tokio::test]
 async fn one_slow_build_does_not_block_a_different_providers_lookup() {
-    let root = Arc::new(ActiveProvider::OpenAi(
+    let root = Arc::new(active_openai(
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
     let pool = ProviderPool::new(
@@ -374,7 +375,7 @@ fn seeded_pool(auth_path: std::path::PathBuf) -> ProviderPool {
 }
 
 fn seeded_pool_with(auth_path: std::path::PathBuf, config: &Config) -> ProviderPool {
-    let root = Arc::new(ActiveProvider::OpenAi(
+    let root = Arc::new(active_openai(
         OpenAiProvider::for_api_key(SecretValue::from("root")).unwrap(),
     ));
     ProviderPool::new(provider_id(LEGACY_OPENAI_PROVIDER), root, auth_path, config)

@@ -1,6 +1,7 @@
 //! `claude-agent` as the Provider Pool builds it, on a scripted `claude`.
 
 use super::*;
+use crate::test_support::active_openai;
 use futures::StreamExt;
 use miso_core::projection::{PromptProjection, PromptTurn};
 use miso_core::prompt::SystemContext;
@@ -66,7 +67,7 @@ impl Chat {
 
 /// The pool builds the provider as the Daemon does: seeded with another one, `claude-agent` on demand.
 async fn claude_from_a_pool(claude_code_prompt: bool) -> (ProviderPool, Arc<ActiveProvider>) {
-    let seeded = ActiveProvider::OpenAi(OpenAiProvider::for_api_key("key".into()).unwrap());
+    let seeded = active_openai(OpenAiProvider::for_api_key("key".into()).unwrap());
     let config = Config {
         claude_code_prompt,
         ..Config::default()

@@ -13,7 +13,7 @@ use miso_core::provider::types::{
 };
 use miso_core::providers::{ProviderFuture, Providers};
 use miso_provider_claude::ClaudeAgentProvider;
-use miso_provider_http::{ConfiguredProvider, OpenAiProvider, OpenRouterProvider};
+use miso_provider_http::{ConfiguredProvider, OpenAiProvider, OpenRouterProvider, Paced};
 use miso_provider_http::{ResolvedAuth, SecretValue};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -24,14 +24,14 @@ use uuid::Uuid;
 
 #[derive(Debug)]
 pub(crate) enum ActiveProvider {
-    OpenAi(OpenAiProvider),
-    OpenRouter(OpenRouterProvider),
+    OpenAi(Paced<OpenAiProvider>),
+    OpenRouter(Paced<OpenRouterProvider>),
     ClaudeAgent(ClaudeAgentProvider),
     /// Stands in for a provider whose credential is missing or unusable, so a Session on it can still open
     /// and switch away. Its one call fails with this reason, which names the fix. The pool never
     /// holds one, so a login made later is picked up.
     Unavailable(String),
-    Configured(ConfiguredProvider),
+    Configured(Paced<ConfiguredProvider>),
 }
 
 /// Providers resolve in well under this even for a full network OAuth refresh
@@ -390,7 +390,7 @@ pub(crate) fn build_provider_from_definition(
     backend_label: &str,
 ) -> Result<ActiveProvider, ProviderError> {
     ConfiguredProvider::new(definition, token, provider_label, backend_label)
-        .map(ActiveProvider::Configured)
+        .map(|provider| ActiveProvider::Configured(Paced::new(provider)))
 }
 
 pub(crate) fn build_provider(
@@ -426,7 +426,7 @@ pub(crate) fn build_provider(
                 } else {
                     OpenAiProvider::for_api_key(key.clone())?
                 };
-                Ok(ActiveProvider::OpenAi(provider))
+                Ok(ActiveProvider::OpenAi(Paced::new(provider)))
             }
             (LEGACY_OPENAI_PROVIDER, ResolvedAuth::OpenAiOAuth(credentials)) => {
                 if definition.is_url_override() {
@@ -435,10 +435,9 @@ pub(crate) fn build_provider(
                             .to_string(),
                     ));
                 }
-                Ok(ActiveProvider::OpenAi(OpenAiProvider::for_oauth(
-                    credentials.clone(),
-                    auth_path.to_path_buf(),
-                )?))
+                let provider =
+                    OpenAiProvider::for_oauth(credentials.clone(), auth_path.to_path_buf())?;
+                Ok(ActiveProvider::OpenAi(Paced::new(provider)))
             }
             (LEGACY_OPENAI_PROVIDER, _) => Err(ProviderError::Configuration(
                 "OpenAI credentials must be an API key or an OAuth session".to_string(),
@@ -452,7 +451,7 @@ pub(crate) fn build_provider(
                 } else {
                     OpenRouterProvider::new(key.clone())?
                 };
-                Ok(ActiveProvider::OpenRouter(provider))
+                Ok(ActiveProvider::OpenRouter(Paced::new(provider)))
             }
             (OPENROUTER_PROVIDER, _) => Err(ProviderError::Configuration(
                 "OpenRouter credentials must be an API key".to_string(),
@@ -551,6 +550,8 @@ mod credential_tests;
 mod loop_publishing_tests;
 #[cfg(test)]
 mod loop_switch_tests;
+#[cfg(test)]
+mod pause_tests;
 #[cfg(test)]
 mod reload_tests;
 #[cfg(test)]
