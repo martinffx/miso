@@ -2,6 +2,7 @@
 
 use miso_core::fs_private::{repair_open_file, repair_private_directory, replace_private_file};
 use miso_core::project::ProjectKey;
+use miso_core::tool::{TextEdit, TextEditError};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -13,6 +14,28 @@ mod tests;
 
 const ADJECTIVES: &[&str] = &["bouncy", "cozy", "dizzy", "jolly", "sleepy", "wobbly"];
 const FOODS: &[&str] = &["tofu", "taco", "mochi", "muffin", "pickle", "waffle"];
+
+/// Why a draft edit changed nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum PlanEditError {
+    #[error("{}", next_step(*.0))]
+    Text(TextEditError),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+fn next_step(error: TextEditError) -> &'static str {
+    match error {
+        TextEditError::Invalid => "old_string must not be empty and must differ from new_string.",
+        TextEditError::NoMatch => {
+            "old_string is not in the draft. Read the draft and copy the text exactly."
+        }
+        TextEditError::AmbiguousMatch => {
+            "old_string matches more than once. Add surrounding text or set replace_all."
+        }
+        TextEditError::TooLarge => "The edit would make the plan exceed 1 MiB. Shorten the plan.",
+    }
+}
 
 pub struct PlanFile {
     plans: PathBuf,
@@ -144,8 +167,24 @@ impl PlanFile {
     pub fn update(&self, name: &str, markdown: &str) -> io::Result<()> {
         Self::check_size(markdown.len() as u64)?;
         let path = self.path(name)?;
-        Self::check_size(fs::symlink_metadata(&path)?.len())?;
         replace_private_file(&path, markdown.as_bytes())
+    }
+
+    /// Replace exact text in a draft, rereading it first. A refused edit leaves the file as it was.
+    pub fn edit(
+        &self,
+        name: &str,
+        old_string: &str,
+        new_string: &str,
+        replace_all: bool,
+    ) -> Result<(), PlanEditError> {
+        let edit =
+            TextEdit::new(old_string, new_string, replace_all).map_err(PlanEditError::Text)?;
+        let (text, _) = edit
+            .apply(&self.read(name)?, Self::MAX_BYTES)
+            .map_err(PlanEditError::Text)?;
+        replace_private_file(&self.path(name)?, text.as_bytes())?;
+        Ok(())
     }
 }
 

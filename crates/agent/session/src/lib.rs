@@ -11,7 +11,7 @@ pub use live_session::{
     FlushHandle, LiveSession, LiveSessionError, SharedReplies, StartupSession, StartupSessionMode,
     StartupTarget, SuspendedRequest, resolve_stored_model,
 };
-pub use plan_file::PlanFile;
+pub use plan_file::{PlanEditError, PlanFile};
 pub use session_store::log::{LogError, SAVE_GRACE, read_log, stop_saving};
 pub use session_store::{SessionStore, SessionStoreError, StoredSession};
 pub use startup::{Startup, StartupError, map_live_session_error, resolve_startup};
