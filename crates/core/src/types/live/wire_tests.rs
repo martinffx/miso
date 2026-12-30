@@ -26,6 +26,13 @@ fn a_context_breakdown_replaces_and_clears_the_shared_estimate() {
     let wire = serde_json::to_value(&change).unwrap();
     let restored = Session::default().apply_live(&serde_json::from_value(wire).unwrap());
     assert_eq!(restored.live().context_breakdown().unwrap().fill.used, 42);
+    assert_round_trips(LiveChange::ChildEnded {
+        session_id: Uuid::new_v4(),
+        outcome: RunOutcome::Completed {
+            response: "done".into(),
+        },
+        context_breakdown: restored.live().context_breakdown().cloned(),
+    });
     assert!(!restored.same(&Session::default()));
     assert!(restored.same(&restored.apply_live(&change)));
     assert!(
@@ -102,10 +109,14 @@ fn live_changes_round_trip() {
             incomplete_response: String::new(),
         },
     ] {
-        assert_round_trips(LiveChange::ChildEnded {
+        let ended = LiveChange::ChildEnded {
             session_id: child.id(),
+            context_breakdown: None,
             outcome,
-        });
+        };
+        let old = serde_json::to_value(&ended).unwrap();
+        assert!(old["ChildEnded"].get("context_breakdown").is_none());
+        assert_round_trips(ended);
     }
 }
 

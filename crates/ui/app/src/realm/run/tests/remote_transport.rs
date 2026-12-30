@@ -202,6 +202,7 @@ fn agent_rows_and_the_inspector_render_from_the_child_feed() {
             after_seq: 1,
             change: LiveChange::ChildEnded {
                 session_id: child.id(),
+                context_breakdown: None,
                 outcome: RunOutcome::Completed {
                     response: "done".into(),
                 },

@@ -54,7 +54,8 @@ enum Step {
     Joined { id: Uuid, caught: Option<Caught> },
 }
 
-/// A child's lines so far, and its feed if it is still running.
+/// A child's lines so far and, for a running child, the live state captured with those lines
+/// and the feed of subsequent updates. A finished child's breakdown arrives with `ChildEnded`.
 struct Caught {
     lines: Vec<LogLine>,
     attachment: Option<Attachment>,
@@ -148,9 +149,13 @@ impl Follow {
                     self.send(id, Update::Committed { lines });
                 }
                 match attachment {
-                    Some(attachment) => {
+                    Some(mut attachment) => {
                         if let Some(pause) = attachment.provider_pause {
                             let change = LiveChange::ProviderPause(Some(pause));
+                            self.send(id, Update::Live { after_seq, change });
+                        }
+                        if let Some(details) = attachment.context_breakdown.take() {
+                            let change = LiveChange::ContextBreakdown(Some(details));
                             self.send(id, Update::Live { after_seq, change });
                         }
                         self.read(attachment);

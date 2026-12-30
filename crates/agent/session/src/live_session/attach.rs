@@ -7,8 +7,8 @@ use crate::session_store::log::{LogError, LogFlusher, LogLine, Seq, SessionLog, 
 use miso_core::identity::Same;
 use miso_core::provider::types::ProviderPause;
 pub(crate) use miso_core::session_log::SessionUpdate;
-use miso_core::types::Session;
 use miso_core::types::event::{DraftDelta, DraftUpdate};
+use miso_core::types::{ContextBreakdown, Session};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -166,6 +166,7 @@ impl FeedHandle {
             )
         };
         let session_id = session.id();
+        let context_breakdown = session.live().context_breakdown().cloned();
         let start = match since {
             Some(since) if since <= current => {
                 Start::Events(self.lines_after(since, current, path).await?)
@@ -184,6 +185,7 @@ impl FeedHandle {
             start,
             updates,
             provider_pause,
+            context_breakdown,
             seen,
         })
     }
@@ -240,6 +242,8 @@ pub struct Attachment {
     /// The Provider Pause on when the updates begin. Lines do not hold it; a later change to it
     /// arrives as an update.
     pub provider_pause: Option<ProviderPause>,
+    /// The Context Breakdown at the subscription point, before any queued updates.
+    pub context_breakdown: Option<Arc<ContextBreakdown>>,
     /// The last seq the start covered: lines at or below it are the overlap.
     seen: Seq,
 }
@@ -410,6 +414,7 @@ mod tests {
             start: Start::Events(vec![line(1), line(2)]),
             updates,
             provider_pause: None,
+            context_breakdown: None,
             seen: 2,
         };
 

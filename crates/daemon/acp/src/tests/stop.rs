@@ -237,6 +237,7 @@ async fn stop_during_result_delivery_answers_cancelled() {
         draft.apply_certain_decider(|s| s.import_child_result(&settled));
         draft.emit(LiveChange::ChildEnded {
             session_id: settled.id(),
+            context_breakdown: None,
             outcome: settled.delegation().unwrap().outcome().unwrap().clone(),
         });
         draft.apply_certain_decider(|s| s.select_child_results());

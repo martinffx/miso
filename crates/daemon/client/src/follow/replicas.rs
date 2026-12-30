@@ -265,16 +265,26 @@ impl Replicas {
             LiveChange::ChildEnded {
                 session_id,
                 outcome,
+                context_breakdown,
             } => {
                 self.seen.insert(*session_id);
+                let mut changed = self.unfinished.remove(session_id);
                 if let Some(child) = self
                     .children
                     .iter_mut()
                     .find(|child| child.id == *session_id)
                 {
+                    if let Some(details) = context_breakdown
+                        && child.replica.session().live().context_breakdown().is_none()
+                    {
+                        let mut session = child.replica.session().clone();
+                        session.live_mut().set_context_breakdown(details.clone());
+                        child.replica = Replica::new(child.replica.seq(), session);
+                        changed = true;
+                    }
                     child.outcome = Some(outcome.clone());
                 }
-                self.unfinished.remove(session_id)
+                changed
             }
             LiveChange::Mode(_)
             | LiveChange::Config(_)

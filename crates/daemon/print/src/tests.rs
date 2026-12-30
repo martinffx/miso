@@ -173,6 +173,7 @@ fn the_run_waits_for_subagents_before_it_prints_the_answer() {
         draft.apply_certain_decider(|s| s.import_child_result(&child));
         draft.emit(LiveChange::ChildEnded {
             session_id: child.id(),
+            context_breakdown: None,
             outcome,
         });
         draft.apply_certain_decider(|s| s.select_child_results());
