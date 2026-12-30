@@ -531,7 +531,8 @@ async fn coordinate<P: Provider + Send + Sync + 'static>(
                         // The child's Live Session wrote every settled reply into this same index,
                         // so a retry after exit finds the original answer.
                         let (replies, definition) = ended.map(SubagentState::into_parts).unwrap_or_default();
-                        states.insert(id, SubagentState::Ending(Settled { outcome, replies, definition }));
+                        let breakdown = result.as_ref().ok().and_then(|s| s.live().context_breakdown().cloned());
+                        states.insert(id, SubagentState::Ending(Settled { outcome, breakdown, replies, definition }));
                     }
                     let _ = events.send(ChildEvent::Finished { delegating_session_id: wiring.config.delegating_session_id, child_session_id: id, result });
                     }

@@ -7,7 +7,9 @@ use crate::subagents::delivery::Delivery;
 use futures::Stream;
 use miso_core::project::Project;
 use miso_core::projection::PromptProjection;
-use miso_core::provider::types::{ProviderError, ProviderEvent, StopReason};
+use miso_core::provider::types::{
+    ProviderError, ProviderEvent, ProviderUsage, StopReason, TokenCounts,
+};
 use miso_core::types::event::Rejection;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
@@ -24,6 +26,7 @@ const WAIT: Duration = Duration::from_secs(5);
 /// One scripted model call: the text it answers once its gate, if it has one, opens.
 struct Call {
     text: &'static str,
+    input: Option<u64>,
     gate: Option<oneshot::Receiver<()>>,
     /// Whether a first piece of the answer is out before the gate holds the rest.
     begun: bool,
@@ -38,6 +41,7 @@ struct Call {
 fn says(text: &'static str) -> Call {
     Call {
         text,
+        input: None,
         gate: None,
         begun: false,
         command: None,
@@ -117,6 +121,7 @@ impl Provider for Script {
         let _ = self.started.send(());
         let Some(Call {
             text,
+            input,
             gate,
             begun,
             command,
@@ -156,12 +161,20 @@ impl Provider for Script {
                     "provider failed".into(),
                 ))]
             } else {
-                vec![
-                    ProviderEvent::TextDelta(text.into()),
-                    ProviderEvent::Done {
-                        stop_reason: StopReason::EndTurn,
-                    },
-                ]
+                let mut events = vec![ProviderEvent::TextDelta(text.into())];
+                if let Some(input) = input {
+                    events.push(ProviderEvent::Usage(ProviderUsage {
+                        tokens: TokenCounts {
+                            input,
+                            ..TokenCounts::default()
+                        },
+                        billed: None,
+                    }));
+                }
+                events.push(ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                });
+                events
             })
         };
         let begun =
@@ -183,6 +196,7 @@ fn message(text: &str) -> Message {
 
 struct Rig {
     _dir: tempfile::TempDir,
+    feeds: miso_session::ChildFeeds,
     owner: SubagentCoordinator,
     events: mpsc::UnboundedReceiver<ChildEvent>,
     store: SessionStore,
@@ -235,6 +249,7 @@ where
     });
     let resolved = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let before_provider = Arc::new(before_provider);
+    let feeds = miso_session::ChildFeeds::default();
     let (owner, events) = SubagentCoordinator::start_with(
         config,
         move |_| {
@@ -245,11 +260,12 @@ where
                 Ok(script)
             }
         },
-        miso_session::ChildFeeds::default(),
+        feeds.clone(),
     );
     let handle = owner.handle();
     Rig {
         _dir: dir,
+        feeds,
         owner,
         events,
         store,
@@ -454,6 +470,55 @@ async fn a_provider_failure_after_an_early_message_settles_failed_and_keeps_it_q
     for expected in ["MSG-EARLY", "MSG-NEXT"] {
         assert_eq!(prompt.matches(expected).count(), 1, "{expected}: {prompt}");
     }
+}
+
+#[tokio::test]
+async fn messaging_preserves_the_last_reported_context_until_the_next_usage() {
+    let (paused, _gate) = says_after_silence("cancelled");
+    let mut rig = rig(
+        1,
+        vec![
+            Call {
+                input: Some(123),
+                ..says("first")
+            },
+            paused,
+            Call {
+                input: Some(456),
+                ..says("third")
+            },
+        ],
+    );
+    let id = rig.spawn().await;
+    rig.call_started().await;
+    let first = rig.finished().await;
+    let details = first.live().context_breakdown().unwrap();
+    assert_eq!(details.fill.used, 123);
+    rig.handle.confirm(id, Confirmation::Imported);
+
+    assert_eq!(
+        deliver(&rig.handle, id, message("again")).await,
+        Delivery::Started
+    );
+    rig.call_started().await;
+    let feed = rig.feeds.get(id).unwrap().attach(None).await.unwrap();
+    let miso_session::Start::Snapshot { session, .. } = feed.start else {
+        panic!("a new follower starts with a Snapshot");
+    };
+    assert_eq!(session.live().context_breakdown(), Some(details));
+    assert_eq!(session.usage().tokens.input, 123);
+    assert_eq!(rig.handle.stop(id).await.unwrap(), StopStatus::Cancelling);
+    let stopped = rig.finished().await;
+    assert_eq!(stopped.live().context_breakdown(), Some(details));
+    rig.handle.confirm(id, Confirmation::Imported);
+
+    assert_eq!(
+        deliver(&rig.handle, id, message("continue")).await,
+        Delivery::Started
+    );
+    let third = rig.finished().await;
+    assert_eq!(third.live().context_breakdown().unwrap().fill.used, 456);
+    assert_eq!(third.usage().tokens.input, 123 + 456);
 }
 
 #[tokio::test]

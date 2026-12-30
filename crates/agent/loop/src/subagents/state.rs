@@ -3,7 +3,7 @@
 use super::ChildCommand;
 use crate::command::Command;
 use miso_core::protocol::{Action, Message, Reply, ReplySender, RequestId};
-use miso_core::types::RunOutcome;
+use miso_core::types::{ContextBreakdown, RunOutcome};
 use miso_session::SharedReplies;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -71,6 +71,8 @@ pub(super) struct ActiveChild {
 /// retry through the root still gets the child's original answer.
 pub(super) struct Settled {
     pub(super) outcome: RunOutcome,
+    /// The latest reported call survives between Assignments only in this daemon.
+    pub(super) breakdown: Option<Arc<ContextBreakdown>>,
     pub(super) replies: SharedReplies,
     pub(super) definition: String,
 }
