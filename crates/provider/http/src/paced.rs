@@ -63,12 +63,12 @@ impl<P: Provider + Send + Sync + 'static> Provider for Paced<P> {
         let (scope, projection, settings) = (scope.clone(), projection.clone(), settings.clone());
         // With no pause on, the stream opens before this resolves. Otherwise the wait, and the
         // send after it, happen inside the stream.
-        let mut opened = match pauses.turn(settings.model.model()) {
-            Turn::Send { generation } => Some((
+        let mut opened = match pauses.next(settings.model.model()) {
+            Next::Send { generation } => Some((
                 generation,
                 inner.stream(&scope, &projection, &settings).await,
             )),
-            Turn::Wait { .. } => None,
+            Next::Wait { .. } => None,
         };
 
         Box::pin(async_stream::stream! {
@@ -78,9 +78,9 @@ impl<P: Provider + Send + Sync + 'static> Provider for Paced<P> {
                     Some(opened) => opened,
                     None => {
                         let generation = loop {
-                            match pauses.turn(model) {
-                                Turn::Send { generation } => break generation,
-                                Turn::Wait { until, pause } => {
+                            match pauses.next(model) {
+                                Next::Send { generation } => break generation,
+                                Next::Wait { until, pause } => {
                                     yield ProviderEvent::Paused(pause);
                                     sleep_until(until).await;
                                 }
@@ -129,9 +129,9 @@ impl<P: Provider + Send + Sync + 'static> Provider for Paced<P> {
     ) -> Result<DecisionAnswers, ProviderError> {
         loop {
             let generation = loop {
-                match self.pauses.turn(model) {
-                    Turn::Send { generation } => break generation,
-                    Turn::Wait { until, .. } => sleep_until(until).await,
+                match self.pauses.next(model) {
+                    Next::Send { generation } => break generation,
+                    Next::Wait { until, .. } => sleep_until(until).await,
                 }
             };
             match self.inner.decide(model, request).await {
@@ -165,7 +165,7 @@ struct Pause {
 }
 
 /// What a call does next.
-enum Turn {
+enum Next {
     Send {
         generation: u64,
     },
@@ -180,12 +180,12 @@ impl Pauses {
         self.models.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn turn(&self, model: &str) -> Turn {
+    fn next(&self, model: &str) -> Next {
         let now = Instant::now();
         let (end, length, reason) = match self.models().get(model) {
             Some(pause) if pause.end > now => (pause.end, pause.length, pause.reason),
             pause => {
-                return Turn::Send {
+                return Next::Send {
                     generation: pause.map_or(0, |pause| pause.generation),
                 };
             }
@@ -197,7 +197,7 @@ impl Pauses {
         let retry_at = retry_at
             .duration_round_up(TimeDelta::seconds(1))
             .unwrap_or(retry_at);
-        Turn::Wait {
+        Next::Wait {
             until,
             pause: ProviderPause { reason, retry_at },
         }

@@ -53,7 +53,8 @@ pub trait Provider {
     }
 
     /// Ask a Decisions Model typed questions about `request.state`. Only called when
-    /// `model_endpoint` returned `Decisions`.
+    /// `model_endpoint` returned `Decisions`. The caller sets no timeout: the provider bounds each
+    /// request, and the call may take longer while it waits out a Provider Pause.
     fn decide(
         &self,
         _model: &str,

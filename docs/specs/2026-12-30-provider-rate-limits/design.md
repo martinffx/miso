@@ -58,9 +58,10 @@ of them learns, so that they do not each hit the limit.
 stop it.
 - While a call waits, the Activity Row, or the Subagent's row, reads
   `rate limited · retrying in 12s`, or `provider overloaded · retrying in 4s` for a 503 or 529.
-- Esc or Ctrl-C ends the wait at once and restores unsent messages, as a Cancel does today. A root's
-  Cancel while the unanswered call delivers Delegated Results also restores queued messages, keeps
-  each result to be delivered and sends nothing until the user's next input.
+- On main, Esc or Ctrl-C ends the wait at once and restores unsent messages, as a Cancel does today.
+  In a Subagent's view, Ctrl-C ends it and Esc returns to main. A root's Cancel while the unanswered
+  call delivers Delegated Results also restores queued messages, keeps each result to be delivered
+  and sends nothing until the user's next input.
 - A Client that attaches during the wait sees it.
 - `miso -p` prints the same line to stderr once per wait, for main and for each Subagent; a pause
   that grows longer is a new wait. Stdout holds only the answer.
@@ -97,8 +98,9 @@ than stop unattended work.
 | Failure reason | `RunOutcome::Failed.error` is stored; `OutcomeKind` drops it | modify | US-5 |
 
 Unchanged behaviour during a wait: a new message queues behind the waiting call; `/model` on the same
-provider applies from the next call and another provider is refused until the call ends. Esc returns
-the messages, so the user can switch and resend.
+provider applies from the next call and another provider is refused until the call ends. Before the
+turn has any reply, Esc returns the messages, so the user can switch and resend. In a continuation it
+interrupts the turn and the queued messages are sent, as any Cancel does.
 
 ## Architecture
 
@@ -180,9 +182,13 @@ No Session Log change. The wait is live state only. Pauses live in memory in the
 
 Known limitations:
 - `/reload` with a changed provider definition forgets its pauses; the next refusal sets one again.
-- A 429 or 503 that waiting cannot clear, but whose reply has none of the quota codes, waits until it
-  is cancelled: a request larger than the whole token limit, a used-up daily allowance, or OpenRouter's
-  503 when no provider meets the routing requirements. Only its message text tells it from load.
+  A call already waiting keeps the provider it started with.
+- A 429 or 503 that waiting cannot clear, but whose reply has neither a quota code nor a `retry-after`
+  over 5 minutes, waits until it is cancelled: a request larger than the whole token limit, a used-up
+  daily allowance, or OpenRouter's 503 when no provider meets the routing requirements. Only its
+  message text tells it from load.
+- An error still on show hides the wait in the Activity Row, as it hides a working turn, until the
+  next submission.
 - A waiting review still reads `reviewing…`, with no countdown.
 - `miso acp` shows nothing while it waits.
 - A refused endpoint lookup of a Decisions Model is not waited out; the review escalates (ADR-0016).

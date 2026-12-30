@@ -240,7 +240,7 @@ impl From<WireAnswer> for Answer {
                 choice,
                 probabilities: wire.probabilities,
             },
-            _ => Answer::Refusal,
+            _ => Answer::Declined,
         }
     }
 }

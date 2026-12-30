@@ -5,7 +5,9 @@ use crate::agent_loop::harness::{HoldTool, LoopHarness, RootOptions, seed};
 use miso_core::config::ToolLimits;
 use miso_core::projection::{PromptProjection, PromptTurn};
 use miso_core::protocol::Action;
-use miso_core::provider::types::{PauseReason, ProviderEvent, ProviderPause, StopReason};
+use miso_core::provider::types::{
+    PauseReason, ProviderError, ProviderEvent, ProviderPause, StopReason,
+};
 use miso_core::session_log::SessionUpdate;
 use miso_core::types::{
     InterruptCause, LiveChange, ResultDeliveryState, RunOutcome, Session, Turn, UserTurnStatus,
@@ -291,17 +293,26 @@ async fn the_wait_is_published_once_and_cleared_once() {
 }
 
 #[tokio::test]
-async fn a_stream_that_ends_during_the_wait_clears_it() {
-    let mut main = Main::root();
-    main.queue("go").await;
-    let (_, stream) = main.call().await;
-    main.pause(&stream).await;
+async fn a_call_that_fails_after_the_wait_clears_it_and_keeps_the_message_unsent() {
+    for failed in [false, true] {
+        let mut main = Main::root();
+        main.queue("go").await;
+        let (_, stream) = main.call().await;
+        main.pause(&stream).await;
 
-    drop(stream);
-    let session = main
-        .until(|session| session.live().provider_pause().is_none())
-        .await;
-    assert_eq!(statuses(&session), [UserTurnStatus::Ready]);
+        if failed {
+            let error = ProviderError::Internal("down".into());
+            stream.send(ProviderEvent::Error(error)).unwrap();
+        } else {
+            drop(stream);
+        }
+        let session = main
+            .until(|session| session.live().provider_pause().is_none())
+            .await;
+        assert_eq!(statuses(&session), [UserTurnStatus::Ready], "{failed}");
+        assert_eq!(session.live().error().is_some(), failed);
+        main.no_call().await;
+    }
 }
 
 #[tokio::test]

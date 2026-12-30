@@ -115,7 +115,7 @@ mod tests {
                 choice("escalate", 0.5),
                 escalated("decision model: escalate (p=0.50)"),
             ),
-            (Answer::Refusal, escalated("decision model gave no ruling")),
+            (Answer::Declined, escalated("decision model gave no ruling")),
             (choice("maybe", 1.0), escalated("unreadable ruling")),
         ];
         for (answer, expected) in cases {

@@ -97,7 +97,7 @@ Corrections to `plan.json`, approved at Start, then every Unattended Decision of
 
 ## T6: Esc during a delivery that was never refused
 
-- **Answer:** Esc and Ctrl-C count a call as active work only while a Provider Pause holds it. Original contract (design.md, plan T6): any unanswered delivery. Its test "Esc during a delivery sends a Cancel, with and without a draft" now holds the delivery with a pause, and a new test pins that a delivery that was not refused is left alone.
+- **Answer:** Esc and Ctrl-C count a delivery that woke an idle main as active work only while a Provider Pause holds it. Original contract (design.md, plan T6): any unanswered delivery. Its test "Esc during a delivery sends a Cancel, with and without a draft" now holds the delivery with a pause, and a new test pins that a delivery that was not refused is left alone.
 - **Why:** T6 contradicted the preserved behaviour "A call that is not refused behaves as now": Esc to clear a draft stopped a delivery while the screen looked idle. US-3 only asks to stop a wait.
 - **Source:** Finish, review round 2 (F8)
 
@@ -106,3 +106,50 @@ Corrections to `plan.json`, approved at Start, then every Unattended Decision of
 - **Answer:** the method stays, with a `review-decision:` comment.
 - **Why:** plan T5 asks for "real clock, short timeout set by the test". A paused clock would run out before the reply's body is read.
 - **Source:** Finish, review round 2 (F14)
+
+## `activity.rs`: an earlier interruption hid the wait of a delivery
+
+- **Answer:** while a call waits, the Activity Row shows the wait over an interruption the Session derives from an earlier turn. An Esc the user has just pressed, and an error, still win.
+- **Why:** US-3. The row read `interrupted` for as long as the delivery waited.
+- **Source:** Finish, follow-up pass (H1)
+
+## US-3: what Esc does during a wait
+
+- **Answer:** the text is corrected, the code is not. Original: "Esc or Ctrl-C ends the wait at once and restores unsent messages". Now: that holds on main; in a Subagent's view Ctrl-C ends the wait and Esc returns to main; in a continuation the queued messages are sent.
+- **Why:** these are the existing rules for Esc and Cancel, which this change keeps (`interrupt.rs`, `work.rs`).
+- **Source:** Finish, follow-up pass (F19, F20)
+
+## `Answer::Refusal` is now `Answer::Declined`
+
+- **Answer:** renamed, with no wire change.
+- **Why:** Refusal is now the glossary's word for a reply that turns a call away for load.
+- **Source:** Finish, follow-up pass (F4)
+
+## Follow-up pass: items left as they are
+
+- **one shared fold for a Snapshot's live state (F9):** three copies of a two-line fold. The Client and store tests each cover their own copy, and sharing it touches five files for no change in behaviour.
+- **agent_rows wait guard (F10):** the guard is harmless and keeps an ended row's props still.
+- **pause read from a cloned Session (F11):** a `Copy` value read under a lock already held; only the style would change.
+- **ActivityProps working and wait (F13):** `with_wait` clears the figures, and with both set the row would still draw the wait. Reshaping `ActivityProps`, which also has five flags, is not this change.
+- **live.rs test setup (F15):** a same-module test that asserts through public readers.
+- **clear the wait in ProviderCall::stop (F17):** plan T3 puts the clear at the loop top, "which covers every way a call ends". Cancel and Send Now are tested, and main reads `interrupted` meanwhile.
+- **the two clears in agent_loop.rs (F18):** a Subagent is always stopped by a Cancel, which passes the loop top. Only a closing root or a log error reaches the last clear, when nobody reads the row.
+- **a wait left on the row after a Subagent panics (F23):** needs a panic in the Subagent's task, and the text goes at `retry_at`.
+- **Paced::stream copies the projection (H2):** one copy per call, beside writing the same text into the request body. Avoiding it means an `Arc` in `trait Provider`.
+- **long waits read in seconds; old HTTP date forms (H4):** the design gives the text in seconds, and a wait is about 6 minutes at most. An unreadable date falls back to the step.
+- **review limit after a pause (H5):** up to 1s more on a 30s limit.
+- **a Client joining a Subagent mid-commit (H6):** not reachable in normal running, and the next update corrects it.
+- **message sent during a wait is recorded ahead of the reply (H8):** already miso-gcx3.
+- **Source:** Finish, follow-up pass
+
+## `billing_not_active` gets its own test
+
+- **Answer:** one case with the literal code. This replaces the "no test" answer of review round 2.
+- **Why:** the table test loops over the table, so it cannot notice a missing code.
+- **Source:** Finish, follow-up pass (G3)
+
+## A call that fails after a wait: what its test proves
+
+- **Answer:** the test stays, and pins that the wait goes and the message is kept unsent.
+- **Why:** its planned proof, dropping the clear in `provider_call.rs`, stays green because the loop top clears the wait too. It fails when an error accepts the message.
+- **Source:** Finish, follow-up pass (F16)
