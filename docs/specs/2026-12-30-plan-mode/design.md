@@ -137,13 +137,15 @@ The Code prompt tells the model to call `enter` when the user asked for a plan. 
 5. The lines hidden above and below, such as `↑ 9 · ↓ 13 more lines`.
 6. `ctrl+g to edit in <editor> · <path> · esc to cancel`. In a narrow terminal the path shortens to the file name, then moves to its own row.
 
-The typed text has the 32,000-character input limit. A keystroke or paste that would pass it is refused whole and the review shows the limit message, so text is never cut. The text stays until its decision is accepted.
+The typed text has the 32,000-character input limit. A keystroke or paste that would pass it is refused whole and the review shows the limit message, so text is never cut. The text belongs to one approval request. It stays, with the highlight, through a Refresh, a file that changed on disk and a failed decision, until that request is settled in this terminal or another. The next request starts at the top of the plan, with no text and Approve highlighted.
 
 Enter on either Approve choice sends the typed text as the approval's note, in the context that choice names. Blank text sends no note. While an Approve choice is highlighted, `1` and `2` act as Enter on that choice, and `3` highlights Revise without sending. While Revise is highlighted, every digit is text and ↑/↓ move to another choice. Shift+Tab always keeps the context, whichever choice is highlighted.
 
-The layout gives a Plan Review the whole frame, with every other band at zero rows. The Transcript keeps its scroll position. In a terminal too short for everything, the choices win and the plan keeps at least one row. The existing one-second held-key delay (`HELD_KEY_DWELL`) covers Enter, digits and Shift+Tab.
+The layout gives a Plan Review the whole frame, with every other band at zero rows. The Transcript keeps its scroll position. An open picker closes, as it does for every other prompt, and the Composer's draft returns after the review. In a terminal too short for everything, the choices win and the plan keeps at least one row. The existing one-second held-key delay (`HELD_KEY_DWELL`) covers Enter, digits and Shift+Tab.
 
 Characters in the plan that draw nothing or move what follows, such as control, zero-width and direction characters, show as escapes such as `\u{200B}`, so no text the model receives goes unseen. Three ordinary cases don't: a tab draws as spaces to the next 4-column stop, CRLF as a line end, and an emoji or keycap without its single U+FE0F. Backslashes aren't doubled, so a typed `\u{200B}` looks like a real one; either way the code is on screen.
+
+A block that holds anything rendering would leave out, such as a comment or a link title, shows as its source. A code block fenced with one known language word stays highlighted, with that word as typed on a muted row above the code.
 
 Ctrl+↑/↓ scroll and Ctrl+G edits. While the review is shown, Ctrl+G belongs to it, even if the user's keymap binds it.
 

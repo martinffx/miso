@@ -4,7 +4,7 @@ use crate::text_editor::TextEditor;
 use crate::types::UiMsg;
 use miso_core::config::ThemeName;
 use miso_core::identity::Same;
-use miso_core::types::{ApprovalNote, BuildContext, NoteError, PlanDecision};
+use miso_core::types::{ApprovalNote, BuildContext, ItemId, NoteError, PlanDecision};
 use miso_ui_components::Memo;
 use miso_ui_components::theme::colors;
 use miso_ui_store::agent::{ItemState, ReviewKey};
@@ -65,11 +65,15 @@ impl Same for RowsKey {
 struct Drawn {
     review: (ReviewKey, ItemState),
     since: Instant,
+    /// Whether each choice, in order, showed some of its label under a row of the plan.
+    on_screen: [bool; 3],
 }
 
-/// The plan the text and highlight belong to.
+/// The request the text and highlight belong to, as last reviewed.
 struct Reviewed {
     key: ReviewKey,
+    /// The `plan` call that asked. A Refresh keeps it; another request has its own.
+    request: ItemId,
     path: String,
 }
 
@@ -88,8 +92,6 @@ pub struct PlanReviewView {
     page: usize,
     drawn: Option<Drawn>,
     reviewed: Option<Reviewed>,
-    /// The reply counts when this View sent a decision that has no reply yet.
-    awaiting: Option<(u64, u64)>,
 }
 
 impl PlanReviewView {
@@ -107,7 +109,6 @@ impl PlanReviewView {
             page: 0,
             drawn: None,
             reviewed: None,
-            awaiting: None,
         }
     }
 
@@ -121,30 +122,23 @@ impl PlanReviewView {
     fn sync(&mut self) -> Option<(ReviewKey, ItemState)> {
         let shown = self.agent.borrow().shown_plan_review();
         let (key, _) = shown?;
-        if let Some(sent_at) = self.awaiting {
-            let replies = self.ui.borrow().select(|ui| ui.turn.review_replies());
-            if replies.0 != sent_at.0 {
-                // Text already decided on must not become the next approval's note.
-                self.start_over();
-            } else if replies.1 != sent_at.1 {
-                self.awaiting = None;
-            }
-        }
         if self.reviewed.as_ref().is_none_or(|last| last.key != key) {
-            let path = self
+            let (request, path) = self
                 .agent
                 .borrow()
                 .root()
                 .and_then(|session| session.plan_review())
-                .map(|plan| plan.path.clone())?;
-            let same_plan = self
-                .reviewed
-                .as_ref()
-                .is_some_and(|last| last.key.session_id == key.session_id && last.path == path);
+                .map(|plan| (plan.tool_item_id, plan.path.clone()))?;
+            // Text written about one request must not become the next approval's note.
+            let same_plan = self.reviewed.as_ref().is_some_and(|last| {
+                last.key.session_id == key.session_id
+                    && last.request == request
+                    && last.path == path
+            });
             if !same_plan {
                 self.start_over();
             }
-            self.reviewed = Some(Reviewed { key, path });
+            self.reviewed = Some(Reviewed { key, request, path });
         }
         shown
     }
@@ -153,7 +147,6 @@ impl PlanReviewView {
         self.editor = Self::editor(&self.ui, self.theme, &self.clock);
         self.highlight = Choice::Approve;
         self.scroll = 0;
-        self.awaiting = None;
     }
 
     /// Whether the wait is over; a key that comes sooner starts it again, so a held key or the
@@ -170,15 +163,23 @@ impl PlanReviewView {
         armed
     }
 
-    fn decide(&mut self, key: ReviewKey, decision: PlanDecision) {
-        let replies = self.ui.borrow().select(|ui| ui.turn.review_replies());
-        let mut agent = self.agent.borrow_mut();
-        let open = Some((key, ItemState::Open));
-        let was_open = agent.shown_plan_review() == open;
-        agent.decide_plan(key, decision);
-        if was_open && agent.shown_plan_review() != open {
-            self.awaiting = Some(replies);
+    /// Whether a key may answer with `choice`: the wait is over and the choice was on screen.
+    /// Off screen, the wait starts again, so a key still held when the frame grows does nothing.
+    fn may_decide(&mut self, choice: Choice) -> bool {
+        let armed = self.armed();
+        let now = (self.clock)();
+        let Some(drawn) = &mut self.drawn else {
+            return false;
+        };
+        let shown = drawn.on_screen[choice as usize];
+        if !shown {
+            drawn.since = now;
         }
+        armed && shown
+    }
+
+    fn decide(&mut self, key: ReviewKey, decision: PlanDecision) {
+        self.agent.borrow_mut().decide_plan(key, decision);
     }
 
     /// The typed text as the text of a decision: `None` when it is blank. Text over the limit
@@ -255,7 +256,7 @@ impl PlanReviewView {
 
     /// Shift+Tab: approve in this context with the typed text, which it needs.
     fn approve_with_feedback(&mut self, key: ReviewKey) {
-        if self.armed()
+        if self.may_decide(self.highlight)
             && let Ok(Some(note)) = self.note()
         {
             let context = BuildContext::Keep;
@@ -265,7 +266,7 @@ impl PlanReviewView {
     }
 
     fn enter(&mut self, key: ReviewKey) {
-        if !self.armed() {
+        if !self.may_decide(self.highlight) {
             return;
         }
         match self.highlight {
@@ -282,21 +283,19 @@ impl PlanReviewView {
     /// A digit on an Approve choice picks a choice, and on an armed review answers with it.
     /// Revise is only highlighted, as it needs text.
     fn digit(&mut self, key: ReviewKey, digit: char) {
-        let armed = self.armed();
-        let context = match digit {
-            '1' => BuildContext::Keep,
-            '2' => BuildContext::Clear,
-            '3' => {
-                self.highlight = Choice::Revise;
+        let (choice, context) = match digit {
+            '1' => (Choice::Approve, BuildContext::Keep),
+            '2' => (Choice::ApproveClear, BuildContext::Clear),
+            _ => {
+                self.armed();
+                if digit == '3' {
+                    self.highlight = Choice::Revise;
+                }
                 return;
             }
-            _ => return,
         };
-        self.highlight = match context {
-            BuildContext::Keep => Choice::Approve,
-            BuildContext::Clear => Choice::ApproveClear,
-        };
-        if armed {
+        self.highlight = choice;
+        if self.may_decide(choice) {
             self.approve(key, context);
         }
     }

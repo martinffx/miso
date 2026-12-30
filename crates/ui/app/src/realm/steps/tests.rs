@@ -28,7 +28,11 @@ fn todo(content: &str) -> TodoItem {
 
 #[test]
 fn a_prompt_appearing_where_none_was_closes_the_picker() {
-    for kind in [WaitingKind::Approval, WaitingKind::Question] {
+    for kind in [
+        WaitingKind::Approval,
+        WaitingKind::Question,
+        WaitingKind::PlanReview,
+    ] {
         assert_eq!(
             prompt_moved(None, Some(kind)).map(|m| m.closes_picker),
             Some(true)

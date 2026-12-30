@@ -361,7 +361,7 @@
             "draw_on in markdown/streaming.rs",
             "The model receives the raw Markdown, so the user must see all of it"
           ],
-          "description": "Expose a public function that turns Markdown, a theme and a width into wrapped rows over draw_on, and the same mode as logical lines for the Transcript. In this mode a block is drawn as its source when it holds anything the renderer drops: comments, fence info strings, image URLs, link titles, hidden link definitions, extra table cells or control characters written as entities. Control, zero-width and direction characters show as escapes, except a tab, the CR of a CRLF, and one U+FE0F after an emoji or in a keycap.",
+          "description": "Expose a public function that turns Markdown, a theme and a width into wrapped rows over draw_on, and the same mode as logical lines for the Transcript. In this mode a block is drawn as its source when it holds anything the renderer drops: comments, fence info strings other than one known language word, which is drawn above the code, image URLs, link titles, hidden link definitions, extra table cells or control characters written as entities. Control, zero-width and direction characters show as escapes, except a tab, the CR of a CRLF, and one U+FE0F after an emoji or in a keycap.",
           "files": {
             "reuse": [
               "crates/ui/components/src/projection/logical.rs"
@@ -487,7 +487,7 @@
             "design/storybook/src/components/plan_review.tsx for layout only; its labels are out of date",
             "HELD_KEY_DWELL in prompt.rs"
           ],
-          "description": "Rewrite PlanReviewView without PromptPanel, laid out as design.md lists, with the choices Approve (preselected), Approve and clear context, and Revise. Hold scroll, highlight and typed text as local state. A new review of the same path keeps the typed text and highlight. The one-second dwell covers Enter, digits and Shift+Tab and restarts for each new review. Show the failure reason inside the View, on a replacement review too, because the Activity Row is hidden. Leave the ctrl+g hint to T13.",
+          "description": "Rewrite PlanReviewView without PromptPanel, laid out as design.md lists, with the choices Approve (preselected), Approve and clear context, and Revise. Hold scroll, highlight and typed text as local state. A replacement review of the same request (same tool_item_id) keeps the typed text and highlight; a new request starts over. The one-second dwell covers Enter, digits and Shift+Tab and restarts for each new review. Show the failure reason inside the View, on a replacement review too, because the Activity Row is hidden. Leave the ctrl+g hint to T13.",
           "files": {
             "reuse": [
               "crates/ui/components/src/scroll_list.rs",

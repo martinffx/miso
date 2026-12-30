@@ -20,3 +20,22 @@
 - **Why:** escaped tabs and `⚠\u{FE0F}` would fill plans that hold Go code or common emoji, and US-3 needs a readable plan. What stays unseen is the kind of whitespace and at most one style selector per visible emoji, and neither carries readable text. The selector is dropped, not passed through, because the wrap counts `⚠️` as one column and the terminal draws two, which would cut off the end of a row.
 - **Checked by:** tests for each case in `crates/ui/components/src/markdown/tests/review.rs`, including that a row of such emoji is never clipped.
 - **Source:** `feat/planning`, batch 2
+
+## T7: a highlighted code block leaves out its fence's language word
+
+- **Answer:** the review draws that word on a muted row above the code. Other fence info still shows the block as source. The original wording drew every fence info string as source.
+- **Why:** no text the model receives may go unseen, but source for every tagged fence would turn whole numbered lists back into raw Markdown.
+- **Source:** `feat/planning`, batch 2 review
+
+## T10: a new review of the same path would bring back old unsent text
+
+- **Answer:** typed text and highlight belong to one approval request. They survive a Refresh, a file that changed on disk and a failed decision. A new request starts at the top of the plan, with no text and Approve highlighted. The original wording kept them for any new review of the same path.
+- **Why:** US-3 shows a requested plan from the top with Approve preselected. With old text kept, one Enter could approve with a note written about an earlier plan.
+- **Cost:** text typed but not sent is lost when another terminal settles the request.
+- **Source:** `feat/planning`, batch 2 review
+
+## T9: an open picker when the review arrives
+
+- **Answer:** it closes, as it does for every other prompt. An earlier commit on this branch kept it open.
+- **Why:** nothing asked for it, and a Mode picker opened in Plan Mode came back after approval with Plan still highlighted, so one more Enter would undo the approval.
+- **Source:** `feat/planning`, batch 2 review

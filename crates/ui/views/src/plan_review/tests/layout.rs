@@ -203,3 +203,56 @@ fn empty_areas_draw_without_a_panic() {
         rig.screen(width, height);
     }
 }
+
+/// A key as the app delivers it, in a frame of this size.
+fn press_at(rig: &mut Rig, (width, height): (u16, u16), code: Key, modifiers: KeyModifiers) {
+    rig.view.on(&Event::Keyboard(KeyEvent { code, modifiers }));
+    rig.screen(width, height);
+}
+
+const DECIDING: [(Key, KeyModifiers); 4] = [
+    (Key::Enter, KeyModifiers::NONE),
+    (Key::Char('1'), KeyModifiers::NONE),
+    (Key::Char('2'), KeyModifiers::NONE),
+    (Key::BackTab, KeyModifiers::SHIFT),
+];
+
+#[test]
+fn nothing_is_decided_while_no_choice_is_on_screen() {
+    for size in [(80, 1), (5, 20), (1, 20)] {
+        for (code, modifiers) in DECIDING {
+            let mut rig = Rig::typed_then_on("note", 0);
+            rig.screen(size.0, size.1);
+            rig.wait();
+            press_at(&mut rig, size, code, modifiers);
+            assert_eq!(rig.sent(), None, "{code:?} at {size:?}");
+
+            rig.draw();
+            press_at(&mut rig, (80, 20), code, modifiers);
+            assert_eq!(rig.sent(), None, "{code:?} waits again after {size:?}");
+            rig.wait();
+            press_at(&mut rig, (80, 20), code, modifiers);
+            assert!(rig.sent().is_some(), "{code:?} after {size:?}");
+        }
+        let mut rig = Rig::ready();
+        rig.screen(size.0, size.1);
+        press_at(&mut rig, size, Key::Esc, KeyModifiers::NONE);
+        assert_eq!(rig.sent(), Some(PlanDecision::Dismiss), "{size:?}");
+    }
+}
+
+#[test]
+fn one_row_shows_the_plan() {
+    assert_eq!(Rig::new().screen(80, 1), ["   # Plan"]);
+}
+
+#[test]
+fn a_digit_cannot_approve_a_choice_that_is_off_screen() {
+    let mut rig = Rig::ready();
+    rig.screen(80, 2);
+    press_at(&mut rig, (80, 2), Key::Char('2'), KeyModifiers::NONE);
+    assert_eq!(rig.sent(), None);
+    rig.wait();
+    press_at(&mut rig, (80, 2), Key::Enter, KeyModifiers::NONE);
+    assert_eq!(rig.sent(), Some(approve(BuildContext::Clear, "")));
+}
