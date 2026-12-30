@@ -933,7 +933,7 @@ async fn the_daemon_stop_child() {
             .await
             .unwrap();
 
-    stop_all_servers();
+    stop_all_process_groups();
 
     // A server that starts after the sweep is refused and killed at once.
     let after = root.join("after").display().to_string();

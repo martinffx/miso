@@ -1,27 +1,29 @@
-//! The process group of a stdio server, and the end of every server when the Daemon exits.
+//! The process groups of stdio servers and shell commands, and the end of them all when the Daemon
+//! exits.
 //!
-//! `rmcp` kills a server's group in a task it spawns when the connection is dropped, and the
+//! The exit runs no destructors, so nothing kills a shell command then. `rmcp` kills a server's group in a task it spawns when the connection is dropped, and the
 //! Daemon's exit runs no destructors and drops the runtime at once, so that task may never run.
 //! A `GroupGuard` therefore kills the group itself, in `Drop`, with no await. It is created the
-//! moment the server is spawned, so a failed handshake, a startup timeout (the connect future is
-//! dropped) and a closed connection all reach it. While it lives its group is in a process-wide
-//! set, which `stop_all_servers` empties on the Daemon's way out.
+//! moment the process is spawned. For a server, a failed handshake, a startup timeout (the connect
+//! future is dropped) and a closed connection all reach it; for a shell command, its end, timeout,
+//! cancel and a dropped call. While it lives its group is in a process-wide set, which
+//! `stop_all_process_groups` empties on the Daemon's way out.
 //!
 //! Kill order: an id leaves the set in the same critical section that signals it, so a group is
 //! signalled at most once, by its guard or by the sweep, never both. A group with any live member
 //! (a helper outliving its leader) keeps its id from being reused by the kernel. Only a group
 //! that was already empty and reaped could be hit by mistake, and its id would have to wrap
 //! around the pid space in the moment between the reaping and the guard's drop. The guard belongs
-//! to the transport. A transport that is dropped unclosed kills the group before its leader can
-//! be reaped. After a close, the leader is reaped and the guard drops in the same step, so that
-//! moment is a few instructions long.
+//! to a server's transport or to a shell command's process. Either one, when dropped early, kills
+//! the group before its leader can be reaped. After a close or a command's exit, the leader is
+//! reaped and the guard drops in the same step, so that moment is a few instructions long.
 
 use libc::pid_t;
 use std::collections::BTreeSet;
 use std::io;
 use std::sync::{Mutex, MutexGuard};
 
-/// The groups of the servers that are alive, or `Swept` once the Daemon is exiting.
+/// The groups that are alive, or `Swept` once the Daemon is exiting.
 enum Groups {
     Live(BTreeSet<pid_t>),
     Swept,
@@ -46,9 +48,9 @@ fn kill_group(group: pid_t) {
     }
 }
 
-/// Owns the process group led by one server. Dropping it kills the group.
+/// Owns the process group led by one server or shell command. Dropping it kills the group.
 #[derive(Debug)]
-pub(super) struct GroupGuard {
+pub(crate) struct GroupGuard {
     group: pid_t,
 }
 
@@ -56,11 +58,11 @@ impl GroupGuard {
     /// Takes the group led by the child `leader`, which must have been spawned as its leader.
     /// It fails, with the group killed, when the Daemon is already exiting, and with nothing
     /// signalled when `leader` is not an id that can name a group.
-    pub(super) fn new(leader: u32) -> io::Result<Self> {
+    pub(crate) fn new(leader: u32) -> io::Result<Self> {
         let group = pid_t::try_from(leader)
             .ok()
             .filter(|group| *group > 1)
-            .ok_or_else(|| io::Error::other("the server has no usable process id"))?;
+            .ok_or_else(|| io::Error::other("no usable process id"))?;
         match &mut *groups() {
             Groups::Live(live) => {
                 live.insert(group);
@@ -74,23 +76,128 @@ impl GroupGuard {
     }
 }
 
-impl Drop for GroupGuard {
-    fn drop(&mut self) {
-        if let Groups::Live(live) = &mut *groups()
-            && live.remove(&self.group)
-        {
-            kill_group(self.group);
+impl GroupGuard {
+    /// Ends the group with `kill`, for an owner that has its own way to signal it and wants to
+    /// hear why it failed. After the sweep, which has signalled it, `kill` does not run.
+    pub(crate) fn kill_with(self, kill: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        self.end(|_| kill())
+    }
+
+    /// Takes the group out of the set and signals it, in one critical section, if it is still there.
+    fn end(&self, kill: impl FnOnce(pid_t) -> io::Result<()>) -> io::Result<()> {
+        match &mut *groups() {
+            Groups::Live(live) => {
+                if live.remove(&self.group) {
+                    kill(self.group)
+                } else {
+                    Ok(())
+                }
+            }
+            Groups::Swept => Ok(()),
         }
     }
 }
 
-/// Signals the group of every live server and refuses new ones. It does not wait, so the
-/// Daemon's exit is not delayed by servers. The Daemon calls it on every way out it handles;
-/// `kill -9` and SIGQUIT can leave servers running. So can an exit in the moment a server is being
-/// spawned, if that server ignores the end of its input.
-pub fn stop_all_servers() {
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        let _ = self.end(|group| {
+            kill_group(group);
+            Ok(())
+        });
+    }
+}
+
+/// Signals the group of every live server and shell command and refuses new ones. It does not
+/// wait, so the Daemon's exit is not delayed by them. The Daemon calls it on every way out it
+/// handles, once its runtime has ended: a task still running would take a killed command's end for
+/// its result. `kill -9` and SIGQUIT can leave processes running. So can an exit in the moment one
+/// is being spawned, such as a server that ignores the end of its input.
+pub fn stop_all_process_groups() {
     let swept = std::mem::replace(&mut *groups(), Groups::Swept);
     if let Groups::Live(live) = swept {
         live.into_iter().for_each(kill_group);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::shell::execute_shell;
+    use crate::tools::shell_input::{ShellInput, ShellResult, parse_shell_input};
+    use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
+
+    fn input(command: &str) -> ShellInput {
+        parse_shell_input(&serde_json::json!({ "command": command }).to_string()).unwrap()
+    }
+
+    fn pid_in(path: &Path) -> Option<pid_t> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    }
+
+    fn alive(pid: pid_t) -> bool {
+        // SAFETY: signal 0 only checks that the process exists.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    /// The sweep is process-wide and final, so it runs in a process of its own, which exits as
+    /// the Daemon does, with no destructors run.
+    #[tokio::test]
+    #[ignore = "started by the test of the sweep, in a process of its own"]
+    async fn the_sweep_child() {
+        let root = PathBuf::from(std::env::var_os("MISO_TEST_ROOT").expect("run by the parent"));
+        let running = input("sleep 300 & echo $! > sleep.pid; echo $$ > shell.pid; wait");
+        let shell = Path::new("/bin/sh");
+        let started = async {
+            while pid_in(&root.join("shell.pid")).is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::select! {
+            result = execute_shell(&running, &root, shell) => panic!("ended early: {result:?}"),
+            () = started => stop_all_process_groups(),
+        }
+        // A command that starts after the sweep is refused.
+        let late = execute_shell(&input("true"), &root, shell).await;
+        assert!(matches!(late, ShellResult::Error { .. }), "{late:?}");
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn the_sweep_ends_a_running_shell_command_and_its_child() {
+        let root = tempfile::tempdir().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "mcp::process_group::tests::the_sweep_child",
+            ])
+            .env("MISO_TEST_ROOT", root.path())
+            .output()
+            .unwrap();
+
+        let report = String::from_utf8_lossy(&child.stdout);
+        assert!(child.status.success(), "{report}");
+        for file in ["shell.pid", "sleep.pid"] {
+            let pid = pid_in(&root.path().join(file)).expect("the command wrote its pid");
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while alive(pid) {
+                assert!(Instant::now() < deadline, "{file} {pid} is still alive");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    /// The kernel reuses ids, so the sweep must hold none of a finished command's.
+    #[tokio::test]
+    async fn a_finished_command_leaves_no_group_for_the_sweep() {
+        let root = tempfile::tempdir().unwrap();
+        let result = execute_shell(&input("echo $$"), root.path(), Path::new("/bin/sh")).await;
+        let ShellResult::Completed { stdout, .. } = result else {
+            panic!("{result:?}");
+        };
+        let group: pid_t = stdout.trim().parse().unwrap();
+
+        assert!(!matches!(&*groups(), Groups::Live(live) if live.contains(&group)));
     }
 }

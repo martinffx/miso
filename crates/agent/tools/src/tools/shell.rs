@@ -1,3 +1,4 @@
+use crate::mcp::GroupGuard;
 use crate::tool::context::ToolOrigin;
 use crate::tool::{
     ApprovalRequest, ApprovalSubject, GateRequest, ShellApproval, Tool, ToolContext,
@@ -258,24 +259,30 @@ struct StreamCapture {
 
 struct ShellProcess {
     child: Box<dyn ChildWrapper>,
-    cleanup_pending: bool,
+    /// The command's group, until it has been ended.
+    group: Option<GroupGuard>,
 }
 
 impl ShellProcess {
-    fn new(child: Box<dyn ChildWrapper>) -> Self {
-        Self {
+    /// Takes the child, which leads its own group. It fails, with the group killed, when the
+    /// Daemon is exiting.
+    fn new(child: Box<dyn ChildWrapper>) -> io::Result<Self> {
+        let leader = child
+            .id()
+            .ok_or_else(|| io::Error::other("no process id"))?;
+        Ok(Self {
+            group: Some(GroupGuard::new(leader)?),
             child,
-            cleanup_pending: true,
-        }
+        })
     }
 
     fn terminate_group(&mut self) {
-        if !std::mem::take(&mut self.cleanup_pending) {
+        let Some(group) = self.group.take() else {
             return;
-        }
+        };
         // The group may already be gone after a normal exit. Other cleanup
         // failures are diagnostic and must not replace the command's result.
-        if let Err(error) = self.child.start_kill()
+        if let Err(error) = group.kill_with(|| self.child.start_kill())
             && error.raw_os_error() != Some(libc::ESRCH)
         {
             tracing::warn!(%error, "shell process-group cleanup failed");
@@ -525,7 +532,7 @@ fn spawn_shell(mut process: Command, workspace_root: &std::path::Path) -> io::Re
         .wrap(ProcessSession)
         .wrap(KillOnDrop)
         .spawn()
-        .map(ShellProcess::new)
+        .and_then(ShellProcess::new)
 }
 
 /// How many bytes at the end of `bytes` start a character without finishing it.

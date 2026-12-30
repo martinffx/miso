@@ -455,6 +455,85 @@ fn a_shutdown_request_ends_a_server_that_ignores_sigterm_and_its_helper() {
     });
 }
 
+/// Every Session Log of `home`, as text. Its config directory holds the Session Store.
+fn session_logs(home: &Home) -> String {
+    let mut dirs = vec![home.scratch().parent().unwrap().join("config")];
+    let mut logs = String::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension != "toml")
+            {
+                logs.push_str(&String::from_utf8_lossy(&std::fs::read(path).unwrap()));
+            }
+        }
+    }
+    logs
+}
+
+/// Starts a daemon, runs a shell command that has a child of its own, stops the daemon with
+/// `stop`, and expects both to be gone with no result of the call in the Session Log. It is a
+/// User Shell Call, which needs no model, and runs as the model's Shell Calls do.
+fn a_stop_ends_a_running_shell_command(
+    stop: impl FnOnce(&mut harness::Daemon, &mut harness::Conn),
+) {
+    let home = Home::new();
+    let dir = home.scratch().join("shell");
+    std::fs::create_dir(&dir).unwrap();
+    // `Servers` kills whatever a failed test leaves of the two.
+    let processes = Servers(dir.clone());
+    let mut daemon = home.spawn_daemon();
+    let mut client = home.client();
+    let id = client.open_new(&home);
+    client.attach(id);
+    let command = format!(
+        "/bin/sleep 300 & echo $! > {dir}/helper.pid; echo $$ > {dir}/server.pid; wait",
+        dir = dir.display()
+    );
+    let reply = client.request(
+        id,
+        json!({ "SubmitShell": { "submission_id": uuid::Uuid::new_v4(), "command": command } }),
+    );
+    assert!(reply.get("Accepted").is_some(), "{reply}");
+    let started = |file: &str| harness::eventually("the command runs", || processes.pid(file));
+    let (shell, sleep) = (started("server.pid"), started("helper.pid"));
+    assert!(alive(shell) && alive(sleep));
+    harness::eventually("the running call is saved", || {
+        session_logs(&home).contains("Running").then_some(())
+    });
+
+    stop(&mut daemon, &mut client);
+
+    daemon.wait_exit();
+    harness::eventually("the shell is gone", || (!alive(shell)).then_some(()));
+    harness::eventually("its sleep is gone", || (!alive(sleep)).then_some(()));
+    let logs = session_logs(&home);
+    assert!(logs.contains("Running"), "{logs}");
+    // Any result the old daemon logged for the killed shell would carry one of these.
+    for settled in ["Settled", "Completed", "Interrupted", "Failed", "Cancelled"] {
+        assert!(!logs.contains(settled), "{settled}: {logs}");
+    }
+}
+
+#[test]
+fn a_sigterm_ends_a_running_shell_command_and_leaves_its_call_running() {
+    a_stop_ends_a_running_shell_command(|daemon, _| {
+        let status = daemon.terminate();
+        assert!(!status.success(), "{status:?}");
+    });
+}
+
+#[test]
+fn a_shutdown_request_ends_a_running_shell_command_and_leaves_its_call_running() {
+    a_stop_ends_a_running_shell_command(|_, client| {
+        assert_eq!(client.call("shutdown", json!({})), Ok(json!("Shutdown")));
+    });
+}
+
 #[test]
 fn a_second_daemon_is_refused_by_the_lock_before_it_reads_the_config() {
     let home = Home::new();

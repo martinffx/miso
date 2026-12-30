@@ -49,3 +49,34 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Answer:** A `!` command that finished during main's turn waits for the next tool step or message after a restart.
 - **Why:** That it was due is held only in memory, and nothing is lost: it is recorded and sent with the next call.
 - **Source:** `feat/restart-continuation`, batch 1
+
+## T5: leaving Plan Mode, dismissing a plan or a reload that leaves it
+
+- **Answer:** These end main's turn but not its Subagents, so `Stopped` is saved first and lifted again once the turn has ended. Cancel and `/clear` keep it. A Delegated Result being sent to the model also lifts a stop.
+- **Why:** Otherwise a restart would drop the Subagents that were still meant to run, and end the answer to their results as cancelled (US-1, US-5). A cancelled Subagent's result never starts a call, so a real Cancel is not lifted this way.
+- **Accepted limit:** A crash while such an exit is still ending its tools settles the running Subagents Cancelled.
+- **Source:** `feat/restart-continuation`, batch 1 review. Carried by T5.
+
+## T5: a message sent after a Cancel, then a restart
+
+- **Answer:** A new User Turn or an opened Assignment lifts `Stopped`. This widens the design's "the next message sent to the model". A follow-up queued before the Cancel stays held until the next new message.
+- **Why:** US-2 says a queued follow-up is sent. The log's order tells the two cases apart.
+- **Source:** `feat/restart-continuation`, batch 1 review. Carried by T5.
+
+## T1/T15: telling a given-up Session from a stopped one
+
+- **Answer:** `Continuation` gains `GivenUp`, set by the fifth cut-off. It holds and lifts like `Stopped`. T15's text and T10's rule read it.
+- **Why:** `/clear` also leaves `Stopped` with a turn ended by `Restart`, so T15 as planned would show "Stopped after 5 restarts" for cleared Sessions.
+- **Source:** `feat/restart-continuation`, batch 1 review. Carried by the T5 fix.
+
+## T8, T10, T11: who is stopping a Subagent
+
+- **Answer:** The coordinator says whether a child is stopped (main's Cancel, `/clear`, the model's `subagent stop`) or closed (the root closing). A stopped child logs `Stopped` first, also with no turns yet. A closed one logs no stop: a running child settles Cancelled as today, and a parked one keeps its turn and Assignment open. An unsettled child that is itself `Stopped` settles Cancelled. A child whose coordinator is gone exits without settling. Delivering the user's stop to a child does not clear the root's `Stopped`.
+- **Why:** Both kinds of end use the same Cancel today, so a user's Cancel of a new Subagent logged nothing. A signal or `/restart` ends the process without commands, so running work already logs no ending.
+- **Source:** `feat/restart-continuation`, batch 1 review. Carried by T11, with the `Stopped` child rule in T10.
+
+## T8: a Daemon stop with a Client attached to a parked root
+
+- **Answer:** Dropping the Client's seat must not let the parked root end its turn before the process exits. T8 covers this with a SIGTERM test.
+- **Why:** That close logs the turn Interrupted, so the approval would not be asked again (US-4).
+- **Source:** `feat/restart-continuation`, batch 1 review. Carried by T8.
