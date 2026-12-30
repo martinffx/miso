@@ -368,6 +368,10 @@ final Assistant Turn. Tool calls, intermediate text, denials such as
 `denied: shell(git push)` and errors go to stderr. On success the last line of
 stderr gives the command to reopen the Session in the TUI.
 
+When a provider refuses a call with a rate limit or because it is overloaded,
+Miso waits and sends the call again. Each wait is one line on stderr, such as
+`rate limited · retrying in 12s`.
+
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Miso printed an answer. It may be cut short by the model's token limit. |

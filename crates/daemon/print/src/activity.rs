@@ -1,8 +1,10 @@
 //! What a run shows on stderr while it works.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::time::SystemTime;
 
 use miso_client::Replicas;
+use miso_core::provider::types::ProviderPause;
 use miso_core::text::one_line;
 use miso_core::types::{
     Item, ItemId, ResponseItem, Session, ToolItem, ToolItemStatus, ToolKind, TurnId,
@@ -10,10 +12,13 @@ use miso_core::types::{
 
 use crate::answer::answer_items;
 
-/// What `activity` leaves out: the turns from before the prompt, and the items already printed.
+/// What `activity` leaves out: the turns from before the prompt, and the items and waits already
+/// printed.
 pub(crate) struct Printed {
     earlier: HashSet<TurnId>,
     items: HashSet<ItemId>,
+    /// The last wait printed for each Session, by its id.
+    waits: HashMap<u128, ProviderPause>,
 }
 
 impl Printed {
@@ -25,6 +30,7 @@ impl Printed {
                 .map(|turn| turn.id())
                 .collect(),
             items: HashSet::new(),
+            waits: HashMap::new(),
         }
     }
 }
@@ -32,14 +38,27 @@ impl Printed {
 /// The stderr lines not yet printed, for the root and its Subagents, which it adds to `printed`.
 ///
 /// A call has one line, once it has started or settled. Text has one once a later call has: until
-/// then it may be the answer, or still be streaming.
+/// then it may be the answer, or still be streaming. A Provider Pause has one for each wait.
 pub(crate) fn activity(replicas: &Replicas, printed: &mut Printed) -> Vec<String> {
-    new_lines(replicas, printed, |items| {
+    let mut lines = new_lines(replicas, printed, |items| {
         items
             .iter()
             .rposition(|item| matches!(item, Item::Tool(tool) if has_begun(tool)))
             .map_or(0, |last| last + 1)
-    })
+    });
+    lines.extend(new_waits(replicas, printed));
+    lines
+}
+
+fn new_waits(replicas: &Replicas, printed: &mut Printed) -> Vec<String> {
+    let now = SystemTime::now();
+    sessions(replicas)
+        .filter_map(|session| {
+            let pause = session.live().provider_pause()?;
+            let line = pause.text(now.into())?;
+            (printed.waits.insert(session.id().as_u128(), pause) != Some(pause)).then_some(line)
+        })
+        .collect()
 }
 
 /// The lines `activity` still held back when the run finished, without the answer.

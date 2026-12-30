@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
-use chrono::Utc;
+use chrono::{TimeDelta, Utc};
 use miso_client::{ChildSnapshot, Replicas, Snapshot};
+use miso_core::provider::types::{ProviderPause, RefusalReason};
 use miso_core::tool::{ApprovalRequest, ApprovalSubject, ToolError, ToolOutput, ToolResult};
 use miso_core::types::{
     AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, Item,
@@ -70,6 +71,10 @@ fn child_of(root: &Session, turns: Vec<Turn>) -> Session {
 }
 
 fn replicas(root: &Session, children: &[&Session]) -> Replicas {
+    Replicas::new(snapshot(root, children))
+}
+
+fn snapshot(root: &Session, children: &[&Session]) -> Snapshot {
     let children = children.iter().map(|child| ChildSnapshot {
         session_id: child.id(),
         seq: 1,
@@ -77,7 +82,7 @@ fn replicas(root: &Session, children: &[&Session]) -> Replicas {
         live: Vec::new(),
         provider_pause: None,
     });
-    Replicas::new(Snapshot {
+    Snapshot {
         seq: 1,
         session: root.clone(),
         live: Vec::new(),
@@ -86,7 +91,35 @@ fn replicas(root: &Session, children: &[&Session]) -> Replicas {
         project_servers: None,
         sandbox: None,
         provider_pause: None,
-    })
+    }
+}
+
+/// A wait that ends `seconds` from now, or ended that long ago.
+fn pause(reason: RefusalReason, seconds: i64) -> Option<ProviderPause> {
+    let retry_at = Utc::now() + TimeDelta::seconds(seconds);
+    Some(ProviderPause { reason, retry_at })
+}
+
+/// The root and one Subagent, each waiting as given.
+fn waiting(
+    root: &Session,
+    child: &Session,
+    root_pause: Option<ProviderPause>,
+    child_pause: Option<ProviderPause>,
+) -> Replicas {
+    let mut snapshot = snapshot(root, &[child]);
+    snapshot.provider_pause = root_pause;
+    snapshot.children[0].provider_pause = child_pause;
+    Replicas::new(snapshot)
+}
+
+/// The lines without their countdown, which reads the real clock.
+fn reasons(lines: Vec<String>) -> Vec<String> {
+    let reason = |line: String| match line.split_once(" · retrying in ") {
+        Some((reason, _)) => reason.to_string(),
+        None => line,
+    };
+    lines.into_iter().map(reason).collect()
 }
 
 /// For a prompt sent to an empty Session.
@@ -230,4 +263,52 @@ fn a_line_names_the_command_or_the_file_and_is_one_safe_line() {
             "> mcp__x"
         ]
     );
+}
+
+#[test]
+fn each_wait_is_printed_once_and_a_later_one_again() {
+    let root = root(Vec::new());
+    let child = child_of(&root, Vec::new());
+    let mut printed = nothing_printed();
+    let mut next = |pause| {
+        let replicas = waiting(&root, &child, pause, None);
+        reasons(activity(&replicas, &mut printed))
+    };
+    let first = pause(RefusalReason::RateLimited, 3_600);
+    assert_eq!(next(first), ["rate limited"]);
+    assert!(next(first).is_empty());
+    // A longer pause is a new wait.
+    assert_eq!(
+        next(pause(RefusalReason::RateLimited, 7_200)),
+        ["rate limited"]
+    );
+    assert!(next(None).is_empty());
+    assert_eq!(
+        next(pause(RefusalReason::Overloaded, 3_600)),
+        ["provider overloaded"]
+    );
+}
+
+#[test]
+fn a_wait_that_has_passed_prints_nothing() {
+    let root = root(Vec::new());
+    let child = child_of(&root, Vec::new());
+    let past = pause(RefusalReason::RateLimited, -1);
+    let replicas = waiting(&root, &child, past, past);
+    assert!(activity(&replicas, &mut nothing_printed()).is_empty());
+}
+
+#[test]
+fn each_session_has_its_own_wait() {
+    let root = root(Vec::new());
+    let child = child_of(&root, Vec::new());
+    let shared = pause(RefusalReason::RateLimited, 3_600);
+    let mut printed = nothing_printed();
+    let mut next = |root_pause, child_pause| {
+        let replicas = waiting(&root, &child, root_pause, child_pause);
+        reasons(activity(&replicas, &mut printed))
+    };
+    assert_eq!(next(None, shared), ["rate limited"]);
+    assert_eq!(next(shared, shared), ["rate limited"]);
+    assert!(next(shared, shared).is_empty());
 }
