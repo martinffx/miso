@@ -101,7 +101,7 @@ fn approve_rows(
     number: usize,
     label: &str,
     selected: bool,
-    feedback: bool,
+    noted: bool,
     width: usize,
     theme: &UiTheme,
 ) -> Vec<Line<'static>> {
@@ -115,7 +115,7 @@ fn approve_rows(
         .into_iter()
         .map(|row| vec![Span::styled(row, style)])
         .collect();
-    if feedback {
+    if noted {
         let last = rows
             .last()
             .map_or(0, |row| row[0].content.trim_end().width());
@@ -198,7 +198,7 @@ impl PlanReviewView {
         let width = usize::from(area.width);
 
         let text = self.editor.text();
-        let feedback = !text.trim().is_empty();
+        let noted = !text.trim().is_empty();
         let mut choices = Vec::new();
         // Where each Approve choice starts in them.
         let mut starts = [0; 2];
@@ -211,9 +211,7 @@ impl PlanReviewView {
             let selected = self.highlight == choice;
             let start = choices.len();
             starts[number - 1] = start;
-            choices.extend(approve_rows(
-                number, label, selected, feedback, width, theme,
-            ));
+            choices.extend(approve_rows(number, label, selected, noted, width, theme));
             if selected {
                 highlighted = Some((start, choices.len()));
             }
@@ -343,11 +341,14 @@ impl PlanReviewView {
             .map_or(("", ""), |plan| (&plan.path, &plan.markdown));
         // Only here is a plan row certain to be drawn, so only here is the plan seen.
         let last_seen = &mut self.last_seen;
+        let clock = &self.clock;
         let rows = self.rows.get(key, |key| {
             let rows_of = |text| review_rows(text, colors(key.theme), key.width);
             let rows = rows_of(markdown);
             let marked = match LastSeen::draw(last_seen, path, markdown) {
-                Some(before) => marks::changed(&rows_of(before), &rows, marks::deadline()),
+                Some(before) => {
+                    marks::changed(&rows_of(before), &rows, clock() + marks::DIFF_TIMEOUT)
+                }
                 None => vec![false; rows.len()],
             };
             rows.into_iter().zip(marked).collect()

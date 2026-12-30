@@ -54,6 +54,8 @@ fn the_name_is_the_programs_base_name_safe_and_bounded() {
         ("/bin/e\u{1b}[31md\u{200b}", "e[31md\\u{200B}"),
         ("abcdefghijklmnopqrstuvwxyz", "abcdefghijklmnopqrstuvwx…"),
         ("''", "editor"),
+        ("vim; true", "vim"),
+        ("vim&&true", "vim"),
     ] {
         assert_eq!(editor(&[("EDITOR", command)]).name(), name, "{command:?}");
     }
@@ -84,6 +86,56 @@ fn the_editor_gets_its_own_arguments_and_the_path_as_one_argument() {
                 format!("<--wait><{argument}>")
             );
         }
+    }
+}
+
+/// An executable in `dir` that prints its arguments.
+fn printer(dir: &Path) -> String {
+    let program = dir.join("ed");
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(&program, "#!/bin/sh\nprintf '<%s>' \"$@\"\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    program.display().to_string()
+}
+
+/// What the editor `value` names prints for `plan.md`, and whether the shell was told to
+/// `exec` it.
+fn edited_by(value: &str) -> (String, bool) {
+    let command = editor(&[("EDITOR", value)]).command(Path::new("plan.md"));
+    let script = command.get_args().nth(1).unwrap().to_string_lossy();
+    let execs = script.starts_with("exec ");
+    let mut command = command;
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{value:?}: {output:?}");
+    (String::from_utf8(output.stdout).unwrap(), execs)
+}
+
+#[test]
+fn a_value_with_shell_operators_runs_as_git_runs_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ed = printer(dir.path());
+    for (value, printed) in [
+        (format!("{ed}; echo"), "<>plan.md\n"),
+        (format!("true && {ed}"), "<plan.md>"),
+        (format!("false || {ed}"), "<plan.md>"),
+        (format!("echo x | {ed}"), "<plan.md>"),
+        (format!("true & {ed}"), "<plan.md>"),
+        (format!("true\n{ed}"), "<plan.md>"),
+    ] {
+        assert_eq!(edited_by(&value), (printed.into(), false), "{value:?}");
+    }
+}
+
+#[test]
+fn a_simple_command_is_execed_with_operators_in_quotes_or_space_around_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let ed = printer(&dir.path().join("a & b; c | d"));
+    for (value, printed) in [
+        (format!("'{ed}'"), "<plan.md>"),
+        (format!("\"{ed}\" 'x;y' z\\&w"), "<x;y><z&w><plan.md>"),
+        (format!("\n '{ed}' \n"), "<plan.md>"),
+    ] {
+        assert_eq!(edited_by(&value), (printed.into(), true), "{value:?}");
     }
 }
 

@@ -437,7 +437,7 @@ fn tool_card_block(
         && tool_kind != ToolKind::Shell
         && tool_kind != ToolKind::Todo
         && let Some(output) = tool.model_output().filter(|output| !output.is_empty())
-        // Of a completed plan call's results, only the Revise feedback is news.
+        // Of a completed plan call's results, only a Revise's note is news.
         && (!plan
             || tool.status() != ToolItemStatus::Completed
             || PlanDecision::is_revision_result(&output))
