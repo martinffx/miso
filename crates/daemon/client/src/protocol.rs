@@ -89,6 +89,8 @@ pub fn test_build_id() -> semver::Version {
 /// fields it does not know, so it shows no wait and follows the Session as before.
 /// The same release must cover `LiveChange::ContextBreakdown` and the `context_breakdown` fields
 /// on root and child Snapshots. An older Client ignores both the unknown update and the fields.
+/// The same release must cover `SessionField::Continuation` and the Session's `continuation`
+/// field: an older Client ignores both, but an older Miso cannot open a log that holds the event.
 /// It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
 pub(crate) const MIN_SUPPORTED: &str = "0.1.0";
 

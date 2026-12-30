@@ -13,6 +13,7 @@ pub use plan_review::{PlanDecision, PlanReview};
 mod assistant_deciders;
 mod assistant_turn;
 mod context_breakdown;
+mod continuation;
 mod decider;
 mod delegated_message;
 mod delegation;
@@ -38,6 +39,7 @@ mod user_turn;
 
 pub use active_plan::ActivePlan;
 pub use context_breakdown::{ContextBreakdown, ContextItem, ContextKind, MessageKind};
+pub use continuation::Continuation;
 pub use delegated_message::{DelegatedMessageStatus, DelegatedMessageTurn, MessageContent};
 pub use delegation::SessionKind;
 pub use delegation::{
@@ -104,6 +106,8 @@ pub struct Session {
     #[serde(skip_serializing_if = "SessionUsage::is_empty")]
     usage: SessionUsage,
     turns: imbl::Vector<Arc<Turn>>,
+    #[serde(skip_serializing_if = "Continuation::is_default")]
+    continuation: Continuation,
     #[serde(flatten)]
     intake: UserTurnIntake,
     #[serde(skip)]
@@ -123,6 +127,7 @@ impl Same for Session {
             todos,
             usage,
             turns,
+            continuation,
             intake,
             settings:
                 CallSettings {
@@ -138,6 +143,7 @@ impl Same for Session {
             todos: other_todos,
             usage: other_usage,
             turns: other_turns,
+            continuation: other_continuation,
             intake: other_intake,
             settings:
                 CallSettings {
@@ -154,6 +160,7 @@ impl Same for Session {
             && same_vec(todos, other_todos)
             && usage == other_usage
             && same_vec_by(turns, other_turns, |a, b| a.same(b))
+            && continuation == other_continuation
             && intake.same(other_intake)
             && live.same(other_live)
     }
@@ -248,6 +255,7 @@ impl Default for Session {
             active_plan: None,
             todos: imbl::Vector::new(),
             usage: SessionUsage::default(),
+            continuation: Continuation::default(),
             settings: CallSettings::default(),
             intake: UserTurnIntake::default(),
             live: LiveState::default(),

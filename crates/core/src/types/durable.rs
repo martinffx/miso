@@ -4,9 +4,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::{
-    AssistantTurn, CallSettings, Item, LiveState, RestoredUserTurn, Session, SessionKind,
-    SessionUsage, SessionValidationError, ToolItemOrigin, Turn, TurnStatus, UserTurnIntake,
-    UserTurnStatus, is_user_context_result,
+    AssistantTurn, CallSettings, Continuation, Item, LiveState, RestoredUserTurn, Session,
+    SessionKind, SessionUsage, SessionValidationError, ToolItemOrigin, Turn, TurnStatus,
+    UserTurnIntake, UserTurnStatus, is_user_context_result,
 };
 
 /// The input struct for a stored `Session`: mirrors its persisted shape
@@ -27,6 +27,8 @@ pub struct RawSession {
     usage: SessionUsage,
     turns: imbl::Vector<Arc<Turn>>,
     #[serde(default)]
+    continuation: Continuation,
+    #[serde(default)]
     pending_restorations: imbl::Vector<RestoredUserTurn>,
 }
 
@@ -41,6 +43,7 @@ impl TryFrom<RawSession> for Session {
             todos,
             usage,
             turns,
+            continuation,
             pending_restorations,
         } = raw;
         let session = Session {
@@ -50,6 +53,7 @@ impl TryFrom<RawSession> for Session {
             todos,
             usage,
             turns,
+            continuation,
             intake: UserTurnIntake::restored(pending_restorations),
             settings: CallSettings::default(),
             live: LiveState::default(),
@@ -69,6 +73,7 @@ struct DurableParts<'a> {
     usage: &'a SessionUsage,
     turns: &'a imbl::Vector<Arc<Turn>>,
     streaming: Option<(usize, &'a AssistantTurn)>,
+    continuation: Continuation,
 }
 
 impl Session {
@@ -114,6 +119,7 @@ impl Session {
             todos: parts.todos.clone(),
             usage: parts.usage.clone(),
             turns,
+            continuation: parts.continuation,
             intake: self.intake.clone(),
             settings: self.settings.clone(),
             live: LiveState::default(),
@@ -130,6 +136,7 @@ impl Session {
             todos,
             usage,
             turns,
+            continuation,
             intake: _,
             settings: _,
             live: _,
@@ -147,6 +154,7 @@ impl Session {
             usage,
             turns,
             streaming,
+            continuation: *continuation,
         }
     }
 
