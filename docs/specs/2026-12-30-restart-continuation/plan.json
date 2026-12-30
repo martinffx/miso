@@ -1,0 +1,583 @@
+{
+  "feature": "restart-continuation",
+  "spec": "docs/specs/2026-12-30-restart-continuation/design.md",
+  "goal": "After any Daemon stop, roots and Subagents continue their cut-off work, with or without a Client, without blindly repeating effects, reviving cancelled work or looping on a crash.",
+  "preserved_behavior": [
+    "Cancel, /clear, steering, Send Now and provider failures leave the same Session as today",
+    "Approval authority is never restored; environment values are never stored or logged",
+    "A log write failure never stops a Session, except that a tool whose start cannot be saved does not run",
+    "miso -p hosting its own Server writes no markers and wakes nothing",
+    "Logs from before this change are never woken; opening one that still holds a cut-off turn continues it",
+    "An ordinary idle resume uses the Saved Default Mode, and its waiting Delegated Results wait for the next call"
+  ],
+  "delivery": [
+    {
+      "branch": "feat/restart-continuation",
+      "base": "main",
+      "tasks": ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9"]
+    },
+    {
+      "branch": "feat/restart-continuation-subagents",
+      "base": "feat/restart-continuation",
+      "tasks": ["T10", "T11"]
+    },
+    {
+      "branch": "feat/restart-continuation-wake",
+      "base": "feat/restart-continuation-subagents",
+      "tasks": ["T12", "T13", "T14", "T15", "T16"]
+    }
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Decide what continues",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Record whether work may continue",
+          "depends_on": [],
+          "inputs": [
+            "design.md, Data Model",
+            "Approved deviation from design.md: only a Finalized Assistant Turn or a new User Turn is progress; a finished tool call is not, because a tool that kills the Daemon could otherwise loop forever",
+            "The SessionField fold in event.rs and RawSession in durable.rs"
+          ],
+          "description": "Add Continuation (Allowed { cut_offs } or Stopped) to the Session and as SessionField::Continuation. Absent reads as Allowed with 0 cut-offs. The fold resets the count when an Assistant Turn is Finalized, a new User Turn is created or an Assignment opens. It clears Stopped when a User Turn is selected for a call. Resending a recovered turn does not reset the count. List the field in the MIN_SUPPORTED note (bd miso-f39).",
+          "files": {
+            "reuse": ["crates/core/src/types/decider.rs"],
+            "create": ["crates/core/src/types/continuation.rs", "crates/core/src/types/tests/continuation.rs"],
+            "modify": ["crates/core/src/types.rs", "crates/core/src/types/event.rs", "crates/core/src/types/durable.rs", "crates/core/src/types/tests.rs", "crates/daemon/client/src/protocol.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Continuation",
+              "requirement": "US-4 and US-6: tell stopped work from cut-off work and count cut-offs, with no way to be both",
+              "consumers": ["recovery rules", "Agent loop stop path", "Activity Row"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/core/src/types/event.rs",
+              "gains": "One Session field and its fold",
+              "why_here": "Every logged Session field is declared and folded there; the rules themselves live in continuation.rs"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "A log without the field reads as Allowed with 0 cut-offs",
+              "A Finalized turn, a new User Turn and an opened Assignment each reset the count",
+              "A settled tool call and a resent User Turn do not reset the count",
+              "Selecting a User Turn clears Stopped",
+              "Replaying the log equals the live Session, and Same sees a change"
+            ],
+            "acceptance": ["miso-core tests pass", "event.rs stays under 1000 lines", "The protocol note lists SessionField::Continuation"]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Decide how a cut-off Session recovers and whether it should wake",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md, the 'State in the log' and 'Stopped or restarted' tables",
+            "Approved deviations: the fifth cut-off leaves the Session Stopped; results whose answer was cut off are sent again; an idle main with a running Subagent has work to wake"
+          ],
+          "description": "Pure rules covering every table row. Resend a sent but unanswered User Turn and return the Accepted results sent with it to Pending. Keep settled results; cancel calls of a Streaming turn that never started. read and skill Running return to Pending; any other Running call becomes Interrupted. Pending, AwaitingApproval, Reviewing and Approved return to Pending with approval dropped. Asked questions and plan reviews stay open. A parked turn (every open call AwaitingApproval or asked) adds no cut-off. Stopped finishes as UserStop. The fifth cut-off ends the turn Interrupted (Restart), or logs an empty Assistant Turn ended that way, and leaves Stopped. Also add a query, over a root and its children, for whether there is work to wake: a cut-off turn or call, a Ready User Turn, a fresh Assignment, or an unsettled child that is not parked; Stopped and parked Sessions have none. Not wired in yet, so users see no change.",
+          "files": {
+            "reuse": ["crates/core/src/types/executing.rs", "crates/core/src/types/assistant_deciders.rs", "crates/core/src/types/session_deciders.rs"],
+            "create": [],
+            "modify": ["crates/core/src/types/continuation.rs", "crates/core/src/types/recovery_deciders.rs", "crates/core/src/types/tool_lifecycle.rs", "crates/core/src/types/tests/continuation.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Work-to-wake query",
+              "requirement": "US-2 and US-5: wake exactly the Sessions with unfinished work",
+              "consumers": ["The Daemon's resume pass (T14)"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/core/src/types/tool_lifecycle.rs",
+              "gains": "One transition back to Pending that drops approval",
+              "why_here": "It owns which tool lifecycle changes are legal"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "One test per row of both design tables",
+              "Repeated recovery of a parked turn adds no cut-off",
+              "The fifth cut-off ends the turn, with and without an answer begun",
+              "One test per wake case, including idle root with an unsettled child, queued follow-up, Stopped and parked",
+              "An ordinary idle Session yields no events"
+            ],
+            "acceptance": ["Rules are pure: Session in, events out", "read and skill are the only rerunnable tools, named in one place"]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Tell the model about interrupted calls in a continuing turn",
+          "depends_on": ["T1"],
+          "inputs": ["design.md, API Design, the exact model text", "prompt_tool_item_call_and_result in projection.rs", "ADR-0019: the Claude Process is compared with the whole projection"],
+          "description": "In a turn that is not Interrupted, an Interrupted call projects as a call and its output with the design's text. Turns the user stopped project as today.",
+          "files": {
+            "reuse": ["crates/core/src/types/tool_item.rs"],
+            "create": [],
+            "modify": ["crates/core/src/projection.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/core/src/projection.rs",
+              "gains": "Projection of an interrupted call in a continuing turn",
+              "why_here": "It is the only place that turns a Session into model input"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "The interrupted call and its text appear in a continuing turn",
+              "A user-stopped turn projects as before",
+              "The Responses and Chat request builders carry the output",
+              "The Claude history replays the same projection consistently"
+            ],
+            "acceptance": ["No provider crate gains a restart rule"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Make starts and stops true in the log",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Save a start before the tool runs",
+          "depends_on": ["T1"],
+          "inputs": ["The Started arm of Work::reduce", "FlushHandle in live_session.rs", "Existing inline flush waits in root_subagents.rs and child_run.rs"],
+          "description": "For a call that would not rerun, await the existing flush inline between marking it Running and acknowledging it to the scheduler. Do not move the wait off the loop: a Cancel in that window would settle a Running call as Cancelled, which the decider refuses, and end the loop. read and skill do not wait. If the write fails, the tool never runs and the call fails with the write error. Measure the cost of the wait and record it in the PR.",
+          "files": {
+            "reuse": ["crates/agent/session/src/live_session.rs", "crates/agent/tools/src/tool/scheduler.rs"],
+            "create": ["crates/agent/loop/src/agent_loop/tests/durable_start.rs"],
+            "modify": ["crates/agent/loop/src/agent_loop/work.rs", "crates/agent/loop/src/agent_loop/tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/agent/loop/src/agent_loop/work.rs",
+              "gains": "One awaited write before acknowledging a start",
+              "why_here": "It alone reduces scheduler events"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "With the log writer paused, a fake non-rerunnable tool has not run",
+              "An injected write failure fails the call with the write error and the loop goes on",
+              "read starts without waiting for the writer"
+            ],
+            "acceptance": ["work.rs stays under 1000 lines", "The measured cost is recorded in the PR"]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Log a stop before anything ends",
+          "depends_on": ["T1"],
+          "inputs": ["design.md, 'Stopped or restarted'", "begin_request and commit hold a request's events until finish_request", "route_command cancels children before cancel() runs"],
+          "description": "Cancel and /clear's Shutdown log Stopped first, outside the open request's held events, and wait for the write before ending tools or cancelling children. This includes an idle root whose Subagent is running. A failed write does not block the stop. A Session with nothing running logs nothing.",
+          "files": {
+            "reuse": ["crates/core/src/types/continuation.rs"],
+            "create": ["crates/agent/loop/src/agent_loop/tests/durable_stop.rs"],
+            "modify": ["crates/agent/loop/src/agent_loop/command.rs", "crates/agent/loop/src/agent_loop/work.rs", "crates/agent/loop/src/agent_loop/root_subagents.rs", "crates/agent/loop/src/agent_loop/tests.rs", "crates/agent/session/src/live_session.rs", "crates/agent/session/src/live_session/requests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/agent/session/src/live_session.rs",
+              "gains": "One commit that bypasses the held request batch",
+              "why_here": "Only the Live Session orders log writes"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "A log copied while a cancelled tool is still draining holds Stopped, and T2's rules finish it as UserStop",
+              "An idle root with a running Subagent logs Stopped before the child is cancelled",
+              "The reply to the Cancel request is unchanged",
+              "A failed write does not block the stop",
+              "Cancelling an idle Session logs nothing"
+            ],
+            "acceptance": ["live_session.rs and work.rs stay under 1000 lines"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "A cut-off root continues",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Continue the turn and admit its calls again",
+          "depends_on": ["T2", "T3", "T4"],
+          "inputs": ["start_stored and recover_startup_session in live_session.rs", "prepare_activated_session in submission.rs", "ToolCallAssembly's registry lookup and argument checks", "The root's wake signal in root_subagents.rs"],
+          "description": "start_stored applies T2's rules in place of recover_open_tool_response_turns. At activation the loop opens its start latch for a ready continuation or resent results, and sends Pending calls through the registry, scheduler and gate. Plan calls go back through plan, invalid ones settle Failed, subagent calls keep their call ids, and the turn's call limit still counts earlier calls. Stopped holds back queued turns at activation only, not in resync, so a new message still starts. When a continued turn ends and a result is waiting, the root's wake signal is raised. Subagents keep today's recovery until T10.",
+          "files": {
+            "reuse": ["crates/core/src/types/continuation.rs", "crates/agent/loop/src/agent_loop/plan.rs", "crates/agent/tools/src/tool/scheduler.rs"],
+            "create": ["crates/agent/loop/src/agent_loop/resume.rs", "crates/agent/loop/src/agent_loop/tests/resume.rs"],
+            "modify": ["crates/agent/session/src/live_session.rs", "crates/agent/loop/src/agent_loop.rs", "crates/agent/loop/src/agent_loop/submission.rs", "crates/agent/loop/src/agent_loop/tool_call_assembly.rs", "crates/agent/loop/src/agent_loop/work.rs", "crates/agent/loop/src/agent_loop/root_subagents.rs", "crates/agent/loop/src/agent_loop/tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Readmission (resume.rs)",
+              "requirement": "US-1, US-3 and US-4: reopened calls run again only through the gate",
+              "consumers": ["The root loop", "The Subagent loop (T10)"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/agent/loop/src/agent_loop/work.rs",
+              "gains": "Opening the start latch for recovered work at activation",
+              "why_here": "It owns the latch; the logic stays in resume.rs"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "With a fake Provider, Sessions cut off mid-answer, mid-read, mid-shell and awaiting approval each continue",
+              "The shell call does not rerun and the model is told; the read does rerun",
+              "An approved call whose rule is gone prompts again",
+              "Resent and waiting Delegated Results reach the model exactly once",
+              "Stopped holds a queued turn, and a new message still starts"
+            ],
+            "acceptance": ["Existing tests that expected Interrupted now state the new behaviour", "No file exceeds 1000 lines"]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Continue in the same Mode",
+          "depends_on": ["T6"],
+          "inputs": ["Approved deviation: the design did not cover Mode, which is live only", "ActiveChoice::set_mode and the initial Mode in root.rs"],
+          "description": "Log the Mode when it is set and when a Provider Call starts in one the log does not hold, for roots and Subagents. A root starts in it only when recovery leaves work to continue or a question or plan review open. If that Mode no longer exists, the turn ends Interrupted and the root opens in the Saved Default with an error.",
+          "files": {
+            "reuse": ["crates/core/src/types/continuation.rs"],
+            "create": [],
+            "modify": ["crates/core/src/types/event.rs", "crates/core/src/types.rs", "crates/core/src/types/durable.rs", "crates/agent/loop/src/agent_loop/active_choice.rs", "crates/agent/loop/src/agent_loop/provider_call.rs", "crates/agent/loop/src/root.rs", "crates/agent/loop/src/agent_loop/tests/resume.rs", "crates/daemon/client/src/protocol.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "SessionField::Mode",
+              "requirement": "US-1 and US-4: work cut off in Plan Mode must not gain write tools",
+              "consumers": ["Root start", "Subagent reopening (T10)"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/core/src/types/event.rs",
+              "gains": "One Session field and its fold",
+              "why_here": "Every logged Session field is declared and folded there"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "A turn cut off in Plan Mode with a Code default cannot write",
+              "A switch to Plan Mode during a shell call survives the cut-off",
+              "An idle resume uses the Saved Default",
+              "A Session whose logged Mode was removed still opens, with an error"
+            ],
+            "acceptance": ["event.rs stays under 1000 lines", "The protocol note lists SessionField::Mode"]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Leave a parked turn open on an unattended close",
+          "depends_on": ["T6"],
+          "inputs": ["design.md, the unattended close row", "RootClose::ready, and the shared StopPoint::Shutdown in agent_loop.rs"],
+          "description": "RootClose closes a root that waits only on an approval or question without interrupting its turn. Command::Shutdown still stops it. Reopening asks again and spends no cut-off.",
+          "files": {
+            "reuse": ["crates/core/src/types/executing.rs"],
+            "create": [],
+            "modify": ["crates/agent/loop/src/agent_loop.rs", "crates/agent/loop/src/agent_loop/work.rs", "crates/agent/loop/src/agent_loop/root_close.rs", "crates/agent/loop/src/agent_loop/tests/resume.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/agent/loop/src/agent_loop/work.rs",
+              "gains": "A close that leaves a parked turn open",
+              "why_here": "It owns how each kind of stop settles the turn"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Close and reopen six times, then answer, and the turn goes on",
+              "The same holds for a question and a plan review",
+              "/clear still ends a parked turn"
+            ],
+            "acceptance": ["work.rs and agent_loop.rs stay under 1000 lines"]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "End shell commands when the Daemon stops",
+          "depends_on": [],
+          "inputs": ["GroupGuard, GROUPS and the kill-then-reap order documented in process_group.rs", "The signal path in src/main.rs", "hosted.rs ends its runtime before the sweep"],
+          "description": "Shell process groups register in the existing GROUPS sweep. Rename stop_all_servers to say it covers both. On a signal, end the runtime with a short grace before the sweep, so the old Daemon cannot log a killed shell as an ordinary result.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": ["crates/agent/tools/src/mcp/process_group.rs", "crates/agent/tools/src/tools/shell.rs", "crates/agent/tools/src/lib.rs", "src/main.rs", "crates/daemon/server/src/hosted.rs", "tests/daemon.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/agent/tools/src/mcp/process_group.rs",
+              "gains": "Shell process groups alongside MCP servers",
+              "why_here": "It already owns the exit sweep, and both need the same one"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "SIGTERM to a test Daemon ends a running sleep and its child",
+              "After that stop the log still shows the call Running",
+              "A finished command's group is not signalled"
+            ],
+            "acceptance": ["MCP servers still end on every handled exit", "shell.rs stays under 1000 lines"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Subagents continue",
+      "tasks": [
+        {
+          "id": "T10",
+          "name": "Reopen a Subagent on its open Assignment",
+          "depends_on": ["T5", "T6", "T7", "T8"],
+          "inputs": ["recover_children_in and reopen_child in live_session/children.rs", "restart in subagents/launch.rs and Restart in delivery.rs", "runnable_assignment in child_run.rs", "The coordinator needs a LaunchContext before it can resolve a definition"],
+          "description": "Recovery applies T2's rules to each unsettled child instead of settling it. The coordinator starts it on the same Assignment, with its stored model and logged Mode, through resolve_definition. The root gives the coordinator its launch context at activation. If the log, definition, Mode or provider is unavailable, the child settles Interrupted and main is woken. Unsettled children of a Stopped root settle Cancelled. Continuing children may exceed a lowered limit; new ones wait. Delete recover_open_tool_response_turns if nothing uses it.",
+          "files": {
+            "reuse": ["crates/agent/loop/src/agent_loop/resume.rs", "crates/agent/loop/src/child_settings.rs", "crates/agent/loop/src/subagents/state.rs"],
+            "create": ["crates/agent/loop/src/subagents/resume_tests.rs"],
+            "modify": ["crates/agent/session/src/live_session/children.rs", "crates/agent/loop/src/subagents.rs", "crates/agent/loop/src/subagents/launch.rs", "crates/agent/loop/src/subagents/delivery.rs", "crates/agent/loop/src/agent_loop/child_run.rs", "crates/agent/loop/src/agent_loop/root_subagents.rs", "crates/core/src/types/recovery_deciders.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/agent/loop/src/subagents/launch.rs",
+              "gains": "Starting a loop on an Assignment that is already open",
+              "why_here": "It owns starting and restarting a Subagent"
+            },
+            {
+              "module": "crates/agent/loop/src/agent_loop/child_run.rs",
+              "gains": "Accepting a continuing open Assignment as runnable",
+              "why_here": "It owns which Assignments a child loop may run"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Root and child both cut off: both continue, with exactly one Delegated Result",
+              "A missing definition settles the child Interrupted and main goes on, also when main was idle",
+              "A continuing child holds an idle root live",
+              "A Plan Mode child stays in Plan Mode under a Code default",
+              "Unsettled children of a Stopped root settle Cancelled"
+            ],
+            "acceptance": ["The Assignment number does not change across a restart", "No file exceeds 1000 lines"]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Stop or park Subagents with their root",
+          "depends_on": ["T5", "T8", "T10"],
+          "inputs": ["design.md: a stop of main covers its running Subagents, each in its own log; an unattended close leaves parked Subagents open", "ChildRun::finish settles the delegation on every exit today"],
+          "description": "Each running child logs its own Stopped before ending. A message to a child clears Stopped on its root. An unattended close leaves parked children's turns open and their Assignments unsettled.",
+          "files": {
+            "reuse": ["crates/core/src/types/continuation.rs", "crates/agent/loop/src/agent_loop/root_close.rs"],
+            "create": [],
+            "modify": ["crates/agent/loop/src/subagents.rs", "crates/agent/loop/src/subagents/resume_tests.rs", "crates/agent/session/src/live_session/children.rs", "crates/agent/loop/src/agent_loop/child_run.rs", "crates/agent/loop/src/agent_loop/root_subagents.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/agent/loop/src/agent_loop/child_run.rs",
+              "gains": "An exit that leaves a parked Assignment open",
+              "why_here": "It owns how a child's run ends"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "A crash mid-Cancel continues neither root nor child, also when the root was idle",
+              "A child messaged after a Cancel continues after a crash",
+              "A child parked on an approval survives close and reopen, and its answer reaches it"
+            ],
+            "acceptance": ["Existing Cancel, /clear and drain tests pass unchanged"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Wake with no Client",
+      "tasks": [
+        {
+          "id": "T12",
+          "name": "Read a login shell environment",
+          "depends_on": [],
+          "inputs": ["design.md, API Design, Login shell", "ClientEnv::from_vars in project.rs"],
+          "description": "Run the login shell as the design says: $SHELL -l -i -c, then -l -c, 5 seconds in total, no terminal, a minimal starting environment, changing into the Launch Directory inside the shell, with NUL-separated variables over a private pipe. Kill the whole process group on timeout. Errors never quote output or values.",
+          "files": {
+            "reuse": ["crates/core/src/project.rs"],
+            "create": ["crates/daemon/server/src/login_env.rs"],
+            "modify": ["crates/daemon/server/src/lib.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Login environment reader",
+              "requirement": "US-2: tools need an environment when no Client brings one",
+              "consumers": ["The resume pass (T14)"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "With fake shells: noisy startup files, a newline in a value, a failing -i that falls back, a hang, and a leftover background child",
+              "Two slow attempts together end within 5 seconds",
+              "Errors contain no variable values"
+            ],
+            "acceptance": ["bash and zsh with direnv or mise checked by hand, and the result recorded in the PR"]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Mark live roots",
+          "depends_on": [],
+          "inputs": ["design.md, Data Model, Marker", "start_root and watch_root in sessions.rs", "registry(inputs) in process.rs is shared by the Daemon and the hosted Server"],
+          "description": "Write sessions-live/<session-id>.json beside the Session Store when a root goes live and remove it when the root closes, only in the Daemon's registry. A write failure warns and the Session runs on.",
+          "files": {
+            "reuse": ["crates/core/src/fs_private.rs"],
+            "create": ["crates/daemon/server/src/sessions/resume.rs", "crates/daemon/server/src/sessions/resume_tests.rs"],
+            "modify": ["crates/daemon/server/src/sessions.rs", "crates/daemon/server/src/process.rs"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Live root marker",
+              "requirement": "US-2: find the Sessions to wake without probing every log",
+              "consumers": ["The resume pass (T14)"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/daemon/server/src/sessions.rs",
+              "gains": "Two calls into resume.rs",
+              "why_here": "It alone knows when a root starts and closes"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "The marker is 0600 in a 0700 folder and holds only the two paths",
+              "It is removed on close and survives a hard stop",
+              "An unwritable folder warns and the Session still runs",
+              "A hosted Server writes none"
+            ],
+            "acceptance": ["sessions.rs stays under 1000 lines"]
+          }
+        },
+        {
+          "id": "T14",
+          "name": "Resume cut-off Sessions at start",
+          "depends_on": ["T2", "T10", "T12", "T13"],
+          "inputs": ["design.md, Architecture steps 2 to 5 and the failure table", "Approved deviation: the wake check covers main and its children", "The idle exit in process.rs"],
+          "description": "After binding, read markers in the background, 4 at a time. T2's wake query over main and its children decides; a Session with no work to wake loses its marker. Others get a login environment and open through SessionRegistry as a Client would, joining a root a Client opened first. The Daemon's own seat is dropped once the root is live. Follow the design's failure table. The Daemon does not idle out during the pass.",
+          "files": {
+            "reuse": ["crates/daemon/server/src/login_env.rs", "crates/agent/session/src/session_store/lookup.rs", "crates/daemon/server/src/test_support.rs"],
+            "create": ["tests/daemon/resume.rs"],
+            "modify": ["crates/daemon/server/src/sessions/resume.rs", "crates/daemon/server/src/sessions/resume_tests.rs", "crates/daemon/server/src/process.rs", "tests/daemon.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/daemon/server/src/process.rs",
+              "gains": "Starting the resume pass and holding off idle exit while it runs",
+              "why_here": "It alone knows when the socket is bound and when the Daemon may exit"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Six cut-off Sessions all continue, with at most 4 starting at once",
+              "An idle main with a running Subagent wakes, and a queued follow-up is sent",
+              "A Client opening one during the pass joins the same root",
+              "Idle, cancelled, given-up and parked Sessions are not woken",
+              "Each row of the design's failure table",
+              "End to end: a hard-killed Daemon's replacement continues the turn with no Client"
+            ],
+            "acceptance": ["A hosted Server runs no pass", "No environment value is logged"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Show and document it",
+      "tasks": [
+        {
+          "id": "T15",
+          "name": "Show a continued or given-up turn",
+          "depends_on": ["T1", "T2"],
+          "inputs": ["design.md, US-6 and US-7 texts", "activity_props in the views crate", ".agents/skills/miso-development/references/ui-components.md"],
+          "description": "The Activity Row shows 'Continued after a restart' while the count is above 0 and the turn is open, and 'Stopped after 5 restarts without progress.' when the Session is Stopped and its last turn was ended by Restart. Both are derived from the Session in O(1), never stored.",
+          "files": {
+            "reuse": ["crates/core/src/types/continuation.rs"],
+            "create": [],
+            "modify": ["crates/ui/views/src/activity.rs", "crates/ui/components/src/activity.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/ui/components/src/activity.rs",
+              "gains": "Two restart texts",
+              "why_here": "It owns the one line that says what the turn is doing or why it stopped"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Frames show each text at normal and narrow widths, for main and a viewed Subagent",
+              "The label goes when the turn ends",
+              "A waiting prompt still wins the row"
+            ],
+            "acceptance": ["Selectors stay O(1)", "No new UI state is stored"]
+          }
+        },
+        {
+          "id": "T16",
+          "name": "Amend the decisions and docs",
+          "depends_on": ["T11", "T14", "T15"],
+          "inputs": ["design.md, 'Decisions to amend during implementation'", "The approved deviations in this plan"],
+          "description": "Amend ADR-0011, ADR-0015 and ADR-0020, the recovery and Client Environment entries in both CONTEXT.md files, and the restart text in usage.md. Define the Continuation and marker terms once, in the CONTEXT.md that owns each, without implementation detail.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": ["docs/adr/0011-session-as-persistent-shared-state.md", "docs/adr/0015-agent-daemon-and-client-protocol.md", "docs/adr/0020-lasting-subagents.md", "CONTEXT.md", "crates/agent/CONTEXT.md", "docs/usage.md"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": ["make lint", "make test"],
+            "acceptance": [
+              "No text still says recovery never runs tools or that a restart ends an Assignment",
+              "The manual check passes: hard-kill a Daemon during a turn with a Subagent and a sleep, restart with no Client, attach, and see it continued; repeat with /restart, a pending approval, Plan Mode and a Cancel, which stays stopped"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
