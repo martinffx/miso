@@ -1,0 +1,787 @@
+{
+  "feature": "plan-mode",
+  "spec": "docs/specs/2026-12-30-plan-mode/design.md",
+  "goal": "Plan with targeted drafts, review the whole rendered plan fullscreen, and build from exactly what was approved.",
+  "preserved_behavior": [
+    "Only a decision on the published review_id approves a plan, and the file is reread before a build.",
+    "The first decision wins, and clean context moves only the approving terminal.",
+    "Plan files keep their private directory, 1 MiB limit and refusal of symlinks and hard links.",
+    "plan stays root-only and its calls stay ordered within a response.",
+    "v0.1.0 Session Logs load, and PlanReview keeps its stored form.",
+    "Other prompts keep PromptPanel, the 28-row cap and their keys.",
+    "miso -p and miso acp still cannot review a plan."
+  ],
+  "delivery": [
+    {
+      "branch": "feat/planning",
+      "base": "main",
+      "tasks": [
+        "T1",
+        "T2",
+        "T3",
+        "T4",
+        "T5",
+        "T6",
+        "T7",
+        "T8",
+        "T9",
+        "T10",
+        "T11",
+        "T12",
+        "T13",
+        "T14",
+        "T15"
+      ]
+    }
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Draft with targeted edits",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Edit part of a draft",
+          "depends_on": [],
+          "inputs": [
+            "Match rule in crates/agent/tools/src/tool/edit.rs",
+            "PlanFile containment and size rules",
+            "miso-session cannot import miso-tools"
+          ],
+          "description": "Move the match rule (exact, unique unless replace_all, checked result size) out of edit.rs into a pure function in miso-core, called by the edit tool and by PlanFile::edit. PlanFile::edit rereads through read, applies the rule and replaces through replace_private_file. Drop update's check on the existing file's size: with start gone, an oversized draft could otherwise never be replaced. The new text keeps the 1 MiB limit.",
+          "files": {
+            "reuse": [
+              "crates/core/src/fs_private.rs"
+            ],
+            "create": [
+              "crates/core/src/tool/text_edit.rs"
+            ],
+            "modify": [
+              "crates/core/src/tool.rs",
+              "crates/agent/tools/src/tool/edit.rs",
+              "crates/agent/session/src/plan_file.rs",
+              "crates/agent/session/src/plan_file/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Text edit rule",
+              "requirement": "US-2: replace exact, unique text unless replace_all",
+              "consumers": [
+                "edit tool",
+                "PlanFile::edit"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "PlanFile",
+              "gains": "A targeted edit",
+              "why_here": "It alone owns containment, limits and private replacement of drafts"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Missing, ambiguous and repeated matches",
+              "A result over 1 MiB is refused",
+              "Symlinks and hard links are refused",
+              "A failed edit leaves the file unchanged",
+              "An oversized draft can be replaced"
+            ],
+            "acceptance": [
+              "Existing edit tool tests pass unchanged",
+              "The match rule exists once"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Draft with one write and one edit action",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Tool API table and Consent section of design.md",
+            "next_plan ordering in tool_call_assembly.rs",
+            "The question tool is available in every Mode"
+          ],
+          "description": "PlanAction becomes Enter, Write{topic, markdown}, Edit{old_string, new_string, replace_all}, Read and RequestApproval. write replaces the active draft, or creates one when there is none or its file is missing. Return any other file error, such as a link; never work around it with a new file. Update the tool description, the error texts and the Code and Plan prompts: call enter when the user asked for a plan, otherwise ask with question first and enter only on yes.",
+          "files": {
+            "reuse": [
+              "crates/agent/loop/src/agent_loop/tool_call_assembly.rs",
+              "crates/agent/tools/src/tools/question.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/agent/tools/src/plan.rs",
+              "crates/agent/loop/src/agent_loop/plan.rs",
+              "crates/core/src/prompts/code.md",
+              "crates/core/src/prompts/plan.md",
+              "crates/core/src/prompt.rs",
+              "crates/agent/loop/src/agent_loop/tests/integration/plan_review.rs",
+              "crates/agent/loop/src/agent_loop/tests/integration/plan_review/drafts.rs",
+              "crates/daemon/server/src/test_support.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Accepted and rejected arguments for each action",
+              "An edit then request_approval in one response reviews the edited text",
+              "The same file stays active after resume and after re-entering Plan Mode",
+              "A write after approval creates a new file and leaves the approved one unchanged",
+              "A linked active file is an error and creates nothing"
+            ],
+            "acceptance": [
+              "Children still cannot call plan",
+              "Errors keep their current codes and name the next step"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Show plan calls as quiet Transcript lines",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "US-2",
+            "write, edit, start and update return the draft path as their result"
+          ],
+          "description": "write and stored start show WritePlan(<file>), edit and stored update show UpdatePlan(<file>), read shows ReadPlan(<file>). The name comes from the result path, so a running or failed call shows no name. No plan call prints its input or the draft. A failure shows its error.",
+          "files": {
+            "reuse": [
+              "crates/ui/components/src/projection/render.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/ui/components/src/projection/tool_input.rs",
+              "crates/ui/components/src/projection/item.rs",
+              "crates/ui/components/src/projection/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Each action while streaming, completed and failed, in every verbosity",
+              "Stored start and update calls"
+            ],
+            "acceptance": [
+              "No plan text or JSON input appears on any plan tool line"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Decide and build",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Approve with a note, or revise",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "Session data and protocol section of design.md",
+            "FileDiff as the pattern for ToolOutput::ui",
+            "The loop rebuilds the decision from Command::BuildFresh"
+          ],
+          "description": "Add ApprovedPlan{path, markdown, note}, BuildContext{Keep, Clear} and PlanDecision{Approve{context, note}, Revise, Refresh, Dismiss} to miso-core. Move ApprovedPlan out of plan/build.rs; it owns the instruction text: the current sentence, the Markdown, then the note under its own heading. A kept context settles the tool with the instruction as text and ApprovedPlan as display data. Command::BuildFresh carries the note, which would otherwise be lost. When the file changed under an approval, publish the new review and fail the request with 'The plan changed on disk. Read it again before deciding.' Revise carries the feedback and tells the model to read the draft first. Until T5, Refresh is refused cleanly. Map today's View to the new variants. Extend the MIN_SUPPORTED comment with these types; the release raises the value.",
+          "files": {
+            "reuse": [
+              "crates/core/src/tool/file_diff.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/core/src/types/plan_review.rs",
+              "crates/core/src/types.rs",
+              "crates/agent/loop/src/agent_loop/plan/build.rs",
+              "crates/agent/loop/src/agent_loop/plan/review.rs",
+              "crates/agent/loop/src/command.rs",
+              "crates/agent/loop/src/agent_loop/command.rs",
+              "crates/agent/loop/src/agent_loop/tests/integration/plan_review.rs",
+              "crates/agent/loop/src/agent_loop/tests/integration/plan_review/startup.rs",
+              "crates/daemon/server/src/server/plan_handoff.rs",
+              "crates/daemon/server/src/server.rs",
+              "crates/daemon/server/src/server/tests/plan_handoff.rs",
+              "crates/daemon/client/src/protocol.rs",
+              "crates/daemon/client/src/protocol/tests.rs",
+              "crates/ui/views/src/plan_review.rs",
+              "crates/ui/views/src/plan_review/tests.rs",
+              "crates/ui/app/src/realm/steps/apply_tests/plan_retry.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ApprovedPlan",
+              "requirement": "US-6: one approved text for the model and the Transcript",
+              "consumers": [
+                "Kept-context tool result",
+                "Clean-context first message"
+              ]
+            },
+            {
+              "name": "BuildContext",
+              "requirement": "US-3: two ways to approve",
+              "consumers": [
+                "PlanDecision::Approve"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "PlanDecision and ApprovedPlan serde round trips",
+              "The note reaches the model after the plan in both contexts and never the file",
+              "A file changed under approval builds nothing and gives the reason",
+              "A blank Revise is refused",
+              "Chat, Yolo Mode and Auto Approval cannot approve"
+            ],
+            "acceptance": [
+              "PlanReview keeps its stored form",
+              "The workspace compiles with the old View layout"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Refresh a review",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "External editor section of design.md",
+            "snapshot in plan/review.rs"
+          ],
+          "description": "Refresh rereads the file and always publishes a new review_id, even for the same text. If the reread fails, fail the request with the reason and keep the review open.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "crates/agent/loop/src/agent_loop/plan/review.rs",
+              "crates/agent/loop/src/agent_loop/tests/integration/plan_review.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Same text, changed text, missing file and a stale review_id"
+            ],
+            "acceptance": [
+              "Refresh never settles the tool call"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Build in a clean context with the planning Session's settings",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "US-6 and the Handoff rule in design.md",
+            "UserItem::piped as the pattern for optional stored data",
+            "Command must stay within 128 bytes"
+          ],
+          "description": "Replace the String in BuildFresh and StartPlan with a boxed BuildStart{plan, yolo, auto_approval}, read from the planning Session at approval. The new Session applies both values, on or off, before its first call and saves nothing. Unavailable Auto Approval stays off and reports why without rejecting the start: today's set_auto_approval records a rejection, which would fail the handoff, so share its availability check between both callers. UserMessage and UserItem gain an optional ApprovedPlan that defaults to none and is skipped in UserMessage's wire form. A turn holding an ApprovedPlan is never restored to the Composer: a cancel before the first model event keeps it in the Session as Recorded, as for shell turns.",
+          "files": {
+            "reuse": [
+              "crates/agent/loop/src/agent_loop/rule_changes.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/agent/loop/src/command.rs",
+              "crates/agent/loop/src/agent_loop/command.rs",
+              "crates/agent/loop/src/agent_loop/review_outcomes.rs",
+              "crates/agent/loop/src/agent_loop/child_run.rs",
+              "crates/agent/loop/src/agent_loop/plan/build.rs",
+              "crates/agent/loop/src/agent_loop/plan/review.rs",
+              "crates/core/src/types/user_turn.rs",
+              "crates/core/src/types/user_turn/shell.rs",
+              "crates/core/src/types/recovery_deciders.rs",
+              "crates/daemon/server/src/server/plan_handoff.rs",
+              "crates/daemon/server/src/server/tests/plan_handoff.rs",
+              "crates/agent/loop/src/agent_loop/tests/integration/plan_review/startup.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "BuildStart",
+              "requirement": "US-6: hand over the plan with two settings",
+              "consumers": [
+                "Command::BuildFresh",
+                "Command::StartPlan"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "recovery_deciders.rs",
+              "gains": "Keeps turns that hold an approved plan",
+              "why_here": "It decides what a cancel restores"
+            },
+            {
+              "module": "UserItem",
+              "gains": "An optional ApprovedPlan",
+              "why_here": "The first message must show the plan after resume"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "With two Clients only the approving one moves",
+              "Yolo and Auto Approval carry both on and off",
+              "Unavailable Auto Approval stays off, says why and the build starts",
+              "A failed start keeps the review and draft",
+              "Logs without the new field load",
+              "Esc before the first event, then a follow-up that still carries the plan",
+              "The Command size test"
+            ],
+            "acceptance": [
+              "miso.toml is unchanged",
+              "agent_loop.rs and types/event.rs do not grow"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Render Markdown that hides nothing",
+          "depends_on": [],
+          "inputs": [
+            "draw_on in markdown/streaming.rs",
+            "The model receives the raw Markdown, so the user must see all of it"
+          ],
+          "description": "Expose a public function that turns Markdown, a theme and a width into wrapped rows over draw_on, and the same mode as logical lines for the Transcript. In this mode a block is drawn as its source when it holds anything the renderer drops: comments, fence info strings, image URLs, link titles, hidden link definitions, extra table cells or control characters written as entities. Control, zero-width and direction characters show as escapes.",
+          "files": {
+            "reuse": [
+              "crates/ui/components/src/projection/logical.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/ui/components/src/markdown.rs",
+              "crates/ui/components/src/lib.rs",
+              "crates/ui/components/src/markdown/writer.rs",
+              "crates/ui/components/src/markdown/inline.rs",
+              "crates/ui/components/src/markdown/streaming.rs",
+              "crates/ui/components/src/markdown/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Review rendering",
+              "requirement": "US-3: see everything that is approved",
+              "consumers": [
+                "PlanReviewView",
+                "Plan approved block"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Headings, tables, code and wrapping",
+              "A table test over every dropped case, including entity-encoded characters"
+            ],
+            "acceptance": [
+              "Ordinary answers render unchanged"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Keep the approved plan in the Transcript",
+          "depends_on": [
+            "T3",
+            "T6",
+            "T7"
+          ],
+          "inputs": [
+            "ApprovedPlan in ToolOutput::ui and in the first User Item"
+          ],
+          "description": "Draw one block for both sources: the title 'Plan approved', the plan in T7's mode, then the note. Show it in every verbosity and outside quiet Work Groups. Do not also show the instruction text.",
+          "files": {
+            "reuse": [
+              "crates/ui/components/src/markdown.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/ui/components/src/projection/block.rs",
+              "crates/ui/components/src/projection/item.rs",
+              "crates/ui/components/src/projection/render.rs",
+              "crates/ui/components/src/projection/commit.rs",
+              "crates/ui/components/src/projection/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Both sources, with and without a note, in every verbosity"
+            ],
+            "acceptance": [
+              "A clean-context Session opens with the block"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Review the whole plan",
+      "tasks": [
+        {
+          "id": "T9",
+          "name": "Give a Plan Review the whole frame",
+          "depends_on": [],
+          "inputs": [
+            "prompt_fills_frame in screen.rs and its path in app.rs"
+          ],
+          "description": "A Plan Review takes the full frame over the root, a Viewed Subagent and the panels. Generalise the existing prompt_fills_frame path. The Transcript keeps its scroll position and the mouse reaches nothing under the review.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "crates/ui/store/src/screen.rs",
+              "crates/ui/app/src/realm/app.rs",
+              "crates/ui/app/src/realm/layout.rs",
+              "crates/ui/app/src/realm/layout/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Every base and short terminals",
+              "The Transcript position survives a review",
+              "Other prompts keep their bands and the 28-row cap"
+            ],
+            "acceptance": [
+              "No new Runtime field"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Read, scroll and decide in the review",
+          "depends_on": [
+            "T4",
+            "T5",
+            "T7",
+            "T9"
+          ],
+          "inputs": [
+            "Review View section of design.md",
+            "design/storybook/src/components/plan_review.tsx for layout only; its labels are out of date",
+            "HELD_KEY_DWELL in prompt.rs"
+          ],
+          "description": "Rewrite PlanReviewView without PromptPanel, laid out as design.md lists, with the choices Approve (preselected), Approve and clear context, and Revise. Hold scroll, highlight and typed text as local state. A new review of the same path keeps the typed text and highlight. The one-second dwell covers Enter, digits and Shift+Tab and restarts for each new review. Show the failure reason inside the View, on a replacement review too, because the Activity Row is hidden. Leave the ctrl+g hint to T13.",
+          "files": {
+            "reuse": [
+              "crates/ui/components/src/scroll_list.rs",
+              "crates/ui/views/src/text_editor.rs",
+              "crates/ui/components/src/memo.rs",
+              "crates/ui/views/src/prompt.rs"
+            ],
+            "create": [
+              "crates/ui/views/src/plan_review/render.rs"
+            ],
+            "modify": [
+              "crates/ui/views/src/plan_review.rs",
+              "crates/ui/views/src/plan_review/tests.rs",
+              "crates/ui/store/src/turn.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Scroll to the last line",
+              "Choices stay on screen in short and narrow frames and the plan keeps one row",
+              "Each key sends its decision",
+              "Empty Revise and empty Shift+Tab do nothing",
+              "Typed text survives a highlight move and a Refresh",
+              "A held key cannot approve",
+              "Esc dismisses",
+              "A failed handoff shows its reason and can be retried"
+            ],
+            "acceptance": [
+              "PromptPanel is unchanged",
+              "A key check covers keyboard-only use at narrow widths"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Mark what changed since the last review",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "Change marks section of design.md"
+          ],
+          "description": "Keep the path and text last drawn. For the same path with different text, render both and mark new or changed lines in the gutter, memoised by review and width. A review with unchanged text keeps the earlier baseline, so opening and closing the editor does not clear the marks. Keep the baseline after the review closes. Store nothing in the Session.",
+          "files": {
+            "reuse": [
+              "crates/ui/components/src/memo.rs"
+            ],
+            "create": [
+              "crates/ui/views/src/plan_review/marks.rs"
+            ],
+            "modify": [
+              "crates/ui/views/src/plan_review.rs",
+              "crates/ui/views/src/plan_review/render.rs",
+              "crates/ui/views/src/plan_review/tests.rs",
+              "crates/ui/views/Cargo.toml",
+              "Cargo.lock"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "First view, revision, another path, unchanged Refresh and resize",
+              "A removal under approval shows no mark but gives T4's reason"
+            ],
+            "acceptance": [
+              "similar is the version already in the workspace"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Edit in your editor",
+      "tasks": [
+        {
+          "id": "T12",
+          "name": "Hand the terminal over and take it back",
+          "depends_on": [],
+          "inputs": [
+            "RealmTerminal, the panic hook and restore_terminal_modes",
+            "tuirealm's pause does not wait for a read in progress"
+          ],
+          "description": "MisoTerminal gains suspend and resume. Suspended is a state that restore, the panic hook and hard_exit all honour, so the modes are given back once. Resume retakes every mode and forces a full redraw. An input gate around TerminalInput returns from pausing only once no read is in progress.",
+          "files": {
+            "reuse": [
+              "crates/ui/app/src/realm/terminal/screen_backend.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/ui/app/src/realm/terminal.rs",
+              "crates/ui/app/src/realm/terminal/fullscreen_tests.rs",
+              "crates/ui/app/src/realm/terminal/crash_tests.rs",
+              "crates/ui/app/src/realm/frame_clock.rs",
+              "crates/ui/app/src/realm/frame_clock/tests.rs",
+              "crates/ui/app/src/realm/crash.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Input gate",
+              "requirement": "US-4: the editor gets every key",
+              "consumers": [
+                "Runtime editor handover"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "MisoTerminal",
+              "gains": "Suspend and resume",
+              "why_here": "It alone knows which modes it took"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Suspend and resume replayed on a virtual screen",
+              "Panic, quit and signal while suspended",
+              "A paused source is never read"
+            ],
+            "acceptance": [
+              "The modes are never given back twice"
+            ]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Open the plan in the user's editor",
+          "depends_on": [
+            "T5",
+            "T10",
+            "T12"
+          ],
+          "inputs": [
+            "External editor and Several terminals sections of design.md",
+            "The UI has no SIGINT handler today"
+          ],
+          "description": "Add an editor module behind a trait with a real and a fake editor. Resolve $VISUAL, then $EDITOR, then vi, once, and publish the name as a UI Store fact for the footer hint. Run the editor through sh with the plan path as an argument, never spliced into the command. Ctrl+G puts the ReviewKey in the UI Store; the Runtime takes it and uses the published review's path. While it runs, drain Daemon updates and draw nothing. Keep the editor in Miso's process group so Ctrl-Z and fg act on both. For the wait only, give SIGINT and SIGQUIT a no-op handler and restore the old ones afterwards; SIG_IGN would be inherited. A quit signal ends the editor by its own pid. Exit 0 sends Refresh to the review shown on return when its path matches; any failure shows its reason in the review.",
+          "files": {
+            "reuse": [
+              "crates/ui/app/src/realm/clipboard.rs"
+            ],
+            "create": [
+              "crates/ui/app/src/realm/editor.rs",
+              "crates/ui/app/src/realm/editor/tests.rs"
+            ],
+            "modify": [
+              "crates/ui/app/src/realm.rs",
+              "crates/ui/app/Cargo.toml",
+              "Cargo.lock",
+              "crates/ui/app/src/realm/run.rs",
+              "crates/ui/app/src/realm/run/build.rs",
+              "crates/ui/store/src/ui.rs",
+              "crates/ui/views/src/plan_review.rs",
+              "crates/ui/views/src/plan_review/render.rs",
+              "crates/ui/views/src/plan_review/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "External editor",
+              "requirement": "US-4: edit the plan, with a fake for tests",
+              "consumers": [
+                "Runtime"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/ui/app/src/realm/run.rs",
+              "gains": "One call into the editor module",
+              "why_here": "It owns the terminal; the logic stays in editor.rs"
+            },
+            {
+              "module": "UiState",
+              "gains": "The pending editor request and editor name",
+              "why_here": "The View and the Runtime both need them"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Editor precedence, arguments such as code --wait, and paths with spaces and quotes",
+              "Start failure and non-zero exit show a reason and keep the review",
+              "SIGINT leaves Miso running",
+              "Review replaced or gone on return",
+              "Ctrl+G wins over a user binding"
+            ],
+            "acceptance": [
+              "No new UiMsg variant",
+              "No path comes from the model"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Enter planning and document",
+      "tasks": [
+        {
+          "id": "T14",
+          "name": "Enter Plan Mode with /plan",
+          "depends_on": [],
+          "inputs": [
+            "US-1",
+            "AgentStore::set_mode is session-only",
+            "is_session_wide routes text to a Viewed Subagent"
+          ],
+          "description": "Add /plan as a Client-only built-in, session-only like Shift+Tab. /plan <task> sends SetMode first, then the task to main, even while a Subagent is viewed, and settles the typed draft. Default key <leader>p.",
+          "files": {
+            "reuse": [
+              "crates/ui/store/src/agent.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/core/src/command/registry.rs",
+              "crates/core/src/keymap/action.rs",
+              "crates/ui/views/src/submit.rs",
+              "crates/ui/store/src/agent/submission.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Bare /plan sends only the Mode",
+              "/plan <task> sends the Mode, then the task",
+              "The draft settles",
+              "A Viewed Subagent does not receive the task"
+            ],
+            "acceptance": [
+              "miso.toml is unchanged",
+              "The registry and keymap tests cover the command"
+            ]
+          }
+        },
+        {
+          "id": "T15",
+          "name": "Document Plan Mode and run the full checks",
+          "depends_on": [
+            "T1",
+            "T2",
+            "T3",
+            "T4",
+            "T5",
+            "T6",
+            "T7",
+            "T8",
+            "T9",
+            "T10",
+            "T11",
+            "T12",
+            "T13",
+            "T14"
+          ],
+          "inputs": [
+            "Documentation and Verification sections of design.md"
+          ],
+          "description": "Amend ADR-0026 for the actions, fullscreen review, notes and Refresh, and ADR-0017 decision 4 for the carried Yolo setting. Update Plan Review and Active Plan in the agent glossary and Plan Review View in the UI glossary. Rewrite 'Review a plan' in the usage guide and add /plan and the editor.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "docs/adr/0026-plan-tool.md",
+              "docs/adr/0017-yolo-mode.md",
+              "crates/agent/CONTEXT.md",
+              "crates/ui/CONTEXT.md",
+              "docs/usage.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "make lint",
+              "make test"
+            ],
+            "acceptance": [
+              "By hand with nvim and code --wait: keys reach the editor, the screen returns intact and the shell works after quitting",
+              "By hand: Ctrl-C in the editor, and Ctrl-Z then fg",
+              "By hand: a clean-context build with Yolo on"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
