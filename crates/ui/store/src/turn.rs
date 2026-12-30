@@ -101,7 +101,7 @@ enum Notice {
     UntilSubmit(TurnSummary),
     /// Why a plan decision failed, and the `plan` call it was for.
     PlanReview {
-        request: Option<ItemId>,
+        request: ItemId,
         reason: String,
     },
 }
@@ -111,8 +111,6 @@ enum Notice {
 pub struct TurnState {
     pub turn_override: Option<TurnOverride>,
     notice: Option<Notice>,
-    /// The `plan` call the last plan decision was for.
-    review_request: Option<ItemId>,
     /// The Interrupted hold: the ordinal, among assistant turns, of the cancelled turn. Held
     /// until that turn settles; `None` when no interruption is being held, and for good once
     /// released.
@@ -142,10 +140,8 @@ pub enum TurnAction {
     Override(TurnOverride),
     /// An error or info notice to keep on show until the next submit, or none.
     Notice(Option<TurnSummary>),
-    /// A plan decision was sent for this `plan` call.
-    ReviewSent(ItemId),
-    /// A plan decision failed, for this reason.
-    ReviewFailed(String),
+    /// A plan decision for this `plan` call failed, for this reason.
+    ReviewFailed { request: ItemId, reason: String },
     /// A plan decision was accepted. There is one root review at a time, so this settles any
     /// review error.
     ReviewAccepted,
@@ -222,7 +218,7 @@ impl TurnState {
             Notice::PlanReview {
                 request: failed,
                 reason,
-            } => (*failed == Some(request)).then_some(reason),
+            } => (*failed == request).then_some(reason),
             Notice::UntilSubmit(_) => None,
         }
     }
@@ -231,9 +227,7 @@ impl TurnState {
         match action {
             TurnAction::Override(turn_override) => self.turn_override = Some(turn_override),
             TurnAction::Notice(notice) => self.notice = notice.map(Notice::UntilSubmit),
-            TurnAction::ReviewSent(request) => self.review_request = Some(request),
-            TurnAction::ReviewFailed(reason) => {
-                let request = self.review_request;
+            TurnAction::ReviewFailed { request, reason } => {
                 self.notice = Some(Notice::PlanReview { request, reason });
             }
             TurnAction::ReviewAccepted => {

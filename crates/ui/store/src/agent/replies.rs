@@ -34,7 +34,11 @@ enum Watched {
     Cancel,
     /// The reply to the decision on call `tool_item_id`.
     Decision(ItemId),
-    PlanReview(Uuid),
+    /// The reply to the decision on review `review_id`, asked by the `plan` call `request`.
+    PlanReview {
+        review_id: Uuid,
+        request: ItemId,
+    },
     /// The reply to the answer to a question.
     Answer(QuestionId),
     /// The reply to a `SetAutoApproval` request to the root.
@@ -53,7 +57,12 @@ pub enum PromptFailure {
     /// The answer to question `id` was not applied.
     Answer { id: QuestionId, reason: Rejection },
     /// A refused decision or failed handoff leaves this version available for another choice.
-    PlanReview { review_id: Uuid, reason: String },
+    PlanReview {
+        review_id: Uuid,
+        /// The `plan` call that asked: a failure's reason is shown for it alone.
+        request: ItemId,
+        reason: String,
+    },
 }
 
 /// What settled in one drain.
@@ -132,7 +141,7 @@ impl PendingReplies {
                                 });
                             }
                         }
-                        Watched::PlanReview(review_id) => {
+                        Watched::PlanReview { review_id, request } => {
                             let reason = match reply {
                                 Reply::Accepted { .. } => {
                                     settled.review_accepted = true;
@@ -142,9 +151,11 @@ impl PendingReplies {
                                 Reply::Failed { message } => Some(message),
                             };
                             if let Some(reason) = reason {
-                                settled
-                                    .prompt_failures
-                                    .push(PromptFailure::PlanReview { review_id, reason });
+                                settled.prompt_failures.push(PromptFailure::PlanReview {
+                                    review_id,
+                                    request,
+                                    reason,
+                                });
                             }
                         }
                         Watched::Answer(id) => {
@@ -202,7 +213,13 @@ impl AgentStore {
             Action::Cancel { .. } if to_root => Watched::Cancel,
             Action::ToolApproval { tool_item_id, .. } => Watched::Decision(*tool_item_id),
             Action::QuestionResponse(response) => Watched::Answer(response.id),
-            Action::PlanDecision { review_id, .. } => Watched::PlanReview(*review_id),
+            Action::PlanDecision { review_id, .. } => self
+                .root()
+                .and_then(Session::plan_review)
+                .map_or(Watched::Nothing, |plan| Watched::PlanReview {
+                    review_id: *review_id,
+                    request: plan.tool_item_id,
+                }),
             Action::SetAutoApproval(_) => Watched::AutoApproval,
             _ => Watched::Nothing,
         };

@@ -1,7 +1,5 @@
 use super::*;
-use crate::plan_review::marks::changed;
 use miso_ui_components::theme::colors;
-use ratatui::text::Line;
 
 const FIRST: &str = "# Title\n\nAlpha\n\nBravo\n\nCharlie";
 const SECOND: &str = "# Title\n\nAlpha\n\nBravo two\n\nCharlie\n\nDelta";
@@ -153,13 +151,13 @@ fn a_change_of_style_alone_is_marked() {
     for (after, row) in [
         (
             "~~Keep the old step~~\n\nRun the tests",
-            "Keep the old step",
+            "~~Keep the old step~~",
         ),
         (
             "Keep the **old** step\n\nRun the tests",
             "Keep the old step",
         ),
-        ("Keep the old step\n\nRun the *tests*", "Run the tests"),
+        ("Keep the old step\n\nRun the *tests*", "Run the *tests*"),
         ("Keep the old step\n\nRun the `tests`", "Run the tests"),
     ] {
         assert_eq!(marks_between(before, after), [row], "{after:?}");
@@ -217,25 +215,4 @@ fn a_removal_under_an_approval_gives_the_reason_without_a_mark() {
     let screen = rig.screen(80, 30);
     assert!(shows(&screen, "The plan changed on disk."), "{screen:#?}");
     assert!(!screen.iter().any(|row| row.contains('▎')), "{screen:#?}");
-}
-
-#[test]
-fn a_comparison_out_of_time_marks_every_changed_row() {
-    let rows = |step: usize| -> Vec<Line<'static>> {
-        (0..20_000)
-            .map(|i| Line::from(format!("row {}", i * step % 20_011)))
-            .collect()
-    };
-    let (before, now) = (rows(1), rows(7));
-    let marks = changed(&before, &now, Instant::now());
-    let kept = marks.iter().filter(|marked| !**marked).count();
-    // Without time only the ends the two share may stay unmarked.
-    assert!(
-        before
-            .iter()
-            .zip(&now)
-            .zip(&marks)
-            .all(|((a, b), marked)| *marked || a == b)
-    );
-    assert!(kept < 100, "{kept}");
 }

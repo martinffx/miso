@@ -8,6 +8,7 @@
 //! are left out. Like Codex's `markdown.rs`, it draws a `markdown` fence that holds a table as
 //! Markdown. For `review`, it draws the parts it is handed as their source instead.
 
+mod emphasis;
 mod lines;
 
 use super::copy::{CopyLine, LineKind, Marks};
@@ -18,8 +19,9 @@ use super::{
     HighlightCache, OPTIONS, highlight, is_table_fence, show_unused_definitions, without_comments,
 };
 use crate::projection::{LogicalLine, Wrap};
-use crate::text::sanitize_terminal_text;
+use crate::text::{draws_nothing, sanitize_terminal_text};
 use crate::theme::UiTheme;
+use emphasis::kept_mark;
 use lines::{Container, OpenLine};
 use miso_core::text::one_line;
 use pulldown_cmark::{
@@ -31,6 +33,7 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
+use unicode_segmentation::UnicodeSegmentation;
 
 struct List {
     /// The next number of an ordered list.
@@ -182,7 +185,10 @@ impl<'t> Writer<'t> {
                         table.start_row(&source[range]);
                     }
                 }
-                Event::Start(tag) => self.start(tag),
+                Event::Start(tag) => match kept_mark(tag.to_end(), &source, &range) {
+                    Some(mark) if review => self.start_marked(&tag, mark),
+                    _ => self.start(tag),
+                },
                 Event::End(TagEnd::CodeBlock) => match &mut self.block {
                     Some(Block::Code {
                         info: Some(info),
@@ -197,7 +203,12 @@ impl<'t> Writer<'t> {
                     }
                     _ => self.end(TagEnd::CodeBlock),
                 },
-                Event::End(tag) => self.end(tag),
+                Event::End(tag) => {
+                    if let Some(mark) = kept_mark(tag, &source, &range).filter(|_| review) {
+                        self.text(mark, self.style());
+                    }
+                    self.end(tag);
+                }
                 Event::Text(text) => match &mut self.block {
                     Some(block) => block.text_mut().push_str(&text),
                     None => self.text(&text, self.style()),
@@ -269,8 +280,9 @@ impl<'t> Writer<'t> {
         self.end_block();
     }
 
-    /// Whether a line from `from` on is wider than the view, which would cut it off: containers
-    /// and tables can take more than there is.
+    /// Whether a line from `from` on would not be drawn whole: wider than the view, which cuts it
+    /// off (containers and tables can take more than there is), or holding a character that a
+    /// change of style left without a cell.
     fn overflows(&self, from: usize) -> bool {
         let width = usize::from(self.width);
         width > 0
@@ -279,7 +291,8 @@ impl<'t> Writer<'t> {
                     // A sound mark is drawn in a cell the row's width leaves out.
                     let marks = row.spans.iter().flat_map(|span| span.content.chars());
                     let marks = marks.filter(|c| matches!(c, '\u{ff9e}' | '\u{ff9f}'));
-                    row.width() + marks.count() > width
+                    let unseen = |span: &Span<'_>| span.content.graphemes(true).any(draws_nothing);
+                    row.width() + marks.count() > width || row.spans.iter().any(unseen)
                 })
             })
     }

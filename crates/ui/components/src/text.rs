@@ -1,4 +1,5 @@
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthChar;
 
 pub use miso_core::text::one_line;
@@ -25,17 +26,26 @@ pub fn escaped_line(text: &str) -> String {
 
 /// Text the user decides on: cleaned, with every character that draws nothing shown as an escape,
 /// also one attached to a visible character, so nothing in it goes unseen. An emoji made of several
-/// parts shows its joiners.
+/// parts shows its joiners. A mark with no character to sit on would take no cell, so it shows as an
+/// escape too.
 pub fn approval_text(text: &str) -> String {
     let mut shown = String::with_capacity(text.len());
-    for ch in sanitize_terminal_text(text).chars() {
-        if is_ignorable(ch) {
-            shown.push_str(&char_escape(ch));
-        } else {
-            shown.push(ch);
+    for grapheme in sanitize_terminal_text(text).graphemes(true) {
+        let unseen = draws_nothing(grapheme);
+        for ch in grapheme.chars() {
+            if unseen && ch != '\n' || is_ignorable(ch) {
+                shown.push_str(&char_escape(ch));
+            } else {
+                shown.push(ch);
+            }
         }
     }
     shown
+}
+
+/// Whether ratatui leaves `grapheme` out, as it takes no cell.
+pub(crate) fn draws_nothing(grapheme: &str) -> bool {
+    grapheme.chars().all(|ch| cells(ch) == 0)
 }
 
 /// `ch` as the escape that stands for it.
@@ -223,6 +233,29 @@ mod tests {
         ] {
             assert_eq!(approval_text(text), shown);
             assert_eq!(escaped_line(text), shown);
+        }
+    }
+
+    #[test]
+    fn a_character_that_takes_no_cell_is_an_escape() {
+        for (text, shown) in [
+            ("\u{301}a", "\\u{301}a"),
+            ("a\n\u{300}\u{301}b", "a\n\\u{300}\\u{301}b"),
+            ("\u{1161}", "\\u{1161}"),
+            ("\u{e34}", "\\u{E34}"),
+        ] {
+            assert_eq!(approval_text(text), shown, "{text:?}");
+        }
+        // Hangul composed and decomposed, accents, kana marks, Indic, Thai and Arabic.
+        for text in [
+            "\u{d55c}\u{ae00} \u{1112}\u{1161}\u{11ab}",
+            "cafe\u{301} a\u{300}\u{301}",
+            "\u{304b}\u{3099} \u{ff76}\u{ff9e} \u{ff9e}",
+            "\u{915}\u{94d}\u{937}\u{93f}",
+            "\u{e01}\u{e34}\u{e49} \u{e01}\u{e33}",
+            "\u{628}\u{650} \u{644}\u{627}",
+        ] {
+            assert_eq!(approval_text(text), text);
         }
     }
 

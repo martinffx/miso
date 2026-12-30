@@ -3,6 +3,7 @@
 use crate::markdown::HighlightCache;
 use crate::markdown::copy::{markdown, with_selected};
 use crate::markdown::review::{review_lines, review_rows};
+use crate::text::approval_text;
 use crate::theme::default_theme;
 use ratatui::widgets::Paragraph;
 
@@ -381,4 +382,172 @@ fn no_wide_or_combining_character_cuts_off_a_row() {
         }
     }
     assert!(cut.is_empty(), "{cut:#?}");
+}
+
+#[test]
+fn only_the_lines_that_end_a_table_are_prose() {
+    for source in [
+        "| a | b |\n|---|---|\n| 1 | 2 |\nmid\n| 3 | 4 |",
+        "a | b\n---|---\n1 | 2\nmid\n3 | 4",
+    ] {
+        assert_eq!(
+            rows(source, 80),
+            [
+                "   a      b",
+                "  \u{2501}\u{2501}\u{2501}\u{2501}\u{2501}  \u{2501}\u{2501}\u{2501}\u{2501}\u{2501}",
+                "   1      2",
+                "  \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}  \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
+                "   mid",
+                "  \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}  \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}",
+                "   3      4",
+            ],
+            "{source:?}"
+        );
+    }
+    let trailing = rows("| a | b |\n|---|---|\n| 1 | 2 |\nafter\nmore", 80);
+    assert_eq!(trailing[2..], ["   1      2", "  after", "  more"]);
+}
+
+#[test]
+fn marks_that_may_be_part_of_the_text_are_drawn_as_typed() {
+    for typed in [
+        "copy src/*.rs and lib/*.rs",
+        "edit __init__.py",
+        "__init__",
+        "*tmp and old*",
+        "mount ~/data:~/backup",
+        r#"set "~/a", "~/b""#,
+        "2*3*4",
+        "a**2 + b**2",
+        "2**3**4",
+        "SELECT count(*), max(*)",
+        r#"origin: "*", headers: "*""#,
+        "**/*.rs and **/*.toml",
+        "skip **/dist/** too",
+        "src/**/*.rs and lib/**/*.rs",
+        "dist/**, build/**",
+        "foo.**, bar.**",
+        r#""**", "**""#,
+        "delete *.log and build/*",
+        "(*a*) _b_ ~~c~~ __d__",
+        "**crates/ui/**",
+    ] {
+        assert_eq!(rows(typed, 80), [format!("  {typed}")], "{typed:?}");
+    }
+    // Only the bold of a pair inside single marks is ordinary.
+    assert_eq!(rows("***e***", 80), ["  *e*"]);
+}
+
+#[test]
+fn ordinary_bold_is_drawn_without_its_marks() {
+    for (typed, drawn) in [
+        ("**Done**. **b**,", "Done. b,"),
+        ("**Miso**'s **read**-only", "Miso's read-only"),
+        ("**Yes**/no **A**/**B**", "Yes/no A/B"),
+        (
+            "**Goal**\u{2014}cut, \u{662f}**\u{91cd}\u{70b9}**\u{5185}",
+            "Goal\u{2014}cut, \u{662f}\u{91cd}\u{70b9}\u{5185}",
+        ),
+        ("**/plan** and **.env**", "/plan and .env"),
+        ("[**docs**](https://a.dev)", "docs (https://a.dev)"),
+    ] {
+        assert_eq!(rows(typed, 80), [format!("  {drawn}")], "{typed:?}");
+    }
+}
+
+#[test]
+fn emphasis_that_keeps_its_marks_leaves_its_block_rendered() {
+    assert_eq!(
+        rows("- one *word*\n- ~~Drop the table~~\n- **three**", 80),
+        [
+            "  \u{2022} one *word*",
+            "  \u{2022} ~~Drop the table~~",
+            "  \u{2022} three",
+        ]
+    );
+    let table = rows("| a | b |\n|---|---|\n| *y* | 1 |\n| long | 2 |", 80);
+    assert_eq!(table[0], "   a       b");
+    assert_eq!(table[2], "   *y*     1");
+    assert_eq!(table[4], "   long    2");
+}
+
+#[test]
+fn kept_marks_take_the_style_and_a_single_tilde_none() {
+    let theme = default_theme();
+    for (source, style) in [
+        ("*a*", theme.markdown.emphasis),
+        ("__a__", theme.markdown.strong),
+        ("~~a~~", theme.markdown.strikethrough),
+        ("~a~", ratatui::style::Style::default()),
+    ] {
+        let drawn = review_rows(source, &theme, 80);
+        let text = drawn[0]
+            .spans
+            .iter()
+            .filter(|span| !span.content.trim().is_empty());
+        assert_eq!(drawn[0].to_string().trim(), source);
+        for span in text {
+            assert_eq!(
+                span.style.add_modifier,
+                theme.item_card_body.patch(style).add_modifier,
+                "{source:?}: {span:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn copying_emphasis_that_keeps_its_marks_does_not_double_them() {
+    assert_eq!(copied("*a*").as_deref(), Some(r"\*a\*"));
+    assert_eq!(copied("~~a~~").as_deref(), Some(r"\~\~a\~\~"));
+    assert_eq!(copied("**a**").as_deref(), Some("**a**"));
+}
+
+#[test]
+fn a_character_that_would_take_no_cell_is_never_left_out() {
+    for (source, drawn) in [
+        ("\u{301}a", vec!["  \\u{301}a"]),
+        // One cell takes both styles, so the accent stays on its letter.
+        ("**a**\u{301}", vec!["  a\u{301}"]),
+        // A cell's padding is apart from its text, so nothing there takes the accent.
+        ("| \u{301}a |\n|---|", vec!["  | \u{301}a |", "  |---|"]),
+    ] {
+        assert_eq!(rows(source, 80), drawn, "{source:?}");
+    }
+}
+
+/// As [`no_document_loses_a_character_of_its_text`], in the cells the terminal gets.
+#[test]
+fn every_character_of_a_documents_text_reaches_the_screen_in_order() {
+    let documents = [
+        "| a | b |\n|---|---|\n| c | d |\nmid\n| e | f |\nend",
+        "g | h\n---|---\ni | j\nk\nl | m",
+        "\u{301}n\n\n**o**\u{301}p `q`\u{302} [r](s)\u{303}\n\n- \u{304}t",
+        "| u**v**\u{301} |\n|---|\n| \u{302}w |",
+        "```rust\nlet x = \"\u{301}\"; // \u{302}\n```",
+        "*y* __z__ ~A~ ~~B~~ src/**/C \u{1100}\u{1161}\u{11a8} \u{e01}\u{e34} \u{304b}\u{3099}",
+    ];
+    // Without whitespace and punctuation, which Markdown's syntax is made of.
+    let visible = |text: &str| -> Vec<char> {
+        text.chars()
+            .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation())
+            .collect()
+    };
+    for document in documents {
+        for width in [80, 200] {
+            let screen: String = review_rows(document, &default_theme(), width)
+                .iter()
+                .map(|row| on_screen(row, width))
+                .collect();
+            let drawn = visible(&screen);
+            let mut drawn = drawn.iter();
+            // A mark that no character takes is expected as its escape.
+            for c in visible(&approval_text(document)) {
+                assert!(
+                    drawn.any(|d| *d == c),
+                    "{c:?} of {document:?} at {width}: {screen:?}"
+                );
+            }
+        }
+    }
 }

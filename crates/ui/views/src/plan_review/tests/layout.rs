@@ -168,6 +168,40 @@ fn text_taller_than_the_room_keeps_the_cursor_in_view() {
 }
 
 #[test]
+fn text_takes_at_most_a_third_of_the_frame_past_its_first_row() {
+    let mut rig = Rig::ready();
+    rig.press(Key::Down);
+    rig.press(Key::Down);
+    let long: String = (1..=300).map(|i| format!("word{i} ")).collect();
+    rig.paste(&long);
+    rig.type_text("LAST");
+    let screen = rig.screen(80, 24);
+    for choice in ["1. Approve", "2. Approve and clear context", "3. "] {
+        assert!(shows(&screen, choice), "{screen:#?}");
+    }
+    assert!(shows(&screen, "LAST"), "{screen:#?}");
+    let plan = screen.iter().position(|row| row.starts_with('╌')).unwrap();
+    assert!(plan >= 5, "{plan}: {screen:#?}");
+}
+
+#[test]
+fn up_moves_through_wrapped_rows_of_the_text() {
+    let mut rig = Rig::ready();
+    let size = (20, 20);
+    rig.screen(size.0, size.1);
+    let none = KeyModifiers::NONE;
+    press_at(&mut rig, size, Key::Down, none);
+    press_at(&mut rig, size, Key::Down, none);
+    rig.view.on(&Event::Paste("aaaaaaaaaa bbbbbbbbbb".into()));
+    rig.screen(size.0, size.1);
+    press_at(&mut rig, size, Key::Up, none);
+    press_at(&mut rig, size, Key::Char('x'), none);
+    rig.wait();
+    press_at(&mut rig, size, Key::Enter, none);
+    assert_eq!(rig.sent(), Some(revise("aaaaaaaaaax bbbbbbbbbb")));
+}
+
+#[test]
 fn a_long_path_shortens_to_its_name_and_then_takes_its_own_row() {
     let path = "/home/someone/.miso/plans/project/add-the-thing.md";
     let mut rig = Rig::with(path, "# Plan");
@@ -210,6 +244,14 @@ fn the_plan_and_path_show_hidden_characters_as_escapes_without_doubling_backslas
     assert!(!shows(&screen, r"\\u"), "{screen:#?}");
 }
 
+/// An accent after its letter draws with it: the path is escaped as one text, not by character.
+#[test]
+fn the_path_keeps_an_accent_on_its_letter() {
+    let mut rig = Rig::with("/tmp/cafe\u{301}.md", "# Plan");
+    let screen = rig.draw();
+    assert!(shows(&screen, "cafe\u{301}.md"), "{screen:#?}");
+}
+
 #[test]
 fn empty_areas_draw_without_a_panic() {
     let mut rig = Rig::new();
@@ -235,7 +277,13 @@ const DECIDING: [(Key, KeyModifiers); 4] = [
 fn nothing_is_decided_while_no_choice_is_on_screen() {
     for size in [(80, 1), (5, 20), (1, 20)] {
         for (code, modifiers) in DECIDING {
-            let mut rig = Rig::typed_then_on("note", 0);
+            // A digit answers only while no text is typed.
+            let text = if matches!(code, Key::Char(_)) {
+                ""
+            } else {
+                "note"
+            };
+            let mut rig = Rig::typed_then_on(text, 0);
             rig.screen(size.0, size.1);
             rig.wait();
             press_at(&mut rig, size, code, modifiers);

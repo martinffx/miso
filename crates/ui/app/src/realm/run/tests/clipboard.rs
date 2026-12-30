@@ -45,6 +45,7 @@ fn a_frame_reports_a_finished_copy_and_quit_lets_the_clipboard_go() {
         },
         RuntimeParts {
             listener_cfg: Default::default(),
+            editor_name: "vi".into(),
             publisher: None,
         },
     )

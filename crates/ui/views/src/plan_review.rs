@@ -1,18 +1,17 @@
 use crate::layout::Measure;
 use crate::prompt::{Clock, HELD_KEY_DWELL};
-use crate::text_editor::TextEditor;
+use crate::text_editor::{EditAction, TextEditor};
 use crate::types::UiMsg;
 use miso_core::config::ThemeName;
 use miso_core::types::{ApprovalNote, BuildContext, ItemId, NoteError, PlanDecision};
 use miso_ui_components::Memo;
 use miso_ui_components::theme::colors;
 use miso_ui_store::agent::{ItemState, ReviewKey};
-use miso_ui_store::turn::TurnAction;
 use miso_ui_store::ui::{UiAction, active_theme, keymap};
 use miso_ui_store::{AgentStore, Shared, UiStore};
 use ratatui::{Frame, layout::Rect, text::Line};
 use std::time::Instant;
-use tuirealm::command::{Cmd, CmdResult};
+use tuirealm::command::{Cmd, CmdResult, Direction};
 use tuirealm::component::{AppComponent, Component};
 use tuirealm::event::{Event, Key, KeyEvent, KeyModifiers, MouseEventKind, NoUserEvent};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
@@ -81,6 +80,8 @@ pub struct PlanReviewView {
     clock: Clock,
     editor: TextEditor,
     theme: ThemeName,
+    /// The short name of the user's editor, for the footer.
+    editor_name: String,
     /// The plan's rows, each with whether it has a change mark.
     rows: Memo<RowsKey, Vec<(Line<'static>, bool)>>,
     last_seen: Option<marks::LastSeen>,
@@ -94,7 +95,12 @@ pub struct PlanReviewView {
 }
 
 impl PlanReviewView {
-    pub fn new(agent: Shared<AgentStore>, ui: Shared<UiStore>, clock: Clock) -> Self {
+    pub fn new(
+        agent: Shared<AgentStore>,
+        ui: Shared<UiStore>,
+        clock: Clock,
+        editor_name: String,
+    ) -> Self {
         let theme = ui.borrow().select(active_theme);
         Self {
             editor: Self::editor(&ui, theme, &clock),
@@ -102,6 +108,7 @@ impl PlanReviewView {
             ui,
             clock,
             theme,
+            editor_name,
             rows: Memo::new(),
             last_seen: None,
             highlight: Choice::Approve,
@@ -178,12 +185,44 @@ impl PlanReviewView {
         armed && shown
     }
 
-    fn decide(&mut self, key: ReviewKey, decision: PlanDecision) {
-        // A failure's reason is shown for this request alone.
-        if let Some(reviewed) = &self.reviewed {
-            let sent = TurnAction::ReviewSent(reviewed.request);
-            self.ui.borrow_mut().dispatch(UiAction::Turn(sent));
+    /// Whether there is text to send with a decision.
+    fn typed(&self) -> bool {
+        !self.editor.text().trim().is_empty()
+    }
+
+    /// Edits the text, taking the highlight back to it.
+    fn type_key(&mut self, key: &KeyEvent) {
+        self.highlight = Choice::Revise;
+        self.editor.on_key(key);
+        self.editor.reset_cursor();
+    }
+
+    /// Moves the text's cursor a row, and says whether there was one to move to.
+    fn move_in_text(&mut self, direction: Direction) -> bool {
+        let moved = self.editor.edit(&EditAction::Move(direction)) != CmdResult::NoChange;
+        self.editor.reset_cursor();
+        moved
+    }
+
+    /// Up goes through the rows of the text first. Leaving typed text starts the wait again,
+    /// even one already over, so a held Up and an Enter cannot approve.
+    fn up(&mut self) {
+        let typing = self.highlight == Choice::Revise;
+        if typing && self.move_in_text(Direction::Up) {
+            return;
         }
+        if typing && self.typed() {
+            let now = (self.clock)();
+            if let Some(drawn) = &mut self.drawn {
+                drawn.since = now;
+            }
+        } else {
+            self.armed();
+        }
+        self.highlight = self.highlight.up();
+    }
+
+    fn decide(&mut self, key: ReviewKey, decision: PlanDecision) {
         self.agent.borrow_mut().decide_plan(key, decision);
     }
 
@@ -246,9 +285,9 @@ impl PlanReviewView {
             Key::Down if ctrl => self.scroll_by(SCROLL_STEP),
             Key::PageUp => self.scroll_by(-page),
             Key::PageDown => self.scroll_by(page),
-            Key::Up if plain => {
-                self.armed();
-                self.highlight = self.highlight.up();
+            Key::Up if plain => self.up(),
+            Key::Down if plain && typing => {
+                self.move_in_text(Direction::Down);
             }
             Key::Down if plain => {
                 self.armed();
@@ -257,11 +296,9 @@ impl PlanReviewView {
             Key::BackTab if plain || shift => self.approve_with_note(address),
             Key::Tab if shift => self.approve_with_note(address),
             Key::Enter if plain => self.enter(address),
+            Key::Char(_) if (plain || shift) && !typing && self.typed() => self.type_key(key),
             Key::Char(digit @ '0'..='9') if plain && !typing => self.digit(address, digit),
-            _ if typing => {
-                self.editor.on_key(key);
-                self.editor.reset_cursor();
-            }
+            _ if typing => self.type_key(key),
             Key::Home => self.scroll = 0,
             Key::End => self.scroll = usize::MAX,
             _ => {
@@ -296,19 +333,20 @@ impl PlanReviewView {
         }
     }
 
-    /// A digit on an Approve choice picks a choice, and on an armed review answers with it.
-    /// Revise is only highlighted, as it needs text.
+    /// A digit on an Approve choice, with no text typed: once the wait is over it picks a choice
+    /// and answers with it. Revise is only highlighted, as it needs text.
     fn digit(&mut self, key: ReviewKey, digit: char) {
+        if !self.armed() {
+            return;
+        }
         let (choice, context) = match digit {
             '1' => (Choice::Approve, BuildContext::Keep),
             '2' => (Choice::ApproveClear, BuildContext::Clear),
-            _ => {
-                self.armed();
-                if digit == '3' {
-                    self.highlight = Choice::Revise;
-                }
+            '3' => {
+                self.highlight = Choice::Revise;
                 return;
             }
+            _ => return,
         };
         self.highlight = choice;
         if self.may_decide(choice) {
@@ -320,7 +358,8 @@ impl PlanReviewView {
         if self.sync().is_none() || self.drawn.is_none() {
             return;
         }
-        if self.highlight == Choice::Revise {
+        if self.highlight == Choice::Revise || self.typed() {
+            self.highlight = Choice::Revise;
             self.editor.paste(text);
             self.editor.reset_cursor();
         } else {

@@ -46,7 +46,7 @@ const KEYBOARD: u8 = 1 << 4;
 const RAW: u8 = 1 << 5;
 /// Handed to another program; `resume` takes the modes back.
 const SUSPENDED: u8 = 1 << 6;
-/// Given back for good: nothing takes a mode again.
+/// Given back for good: no later resume takes a mode. One already taking them is not stopped.
 const ENDED: u8 = 1 << 7;
 /// What a start takes in one go, and gives back whether or not it got that far.
 const SCREEN_MODES: u8 = ALTERNATE | MOUSE | PASTE | CURSOR;
@@ -61,6 +61,8 @@ struct Tty {
     held: &'static AtomicU8,
     enable_raw: fn() -> io::Result<()>,
     disable_raw: fn() -> io::Result<()>,
+    /// Drops what was typed and is not read yet.
+    discard_input: fn(),
 }
 
 impl Tty {
@@ -68,6 +70,7 @@ impl Tty {
         held: &PROCESS_MODES,
         enable_raw: terminal::enable_raw_mode,
         disable_raw: terminal::disable_raw_mode,
+        discard_input: super::editor::discard_input,
     };
 }
 
@@ -166,6 +169,7 @@ impl<W: Write> RealmTerminal<W> {
             held: Box::leak(Box::default()),
             enable_raw: || Ok(()),
             disable_raw: || Ok(()),
+            discard_input: || (),
         };
         Self::take_over(open, screen, keyboard, tty)
     }
@@ -325,6 +329,9 @@ impl<W: Write> MisoTerminal for RealmTerminal<W> {
         }
         self.tty.held.fetch_and(!SUSPENDED, SeqCst);
         self.take_modes()?;
+        // A line typed for the other program and not ended is still in the terminal, and would
+        // reach Miso with the next key. Only here: what is typed while Miso starts is its own.
+        (self.tty.discard_input)();
         // Whatever the other program left is drawn over: a resize makes the next frame whole.
         // `Terminal::clear` would ask the terminal where its cursor is.
         self.viewport_area = self.screen_area();

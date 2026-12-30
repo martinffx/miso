@@ -176,16 +176,18 @@ impl Table {
         };
         let mut header = self.header;
         header.resize(columns, Cell::default());
-        let mut rows = Vec::new();
-        let mut spilled = Vec::new();
-        for mut row in self.rows {
-            row.cells.resize(columns, Cell::default());
-            if columns > 1 && is_spillover(&row) {
-                spilled.push(row.cells.swap_remove(0));
-            } else {
-                rows.push(row.cells);
-            }
-        }
+        // Only lines that end the table are prose, so that nothing is drawn out of its order.
+        let mut rows = self.rows;
+        let is_row = |row: &BodyRow| columns == 1 || !is_spillover(row);
+        let end = rows.iter().rposition(is_row).map_or(0, |last| last + 1);
+        let spilled: Vec<_> = rows.split_off(end);
+        let rows: Vec<_> = rows
+            .into_iter()
+            .map(|mut row| {
+                row.cells.resize(columns, Cell::default());
+                row.cells
+            })
+            .collect();
 
         let metrics = metrics(&header, &rows);
         let reserved = columns.saturating_sub(1) * COLUMN_GAP + columns * 2 * CELL_PADDING;
@@ -239,7 +241,10 @@ impl Table {
                 }
             }
         }
-        drawn.prose.extend(spilled);
+        let first_cells = spilled
+            .into_iter()
+            .filter_map(|row| row.cells.into_iter().next());
+        drawn.prose.extend(first_cells);
         drawn
     }
 }

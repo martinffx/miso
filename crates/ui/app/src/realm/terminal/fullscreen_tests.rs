@@ -61,6 +61,7 @@ fn start(keyboard: bool) -> io::Result<RealmTerminal<Pipe>> {
         held: Box::leak(Box::default()),
         enable_raw: raw_on,
         disable_raw: raw_off,
+        discard_input: || (),
     };
     RealmTerminal::take_over(|| Pipe, screen, keyboard, tty)
 }

@@ -44,6 +44,8 @@ use tuirealm::subscription::{EventClause, Sub, SubClause};
 /// What differs between the live Runtime and a test Runtime.
 pub(super) struct RuntimeParts {
     pub(super) listener_cfg: EventListenerCfg<NoUserEvent>,
+    /// The short name of the user's editor, which the Plan Review shows.
+    pub(super) editor_name: String,
     #[cfg(test)]
     pub(super) publisher: Option<miso_ui_store::test_support::LiveFixture>,
 }
@@ -115,13 +117,12 @@ impl<T: MisoTerminal> Runtime<T> {
         };
         let parts = RuntimeParts {
             listener_cfg: listener(),
+            editor_name: editor.name(),
             #[cfg(test)]
             publisher: None,
         };
         let mut runtime =
             Self::build(opts, parts).map_err(|err| io::Error::other(err.to_string()))?;
-        let name = UiAction::EditorNamed(editor.name().into());
-        runtime.ui.borrow_mut().dispatch(name);
         runtime.editor = Some(ExternalEditor::new(editor, gate, listener));
         Ok(runtime)
     }
@@ -209,6 +210,7 @@ impl<T: MisoTerminal> Runtime<T> {
                 agent.clone(),
                 ui.clone(),
                 opts.clock.clone(),
+                parts.editor_name,
             )),
             Vec::new(),
         )?;
