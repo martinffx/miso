@@ -74,10 +74,10 @@ pub(super) async fn dispatch_command<P: Provider>(
                 },
             }
         }
-        Some(Command::StartPlan { instruction, reply }) => {
+        Some(Command::StartPlan { start, reply }) => {
             let id = uuid::Uuid::new_v4();
             if live.begin_request(id, reply) {
-                if let Err(error) = plan::build::start(live, state, env, instruction) {
+                if let Err(error) = plan::build::start(live, state, env, *start) {
                     live.fail_request(error.to_string());
                     return Ok(Next::Shutdown);
                 }
@@ -166,9 +166,9 @@ pub(super) async fn dispatch_command<P: Provider>(
             plan::review::Response::Stop => dismiss = true,
             plan::review::Response::Resume => work.after_decision(live),
             plan::review::Response::Wait => {}
-            plan::review::Response::Fresh(instruction) => {
+            plan::review::Response::Fresh(start) => {
                 if let Some(destination) = handoff {
-                    dismiss = plan::build::handoff(live, destination, instruction).await;
+                    dismiss = plan::build::handoff(live, destination, start).await;
                 } else {
                     live.record_rejection(Rejection::NotWaiting);
                 }

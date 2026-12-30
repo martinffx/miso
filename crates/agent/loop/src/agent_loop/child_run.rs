@@ -95,6 +95,7 @@ pub(crate) fn queue_message(
                 content: message.text.clone(),
                 skill_request: skill.clone(),
                 piped: None,
+                plan: None,
             };
             let loads = message_needs_preparation(&text, catalog);
             (text, loads)

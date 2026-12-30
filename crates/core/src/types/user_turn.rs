@@ -8,7 +8,7 @@ use super::decider::Decided;
 use super::event::{SessionEvent, SessionField};
 use super::piped_text::PipedText;
 use super::tool_item::ToolItem;
-use super::{Item, Session, TurnHeader, TurnId, end_time_after};
+use super::{ApprovedPlan, Item, Session, TurnHeader, TurnId, end_time_after};
 use std::collections::HashSet;
 
 mod intake;
@@ -75,6 +75,8 @@ pub struct UserItem {
     pub(super) skill_request: Option<SkillRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) piped: Option<PipedText>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) plan: Option<ApprovedPlan>,
 }
 
 /// The status rules. A transition checks its status first and changes nothing when it refuses,
@@ -101,6 +103,7 @@ impl From<UserMessage> for UserItem {
             text: message.content,
             skill_request: message.skill_request,
             piped: message.piped,
+            plan: message.plan,
         }
     }
 }
@@ -121,6 +124,7 @@ impl UserTurn {
                         text: (*text).to_string(),
                         skill_request: None,
                         piped: None,
+                        plan: None,
                     })
                 })
                 .collect(),
@@ -172,6 +176,7 @@ impl UserTurn {
             text: text.to_string(),
             skill_request: None,
             piped: None,
+            plan: None,
         }));
         self
     }
@@ -197,6 +202,11 @@ impl UserItem {
     pub fn piped(&self) -> Option<&PipedText> {
         self.piped.as_ref()
     }
+
+    /// The approved plan this item asks the model to build, which the Transcript shows.
+    pub fn plan(&self) -> Option<&ApprovedPlan> {
+        self.plan.as_ref()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,7 +221,8 @@ pub enum UserTurnStatus {
     Pending,
     Materializing,
     Ready,
-    /// A settled User Shell Call turn: prepared like Ready, but it starts no Provider call.
+    /// A settled User Shell Call turn, or an approved plan's turn that was not sent: prepared like
+    /// Ready, but it starts no Provider call of its own.
     Recorded,
     Submitting,
     Done,
@@ -233,6 +244,9 @@ pub struct UserMessage {
     /// wire form does not carry it.
     #[serde(skip)]
     pub piped: Option<PipedText>,
+    /// The approved plan a new Session builds, in memory only for the same reason.
+    #[serde(skip)]
+    pub plan: Option<ApprovedPlan>,
 }
 
 impl UserMessage {
@@ -241,6 +255,7 @@ impl UserMessage {
             content: content.into(),
             skill_request: Some(skill_request),
             piped: None,
+            plan: None,
         }
     }
 
@@ -249,6 +264,7 @@ impl UserMessage {
             content: content.into(),
             skill_request: None,
             piped: None,
+            plan: None,
         }
     }
 }
@@ -286,6 +302,11 @@ impl Session {
         }
         let id = Uuid::new_v4();
         let now = chrono::Utc::now();
+        // A plan turn takes no later message: nothing typed may make it restorable.
+        let accumulation = match message.plan {
+            Some(_) => Accumulation::Closed,
+            None => Accumulation::Open(id),
+        };
         let turn = UserTurn {
             id,
             started_at: now,
@@ -297,7 +318,7 @@ impl Session {
         Ok(Decided {
             value: id,
             events: vec![user_header(self, turn)],
-            accumulation: Some(Accumulation::Open(id)),
+            accumulation: Some(accumulation),
         })
     }
 

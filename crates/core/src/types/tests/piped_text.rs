@@ -13,6 +13,7 @@ fn piped_message(content: &str, piped_text: &str) -> UserMessage {
         content: content.into(),
         skill_request: None,
         piped: Some(piped(piped_text)),
+        plan: None,
     }
 }
 

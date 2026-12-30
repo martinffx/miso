@@ -105,6 +105,7 @@ fn a_user_header_upsert_replaces_the_message_items_it_carries() {
         text: "changed".into(),
         skill_request: None,
         piped: None,
+        plan: None,
     }]);
 
     let next = session.update(&upsert(&edited)).unwrap();

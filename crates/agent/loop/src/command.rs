@@ -6,6 +6,15 @@ pub(crate) mod submission;
 use miso_core::protocol::{Action, Message, ReplySender, RequestId};
 use uuid::Uuid;
 
+/// What a new Session needs to build an approved plan: the plan, and the settings of the
+/// planning Session as they were at the approval.
+#[derive(Debug, Clone)]
+pub struct BuildStart {
+    pub plan: miso_core::types::ApprovedPlan,
+    pub yolo: bool,
+    pub auto_approval: bool,
+}
+
 /// What an Agent loop is sent: a request, a reload of its live resources, a message for a
 /// Subagent, or the in-process shutdown. Only a request gets a `Reply`.
 #[allow(private_interfaces)]
@@ -27,12 +36,12 @@ pub enum Command {
         session_id: Uuid,
         review_id: Uuid,
         reply: ReplySender,
-        destination: tokio::sync::mpsc::Sender<(String, ReplySender)>,
+        destination: tokio::sync::mpsc::Sender<(Box<BuildStart>, ReplySender)>,
         note: Option<miso_core::types::ApprovalNote>,
     },
-    /// A verified literal instruction for a staged, empty root.
+    /// A verified plan for a staged, empty root to build.
     StartPlan {
-        instruction: String,
+        start: Box<BuildStart>,
         reply: ReplySender,
     },
     /// Swap in inputs re-read from disk for future turns and tool calls (`/reload`).

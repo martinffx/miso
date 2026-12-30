@@ -9,8 +9,8 @@ use super::{Accumulation, RestoredUserTurn, Session, ToolItemStatus, UserTurnSta
 use crate::tool::ToolResult;
 
 impl Session {
-    /// Returns every Submitting user turn to Ready, or to Recorded when it holds a User Shell
-    /// Call: its send never completed.
+    /// Returns every Submitting user turn to Ready, or to Recorded when it is never restored:
+    /// its send never completed.
     pub fn recover_submitting_user_turns(&self) -> Decided<()> {
         let events = self
             .turns
@@ -51,46 +51,40 @@ impl Session {
     }
 
     /// Removes every Materializing user turn and records its text for restoration, oldest first.
-    /// The value is what was restored.
+    /// One that is never restored is recorded instead. The value is what was restored.
     pub fn recover_materializing_user_turns(&self) -> Decided<Vec<RestoredUserTurn>> {
-        let restored = self.restorations_of(|user| user.status == UserTurnStatus::Materializing);
-        if restored.is_empty() {
-            return Decided {
-                value: restored,
-                events: Vec::new(),
-                accumulation: None,
-            };
+        let materializing = |user: &super::UserTurn| user.status == UserTurnStatus::Materializing;
+        let restored =
+            self.restorations_of(|user| materializing(user) && !user.is_never_restored());
+        let mut events = self.records_of(materializing);
+        if !restored.is_empty() {
+            events.extend(self.removal_events(&restored));
         }
-        let mut accumulation: Accumulation = self.intake.accumulation;
-        accumulation.close();
+        let accumulation = (!events.is_empty()).then(|| {
+            let mut accumulation: Accumulation = self.intake.accumulation;
+            accumulation.close();
+            accumulation
+        });
         Decided {
-            value: restored.clone(),
-            events: self.removal_events(&restored),
-            accumulation: Some(accumulation),
+            value: restored,
+            events,
+            accumulation,
         }
     }
 
     /// For a Cancel before the model's first event: removes every Submitting and Ready user turn
     /// and every one still reading files, and records their text for restoration in Session
-    /// order. A turn holding a User Shell Call is never restored: a Submitting one goes back to
-    /// Recorded, and a running one is left for the stop to settle. The value is what was restored.
+    /// order. A turn that is never restored is recorded instead, and a running User Shell Call is
+    /// left for the stop to settle. The value is what was restored.
     pub fn restore_unsent_user_turns(&self) -> Decided<Vec<RestoredUserTurn>> {
-        let restored = self.restorations_of(|user| {
-            user.shell_item().is_none()
-                && matches!(
-                    user.status,
-                    UserTurnStatus::Submitting
-                        | UserTurnStatus::Ready
-                        | UserTurnStatus::Materializing
-                )
-        });
-        let mut events: Vec<SessionEvent> = self
-            .turns
-            .iter()
-            .filter_map(|turn| turn.as_user())
-            .filter(|user| user.status == UserTurnStatus::Submitting && user.shell_item().is_some())
-            .map(|user| user_header(self, user.with_status(UserTurnStatus::Recorded)))
-            .collect();
+        let unsent = |user: &super::UserTurn| {
+            matches!(
+                user.status,
+                UserTurnStatus::Submitting | UserTurnStatus::Ready | UserTurnStatus::Materializing
+            )
+        };
+        let restored = self.restorations_of(|user| unsent(user) && !user.is_never_restored());
+        let mut events = self.records_of(unsent);
         if !restored.is_empty() {
             events.extend(self.removal_events(&restored));
         }
@@ -100,6 +94,21 @@ impl Session {
             events,
             accumulation: None,
         }
+    }
+
+    /// Records every never-restored user turn `picks` accepts, except one whose User Shell Call
+    /// is still running.
+    fn records_of(&self, picks: impl Fn(&super::UserTurn) -> bool) -> Vec<SessionEvent> {
+        self.turns
+            .iter()
+            .filter_map(|turn| turn.as_user())
+            .filter(|user| picks(user) && user.is_never_restored())
+            .filter(|user| {
+                user.shell_item()
+                    .is_none_or(|tool| tool.status() != ToolItemStatus::Running)
+            })
+            .map(|user| user_header(self, user.with_status(UserTurnStatus::Recorded)))
+            .collect()
     }
 
     /// The text of every user turn `picks` accepts, oldest first.

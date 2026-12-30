@@ -641,3 +641,41 @@ fn root_session_with_usage_round_trips() {
         })
     );
 }
+
+#[test]
+fn a_stored_plan_is_optional_and_a_note_that_no_longer_parses_is_dropped() {
+    let record: serde_json::Value = serde_json::from_str(ROOT_SESSION_WITH_MODEL).unwrap();
+    let replayed = |plan: Option<serde_json::Value>| {
+        let mut session = record["session"].clone();
+        if let Some(plan) = plan {
+            session["turns"][0]["User"]["items"][0]["plan"] = plan;
+        }
+        let line = serde_json::json!({
+            "seq": 1,
+            "at": record["created_at"],
+            "event": {
+                "type": "Created",
+                "id": session["id"],
+                "kind": session["kind"],
+                "origin": record["origin"],
+                "branch": record["branch"],
+                "created_at": record["created_at"],
+                "session": session,
+            },
+            "end": true,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        std::fs::write(&path, format!("{line}\n")).unwrap();
+        let session = crate::session_store::log::replay_log(&path)
+            .expect("the log must load")
+            .expect("the log holds a session");
+        let user = session.turns()[0].as_user().expect("a user turn first");
+        user.items()[0].plan().cloned()
+    };
+
+    assert_eq!(replayed(None), None);
+    let plan = serde_json::json!({"path": "/p.md", "markdown": "# P", "note": "  "});
+    let loaded = replayed(Some(plan)).expect("the plan is kept");
+    assert_eq!((loaded.markdown.as_str(), loaded.note), ("# P", None));
+}
