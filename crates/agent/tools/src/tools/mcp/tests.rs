@@ -140,6 +140,13 @@ fn clashing_tools_keep_the_first_plain_and_hash_the_rest() {
         assert_eq!(hashed.len(), "mcp__docs__a_b_".len() + 8);
     }
     assert_eq!(names.iter().collect::<HashSet<_>>().len(), 3);
+    for (adapter, name) in adapted.tools.iter().zip(names) {
+        let ToolAttribution::Mcp { server, tool } = adapter.attribution() else {
+            panic!("expected an MCP tool");
+        };
+        assert_eq!(server, "docs");
+        assert_eq!(format!("mcp__{server}__{tool}"), name);
+    }
 }
 
 #[test]

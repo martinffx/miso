@@ -334,9 +334,16 @@ impl Tool for McpTool {
     }
 
     fn attribution(&self) -> ToolAttribution<'_> {
+        let server = self.server.as_str();
+        // The registered name includes the hash that distinguishes clashing tools.
+        let tool = self
+            .definition
+            .name
+            .strip_prefix(&format!("mcp__{server}__"))
+            .expect("tool_name keeps the server prefix");
         ToolAttribution::Mcp {
-            server: self.server.as_str(),
-            tool: shown(&self.tool),
+            server,
+            tool: tool.to_owned(),
         }
     }
 
