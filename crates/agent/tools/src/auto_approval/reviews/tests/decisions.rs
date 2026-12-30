@@ -30,7 +30,7 @@ async fn review_one(provider: &FakeProvider, command: &str) -> Ruling {
     let mut reviews = Reviews::new(PathBuf::new(), ClientEnv::default());
     let (session, _) = reviewing_session(&[command]);
     reviews.sync_with_permissions(&session, None, &resolver);
-    tokio::time::timeout(TEST_TIMEOUT, reviews.next())
+    tokio::time::timeout(TEST_TIMEOUT + provider.decide_delay, reviews.next())
         .await
         .expect("review settles")
         .2
@@ -52,6 +52,17 @@ async fn a_decisions_model_review_maps_the_answer_and_never_streams() {
     assert_eq!(requests[0].0, "~typesafe/jev-latest");
     assert!(requests[0].1.state.contains("ls"));
     assert!(requests[0].1.questions.contains_key("ruling"));
+}
+
+/// The provider times each Decisions request itself and may wait out a pause between them.
+#[tokio::test(start_paused = true)]
+async fn a_decide_call_is_not_timed_by_the_review() {
+    let provider = FakeProvider {
+        decide_delay: REVIEW_TIMEOUT * 10,
+        ..decisions_provider(vec![answered("approve", 0.95)])
+    };
+
+    assert_eq!(review_one(&provider, "ls").await, Ruling::Approve);
 }
 
 #[tokio::test]

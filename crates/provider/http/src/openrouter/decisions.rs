@@ -9,9 +9,12 @@ use miso_core::provider::types::{
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 const DECISIONS_PATH: &str = "/api/alpha/decisions";
 const DECISIONS_MODALITY: &str = "decisions";
+/// The most one Decisions request may take, reading its reply included.
+const DECISION_TIMEOUT: Duration = Duration::from_secs(30);
 
 impl OpenRouterProvider {
     /// Looks `model` up once per slug. A failed lookup is not cached, so the next
@@ -59,6 +62,31 @@ impl OpenRouterProvider {
     }
 
     pub(super) async fn post_decision(
+        &self,
+        model: &str,
+        request: &DecisionRequest,
+    ) -> Result<DecisionAnswers, ProviderError> {
+        self.post_decision_within(DECISION_TIMEOUT, model, request)
+            .await
+    }
+
+    async fn post_decision_within(
+        &self,
+        limit: Duration,
+        model: &str,
+        request: &DecisionRequest,
+    ) -> Result<DecisionAnswers, ProviderError> {
+        tokio::time::timeout(limit, self.send_decision(model, request))
+            .await
+            .unwrap_or_else(|_| {
+                Err(ProviderError::Network {
+                    message: "the decisions request timed out".to_string(),
+                    retryable: false,
+                })
+            })
+    }
+
+    async fn send_decision(
         &self,
         model: &str,
         request: &DecisionRequest,

@@ -1,6 +1,8 @@
 use super::*;
 use crate::auth::SecretValue;
 use serde_json::json;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -213,4 +215,55 @@ async fn decide_maps_http_errors() {
             ..
         }
     ));
+}
+
+const SHORT_LIMIT: Duration = Duration::from_millis(200);
+
+fn assert_timed_out(result: Result<DecisionAnswers, ProviderError>) {
+    assert_eq!(
+        result,
+        Err(ProviderError::Network {
+            message: "the decisions request timed out".to_string(),
+            retryable: false,
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_decisions_reply_slow_to_start_times_out() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
+        .mount(&server)
+        .await;
+
+    assert_timed_out(
+        provider(&server)
+            .post_decision_within(SHORT_LIMIT, "typesafe/jev-1.14", &request())
+            .await,
+    );
+}
+
+#[tokio::test]
+async fn a_decisions_reply_whose_body_stalls_times_out() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{")
+            .unwrap();
+        // Holds the connection open until the client gives up.
+        let _ = stream.read_to_end(&mut Vec::new());
+    });
+    let provider = OpenRouterProvider::new(SecretValue::from("sk-test"))
+        .unwrap()
+        .with_base_url(&url);
+
+    assert_timed_out(
+        provider
+            .post_decision_within(SHORT_LIMIT, "typesafe/jev-1.14", &request())
+            .await,
+    );
 }

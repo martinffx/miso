@@ -5,10 +5,11 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use futures::StreamExt;
 use tokio::task::{AbortHandle, JoinSet};
+use tokio::time::{Instant, error::Elapsed, timeout_at};
 
 use super::{ReviewRequest, Ruling, review_decision_request, review_projection};
 use miso_core::config::{ModelId, ProviderId};
@@ -20,7 +21,8 @@ use miso_core::provider::types::{CallPurpose, CallScope, ModelEndpoint, Provider
 use miso_core::shell_permissions::ShellPermissions;
 use miso_core::types::{CallSettings, ItemId, ReviewReason, Session};
 
-/// Maximum time allowed for a single decision-model stream after provider resolution.
+/// Maximum time for one attempt at a streamed review, and for its endpoint lookup. A Provider
+/// Pause does not count.
 pub(crate) const REVIEW_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Monotonically increasing identifier assigned to one spawned automated-review task.
@@ -213,15 +215,21 @@ async fn evaluate_review<P: Provider + Send + Sync + 'static>(
         Err(err) => return Ruling::Escalate(ReviewReason::from_model_text(&err.to_string())),
     };
 
-    match tokio::time::timeout(
-        timeout,
-        collect_ruling(&*provider, &scope, &request, &projection, model),
-    )
-    .await
-    {
-        Ok(ruling) => ruling,
-        Err(_) => Ruling::Escalate(ReviewReason::from_model_text("decision model timed out")),
-    }
+    collect_ruling(&*provider, &scope, &request, &projection, model, timeout)
+        .await
+        .unwrap_or_else(|_| {
+            Ruling::Escalate(ReviewReason::from_model_text("decision model timed out"))
+        })
+}
+
+/// The deadline of the attempt sent at `retry_at`. This is where the wall clock meets tokio's.
+fn deadline_after(retry_at: SystemTime, timeout: Duration) -> Instant {
+    let wait = retry_at
+        .duration_since(SystemTime::now())
+        .unwrap_or_default();
+    let now = Instant::now();
+    now.checked_add(wait.saturating_add(timeout))
+        .unwrap_or(now + timeout)
 }
 
 async fn collect_ruling<P: Provider + Send + Sync>(
@@ -230,43 +238,53 @@ async fn collect_ruling<P: Provider + Send + Sync>(
     request: &ReviewRequest,
     projection: &PromptProjection,
     model: ModelId,
-) -> Ruling {
-    if provider.model_endpoint(model.model()).await == ModelEndpoint::Decisions {
-        return match provider
-            .decide(model.model(), &review_decision_request(request))
-            .await
-        {
-            Ok(answers) => Ruling::from_answers(&answers),
-            Err(err) => Ruling::Escalate(ReviewReason::from_model_text(&err.to_string())),
-        };
+    timeout: Duration,
+) -> Result<Ruling, Elapsed> {
+    let endpoint = tokio::time::timeout(timeout, provider.model_endpoint(model.model())).await?;
+    if endpoint == ModelEndpoint::Decisions {
+        // Not timed here: the provider times each request and may wait out a pause between them.
+        return Ok(
+            match provider
+                .decide(model.model(), &review_decision_request(request))
+                .await
+            {
+                Ok(answers) => Ruling::from_answers(&answers),
+                Err(err) => Ruling::Escalate(ReviewReason::from_model_text(&err.to_string())),
+            },
+        );
     }
     let settings = CallSettings {
         model,
         reasoning_effort: None,
     };
-    let mut stream = provider.stream(scope, projection, &settings).await;
+    let mut deadline = Instant::now() + timeout;
+    let mut stream = timeout_at(deadline, provider.stream(scope, projection, &settings)).await?;
     let mut text = String::new();
-    while let Some(event) = stream.next().await {
+    while let Some(event) = timeout_at(deadline, stream.next()).await? {
         match event {
             ProviderEvent::TextDelta(delta) => text.push_str(&delta),
             ProviderEvent::Error(err) => {
-                return Ruling::Escalate(ReviewReason::from_model_text(&err.to_string()));
+                return Ok(Ruling::Escalate(ReviewReason::from_model_text(
+                    &err.to_string(),
+                )));
             }
-            ProviderEvent::Done { .. } => return Ruling::parse(&text),
+            ProviderEvent::Done { .. } => return Ok(Ruling::parse(&text)),
+            ProviderEvent::Paused(pause) => {
+                deadline = deadline_after(pause.retry_at.into(), timeout);
+            }
             ProviderEvent::ReasoningSummaryDelta { .. }
             | ProviderEvent::ReasoningTextDelta { .. }
             | ProviderEvent::ReasoningStarted { .. }
             | ProviderEvent::ReasoningDone(_)
             | ProviderEvent::Usage(_)
-            | ProviderEvent::Paused(_)
             | ProviderEvent::ToolCallStarted { .. }
             | ProviderEvent::ToolCallArgumentsDelta { .. }
             | ProviderEvent::ToolCallArgumentsDone { .. } => {}
         }
     }
-    Ruling::Escalate(ReviewReason::from_model_text(
+    Ok(Ruling::Escalate(ReviewReason::from_model_text(
         "decision model stream ended before completion",
-    ))
+    )))
 }
 
 #[cfg(test)]
