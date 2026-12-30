@@ -15,7 +15,7 @@ pub use commit::{
 };
 pub use logical::{Content, Fill, LogicalLine, Wrap};
 pub(crate) use logical::{joined, push_merged};
-pub(crate) use render::{ANSWER_GUTTER, text_lines};
+pub(crate) use render::{ANSWER_GUTTER, plan_lines, text_lines};
 pub use render::{split_and_wrap_lines, truncate_to_display_width};
 
 #[cfg(any(test, feature = "test-support"))]

@@ -1,5 +1,5 @@
 use miso_core::shell::ShellOutputChunk;
-use miso_core::types::{ItemId, ToolItemStatus, TurnId};
+use miso_core::types::{ApprovedPlan, ItemId, ToolItemStatus, TurnId};
 use ratatui::text::Line;
 use std::ops::Range;
 use std::sync::Arc;
@@ -82,6 +82,8 @@ pub(crate) enum RenderBlock {
     UserBlock(UserBlock),
     ItemCard(ItemCard),
     AnswerBlock(AnswerBlock),
+    /// The plan the user approved, drawn whole at every Verbosity.
+    PlanApproved(ApprovedPlan),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

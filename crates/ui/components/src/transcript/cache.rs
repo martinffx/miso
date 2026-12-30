@@ -12,15 +12,17 @@ use crate::Memo;
 use crate::markdown::HighlightCache;
 use crate::projection::{
     BlockItems, Content, Fill, LastQueued, LiveOutput, LogicalLine, Opened, RenderContext,
-    TranscriptBlock, TurnBlock, Verbosity, Wrap, assignment_block, text_lines, turn_blocks,
-    turn_reads_shell_output, turn_tick,
+    TranscriptBlock, TurnBlock, Verbosity, Wrap, assignment_block, plan_lines, text_lines,
+    turn_blocks, turn_reads_shell_output, turn_tick,
 };
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
 use crate::tool_progress::tool_progress_output;
 use miso_core::identity::Same;
 use miso_core::protocol::AgentError;
-use miso_core::types::{DelegationMetadata, ItemId, ResultDeliveryState, Session, Turn, TurnId};
+use miso_core::types::{
+    ApprovedPlan, DelegationMetadata, ItemId, ResultDeliveryState, Session, Turn, TurnId,
+};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::collections::{HashMap, HashSet};
@@ -139,6 +141,8 @@ enum Laid {
     Once(Arc<TextLayout>),
     /// Kept for its next update to build on.
     Answer(Answer),
+    /// Kept with its plan, which can be large, so a changed turn does not draw it again.
+    Plan(Box<ApprovedPlan>, Arc<TextLayout>),
 }
 
 impl Block {
@@ -158,7 +162,7 @@ impl Block {
             movable,
             joined: self.joined,
             layout: Arc::clone(match &self.laid {
-                Laid::Once(layout) => layout,
+                Laid::Once(layout) | Laid::Plan(_, layout) => layout,
                 Laid::Answer(answer) => answer.layout(),
             }),
         }
@@ -196,7 +200,8 @@ impl CachedTurn {
             .all(|target| before.contains(&target) == after.contains(&target))
     }
 
-    /// Lays `turn` out, its answers building on those of `earlier`, the blocks of its last layout.
+    /// Lays `turn` out, its answers and plan building on those of `earlier`, the blocks of its last
+    /// layout.
     fn new(
         turn: &Arc<Turn>,
         earlier: Vec<Block>,
@@ -224,6 +229,22 @@ impl CachedTurn {
                         items: BlockItems::Item(item),
                         joined: false,
                         laid: Laid::Answer(answer),
+                    }
+                }
+                TranscriptBlock::Plan { item, plan } => {
+                    let earlier = earlier
+                        .find(|block| matches!(block.items, BlockItems::Item(of) if of == item));
+                    let layout = match earlier.map(|block| block.laid) {
+                        Some(Laid::Plan(of, layout)) if *of == plan => layout,
+                        _ => {
+                            let lines = plan_lines(&plan, ctx.theme, ctx.width, code);
+                            Arc::new(TextLayout::new(lines, ctx.width))
+                        }
+                    };
+                    Block {
+                        items: BlockItems::Item(item),
+                        joined: false,
+                        laid: Laid::Plan(Box::new(plan), layout),
                     }
                 }
             })

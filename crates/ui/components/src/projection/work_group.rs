@@ -3,7 +3,9 @@
 use super::block::{
     BadgeRender, LiveOutput, ProjectedAssistantBlock, RenderBlock, Repeat, Verbosity, Work,
 };
-use super::commit::{BlockItems, Opened, RenderContext, TranscriptBlock, TurnBlock, turn_block};
+use super::commit::{
+    BlockItems, Opened, RenderContext, TranscriptBlock, TurnBlock, standalone_block, turn_block,
+};
 use super::item::project_assistant_blocks;
 use super::logical::{Content, Fill, LogicalLine, Wrap};
 use super::render::{
@@ -35,11 +37,8 @@ pub(super) fn transcript_blocks(
     let mut drawn = Vec::new();
     for group in blocks.chunk_by(|a, b| a.work.is_some() && b.work.is_some()) {
         if !quiet || group[0].work.is_none() {
-            if let Some(source) = &group[0].answer {
-                drawn.push(TranscriptBlock::Answer {
-                    item: group[0].item,
-                    source: source.clone(),
-                });
+            if let Some(block) = standalone_block(&group[0]) {
+                drawn.push(block);
             } else {
                 draw_members(group, ctx, opened, &mut drawn);
             }

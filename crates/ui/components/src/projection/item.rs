@@ -11,8 +11,8 @@ use crate::text::sanitize_terminal_text;
 use miso_core::shell::{ShellOutputChunk, ShellResult};
 use miso_core::tool::FileDiff;
 use miso_core::types::{
-    DelegatedMessageStatus, DelegatedMessageTurn, Item, ItemId, MessageContent, PlanDecision,
-    ReasoningItemStatus, Session, ToolItemStatus, ToolKind, UserTurn, UserTurnStatus,
+    ApprovedPlan, DelegatedMessageStatus, DelegatedMessageTurn, Item, ItemId, MessageContent,
+    PlanDecision, ReasoningItemStatus, Session, ToolItemStatus, ToolKind, UserTurn, UserTurnStatus,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -78,12 +78,13 @@ fn user_texts(user: &UserTurn) -> Vec<String> {
     }
     user.items()
         .iter()
-        .filter(|item| !item.text().is_empty())
+        // A plan's item holds the whole instruction, which its block stands for.
+        .filter(|item| item.plan().is_none() && !item.text().is_empty())
         .map(|item| item.text().to_owned())
         .collect()
 }
 
-/// A User Turn's text, a note if it had Piped Text, then its Skill receipts and User Shell Calls.
+/// A User Turn's approved plan, its text, a note if it had Piped Text, then its Skill receipts and User Shell Calls.
 /// Its other user-requested context, such as File Reference reads, stays hidden. A User Shell Call
 /// is the standard shell card, so its turn shows no separate text. A card comes with its Item's id
 /// and the note with the turn's; the text has none.
@@ -93,6 +94,10 @@ pub(super) fn project_user_blocks(
     last_queued: Option<&LastQueued>,
 ) -> Vec<(Option<ItemId>, RenderBlock)> {
     let mut blocks = Vec::new();
+    if let Some(plan) = user.items().iter().find_map(|item| item.plan()) {
+        // Named by the turn's id, apart from a later message's block.
+        blocks.push((Some(user.id()), RenderBlock::PlanApproved(plan.clone())));
+    }
     let texts = user_texts(user);
     if !texts.is_empty() {
         let state = if is_queued(user) {
@@ -346,6 +351,22 @@ fn tool_card_block(
     live_shell_output: &HashMap<miso_core::types::ItemId, LiveOutput>,
 ) -> Option<ProjectedAssistantBlock> {
     let tool_kind = tool.kind();
+    // A plan call's input holds the draft, and so may its completed result.
+    let plan = tool_kind == ToolKind::Other && tool.name == "plan";
+    // An approval is the plan, not a tool call: it stays out of Work Groups and their counts.
+    if plan
+        && tool.status() == ToolItemStatus::Completed
+        && let Some(approved) = tool
+            .result()
+            .and_then(|result| ApprovedPlan::from_output(result.output()?))
+    {
+        return Some(ProjectedAssistantBlock {
+            item: tool.id(),
+            work: None,
+            block: RenderBlock::PlanApproved(approved),
+            answer: None,
+        });
+    }
     if tool_kind == ToolKind::Skill {
         return Some(ProjectedAssistantBlock {
             item: tool.id(),
@@ -381,8 +402,6 @@ fn tool_card_block(
     let has_file_diff = file_diff.is_some();
     // The header names the path and the output's line numbers show the range.
     let completed_read = tool_kind == ToolKind::Read && tool.status() == ToolItemStatus::Completed;
-    // A plan call's input holds the draft, and so may its completed result.
-    let plan = tool_kind == ToolKind::Other && tool.name == "plan";
     let mut body = Vec::new();
     if let Some(shown) = question.or(file_diff) {
         body = shown;

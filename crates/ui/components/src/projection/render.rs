@@ -4,9 +4,13 @@ use super::block::{
     UserBlockState, Verbosity,
 };
 use super::logical::{Content, Fill, LogicalLine, Wrap};
+use super::tool_input::file_name;
+use crate::markdown::HighlightCache;
 use crate::markdown::copy::CopyLine;
-use crate::text::{WrappedRow, sanitize_terminal_text};
+use crate::markdown::review::review_lines;
+use crate::text::{WrappedRow, approval_text, sanitize_terminal_text};
 use crate::theme::UiTheme;
+use miso_core::types::ApprovedPlan;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthChar;
@@ -61,7 +65,56 @@ pub(super) fn block_lines(
             item_card_lines(card, theme, width, level, None)
         }
         RenderBlock::AnswerBlock(answer) => answer_block_lines(answer, theme),
+        RenderBlock::PlanApproved(plan) => {
+            plan_lines(plan, theme, width, &mut HighlightCache::default())
+        }
     }
+}
+
+/// The "Plan approved" block: the whole plan, hiding none of it, then the user's note as typed.
+pub(crate) fn plan_lines(
+    plan: &ApprovedPlan,
+    theme: &UiTheme,
+    width: u16,
+    code: &mut HighlightCache,
+) -> Vec<LogicalLine> {
+    let mut header = vec![Span::styled("Plan approved", theme.accent_bold)];
+    if let Some(name) = file_name(&plan.path) {
+        header.push(Span::styled(format!("({name})"), theme.item_card_body));
+    }
+    let marker = vec![Span::styled("⏺ ", theme.badge_ok)];
+    // Every line is numbered, as the plan's own numbers must stay in order behind the header.
+    let mut lines = vec![fitted_line(marker, header).with_number(0)];
+    let mut append = |more: Vec<LogicalLine>| {
+        let first = lines.last().map_or(0, |line| line.number(0) + 1);
+        lines.extend(more.into_iter().enumerate().map(|(index, line)| {
+            let number = first + line.number(index);
+            line.with_number(number)
+        }));
+    };
+    append(review_lines(&plan.markdown, theme, width, code));
+    if let Some(note) = &plan.note {
+        let mut label = text_lines(
+            [
+                (String::new(), Style::default()),
+                ("Note:".into(), theme.muted),
+            ]
+            .into_iter(),
+            "  ",
+            Wrap::Word,
+            Fill::None,
+        );
+        label.extend(text_lines(
+            approval_text(note.as_str())
+                .split('\n')
+                .map(|line| (line.to_string(), theme.item_card_body)),
+            "  ",
+            Wrap::Word,
+            Fill::None,
+        ));
+        append(label);
+    }
+    lines
 }
 
 fn user_block_lines(user: &UserBlock, theme: &UiTheme) -> Vec<LogicalLine> {
