@@ -148,13 +148,19 @@ async fn every_usage_report_invalidates_the_previous_breakdown_even_at_identical
 
 #[tokio::test]
 async fn a_reload_changes_the_next_projection_and_preserves_the_pending_estimate() {
+    use crate::fake_providers::FakeProviders;
     use miso_core::instructions::{InstructionFile, InstructionScope, InstructionSet};
     use miso_core::project::{ClientEnv, Project, ProjectContext, SessionOrigin};
     use miso_core::prompt::PromptModeRegistry;
     use miso_core::types::ContextKind;
 
     let (send, mut streams) = mpsc::unbounded_channel();
-    let mut harness = LoopHarness::root(ChannelProvider(send), unused_provider(), Vec::new());
+    let mut harness = LoopHarness::root_with_switch_in_workspace(
+        FakeProviders::switch(|_| panic!("unexpected provider switch"), Vec::new),
+        ChannelProvider(send),
+        unused_provider(),
+        Config::on_openai().model,
+    );
     submit(&harness, "first");
     let stream = streams.recv().await.unwrap();
     let dir = harness.config_path();
