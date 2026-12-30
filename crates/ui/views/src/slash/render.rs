@@ -39,7 +39,9 @@ pub(crate) fn picker_rows(picker: &PickerState) -> Vec<PickerRow> {
     picker.visible_items().into_iter().map(format_row).collect()
 }
 
-/// Draws a Modal: a title row with the close hint, then the picker body.
+/// Draws a Modal: a title row with the close hint, then the picker body. A Modal one row tall,
+/// as a short terminal leaves it, has no room for a body under the title, so that row shows the
+/// highlighted choice instead.
 pub(crate) fn render_modal(
     frame: &mut Frame<'_>,
     area: Rect,
@@ -47,6 +49,10 @@ pub(crate) fn render_modal(
     theme: &UiTheme,
 ) {
     if area.height == 0 {
+        return;
+    }
+    if area.height == 1 && !picker.visible_items().is_empty() {
+        render_list(frame, area, picker, theme);
         return;
     }
     let title_area = Rect { height: 1, ..area };

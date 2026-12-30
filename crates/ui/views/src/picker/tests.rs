@@ -161,15 +161,20 @@ impl Fixture {
     }
 
     fn drawn(&mut self) -> String {
+        self.drawn_at(60, 14)
+    }
+
+    /// What the Picker draws in a terminal `width` wide and `height` tall, one row per line.
+    fn drawn_at(&mut self, width: u16, height: u16) -> String {
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 14)).unwrap();
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
         terminal
             .draw(|frame| self.picker.view(frame, frame.area()))
             .unwrap();
         let buffer = terminal.backend().buffer().clone();
-        (0..14)
+        (0..height)
             .map(|y| {
-                (0..60)
+                (0..width)
                     .map(|x| buffer[(x, y)].symbol())
                     .collect::<String>()
                     .trim_end()

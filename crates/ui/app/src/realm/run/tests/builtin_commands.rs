@@ -96,6 +96,86 @@ fn model_and_config_wait_for_the_agent_to_answer() {
     }
 }
 
+/// `/model` with a populated models.dev cache: the Model Picker lists the whole OpenRouter
+/// catalog, scrolling reaches past the rows that fit, and Enter sends the row the frame showed.
+#[test]
+fn a_typed_model_lists_the_whole_catalog_scrolls_and_sends_the_choice() {
+    use miso_core::config::{ModelNames, ProviderId};
+    use miso_core::protocol::{Outcome, ProviderStatus};
+    use std::collections::BTreeMap;
+    use tuirealm::event::Key;
+
+    let names = (0..384).map(|n| format!("vendor/model-{n:03}")).collect();
+    let mut harness = UiHarness::build_with(
+        FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        },
+        FakeClock::new().clock(),
+        |mut opts| {
+            opts.selection_metadata.model_names =
+                ModelNames::new(BTreeMap::from([("openrouter".to_string(), names)]));
+            opts
+        },
+    );
+    harness.root(Session::default());
+
+    // The user types `/model`; the Agent answers with OpenRouter ready.
+    harness.model.submit_composer("/model".into());
+    let submission_id = match harness.commands().as_slice() {
+        [Action::SubmitComposer { submission_id, .. }] => *submission_id,
+        sent => panic!("Enter sends a submission, got {sent:?}"),
+    };
+    harness.model.accept_submission(
+        &harness.commands_rx,
+        submission_id,
+        Outcome::Providers(vec![ProviderStatus {
+            kind: ProviderId::new("openrouter").unwrap(),
+            status: CredentialStatus::Available,
+            current: true,
+        }]),
+    );
+    harness.tick();
+
+    // The picker opens on the model in force, then the catalog's first rows.
+    let top = harness.frame();
+    assert!(
+        top.contains("> openrouter/deepseek/deepseek-v4.1-flash-1214"),
+        "{top}"
+    );
+    assert!(top.contains("openrouter/vendor/model-000"), "{top}");
+    assert!(
+        !top.contains("model-383"),
+        "the catalog is longer than the screen:\n{top}"
+    );
+
+    // Up from the first row wraps to the last: the whole catalog reached the picker.
+    harness.key(Key::Up);
+    assert!(harness.frame().contains("> openrouter/vendor/model-383"));
+
+    // Up past the rows that fit scrolls the head of the list off the frame.
+    for _ in 0..20 {
+        harness.key(Key::Up);
+    }
+    let scrolled = harness.frame();
+    assert!(
+        !scrolled.contains("model-000") && !scrolled.contains("model-383"),
+        "{scrolled}"
+    );
+
+    // Enter sends the row the frame shows, and closes the picker.
+    harness.key(Key::Enter);
+    let model = match harness.commands().as_slice() {
+        [Action::SetModel(model)] => model.clone(),
+        sent => panic!("Enter on a model row sends one SetModel, got {sent:?}"),
+    };
+    assert!(
+        scrolled.contains(&format!("> {model}")),
+        "the row the frame showed:\n{scrolled}"
+    );
+    assert!(!harness.frame().contains("Esc to close"));
+}
+
 mod mcp {
     use super::super::session_fixtures::streaming_root;
     use super::super::*;

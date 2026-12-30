@@ -288,6 +288,27 @@ fn a_model_pick_is_pending_so_the_picker_reopens_on_it_before_the_session_carrie
 }
 
 #[test]
+fn a_modal_one_row_tall_shows_the_highlighted_model_and_moves_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut fixture, _live) = picker_on("openai/gpt-6.1-sol", dir.path());
+    fixture.asks_for_models(every_provider());
+
+    let drawn = fixture.drawn_at(80, 1);
+    assert!(
+        drawn.starts_with("> openai/gpt-6.1-sol"),
+        "the choice, not the title:\n{drawn}"
+    );
+    assert!(!drawn.contains("Esc to close"), "{drawn}");
+
+    fixture.presses(Key::Down);
+    let drawn = fixture.drawn_at(80, 1);
+    assert!(
+        drawn.starts_with("> claude-agent/claude-opus-5-5"),
+        "the highlight moved to the next model:\n{drawn}"
+    );
+}
+
+#[test]
 fn a_configured_profile_lists_its_mapping_and_extra_models() {
     let config: miso_core::config::Config = toml::from_str(
         "[providers.cf]\nurl = \"https://gateway.example.com/v1\"\nendpoint = \"chat_completions\"\ncredential = \"CF_TOKEN\"\nmodels_dev = [\"dev\"]\nmodels = [\"extra/b\", \"extra/a\"]\n",
