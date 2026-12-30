@@ -26,6 +26,22 @@ fn default_user_invocable() -> bool {
 pub struct Skill {
     metadata: SkillMetadata,
     base_directory: PathBuf,
+    #[serde(default)]
+    source: SkillSource,
+}
+
+/// The package's discovery scope and display label. A user Skill without a known
+/// GitHub repository is local, including Skills from older Daemons.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SkillSource {
+    User(Option<String>),
+    Project(String),
+}
+
+impl Default for SkillSource {
+    fn default() -> Self {
+        Self::User(None)
+    }
 }
 
 impl Skill {
@@ -35,6 +51,39 @@ impl Skill {
     pub fn base_directory(&self) -> &Path {
         &self.base_directory
     }
+    pub fn source(&self) -> &SkillSource {
+        &self.source
+    }
+}
+
+fn installer_metadata(home: &Path) -> Option<serde_json::Value> {
+    let path = home.join(".agents/.skill-lock.json");
+    let text = read_bounded_regular_file(&path, 1024 * 1024, false).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn repository(lock: &serde_json::Value, name: &str) -> Option<String> {
+    let entry = lock.get("skills")?.get(name)?;
+    if entry.get("sourceType")? != "github" {
+        return None;
+    }
+    let source = entry.get("source")?.as_str()?;
+    let (owner, repo) = source.split_once('/')?;
+    if !(1..=39).contains(&owner.len())
+        || owner.starts_with('-')
+        || owner.ends_with('-')
+        || !owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || !(1..=100).contains(&repo.len())
+        || matches!(repo, "." | "..")
+        || !repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    {
+        return None;
+    }
+    Some(source.to_owned())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -76,9 +125,10 @@ impl SkillCatalog {
         limits: &ToolLimits,
     ) -> Self {
         let mut catalog = Self::default();
+        let lock = home.and_then(installer_metadata);
         let mut roots = Vec::new();
         if let Some(home) = home {
-            roots.push(home.join(".agents/skills"));
+            roots.push((home.join(".agents/skills"), None));
         }
         let project_dirs = (|| -> Result<Vec<PathBuf>, std::io::Error> {
             let launch = launch.canonicalize()?;
@@ -101,7 +151,14 @@ impl SkillCatalog {
             }
         })();
         match project_dirs {
-            Ok(dirs) => roots.extend(dirs.into_iter().map(|dir| dir.join(".agents/skills"))),
+            Ok(dirs) => roots.extend(dirs.into_iter().map(|dir| {
+                let label = dir
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .filter(|s| !s.contains(char::is_control))
+                    .unwrap_or("Local");
+                (dir.join(".agents/skills"), Some(label.to_owned()))
+            })),
             Err(error) => catalog.diagnostics.push(SkillDiagnostic {
                 path: launch.into(),
                 name: None,
@@ -109,7 +166,7 @@ impl SkillCatalog {
             }),
         }
         let mut candidates = BTreeMap::new();
-        for root in roots {
+        for (root, project) in roots {
             let entries = match fs::read_dir(&root) {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -149,10 +206,10 @@ impl SkillCatalog {
                     });
                     continue;
                 };
-                candidates.insert(name, path);
+                candidates.insert(name, (path, project.clone()));
             }
         }
-        for (name, path) in candidates {
+        for (name, (path, project)) in candidates {
             let result = (|| -> Result<Skill, String> {
                 let base_directory = path.canonicalize().map_err(|e| e.to_string())?;
                 if !base_directory.is_dir() {
@@ -162,9 +219,16 @@ impl SkillCatalog {
                     .map_err(|e| e.to_string())?;
                 let (yaml, _) = split_frontmatter(&source)?;
                 let metadata = parse_metadata(yaml, &name)?;
+                let source = match project {
+                    Some(label) => SkillSource::Project(label),
+                    None => {
+                        SkillSource::User(lock.as_ref().and_then(|lock| repository(lock, &name)))
+                    }
+                };
                 Ok(Skill {
                     metadata,
                     base_directory,
+                    source,
                 })
             })();
             match result {
@@ -345,6 +409,58 @@ mod tests {
     }
 
     #[test]
+    fn only_a_matching_user_skill_gets_a_safe_installer_label_on_rediscovery() {
+        let home = tempdir().unwrap();
+        let project = tempdir().unwrap();
+        package(home.path(), "review", "");
+        package(home.path(), "other", "");
+        let lock = home.path().join(".agents/.skill-lock.json");
+        let discover = || {
+            SkillCatalog::discover(
+                Some(home.path()),
+                project.path(),
+                None,
+                &ToolLimits::default(),
+            )
+        };
+        let source = || discover().get("review").unwrap().source().clone();
+        assert_eq!(source(), SkillSource::User(None));
+        fs::write(&lock, "broken").unwrap();
+        assert_eq!(source(), SkillSource::User(None));
+        for (kind, label) in [
+            ("github", "https://token@github.com/org/repo"),
+            ("github", "org/name\n"),
+            ("github", "../repo"),
+            ("github", "org/nested/name"),
+            ("github", "org/"),
+            ("local", "org/repo"),
+        ] {
+            let data = serde_json::json!({"skills":{"review":{"sourceType":kind,"source":label}}});
+            fs::write(&lock, data.to_string()).unwrap();
+            assert_eq!(source(), SkillSource::User(None));
+        }
+        let valid = r#"{"version":3,"skills":{"review":{
+            "sourceType":"github",
+            "source":"Team-1/repo.v2_X",
+            "sourceUrl":"https://SECRET@github.com/Team-1/repo.v2_X"
+        },"other":null}}"#;
+        fs::write(&lock, valid).unwrap();
+        let catalog = discover();
+        assert_eq!(
+            catalog.get("review").unwrap().source(),
+            &SkillSource::User(Some("Team-1/repo.v2_X".into()))
+        );
+        assert_eq!(
+            catalog.get("other").unwrap().source(),
+            &SkillSource::User(None)
+        );
+        assert!(!serde_json::to_string(&catalog).unwrap().contains("SECRET"));
+        assert!(catalog.diagnostics().is_empty());
+        fs::write(&lock, " ".repeat(1024 * 1024) + valid).unwrap();
+        assert_eq!(source(), SkillSource::User(None));
+    }
+
+    #[test]
     fn nearest_project_wins_and_invalid_winner_blocks_fallback() {
         let home = tempdir().unwrap();
         let project = tempdir().unwrap();
@@ -367,6 +483,7 @@ mod tests {
         };
         let catalog = discover();
         let skill = catalog.get("review").unwrap();
+        assert_eq!(skill.source(), &SkillSource::Project("src".into()));
         assert_eq!(skill.base_directory(), nearest.canonicalize().unwrap());
         assert_eq!(skill.metadata().argument_hint.as_deref(), Some("files"));
         fs::write(nearest.join("SKILL.md"), "broken").unwrap();
@@ -501,6 +618,11 @@ mod tests {
         std::os::unix::fs::symlink(&target, root.join("review")).unwrap();
         std::os::unix::fs::symlink(outside.path().join("missing"), root.join("broken")).unwrap();
         let catalog = SkillCatalog::discover(None, launch.path(), None, &ToolLimits::default());
+        let project = launch.path().file_name().unwrap().to_str().unwrap();
+        assert_eq!(
+            catalog.get("review").unwrap().source(),
+            &SkillSource::Project(project.into())
+        );
         assert_eq!(
             catalog.get("review").unwrap().base_directory(),
             target.canonicalize().unwrap()
