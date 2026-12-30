@@ -8,6 +8,8 @@ shell call; recovery never restores execution authority), [ADR-0004](0004-shell-
 prompts). Builds on [ADR-0016](0016-auto-approval-by-a-decision-model.md) (Auto Approval). The
 guard and the fail-closed lexer themselves are unchanged.
 Amended 2026-12-29: decision 8 lets a sandboxed call use the shared temp dir and redirect to files.
+Amended 2026-12-30: an approved clean-context build carries the planning Session's setting
+(decisions 4 and 5, [ADR-0026](0026-plan-tool.md)).
 Amended by [ADR-0022](0022-mcp-servers.md): with Yolo Mode on, an MCP call is permitted without a prompt. It is never refused, because the guard and the lexer do not apply to it.
 
 ## Context
@@ -44,11 +46,15 @@ prompt.
    restored flag, unless its response was unfinished. Any other running call is still
    interrupted.)
 
-4. **A new Session starts with Yolo Mode off.** `/clear` and `/restart` before the first turn
-   begin a Session without it. The setting belongs to the Session, not the process.
+4. **A new Session starts with Yolo Mode off, except a clean-context build.** `/clear` and
+   `/restart` before the first turn begin a Session without it. The setting belongs to the
+   Session, not the process. A Session built from an approved plan starts with the planning
+   Session's setting, on or off: the user turned it on, and only the user's approval carries it
+   over. Nothing is saved to `miso.toml`.
 
 5. **Only the user toggles it.** The single entry point is `Action::SetYolo(bool)`, sent by the
-   `/yolo` slash command or by the Client at attach when `miso --yolo` is given. No tool, model
+   `/yolo` slash command or by the Client at attach when `miso --yolo` is given. The one other way
+   a Session gets it is the carry in decision 4. No tool, model
    output or delegated agent can send it; a `SetYolo` addressed to a child Session is rejected as
    `ChildNotWaiting`. Delegated agents read the root's value live, so a toggle applies to their
    next shell call.

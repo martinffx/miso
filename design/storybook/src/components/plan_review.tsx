@@ -1,4 +1,4 @@
-// Proposal: the fullscreen Plan Review. No Rust counterpart yet; today's is crates/ui/views/src/plan_review.rs.
+// Proposal the fullscreen Plan Review was designed from. crates/ui/views/src/plan_review.rs is what Miso does.
 import { useMemo, useState } from 'react';
 import { Line, Span } from '../tui/text';
 import { useKeys, type Key } from '../tui/keys';

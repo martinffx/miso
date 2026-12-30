@@ -72,7 +72,7 @@ Open `screens/Screens` (`components/screens.stories.tsx`) for full layouts, size
 
 ## Plan Mode proposals
 
-`Plan Mode/` holds proposals for a new Plan Mode, numbered by the topic each one settles. `components/plan_*.tsx`, `views/markdown.tsx` and `fixtures/plan.ts` have no Rust counterpart yet; the sample plan describes an invented change.
+`Plan Mode/` holds the proposals Plan Mode was designed from, numbered by the topic each one settles. `components/plan_*.tsx`, `views/markdown.tsx` and `fixtures/plan.ts` are not mocks of the Rust (`crates/ui/views/src/plan_review.rs`), whose labels and layout differ; the sample plan describes an invented change.
 
 ## Known limitations
 

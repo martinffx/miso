@@ -58,6 +58,7 @@ with it, then the rest.
 | `/model` | Choose the active model, from any provider |
 | `/theme` | Choose the theme for this run |
 | `/mode` | Choose the prompt Mode |
+| `/plan` | [Start planning](#review-a-plan): `/plan` switches to Plan Mode, `/plan <task>` also sends the task |
 | `/config` | Open the Config Prompt: view and save settings |
 | `/mcp` | Open the Config Prompt on its [MCP tab](#the-mcp-tab): the servers and their status. Works while servers connect and during a turn |
 | `/trust` | Trust or distrust this folder. For the shell Sandbox it applies from the next Session; the folder's approved `.mcp.json` servers start or stop between turns |
@@ -69,7 +70,7 @@ with it, then the rest.
 | `/auto` | Toggle automated approval review for this Session |
 | `/yolo` | Toggle [Yolo Mode](#yolo-mode) for this Session |
 
-Built-ins take no arguments (`/clear x` is an error and keeps your text). Unknown
+Built-ins take no arguments, except `/plan <task>` (`/clear x` is an error and keeps your text). Unknown
 `/something` text is sent to the assistant as an ordinary message. Skills also
 appear in the picker; see [Skills](#skills).
 
@@ -102,7 +103,8 @@ transcript scrolled up, and no
 prompt, picker, permissions panel or unfinished key sequence open, Esc returns to the
 latest output and does nothing else. Ctrl+C is not affected. Otherwise:
 
-1. While an approval or question [prompt](#approval-prompts) is on screen,
+1. In a [plan review](#review-a-plan), either one dismisses it. While an
+   approval or question [prompt](#approval-prompts) is on screen,
    either one acts on it. Only main's approval can reach the exit, and only while
    a cancel it sent has not landed: Ctrl+C cancels the turn once, the next Ctrl+C
    asks to exit without clearing your draft, and a further Ctrl+C within 1.5
@@ -172,7 +174,7 @@ Setting one action twice, in two of these forms, is an error.
   error); a lone `esc` binding is fine.
 - `composer.newline`, `composer.interrupt`, `composer.cancel` and every `editor.*` action take single
   keys, not sequences.
-- Keys inside the file picker, command picker, prompts, permissions panel and
+- Keys inside the file picker, command picker, prompts, [plan review](#review-a-plan), permissions panel and
   Usage and Context Panel are fixed. The panel also accepts `editor.cursor.up`
   and `editor.cursor.down`. Fixed keys also include PageUp, PageDown, the Esc that returns to the latest
   output, the keys inside keyboard selection, and find's Ctrl+N, Ctrl+P, Enter and
@@ -188,6 +190,7 @@ Setting one action twice, in two of these forms, is an error.
 | `command.help`, `clear`, `quit`, `model`, `theme` | `<leader>h`, `n`, `q`, `m`, `t` |
 | `command.mode`, `agents`, `permissions`, `auto`, `yolo` | `<leader>o`, `a`, `s`, `u`, `y` |
 | `command.usage`, `context` | `<leader>b`, `w` |
+| `command.plan` | `<leader>p` |
 | `command.config`, `mcp`, `trust`, `reload`, `restart`, `exit` | `<leader>c`, `i`, `d`, `e`, `r`, `x` |
 | `composer.submit` | `enter` |
 | `composer.newline` | `shift+enter,alt+enter` |
@@ -570,7 +573,7 @@ Known limits:
 - A `write` over an existing file shows as a new file.
 - MCP servers from the editor are ignored (warning logged). Images, embedded resources,
   the editor's file and terminal methods, delete, close and fork are not supported.
-- `/clear`, `/quit`, `/model`, `/config` and the other terminal-only commands are
+- `/clear`, `/quit`, `/model`, `/config`, `/plan` and the other terminal-only commands are
   refused with a message. `!command` is sent as ordinary text.
 - Without `close`, each opened thread keeps its daemon connection until the editor exits.
 - An older daemon answers the session list with "method not found": run `/restart` in
@@ -586,7 +589,7 @@ Known limits:
 | `read` | Read bounded UTF-8 text from a file | All |
 | `write` | Create or atomically replace a text file | Code and custom |
 | `edit` | Replace one exact match, or all when requested | Code and custom |
-| `shell` | Run a command after approval | Code and custom |
+| `shell` | Run a command after approval | All |
 | `skill` | Load a skill's instructions | All |
 | `todo` | Replace or clear the Session checklist | All |
 | `question` | Ask you structured questions | All |
@@ -789,7 +792,8 @@ The row below the transcript reads `↓ Back to bottom`, or `New activity` once
 more output arrives. Press Esc, click that row, scroll down to the end or send
 a message to follow new output again. A page is the height of the view less
 two rows. The wheel moves three rows at a time. Both the wheel and a click
-work while a prompt is shown.
+work while a prompt is shown, unless it fills the screen, as a
+[plan review](#review-a-plan) does; there the wheel scrolls the plan.
 
 Normally the view follows again as soon as the last line comes into view.
 [Opening a summary or call](#how-much-detail-to-show) holds your place even
@@ -1299,7 +1303,7 @@ the permission lists and the tool limits apply on restart; the sandbox mode also
 `/clear` or `/reload`, verbosity the next time miso starts, and `flush_on_exit` at quit. A field
 whose environment variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
 and read-only: its row says `set by VAR` and the tab shows a banner.
-`/theme`, `/model` and `/mode` save their pick as the Saved Default. If an env var locks the key (mode has no env lock) or no config is loaded, the pick applies for the session only and nothing is saved or reported. Shift-Tab mode cycling stays session-only.
+`/theme`, `/model` and `/mode` save their pick as the Saved Default. If an env var locks the key (mode has no env lock) or no config is loaded, the pick applies for the session only and nothing is saved or reported. Shift-Tab mode cycling and `/plan` stay session-only.
 `/permissions` and `/agents` are separate: `/permissions` opens the permissions page
 and `/agents` the child agents picker.
 
@@ -1323,8 +1327,8 @@ uses your configured Mode, except that work
 [cut off by a restart](#after-a-restart-or-crash) continues in the Mode it ran in.
 
 - `code` (default): coding behavior.
-- `plan`: planning only. Only the `plan` tool can write a draft. Project edits and
-  `shell` are unavailable. An MCP tool is offered only when its server marks it
+- `plan`: planning only. Only the `plan` tool can write a draft. The `write` and
+  `edit` tools are unavailable. An MCP tool is offered only when its server marks it
   read-only, and its calls still need approval.
 
 Set the startup Mode with `mode = "plan"`; use `/mode` to pick one at runtime, or
@@ -1351,42 +1355,100 @@ Review the code for correctness, maintainability, and missing tests.
 
 ### Review a plan
 
-Ask Miso to plan a change in Code Mode or select Plan with `/mode`. The built-in
-Code prompt tells the model to enter Plan Mode only on explicit request. A custom
-prompt replaces the whole built-in prompt. Miso enforces the review rules even
-if the prompt says to skip them.
+Miso plans in Plan Mode, writes the plan to a file and shows it to you before
+building anything.
 
-In Plan Mode the model has no `write` or `edit` tool. It can still run shell commands,
-under the same permission rules as in any Mode, to search and read history. The prompt
-tells it not to change files that way, but a command you allow can.
+**Start planning** in any of these ways:
 
-Only the root agent can call `plan`. In Code, `enter` changes the next provider
-call to Plan Mode and keeps your saved default. In Plan, `start` creates a Markdown
-file from a topic and text. `read` returns the latest draft and path. `update`
-replaces the full text, including external edits. `request_approval` opens the
-review in a connected terminal that supports it.
+- `/plan` switches to Plan Mode. `/plan <task>` also sends the task, to main even
+  while you view a Subagent. Both last for this Session only, and `<leader>p` does
+  the same as `/plan`. Typing a space after `/plan` closes the command picker and
+  keeps the text, so one Enter sends `/plan <task>`, and `@` file references,
+  paste and Shift+Enter work in the task as in any message. A task that is itself
+  a command, such as `/plan /clear`, is refused. If you have a Skill named `plan`, reach it with `/skill:plan`.
+- Pick Plan with `/mode` or Shift+Tab.
+- Ask for a plan in Code Mode. The model then switches by itself; if it thinks a
+  change needs a plan and you haven't asked, it asks you first. A custom prompt
+  replaces the whole built-in prompt, including that guidance.
 
-Miso stores drafts in `~/.miso/plans/<project>/`. Resuming a Session restores
-its active filename. Each draft can hold up to 1 MiB of UTF-8 Markdown. If an external edit
-exceeds that limit, shorten it on disk or start a new draft. Starting another
-draft keeps the old file.
+`miso -p "/plan ..."` is refused, as is `/plan` in [`miso acp`](#using-miso-from-an-editor-acp),
+and neither can show a review.
 
-Use Ctrl+↑/↓ to scroll, then choose with Enter.
+In Plan Mode the model has no `write` or `edit` tool. It can still run shell
+commands, under the same permission rules as in any Mode, to search and read
+history. The prompt tells it not to change files that way, but a command you allow
+can.
 
-- **Build here** continues in Code Mode with the conversation.
-- **Build with clean context** moves only your terminal to a new Code Session
-  in the same workspace. It starts with the approved path and literal Markdown.
-  Other terminals stay in the original Session. If startup fails before the
-  new Session accepts the task, retry from review. Later model errors appear
-  in the new Session.
-- **Send feedback** returns your comments to the model in Plan Mode.
-- **Esc** dismisses the review and keeps the draft. Manually switching to Code
-  also stops planning and waits for your next instruction.
+**The draft.** Only the root agent can call `plan`. It writes the draft once
+(`write`), then changes it in place (`edit`); the transcript shows `WritePlan` and
+`UpdatePlan` lines with the file name, and no plan text. Drafts live in
+`~/.miso/plans/<project>/` and hold up to 1 MiB of UTF-8 Markdown. Resuming a
+Session restores its draft. After you approve a plan, the next one gets a new file.
 
-Only a build choice approves the displayed text. Chat replies, Auto Approval and
-Yolo Mode cannot approve it. Miso rereads the file before building. Changed text
-needs another decision. If the file is missing, unreadable or oversized, Miso
-returns to planning with the error. Both build choices keep the file on disk.
+**The review.** When the model asks for approval, the review takes the whole
+screen: the rendered plan from the top, then **Approve** (preselected), **Approve
+and clear context** and **Revise**.
+
+| Key | Action |
+| --- | --- |
+| Up / Down | Move between the choices |
+| Enter | Take the highlighted choice |
+| `1` / `2` | Approve / Approve and clear context |
+| `3` | Highlight Revise (while it is highlighted, digits are text) |
+| Shift+Tab | Approve, keeping the context, with the text you typed; does nothing without text |
+| Ctrl+Up / Ctrl+Down, wheel | Scroll the plan by three rows |
+| PageUp / PageDown | Scroll the plan by a page |
+| Home / End | Top / bottom of the plan, while Revise isn't highlighted |
+| Ctrl+G | Open the plan in your editor |
+| Esc, Ctrl+C | Dismiss the review |
+
+Enter, the digits and Shift+Tab do nothing until the review has been on screen for
+a second, and an earlier press starts that second again, so a held key or the end of
+a message you were typing can't approve it. These keys are fixed, and Ctrl+G belongs to the review even if you bound it to something else.
+
+- **Approve** continues in Code Mode with the conversation.
+- **Approve and clear context** moves only your terminal to a new Code Session in
+  the same workspace, which starts with the approved plan and your note. It keeps
+  Yolo Mode and Auto Approval as they are now, without saving them to `miso.toml`;
+  if Auto Approval can't run there, it stays off and the Session says why. The
+  conversation, checklist and Session permission rules don't carry over. Other
+  terminals stay in the original Session. If the new Session can't start, you stay
+  in the review and can try again.
+- **Revise** sends what you type back to the model, which stays in Plan Mode with
+  the same draft. Highlight it and type; Shift+Enter starts a new line, and empty
+  text isn't sent.
+- **Esc** ends the turn. The draft stays active and the Mode stays Plan.
+
+**A note with your approval.** Type on the Revise row, move to an Approve choice
+and press Enter, or press Shift+Tab from any row. The model reads the note after
+the plan; the file doesn't change. Both Approve rows end in `· with this feedback`
+while there is text. Notes and revisions can be up to 32,000 characters.
+
+Once approved, the transcript keeps the whole plan under **Plan approved**, with
+your note.
+
+**Edit it yourself.** Ctrl+G opens the file in `$VISUAL`, else `$EDITOR`, else
+`vi`, as set when Miso started. When the editor closes, the review shows the file
+as it is now. An editor that returns at once must be told to wait, for example
+`export VISUAL="code --wait"`. If the editor can't start or exits with an error,
+the review stays open and says why.
+
+**What changed.** When a later review shows a different version of a plan this
+terminal has already shown, a coloured bar marks the lines that are new or changed.
+Removed text isn't shown, and a terminal that hasn't seen the plan marks nothing.
+
+**Nothing is hidden.** The model gets the plan's source, so the review shows all of
+it. A block that rendering would cut, such as one with an HTML comment or a link
+title, shows as its source, and a code block's language word is drawn above it.
+Characters that draw nothing or move what follows, such as zero-width and direction
+characters, show as escapes like `\u{200B}`. A tab draws as spaces, CRLF as a line
+end, and the emoji style selector is left out.
+
+Only a choice in the review approves a plan. Chat replies, Auto Approval and Yolo
+Mode cannot. Miso rereads the file before building: if it changed, you see the new
+text and decide again, and if it is missing, unreadable or too large, Miso returns
+to planning with the error. Approving keeps the file on disk. Switching to Code by
+hand also stops planning.
 
 ## Subagents
 
@@ -1714,7 +1776,8 @@ MCP calls are not shell calls: with Yolo Mode on they run without a prompt and a
 
 Delegated agents follow the root Session's setting, so toggling it applies to their next
 shell or MCP call. Only you can change it; no tool or agent can. It is saved with the Session, and
-`--continue` or `--resume` restores it. `/clear` starts a new Session with Yolo Mode off.
+`--continue` or `--resume` restores it. `/clear` starts a new Session with Yolo Mode off; a
+[clean-context build](#review-a-plan) keeps the setting of the Session that planned it.
 The `question` tool still pauses a run until you answer. A Session log that records Yolo Mode
 cannot be read by a Miso build that predates it. See [ADR-0017](adr/0017-yolo-mode.md).
 

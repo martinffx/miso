@@ -126,6 +126,10 @@ The `plan` tool stays one root-only tool that the Agent loop handles in order. T
 
 The Code prompt tells the model to call `enter` when the user asked for a plan. Otherwise it asks first with `question`, and calls `enter` only on yes. Miso can't tell whose idea it was, so this is guidance.
 
+### `/plan`
+
+`/plan` alone switches the Mode. With a task, it switches the Mode and then submits the task to main. The Command Picker closes, keeping the text, as soon as a space follows `/plan`. The task is then ordinary Composer text: `@`, paste and Shift+Enter work, and one Enter sends it. Deleting the space doesn't reopen the picker. Other commands keep today's behaviour. A task that is itself a command is refused, so `/plan /clear` can't drop the Session.
+
 ### Review View
 
 `PlanReviewView` stops using `PromptPanel`, which stays unchanged for the other prompts. It holds the scroll position, highlighted choice, typed text and last seen plan. From top to bottom it draws:

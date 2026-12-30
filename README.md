@@ -151,8 +151,9 @@ Everything below is covered in [docs/usage.md](docs/usage.md).
 - [Configuring Miso](docs/usage.md#configuring-miso): where Miso reads
   configuration, with [`miso.toml`](docs/usage.md#misotoml) keys, environment
   overrides and logs
-- [Review a plan](docs/usage.md#review-a-plan) before building here or in a fresh
-  Code Session. You can scroll through the draft and send feedback.
+- [Review a plan](docs/usage.md#review-a-plan) before building it: ask for one or type
+  `/plan`, read it rendered and fullscreen, edit it in your editor, then approve it (in
+  this conversation or a clean one) or send it back
 - [Modes](docs/usage.md#modes) and
   [instruction files](docs/usage.md#instruction-files): your system prompts
 - [Providers and models](docs/usage.md#providers-and-models): Model IDs, credentials and
@@ -192,7 +193,7 @@ leader = "ctrl+x"                      # "none" disables leader bindings
 
 After the leader, a which-key popup lists the next keys (sequences and the popup
 apply only in the Composer; picker and prompt keys are fixed). Default leader
-bindings: `h` help, `n` clear, `q` quit, `m` model, `p` provider, `t` theme,
+bindings: `h` help, `n` clear, `q` quit, `m` model, `p` plan, `t` theme,
 `o` mode, `a` agents, `s` permissions, `c` config, `i` mcp, `r` restart, `x` exit. An
 invalid entry stops Miso at startup with an error naming it. All actions and
 defaults are in [docs/usage.md](docs/usage.md#keybindings).
