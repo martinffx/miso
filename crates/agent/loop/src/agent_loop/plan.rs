@@ -45,7 +45,7 @@ fn handle<P>(
         action
     };
     if choice.mode().id() == "plan" && matches!(action, Ok(PlanAction::RequestApproval {})) {
-        match review::snapshot(live, id, env, choice.supports_review()) {
+        match review::snapshot(live, id, env, choice.supports_review(), file_error) {
             Ok(review) => {
                 live.change(|draft| draft.apply_decider(|s| s.request_plan_review(review)))?;
                 return Ok(());
@@ -131,12 +131,14 @@ fn handle<P>(
 }
 
 fn file_error(error: io::Error) -> ToolError {
-    let next_step = if error.kind() == io::ErrorKind::NotFound {
-        ". Use write to create a new draft."
-    } else {
-        ""
-    };
-    ToolError::failure("plan_file", format!("{error}{next_step}"))
+    let mut message = error.to_string();
+    if error.kind() == io::ErrorKind::NotFound {
+        message.push_str(". Use write to create a new draft.");
+    } else if !message.ends_with('.') {
+        // A message that is a sentence, like the size limit, already names its next step.
+        message.push_str(". Ask the user to fix the plan file or its directory, then try again.");
+    }
+    ToolError::failure("plan_file", message)
 }
 
 fn edit_error(error: PlanEditError) -> ToolError {

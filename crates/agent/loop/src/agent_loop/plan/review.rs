@@ -8,6 +8,7 @@ pub(super) fn snapshot(
     id: ItemId,
     env: &ClientEnv,
     supported: bool,
+    unreadable: fn(io::Error) -> ToolError,
 ) -> Result<PlanReview, ToolError> {
     if !supported {
         return Err(ToolError::failure(
@@ -17,7 +18,7 @@ pub(super) fn snapshot(
     }
     let home = home_of(env)
         .ok_or_else(|| ToolError::failure("unavailable", "No home directory for plan files"))?;
-    let files = live.store().plan_file(&home).map_err(file_error)?;
+    let files = live.store().plan_file(&home).map_err(unreadable)?;
     let name = live
         .session()
         .active_plan()
@@ -26,15 +27,16 @@ pub(super) fn snapshot(
     Ok(PlanReview {
         tool_item_id: id,
         review_id: Uuid::new_v4(),
-        path: files.path(name).map_err(file_error)?.display().to_string(),
-        markdown: files.read(name).map_err(file_error)?,
+        path: files.path(name).map_err(unreadable)?.display().to_string(),
+        markdown: files.read(name).map_err(unreadable)?,
     })
 }
 
 pub(in crate::agent_loop) enum Response {
     Resume,
     Stop,
-    Rejected,
+    /// Neither resume nor stop: the loop has nothing to do.
+    Wait,
     Fresh(String),
 }
 
@@ -52,7 +54,7 @@ pub(in crate::agent_loop) fn answer<P>(
         .filter(|r| r.review_id == review_id && live.session().id() == session_id)
     else {
         live.record_rejection(Rejection::NotWaiting);
-        return Ok(Response::Rejected);
+        return Ok(Response::Wait);
     };
     let id = review.tool_item_id;
     match decision {
@@ -62,7 +64,7 @@ pub(in crate::agent_loop) fn answer<P>(
             live.change(|draft| draft.apply_decider(|s| s.settle_provider_tool(id, result)))?;
         }
         PlanDecision::Approve { context, note } => {
-            let current = match snapshot(live, id, env, choice.supports_review()) {
+            let current = match snapshot(live, id, env, choice.supports_review(), file_error) {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
                     let result = ToolResult::from_execution(Err(error), false);
@@ -79,14 +81,14 @@ pub(in crate::agent_loop) fn answer<P>(
                 live.change(|draft| draft.apply_decider(|s| s.request_plan_review(current)))?;
                 live.resume_request(request);
                 live.fail_request("The plan changed on disk. Read it again before deciding.");
-                return Ok(Response::Rejected);
+                return Ok(Response::Wait);
             }
             let approved = ApprovedPlan::new(current.path, current.markdown, note);
             if context == BuildContext::Clear {
                 return Ok(Response::Fresh(approved.instruction()));
             }
             if choice.set_mode("code", live) != Change::Applied {
-                return Ok(Response::Rejected);
+                return Ok(Response::Wait);
             }
             let result = ToolResult::from_execution(Ok(approved.into_output()), false);
             live.change(|draft| {
@@ -96,10 +98,24 @@ pub(in crate::agent_loop) fn answer<P>(
             })?;
         }
         PlanDecision::Dismiss => return Ok(Response::Stop),
-        // A blank Revise, and Refresh, which this build does not serve yet.
-        PlanDecision::Revise(_) | PlanDecision::Refresh => {
+        PlanDecision::Refresh => {
+            // The reason goes to the person, so it carries no next step for the model.
+            let unreadable = |error| {
+                ToolError::failure("plan_file", format!("Could not read the plan: {error}"))
+            };
+            match snapshot(live, id, env, choice.supports_review(), unreadable) {
+                Ok(current) => {
+                    live.change(|draft| draft.apply_decider(|s| s.request_plan_review(current)))?;
+                }
+                Err(ToolError::Failure { message, .. }) => live.fail_request(message),
+                Err(error) => live.fail_request(error.to_string()),
+            }
+            return Ok(Response::Wait);
+        }
+        // A blank Revise.
+        PlanDecision::Revise(_) => {
             live.record_rejection(Rejection::NotWaiting);
-            return Ok(Response::Rejected);
+            return Ok(Response::Wait);
         }
     }
     Ok(Response::Resume)

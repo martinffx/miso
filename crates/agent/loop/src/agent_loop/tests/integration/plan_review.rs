@@ -585,7 +585,7 @@ async fn the_note_reaches_the_model_after_the_plan_and_never_the_file() {
 }
 
 #[tokio::test]
-async fn a_blank_revise_and_a_refresh_leave_the_review_waiting() {
+async fn a_blank_revise_leaves_the_review_waiting() {
     let Run {
         _dir,
         _terminal,
@@ -595,17 +595,15 @@ async fn a_blank_revise_and_a_refresh_leave_the_review_waiting() {
     } = plan_review_run(true, false);
     let session = wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
     let review = session.plan_review().unwrap();
-    for decision in [PlanDecision::Revise(" \n ".into()), PlanDecision::Refresh] {
-        let reply = commands
-            .request(Action::PlanDecision {
-                session_id: session.id(),
-                review_id: review.review_id,
-                decision,
-            })
-            .await
-            .unwrap();
-        assert!(matches!(reply, Reply::Rejected { .. }), "{reply:?}");
-    }
+    let reply = commands
+        .request(Action::PlanDecision {
+            session_id: session.id(),
+            review_id: review.review_id,
+            decision: PlanDecision::Revise(" \n ".into()),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(reply, Reply::Rejected { .. }), "{reply:?}");
     assert_eq!(attached_now().plan_review(), Some(review));
     assert_eq!(observations.prompts.lock().unwrap().len(), 1);
     drop(commands);
@@ -739,4 +737,5 @@ async fn plan_review_reload_applies_saved_code_and_waits_with_the_draft() {
 }
 
 mod drafts;
+mod refresh;
 mod startup;
