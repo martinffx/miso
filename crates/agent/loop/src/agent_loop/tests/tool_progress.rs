@@ -39,6 +39,7 @@ async fn tool_progress_from_the_scheduler_is_published_to_followers() {
             },
         }),
     )
+    .await
     .unwrap();
 
     let observed = view.session();

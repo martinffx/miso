@@ -108,6 +108,7 @@ mod child_requests;
 mod child_user_shell;
 mod close_report;
 mod delegated_messages;
+mod durable_start;
 mod integration;
 mod later_assignment;
 mod loading_messages;

@@ -243,7 +243,7 @@ impl Session {
             // A running call that may have had an effect is not repeated, and a call that a cut-off
             // answer had not started may be half of what it meant to ask for.
             let ends = if tool.status() == ToolItemStatus::Running {
-                !reruns(tool.kind())
+                !tool.kind().reruns()
             } else {
                 streaming
             };
@@ -305,9 +305,11 @@ impl Session {
     }
 }
 
-/// The only tools a stop of Miso reruns: running one twice does no harm.
-fn reruns(kind: ToolKind) -> bool {
-    matches!(kind, ToolKind::Read | ToolKind::Skill)
+impl ToolKind {
+    /// Whether a stop of Miso reruns a call it cut off, because running one twice does no harm.
+    pub fn reruns(self) -> bool {
+        matches!(self, Self::Read | Self::Skill)
+    }
 }
 
 fn is_being_sent(turn: &Turn) -> bool {

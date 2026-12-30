@@ -589,8 +589,9 @@ impl LiveSession {
 
     /// Whether every change this Live Session holds is in its log: the open log's flush, or
     /// nothing to save for a root with no turns, which has no log. A log that never opened while
-    /// the Session holds changes, and one broken past reopening, took none of them.
-    async fn last_saved(&self) -> Result<(), LogError> {
+    /// the Session holds changes, and one broken past reopening, took none of them: unlike
+    /// `flush`, which has no log to wait on then, this fails.
+    pub async fn last_saved(&self) -> Result<(), LogError> {
         match &self.log {
             LogState::Open(_) => self.flush().await,
             LogState::Unopened if self.session.is_root_without_turns() => Ok(()),

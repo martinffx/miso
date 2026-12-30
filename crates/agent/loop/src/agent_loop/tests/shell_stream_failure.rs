@@ -139,7 +139,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
     };
     assert!(matches!(started, Some(SchedulerEvent::Started { .. })));
     // Reducing a started user read acknowledges it to the scheduler.
-    work.reduce(&mut runtime, started).unwrap();
+    work.reduce(&mut runtime, started).await.unwrap();
     let late_success = work.next_event().await;
     assert!(matches!(
         &late_success,
@@ -149,7 +149,7 @@ async fn drained_materialization_ignores_late_success_and_preserves_durable_text
         })
     ));
     work.drain(&mut runtime).await.unwrap();
-    work.reduce(&mut runtime, late_success).unwrap();
+    work.reduce(&mut runtime, late_success).await.unwrap();
     session = runtime.session().clone();
     let Turn::User(user) = &*session.turns()[0] else {
         panic!("expected user")

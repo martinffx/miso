@@ -673,7 +673,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 Next::Continue
             }
             scheduler_event = state.work.next_event(), if !state.work.is_idle() => {
-                state.work.reduce(live, scheduler_event)?;
+                state.work.reduce(live, scheduler_event).await?;
                 state.work.after_scheduler_event(live);
                 Next::Continue
             }

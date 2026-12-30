@@ -14,12 +14,14 @@ use super::{LoopEnv, send_error};
 use crate::materialization::{MaterializationCoordinator, MaterializationOutcome};
 use miso_core::protocol::{AgentError, SubmissionId};
 use miso_core::tool::context::ToolProgress;
+use miso_core::tool::{ToolError, ToolResult};
 use miso_core::types::event::{LiveDelta, SessionDraft};
 use miso_core::types::{
     InterruptCause, ItemId, LiveChange, Session, ToolItemStatus, ToolKind, TurnId, UserTurnStatus,
 };
 use miso_session::LiveSession;
 use miso_tools::{Scheduler, SchedulerEvent, ToolInvocation, ToolRegistry};
+use std::pin::Pin;
 
 /// Whether a turn is in progress, as the calling stage knows it. Background
 /// children do not count: they never hold the loop's provider.
@@ -412,20 +414,41 @@ impl Work {
         self.after_interrupt(draft.session());
     }
 
+    /// Waits until the log holds that call `item_id` is Running, so that a restart cannot take
+    /// it for one that never started and run it again. Waits on the loop: a Cancel taken meanwhile
+    /// could not settle a Running call that never started. A failed write refuses the start and
+    /// returns the result that fails the call.
+    async fn refuse_unsaved(&mut self, live: &LiveSession, item_id: ItemId) -> Option<ToolResult> {
+        // Boxed as `dyn` so that proving the loop's future `Send` stays within the compiler's
+        // recursion limit.
+        let saved: Pin<Box<dyn Future<Output = _> + Send + '_>> = Box::pin(live.last_saved());
+        let error = saved.await.err()?;
+        self.scheduler.reject_started(item_id);
+        let failure =
+            ToolError::failure("log_write_failed", format!("The tool did not run: {error}"));
+        Some(ToolResult::from_execution(Err(failure), false))
+    }
+
     /// Settles one scheduler event into the Session.
-    pub(super) fn reduce(
+    pub(super) async fn reduce(
         &mut self,
         live: &mut LiveSession,
         mut event: Option<SchedulerEvent>,
     ) -> Result<(), AgentError> {
         if let Some(shell_event) = event.take_if(|event| self.user_shells.owns(event)) {
-            // A call that ran to its end asks the model to answer it; one the user stopped does not.
-            let ran_to_its_end = self
-                .user_shells
-                .reduce(live, &mut self.scheduler, shell_event)?;
-            self.open_if(ran_to_its_end);
-            self.shell_answer_due |= ran_to_its_end;
-            return Ok(());
+            // A User Shell Call is never rerun.
+            if let SchedulerEvent::Started { item_id, work, .. } = shell_event
+                && let Some(result) = self.refuse_unsaved(live, item_id).await
+            {
+                let finished = SchedulerEvent::Finished {
+                    sequence: 0,
+                    item_id,
+                    result,
+                    work,
+                };
+                return self.reduce_user_shell(live, finished);
+            }
+            return self.reduce_user_shell(live, shell_event);
         }
         if event
             .as_ref()
@@ -500,6 +523,14 @@ impl Work {
                 {
                     publish_start_time(live, item_id)?;
                 }
+                if !live
+                    .session()
+                    .provider_tool_item(item_id)
+                    .is_some_and(|tool| tool.kind().reruns())
+                    && let Some(result) = self.refuse_unsaved(live, item_id).await
+                {
+                    return self.finish_call(live, item_id, result);
+                }
                 if !self.scheduler.acknowledge_started(item_id) {
                     return Err(AgentError::Other(
                         "scheduler could not acknowledge a started tool".to_string(),
@@ -508,58 +539,8 @@ impl Work {
                 Ok(())
             }
             Some(SchedulerEvent::Finished {
-                item_id,
-                mut result,
-                ..
-            }) => {
-                if live
-                    .session()
-                    .tool_item_status(item_id)
-                    .is_some_and(|status| status.is_open())
-                {
-                    let is_todo = live
-                        .session()
-                        .provider_tool_item(item_id)
-                        .is_some_and(|tool| tool.name() == "todo");
-                    let allow_continuation = if is_todo {
-                        // A checklist and its terminal result must become live together: prepare
-                        // both on one draft and commit it once.
-                        let mut draft = live.draft();
-                        if result.status() == miso_core::tool::ToolStatus::Completed {
-                            let replaced = miso_core::todo::TodoUpdate::from_result(&result)
-                                .and_then(|update| {
-                                    draft
-                                        .apply_decider(|s| s.replace_todos(update.todos))
-                                        .map_err(|error| error.request_message())
-                                });
-                            if let Err(message) = replaced {
-                                result = miso_core::tool::ToolResult::from_execution(
-                                    Err(miso_core::tool::ToolError::failure(
-                                        "protocol_error",
-                                        message,
-                                    )),
-                                    true,
-                                );
-                            }
-                        }
-                        draft.apply_decider(|s| s.settle_provider_tool(item_id, result))?;
-                        let allow = draft.settle_turn(self.interrupting).opens_latch();
-                        draft.live_mut().prune_tool_progress(item_id);
-                        live.commit_or_report(draft);
-                        allow
-                    } else {
-                        let cause = self.interrupting;
-                        live.change(|draft| {
-                            draft.apply_decider(|s| s.settle_provider_tool(item_id, result))?;
-                            let allow = draft.settle_turn(cause).opens_latch();
-                            draft.live_mut().prune_tool_progress(item_id);
-                            Ok::<_, AgentError>(allow)
-                        })?
-                    };
-                    self.open_if(allow_continuation);
-                }
-                Ok(())
-            }
+                item_id, result, ..
+            }) => self.finish_call(live, item_id, result),
             Some(SchedulerEvent::Progress {
                 item_id,
                 mut progress,
@@ -581,6 +562,75 @@ impl Work {
             }
             None => Ok(()),
         }
+    }
+
+    /// Settles a User Shell Call's event. A call that ran to its end asks the model to answer it;
+    /// one the user stopped does not.
+    fn reduce_user_shell(
+        &mut self,
+        live: &mut LiveSession,
+        event: SchedulerEvent,
+    ) -> Result<(), AgentError> {
+        let ran_to_its_end = self.user_shells.reduce(live, &mut self.scheduler, event)?;
+        self.open_if(ran_to_its_end);
+        self.shell_answer_due |= ran_to_its_end;
+        Ok(())
+    }
+
+    /// Settles a provider call with `result`, unless the Session no longer holds it open.
+    fn finish_call(
+        &mut self,
+        live: &mut LiveSession,
+        item_id: ItemId,
+        mut result: ToolResult,
+    ) -> Result<(), AgentError> {
+        if live
+            .session()
+            .tool_item_status(item_id)
+            .is_some_and(|status| status.is_open())
+        {
+            let is_todo = live
+                .session()
+                .provider_tool_item(item_id)
+                .is_some_and(|tool| tool.name() == "todo");
+            let allow_continuation = if is_todo {
+                // A checklist and its terminal result must become live together: prepare
+                // both on one draft and commit it once.
+                let mut draft = live.draft();
+                if result.status() == miso_core::tool::ToolStatus::Completed {
+                    let replaced =
+                        miso_core::todo::TodoUpdate::from_result(&result).and_then(|update| {
+                            draft
+                                .apply_decider(|s| s.replace_todos(update.todos))
+                                .map_err(|error| error.request_message())
+                        });
+                    if let Err(message) = replaced {
+                        result = miso_core::tool::ToolResult::from_execution(
+                            Err(miso_core::tool::ToolError::failure(
+                                "protocol_error",
+                                message,
+                            )),
+                            true,
+                        );
+                    }
+                }
+                draft.apply_decider(|s| s.settle_provider_tool(item_id, result))?;
+                let allow = draft.settle_turn(self.interrupting).opens_latch();
+                draft.live_mut().prune_tool_progress(item_id);
+                live.commit_or_report(draft);
+                allow
+            } else {
+                let cause = self.interrupting;
+                live.change(|draft| {
+                    draft.apply_decider(|s| s.settle_provider_tool(item_id, result))?;
+                    let allow = draft.settle_turn(cause).opens_latch();
+                    draft.live_mut().prune_tool_progress(item_id);
+                    Ok::<_, AgentError>(allow)
+                })?
+            };
+            self.open_if(allow_continuation);
+        }
+        Ok(())
     }
 
     fn loader_of(&mut self, turn_id: TurnId) -> Option<&mut MaterializationCoordinator> {
@@ -848,7 +898,7 @@ impl Work {
         let mut first_error = None;
         while !self.scheduler.is_idle() {
             let event = self.scheduler.next_event().await;
-            if let Err(err) = self.reduce(live, event) {
+            if let Err(err) = self.reduce(live, event).await {
                 first_error.get_or_insert(err);
             }
         }
@@ -868,7 +918,7 @@ impl Work {
         self.scheduler.cancel_provider_tools();
         while self.scheduler.has_provider_work() {
             let event = self.scheduler.next_event().await;
-            self.reduce(live, event)?;
+            self.reduce(live, event).await?;
         }
         // A running User Shell Call is not provider work: its output and timer stay.
         let user_shells = &self.user_shells;
