@@ -1,0 +1,705 @@
+{
+  "feature": "usage-context",
+  "spec": "docs/specs/2026-12-30-usage-context/design.md",
+  "goal": "Open /usage and /context in one fullscreen panel to inspect spending by model across main and its Subagents and the latest reported Context Fill of any available Session.",
+  "preserved_behavior": [
+    "Provider requests and tool eligibility stay identical.",
+    "Skill discovery keeps its precedence and invocation rules.",
+    "The Status Bar, pricing and Assignment accounting use the existing Session totals.",
+    "Session Logs retain their format and stored totals.",
+    "The conversation, scroll position and per-agent drafts survive inspection."
+  ],
+  "delivery": [
+    {
+      "branch": "feat/usage-context",
+      "base": "main",
+      "tasks": [
+        "T1",
+        "T2",
+        "T3",
+        "T4",
+        "T5",
+        "T6",
+        "T7",
+        "T8",
+        "T9",
+        "T10"
+      ]
+    }
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Measure the projected prompt",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Identify Skill sources",
+          "depends_on": [],
+          "inputs": [
+            "Winning package in SkillCatalog::discover",
+            "Optional ~/.agents/.skill-lock.json installer metadata",
+            "Existing Opened catalog wire format"
+          ],
+          "description": "Keep each winning Skill's scope before symlink resolution. Read bounded installer metadata once per discovery or reload. Label project Skills by project directory and matching user Skills by a display-safe GitHub owner/repository. Fall back to Local for missing, malformed or unsupported metadata. Keep raw metadata, URLs and credentials private.",
+          "files": {
+            "reuse": [
+              "crates/daemon/client/src/protocol/message.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/core/src/skills.rs",
+              "crates/daemon/client/src/protocol/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Skill source label",
+              "requirement": "Group advertised Skills by scope and repository.",
+              "consumers": [
+                "SkillCatalog",
+                "SkillTool"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "SkillCatalog",
+              "gains": "Retain the winning source label.",
+              "why_here": "Discovery knows the winning directory before canonicalization and already resolves conflicts."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Exercise user and project precedence, invalid winners, symlinks, absent and malformed lock files, safe and unsafe labels and rediscovery.",
+              "Round-trip the Opened skill catalog and decode an older catalog."
+            ],
+            "acceptance": [
+              "Only safe display labels reach attribution. Discovery, blocking, invocation and reload semantics stay intact."
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Attribute advertised tools",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "ToolRegistry::eligible_definitions and for_child",
+            "Rendered Skill and Subagent tool descriptions",
+            "McpTool server and original name"
+          ],
+          "description": "Extend Tool and ToolRegistry with optional attribution metadata for the definitions offered to this call. Associate advertised Skill and Agent Definition names and rendered entry byte counts with their parent tools. Preserve MCP ownership from the adapter and apply the existing eligibility filters.",
+          "files": {
+            "reuse": [
+              "crates/core/src/projection.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/core/src/tool/protocol.rs",
+              "crates/agent/tools/src/tool/catalog.rs",
+              "crates/agent/tools/src/tool/skill.rs",
+              "crates/agent/loop/src/tools/subagent.rs",
+              "crates/agent/tools/src/tools/mcp.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Tool attribution",
+              "requirement": "Identify MCP ownership and separately billed listing bytes alongside the offered definitions.",
+              "consumers": [
+                "ToolRegistry",
+                "Agent prompt estimator"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "Tool and ToolRegistry",
+              "gains": "Expose optional listing and ownership metadata.",
+              "why_here": "The registry controls eligibility and retains the actual tool implementations."
+            },
+            {
+              "module": "SkillTool and SubagentTool",
+              "gains": "Describe advertised entry byte counts.",
+              "why_here": "These two tools render their own listings and know which entries appear."
+            },
+            {
+              "module": "McpTool",
+              "gains": "Expose server and tool identity with the offered definition.",
+              "why_here": "The adapter owns the mapping from provider names to original tools."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Compare projected definitions and listing byte counts for hidden Skills, child restrictions, modes, escaped entries and duplicate MCP names across servers."
+            ],
+            "acceptance": [
+              "Provider requests stay identical and only eligible entries carry attribution."
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Estimate and reconcile Context Breakdown",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "Final PromptProjection, InstructionSet and matching Tool Registry",
+            "CallUsage.context and reported output",
+            "Design data contracts for estimates"
+          ],
+          "description": "Estimate once from the borrowed projection after mode, delegation, eligibility and history limits apply. Round each item's UTF-8 bytes up at four bytes per token. Isolate rendered instruction files from the system prompt and advertised listings from tool descriptions before counting. Use scope and safe path labels for instruction files. Include projected messages, reasoning, tool calls, results, loaded Skill bodies and runtime checklist content in Messages. Include reported output only when it contributes to Context Fill. Assign a shortfall to Other. Scale excess leaves proportionally using largest fractions with projection order breaking ties. Derive parents from reconciled leaves. Retain safe labels, identities and counts only.",
+          "files": {
+            "reuse": [
+              "crates/core/src/projection.rs",
+              "crates/core/src/prompt.rs",
+              "crates/core/src/types/usage.rs",
+              "crates/core/src/provider/types.rs"
+            ],
+            "create": [
+              "crates/core/src/types/context_breakdown.rs",
+              "crates/agent/loop/src/agent_loop/context_breakdown.rs"
+            ],
+            "modify": [
+              "crates/core/src/types.rs",
+              "crates/core/src/instructions.rs",
+              "crates/agent/loop/src/agent_loop.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "ContextBreakdown",
+              "requirement": "Represent a single reported call's model, Context Fill and grouped estimates across layers.",
+              "consumers": [
+                "Agent loop",
+                "Session live state",
+                "Daemon protocol",
+                "Context Component"
+              ]
+            },
+            {
+              "name": "Agent prompt estimator",
+              "requirement": "Measure the eligible projection and reconcile it to reported use.",
+              "consumers": [
+                "ProviderCall"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "Core types",
+              "gains": "Export the breakdown contract.",
+              "why_here": "The Agent, protocol and UI need the same data within crate boundaries."
+            },
+            {
+              "module": "InstructionFile",
+              "gains": "Expose the existing display path label.",
+              "why_here": "Instruction discovery owns the path label and rendering rules."
+            },
+            {
+              "module": "Agent loop",
+              "gains": "Register the dedicated estimation module.",
+              "why_here": "The call site owns the final projection and the registry used to build it."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Test multibyte content, projected history limits, checklist, instructions, embedded listings, tool arguments and results against actual projection contents.",
+              "Exercise input-only and combined limits, zero usage, missing windows, small totals, ties, scaling and Other."
+            ],
+            "acceptance": [
+              "Every leaf contributes once and group totals sum to ContextFill.used.",
+              "Serialize a breakdown and verify prompt bodies, tool arguments, credentials and source URLs are absent."
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Publish and restore matching details",
+      "tasks": [
+        {
+          "id": "T4",
+          "name": "Pair breakdowns with usage",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "request_stream and ProviderCall phases",
+            "call_usage and SessionDraft publication",
+            "UsageRecorded and UsageAbsorbed folds"
+          ],
+          "description": "Measure the final projection once before streaming. Keep the pending estimate and requested model with the starting and streaming call through every usage report, then discard the estimate when the call ends. Clear old details on each UsageRecorded fold and emit the matching breakdown after that event in the same draft. Preserve the previous reported call when a call ends without usage. Leave root details intact on UsageAbsorbed. Update live equality and exhaustive clients together. Define Context Breakdown and per-Session Context Fill in the Agent glossary.",
+          "files": {
+            "reuse": [
+              "crates/agent/session/src/live_session.rs",
+              "crates/core/src/replica.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/agent/loop/src/agent_loop.rs",
+              "crates/agent/loop/src/agent_loop/provider_call.rs",
+              "crates/agent/loop/src/agent_loop/usage_tests.rs",
+              "crates/core/src/types/live.rs",
+              "crates/core/src/types/live/wire_tests.rs",
+              "crates/core/src/types/event.rs",
+              "crates/daemon/client/src/follow/replicas.rs",
+              "crates/ui/store/src/agent/remote/children.rs",
+              "crates/agent/CONTEXT.md",
+              "crates/agent/loop/src/agent_loop/harness.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "LiveChange for Context Breakdown",
+              "requirement": "Replace or clear a Session's latest in-memory breakdown.",
+              "consumers": [
+                "SessionDraft",
+                "Replica",
+                "Agent Store"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "Agent loop and ProviderCall",
+              "gains": "Bind one measurement to all reports in the call.",
+              "why_here": "request_stream sees the projection and ProviderCall owns startup, streaming, cancellation and the requested model."
+            },
+            {
+              "module": "LiveState and Session event fold",
+              "gains": "Hold one shared breakdown and invalidate it on recorded use.",
+              "why_here": "Every writer and follower folds the same usage events here."
+            },
+            {
+              "module": "Replicas and remote child routing",
+              "gains": "Recognize the new live change as Session-local.",
+              "why_here": "Both clients distinguish Session updates from root child lifecycle announcements."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Use LoopHarness to test multiple reports before completion, usage then error, no-usage failure, cancellation, model switch, reload, child absorption and both limit rules.",
+              "Pause a follower between committed and live updates for consecutive calls with identical fills and different labels."
+            ],
+            "acceptance": [
+              "Each published breakdown matches the requested model and last_call. A fresh usage record with unavailable details clears stale labels.",
+              "Log replay preserves usage and omits the breakdown."
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Preserve Subagent context",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "Settled lifecycle and LiveSession::reopen_child",
+            "Child feed registration and existing Assignment baseline"
+          ],
+          "description": "Carry the latest shared breakdown through Settled and restore it before registering the reopened child's feed. Use the existing log-only fallback when the daemon has restarted.",
+          "files": {
+            "reuse": [
+              "crates/agent/session/src/live_session.rs",
+              "crates/core/src/types/session_deciders.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/agent/loop/src/subagents/state.rs",
+              "crates/agent/loop/src/subagents.rs",
+              "crates/agent/loop/src/subagents/launch.rs",
+              "crates/agent/loop/src/subagents/delivery.rs",
+              "crates/agent/loop/src/agent_loop/root_subagent_tests/messaging.rs",
+              "crates/agent/loop/src/subagents/delivery_tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "Subagent coordinator and Settled",
+              "gains": "Carry the last live breakdown across Assignments.",
+              "why_here": "The coordinator retains the finished Session's outcome during the gap between child loops."
+            },
+            {
+              "module": "Subagent launch and delivery",
+              "gains": "Restore retained details at reopen and allow unavailable details from a log.",
+              "why_here": "These paths own the handoff and recovered state before feed registration."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Report usage in a first Assignment, reopen the same child, attach while it runs and cancel before new usage.",
+              "Verify totals while it runs, after settlement and after another Assignment reports usage."
+            ],
+            "acceptance": [
+              "The child shows its own latest reported call throughout reuse. Each Assignment contributes once and main retains its own context."
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Restore daemon snapshots",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "Snapshot::of and ChildSnapshot::of",
+            "MCP field compatibility and MIN_SUPPORTED release policy",
+            "Root-held LiveState for completed children"
+          ],
+          "description": "Give Snapshot and ChildSnapshot separate optional Context Breakdown fields, omitted when unavailable. Restore them in daemon client Replicas and the UI Store on attach and reconnect. Keep existing live lists readable by older clients. Follow MCP handling of unknown live updates and record the release requirement beside MIN_SUPPORTED. Update all affected snapshot literals.",
+          "files": {
+            "reuse": [
+              "crates/daemon/server/src/server/attach.rs",
+              "crates/daemon/server/src/server/follow.rs",
+              "crates/core/src/replica.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/daemon/client/src/protocol.rs",
+              "crates/daemon/client/src/protocol/message.rs",
+              "crates/daemon/client/src/protocol/encode.rs",
+              "crates/daemon/client/src/protocol/tests.rs",
+              "crates/daemon/client/src/follow/replicas.rs",
+              "crates/ui/store/src/agent/remote.rs",
+              "crates/ui/store/src/agent/remote/children.rs",
+              "crates/ui/store/src/agent/remote/tests.rs",
+              "crates/ui/store/src/agent/remote/tests/children.rs",
+              "crates/ui/store/src/agent/remote/tests/children/restarted.rs",
+              "crates/agent/loop/src/agent_loop/feed_driver.rs",
+              "crates/daemon/acp/src/tests/follow.rs",
+              "crates/daemon/acp/src/tests/harness/daemon.rs",
+              "crates/daemon/acp/src/tests/recover.rs",
+              "crates/daemon/acp/src/tests/sessions.rs",
+              "crates/daemon/acp/src/tests/subagents.rs",
+              "crates/daemon/acp/src/tests/unfinished.rs",
+              "crates/daemon/print/src/activity/tests.rs",
+              "crates/daemon/print/src/tests/harness.rs",
+              "crates/ui/app/src/realm/run/tests/remote_transport.rs",
+              "crates/ui/app/src/realm/run/tests/trust_prompt.rs",
+              "crates/ui/views/src/submit.rs",
+              "src/app/remote/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "Daemon client protocol",
+              "gains": "Carry optional summary fields for main and each child.",
+              "why_here": "The existing snapshot boundary already separates additive fields from the live list."
+            },
+            {
+              "module": "Follow replicas and UI remote store",
+              "gains": "Restore each Session's latest details.",
+              "why_here": "Each constructs its own replicas from the protocol on initial attach and recovery."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Compare a live subscriber with a late follower for main, running and settled children, disconnection and recovery.",
+              "Read legacy snapshots, decode new snapshots with older fields only and replay a log after daemon restart."
+            ],
+            "acceptance": [
+              "Both clients show the same available breakdowns, including completed children retained by the root.",
+              "Old snapshots and log replay retain totals and known Context Fill. Session Logs contain no breakdowns."
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Close the child catch-up gap",
+          "depends_on": [
+            "T5",
+            "T6"
+          ],
+          "inputs": [
+            "FeedHandle::attach and committed line sequence",
+            "Follow::join, catch_up and ChildEnded ordering",
+            "Root's latest retained child"
+          ],
+          "description": "When a child joins through committed lines, include the live breakdown captured at the same sequence before newer updates. For a child finished before attach, deliver the final retained details with ChildEnded before the remote store settles its copy. Keep the existing feed ordering and lag recovery.",
+          "files": {
+            "reuse": [
+              "crates/daemon/server/src/server/attach.rs",
+              "crates/core/src/replica.rs",
+              "crates/agent/loop/src/subagents/launch.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/agent/session/src/live_session/attach.rs",
+              "crates/agent/loop/src/agent_loop/root_subagents.rs",
+              "crates/agent/loop/src/agent_loop/root_subagents/tests.rs",
+              "crates/core/src/types/live.rs",
+              "crates/core/src/types/live/wire_tests.rs",
+              "crates/daemon/server/src/server/follow.rs",
+              "crates/daemon/server/src/server/follow/tests/restart.rs",
+              "crates/daemon/server/src/server/tests/following.rs",
+              "crates/daemon/client/src/follow/replicas.rs",
+              "crates/ui/store/src/agent/remote/children.rs",
+              "crates/ui/store/src/agent/remote/tests/children.rs",
+              "crates/daemon/acp/src/tests/follow.rs",
+              "crates/daemon/acp/src/tests/fall_back.rs",
+              "crates/daemon/acp/src/tests/stop.rs",
+              "crates/daemon/acp/src/tests/prompt.rs",
+              "crates/daemon/print/src/tests.rs",
+              "crates/daemon/print/src/tests/harness.rs",
+              "crates/ui/views/src/activity.rs",
+              "crates/ui/app/src/realm/run/tests/remote_transport.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "Feed attachment",
+              "gains": "Capture child details at the initial replay sequence.",
+              "why_here": "Subscription and the written Session share a lock here."
+            },
+            {
+              "module": "Root Subagent handling and LiveChange",
+              "gains": "Carry final details at child completion.",
+              "why_here": "Only the root retains the finished child's live copy after its feed disappears."
+            },
+            {
+              "module": "Daemon Follow",
+              "gains": "Order catch-up details relative to commits and settlement.",
+              "why_here": "Follow joins child feeds and holds ChildEnded until they drain."
+            },
+            {
+              "module": "Follow replicas and UI remote children",
+              "gains": "Apply the final details while settling a listed child.",
+              "why_here": "Each client closes or retires the child feed here."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Drive a child reporting usage before join, a report during catch-up, a child completed before join and a child reopening.",
+              "Compare the resulting remote Session against a fresh snapshot and exercise lag recovery."
+            ],
+            "acceptance": [
+              "The UI and follower agree on the newest details after each race. A delayed update never replaces newer context."
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Render and navigate the panel",
+      "tasks": [
+        {
+          "id": "T8",
+          "name": "Render Usage",
+          "depends_on": [],
+          "inputs": [
+            "Root SessionUsage including running Subagents",
+            "Status Bar cost and token formatting",
+            "Exit summary model order"
+          ],
+          "description": "Render a pure Usage Component with a Session summary above first-use model rows and a final Unknown model row when unattributed usage exists. Use usage_with_running_subagents() for the root regardless of the Context selection. Show input, output, cached input, cached share and cost. Include cached input once, divide cached by input and show a dash at zero input. Follow existing incomplete and unknown price conventions. Wrap model rows on narrow screens.",
+          "files": {
+            "reuse": [
+              "crates/core/src/types/usage.rs",
+              "crates/core/src/types/session_deciders.rs",
+              "crates/core/src/provider/types.rs",
+              "crates/ui/views/src/status_bar.rs",
+              "crates/ui/components/src/footer.rs",
+              "crates/ui/components/src/exit_summary.rs"
+            ],
+            "create": [
+              "crates/ui/components/src/usage.rs"
+            ],
+            "modify": [
+              "crates/ui/components/src/lib.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Usage Component",
+              "requirement": "Lay out Session and model amounts with the same pricing conventions across terminal widths.",
+              "consumers": [
+                "Usage and Context View"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "UI Components exports",
+              "gains": "Expose the pure Usage Component.",
+              "why_here": "Views consume Components through this crate boundary."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Render empty data, partial and missing prices, cached input, zero input, older unattributed usage and multiple models at wide and narrow widths.",
+              "Verify that active, settled and reopened Assignments each count once through the published root totals."
+            ],
+            "acceptance": [
+              "Displayed rows reconcile with the summary and match the Status Bar. Counts remain visible when labels wrap."
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Render Context",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "Selected Session's own last_call and optional Context Breakdown",
+            "SessionUsage::context_percent and active theme"
+          ],
+          "description": "Render the requested model, used tokens, limit, percentage and free space. Match the Status Bar percentage in a 10×10 grid and apportion filled cells by category. Pair themed colours with text in the legend and detail rows. Keep small groups visible and mark estimates with ~. Show leaf counts and sums on folded groups. Expand built-in tools, MCP by server, Agent Definitions, instruction files, Skills by scope and repository, and Messages. Stack the legend below the grid at narrow widths. Clamp free space at zero.",
+          "files": {
+            "reuse": [
+              "crates/core/src/types/usage.rs",
+              "crates/ui/components/src/footer.rs",
+              "crates/ui/components/src/theme.rs",
+              "crates/ui/views/src/config_prompt/mcp.rs"
+            ],
+            "create": [
+              "crates/ui/components/src/context.rs"
+            ],
+            "modify": [
+              "crates/ui/components/src/lib.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Context Components",
+              "requirement": "Turn one Session's fill and estimates into a consistent grid, legend, selector and visible rows.",
+              "consumers": [
+                "Usage and Context View"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "UI Components exports",
+              "gains": "Expose pure Context rendering and row identities.",
+              "why_here": "The View needs the same visible items for rendering and hit testing."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Render 0%, partial, full and over-capacity windows, tiny categories, missing details, unknown or zero limits and long names on narrow and wide terminals.",
+              "Compare repeated themed frames, leaf counts, group totals and folded or expanded rows."
+            ],
+            "acceptance": [
+              "Show “Waiting for model usage.” before any report. Show “Detailed breakdown available after the next model call.” alongside any known fill after replay.",
+              "An unavailable limit leaves counts and estimates visible, marks capacity unknown and omits the grid."
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Open and operate the panel",
+          "depends_on": [
+            "T7",
+            "T8",
+            "T9"
+          ],
+          "inputs": [
+            "SlashCommandId, Builtin::ClientOnly and local submission",
+            "Permissions Panel fullscreen mounting and prompt precedence",
+            "Agent Store's pinned root and child Sessions, UI theme and keymap"
+          ],
+          "description": "Register /usage and /context as local commands with configurable <leader>b and <leader>w defaults. Reuse typed, picker and bound submission rules. Mount one fullscreen View. Keep visibility and opening tab in the UI Store for the Screen. Keep active tab, per-tab offsets, focused identity, selected Session and expansions in the View. Use constant-time selectors, typed Props and Memo for derived rows. Keep tabs and hints fixed. Route keys, clicks and wheel events to the panel, clear covered Transcript hit areas and let waiting prompts take precedence. Document both commands and bindings in the usage guide and update the UI glossary. Pin the selected Session by ID. Keep menu choice local. Honour the current theme and keybindings and use visible focus styles. Show the selector above the grid. Apply the same top and bottom chrome to both tabs.",
+          "files": {
+            "reuse": [
+              "crates/ui/views/src/permissions.rs",
+              "crates/ui/views/src/picker/modal.rs",
+              "crates/ui/views/src/config_prompt/mcp.rs",
+              "crates/ui/views/src/composer.rs",
+              "crates/ui/views/src/status_bar.rs",
+              "crates/ui/views/src/transcript.rs",
+              "crates/ui/components/src/memo.rs",
+              "crates/ui/store/src/agent/children.rs",
+              "crates/ui/app/src/realm/run/tests/harness.rs",
+              "crates/core/src/keymap/map.rs"
+            ],
+            "create": [
+              "crates/ui/views/src/usage_context.rs",
+              "crates/ui/app/src/realm/run/tests/usage_context.rs"
+            ],
+            "modify": [
+              "crates/core/src/command/registry.rs",
+              "crates/core/src/keymap/action.rs",
+              "crates/agent/loop/src/command/submission.rs",
+              "crates/ui/views/src/submit.rs",
+              "crates/ui/views/src/types.rs",
+              "crates/ui/views/src/lib.rs",
+              "crates/ui/store/src/ui.rs",
+              "crates/ui/store/src/screen.rs",
+              "crates/ui/app/src/realm/run/build.rs",
+              "crates/ui/app/src/realm/app.rs",
+              "crates/ui/app/src/realm/run.rs",
+              "crates/ui/app/src/realm/run/tests.rs",
+              "crates/ui/CONTEXT.md",
+              "crates/agent/CONTEXT.md",
+              "docs/usage.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Usage and Context View",
+              "requirement": "Own navigation and expansion during one visit while reading live Sessions.",
+              "consumers": [
+                "Fullscreen application layout",
+                "Screen key routing"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "Command registry and keymap",
+              "gains": "Resolve the two built-ins and their default bindings.",
+              "why_here": "These catalogs drive discovery, help and rebinding."
+            },
+            {
+              "module": "Local submission",
+              "gains": "Open the requested tab and settle only the submitted command.",
+              "why_here": "Typed, picker and bound commands meet at this boundary."
+            },
+            {
+              "module": "UI Store and Screen",
+              "gains": "Represent panel visibility, initial tab and key ownership.",
+              "why_here": "Layout and focus both require the opening request."
+            },
+            {
+              "module": "Runtime and App",
+              "gains": "Mount, focus and draw the selected fullscreen panel.",
+              "why_here": "The application owns the terminal viewport and component mounts. The View owns all navigation."
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Test command catalog, picker, rebinding, keyboard shortcuts and typed commands through their public routes. Verify zero Agent submissions and draft settlement.",
+              "Use UiHarness to exercise Tab and clicks, arrows, Enter, wheel and Esc across 300 tools. Verify hit targets, visible focus, fixed chrome and count visibility at narrow widths.",
+              "Publish reports, unrelated updates, a waiting prompt, completed children and removal of the selected child while the panel is open. Test equal repeated frames, resize and reopening over a scrolled child with a draft."
+            ],
+            "acceptance": [
+              "Every opening starts on its requested tab with main selected and groups folded. Tab changes retain offsets, expansion and selected Session. Usage stays rooted. Selecting a child folds the selector. A vanished selection returns to main.",
+              "Arrows scroll Usage and navigate visible Context rows while keeping focus visible. Enter or click expands or selects. Resize and updates preserve focus by identity where possible. Esc returns to the previous conversation, scroll position and draft.",
+              "Run focused behaviour tests for each task first, then make lint and make test for the combined branch."
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
