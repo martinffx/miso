@@ -3,7 +3,8 @@
 use super::work::log_stop;
 use super::*;
 use miso_core::protocol::McpServerChange;
-use miso_core::types::UserTurnStatus;
+use miso_core::types::event::{SessionEvent, SessionField};
+use miso_core::types::{Continuation, UserTurnStatus};
 use std::collections::VecDeque;
 
 /// What a Model change needs to resolve a provider switch: only an idle stage with no active
@@ -291,14 +292,13 @@ pub(super) async fn dispatch_command<P: Provider>(
         }
     }
     if dismiss || (leaving_plan && choice.mode().id() != "plan") {
-        cancel(live, work, call, stage).await?;
+        exit_plan(live, work, call, stage).await?;
     }
     Ok(Next::Continue)
 }
 
-/// The user's stop of this loop's work, saved before any of it ends. Manual Plan exits cancel
-/// through the same path as an explicit one.
-pub(super) async fn cancel(
+/// The user's stop of this loop's work, saved before any of it ends.
+async fn cancel(
     live: &mut LiveSession,
     work: &mut Work,
     call: &mut ProviderCall,
@@ -308,6 +308,29 @@ pub(super) async fn cancel(
         log_stop(live).await;
     }
     end_work(live, work, call, stage).await
+}
+
+/// Leaving Plan Mode or dismissing a plan ends the turn as a Cancel does, but not the Subagents.
+/// The stop is saved while the turn ends, so a restart meanwhile does not continue it, and is
+/// lifted after, so a later one still continues the Subagents and answers their results.
+pub(super) async fn exit_plan(
+    live: &mut LiveSession,
+    work: &mut Work,
+    call: &mut ProviderCall,
+    stage: CallStage,
+) -> Result<(), AgentError> {
+    // An earlier stop is not this one's to lift.
+    if live.session().continuation().holds() || !work.stops_something(live.session(), stage) {
+        return end_work(live, work, call, stage).await;
+    }
+    log_stop(live).await;
+    let ended = end_work(live, work, call, stage).await;
+    live.change(|draft| {
+        let lifted = SessionField::Continuation(Continuation::default());
+        draft.apply([SessionEvent::SessionSet(lifted)])
+    })
+    .expect("lifting a stop folds into any Session");
+    ended
 }
 
 /// Ends the work as a Cancel does. Work handles held starts, an opening stream and an idle loop.

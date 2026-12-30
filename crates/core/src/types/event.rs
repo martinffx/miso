@@ -684,7 +684,7 @@ impl Session {
                     next.usage.clone(),
                     assistant_turns,
                 )?;
-                next.continuation = next.continuation.progressed();
+                next.continuation = Continuation::default();
             }
             SessionField::Origin(_) => {}
             SessionField::Continuation(continuation) => next.continuation = *continuation,

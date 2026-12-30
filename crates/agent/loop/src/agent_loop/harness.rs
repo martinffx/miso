@@ -131,6 +131,8 @@ pub(super) struct RootOptions {
     pub(super) limits: ToolLimits,
     /// The Skill Catalog the submission resolver sees.
     pub(super) skills: Arc<miso_core::skills::SkillCatalog>,
+    /// The root's Client Environment.
+    pub(super) env: miso_core::project::ClientEnv,
 }
 
 impl LoopHarness {
@@ -642,6 +644,7 @@ impl LoopHarness {
                 rules,
                 provider_switch: providers,
                 models,
+                env: options.env,
                 ..LoopWiring::default()
             },
             ..LoopConfig::new(input, provider, runtime, Arc::new(registry))

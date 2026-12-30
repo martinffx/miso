@@ -88,7 +88,6 @@ impl Work {
         session.has_own_work_to_stop()
             || matches!(stage, CallStage::Starting { .. })
             || self.has_something_to_send(session)
-            || self.holds_for_a_load(session)
     }
 
     // --- stopping ---
