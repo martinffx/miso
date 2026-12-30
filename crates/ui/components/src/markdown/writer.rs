@@ -6,7 +6,7 @@
 //! runs on pulldown-cmark 0.13, hides HTML comments and sanitizes decoded text. Tables are drawn by
 //! `table`. Its copy annotations say what `copy` needs; math, images, task lists and file links
 //! are left out. Like Codex's `markdown.rs`, it draws a `markdown` fence that holds a table as
-//! Markdown.
+//! Markdown. For `review`, it draws the parts it is handed as their source instead.
 
 mod lines;
 
@@ -27,6 +27,9 @@ use pulldown_cmark::{
 };
 use ratatui::style::Style;
 use ratatui::text::Span;
+use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::ops::Range;
 use std::sync::Arc;
 
 struct List {
@@ -78,6 +81,8 @@ pub(super) struct Writer<'t> {
     code: &'t mut HighlightCache,
     /// The last line is a blank one between blocks.
     ends_blank: bool,
+    /// For `review`: the parts of the source to draw as they stand, in order.
+    as_source: Option<VecDeque<Range<usize>>>,
 }
 
 impl<'t> Writer<'t> {
@@ -102,6 +107,27 @@ impl<'t> Writer<'t> {
             table: None,
             code,
             ends_blank: false,
+            as_source: None,
+        }
+    }
+
+    /// A writer that draws `as_source` as it stands and hides nothing of the rest.
+    pub(super) fn new_review(
+        theme: &'t UiTheme,
+        width: u16,
+        code: &'t mut HighlightCache,
+        as_source: Vec<Range<usize>>,
+    ) -> Self {
+        // Nothing comes before the plan, so it takes no answer gutter.
+        let place = Place {
+            drawn: true,
+            ..Place::default()
+        };
+        Self {
+            as_source: Some(as_source.into()),
+            // Nor a blank line before a code block that opens it.
+            ends_blank: true,
+            ..Self::new(theme, width, code, place)
         }
     }
 
@@ -117,21 +143,39 @@ impl<'t> Writer<'t> {
 
     /// `in_markdown_fence` is set for the text of one, where a fence stays code.
     fn draw(&mut self, source: &str, in_markdown_fence: bool) {
-        let source = show_unused_definitions(source);
+        let review = self.as_source.is_some();
+        // A review draws a definition as its source, so none is rewritten.
+        let source = if review {
+            Cow::Borrowed(source)
+        } else {
+            show_unused_definitions(source)
+        };
         let events = Parser::new_ext(&source, OPTIONS).into_offset_iter();
         let mut depth = 0;
+        // What is before this was drawn as its source.
+        let mut drawn_to = 0;
+        // Where the top-level block being drawn started, to draw it again if it does not fit.
+        let mut top = (self.lines.len(), self.place, self.ends_blank);
         // Decoded pieces join, so that an escape sequence an entity spells is stripped whole.
         for (event, range) in TextMergeWithOffset::new(events) {
             match event {
                 Event::End(_) => depth -= 1,
-                _ if depth == 0 && !in_markdown_fence => self.blocks.push(BlockStart {
-                    source: range.start,
-                    lines: self.lines.len(),
-                    place: (!self.ends_blank).then_some(self.place),
-                }),
+                _ if depth == 0 && !in_markdown_fence => {
+                    drawn_to = self.draw_sources(&source, range.start).max(drawn_to);
+                    top = (self.lines.len(), self.place, self.ends_blank);
+                    self.blocks.push(BlockStart {
+                        source: range.start,
+                        lines: self.lines.len(),
+                        place: (!self.ends_blank).then_some(self.place),
+                    });
+                }
                 _ => {}
             }
             depth += usize::from(matches!(event, Event::Start(_)));
+            if range.start < drawn_to {
+                continue;
+            }
+            let block = range.clone();
             match event {
                 Event::Start(Tag::TableRow) => {
                     if let Some(table) = &mut self.table {
@@ -143,7 +187,10 @@ impl<'t> Writer<'t> {
                     Some(Block::Code {
                         info: Some(info),
                         text,
-                    }) if !in_markdown_fence && is_table_fence(info, text, &source[range]) => {
+                    }) if !review
+                        && !in_markdown_fence
+                        && is_table_fence(info, text, &source[range]) =>
+                    {
                         let text = std::mem::take(text);
                         self.block = None;
                         self.draw(&text, true);
@@ -184,7 +231,52 @@ impl<'t> Writer<'t> {
                 // Their options are off.
                 _ => {}
             }
+            if review && depth == 0 && self.overflows(top.0) {
+                self.lines.truncate(top.0);
+                (self.place, self.ends_blank) = (top.1, top.2);
+                self.draw_source(&source[block]);
+            }
         }
+        self.draw_sources(&source, source.len());
+    }
+
+    /// Draws the parts that are to stand as their source and start by `by`, and says where the
+    /// last of them ends.
+    fn draw_sources(&mut self, source: &str, by: usize) -> usize {
+        let mut end = 0;
+        while let Some(part) = self
+            .as_source
+            .as_mut()
+            .and_then(|parts| parts.pop_front_if(|part| part.start <= by))
+        {
+            end = part.end;
+            self.draw_source(&source[part]);
+        }
+        end
+    }
+
+    fn draw_source(&mut self, text: &str) {
+        self.start_block();
+        let style = self.style().patch(self.theme.pre_text);
+        for typed in text.trim_end_matches('\n').split('\n') {
+            let line = self.open_line(Wrap::Character);
+            line.copy.kind = LineKind::Code("".into());
+            if !typed.is_empty() {
+                line.text.push(Span::styled(typed.to_string(), style));
+            }
+            self.flush();
+        }
+        self.end_block();
+    }
+
+    /// Whether a line from `from` on is wider than the view, which would cut it off: containers
+    /// and tables can take more than there is.
+    fn overflows(&self, from: usize) -> bool {
+        let width = usize::from(self.width);
+        width > 0
+            && self.lines[from..]
+                .iter()
+                .any(|line| line.rows(self.width).iter().any(|row| row.width() > width))
     }
 
     fn start(&mut self, tag: Tag<'_>) {

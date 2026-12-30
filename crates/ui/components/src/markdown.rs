@@ -4,6 +4,7 @@ pub(crate) mod copy;
 pub(crate) mod highlight;
 mod html;
 mod inline;
+pub(crate) mod review;
 mod streaming;
 mod table;
 mod table_width;

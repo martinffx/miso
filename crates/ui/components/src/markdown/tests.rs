@@ -7,6 +7,7 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 
 mod definitions;
+mod review;
 
 /// The drawn rows of `source` at `width`, without their padding.
 fn drawn_at(source: &str, width: u16) -> Vec<String> {
