@@ -216,3 +216,24 @@ fn a_settled_child_wakes_an_idle_root_until_its_result_is_imported_unless_cancel
     root.step(|s| Ok::<_, ()>(s.import_child_result(&done)));
     assert!(!root.live.has_work_to_wake([&done]));
 }
+
+#[test]
+fn a_stop_has_work_to_end_in_a_parked_turn_and_not_in_a_queued_message() {
+    let mut run = Run::new(Session::new());
+    assert!(!run.live.has_work_to_stop());
+    run.answering();
+    run.asked();
+    run.await_tools();
+    assert!(run.live.has_work_to_stop());
+
+    let mut idle = Run::new(Session::new());
+    idle.answering();
+    idle.finalize();
+    idle.queue_user_turn();
+    assert!(!idle.live.has_work_to_stop());
+
+    let child = child_of(&idle.live);
+    idle.live.live_mut().put_child(child);
+    assert!(idle.live.has_work_to_stop());
+    assert!(!idle.live.has_own_work_to_stop());
+}

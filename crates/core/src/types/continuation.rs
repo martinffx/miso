@@ -77,6 +77,41 @@ impl Session {
         self.continuation
     }
 
+    /// Whether the user's stop would end work of this Session or of a Subagent it lists.
+    pub fn has_work_to_stop(&self) -> bool {
+        self.has_own_work_to_stop()
+            || self
+                .turns
+                .iter()
+                .any(|turn| matches!(&**turn, Turn::DelegatedMessage(sent) if !sent.is_settled()))
+            || self
+                .live
+                .children()
+                .iter()
+                .any(|(_, child)| child.delegation().is_some_and(|run| !run.is_settled()))
+    }
+
+    /// `has_work_to_stop` without the Subagents: an open Assignment, an open turn, a user message
+    /// loading or being sent, a running `!` command or a Delegated Result being sent. A parked
+    /// turn counts; a queued User Turn that nothing is sending does not.
+    pub fn has_own_work_to_stop(&self) -> bool {
+        self.delegation().is_some_and(|run| !run.is_settled())
+            || self.has_active_assistant_turn()
+            || self.has_submitting_child_results()
+            || self
+                .turns
+                .iter()
+                .filter_map(|turn| turn.as_user())
+                .any(|user| {
+                    matches!(
+                        user.status(),
+                        UserTurnStatus::Pending
+                            | UserTurnStatus::Materializing
+                            | UserTurnStatus::Submitting
+                    )
+                })
+    }
+
     /// Settles what a stop of Miso left open, so that the work can continue, or finishes the
     /// user's stop. A stop of Miso writes nothing, so this reads it off the Session as loaded. An
     /// idle Session yields no events. It goes before any other recovery step: one that returns an

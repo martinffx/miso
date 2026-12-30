@@ -469,7 +469,7 @@ impl Attached {
 
     /// `/clear`: this Client moves to a fresh root and leaves the old one. Any other Client stays
     /// on the old root and its work goes on; if this Client held its only seat, the old root is
-    /// closed like any root and sent `Shutdown`, so its work stops. The fresh root starts in the
+    /// closed like any root and sent `Clear`, so its work stops. The fresh root starts in the
     /// Session's origin. If it cannot be opened this Client stays, and the old root is untouched.
     pub(crate) async fn start_new(&mut self) -> Result<(), OpenError> {
         let fresh = self.fresh().await?;
@@ -489,7 +489,7 @@ impl Attached {
         // Closing is decided under the lock with this Client's seat the only one held, so a
         // Client that joined meanwhile keeps the root running.
         if self.registry.0.roots.begin_close(&old.0, 1) {
-            let _ = old.0.commands.send(Command::Shutdown);
+            let _ = old.0.commands.send(Command::Clear);
         }
     }
 }

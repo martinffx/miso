@@ -40,8 +40,11 @@ pub enum Command {
     /// read. It carries no Client reply: the delivering side learns what became of it from the
     /// coordinator, not from this loop.
     Deliver(Message),
-    /// Persist state and shut the agent down gracefully.
+    /// Persist state and shut the agent down gracefully. The work is not stopped: a later run
+    /// may continue it.
     Shutdown,
+    /// As `Shutdown`, for a root the user cleared and no Client holds: its work is stopped.
+    Clear,
     /// A terminal follow owns the strong reference until it disconnects.
     PlanReviews(std::sync::Weak<()>),
 }
@@ -123,6 +126,7 @@ mod tests {
             from: Sender::User { skill: None },
         });
         let _ = Command::Shutdown;
+        let _ = Command::Clear;
     }
 
     #[test]
