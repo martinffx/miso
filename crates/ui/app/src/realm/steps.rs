@@ -61,8 +61,11 @@ struct AgentsMoved {
 /// way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PromptMove {
-    /// A prompt appeared where none was shown: it replaces the Composer, so a picker has nothing
-    /// to offer.
+    /// A prompt appeared where none was shown: it has the keys, so a half-pressed sequence has
+    /// nothing to finish.
+    clears_pending: bool,
+    /// An approval or a question replaced the Composer, so a picker has nothing to offer. A Plan
+    /// Review covers the picker instead, which is there again after it.
     closes_picker: bool,
     /// An approval replaced a non-approval: the Checklist goes back to its compact view so the
     /// prompt has room. A question leaves it as it is.
@@ -75,7 +78,9 @@ struct PromptMove {
 /// or a failure, with no publish.
 fn prompt_moved(previous: Option<WaitingKind>, now: Option<WaitingKind>) -> Option<PromptMove> {
     (previous != now).then_some(PromptMove {
-        closes_picker: previous.is_none() && now.is_some(),
+        clears_pending: previous.is_none() && now.is_some(),
+        closes_picker: matches!(now, Some(WaitingKind::Approval | WaitingKind::Question))
+            && matches!(previous, None | Some(WaitingKind::PlanReview)),
         collapses_checklist: now == Some(WaitingKind::Approval)
             && previous != Some(WaitingKind::Approval),
     })
@@ -306,7 +311,8 @@ pub(super) fn shown_prompt(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) -> 
     dispatch_turn(ui, TurnAction::PromptShown(now));
     if moved.closes_picker {
         close_picker(ui);
-        // The prompt owns the keys, so a half-pressed sequence has nothing to finish.
+    }
+    if moved.clears_pending {
         ui.borrow_mut().dispatch(UiAction::ClearPending);
     }
     if moved.collapses_checklist {
