@@ -1,0 +1,205 @@
+//! A root that waits only on the user closes when no Client holds it, and leaves its turn open:
+//! the next one to open it is asked again.
+
+use super::*;
+use crate::agent_loop::RootClose;
+use futures::FutureExt;
+use miso_core::protocol::{QuestionId, QuestionResponse};
+use miso_core::question::QuestionReply;
+use miso_core::types::PlanDecision;
+use tokio::sync::watch;
+
+/// A daemon root's close over `seats` Clients. Nothing changes the count, so it stays.
+fn closing_over(seats: usize, options: RootOptions) -> RootOptions {
+    let (_seats, held) = watch::channel(seats);
+    RootOptions {
+        close: Some(RootClose::new(held, Box::new(|| true))),
+        ..options
+    }
+}
+
+/// Opens `restart` with no Client six times, more than the cut-offs that end work, and checks
+/// that each close leaves the turn waiting as it was.
+async fn close_unattended_six_times(
+    restart: &Restart,
+    offered: impl Fn() -> Vec<Arc<dyn Tool>>,
+    options: impl Fn() -> RootOptions,
+    waiting: impl Fn(&Session) -> bool,
+) {
+    for round in 0..6 {
+        let (provider, mut calls) = provider();
+        let mut unattended = restart.start_with(provider, offered(), closing_over(0, options()));
+        let closed = soon(unattended.run_ended()).await.unwrap();
+
+        assert!(waiting(&closed), "round {round}: {closed:?}");
+        assert_eq!(last_answer(&closed), Some(TurnStatus::AwaitingToolResponse));
+        assert_eq!(closed.continuation(), Continuation::default());
+        assert!(calls.try_recv().is_err(), "round {round}");
+    }
+}
+
+/// A root parked on the approval of a shell call, as a restart would find it.
+async fn parked_on_an_approval() -> Restart {
+    let shell = shell_tool();
+    let (first_provider, mut calls) = provider();
+    let mut first = root(first_provider, tools(&[&shell]), RootOptions::default());
+    submit(&first, "go");
+    call_tools(&next_call(&mut calls).await.1, &[("shell", "{}")]);
+    first
+        .session_until(|session| statuses(session) == [ToolItemStatus::AwaitingApproval])
+        .await;
+    Restart::of(&first).await
+}
+
+#[tokio::test]
+async fn unattended_closes_keep_an_approval_waiting() {
+    let restart = parked_on_an_approval().await;
+    let shell = shell_tool();
+
+    close_unattended_six_times(
+        &restart,
+        || tools(&[&shell]),
+        RootOptions::default,
+        |session| statuses(session) == [ToolItemStatus::AwaitingApproval],
+    )
+    .await;
+
+    assert!(
+        shell.entered.notified().now_or_never().is_none(),
+        "no close let the call past its gate"
+    );
+    let (provider, mut calls) = provider();
+    let mut opened = restart.start(provider, tools(&[&shell]));
+    let waiting = opened
+        .session_until(|session| statuses(session) == [ToolItemStatus::AwaitingApproval])
+        .await;
+    approve(&opened, items(&waiting)[0].id());
+    soon(shell.entered.notified()).await;
+    shell.release.notify_one();
+    let (prompt, call) = next_call(&mut calls).await;
+    assert_eq!(times(&prompt, "held"), 1);
+    answer(&call, "done");
+    opened
+        .session_until(|session| last_answer(session) == Some(TurnStatus::Finalized))
+        .await;
+}
+
+fn question_tools() -> Vec<Arc<dyn Tool>> {
+    vec![Arc::new(miso_tools::QuestionTool::new())]
+}
+
+#[tokio::test]
+async fn unattended_closes_keep_a_question_waiting() {
+    let (first_provider, mut calls) = provider();
+    let mut first = root(first_provider, question_tools(), RootOptions::default());
+    submit(&first, "go");
+    let asked = r#"{"questions":[{"id":"q","question":"Choose?","options":[{"label":"Rust"}]}]}"#;
+    call_tools(&next_call(&mut calls).await.1, &[("question", asked)]);
+    first
+        .session_until(|session| !session.asked_questions().is_empty())
+        .await;
+    let restart = Restart::of(&first).await;
+
+    close_unattended_six_times(&restart, question_tools, RootOptions::default, |session| {
+        session.asked_questions().len() == 1
+    })
+    .await;
+
+    let (provider, mut calls) = provider();
+    let mut opened = restart.start(provider, question_tools());
+    let waiting = opened
+        .session_until(|session| !session.asked_questions().is_empty())
+        .await;
+    opened.send(Action::QuestionResponse(QuestionResponse {
+        id: QuestionId {
+            session_id: waiting.id(),
+            tool_item_id: waiting.asked_questions()[0].0,
+        },
+        reply: QuestionReply::Declined {},
+    }));
+    let (_, call) = next_call(&mut calls).await;
+    answer(&call, "done");
+    opened
+        .session_until(|session| last_answer(session) == Some(TurnStatus::Finalized))
+        .await;
+}
+
+/// The loop runs plan calls itself; the registry only has to offer the name.
+fn plan_tools() -> Vec<Arc<dyn Tool>> {
+    vec![Arc::new(HoldTool::new("plan"))]
+}
+
+#[tokio::test]
+async fn unattended_closes_keep_a_plan_review_waiting() {
+    let home = tempfile::tempdir().unwrap();
+    let at_home = || RootOptions {
+        env: miso_core::project::ClientEnv::from_vars([("HOME", home.path())]),
+        ..RootOptions::default()
+    };
+    let (first_provider, mut calls) = provider();
+    let mut first = root(first_provider, plan_tools(), at_home());
+    let terminal = Arc::new(());
+    first.send_command(Command::PlanReviews(Arc::downgrade(&terminal)));
+    enter_plan_mode(&mut first).await;
+    submit(&first, "go");
+    call_tools(
+        &next_call(&mut calls).await.1,
+        &[
+            (
+                "plan",
+                r#"{"action":"start","topic":"test","markdown":"plan"}"#,
+            ),
+            ("plan", r#"{"action":"request_approval"}"#),
+        ],
+    );
+    first
+        .session_until(|session| session.plan_review().is_some())
+        .await;
+    let restart = Restart::of(&first).await;
+
+    close_unattended_six_times(&restart, plan_tools, at_home, |session| {
+        session.plan_review().is_some()
+    })
+    .await;
+
+    let (provider, mut calls) = provider();
+    let mut opened = restart.start_with(provider, plan_tools(), at_home());
+    opened.send_command(Command::PlanReviews(Arc::downgrade(&terminal)));
+    let waiting = opened
+        .session_until(|session| session.plan_review().is_some())
+        .await;
+    opened.send(Action::PlanDecision {
+        session_id: waiting.id(),
+        review_id: waiting.plan_review().unwrap().review_id,
+        decision: PlanDecision::Feedback("shorter".into()),
+    });
+    let (prompt, call) = next_call(&mut calls).await;
+    assert!(times(&prompt, "shorter") > 0);
+    answer(&call, "done");
+    opened
+        .session_until(|session| last_answer(session) == Some(TurnStatus::Finalized))
+        .await;
+}
+
+/// Only an unattended close leaves a parked turn open: a `Shutdown` and a `/clear` that no
+/// other Client holds off still end it.
+#[tokio::test]
+async fn a_command_that_ends_the_loop_ends_a_parked_turn() {
+    for command in [Command::Shutdown, Command::Clear] {
+        let restart = parked_on_an_approval().await;
+        let (provider, _calls) = provider();
+        let mut held = restart.start_with(
+            provider,
+            tools(&[&shell_tool()]),
+            closing_over(1, RootOptions::default()),
+        );
+        held.session_until(|session| statuses(session) == [ToolItemStatus::AwaitingApproval])
+            .await;
+
+        held.send_command(command);
+        let ended = soon(held.run_ended()).await.unwrap();
+
+        assert_eq!(last_answer(&ended), Some(TurnStatus::Interrupted));
+        assert_eq!(statuses(&ended), [ToolItemStatus::Cancelled]);
+    }
+}

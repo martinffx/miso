@@ -3,9 +3,9 @@
 //!
 //! The binary has no way to reach a fake model (no endpoint override), so no test here gets an
 //! answer from one. Two kinds of test result:
-//! - No model needed: the single instance, the version handshake, two Clients on one Session
-//!   and `/clear`. What the Clients watch for is mode changes (Live Changes), which make no
-//!   provider call.
+//! - No model needed: the single instance, the version handshake, two Clients on one Session,
+//!   `/clear` and a parked call, which a stored Session brings. What the Clients watch for is mode
+//!   changes (Live Changes) and the Snapshot, which make no provider call.
 //! - A turn in flight: every daemon's provider calls go through the system proxy, which here is
 //!   a `HungProxy` that accepts the connection and never answers. The turn is submitted and
 //!   stays in flight, which is all the survival and recovery tests need. What needs a streamed
@@ -24,6 +24,9 @@ mod acp;
 mod harness;
 
 use harness::{Home, session_id};
+use miso_core::project::{Project, SessionOrigin};
+use miso_core::types::Session;
+use miso_session::{LiveSession, SessionStore, StartupSessionMode, add_turn};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Duration;
@@ -230,6 +233,80 @@ fn a_turn_cut_off_by_a_daemon_restart_is_recovered_and_continued() {
     assert_eq!(turns[0].0, "restart marker");
     // The cut-off turn is not lost: the new daemon makes a fresh provider call for it.
     home.proxy.wait_for_connections(2);
+}
+
+/// Stores a root Session cut off with a shell call in its turn, as a daemon would have left it.
+/// No test can get a call from a model, and opening this one takes the call to its approval.
+fn store_a_cut_off_shell_call(home: &Home) -> uuid::Uuid {
+    let origin = SessionOrigin::from_launch(&home.workspace).expect("origin");
+    let project = Project::from_origin(&origin).expect("project");
+    let store = SessionStore::new(home.config_dir(), project, origin);
+    let mut live = LiveSession::start_mode(store, StartupSessionMode::New).expect("a Session");
+    live.change(|draft| {
+        add_turn(draft, "run it");
+        draft.start_assistant_turn().expect("an answer starts");
+        draft
+            .apply_decider(|s| {
+                s.append_provider_tool_call("item", "call", "shell", r#"{"command":"touch ran"}"#)
+            })
+            .expect("a tool call");
+        draft.apply_certain_decider(Session::await_tool_response);
+    });
+    live.flush_blocking_for_test()
+        .expect("the Session is stored");
+    live.session().id()
+}
+
+/// The shell call of the Snapshot's last turn.
+fn last_call(snapshot: &Value) -> &Value {
+    let turns = snapshot["session"]["turns"].as_array().expect("turns");
+    &turns.last().expect("a turn")["Assistant"]["items"][0]["Tool"]
+}
+
+/// Opens `id` and waits until its call waits for approval; returns the call's item id.
+fn asked_to_approve(home: &Home, client: &mut harness::Conn, id: uuid::Uuid) -> Value {
+    client.open_resume(home, id).expect("open");
+    harness::eventually("the call waits for approval", || {
+        let snapshot = client.attach(id);
+        let call = last_call(&snapshot);
+        call.to_string()
+            .contains("AwaitingApproval")
+            .then(|| call["id"].clone())
+    })
+}
+
+#[test]
+fn a_daemon_stop_leaves_a_parked_call_waiting_and_the_next_daemon_asks_again() {
+    let home = Home::new();
+    let id = store_a_cut_off_shell_call(&home);
+    let mut old = home.spawn_daemon();
+    let mut client = home.client();
+    asked_to_approve(&home, &mut client, id);
+    harness::eventually("the waiting call is saved", || {
+        session_logs(&home)
+            .contains("AwaitingApproval")
+            .then_some(())
+    });
+
+    // The Client stays connected, so the stop is what drops its hold on the root.
+    let status = old.terminate();
+    assert!(!status.success(), "{status:?}");
+
+    let logs = session_logs(&home);
+    for ending in ["Interrupted", "Cancelled", "Settled", "Stopped"] {
+        assert!(!logs.contains(ending), "{ending}: {logs}");
+    }
+    drop(client);
+    let _new = home.spawn_daemon();
+    let mut resumed = home.client();
+    let call = asked_to_approve(&home, &mut resumed, id);
+    // Approved, it runs and the turn goes on to a provider call.
+    let reply = resumed.request(
+        id,
+        json!({ "ToolApproval": { "tool_item_id": call, "decision": { "Approve": { "note": null } } } }),
+    );
+    assert!(reply.get("Accepted").is_some(), "{reply}");
+    home.proxy.wait_for_connections(1);
 }
 
 #[test]

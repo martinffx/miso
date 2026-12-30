@@ -656,3 +656,51 @@ async fn cancelling_a_call_held_for_a_config_save_logs_a_stop() {
     assert_eq!(harness.session().pending_restorations().len(), 1);
     assert!(calls.try_recv().is_err());
 }
+
+/// A stopped or given up Session can still have a message to load: one queued before the stop,
+/// which activation prepares. Leaving Plan Mode ends that load, and the earlier stop is not its
+/// to lift.
+#[tokio::test]
+async fn a_plan_exit_does_not_lift_an_earlier_stop() {
+    for held in [Continuation::Stopped, Continuation::GivenUp] {
+        let dir = Arc::new(tempfile::tempdir().unwrap());
+        let store = SessionStore::for_test_in(&dir);
+        let mut seeding =
+            miso_session::LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+        seeding.change(|draft| {
+            draft
+                .apply_decider(|s| {
+                    s.create_pending_user_turn(miso_core::types::UserMessage::new("see @notes.txt"))
+                })
+                .unwrap();
+            draft
+                .apply([SessionEvent::SessionSet(SessionField::Continuation(held))])
+                .unwrap();
+        });
+        seeding.flush_blocking_for_test().unwrap();
+        let id = seeding.session().id();
+        drop(seeding);
+        let read = Arc::new(HoldTool::new("read"));
+        let (provider, _calls) = provider();
+        let mut harness = LoopHarness::root_resumed(
+            dir,
+            store,
+            id,
+            provider,
+            Arc::new(inert_provider()),
+            vec![read.clone() as Arc<dyn Tool>],
+        );
+        soon(read.entered.notified()).await;
+        assert_eq!(harness.session().continuation(), held);
+
+        harness.send(Action::SetMode("plan".into()));
+        harness.send(Action::SetMode("code".into()));
+        soon(read.signalled.notified()).await;
+        read.release.notify_one();
+        harness
+            .session_until(|session| !session.has_own_work_to_stop())
+            .await;
+
+        assert_eq!(harness.session().continuation(), held);
+    }
+}

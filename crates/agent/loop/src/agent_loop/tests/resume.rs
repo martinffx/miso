@@ -2,6 +2,8 @@
 //! runs one loop to the cut-off point, then starts a second on a copy of the log as it is on
 //! disk at that moment, which is what a new Daemon would find.
 
+mod parked;
+
 use super::durable_start::PromptProvider;
 use super::*;
 use crate::agent_loop::harness::RootOptions;

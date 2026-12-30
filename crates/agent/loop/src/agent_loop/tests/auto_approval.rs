@@ -751,7 +751,7 @@ async fn daemon_root_stays_open_while_reviewing_and_closes_when_escalated() {
     assert!(!final_session.is_executing());
     assert_eq!(
         provider_tool(&final_session, "shell").unwrap().status(),
-        ToolItemStatus::Cancelled
+        ToolItemStatus::AwaitingApproval
     );
 }
 

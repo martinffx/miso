@@ -52,9 +52,9 @@ impl RootClose {
     /// Whether the root has nothing left to do and nothing holds it: no Client, provider call,
     /// queued command or executing work, and the registry agrees. Checked after the loop had its
     /// chance to start a call, so a start latch or a child's Wake it could not act on holds
-    /// nothing; a running tool is executing, while a call parked on an approval or a question is
-    /// not, so a parked root closes. When it is true the registry has marked the root Closing, so
-    /// the loop must now stop and end.
+    /// nothing; a running tool is executing, as is a call under Review, while a call parked on an
+    /// approval, a question or a plan review is not, so a parked root closes. When it is true the
+    /// registry has marked the root Closing, so the loop must now end.
     pub(super) fn ready(
         &mut self,
         live: &LiveSession,
