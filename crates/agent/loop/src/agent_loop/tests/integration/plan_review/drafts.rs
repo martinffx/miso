@@ -211,7 +211,13 @@ async fn plan_calls_on_a_linked_draft_fail_and_create_nothing() {
             &[WRITE, EDIT, READ],
         )
         .await;
-        assert_eq!(results(&linked).0, [Failed, Failed, Failed]);
+        let (statuses, outputs) = results(&linked);
+        assert_eq!(statuses, [Failed, Failed, Failed]);
+        for output in outputs {
+            assert!(output.contains("plan_file"), "{output}");
+            assert!(output.contains("Ask the user to fix"), "{output}");
+            assert!(!output.contains("write"), "{output}");
+        }
         assert_eq!(linked.active_plan(), session.active_plan());
         assert_eq!(draft_count(&path), 1);
         assert_eq!(fs::read_to_string(&target).unwrap(), "first");

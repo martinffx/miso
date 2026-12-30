@@ -165,7 +165,7 @@ pub(super) async fn dispatch_command<P: Provider>(
         )? {
             plan::review::Response::Stop => dismiss = true,
             plan::review::Response::Resume => work.after_decision(live),
-            plan::review::Response::Rejected => {}
+            plan::review::Response::Wait => {}
             plan::review::Response::Fresh(instruction) => {
                 if let Some(destination) = handoff {
                     dismiss = plan::build::handoff(live, destination, instruction).await;
