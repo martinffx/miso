@@ -3,12 +3,9 @@ use crate::prompt::test_support::{self, advance, shows};
 use crate::prompt::{Clock, HELD_KEY_DWELL};
 use miso_core::protocol::{Action, Reply};
 use miso_core::types::event::Rejection;
-use miso_core::types::{
-    InterruptCause, PlanReview, Session, apply_certain_decider, apply_decider,
-    apply_start_assistant_turn,
-};
+use miso_core::types::{InterruptCause, Session, apply_certain_decider, apply_decider};
 use miso_ui_store::agent::{PromptFailure, WaitingKind};
-use miso_ui_store::test_support::{ActionReceiver, LiveFixture};
+use miso_ui_store::test_support::{ActionReceiver, LiveFixture, ask_plan_review};
 use miso_ui_store::turn::TurnAction;
 use miso_ui_store::ui::UiAction;
 use ratatui::buffer::Buffer;
@@ -29,30 +26,6 @@ const PATH: &str = "/tmp/plans/plan.md";
 fn plan(rows: usize) -> String {
     let items: String = (1..=rows).map(|i| format!("- step {i}\n")).collect();
     format!("# Plan\n\n{items}\nThe end")
-}
-
-/// A new turn whose `plan` call, the `call`th, asks for approval.
-fn ask(session: &mut Session, call: usize, path: &str, markdown: &str) {
-    apply_start_assistant_turn(session).unwrap();
-    let id = apply_decider(session, |s| {
-        s.append_provider_tool_call(
-            format!("fp{call}"),
-            format!("call_p{call}"),
-            "plan",
-            r#"{"action":"request_approval"}"#,
-        )
-    })
-    .unwrap();
-    apply_decider(session, |s| {
-        s.request_plan_review(PlanReview {
-            tool_item_id: id,
-            review_id: Uuid::new_v4(),
-            path: path.into(),
-            markdown: markdown.into(),
-        })
-    })
-    .unwrap();
-    assert!(apply_certain_decider(session, |s| s.await_tool_response()));
 }
 
 struct Rig {
@@ -89,7 +62,7 @@ impl Rig {
             view,
             session: Session::default(),
         };
-        ask(&mut rig.session, 0, path, markdown);
+        ask_plan_review(&mut rig.session, path, markdown);
         rig.publish();
         rig
     }
@@ -125,11 +98,10 @@ impl Rig {
 
     /// Another terminal settles the request, and the model asks again in the same Session.
     fn request_again(&mut self, path: &str, markdown: &str) {
-        let call = self.session.turns().len();
         apply_certain_decider(&mut self.session, |s| {
             s.interrupt_assistant_turn(InterruptCause::UserStop)
         });
-        ask(&mut self.session, call, path, markdown);
+        ask_plan_review(&mut self.session, path, markdown);
         self.publish();
     }
 

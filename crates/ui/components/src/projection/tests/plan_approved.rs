@@ -1,14 +1,11 @@
 use super::*;
-use crate::transcript::cache::{TranscriptCache, TranscriptProps};
+use crate::transcript::cache::TranscriptCache;
 use crate::transcript::position::{Position, TranscriptLayout};
 use miso_core::tool::ToolResult;
 use miso_core::types::{
     ApprovalNote, ApprovedPlan, UserItem, apply_response_text, fixture_tool_result,
 };
 use std::sync::Arc;
-
-const PATH: &str = "/home/u/.miso/plans/add-login.md";
-const VERBOSITIES: [Verbosity; 3] = [Verbosity::Quiet, Verbosity::Normal, Verbosity::Verbose];
 
 fn plan(markdown: &str, note: Option<&str>) -> ApprovedPlan {
     ApprovedPlan {
@@ -66,20 +63,6 @@ fn kept_context(items: Vec<Item>) -> Session {
         TurnStatus::Finalized,
         items,
     )])
-}
-
-fn props(session: &Session, width: u16, verbosity: Verbosity) -> TranscriptProps {
-    TranscriptProps {
-        session: session.clone(),
-        theme: default_theme(),
-        width,
-        thinking_tick: 0,
-        verbosity,
-        opened: Some(Arc::default()),
-        clock_secs: None,
-        thinking_clock_secs: None,
-        send_key: None,
-    }
 }
 
 fn text(layout: &TranscriptLayout) -> Vec<String> {

@@ -4,9 +4,8 @@ use super::*;
 use crate::realm::editor::{Editor, ExternalEditor};
 use crate::realm::frame_clock::InputGate;
 use miso_core::keymap::Keymap;
-use miso_core::types::{
-    PlanDecision, PlanReview, apply_certain_decider, apply_decider, apply_start_assistant_turn,
-};
+use miso_core::types::PlanDecision;
+use miso_ui_store::test_support::ask_plan_review;
 use std::cell::RefCell;
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -44,27 +43,8 @@ fn ctrl_g_opens_the_reviewed_draft_even_when_the_keymap_binds_it() {
         EventListenerCfg::default,
     ));
     let mut session = Session::default();
-    apply_start_assistant_turn(&mut session).unwrap();
-    let request = apply_decider(&mut session, |s| {
-        s.append_provider_tool_call(
-            "fp".to_owned(),
-            "call_p".to_owned(),
-            "plan",
-            r#"{"action":"request_approval"}"#,
-        )
-    })
-    .unwrap();
-    let review_id = uuid::Uuid::new_v4();
-    apply_decider(&mut session, |s| {
-        s.request_plan_review(PlanReview {
-            tool_item_id: request,
-            review_id,
-            path: "/tmp/plans/plan.md".into(),
-            markdown: "# Plan".into(),
-        })
-    })
-    .unwrap();
-    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
+    ask_plan_review(&mut session, "/tmp/plans/plan.md", "# Plan");
+    let review_id = session.plan_review().unwrap().review_id;
     harness.root(session);
     harness.frame();
     let detail = harness

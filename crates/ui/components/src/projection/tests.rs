@@ -4,6 +4,7 @@ use super::item::*;
 use super::render::*;
 use super::tool_input::*;
 use crate::theme::{UiTheme, default_theme};
+use crate::transcript::cache::TranscriptProps;
 use chrono::{DateTime, Utc};
 use miso_core::shell::{ShellOutputChunk, ShellResult};
 use miso_core::types::{
@@ -127,6 +128,25 @@ mod header_key_arguments;
 mod item_cards_and_blocks;
 mod logical_lines;
 mod piped_text;
+/// The draft the plan tests name.
+const PATH: &str = "/home/u/.miso/plans/add-login.md";
+const VERBOSITIES: [Verbosity; 3] = [Verbosity::Quiet, Verbosity::Normal, Verbosity::Verbose];
+
+/// The Transcript over `session` with nothing opened.
+fn props(session: &Session, width: u16, verbosity: Verbosity) -> TranscriptProps {
+    TranscriptProps {
+        session: session.clone(),
+        theme: default_theme(),
+        width,
+        thinking_tick: 0,
+        verbosity,
+        opened: Some(std::sync::Arc::default()),
+        clock_secs: None,
+        thinking_clock_secs: None,
+        send_key: None,
+    }
+}
+
 mod plan_approved;
 mod plan_calls;
 mod projection_cache;

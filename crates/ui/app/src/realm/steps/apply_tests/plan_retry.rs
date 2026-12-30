@@ -1,8 +1,6 @@
 use super::*;
-use miso_core::types::{
-    ApprovalNote, BuildContext, PlanDecision, PlanReview, apply_certain_decider,
-    apply_start_assistant_turn,
-};
+use miso_core::types::{ApprovalNote, BuildContext, PlanDecision};
+use miso_ui_store::test_support::ask_plan_review;
 
 fn approve(context: BuildContext) -> PlanDecision {
     PlanDecision::Approve {
@@ -22,21 +20,7 @@ fn reason(rig: &Rig) -> Option<String> {
 fn failed_handoff() -> Rig {
     let mut rig = Rig::new();
     rig.publish(|s| {
-        apply_start_assistant_turn(s).unwrap();
-        let id = apply_decider(s, |s| {
-            s.append_provider_tool_call("fp", "call_p", "plan", r#"{"action":"request_approval"}"#)
-        })
-        .unwrap();
-        apply_decider(s, |s| {
-            s.request_plan_review(PlanReview {
-                tool_item_id: id,
-                review_id: Uuid::new_v4(),
-                path: "/tmp/plan.md".into(),
-                markdown: "# Draft".into(),
-            })
-        })
-        .unwrap();
-        assert!(apply_certain_decider(s, |s| s.await_tool_response()));
+        ask_plan_review(s, "/tmp/plan.md", "# Draft");
     });
     let request = rig
         .agent

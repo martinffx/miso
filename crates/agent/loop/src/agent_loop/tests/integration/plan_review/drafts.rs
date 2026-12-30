@@ -63,14 +63,6 @@ async fn run(
     run_in("plan", store, mode, dir, dir.path(), actions).await
 }
 
-fn store_in(dir: &tempfile::TempDir) -> SessionStore {
-    let session_origin =
-        miso_core::project::SessionOrigin::new(dir.path().to_owned(), dir.path().to_owned())
-            .unwrap();
-    let workspace = miso_core::project::Project::from_cwd(dir.path()).unwrap();
-    SessionStore::new(dir.path().to_owned(), workspace, session_origin)
-}
-
 /// The statuses and model outputs of the plan calls in the last Assistant Turn that made any.
 fn results(session: &Session) -> (Vec<ToolItemStatus>, Vec<String>) {
     let items = session
@@ -104,7 +96,7 @@ const EDIT: &str = r#"{"action":"edit","old_string":"first","new_string":"update
 async fn plan_drafts_keep_one_file_across_writes_edits_resume_and_reentry() {
     use ToolItemStatus::{Completed, Failed};
     let dir = tempfile::tempdir().unwrap();
-    let store = store_in(&dir);
+    let store = store_at(dir.path());
     let rewrite = r#"{"action":"write","topic":"other","markdown":"one one"}"#;
     let ambiguous = r#"{"action":"edit","old_string":"one","new_string":"two"}"#;
     let all = r#"{"action":"edit","old_string":"one","new_string":"two","replace_all":true}"#;
@@ -163,7 +155,7 @@ async fn plan_write_replaces_a_missing_draft_with_a_new_one() {
     use ToolItemStatus::{Completed, Failed};
     for lose_directory in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let store = store_in(&dir);
+        let store = store_at(dir.path());
         let session = run(&store, StartupSessionMode::New, &dir, &[WRITE]).await;
         let path = results(&session).1[0].clone();
         if lose_directory {
@@ -194,7 +186,7 @@ async fn plan_calls_on_a_linked_draft_fail_and_create_nothing() {
     use ToolItemStatus::Failed;
     for symbolic in [true, false] {
         let dir = tempfile::tempdir().unwrap();
-        let store = store_in(&dir);
+        let store = store_at(dir.path());
         let session = run(&store, StartupSessionMode::New, &dir, &[WRITE]).await;
         let path = results(&session).1[0].clone();
         let target = dir.path().join("target.md");
@@ -229,7 +221,7 @@ async fn plan_calls_on_a_linked_draft_fail_and_create_nothing() {
 #[tokio::test]
 async fn plan_write_without_a_home_directory_names_a_next_step() {
     let dir = tempfile::tempdir().unwrap();
-    let store = store_in(&dir);
+    let store = store_at(dir.path());
     let session = run_in(
         "plan",
         &store,

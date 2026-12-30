@@ -192,8 +192,8 @@ pub struct UiState {
     pub key_hints: KeyHints,
     /// The start of a Key Sequence the Composer is waiting to see finished.
     pub pending: Option<Pending>,
-    /// The short name of the user's editor, set once at startup.
-    pub editor: Option<Arc<str>>,
+    /// The short name of the user's editor, set once at startup; `vi` until then.
+    pub editor: Arc<str>,
     /// The Plan Review whose draft the user asked to edit, until the Runtime takes it.
     pub edit_plan: Option<ReviewKey>,
 }
@@ -245,7 +245,7 @@ impl Default for UiState {
             keymap: keymap.clone(),
             key_hints: key_hints.clone(),
             pending: None,
-            editor: None,
+            editor: "vi".into(),
             edit_plan: None,
         }
     }
@@ -541,7 +541,7 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
             ..state
         },
         UiAction::EditorNamed(name) => UiState {
-            editor: Some(name),
+            editor: name,
             ..state
         },
         UiAction::EditPlan(edit_plan) => UiState { edit_plan, ..state },
