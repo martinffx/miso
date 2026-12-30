@@ -1,6 +1,157 @@
 //! A Subagent that restarts, followed through the root's Feed.
 
 use super::*;
+use miso_core::types::{
+    CallCost, CallUsage, ContextBreakdown, ContextFill, ContextItem, ContextKind,
+};
+
+fn report(running: &mut LiveSession, used: u64) {
+    let fill = ContextFill { used, window: None };
+    let model = "openai/gpt-test".parse().unwrap();
+    running.change(|draft| {
+        draft.apply_certain_decider(|s| {
+            s.record_usage(
+                &model,
+                CallUsage {
+                    tokens: miso_core::provider::types::TokenCounts {
+                        input: used,
+                        ..Default::default()
+                    },
+                    cost: CallCost::Unknown,
+                    context: fill,
+                },
+            )
+        });
+        draft.emit(LiveChange::ContextBreakdown(Some(std::sync::Arc::new(
+            ContextBreakdown {
+                model,
+                fill,
+                items: vec![ContextItem {
+                    kind: ContextKind::Other,
+                    tokens: used,
+                }],
+            },
+        ))));
+    });
+}
+
+#[tokio::test]
+async fn child_catch_up_sends_the_breakdown_at_join_before_later_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    let root = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let id = root.session().id();
+    let children = ChildFeeds::default();
+    let mut follow = Follow::new(id, children.clone(), store.clone());
+    follow.watch(root.attach(None).await.unwrap());
+    let mut child = LiveSession::start_child(store, child_of(id)).unwrap();
+    let child_id = child.session().id();
+    children.insert(child_id, child.feed_handle());
+    report(&mut child, 31);
+    follow.join(child_id);
+    let mut replica = miso_core::replica::Replica::new(0, Session::default());
+    let mut seen = read_until(&mut follow, child_lines).await;
+    report(&mut child, 62);
+    child.flush().await.unwrap();
+    child.close().await;
+    for expected in [31, 62] {
+        seen.extend(
+            read_until(&mut follow, |message| {
+                matches!(
+                    message,
+                    ServerMessage::SessionUpdate {
+                        update: Update::Live {
+                            change: LiveChange::ContextBreakdown(_),
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+            .await,
+        );
+        for message in seen.drain(..) {
+            let ServerMessage::SessionUpdate { session_id, update } = message else {
+                unreachable!()
+            };
+            assert_eq!(session_id, child_id);
+            if let Update::Live { after_seq, .. } = &update {
+                assert_eq!(*after_seq, replica.seq());
+            }
+            replica
+                .apply(&SessionUpdate::try_from(update).unwrap())
+                .unwrap();
+        }
+        let session = replica.session();
+        assert_eq!(session.usage().last_call.unwrap().used, expected);
+        assert_eq!(
+            session.live().context_breakdown().unwrap().fill.used,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_child_finished_before_join_matches_its_snapshot_after_lag() {
+    use miso_client::{Gap, Replicas, Snapshot};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    let mut root = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let id = root.session().id();
+    let mut follow = Follow::new(id, ChildFeeds::default(), store.clone());
+    follow.watch(root.attach(None).await.unwrap());
+    let mut replicas = Replicas::new(Snapshot::of(0, root.session().clone(), vec![]));
+    let mut child = LiveSession::start_child(store, child_of(id)).unwrap();
+    let child_id = child.session().id();
+    report(&mut child, 53);
+    let outcome = miso_core::types::RunOutcome::Completed {
+        response: "done".into(),
+    };
+    child.change(|draft| {
+        draft
+            .apply_decider(|s| s.settle_delegation(outcome.clone()))
+            .unwrap()
+    });
+    let finished = child.session().clone();
+    child.close().await;
+    root.change(|draft| {
+        draft.emit(LiveChange::ChildStarted {
+            session_id: child_id,
+            delegation: finished.delegation().unwrap().clone(),
+        });
+        draft.emit(LiveChange::ChildEnded {
+            session_id: child_id,
+            outcome,
+            context_breakdown: finished.live().context_breakdown().cloned(),
+        });
+    });
+    for message in read_until(&mut follow, child_ended).await {
+        let ServerMessage::SessionUpdate { session_id, update } = message else {
+            unreachable!()
+        };
+        replicas.apply(session_id, update).unwrap();
+    }
+    let retained = replicas
+        .subagents()
+        .next()
+        .unwrap()
+        .session
+        .live()
+        .context_breakdown()
+        .cloned();
+    assert_eq!(retained.as_ref(), finished.live().context_breakdown());
+    assert!(matches!(
+        replicas.apply(id, Update::Lagged),
+        Err(Gap::Lagged)
+    ));
+    let snapshot = follow
+        .child_snapshot(child_id, &finished)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.context_breakdown, retained);
+}
 
 /// Everything `follow` sends until `done` accepts a message, with that message last.
 async fn read_until(
@@ -116,6 +267,7 @@ async fn a_follower_sees_both_assignments_of_a_subagent_that_restarts() {
         &mut root,
         LiveChange::ChildEnded {
             session_id: child_id,
+            context_breakdown: None,
             outcome: completed("first"),
         },
     );
@@ -146,6 +298,7 @@ async fn a_follower_sees_both_assignments_of_a_subagent_that_restarts() {
         &mut root,
         LiveChange::ChildEnded {
             session_id: child_id,
+            context_breakdown: None,
             outcome: completed("second"),
         },
     );

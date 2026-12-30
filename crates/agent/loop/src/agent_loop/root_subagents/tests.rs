@@ -215,6 +215,15 @@ async fn a_new_child_emits_started_once_and_a_finishing_child_emits_ended_not_cl
         })
     })
     .unwrap();
+    let report = Arc::new(miso_core::types::ContextBreakdown {
+        model: "openai/gpt-test".parse().unwrap(),
+        fill: miso_core::types::ContextFill {
+            used: 17,
+            window: None,
+        },
+        items: Vec::new(),
+    });
+    child.live_mut().set_context_breakdown(report.clone());
     forward_child_event(finished(root, &child, Ok(child.clone())), &mut live, &rules);
 
     let changes = live_changes(&mut attached).await;
@@ -226,8 +235,8 @@ async fn a_new_child_emits_started_once_and_a_finishing_child_emits_ended_not_cl
     ));
     assert!(matches!(
         &changes[1],
-        Some(LiveChange::ChildEnded { session_id, outcome: miso_core::types::RunOutcome::Completed { response } })
-            if *session_id == child.id() && response == "done"
+        Some(LiveChange::ChildEnded { session_id, outcome: miso_core::types::RunOutcome::Completed { response }, context_breakdown: Some(details) })
+            if *session_id == child.id() && response == "done" && details == &report
     ));
     assert!(
         changes.iter().all(Option::is_some),
@@ -466,6 +475,7 @@ async fn a_child_loop_that_ends_with_an_error_ends_as_failed_with_that_error() {
         Some(LiveChange::ChildEnded {
             session_id,
             outcome: RunOutcome::Failed { error, .. },
+            ..
         }),
     ] = &changes[..]
     else {

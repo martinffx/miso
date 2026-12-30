@@ -474,6 +474,7 @@ impl Daemon {
             draft.apply_certain_decider(|s| s.import_child_result(&child.session));
             draft.emit(LiveChange::ChildEnded {
                 session_id: child.session.id(),
+                context_breakdown: None,
                 outcome,
             });
         });

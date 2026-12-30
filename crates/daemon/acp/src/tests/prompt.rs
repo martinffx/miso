@@ -219,6 +219,7 @@ async fn a_background_subagent_and_the_answer_to_its_result_hold_the_prompt() {
         draft.apply_certain_decider(|s| s.import_child_result(&settled));
         draft.emit(LiveChange::ChildEnded {
             session_id: settled.id(),
+            context_breakdown: None,
             outcome: settled.delegation().unwrap().outcome().unwrap().clone(),
         });
     });

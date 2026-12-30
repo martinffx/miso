@@ -57,6 +57,7 @@ pub(super) fn ended(child: &Session, outcome: RunOutcome) -> Update {
         after_seq: 0,
         change: LiveChange::ChildEnded {
             session_id: child.id(),
+            context_breakdown: None,
             outcome,
         },
     }

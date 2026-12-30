@@ -93,6 +93,7 @@ impl World {
             after_seq: 0,
             change: LiveChange::ChildEnded {
                 session_id: child.id(),
+                context_breakdown: child.live().context_breakdown().cloned(),
                 outcome,
             },
         });
@@ -227,6 +228,33 @@ fn children_are_listed_in_the_order_they_started() {
     world.start(&first);
 
     assert_eq!(world.listed(), [second.id(), first.id()]);
+}
+
+#[test]
+fn a_child_finished_before_join_keeps_its_last_breakdown_even_if_the_log_already_settled_it() {
+    use miso_core::types::{ContextBreakdown, ContextFill};
+
+    let world = World::new();
+    let child = child_with_outcome(&world.root, "general", Some(completed()));
+    let mut finished = child.clone();
+    finished
+        .live_mut()
+        .set_context_breakdown(Arc::new(ContextBreakdown {
+            model: "openai/gpt-test".parse().unwrap(),
+            fill: ContextFill {
+                used: 19,
+                window: None,
+            },
+            items: Vec::new(),
+        }));
+    world.start(&child);
+    world.end(&finished, completed());
+    let store = world.store.borrow();
+    let copy = self::child(store.state(), child.id()).unwrap().session();
+    assert_eq!(
+        copy.live().context_breakdown(),
+        finished.live().context_breakdown()
+    );
 }
 
 #[test]

@@ -57,6 +57,9 @@ pub enum LiveChange {
     ChildEnded {
         session_id: Uuid,
         outcome: RunOutcome,
+        /// A follower joining after the feed closed can only replay the child's log.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_breakdown: Option<Arc<ContextBreakdown>>,
     },
 }
 
@@ -536,6 +539,7 @@ mod tests {
         };
         let ended = LiveChange::ChildEnded {
             session_id: child.id(),
+            context_breakdown: None,
             outcome: RunOutcome::Completed {
                 response: "done".into(),
             },

@@ -5,14 +5,15 @@
 //! The root announces a child (`ChildStarted`) before the child's lines arrive, and ends it
 //! (`ChildEnded`) after the child's last update: the copy stays listed, settled with the outcome.
 //! A child's earlier Live Changes are not replayed to a follower that joined late (decisions.md,
-//! B15), except a Provider Pause that is still on; its Snapshot carries what it had.
+//! B15), except its current Provider Pause and Context Breakdown.
 
 use super::{Recovery, Remote};
 use miso_client::{ChildSnapshot, Update};
 use miso_core::session_log::{LogLine, Seq};
 use miso_core::types::event::{ApplyError, SessionDraft};
-use miso_core::types::{LiveChange, RunOutcome, Session};
+use miso_core::types::{ContextBreakdown, LiveChange, RunOutcome, Session};
 use std::collections::HashMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// The children a store follows, each with the last log line folded into its copy.
@@ -57,7 +58,8 @@ impl Remote {
             LiveChange::ChildEnded {
                 session_id,
                 outcome,
-            } => self.settle_child(*session_id, outcome),
+                context_breakdown,
+            } => self.settle_child(*session_id, outcome, context_breakdown.as_ref()),
             LiveChange::Mode(_)
             | LiveChange::Config(_)
             | LiveChange::Error(_)
@@ -125,18 +127,29 @@ impl Remote {
 
     /// Settles the listed copy of child `id` with `outcome`. A child that already settled in its
     /// own log keeps its outcome, and a child that was never listed has nothing to settle.
-    fn settle_child(&mut self, id: Uuid, outcome: &RunOutcome) {
+    fn settle_child(
+        &mut self,
+        id: Uuid,
+        outcome: &RunOutcome,
+        details: Option<&Arc<ContextBreakdown>>,
+    ) {
         self.children.remove(&id);
         let Some(child) = self.child(id).cloned() else {
             return;
         };
+        // A finished child's log can already hold its outcome but lacks the live report.
         let mut draft = SessionDraft::new(child);
-        if draft
+        let settled = draft
             .apply_decider(|child| child.settle_delegation(outcome.clone()))
-            .is_ok()
+            .is_ok();
+        if let Some(details) = details
+            && draft.session().live().context_breakdown().is_none()
         {
-            self.list(Some(draft.into_parts().0));
+            draft.live_mut().set_context_breakdown(details.clone());
+        } else if !settled {
+            return;
         }
+        self.list(Some(draft.into_parts().0));
     }
 
     /// The listed copy of child `id`.

@@ -623,6 +623,7 @@ mod tests {
         // The root announces the end: the listed copy settles and keeps its turns.
         fixture.live_change(LiveChange::ChildEnded {
             session_id: id,
+            context_breakdown: None,
             outcome: RunOutcome::Completed {
                 response: "done".into(),
             },
