@@ -1508,7 +1508,10 @@ When a provider refuses a call with HTTP 429 (rate limit), 503 or 529
 It waits as long as `retry-after` asks, and at least 1s, doubling to 60s while
 refusals go on, plus a little random time. Every agent using that model shares
 the wait. A request to wait more than 5 minutes fails the call. So does a 429
-for a used-up quota or spend limit, with the provider's own message.
+for a used-up quota, a spend limit or inactive billing, with the provider's own
+message. Some refusals never clear, such as a request larger than your whole
+token limit, but look the same to Miso: it keeps waiting until you stop it.
+`miso.log` holds the provider's reply.
 
 While a call waits, the line above the Composer, or a running child's row, reads
 `rate limited · retrying in 12s` or `provider overloaded · retrying in 4s`. On

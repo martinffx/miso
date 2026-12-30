@@ -82,3 +82,27 @@ Corrections to `plan.json`, approved at Start, then every Unattended Decision of
 - **Why:** the review skill says to stop on a block and forbids an unscreened retry; it does not forbid a new screened review. No flagged line is new on this branch or inside a hunk of its diff. The lines that stopped reviewers and were examined are false positives: a type name in a field, a File Reference in a test, and `${NAME}` references in the usage guide. The rest are skipped, not judged safe.
 - **For the human:** a stricter reading of "stop the whole review" would wait for a person. Two lines already on `main` deserve a look: line 7 of that test file, and `crates/core/src/config/tests/mcp.rs:199`.
 - **Source:** Finish, review round 1
+
+## `http_errors.rs`: a 429 for inactive billing waited without end
+
+- **Answer:** `billing_not_active` joins the codes that fail at once.
+- **Why:** plan T1 fails "a 429 with a known billing or quota code" at once. Only forum threads show this reply (community.openai.com, topics 244898 and 803776), but a wrong entry only makes the call fail as it did before.
+- **Source:** Finish, review round 2 (F1)
+
+## `http_errors.rs`: a 429 or 503 that never clears and has no known code
+
+- **Answer:** it waits until cancelled. The known limitations, the usage guide and a `review-decision:` comment say so.
+- **Why:** only its message text tells it from load, plan T1 makes an unknown code a refusal, and the design has no overall limit.
+- **Source:** Finish, review round 2 (F2)
+
+## T6: Esc during a delivery that was never refused
+
+- **Answer:** Esc and Ctrl-C count a call as active work only while a Provider Pause holds it. Original contract (design.md, plan T6): any unanswered delivery. Its test "Esc during a delivery sends a Cancel, with and without a draft" now holds the delivery with a pause, and a new test pins that a delivery that was not refused is left alone.
+- **Why:** T6 contradicted the preserved behaviour "A call that is not refused behaves as now": Esc to clear a draft stopped a delivery while the screen looked idle. US-3 only asks to stop a wait.
+- **Source:** Finish, review round 2 (F8)
+
+## `openrouter/decisions.rs`: timeout tests call a private method
+
+- **Answer:** the method stays, with a `review-decision:` comment.
+- **Why:** plan T5 asks for "real clock, short timeout set by the test". A paused clock would run out before the reply's body is read.
+- **Source:** Finish, review round 2 (F14)

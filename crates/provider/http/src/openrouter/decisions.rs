@@ -70,6 +70,9 @@ impl OpenRouterProvider {
             .await
     }
 
+    // review-decision: tests call this private method to set a short limit — they must show, over a
+    // real socket, that the limit covers a reply whose body stalls, and a paused clock would run out
+    // before the body is read. Reconsider if the limit can be set from outside the provider.
     async fn post_decision_within(
         &self,
         limit: Duration,
