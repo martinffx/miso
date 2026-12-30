@@ -1,6 +1,7 @@
 use crate::subagents::{LaunchContext, Received, SpawnRequest, StopStatus, SubagentHandle};
 use miso_core::definitions::AgentCatalog;
 use miso_core::protocol::{Message, Sender};
+use miso_core::tool::protocol::{AgentListing, ToolAttribution};
 use miso_core::tool::{
     GateRequest, Tool, ToolContext, ToolDefinition, ToolEligibility, ToolError, ToolOutput,
     ToolScope,
@@ -28,12 +29,21 @@ pub(crate) fn delegation_tools(
     catalog: &AgentCatalog,
     binding: SharedSpawnBinding,
 ) -> Vec<Arc<dyn Tool>> {
+    let mut listings = Vec::new();
     let agents = catalog
         .definitions()
-        .map(|agent| format!("{}: {}", agent.name, agent.description))
+        .map(|agent| {
+            let entry = format!("{}: {}", agent.name, agent.description);
+            listings.push(AgentListing {
+                name: agent.name.clone(),
+                bytes: entry.len(),
+            });
+            entry
+        })
         .collect::<Vec<_>>()
         .join("\n");
     vec![Arc::new(SubagentTool {
+        listings,
         definition: ToolDefinition {
             name: "subagent".into(),
             description: format!(
@@ -64,8 +74,33 @@ pub(crate) fn delegation_tools(
     })]
 }
 
+#[cfg(test)]
+#[test]
+fn advertised_agents_are_counted_only_on_main() {
+    let tools = delegation_tools(&AgentCatalog::default(), Arc::new(RwLock::new(None)));
+    let mut registry = miso_tools::ToolRegistry::default();
+    registry.register_all(tools).unwrap();
+    let tool = registry.eligible_tools("code").next().unwrap();
+    let entry = "general: General-purpose agent for delegated work";
+    assert!(tool.definition().description.ends_with(entry));
+    let ToolAttribution::Agents(entries) = tool.attribution() else {
+        panic!("expected agents")
+    };
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].name, "general");
+    assert_eq!(entries[0].bytes, entry.len());
+    assert_eq!(
+        registry
+            .for_child("code", None)
+            .eligible_tools("code")
+            .count(),
+        0
+    );
+}
+
 struct SubagentTool {
     definition: ToolDefinition,
+    listings: Vec<AgentListing>,
     binding: SharedSpawnBinding,
 }
 
@@ -137,6 +172,11 @@ impl Tool for SubagentTool {
     fn definition(&self) -> &ToolDefinition {
         &self.definition
     }
+
+    fn attribution(&self) -> ToolAttribution<'_> {
+        ToolAttribution::Agents(&self.listings)
+    }
+
     async fn execute(
         &self,
         arguments: Value,

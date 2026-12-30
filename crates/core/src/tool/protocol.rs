@@ -11,11 +11,38 @@ use serde_json::Value;
 pub trait Tool: Send + Sync {
     fn definition(&self) -> &ToolDefinition;
 
+    /// What to count separately when this definition appears in a Prompt Projection.
+    fn attribution(&self) -> ToolAttribution<'_> {
+        ToolAttribution::Builtin
+    }
+
     async fn execute(
         &self,
         arguments: Value,
         context: ToolContext,
     ) -> Result<ToolOutput, ToolError>;
+}
+
+/// Display labels and rendered sizes for the Agent. Kept out of the Provider's Tool Definition.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ToolAttribution<'a> {
+    Builtin,
+    Mcp { server: &'a str, tool: String },
+    Skills(&'a [SkillListing]),
+    Agents(&'a [AgentListing]),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SkillListing {
+    pub name: String,
+    pub source: crate::skills::SkillSource,
+    pub bytes: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct AgentListing {
+    pub name: String,
+    pub bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

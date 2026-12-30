@@ -71,8 +71,14 @@ impl ToolRegistry {
         &'a self,
         mode: &'a str,
     ) -> impl Iterator<Item = &'a ToolDefinition> {
-        self.definitions()
-            .filter(move |definition| definition.eligibility.allows(mode))
+        self.eligible_tools(mode).map(Tool::definition)
+    }
+
+    pub fn eligible_tools<'a>(&'a self, mode: &'a str) -> impl Iterator<Item = &'a dyn Tool> {
+        self.entries
+            .iter()
+            .map(|entry| entry.implementation.as_ref())
+            .filter(move |tool| tool.definition().eligibility.allows(mode))
     }
 
     /// Snapshot the parent's eligible entries, optionally narrowing to an allowlist.
@@ -245,6 +251,12 @@ mod tests {
         parent.register(dynamic("write", json!({}))).unwrap();
         let all = parent.for_child("code", None);
         assert_eq!(
+            all.eligible_tools("plan")
+                .map(|tool| (tool.definition().name.as_str(), tool.attribution()))
+                .collect::<Vec<_>>(),
+            [("read", miso_core::tool::protocol::ToolAttribution::Builtin)]
+        );
+        assert_eq!(
             all.definitions()
                 .map(|d| d.name.as_str())
                 .collect::<Vec<_>>(),
@@ -281,6 +293,7 @@ mod tests {
         assert!(plan.lookup("read", &json!({}), "plan").is_ok());
         assert_eq!(parent.for_child("code", Some(&[])).definitions().count(), 0);
         let restricted = parent.for_child("code", Some(&["write".into()]));
+        assert_eq!(restricted.eligible_tools("plan").count(), 0);
         assert_eq!(
             restricted
                 .definitions()
