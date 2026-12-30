@@ -89,7 +89,7 @@ fn a_stored_session_without_the_field_is_allowed_with_no_cut_offs() {
 
 #[test]
 fn a_change_is_seen_by_same_and_survives_replay_and_a_snapshot() {
-    for continuation in [CUT_OFF, Continuation::Stopped] {
+    for continuation in [CUT_OFF, Continuation::Stopped, Continuation::GivenUp] {
         let mut run = Run::new(Session::new());
         let before = run.live.clone();
         run.set(continuation);
@@ -129,7 +129,7 @@ fn a_new_user_turn_resets_the_count() {
 }
 
 #[test]
-fn an_opened_assignment_resets_the_count() {
+fn an_opened_assignment_resets_the_count_and_lifts_a_stop() {
     let metadata = DelegationMetadata::new(
         Uuid::new_v4(),
         "spawn-1".into(),
@@ -144,13 +144,15 @@ fn an_opened_assignment_resets_the_count() {
     .settled(RunOutcome::Completed {
         response: "done".into(),
     });
-    let mut run = Run::new(Session::delegated(Default::default(), metadata));
-    run.set(CUT_OFF);
+    for before in [CUT_OFF, Continuation::Stopped, Continuation::GivenUp] {
+        let mut run = Run::new(Session::delegated(Default::default(), metadata.clone()));
+        run.set(before);
 
-    run.step(|s| s.open_assignment());
+        run.step(|s| s.open_assignment());
 
-    assert_eq!(run.live.continuation(), FRESH);
-    run.assert_replays_to_live();
+        assert_eq!(run.live.continuation(), FRESH, "{before:?}");
+        run.assert_replays_to_live();
+    }
 }
 
 #[test]
@@ -187,17 +189,56 @@ fn resending_a_recovered_user_turn_keeps_the_count() {
 }
 
 #[test]
-fn only_selecting_a_user_turn_lifts_a_stop() {
-    let mut run = Run::new(Session::new());
-    run.set(Continuation::Stopped);
-    run.upsert(&assistant_turn(TurnStatus::Finalized, vec![]));
-    run.queue_user_turn();
-    assert_eq!(run.live.continuation(), Continuation::Stopped);
+fn a_message_queued_before_a_stop_lifts_it_only_when_it_is_selected() {
+    for stop in [Continuation::Stopped, Continuation::GivenUp] {
+        let mut run = Run::new(Session::new());
+        run.queue_user_turn();
+        run.set(stop);
+        run.upsert(&assistant_turn(TurnStatus::Finalized, vec![]));
+        assert_eq!(run.live.continuation(), stop);
 
-    run.select();
+        run.select();
 
-    assert_eq!(run.live.continuation(), FRESH);
-    run.assert_replays_to_live();
+        assert_eq!(run.live.continuation(), FRESH);
+        run.assert_replays_to_live();
+    }
+}
+
+#[test]
+fn a_new_user_turn_lifts_a_stop() {
+    for stop in [Continuation::Stopped, Continuation::GivenUp] {
+        let mut typed = Run::new(Session::new());
+        typed.set(stop);
+        typed.queue_user_turn();
+        assert_eq!(typed.live.continuation(), FRESH);
+        typed.assert_replays_to_live();
+
+        let mut command = Run::new(Session::new());
+        command.set(stop);
+        command.shell_call();
+        assert_eq!(command.live.continuation(), FRESH);
+        command.assert_replays_to_live();
+    }
+}
+
+#[test]
+fn a_result_being_sent_lifts_a_stop_and_keeps_the_count() {
+    for (before, after) in [
+        (Continuation::Stopped, FRESH),
+        (Continuation::GivenUp, FRESH),
+        (CUT_OFF, CUT_OFF),
+    ] {
+        let mut run = Run::new(Session::new());
+        run.answering();
+        run.finalize();
+        run.import_result();
+        run.set(before);
+
+        run.send_results();
+
+        assert_eq!(run.live.continuation(), after, "{before:?}");
+        run.assert_replays_to_live();
+    }
 }
 
 pub(super) const FIFTH: Continuation = Continuation::Allowed { cut_offs: 4 };
@@ -502,7 +543,7 @@ fn a_first_assignment_with_a_command_is_given_up_with_an_empty_turn_behind_it() 
 
     assert_eq!(run.user_status(turn), UserTurnStatus::Recorded);
     assert!(run.live.turns().last().unwrap().as_assistant().is_some());
-    assert_eq!(run.live.continuation(), Continuation::Stopped);
+    assert_eq!(run.live.continuation(), Continuation::GivenUp);
     assert!(!run.wakes());
 }
 
@@ -708,7 +749,7 @@ fn the_fifth_cut_off_of_a_begun_answer_ends_the_turn_and_stops() {
         run.last_answer().interrupt_cause(),
         Some(InterruptCause::Restart)
     );
-    assert_eq!(run.live.continuation(), Continuation::Stopped);
+    assert_eq!(run.live.continuation(), Continuation::GivenUp);
     assert_eq!(run.user_status(queued), UserTurnStatus::Ready);
     assert!(!run.wakes());
     assert!(run.recover().is_empty());
@@ -738,7 +779,7 @@ fn the_fifth_cut_off_with_no_answer_logs_an_empty_turn_behind_what_was_sent() {
         assert!(answer.items().is_empty());
         assert_eq!(answer.interrupt_cause(), Some(InterruptCause::Restart));
         assert_eq!(run.user_status(queued), UserTurnStatus::Ready);
-        assert_eq!(run.live.continuation(), Continuation::Stopped);
+        assert_eq!(run.live.continuation(), Continuation::GivenUp);
         assert!(!run.wakes());
         assert!(run.recover().is_empty());
     }
@@ -752,7 +793,7 @@ fn a_fresh_assignment_is_given_up_on_the_fifth_cut_off() {
     run.recover();
 
     assert!(!run.live.has_fresh_child_assignment());
-    assert_eq!(run.live.continuation(), Continuation::Stopped);
+    assert_eq!(run.live.continuation(), Continuation::GivenUp);
     assert!(!run.wakes());
 }
 
@@ -803,7 +844,7 @@ fn results_cut_off_again_and_again_are_given_up_on_the_fifth_time() {
     run.recover();
 
     assert_eq!(deliveries(&run.live), [ResultDeliveryState::Accepted]);
-    assert_eq!(run.live.continuation(), Continuation::Stopped);
+    assert_eq!(run.live.continuation(), Continuation::GivenUp);
     assert!(!run.wakes());
     assert!(run.recover().is_empty());
 }

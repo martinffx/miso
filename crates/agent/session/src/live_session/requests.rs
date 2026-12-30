@@ -108,9 +108,9 @@ impl LiveSession {
     }
 
     /// Writes that the user stopped the work, at once and outside the open request's held batch,
-    /// so that it reaches the log before anything is ended. Only for this field: the held events
-    /// are written after it, and the fold of a Cancel's events keeps a stop, so the log still
-    /// replays to this Session.
+    /// so that it reaches the log before anything is ended. Only for this field. The held events
+    /// are written after it, so the log replays to this Session only while none of them lifts a
+    /// stop: no request may queue a message, send one or a result, and then stop.
     pub fn commit_stop(&mut self) -> Result<(), LogError> {
         let mut draft = self.draft();
         draft

@@ -27,6 +27,8 @@ pub enum Continuation {
     Allowed { cut_offs: u32 },
     /// The user stopped the work, so nothing continues it.
     Stopped,
+    /// The work was cut off too many times in a row. It holds and lifts as `Stopped` does.
+    GivenUp,
 }
 
 impl Default for Continuation {
@@ -40,12 +42,22 @@ impl Continuation {
         *self == Self::default()
     }
 
-    /// Progress restarts the count. A stop stays: only sending a message lifts it.
-    pub(super) fn progressed(self) -> Self {
+    /// Whether nothing continues the work until something new lifts this.
+    pub fn holds(self) -> bool {
         match self {
-            Self::Allowed { .. } => Self::default(),
-            Self::Stopped => Self::Stopped,
+            Self::Stopped | Self::GivenUp => true,
+            Self::Allowed { .. } => false,
         }
+    }
+
+    /// Progress restarts the count and leaves a stop.
+    pub(super) fn progressed(self) -> Self {
+        if self.holds() { self } else { Self::default() }
+    }
+
+    /// Ends a stop and leaves a count.
+    fn lifted(self) -> Self {
+        if self.holds() { Self::default() } else { self }
     }
 
     /// What upserting `turn` leaves. `is_new` tells a new turn from a replaced one, so that
@@ -55,16 +67,18 @@ impl Continuation {
             TurnHeader::Assistant(header) if header.status() == TurnStatus::Finalized => {
                 self.progressed()
             }
-            TurnHeader::User(user) => {
-                let next = if is_new { self.progressed() } else { self };
-                // Submitting is the message being sent to the model, which lifts a stop.
-                if user.status == UserTurnStatus::Submitting && next == Self::Stopped {
-                    Self::default()
-                } else {
-                    next
-                }
+            // A new message lifts a stop, and so does one being sent. One queued before the
+            // stop is not new, so it stays held until then.
+            TurnHeader::User(_) if is_new => Self::default(),
+            TurnHeader::User(user) if user.status == UserTurnStatus::Submitting => self.lifted(),
+            // A Cancelled result never starts a call, so this does not undo a Cancel.
+            TurnHeader::DelegatedResult(result)
+                if result.attribution.delivery == ResultDeliveryState::Submitting =>
+            {
+                self.lifted()
             }
             TurnHeader::Assistant(_)
+            | TurnHeader::User(_)
             | TurnHeader::DelegatedResult(_)
             | TurnHeader::DelegatedMessage(_)
             | TurnHeader::Summary(_) => self,
@@ -170,9 +184,9 @@ impl Session {
     }
 
     /// Whether a root, or a Subagent in `children`, has work that nothing but loading it would
-    /// continue. A parked Session waits for the user, and a stopped one for a message.
+    /// continue. A parked Session waits for the user, and a stopped or given up one for a message.
     pub fn has_work_to_wake<'a>(&self, children: impl IntoIterator<Item = &'a Session>) -> bool {
-        if self.continuation == Continuation::Stopped {
+        if self.continuation.holds() {
             return false;
         }
         let open = self.has_active_assistant_turn();
@@ -188,7 +202,7 @@ impl Session {
                 return false;
             };
             match run.outcome() {
-                None => child.continuation != Continuation::Stopped && !child.is_parked(),
+                None => !child.continuation.holds() && !child.is_parked(),
                 // An open turn takes the result itself.
                 Some(RunOutcome::Cancelled { .. }) => false,
                 Some(_) => !open && self.import_child_result(child).value,
@@ -333,7 +347,7 @@ impl Session {
         leaving(self, turn, after, ()).events
     }
 
-    /// Ends work that keeps being cut off and stops the Session. With no answer begun, an empty
+    /// Ends work that keeps being cut off and gives the Session up. With no answer begun, an empty
     /// one records that what was sent is not to be sent again.
     fn give_up(&self, sends: &[&Turn]) -> Vec<SessionEvent> {
         let mut events = Vec::new();
@@ -360,7 +374,7 @@ impl Session {
                 .or_else(|| self.logged_predecessor(None));
             events.push(empty_answer(after, InterruptCause::Restart));
         }
-        events.push(continuation_set(Continuation::Stopped));
+        events.push(continuation_set(Continuation::GivenUp));
         events
     }
 }

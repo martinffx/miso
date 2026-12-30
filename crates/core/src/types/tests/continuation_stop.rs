@@ -1,6 +1,6 @@
 //! Finishing a stop the user asked for, and which Sessions have work to wake.
 
-use super::continuation::{Run, child_of, deliveries};
+use super::continuation::{FIFTH, FRESH, Run, child_of, deliveries};
 use super::*;
 
 #[test]
@@ -84,8 +84,10 @@ fn an_unsettled_child_wakes_an_idle_root_unless_it_is_parked_or_stopped() {
     assert!(!root.live.has_work_to_wake([&parked.live]));
     assert!(root.live.has_work_to_wake([&parked.live, &child.live]));
 
-    child.set(Continuation::Stopped);
-    assert!(!root.live.has_work_to_wake([&child.live]));
+    for stop in [Continuation::Stopped, Continuation::GivenUp] {
+        child.set(stop);
+        assert!(!root.live.has_work_to_wake([&child.live]));
+    }
 
     let mut settled = child_of(&root.live);
     apply_decider(&mut settled, |s| {
@@ -236,4 +238,40 @@ fn a_stop_has_work_to_end_in_a_parked_turn_and_not_in_a_queued_message() {
     idle.live.live_mut().put_child(child);
     assert!(idle.live.has_work_to_stop());
     assert!(!idle.live.has_own_work_to_stop());
+}
+
+#[test]
+fn a_message_held_behind_a_command_after_a_finished_cancel_is_woken() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    run.running("shell");
+    run.set(Continuation::Stopped);
+    run.step(|s| Ok::<_, ()>(s.interrupt_assistant_turn(InterruptCause::UserStop)));
+
+    // The command runs on, so the message waits for it.
+    run.step(|s| Ok::<_, ()>(s.begin_user_shell_call("make")));
+    let held = run.queue_user_turn();
+    run.recover();
+
+    assert_eq!(run.user_status(held), UserTurnStatus::Ready);
+    assert!(run.wakes());
+}
+
+#[test]
+fn a_given_up_session_stays_given_up_and_a_new_message_lifts_it() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    run.running("read");
+    run.await_tools();
+    run.set(FIFTH);
+    run.recover();
+
+    assert!(run.recover().is_empty());
+    assert_eq!(run.live.continuation(), Continuation::GivenUp);
+    assert!(!run.wakes());
+
+    run.queue_user_turn();
+
+    assert_eq!(run.live.continuation(), FRESH);
+    assert!(run.wakes());
 }
