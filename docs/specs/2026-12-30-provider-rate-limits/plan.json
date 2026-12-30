@@ -1,0 +1,530 @@
+{
+  "feature": "provider-pause",
+  "spec": "docs/specs/2026-12-30-provider-rate-limits/design.md",
+  "goal": "Wait out a 429, 503 or 529 inside the provider, per model and shared by every Agent loop, and show the wait",
+  "preserved_behavior": [
+    "A call that is not refused behaves as now, including when it leaves Starting",
+    "Any other failure before the first event ends the call as now, and Ready turns are kept",
+    "A failure after the first event is never sent again",
+    "claude-agent is untouched",
+    "Queued messages and /model during an open call work as now",
+    "Existing Session Logs load, and older Clients can still attach"
+  ],
+  "delivery": [
+    {
+      "branch": "feat/provider-too-many-requests",
+      "base": "main",
+      "tasks": [
+        "T1",
+        "T2",
+        "T3",
+        "T4",
+        "T5",
+        "T6",
+        "T7",
+        "T8",
+        "T9"
+      ]
+    }
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "The provider waits",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Tell a refusal from a used-up quota",
+          "depends_on": [],
+          "inputs": [
+            "US-1 in design.md",
+            "non_success_error and extract_error_message_and_code in crates/provider/http/src/http_errors.rs",
+            "User decision made during planning: a 429 with a known billing or quota code fails at once with the provider's reason, whether or not it carries retry-after"
+          ],
+          "description": "non_success_error parses each reply once. A 429, 503 or 529 gets a Refusal (reason RateLimited or Overloaded, and an optional retry_after) in an optional field on ProviderError::Api; everything else gets none. The field is not serialised, so the Protocol does not change. Read retry-after as seconds or an HTTP date; a past date gives zero. A 429 whose error.code or error.type is a known quota code is not a Refusal, and its message carries the provider's own text on one line, cut to length. Quota codes: insufficient_quota, credit_balance_exhausted, organization_usage_limit_exceeded, organization_spend_limit_exceeded, project_spend_limit_exceeded, api_key_spend_limit_exceeded, spend_limit_reached, usage_limit_reached, usage_not_included. Other error messages keep their text. Every other constructor of ProviderError::Api sets no Refusal, including in-stream error events and claude-agent. chrono becomes a normal dependency of miso-provider-http. Amend design.md with the quota rule and the Refusal type, which replaces the retry_after field it describes.",
+          "files": {
+            "reuse": [
+              "crates/provider/http/src/http_errors.rs (error_body_preview)"
+            ],
+            "create": [],
+            "modify": [
+              "crates/agent/loop/src/agent_loop/feed_driver.rs",
+              "crates/agent/loop/src/agent_loop/tests/integration/settings/tool_limits.rs",
+              "crates/agent/loop/src/agent_loop/tests/integration/steering/stream_termination.rs",
+              "crates/agent/loop/src/agent_loop/tests/integration/submitting_gap.rs",
+              "crates/agent/tools/src/auto_approval/reviews/tests.rs",
+              "crates/agent/tools/src/auto_approval/reviews/tests/decisions.rs",
+              "crates/core/src/protocol.rs",
+              "crates/core/src/provider/types.rs",
+              "crates/daemon/server/src/claude_history_tests/stopping.rs",
+              "crates/daemon/server/src/factory/tests.rs",
+              "crates/daemon/server/src/factory/url_override_tests.rs",
+              "crates/provider/claude/src/claude_agent/events.rs",
+              "crates/provider/http/Cargo.toml",
+              "crates/provider/http/src/chat_client/events.rs",
+              "crates/provider/http/src/chat_client/tests/events.rs",
+              "crates/provider/http/src/http_errors.rs",
+              "crates/provider/http/src/openai/tests.rs",
+              "crates/provider/http/src/openrouter.rs",
+              "crates/provider/http/src/openrouter/decisions.rs",
+              "crates/provider/http/src/openrouter/decisions/tests.rs",
+              "crates/provider/http/src/responses_client/events.rs",
+              "crates/provider/http/src/responses_client/tests/request_building.rs",
+              "crates/provider/http/src/responses_client/tests/response_event_parsing.rs",
+              "crates/provider/http/src/responses_client/tests/stream_failures.rs",
+              "docs/specs/2026-12-30-provider-rate-limits/design.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Refusal",
+              "requirement": "US-1 and the quota rule: tell a reply worth waiting out from one that is not",
+              "consumers": [
+                "Paced (T2), for the OpenAI, OpenRouter and configured providers"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "retry-after as seconds, as an HTTP date and as a past date",
+              "a missing or unreadable retry-after gives a Refusal without one",
+              "429 is RateLimited; 503 and 529 are Overloaded; 400, 401, 402, 500 and 502 are no Refusal",
+              "a quota code in error.code, and one in error.type, is no Refusal and shows the provider's text",
+              "a 429 with an unknown code is a Refusal"
+            ],
+            "acceptance": [
+              "Existing error message tests pass unchanged",
+              "A serialised ProviderError has no new field",
+              "design.md describes the quota rule"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Paced: pause, back off and send again",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "Architecture section of design.md",
+            "trait Provider in crates/core/src/provider/trait_def.rs",
+            "The loop leaves its Starting phase when the future from Provider::stream resolves (crates/agent/loop/src/agent_loop/provider_call.rs)"
+          ],
+          "description": "Add ProviderPause (reason, retry_at) and ProviderEvent::Paused to miso-core. ProviderPause gives the text 'rate limited · retrying in 12s' or 'provider overloaded · retrying in 4s' for a given time, and nothing once retry_at has passed. Add Paced<P: Provider>, which implements Provider around an HTTP provider and covers stream and decide; model_endpoint, end_session and unavailable pass through. It keeps one pause per model name: end time, step and generation. The pause is the longer of retry_after and the step (1s doubling to 60s); each waiting call adds its own random jitter of up to 25% of the pause, or up to 1s if longer. There is no limit on tries or total wait. Rules: (1) stream resolves when the inner stream does, and the first event is checked inside the returned stream; with a pause already on, it returns at once and the wait happens inside the stream. (2) retry_at is this caller's own send time, jitter included, and every sleep is preceded by a Paused that covers it, also when another call has lengthened the pause. (3) Any refusal can lengthen a pause; only one refused in the current generation raises the step. (4) An accepted call resets the step, never the end time. (5) A retry_after over 5 minutes returns the error at once, saying how long the provider asked for. (6) No lock is held across a sleep. The jitter source is injectable for tests. The loop and reviews get an empty arm for Paused here; T3 and T5 fill them. Nothing uses Paced in production until T9.",
+          "files": {
+            "reuse": [
+              "crates/core/src/provider/trait_def.rs",
+              "crates/provider/http/src/test_support.rs"
+            ],
+            "create": [
+              "crates/provider/http/src/paced.rs",
+              "crates/provider/http/src/paced/tests.rs"
+            ],
+            "modify": [
+              "Cargo.lock",
+              "crates/agent/loop/src/agent_loop/provider_call.rs",
+              "crates/agent/tools/src/auto_approval/reviews.rs",
+              "crates/core/src/provider/types.rs",
+              "crates/provider/http/Cargo.toml",
+              "crates/provider/http/src/lib.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Paced<P>",
+              "requirement": "US-1 and US-2: wait out a refusal and share the pause between Agent loops",
+              "consumers": [
+                "OpenAiProvider",
+                "OpenRouterProvider",
+                "ConfiguredProvider"
+              ]
+            },
+            {
+              "name": "ProviderPause",
+              "requirement": "US-3: the reason and time of a wait, with one wording",
+              "consumers": [
+                "Agent loop",
+                "Auto Approval reviews",
+                "UI",
+                "miso -p"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Paused tokio clock and fixed jitter: waits for retry_after; backs off without it; the step grows, caps at 60s and resets when a call is accepted",
+              "429, 503 and 529 all pause; still waiting after many refusals; a retry_after over 5 minutes fails at once and names the time",
+              "two callers on one model share a pause and a new call is not sent during it; a call to another model is",
+              "stream resolves before the inner stream yields anything",
+              "a pause lengthened during a sleep yields a second Paused with the new time",
+              "a late refusal from an earlier generation lengthens the pause but does not raise the step",
+              "a late success does not shorten the pause",
+              "dropping the stream mid-sleep sends nothing more, and other waiters carry on",
+              "no repeat for other statuses, for an error without a Refusal, or after the first event",
+              "wiremock: a 429 then a 200 succeeds on Responses, Chat Completions and Decisions"
+            ],
+            "acceptance": [
+              "The workspace builds with both exhaustive matches handled",
+              "A call that is not refused yields exactly the inner provider's events"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "The Agent publishes the wait and reviews wait",
+      "tasks": [
+        {
+          "id": "T3",
+          "name": "Publish the wait and cancel it cleanly",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "US-3 in design.md",
+            "Operational Rules in crates/agent/CONTEXT.md on a Cancel before the first Event",
+            "StopPoint::Cancel handling in crates/agent/loop/src/agent_loop/work.rs"
+          ],
+          "description": "Add LiveChange::ProviderPause, carrying an optional ProviderPause, and its LiveState field, included in Same. In provider_call.rs, Paused publishes the wait and accepts neither User Turns nor Delegated Results; any other event clears it. The top of the loop clears it when no call is open, which covers every way a call ends. A Cancel while a Delegated Result delivery is still unanswered restores queued messages to the Composer instead of sending them, as the glossary already says for a Cancel before the first Event.",
+          "files": {
+            "reuse": [
+              "crates/agent/loop/src/agent_loop/tests/integration/common.rs",
+              "crates/agent/loop/src/agent_loop/tests/integration/common/fakes.rs (StreamScript)"
+            ],
+            "create": [
+              "crates/agent/loop/src/agent_loop/tests/integration/provider_pause.rs"
+            ],
+            "modify": [
+              "crates/agent/loop/src/agent_loop.rs",
+              "crates/agent/loop/src/agent_loop/provider_call.rs",
+              "crates/agent/loop/src/agent_loop/tests/integration.rs",
+              "crates/agent/loop/src/agent_loop/work.rs",
+              "crates/core/src/types/live.rs",
+              "crates/daemon/client/src/follow/replicas.rs",
+              "crates/ui/store/src/agent/remote/children.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/core/src/types/live.rs",
+              "gains": "one LiveState field and one LiveChange variant",
+              "why_here": "All live-only Session state is here; 876 lines, stays under 1000"
+            },
+            {
+              "module": "crates/agent/loop/src/agent_loop.rs",
+              "gains": "one clear at the top of the loop",
+              "why_here": "The only place every way of ending a call passes; 842 lines"
+            },
+            {
+              "module": "crates/agent/loop/src/agent_loop/work.rs",
+              "gains": "one condition in the Cancel match",
+              "why_here": "It already decides what a Cancel restores; 895 lines, stays under 1000"
+            },
+            {
+              "module": "crates/agent/loop/src/agent_loop/provider_call.rs",
+              "gains": "one event arm",
+              "why_here": "It already applies every ProviderEvent; 502 lines"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "for a user message, a continuation, a Delegated Result delivery and a Subagent's first call: the call carries on after Paused and the wait is cleared",
+              "for the same four: Cancel during the pause ends it, clears the wait and leaves the right turns restored, queued or interrupted",
+              "during the pause the selected User Turns and Delegated Results are still Submitting",
+              "a message sent during the pause goes after the reply",
+              "a message queued behind a paused delivery is restored by Cancel, not sent"
+            ],
+            "acceptance": [
+              "The wait is never written to the Session Log",
+              "An unrelated publish does not change the held wait"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Carry the wait in Snapshots",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "API Design section of design.md",
+            "Snapshot::mcp in crates/daemon/client/src/protocol/message.rs, the pattern to follow"
+          ],
+          "description": "Add an optional provider_pause to Snapshot and ChildSnapshot, applied after live as LiveChange::ProviderPause and left out when there is none. It is a field of its own, not an entry in live, so an older Client still reads the Snapshot. Extend the MIN_SUPPORTED note in protocol.rs to cover the variant and the fields. Update every literal that builds a Snapshot or ChildSnapshot.",
+          "files": {
+            "reuse": [
+              "crates/core/src/replica.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/agent/loop/src/agent_loop/feed_driver.rs",
+              "crates/daemon/acp/src/tests/follow.rs",
+              "crates/daemon/acp/src/tests/harness/daemon.rs",
+              "crates/daemon/acp/src/tests/recover.rs",
+              "crates/daemon/acp/src/tests/sessions.rs",
+              "crates/daemon/acp/src/tests/subagents.rs",
+              "crates/daemon/acp/src/tests/unfinished.rs",
+              "crates/daemon/client/src/follow/replicas.rs",
+              "crates/daemon/client/src/protocol.rs",
+              "crates/daemon/client/src/protocol/encode.rs",
+              "crates/daemon/client/src/protocol/message.rs",
+              "crates/daemon/client/src/protocol/tests.rs",
+              "crates/daemon/print/src/activity/tests.rs",
+              "crates/daemon/print/src/tests/harness.rs",
+              "crates/ui/app/src/realm/run/tests/remote_transport.rs",
+              "crates/ui/app/src/realm/run/tests/trust_prompt.rs",
+              "crates/ui/store/src/agent/remote.rs",
+              "crates/ui/store/src/agent/remote/children.rs",
+              "crates/ui/store/src/agent/remote/tests.rs",
+              "crates/ui/store/src/agent/remote/tests/children.rs",
+              "crates/ui/store/src/agent/remote/tests/children/restarted.rs",
+              "crates/ui/store/src/test_support.rs",
+              "crates/ui/views/src/submit.rs",
+              "src/app/remote/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "a Client that attaches during a wait sees it for main and for a Subagent",
+              "a Snapshot without the field decodes",
+              "a Session with no wait leaves the field out"
+            ],
+            "acceptance": [
+              "Both follower paths (miso-client Replicas and the UI's Remote) apply the field"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Reviews wait out a pause",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "US-4 in design.md",
+            "ADR-0016",
+            "evaluate_review and collect_ruling in crates/agent/tools/src/auto_approval/reviews.rs"
+          ],
+          "description": "For a streamed review, each Paused moves the deadline to its retry_at plus the review timeout of 30s, so the timeout covers one attempt and not the wait. The endpoint lookup keeps its own 30s. For decide, reviews stop timing the call from outside and the OpenRouter client applies 30s to each Decisions request, reading the body included. Amend ADR-0016: the 30s covers each attempt, a Provider Pause does not count, and a review can wait as long as the pause lasts. Known limit, unchanged: if OpenRouter refuses the endpoint lookup itself, the review escalates to the user, until one lookup succeeds.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "crates/agent/tools/src/auto_approval/reviews.rs",
+              "crates/agent/tools/src/auto_approval/reviews/tests.rs",
+              "crates/agent/tools/src/auto_approval/reviews/tests/decisions.rs",
+              "crates/provider/http/src/openrouter/decisions.rs",
+              "crates/provider/http/src/openrouter/decisions/tests.rs",
+              "docs/adr/0016-auto-approval-by-a-decision-model.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "a review outlasts a pause longer than its timeout, then approves",
+              "an attempt that hangs after a pause times out and escalates",
+              "a Decisions reply that is slow, in its headers or its body, times out (real clock, short timeout set by the test)",
+              "turning Auto Approval off during a pause aborts the review and escalates the call"
+            ],
+            "acceptance": [
+              "The existing test that the timeout starts after provider resolution still passes",
+              "ADR-0016 no longer says a call waits at most 30 seconds"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Clients show it",
+      "tasks": [
+        {
+          "id": "T6",
+          "name": "Show the wait and let Esc stop it",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "US-3 in design.md",
+            "SessionTurn::of in crates/core/src/turn.rs: a delivery is in delivering_results, not in summary, so it reads as Idle today",
+            "has_active_work in crates/ui/views/src/interrupt.rs"
+          ],
+          "description": "The Activity Row shows the ProviderPause text whenever the Session on screen holds a wait, unless the row says it was interrupted or failed. This includes a Delegated Result delivery and a Subagent's first call, which take no row today. The countdown reads the UI Store clock. Once retry_at has passed the row goes back to what it would show without a wait. Esc and Ctrl-C in main count an unanswered delivery as active work, so they send a Cancel. A waiting Subagent's Agent Row shows the text as its latest activity. Update the Activity Row and Agent Row entries in crates/ui/CONTEXT.md.",
+          "files": {
+            "reuse": [
+              "crates/core/src/turn.rs (SessionTurn::delivering_results)"
+            ],
+            "create": [],
+            "modify": [
+              "crates/ui/CONTEXT.md",
+              "crates/ui/components/src/activity.rs",
+              "crates/ui/components/src/agent_rows.rs",
+              "crates/ui/views/src/activity.rs",
+              "crates/ui/views/src/agent_rows.rs",
+              "crates/ui/views/src/interrupt.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "frames for the countdown, for the next second, and for the row once retry_at has passed",
+              "frames for a wait during a Delegated Result delivery and during a Subagent's first call",
+              "an interruption or an error is shown over a wait",
+              "an Agent Row shows the wait and then its latest activity again",
+              "Esc during a delivery sends a Cancel, with and without a draft",
+              "drawing twice gives the same buffer"
+            ],
+            "acceptance": [
+              "No new state in the Runtime or the UI Store",
+              "The wait text comes only from ProviderPause"
+            ]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "miso -p reports each wait",
+          "depends_on": [
+            "T4"
+          ],
+          "inputs": [
+            "US-3 in design.md",
+            "crates/daemon/print/src/activity.rs"
+          ],
+          "description": "Print the ProviderPause text to stderr once per wait, for main and for Subagents. Printed remembers the last wait reported for each Session, so an update that repeats it prints nothing. Say in docs/usage.md that miso -p waits out a rate limit and reports it on stderr.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "crates/daemon/print/src/activity.rs",
+              "crates/daemon/print/src/activity/tests.rs",
+              "crates/daemon/print/src/tests.rs",
+              "docs/usage.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "two waits print two lines",
+              "an update that repeats a wait prints none",
+              "a Subagent's wait prints a line",
+              "stdout holds only the answer"
+            ],
+            "acceptance": [
+              "Exit codes are unchanged"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Show why a Subagent failed",
+          "depends_on": [],
+          "inputs": [
+            "US-5 in design.md",
+            "RunOutcome::Failed.error, which OutcomeKind drops today"
+          ],
+          "description": "The Agent Row and the Delegated Result line of a failed Subagent read 'failed · ' and the first line of the error. When there is no room, the reason is cut first and 'failed' stays whole. Other outcomes are unchanged. Update the Agent Row entry in crates/ui/CONTEXT.md.",
+          "files": {
+            "reuse": [
+              "crates/core/src/text.rs (one_line)"
+            ],
+            "create": [],
+            "modify": [
+              "crates/ui/CONTEXT.md",
+              "crates/ui/components/src/agent_header.rs",
+              "crates/ui/components/src/agent_rows.rs",
+              "crates/ui/components/src/agent_rows/columns.rs",
+              "crates/ui/components/src/projection/tests/logical_lines.rs",
+              "crates/ui/views/src/agent_rows.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "a wide row and a wide result line show the reason",
+              "narrow ones cut the reason and keep 'failed'",
+              "an error of several lines shows its first",
+              "completed, canceled and interrupted are unchanged"
+            ],
+            "acceptance": [
+              "The Agent Row and the result line use the same words"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Turn it on",
+      "tasks": [
+        {
+          "id": "T9",
+          "name": "Wire Paced into the pool",
+          "depends_on": [
+            "T3",
+            "T5",
+            "T6",
+            "T7"
+          ],
+          "inputs": [
+            "ProviderPool and ActiveProvider in crates/daemon/server/src/factory.rs",
+            "The pool gives every Session, Subagent and review the same instance per provider"
+          ],
+          "description": "ActiveProvider::OpenAi, OpenRouter and Configured hold a Paced provider; ClaudeAgent and Unavailable do not. Update the constructors in tests. Add Provider Pause to crates/provider/CONTEXT.md with its _Avoid_ words. Change both 'without an automatic retry loop' rules in crates/agent/CONTEXT.md: a Provider Pause is waited out inside the call, and any other failure before the first Event behaves as now. factory/tests.rs is at 996 lines, so add no tests there and check that formatting keeps it within 1000.",
+          "files": {
+            "reuse": [
+              "crates/daemon/server/src/factory/loop_publishing_tests.rs"
+            ],
+            "create": [
+              "crates/daemon/server/src/factory/pause_tests.rs"
+            ],
+            "modify": [
+              "crates/agent/CONTEXT.md",
+              "crates/daemon/server/src/factory.rs",
+              "crates/daemon/server/src/factory/claude_tests.rs",
+              "crates/daemon/server/src/factory/credential_tests.rs",
+              "crates/daemon/server/src/factory/reload_tests.rs",
+              "crates/daemon/server/src/factory/tests.rs",
+              "crates/daemon/server/src/factory/unavailable_tests.rs",
+              "crates/daemon/server/src/factory/url_override_tests.rs",
+              "crates/daemon/server/src/host/tests.rs",
+              "crates/daemon/server/src/host/tests/auto_approval.rs",
+              "crates/daemon/server/src/test_support.rs",
+              "crates/provider/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "two handles from the pool share a pause on one model, and a call to another model is sent",
+              "a full turn through the real loop and pool gets a 429, then a 200, and finishes (wiremock)"
+            ],
+            "acceptance": [
+              "make lint and make test pass",
+              "By hand: a [providers.<name>] entry on a local server that answers 429 with retry-after 5 twice, then streams. Four Subagents wait, go again at different moments and finish; Esc stops a wait at once, also while main delivers a result; miso -p prints each wait"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
