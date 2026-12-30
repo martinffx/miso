@@ -603,7 +603,8 @@ async fn a_crash_while_a_command_runs_records_it_interrupted_and_the_next_messag
     LiveSession::start_child(stopped.store.clone(), crashed)
         .unwrap()
         .close()
-        .await;
+        .await
+        .unwrap();
     let marker = stopped.dir_path().join("marker");
 
     let rig = stopped.resume(setup());

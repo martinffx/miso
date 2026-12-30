@@ -481,7 +481,12 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         LoopRole::Root(_) => result.and(cleanup),
     };
     let session = finished.map(|()| live.session().clone());
-    live.close().await;
+    let saved = live.close().await;
+    // A root's registry hears how the Session closed before the task ends, so it can report a
+    // failed final save when asked to stop.
+    if let Some(close) = state.close.as_mut() {
+        close.report_saved(saved.is_ok());
+    }
     session
 }
 

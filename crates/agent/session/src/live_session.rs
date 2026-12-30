@@ -572,15 +572,29 @@ impl LiveSession {
     }
 
     /// Flushes, then drops this Live Session on the blocking pool: the drop joins the writer
-    /// and, in debug builds, replays the log, so a runtime thread never waits for it.
-    pub async fn close(self) {
-        if let Err(error) = self.flush().await {
-            tracing::warn!(%error, "the session log did not flush on close");
+    /// and, in debug builds, replays the log, so a runtime thread never waits for it. Returns
+    /// whether the Session's last changes are on the disk: the flush failure, if they are not.
+    pub async fn close(self) -> Result<(), LogError> {
+        let saved = self.last_saved().await;
+        if let Err(error) = &saved {
+            tracing::warn!(%error, "the session log did not save on close");
         }
         if let Err(error) = tokio::task::spawn_blocking(move || drop(self)).await
             && error.is_panic()
         {
             std::panic::resume_unwind(error.into_panic());
+        }
+        saved
+    }
+
+    /// Whether every change this Live Session holds is in its log: the open log's flush, or
+    /// nothing to save for a root with no turns, which has no log. A log that never opened while
+    /// the Session holds changes, and one broken past reopening, took none of them.
+    async fn last_saved(&self) -> Result<(), LogError> {
+        match &self.log {
+            LogState::Open(_) => self.flush().await,
+            LogState::Unopened if self.session.is_root_without_turns() => Ok(()),
+            LogState::Unopened | LogState::Broken => Err(LogError::Unsaved),
         }
     }
 

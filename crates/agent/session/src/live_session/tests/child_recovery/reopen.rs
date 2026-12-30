@@ -36,7 +36,7 @@ async fn finished_child(store: &SessionStore, child: &Session) {
             })
             .unwrap()
     });
-    live.close().await;
+    live.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -79,7 +79,7 @@ async fn a_reopened_subagent_answers_a_retried_request_with_its_original_reply()
     assert!(live.begin_request(request, reply));
     live.record_rejection(Rejection::TurnMoved);
     live.finish_request();
-    live.close().await;
+    live.close().await.unwrap();
 
     let mut live = LiveSession::reopen_child(store, parent, child.id()).unwrap();
 

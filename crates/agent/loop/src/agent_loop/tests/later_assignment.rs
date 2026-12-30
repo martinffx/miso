@@ -498,11 +498,13 @@ async fn crashed_with_a_queued_message(
     LiveSession::start_child(store.clone(), child)
         .unwrap()
         .close()
-        .await;
+        .await
+        .unwrap();
     LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(root.id()))
         .unwrap()
         .close()
-        .await;
+        .await
+        .unwrap();
     (root.id(), id)
 }
 

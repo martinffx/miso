@@ -19,6 +19,9 @@ pub use startup::{Startup, StartupError, map_live_session_error, resolve_startup
 #[cfg(any(test, feature = "test-support"))]
 pub use live_session::add_turn;
 #[cfg(any(test, feature = "test-support"))]
-pub use session_store::log::{SessionLog, WriterFaults, WriterPause, replay_log, seed_log};
+pub use session_store::log::{
+    SessionLog, WriterFaults, WriterPause, replay_log, seed_log,
+    writer_faults_for_next_opened_log_under,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use session_store::{seed_record, test_origin};

@@ -503,7 +503,7 @@ async fn a_follower_sees_both_assignments_of_a_subagent_that_restarts() {
             .unwrap()
     });
     running.flush().await.unwrap();
-    running.close().await;
+    running.close().await.unwrap();
     children.remove(child_id);
     announce(
         &mut root,
@@ -534,7 +534,7 @@ async fn a_follower_sees_both_assignments_of_a_subagent_that_restarts() {
             .unwrap()
     });
     running.flush().await.unwrap();
-    running.close().await;
+    running.close().await.unwrap();
     children.remove(child_id);
     announce(
         &mut root,

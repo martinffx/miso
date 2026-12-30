@@ -403,6 +403,78 @@ fn a_fast_exit_ends_them_too_and_reports_that_the_wait_ran_out() {
     home.unwrap().assert_all_gone();
 }
 
+/// The Session Log the root opens fails its first write and stays unusable, so nothing of the
+/// Session reaches the disk and `stop` reports it rather than an empty successful flush.
+#[test]
+fn a_stop_whose_session_never_got_saved_reports_that_it_was_not_saved() {
+    alone(
+        "a_stop_whose_session_never_got_saved_reports_that_it_was_not_saved",
+        |root| {
+            let model = Model::polite();
+            // The root's log, which the Server opens on its own, fails every write from here on.
+            miso_session::writer_faults_for_next_opened_log_under(root).fail_write_after(0);
+            let (stream, hosted) = start(root, &model, "");
+            let mut seat = Seat::open(stream, root, OpenStart::New);
+            seat.submit("hi");
+            seat.until_answered();
+
+            assert_eq!(hosted.stop(SAVE_WAIT), Err(NotSaved));
+            assert!(
+                files_under(root)
+                    .iter()
+                    .all(|file| !std::fs::read_to_string(file)
+                        .is_ok_and(|text| text.contains("hello"))),
+                "the answer never reached the disk"
+            );
+        },
+    );
+}
+
+/// The first write lands and the final one fails: the answer is in the Session, not on the disk,
+/// and `stop` reports it.
+#[test]
+fn a_stop_whose_final_write_failed_after_an_earlier_save_reports_it() {
+    alone(
+        "a_stop_whose_final_write_failed_after_an_earlier_save_reports_it",
+        |root| {
+            let model = Model::polite();
+            // The user's turn is written; the answer's write is the one that fails.
+            miso_session::writer_faults_for_next_opened_log_under(root).fail_write_after(1);
+            let (stream, hosted) = start(root, &model, "");
+            let mut seat = Seat::open(stream, root, OpenStart::New);
+            seat.submit("hi");
+            seat.until_answered();
+
+            assert_eq!(hosted.stop(SAVE_WAIT), Err(NotSaved));
+            let logs: Vec<String> = files_under(root)
+                .iter()
+                .filter_map(|file| std::fs::read_to_string(file).ok())
+                .filter(|text| text.contains("\"seq\""))
+                .collect();
+            assert!(
+                logs.iter().any(|log| log.contains("hi")),
+                "the earlier write reached the disk: {logs:?}"
+            );
+            assert!(
+                logs.iter().all(|log| !log.contains("hello")),
+                "the answer did not: {logs:?}"
+            );
+        },
+    );
+}
+
+/// A Session with nothing to save has no log, and `stop` does not call that a failed save.
+#[test]
+fn a_stop_with_nothing_to_save_succeeds() {
+    alone("a_stop_with_nothing_to_save_succeeds", |root| {
+        let model = Model::polite();
+        let (stream, hosted) = start(root, &model, "");
+        let _seat = Seat::open(stream, root, OpenStart::New);
+
+        assert_eq!(hosted.stop(SAVE_WAIT), Ok(()));
+    });
+}
+
 #[test]
 fn work_restarted_by_opening_a_session_stops_at_once() {
     alone(

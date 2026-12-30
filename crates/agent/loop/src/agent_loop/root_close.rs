@@ -13,16 +13,40 @@ use tokio::sync::{mpsc, watch};
 /// one and no seat is held, it marks the slot Closing and returns true, else false.
 pub(crate) type CloseHandshake = Box<dyn FnMut() -> bool + Send>;
 
+/// The registry's side of a root's end: told whether the Session's last changes reached the disk
+/// as its loop closed, before the root's slot is released.
+pub(crate) type CloseRecord = Box<dyn FnMut(bool) + Send>;
+
 /// How a daemon root's loop closes itself.
 pub struct RootClose {
     /// How many Clients hold the root.
     seats: watch::Receiver<usize>,
     handshake: CloseHandshake,
+    /// Told the close's outcome; nothing when no one asked.
+    record: Option<CloseRecord>,
 }
 
 impl RootClose {
     pub fn new(seats: watch::Receiver<usize>, handshake: CloseHandshake) -> Self {
-        Self { seats, handshake }
+        Self {
+            seats,
+            handshake,
+            record: None,
+        }
+    }
+
+    /// Has `record` hear whether the Session's last changes reached the disk as the loop closed.
+    pub fn with_record(mut self, record: CloseRecord) -> Self {
+        self.record = Some(record);
+        self
+    }
+
+    /// Reports whether the Session's last changes reached the disk. Called once, when the loop
+    /// has closed its Live Session.
+    pub(super) fn report_saved(&mut self, saved: bool) {
+        if let Some(record) = self.record.as_mut() {
+            record(saved);
+        }
     }
 
     /// Whether the root has nothing left to do and nothing holds it: no Client, provider call,
