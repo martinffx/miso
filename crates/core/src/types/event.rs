@@ -14,9 +14,10 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use super::{
-    Accumulation, AssistantTurn, CallSettings, CallUsage, Item, ItemId, LiveChange, LiveState,
-    OpenError, RawSession, ReasoningItem, ReasoningItemStatus, ResponseItem, RestoredUserTurn,
-    RunOutcome, Session, SessionKind, SessionUsage, SettleError, Text, Turn, TurnHeader, TurnId,
+    Accumulation, AssistantTurn, CallSettings, CallUsage, Continuation, Item, ItemId, LiveChange,
+    LiveState, OpenError, RawSession, ReasoningItem, ReasoningItemStatus, ResponseItem,
+    RestoredUserTurn, RunOutcome, Session, SessionKind, SessionUsage, SettleError, Text, Turn,
+    TurnHeader, TurnId,
 };
 use crate::config::{ModelId, ProviderId};
 use crate::mcp_permissions::McpRules;
@@ -107,6 +108,7 @@ pub enum SessionField {
     /// Session's Launch Directory no longer exists. A Session holds no origin, so folding it
     /// changes nothing in memory; the log's readers report the latest one.
     Origin(SessionOrigin),
+    Continuation(Continuation),
 }
 
 /// A streaming change: applied and published, never logged.
@@ -312,7 +314,9 @@ impl Session {
                 }
             }
             SessionEvent::TurnUpserted { turn, after } => {
+                let is_new = self.turn_index(turn.id()).is_none();
                 let mut next = self.with_turn_upserted(turn, *after)?;
+                next.continuation = next.continuation.after_upsert(turn, is_new);
                 // The tally is dropped when its turn ends, so a replay (which has no deltas)
                 // and the live Session agree.
                 if let super::TurnHeader::Assistant(header) = turn
@@ -680,8 +684,10 @@ impl Session {
                     next.usage.clone(),
                     assistant_turns,
                 )?;
+                next.continuation = next.continuation.progressed();
             }
             SessionField::Origin(_) => {}
+            SessionField::Continuation(continuation) => next.continuation = *continuation,
         }
         Ok(next)
     }

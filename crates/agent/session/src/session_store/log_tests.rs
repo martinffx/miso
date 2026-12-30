@@ -2,8 +2,8 @@ use super::*;
 use crate::session_store::{StoredSession, test_origin};
 use miso_core::project::SessionOrigin;
 use miso_core::types::{
-    AssistantTurn, ResponseItem, SummaryTurn, ToolItem, ToolItemOrigin, ToolItemStatus, Turn,
-    TurnHeader, fixture_tool_result,
+    AssistantTurn, Continuation, ResponseItem, SummaryTurn, ToolItem, ToolItemOrigin,
+    ToolItemStatus, Turn, TurnHeader, fixture_tool_result,
 };
 use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
@@ -98,7 +98,12 @@ fn seqs(lines: Vec<LogLine>) -> std::ops::RangeInclusive<Seq> {
 fn a_new_log_written_by_the_writer_replays_to_the_same_session_by_value() {
     let f = fixture();
     let session = seed();
-    let events = vec![created(&session), upsert(assistant(TurnStatus::Finalized))];
+    let stop = SessionEvent::SessionSet(SessionField::Continuation(Continuation::Stopped));
+    let events = vec![
+        created(&session),
+        upsert(assistant(TurnStatus::Finalized)),
+        stop,
+    ];
     let expected = events.iter().fold(Session::default(), |held, event| {
         held.update(event).unwrap()
     });
@@ -106,14 +111,14 @@ fn a_new_log_written_by_the_writer_replays_to_the_same_session_by_value() {
     let (mut log, replayed) = open(&f.path);
     assert!(replayed.is_none());
     let request_id = Uuid::new_v4();
-    assert_eq!(seqs(log.append(Some(request_id), events).unwrap()), 1..=2);
+    assert_eq!(seqs(log.append(Some(request_id), events).unwrap()), 1..=3);
     log.flush().unwrap();
     drop(log);
 
     let lines = read_log(&f.path).unwrap();
     assert_eq!(
         lines.iter().map(|line| line.seq).collect::<Vec<_>>(),
-        [1, 2]
+        [1, 2, 3]
     );
     assert!(lines.iter().all(|line| line.request_id == Some(request_id)));
 
@@ -124,7 +129,7 @@ fn a_new_log_written_by_the_writer_replays_to_the_same_session_by_value() {
     );
     assert_eq!(
         seqs(log.append(None, vec![upsert(summary())]).unwrap()),
-        3..=3
+        4..=4
     );
 }
 
