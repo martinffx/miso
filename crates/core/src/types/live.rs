@@ -59,7 +59,11 @@ pub enum LiveChange {
         outcome: RunOutcome,
         /// A follower can replay a later Assignment's log before this end arrives.
         /// Pair the final report with the number of the Assignment that ended.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            rename = "assignment_context",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
         context_breakdown: Option<(u32, Arc<ContextBreakdown>)>,
     },
 }

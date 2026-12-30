@@ -69,3 +69,15 @@
 - **Answer:** Destructure every selector field in Same.
 - **Why:** A new input must force a decision about whether it affects the cached rows. ADR-0012 requires that check at compile time.
 - **Source:** `feat/usage-context`, second completed review, F4.
+
+## T7 F1: A failed restart can leave the child's log one Assignment behind
+
+- **Answer:** Supersede the second review's symmetric mismatch rule. Ignore an end only when the folded Assignment is newer. If the log trails the report or lacks a delegation, stop following the child and keep its last copy. Replicas records the announced outcome. Attach details only to the matching Assignment.
+- **Why:** A failed write can leave the first Assignment on disk after the root announces and ends the second. Ignoring that end leaves print and ACP waiting. The delayed follower and remote store tests replay the earlier log and check that the follow ends with the original details intact.
+- **Source:** `feat/usage-context`, third completed review, F1 Resolver.
+
+## T7 F3: The final report gained an Assignment number
+
+- **Answer:** Send the numbered report in the optional `assignment_context` field of ChildEnded. Ignore the earlier `context_breakdown` object when reading an end.
+- **Why:** The protocol gives a changed wire shape a new name so a reader can still decode the outcome. The wire tests cover both report formats and an absent field.
+- **Source:** `feat/usage-context`, third completed review, F3 Resolver.

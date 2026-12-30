@@ -134,14 +134,17 @@ impl Remote {
         report: Option<&(u32, Arc<ContextBreakdown>)>,
     ) {
         let child = self.child(id).cloned();
-        // A snapshot or a catch-up can already hold the next Assignment.
+        // A snapshot can be ahead of the end. A failed write can leave the log behind it.
         if let Some((number, _)) = report
-            && child
-                .as_ref()
-                .and_then(Session::delegation)
-                .is_some_and(|d| d.assignment_number() != *number)
+            && let Some(folded) = child.as_ref().and_then(Session::delegation)
         {
-            return;
+            if folded.assignment_number() > *number {
+                return;
+            }
+            if folded.assignment_number() < *number {
+                self.children.remove(&id);
+                return;
+            }
         }
         self.children.remove(&id);
         let Some(child) = child else { return };

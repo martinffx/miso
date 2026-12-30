@@ -26,13 +26,37 @@ fn a_context_breakdown_replaces_and_clears_the_shared_estimate() {
     let wire = serde_json::to_value(&change).unwrap();
     let restored = Session::default().apply_live(&serde_json::from_value(wire).unwrap());
     assert_eq!(restored.live().context_breakdown().unwrap().fill.used, 42);
-    assert_round_trips(LiveChange::ChildEnded {
+    let ended = LiveChange::ChildEnded {
         session_id: Uuid::new_v4(),
         outcome: RunOutcome::Completed {
             response: "done".into(),
         },
         context_breakdown: Some((3, restored.live().context_breakdown().unwrap().clone())),
-    });
+    };
+    let wire = serde_json::to_value(&ended).unwrap();
+    assert_eq!(wire["ChildEnded"]["assignment_context"][0], 3);
+    assert_round_trips(ended);
+
+    let mut old = wire;
+    let fields = old["ChildEnded"].as_object_mut().unwrap();
+    let numbered = fields.remove("assignment_context").unwrap();
+    fields.insert("context_breakdown".into(), numbered[1].clone());
+    let LiveChange::ChildEnded {
+        outcome,
+        context_breakdown,
+        ..
+    } = serde_json::from_value(old).unwrap()
+    else {
+        panic!("expected the earlier end notification");
+    };
+    assert_eq!(
+        outcome,
+        RunOutcome::Completed {
+            response: "done".into()
+        }
+    );
+    assert!(context_breakdown.is_none());
+
     assert!(!restored.same(&Session::default()));
     assert!(restored.same(&restored.apply_live(&change)));
     assert!(
@@ -116,6 +140,7 @@ fn live_changes_round_trip() {
         };
         let old = serde_json::to_value(&ended).unwrap();
         assert!(old["ChildEnded"].get("context_breakdown").is_none());
+        assert!(old["ChildEnded"].get("assignment_context").is_none());
         assert_round_trips(ended);
     }
 }

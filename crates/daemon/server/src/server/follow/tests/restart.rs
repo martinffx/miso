@@ -139,9 +139,54 @@ async fn a_delayed_client_only_uses_the_last_replayed_assignments_breakdown() {
     let finished = child.session().clone();
     child.close().await;
 
+    let lines = finished_lines(&store, id, child_id).await.unwrap();
+    // A restart whose write failed can leave only the first Assignment on disk.
+    let mut behind = Replicas::new(Snapshot::of(0, root.clone(), vec![]));
+    let failure = RunOutcome::Failed {
+        error: "write failed".into(),
+        incomplete_response: String::new(),
+    };
+    behind
+        .apply(
+            id,
+            Update::Live {
+                after_seq: 0,
+                change: assignments[1].0.clone(),
+            },
+        )
+        .unwrap();
+    behind
+        .apply(
+            child_id,
+            Update::Committed {
+                lines: lines[..3].to_vec(),
+            },
+        )
+        .unwrap();
+    assert!(behind.subagents_unfinished());
+    behind
+        .apply(
+            id,
+            Update::Live {
+                after_seq: 0,
+                change: LiveChange::ChildEnded {
+                    session_id: child_id,
+                    outcome: failure.clone(),
+                    context_breakdown: finished.assignment_breakdown(),
+                },
+            },
+        )
+        .unwrap();
+    assert!(!behind.subagents_unfinished());
+    let previous = behind.subagents().next().unwrap();
+    assert!(matches!(previous.work, Work::Idle(Some(outcome)) if *outcome == failure));
+    assert_eq!(
+        previous.session.delegation().unwrap().assignment_number(),
+        0
+    );
+    assert!(previous.session.live().context_breakdown().is_none());
     // The root saw the first Assignment running, but the child's snapshot already held the
     // second. The first end is still queued and the second join will replay the same lines.
-    let lines = finished_lines(&store, id, child_id).await.unwrap();
     let snapshot = ChildSnapshot::of(
         child_id,
         lines.last().unwrap().seq,

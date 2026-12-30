@@ -48,6 +48,55 @@ pub(super) fn restarted_child_is_running_with_every_line_folded_once(
 }
 
 #[test]
+fn a_failed_restart_stops_following_the_earlier_log_without_replacing_its_details() {
+    use miso_core::types::{ContextBreakdown, ContextFill};
+    let world = World::new();
+    let child = world.child("general");
+    let lines = two_assignment_lines(&child);
+    let restarted = lines
+        .iter()
+        .fold(Session::default(), |s, line| s.fold(&line.event).unwrap());
+    world.root_update(Update::Live {
+        after_seq: 0,
+        change: LiveChange::ChildStarted {
+            session_id: child.id(),
+            delegation: restarted.delegation().unwrap().clone(),
+        },
+    });
+    world.receive(
+        child.id(),
+        Update::Committed {
+            lines: lines[..3].to_vec(),
+        },
+    );
+    let earlier = world.root_copy().live().child(child.id()).unwrap().clone();
+    let reported = restarted.apply_live(&LiveChange::ContextBreakdown(Some(Arc::new(
+        ContextBreakdown {
+            model: "openai/next".parse().unwrap(),
+            fill: ContextFill {
+                used: 1,
+                window: None,
+            },
+            items: Vec::new(),
+        },
+    ))));
+    world.end(
+        &reported,
+        RunOutcome::Failed {
+            error: "write failed".into(),
+            incomplete_response: String::new(),
+        },
+    );
+    // Once the follow retires, only a new start can bring the next lines into the copy.
+    world.receive(child.id(), Update::Committed { lines });
+    let root = world.root_copy();
+    let listed = root.live().child(child.id()).unwrap();
+    assert_eq!(listed.delegation(), earlier.delegation());
+    assert_eq!(listed.usage(), earlier.usage());
+    assert!(listed.live().context_breakdown().is_none());
+}
+
+#[test]
 fn a_restarted_child_follows_its_whole_log_again_over_its_earlier_copy() {
     let world = World::new();
     let child = world.child("general");
