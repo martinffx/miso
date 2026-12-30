@@ -381,6 +381,14 @@ impl WriterFaults {
             .store(passing, Ordering::SeqCst);
         self.0.fail_next_write.store(true, Ordering::SeqCst);
     }
+
+    /// Holds the writer from handling anything it receives until the returned guard is dropped,
+    /// as `SessionLog::pause_writer_for_test` does for a log the test itself holds. Lets a test
+    /// arm a failure and still watch the Session as if the writes had landed.
+    pub fn pause(&self) -> WriterPause {
+        self.0.paused.store(true, Ordering::SeqCst);
+        WriterPause(self.0.clone())
+    }
 }
 
 /// The writer's handle to a locked log. The lock lives as long as this value.

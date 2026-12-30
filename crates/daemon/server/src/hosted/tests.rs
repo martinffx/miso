@@ -405,6 +405,10 @@ fn a_fast_exit_ends_them_too_and_reports_that_the_wait_ran_out() {
 
 /// The Session Log the root opens fails its first write and stays unusable, so nothing of the
 /// Session reaches the disk and `stop` reports it rather than an empty successful flush.
+///
+/// The writer is held until the answer has reached the Client: a failed write would otherwise
+/// poison the log before the turn's last lines could be committed, and the Client would never
+/// see the answer at all.
 #[test]
 fn a_stop_whose_session_never_got_saved_reports_that_it_was_not_saved() {
     alone(
@@ -412,11 +416,15 @@ fn a_stop_whose_session_never_got_saved_reports_that_it_was_not_saved() {
         |root| {
             let model = Model::polite();
             // The root's log, which the Server opens on its own, fails every write from here on.
-            miso_session::writer_faults_for_next_opened_log_under(root).fail_write_after(0);
+            let faults = miso_session::writer_faults_for_next_opened_log_under(root);
+            faults.fail_write_after(0);
             let (stream, hosted) = start(root, &model, "");
+            // Declared after `hosted`, so a panic drops this before the runtime joins the writer.
+            let held = faults.pause();
             let mut seat = Seat::open(stream, root, OpenStart::New);
             seat.submit("hi");
             seat.until_answered();
+            drop(held);
 
             assert_eq!(hosted.stop(SAVE_WAIT), Err(NotSaved));
             assert!(
@@ -431,7 +439,7 @@ fn a_stop_whose_session_never_got_saved_reports_that_it_was_not_saved() {
 }
 
 /// The first write lands and the final one fails: the answer is in the Session, not on the disk,
-/// and `stop` reports it.
+/// and `stop` reports it. The writer is held until the answer has reached the Client, as above.
 #[test]
 fn a_stop_whose_final_write_failed_after_an_earlier_save_reports_it() {
     alone(
@@ -439,11 +447,15 @@ fn a_stop_whose_final_write_failed_after_an_earlier_save_reports_it() {
         |root| {
             let model = Model::polite();
             // The user's turn is written; the answer's write is the one that fails.
-            miso_session::writer_faults_for_next_opened_log_under(root).fail_write_after(1);
+            let faults = miso_session::writer_faults_for_next_opened_log_under(root);
+            faults.fail_write_after(1);
             let (stream, hosted) = start(root, &model, "");
+            // Declared after `hosted`, so a panic drops this before the runtime joins the writer.
+            let held = faults.pause();
             let mut seat = Seat::open(stream, root, OpenStart::New);
             seat.submit("hi");
             seat.until_answered();
+            drop(held);
 
             assert_eq!(hosted.stop(SAVE_WAIT), Err(NotSaved));
             let logs: Vec<String> = files_under(root)
