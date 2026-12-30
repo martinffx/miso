@@ -129,3 +129,15 @@
 - **Answer:** Keep the last folded sequence when a child settles. Resume from that sequence on ChildStarted and ignore updates while the follow is retired.
 - **Why:** After a failed restart, the Server can replay the previous Assignment's exact log. Folding UsageRecorded again clears its Context Breakdown. Keeping the sequence skips those duplicate lines and lets the newer ChildEnded retire the follow.
 - **Source:** `feat/usage-context`, follow-up pass, fourth review F1.
+
+## T1 F1 and F2: Home can fall inside the project walk
+
+- **Answer:** Supersede T1 F5. Scan the canonical home once at its place in the root-to-launch walk with User attribution. Scan it first when it falls outside the walk or project discovery fails. Count every directory when forming relative labels.
+- **Why:** Skipping home lets an ancestor override a closer personal Skill, even when the closer package should block fallback. Omitting the worktree root also shortens repeated labels such as `./a/a` to `./a` when home is the root. Discovery tests cover both cases.
+- **Source:** `feat/usage-context`, fifth completed review, F1 and F2 Resolver.
+
+## T7 F3: The restart tests could compare two missing reports
+
+- **Answer:** Keep the restart and its assertions in each test. Check the first model before replay and after retirement, compare the full retained breakdown and check the case without details separately.
+- **Why:** Comparing two optional reports allowed the preservation test to pass when the first report never arrived.
+- **Source:** `feat/usage-context`, fifth completed review, F3 Resolver.

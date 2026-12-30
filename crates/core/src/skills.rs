@@ -127,9 +127,6 @@ impl SkillCatalog {
         let mut catalog = Self::default();
         let lock = home.and_then(installer_metadata);
         let mut roots = Vec::new();
-        if let Some(home) = home {
-            roots.push((home.join(".agents/skills"), None));
-        }
         let project_dirs = (|| -> Result<Vec<PathBuf>, std::io::Error> {
             let launch = launch.canonicalize()?;
             if let Some(root) = git_root {
@@ -150,35 +147,39 @@ impl SkillCatalog {
                 Ok(vec![launch])
             }
         })();
-        match project_dirs {
-            Ok(dirs) => {
-                let personal = home.and_then(|path| path.canonicalize().ok());
-                let mut relative = Vec::new();
-                for dir in &dirs {
-                    if personal.as_ref() == Some(dir) {
-                        continue;
-                    }
-                    let name = dir
-                        .file_name()
-                        .and_then(|name| name.to_str())
-                        .filter(|s| !s.contains(char::is_control))
-                        .unwrap_or("Local");
-                    // Only repeated names need the path below the worktree root.
-                    let repeated = relative.contains(&name);
-                    relative.push(name);
-                    let label = if repeated {
-                        format!("./{}", relative[1..].join("/"))
-                    } else {
-                        name.to_owned()
-                    };
-                    roots.push((dir.join(".agents/skills"), Some(label)));
-                }
-            }
-            Err(error) => catalog.diagnostics.push(SkillDiagnostic {
+        let dirs = project_dirs.unwrap_or_else(|error| {
+            catalog.diagnostics.push(SkillDiagnostic {
                 path: launch.into(),
                 name: None,
                 message: error.to_string(),
-            }),
+            });
+            Vec::new()
+        });
+        let personal = home.and_then(|path| path.canonicalize().ok());
+        // A home on the walk already has a place in discovery precedence.
+        if let Some(home) = home
+            && !personal.as_ref().is_some_and(|path| dirs.contains(path))
+        {
+            roots.push((home.join(".agents/skills"), None));
+        }
+        let mut relative = Vec::new();
+        for dir in &dirs {
+            let name = dir
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|s| !s.contains(char::is_control))
+                .unwrap_or("Local");
+            // Only repeated names need the path below the worktree root.
+            let repeated = relative.contains(&name);
+            relative.push(name);
+            let label = if personal.as_ref() == Some(dir) {
+                None
+            } else if repeated {
+                Some(format!("./{}", relative[1..].join("/")))
+            } else {
+                Some(name.to_owned())
+            };
+            roots.push((dir.join(".agents/skills"), label));
         }
         let mut candidates = BTreeMap::new();
         for (root, project) in roots {
@@ -486,6 +487,48 @@ mod tests {
         assert_eq!(
             catalog.get("review").unwrap().source(),
             &SkillSource::User(None)
+        );
+    }
+
+    #[test]
+    fn home_inside_a_worktree_overrides_ancestor_skills_even_when_invalid() {
+        let root = tempdir().unwrap();
+        let home = root.path().join("home");
+        package(root.path(), "review", "");
+        let winner = package(&home, "review", "");
+        let discover = || {
+            SkillCatalog::discover(
+                Some(&home),
+                &home,
+                Some(root.path()),
+                &ToolLimits::default(),
+            )
+        };
+        let catalog = discover();
+        let skill = catalog.get("review").unwrap();
+        assert_eq!(skill.base_directory(), winner.canonicalize().unwrap());
+        assert_eq!(skill.source(), &SkillSource::User(None));
+
+        fs::write(winner.join("SKILL.md"), "broken").unwrap();
+        let catalog = discover();
+        assert!(catalog.is_blocked("review"));
+        assert!(catalog.get("review").is_none());
+    }
+
+    #[test]
+    fn repeated_project_names_are_relative_to_the_worktree_even_when_it_is_home() {
+        let home = tempdir().unwrap();
+        let launch = home.path().join("a/a");
+        package(&launch, "inner", "");
+        let catalog = SkillCatalog::discover(
+            Some(home.path()),
+            &launch,
+            Some(home.path()),
+            &ToolLimits::default(),
+        );
+        assert_eq!(
+            catalog.get("inner").unwrap().source(),
+            &SkillSource::Project("./a/a".into())
         );
     }
 

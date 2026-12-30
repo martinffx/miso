@@ -108,36 +108,9 @@ fn a_queued_end_cannot_settle_the_newer_assignment_in_a_child_snapshot() {
 
 #[test]
 fn a_failed_restart_stops_following_the_earlier_log_without_replacing_its_details() {
-    failed_restart(None);
-}
-
-#[test]
-fn replay_after_a_failed_restart_keeps_the_earlier_live_breakdown() {
-    failed_restart(Some(report("openai/first")));
-}
-
-fn failed_restart(details: Option<LiveChange>) {
     let world = World::new();
     let child = world.child("general");
     let lines = two_assignment_lines(&child);
-    if let Some(change) = details {
-        world.start(&child);
-        world.receive(
-            child.id(),
-            Update::Committed {
-                lines: lines[1..3].to_vec(),
-            },
-        );
-        world.receive(
-            child.id(),
-            Update::Live {
-                after_seq: 3,
-                change,
-            },
-        );
-        world.end(&child, completed());
-    }
-    let prior = world.root_copy().live().child(child.id()).cloned();
     let restarted = lines
         .iter()
         .fold(Session::default(), |s, line| s.fold(&line.event).unwrap());
@@ -169,10 +142,73 @@ fn failed_restart(details: Option<LiveChange>) {
     let listed = root.live().child(child.id()).unwrap();
     assert_eq!(listed.delegation(), earlier.delegation());
     assert_eq!(listed.usage(), earlier.usage());
-    assert_eq!(
-        listed.live().context_breakdown(),
-        prior.as_ref().and_then(|s| s.live().context_breakdown()),
+    assert!(listed.live().context_breakdown().is_none());
+}
+
+#[test]
+fn replay_after_a_failed_restart_keeps_the_earlier_live_breakdown() {
+    let world = World::new();
+    let child = world.child("general");
+    let lines = two_assignment_lines(&child);
+    world.start(&child);
+    world.receive(
+        child.id(),
+        Update::Committed {
+            lines: lines[1..3].to_vec(),
+        },
     );
+    world.receive(
+        child.id(),
+        Update::Live {
+            after_seq: 3,
+            change: report("openai/first"),
+        },
+    );
+    world.end(&child, completed());
+    let prior = world.root_copy();
+    let first = prior
+        .live()
+        .child(child.id())
+        .unwrap()
+        .live()
+        .context_breakdown()
+        .unwrap();
+    assert_eq!(first.model.to_string(), "openai/first");
+
+    let restarted = lines
+        .iter()
+        .fold(Session::default(), |s, line| s.fold(&line.event).unwrap());
+    world.root_update(Update::Live {
+        after_seq: 0,
+        change: LiveChange::ChildStarted {
+            session_id: child.id(),
+            delegation: restarted.delegation().unwrap().clone(),
+        },
+    });
+    world.receive(
+        child.id(),
+        Update::Committed {
+            lines: lines[..3].to_vec(),
+        },
+    );
+    let earlier = world.root_copy().live().child(child.id()).unwrap().clone();
+    let reported = restarted.apply_live(&report("openai/next"));
+    world.end(
+        &reported,
+        RunOutcome::Failed {
+            error: "write failed".into(),
+            incomplete_response: String::new(),
+        },
+    );
+    // Once the follow retires, only a new start can bring the next lines into the copy.
+    world.receive(child.id(), Update::Committed { lines });
+    let root = world.root_copy();
+    let listed = root.live().child(child.id()).unwrap();
+    assert_eq!(listed.delegation(), earlier.delegation());
+    assert_eq!(listed.usage(), earlier.usage());
+    let retained = listed.live().context_breakdown().unwrap();
+    assert_eq!(retained.model.to_string(), "openai/first");
+    assert_eq!(retained, first);
 }
 
 #[test]
