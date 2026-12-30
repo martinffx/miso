@@ -43,6 +43,7 @@ mod child_inspector;
 mod clipboard;
 mod command_picker;
 mod composer_history;
+mod external_editor;
 mod file_reference;
 mod footer_rows;
 mod frame_speed;

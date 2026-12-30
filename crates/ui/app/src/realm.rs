@@ -1,6 +1,7 @@
 mod app;
 pub(crate) mod clipboard;
 mod crash;
+mod editor;
 mod frame_clock;
 mod git_probe;
 mod herdr_status;

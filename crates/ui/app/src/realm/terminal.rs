@@ -102,13 +102,11 @@ pub(crate) trait MisoTerminal {
 
     /// Gives the modes back for another program to use the terminal, until `resume`. If it
     /// fails, Miso keeps the terminal.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the editor hand-over calls it"))]
     fn suspend(&mut self) -> io::Result<()> {
         Ok(())
     }
 
     /// Takes the modes back after `suspend`; the next frame draws the whole screen.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the editor hand-over calls it"))]
     fn resume(&mut self) -> io::Result<()> {
         Ok(())
     }

@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use super::app;
 use super::clipboard;
+use super::editor::ExternalEditor;
 use super::steps;
 use crate::realm::frame_clock::FrameBusy;
 use crate::realm::git_probe::ProbeSchedule;
@@ -90,6 +91,8 @@ pub(crate) struct Runtime<T: MisoTerminal = RealmTerminal> {
     frame_busy: FrameBusy,
     /// Set by the process when a signal ends the run; the UI then quits whatever is unsent.
     external_quit: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Kept from frame to frame: the editor resolved at start and the input gate it closes.
+    editor: Option<ExternalEditor>,
     selection_metadata: StartupSelectionMetadata,
     startup_banner_inserted: bool,
 }
@@ -534,9 +537,24 @@ impl<T: MisoTerminal> Runtime<T> {
                 .tick(Self::POLL_STRATEGY)
                 .map_err(|err| io::Error::other(err.to_string()))?;
             self.frame_or_wake(messages)?;
+            self.open_editor()?;
         }
 
         Ok(())
+    }
+
+    /// Hands the terminal to the editor if a key asked for it.
+    fn open_editor(&mut self) -> io::Result<()> {
+        let Some(editor) = &mut self.editor else {
+            return Ok(());
+        };
+        editor.open_requested(
+            &mut self.app,
+            self.terminal.as_mut(),
+            &self.agent,
+            &self.ui,
+            self.external_quit.as_deref(),
+        )
     }
 
     /// One event's messages: draw if one is the frame Tick, else apply them. Every event
