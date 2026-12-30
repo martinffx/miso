@@ -11,6 +11,10 @@ use ratatui::{
     style::{Color, Style},
     text::{Line, Span},
 };
+use std::sync::Arc;
+
+/// The fewest cells of a cut failure reason worth showing.
+const REASON_MIN: usize = 8;
 
 /// The last `count` non-blank lines of `rendered`, copying only as much of its end as needed.
 pub(crate) fn last_non_blank_lines(rendered: &RenderedSession, count: usize) -> Vec<Line<'static>> {
@@ -99,10 +103,11 @@ pub fn badge(name: &str, color: Option<AgentColor>, theme: &UiTheme) -> Span<'st
 
 /// Which way a child's run ended, without the response text, so props can carry and compare it
 /// without cloning the response.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutcomeKind {
     Completed,
-    Failed,
+    /// With the first line of the error, empty when it has none.
+    Failed(Arc<str>),
     Cancelled,
     Interrupted,
 }
@@ -111,29 +116,55 @@ impl From<&RunOutcome> for OutcomeKind {
     fn from(outcome: &RunOutcome) -> Self {
         match outcome {
             RunOutcome::Completed { .. } => Self::Completed,
-            RunOutcome::Failed { .. } => Self::Failed,
+            RunOutcome::Failed { error, .. } => Self::Failed(first_line(error)),
             RunOutcome::Cancelled { .. } => Self::Cancelled,
             RunOutcome::Interrupted { .. } => Self::Interrupted,
         }
     }
 }
 
+/// The first line of `error` that says something, safe to draw.
+fn first_line(error: &str) -> Arc<str> {
+    error
+        .lines()
+        .map(one_line)
+        .find(|line| !line.trim().is_empty())
+        .map(|line| line.trim().into())
+        .unwrap_or_default()
+}
+
 impl OutcomeKind {
+    /// The [`label`](Self::label), and for a failure as much of why as the rest of `room` cells
+    /// holds. The label is never cut.
+    pub(crate) fn ended(&self, room: usize) -> String {
+        let label = self.label();
+        if let Self::Failed(reason) = self
+            && !reason.is_empty()
+        {
+            let room = room.saturating_sub(Span::raw(format!("{label} · ")).width());
+            let cut = truncate_to_display_width(reason, room);
+            if room >= REASON_MIN || cut == **reason {
+                return format!("{label} · {}", cut.trim_end());
+            }
+        }
+        label.to_string()
+    }
+
     /// How a row or header says the run ended.
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::Completed => "completed",
-            Self::Failed => "failed",
+            Self::Failed(_) => "failed",
             Self::Cancelled => "canceled",
             Self::Interrupted => "interrupted",
         }
     }
 
     /// The colour of the dot or marker that goes with [`label`](Self::label).
-    pub(crate) fn style(self, theme: &UiTheme) -> Style {
+    pub(crate) fn style(&self, theme: &UiTheme) -> Style {
         match self {
             Self::Completed => theme.badge_ok,
-            Self::Failed => theme.badge_bad,
+            Self::Failed(_) => theme.badge_bad,
             Self::Cancelled | Self::Interrupted => theme.muted,
         }
     }
@@ -145,7 +176,7 @@ fn header_parts(
     name: &str,
     color: Option<AgentColor>,
     label: &str,
-    outcome: OutcomeKind,
+    outcome: &OutcomeKind,
     theme: &UiTheme,
     width: u16,
 ) -> (Vec<Span<'static>>, Vec<Span<'static>>) {
@@ -177,17 +208,19 @@ fn header_parts(
     name_badge.content = format!(" {} ", truncate(&name, name_width)).into();
     let label_width = width.saturating_sub(2 + name_badge.width() + suffix_width);
     let label = format!(" {}", one_line(label));
+    let label = truncate(&label, label_width);
+    // The reason takes only what the badge and assignment leave.
+    let used =
+        2 + name_badge.width() + Span::raw(label.as_str()).width() + Span::raw(" · ").width();
+    let ended = outcome.ended(width.saturating_sub(used));
     (
         vec![Span::styled("⏺ ", dot)],
-        vec![
-            name_badge,
-            Span::raw(format!("{}{}", truncate(&label, label_width), status)),
-        ],
+        vec![name_badge, Span::raw(format!("{label} · {ended}"))],
     )
 }
 
-/// A Delegated Result is drawn as its header line alone: outcome, never the response. It is cut to
-/// `width`.
+/// A Delegated Result is drawn as its header line alone: outcome and why it failed, never the
+/// response. It is cut to `width`.
 pub(crate) fn final_line(
     attribution: &miso_core::types::ResultAttribution,
     theme: &UiTheme,
@@ -197,7 +230,7 @@ pub(crate) fn final_line(
         &attribution.definition,
         attribution.color,
         &attribution.label,
-        OutcomeKind::from(&attribution.outcome),
+        &OutcomeKind::from(&attribution.outcome),
         theme,
         width,
     );

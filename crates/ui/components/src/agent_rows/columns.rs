@@ -4,6 +4,7 @@
 //! The activity gives way first. Under pressure the tokens go, then the elapsed time, and the
 //! name is cut last, to a third of the width. Text is cut by display width, never by chars.
 
+use crate::agent_header::OutcomeKind;
 use crate::footer::format_tokens;
 use crate::projection::truncate_to_display_width;
 use crate::theme::UiTheme;
@@ -20,17 +21,18 @@ const GAP: usize = 2;
 /// The name cells the right-hand columns leave before they are dropped.
 const NAME_MIN: usize = 4;
 
-/// The activity column: what the agent is doing, or how a stopped Subagent ended.
+/// The activity column: what the agent is doing, or how a stopped Subagent ended. A failure's
+/// reason is cut like any activity; its outcome word is kept.
 pub(super) enum Activity {
     Latest(String),
-    Ended(&'static str),
+    Ended(OutcomeKind),
 }
 
 impl Activity {
-    fn text(&self) -> &str {
+    fn cut(&self, width: usize) -> String {
         match self {
-            Self::Latest(text) => text,
-            Self::Ended(outcome) => outcome,
+            Self::Latest(text) => truncate_to_display_width(text, width),
+            Self::Ended(outcome) => truncate_to_display_width(&outcome.ended(width), width),
         }
     }
 }
@@ -105,8 +107,8 @@ pub(super) fn fit(entries: &[Entry], width: usize, theme: &UiTheme) -> Vec<Line<
     let (mut elapsed_w, mut tokens_w) = (longest(elapsed_cell), longest(tokens_cell));
     let outcome_w = entries
         .iter()
-        .filter_map(|entry| match entry.activity {
-            Activity::Ended(outcome) => Some(width_of(outcome)),
+        .filter_map(|entry| match &entry.activity {
+            Activity::Ended(outcome) => Some(width_of(outcome.label())),
             Activity::Latest(_) => None,
         })
         .max()
@@ -142,9 +144,10 @@ pub(super) fn fit(entries: &[Entry], width: usize, theme: &UiTheme) -> Vec<Line<
             let marker = truncate_to_display_width(entry.mark.glyph(), width);
             // A stopped row too narrow for a name beside its outcome keeps the mark with the
             // outcome whole, or when even that does not fit, the outcome alone.
-            if let Activity::Ended(outcome) = entry.activity
-                && width < MARKER_WIDTH + 1 + GAP + width_of(outcome)
+            if let Activity::Ended(outcome) = &entry.activity
+                && width < MARKER_WIDTH + 1 + GAP + width_of(outcome.label())
             {
+                let outcome = outcome.label();
                 if width >= MARKER_WIDTH + width_of(outcome) {
                     return Line::from(vec![
                         Span::styled(marker, entry.marker_style),
@@ -159,12 +162,10 @@ pub(super) fn fit(entries: &[Entry], width: usize, theme: &UiTheme) -> Vec<Line<
                 Span::styled(padded(&entry.name, name_w), entry.name_style),
             ];
             let mut rest = String::new();
-            if activity_w > 0 && !entry.activity.text().is_empty() {
+            let activity = entry.activity.cut(activity_w);
+            if !activity.is_empty() {
                 rest.push_str(&" ".repeat(GAP));
-                rest.push_str(&truncate_to_display_width(
-                    entry.activity.text(),
-                    activity_w,
-                ));
+                rest.push_str(&activity);
             }
             if right_w > 0 {
                 let used = MARKER_WIDTH + name_w + width_of(&rest);
@@ -274,7 +275,7 @@ mod tests {
     #[test]
     fn a_stopped_rows_outcome_stays_whole_beside_a_running_rows_figures() {
         let stopped = Entry {
-            activity: Activity::Ended("completed"),
+            activity: Activity::Ended(OutcomeKind::Completed),
             ..entry("worker", "", None)
         };
         let entries = [stopped, entry("explorer", "reading", Some((65, 1_200)))];

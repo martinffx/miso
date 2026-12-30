@@ -44,3 +44,15 @@ Corrections to `plan.json`, approved at Start, then every Unattended Decision of
 - **Why:** nothing moves a Ready User Turn when it is selected (`crates/core/src/types/user_turn.rs`), and three tests in `crates/daemon/server/src/wire_tests/closing_message.rs` pin the order for every provider. Changing it would break "queued messages work as now" and "claude-agent is untouched". Both HTTP builders close such a prompt with a user message, so no request is malformed.
 - **Cost:** a wait makes this order more likely, and the model may overlook the second message.
 - **Source:** batch 1
+
+## T8: an existing test says the result line must not show the error
+
+- **Answer:** the assertion in `crates/ui/components/src/projection/tests/skill_and_todo_receipts.rs` is reversed: the line now has to read `Research · failed · provider unavailable`. The check that the partial response stays out is kept.
+- **Why:** US-5 asks for the reason on this line. The old assertion dates from cf4f4027, which cut a multi-line preview to one line; the result is still one line. No ADR or glossary entry forbids the reason.
+- **Source:** batch 2
+
+## T2, T4, T5, T6, T8: edits outside the file lists that the compiler did not force
+
+- **Answer:** kept. Tests: `crates/daemon/client/src/follow/tests.rs` (T4), `crates/agent/tools/src/auto_approval/reviews/tests/pauses.rs` (T5, new), `crates/ui/views/src/interrupt/tests.rs` (T6) and the T8 assertion above. Test support: `with_base_url` in `crates/provider/http/src/openrouter.rs` is visible in its crate (T2), and the batch 1 fixes share a provider through `crates/agent/loop/src/agent_loop/harness/turns.rs`.
+- **Why:** each holds a test the plan asks for, in the file where that module's tests already are, or where there is room under the 1000-line limit. No production behaviour is in them.
+- **Source:** batches 1 and 2

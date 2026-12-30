@@ -448,13 +448,13 @@ _:K[⏺ ]{Some(White) on Some(Blue)}[ general ]_[ Inspect the 日本 parser · c
 "#,
         r#"
 == 0
-_:X[⏺ ]{Some(White) on Some(Blue)}[ general ]_[ Inspect the 日本 parser · failed]
+_:X[⏺ ]{Some(White) on Some(Blue)}[ general ]_[ Inspect the 日本 parser · failed · boom]
 == 1
 _:X[f]
 == 20
 _:X[⏺ ]{Some(White) on Some(Blue)}[ general ]_[ · failed]
 == 80
-_:X[⏺ ]{Some(White) on Some(Blue)}[ general ]_[ Inspect the 日本 parser · failed]
+_:X[⏺ ]{Some(White) on Some(Blue)}[ general ]_[ Inspect the 日本 parser · failed · boom]
 "#,
     ]) {
         let attribution = ResultAttribution {

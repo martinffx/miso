@@ -42,7 +42,7 @@ fn build_rows(
             let session = view.session();
             let outcome = view.outcome().map(OutcomeKind::from);
             // A message kept for the next Assignment is no run.
-            let run = match outcome {
+            let run = match &outcome {
                 None => CurrentRun::of(session.turns()),
                 Some(_) => None,
             };
