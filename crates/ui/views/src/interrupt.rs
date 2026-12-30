@@ -82,11 +82,46 @@ fn prompt_interrupt(head: Option<&PromptHead>, drawn: bool) -> Option<InterruptA
     })
 }
 
+/// Whether a Ctrl-C already sent the open turn on screen a Cancel that has not landed: the
+/// Interrupted hold names that turn, so a hold left from another turn is not this one's.
+fn cancel_outstanding(agent: &AgentStore, ui: &UiStore) -> bool {
+    ui.select(|state| state.turn.hold)
+        .is_some_and(|held| held == TurnState::hold_ordinal(agent.root()))
+}
+
+/// The Exit Confirmation step: a press inside its window quits, outside it opens the window.
+fn exit_action(ui: &UiStore, composer: &ComposerStore, now: Instant) -> InterruptAction {
+    if ui.select(|state| exit_armed(state, now, composer.draft())) {
+        InterruptAction::Exit
+    } else {
+        InterruptAction::ArmExit
+    }
+}
+
+/// What a key the prompt took does. A drawn root approval's Ctrl-C cancels its turn once; while
+/// that Cancel has not landed a further Ctrl-C opens the Exit Confirmation, so a prompt whose
+/// Cancel never lands cannot keep Miso open. Esc, a child's prompt and a question never reach the
+/// Exit Confirmation.
+fn prompt_keeps(
+    action: InterruptAction,
+    agent: &AgentStore,
+    ui: &UiStore,
+    composer: &ComposerStore,
+    press: Press,
+) -> InterruptAction {
+    let cancels = matches!(action, InterruptAction::CancelTurn(_));
+    if cancels && press.source == InterruptSource::CtrlC && cancel_outstanding(agent, ui) {
+        return exit_action(ui, composer, press.now);
+    }
+    action
+}
+
 /// What `press` does, in order: the prompt on screen (a prompt not yet drawn acts like the
 /// Composer), an open Shell Draft (not while its submission awaits an answer: that is active
 /// work), then for Ctrl-C the draft. In a Subagent's view Ctrl-C then stops it and Esc returns to
 /// main, whatever its work. In main: active work, the draft (for Esc), then the Exit
-/// Confirmation, which Ctrl-C also reaches while a cancel it sent has not landed.
+/// Confirmation, which Ctrl-C also reaches while a cancel it sent has not landed, from a drawn
+/// root approval too. Esc never opens or confirms it.
 pub(crate) fn interrupt_action(
     agent: &AgentStore,
     ui: &UiStore,
@@ -96,7 +131,7 @@ pub(crate) fn interrupt_action(
 ) -> InterruptAction {
     let head = prompt_head(agent.state());
     if let Some(action) = prompt_interrupt(head.as_ref(), press.prompt_drawn) {
-        return action;
+        return prompt_keeps(action, agent, ui, composer, press);
     }
     let submission_awaits = awaiting(agent.state()).is_some();
     if composer.draft_kind() == DraftKind::Shell && !submission_awaits {
@@ -125,17 +160,13 @@ pub(crate) fn interrupt_action(
     // confirmation is not armed here.
     let may_exit = press.source == InterruptSource::CtrlC && waiting_kind(agent.state()).is_none();
     // The Agent may never settle the work, as when its log is broken, so Ctrl-C does not ask twice.
-    let already_cancelled = may_exit && ui.select(|state| state.turn.hold.is_some());
+    let already_cancelled = may_exit && cancel_outstanding(agent, ui);
     if has_active_work && !agent_gone(agent.state()) && !already_cancelled {
         InterruptAction::CancelWork
     } else if has_draft && !already_cancelled {
         InterruptAction::ClearDraft
     } else if may_exit {
-        if ui.select(|state| exit_armed(state, press.now, composer.draft())) {
-            InterruptAction::Exit
-        } else {
-            InterruptAction::ArmExit
-        }
+        exit_action(ui, composer, press.now)
     } else {
         InterruptAction::Nothing
     }
@@ -204,14 +235,26 @@ impl Interrupter {
             &shown.summary,
             press,
         );
-        self.carry_out(action, now);
+        self.carry_out(action, now, source);
     }
 
-    fn carry_out(&self, action: InterruptAction, now: Instant) {
+    fn carry_out(&self, action: InterruptAction, now: Instant, source: InterruptSource) {
         match action {
             InterruptAction::Nothing => {}
             InterruptAction::CancelTurn(session_id) => {
                 self.agent.borrow_mut().cancel(Some(session_id));
+                // A Ctrl-C names the turn it cancelled in the Interrupted hold, as the Composer's
+                // does, so a further Ctrl-C reaches the Exit Confirmation while the Cancel has not
+                // landed. Esc cancels again from a clean slate: no hold left by an earlier Ctrl-C,
+                // no confirmation open.
+                if source == InterruptSource::CtrlC {
+                    self.hold_cancelled_turn();
+                } else {
+                    self.ui
+                        .borrow_mut()
+                        .dispatch(UiAction::Turn(TurnAction::Hold(None)));
+                    self.ui.borrow_mut().dispatch(UiAction::DisarmExit);
+                }
             }
             InterruptAction::DenyCalls(ids) => {
                 for id in ids {
@@ -247,6 +290,13 @@ impl Interrupter {
         if agent_error(self.agent.borrow().state()).is_some() {
             return;
         }
+        self.hold_cancelled_turn();
+    }
+
+    /// Names the cancelled turn in the Interrupted hold and shows the interruption, so a further
+    /// Ctrl-C reaches the Exit Confirmation while the Cancel has not landed. A confirmation opened
+    /// before this Cancel goes: it was for other work.
+    fn hold_cancelled_turn(&self) {
         let ordinal = TurnState::hold_ordinal(self.agent.borrow().root());
         self.ui
             .borrow_mut()

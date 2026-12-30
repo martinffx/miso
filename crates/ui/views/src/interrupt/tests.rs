@@ -15,6 +15,8 @@ use miso_ui_store::ui::{UiAction, exit_armed, inspected, quit};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod approval_cancel;
+
 /// A Session whose assistant turn is streaming.
 fn streaming() -> Session {
     let mut session = Session::default();
