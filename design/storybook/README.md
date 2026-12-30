@@ -70,6 +70,10 @@ How `root.tsx` mirrors the Model: `SubmitComposer` becomes `Command::SubmitCompo
 
 Open `screens/Screens` (`components/screens.stories.tsx`) for full layouts, sized by the width and height controls. They fill the height.
 
+## Plan Mode proposals
+
+`Plan Mode/` holds proposals for a new Plan Mode, numbered by the topic each one settles. `components/plan_*.tsx`, `views/markdown.tsx` and `fixtures/plan.ts` have no Rust counterpart yet; the sample plan describes an invented change.
+
 ## Known limitations
 
 - No text wrapping (rows clip).

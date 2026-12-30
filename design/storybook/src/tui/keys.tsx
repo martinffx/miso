@@ -38,7 +38,8 @@ export function useKeys(handler: (key: Key) => boolean, active: boolean) {
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented) return;
+      // The Viewport prevents Tab to hold focus; Shift+Tab still reaches the View that has the keys.
+      if (e.defaultPrevented && !(e.key === 'Tab' && e.shiftKey)) return;
       const key = toKey(e);
       if (key && latest.current(key)) e.preventDefault();
     };
