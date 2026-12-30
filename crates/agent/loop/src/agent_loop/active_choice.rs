@@ -4,7 +4,7 @@
 
 use super::prompt_decisions::refuse_reply;
 use super::root_subagents::{RootSubagents, Routed, route_command};
-use super::{TurnActivity, refuse, send_error};
+use super::{refuse, send_error};
 use crate::command::Command;
 use crate::command::submission::{ResolvedSubmission, resolve_submission};
 use miso_core::config::{ConfigState, ModelId, ProviderId, Setting};
@@ -134,19 +134,6 @@ impl<P> ActiveChoice<P> {
                 })
                 .collect(),
         )
-    }
-
-    /// Answers `/provider`: the providers for the picker when idle, otherwise why not.
-    pub(super) fn choose_provider(
-        &self,
-        current: ProviderId,
-        activity: TurnActivity,
-    ) -> Result<Vec<ProviderStatus>, Rejection> {
-        match (self.provider_statuses(current), activity) {
-            (None, _) => Err(Rejection::ProviderUnavailable),
-            (Some(_), TurnActivity::Running) => Err(Rejection::NotIdle),
-            (Some(entries), TurnActivity::Idle) => Ok(entries),
-        }
     }
 
     /// Switches the Mode Prompt for future provider calls and publishes it; an unknown mode is

@@ -1,7 +1,7 @@
 //! The Picker: the list of choices drawn where the Status Bar sits while a picker is open. It
 //! is set up by an open request in the UI Store, in `on` and never in its draw.
 //!
-//! A Modal (Help, Agents, Models, Modes, Themes, Providers; `modal.rs`) takes the keys from the
+//! A Modal (Help, Agents, Models, Modes, Themes; `modal.rs`) takes the keys from the
 //! derived Screen: while the Picker has the focus it reads them in `on` and acts on the stores
 //! itself. The two below are Composer Pickers and leave the keys with the Composer.
 //!

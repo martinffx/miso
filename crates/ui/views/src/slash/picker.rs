@@ -54,11 +54,7 @@ impl PickerState {
             PickerKind::Models | PickerKind::Modes | PickerKind::Themes => {
                 items.iter().position(|item| item.current).unwrap_or(0)
             }
-            PickerKind::Agents
-            | PickerKind::Commands
-            | PickerKind::Help
-            | PickerKind::Files
-            | PickerKind::Providers => 0,
+            PickerKind::Agents | PickerKind::Commands | PickerKind::Help | PickerKind::Files => 0,
         }
     }
 

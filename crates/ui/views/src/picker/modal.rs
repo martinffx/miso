@@ -4,21 +4,15 @@
 //! model, mode and theme picks (as `SetSetting`, which saves the Saved Default, when the config is
 //! loaded and the key is not env-locked; as the session-only `SetModel` and `SetMode` otherwise),
 //! and the UI Store holds the theme and the inspected child.
-//!
-//! `/provider` is a chain: choose a provider, then one of its models. Escape drops the whole
-//! chain.
 
 use super::{Open, Picker, picker_key};
 use crate::agents::picker_items;
-use crate::slash::catalog::picker_model_name;
 use crate::slash::{PickerItem, PickerState, mode_catalog, model_picker_items, theme_catalog};
 use crate::text_editor::EditAction;
 use miso_core::config::ThemeName;
 use miso_core::config::{ModelId, ProviderId, Setting, SettingKey};
-use miso_core::credentials::Readiness;
-use miso_core::protocol::ProviderStatus;
-use miso_ui_store::agent::{ChildrenSlice, children_slice, mode, model_name};
-use miso_ui_store::turn::{TurnSummary, write_turn};
+use miso_core::recent_models::RecentModels;
+use miso_ui_store::agent::{ChildrenSlice, children_slice, mode, pending_model};
 use miso_ui_store::ui::{PickerKind, UiAction, model_names, picker_providers, provider_table};
 use std::sync::Arc;
 use tuirealm::event::KeyEvent;
@@ -34,41 +28,24 @@ pub(super) enum Modal {
         rows: Vec<PickerItem>,
         children: Arc<ChildrenSlice>,
     },
-    /// The first step of `/provider`: the providers to choose from.
-    Providers {
-        state: PickerState,
-        entries: Arc<Vec<ProviderStatus>>,
-    },
-    /// The second step of `/provider`: the models of the provider chosen. The UI Store's request
-    /// stays Providers.
-    ProviderModels(PickerState),
 }
 
 impl Modal {
     pub(super) fn state(&self) -> &PickerState {
         match self {
-            Self::Catalog(state)
-            | Self::Agents { state, .. }
-            | Self::Providers { state, .. }
-            | Self::ProviderModels(state) => state,
+            Self::Catalog(state) | Self::Agents { state, .. } => state,
         }
     }
 
     fn state_mut(&mut self) -> &mut PickerState {
         match self {
-            Self::Catalog(state)
-            | Self::Agents { state, .. }
-            | Self::Providers { state, .. }
-            | Self::ProviderModels(state) => state,
+            Self::Catalog(state) | Self::Agents { state, .. } => state,
         }
     }
 
     /// The kind the UI Store's request names.
     pub(super) fn requested(&self) -> PickerKind {
-        match self {
-            Self::Providers { .. } | Self::ProviderModels(_) => PickerKind::Providers,
-            Self::Catalog(state) | Self::Agents { state, .. } => state.kind(),
-        }
+        self.state().kind()
     }
 
     /// Moves the highlight; Help has none.
@@ -81,7 +58,7 @@ impl Modal {
 
 impl Picker {
     /// Opens the Modal `kind`, replacing any picker open. Nothing opens for Agents with no
-    /// children (an empty list) and for Providers with no list.
+    /// children (an empty list) and for Models with no provider to name the model in force.
     pub(super) fn open_modal(&mut self, kind: PickerKind) {
         let modal = match kind {
             PickerKind::Help => Modal::Catalog(PickerState::new(kind, Vec::new())),
@@ -98,18 +75,30 @@ impl Picker {
                 }
             }
             PickerKind::Models => {
-                let Some(provider) = self.current_provider() else {
+                let Some(current) = self.current_model() else {
                     return;
                 };
-                let (provider_table, model_names) = {
+                let (statuses, provider_table, model_names) = {
                     let ui = self.ui.borrow();
-                    (ui.select(provider_table), ui.select(model_names))
+                    (
+                        ui.select(picker_providers).unwrap_or_default(),
+                        ui.select(provider_table),
+                        ui.select(model_names),
+                    )
                 };
+                // Read at each open: every Miso process records its picks in the same place.
+                let recents = self
+                    .startup
+                    .recent_models
+                    .as_ref()
+                    .map(RecentModels::list)
+                    .unwrap_or_default();
                 let items = model_picker_items(
-                    &provider,
+                    &statuses,
                     &provider_table,
                     &model_names,
-                    &self.picker_model_name(),
+                    &current,
+                    &recents,
                 );
                 Modal::Catalog(PickerState::new(kind, items))
             }
@@ -121,15 +110,6 @@ impl Picker {
             PickerKind::Themes => {
                 let name = self.ui.borrow().select(|ui| ui.theme.as_str());
                 Modal::Catalog(PickerState::new(kind, theme_catalog(name)))
-            }
-            PickerKind::Providers => {
-                let Some(entries) = self.ui.borrow().select(picker_providers) else {
-                    return;
-                };
-                Modal::Providers {
-                    state: PickerState::new(kind, provider_rows(&entries)),
-                    entries,
-                }
             }
             PickerKind::Commands | PickerKind::Files => return,
         };
@@ -221,57 +201,24 @@ impl Picker {
                 drop(agent);
                 self.close();
             }
-            (PickerKind::Providers, Some(item)) => self.select_provider(&item.value),
             _ => {}
         }
     }
 
-    /// Sends the model pick (see `AgentStore::set_model`) and closes. A same-provider pick shows at once; a cross-provider one
-    /// waits for the Agent's Session, so the Status Bar never names a model the Agent has not
-    /// switched to.
+    /// Sends the model pick (see `AgentStore::set_model`), records it and closes. A
+    /// same-provider pick shows at once; a cross-provider one waits for the Agent's Session, so
+    /// the Status Bar never names a model the Agent has not switched to.
     fn set_model(&mut self, model: ModelId) {
         let startup_provider = ProviderId::from_spelling(&self.startup.provider_profile).ok();
-        if self.agent.borrow_mut().set_model(model, startup_provider) {
+        let sent = self
+            .agent
+            .borrow_mut()
+            .set_model(model.clone(), startup_provider);
+        if sent {
+            if let Some(recent) = &self.startup.recent_models {
+                recent.record(&model);
+            }
             self.close();
-        }
-    }
-
-    /// Enter on provider `value` in the chain: a provider with a credential moves on to its
-    /// models, one without ends the chain and says why. A provider that is only a guess never ends it.
-    fn select_provider(&mut self, value: &str) {
-        let Some(Open::Modal(Modal::Providers { entries, .. })) = &self.open else {
-            return;
-        };
-        let Some(entry) = entries.iter().find(|entry| entry.kind.as_str() == value) else {
-            return;
-        };
-        let provider = entry.kind.clone();
-        let current = self
-            .current_provider()
-            .is_some_and(|current| current == provider);
-        match entry.status.readiness(provider.as_str()) {
-            Readiness::Blocked(hint) => {
-                let message = format!("{provider} has no credential: {hint}");
-                self.close();
-                write_turn(&self.agent, &self.ui, TurnSummary::Error(message));
-            }
-            Readiness::Ready | Readiness::Unchecked(_) => {
-                // Another provider's current model is not in this catalog.
-                let current = if current {
-                    self.picker_model_name()
-                } else {
-                    String::new()
-                };
-                let (provider_table, model_names) = {
-                    let ui = self.ui.borrow();
-                    (ui.select(provider_table), ui.select(model_names))
-                };
-                let items = model_picker_items(&provider, &provider_table, &model_names, &current);
-                self.open = Some(Open::Modal(Modal::ProviderModels(PickerState::new(
-                    PickerKind::Models,
-                    items,
-                ))));
-            }
         }
     }
 
@@ -305,35 +252,18 @@ impl Picker {
         picker_items(self.agent.borrow().state())
     }
 
-    /// The provider of the Session's model; the startup profile's before the first Session.
-    fn current_provider(&self) -> Option<ProviderId> {
-        match self.agent.borrow().root() {
-            Some(session) => Some(session.settings().model.provider()),
-            None => ProviderId::from_spelling(&self.startup.provider_profile).ok(),
+    /// The model in force: a pick not yet carried by the Session, else the Session's, else the
+    /// startup profile's.
+    fn current_model(&self) -> Option<ModelId> {
+        let agent = self.agent.borrow();
+        if let Some(model) = pending_model(agent.state()) {
+            return Some(model.clone());
+        }
+        match agent.root() {
+            Some(session) => Some(session.settings().model.clone()),
+            None => ProviderId::from_spelling(&self.startup.provider_profile)
+                .ok()
+                .map(|provider| ModelId::from_legacy(provider, &self.startup.current_model)),
         }
     }
-
-    /// The Model ID in force as the picker catalog spells it.
-    fn picker_model_name(&self) -> String {
-        model_name(
-            &self.agent.borrow(),
-            &self.startup.current_model,
-            picker_model_name,
-        )
-    }
-}
-
-fn provider_rows(entries: &[ProviderStatus]) -> Vec<PickerItem> {
-    entries
-        .iter()
-        .map(|entry| {
-            let description = match entry.status.readiness(entry.kind.as_str()) {
-                Readiness::Ready => "Credential available".to_string(),
-                Readiness::Blocked(hint) => format!("No credential: {hint}"),
-                Readiness::Unchecked(note) => note.to_string(),
-            };
-            PickerItem::new(entry.kind.as_str(), entry.kind.as_str(), description)
-                .current(entry.current)
-        })
-        .collect()
 }

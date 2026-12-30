@@ -36,7 +36,7 @@ The Store of the drafts the user is writing: for each agent (main and each Subag
 _Avoid_: Composer state, input buffer.
 
 **UI Store**:
-The Store of the UI facts the layout or several Views share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart) and whether it has a selection or is in Select Mode or Find, how the last copy ended, the display mode, the active Theme Name, what was asked of the pickers (the picker to open, the providers the Provider Picker lists, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It holds no colours: those are resolved from the Theme Name where they are drawn. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or a View. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Views share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart) and whether it has a selection or is in Select Mode or Find, how the last copy ended, the display mode, the active Theme Name, what was asked of the pickers (the picker to open, the providers the Model Picker lists models from, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It holds no colours: those are resolved from the Theme Name where they are drawn. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or a View. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -287,7 +287,7 @@ The UI projection-only content block rendered inside an ItemCard or AnswerBlock,
 _Avoid_: Agent Content Block when the UI-derived form matters.
 
 **Slash Command**:
-Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/model`, `/theme`, `/mode`, `/agents`, `/permissions`, `/auto`, `/yolo`, `/mcp`, a bare `/`, `/reload`, `/restart`, which stops the Daemon so the Client starts one from its own build, and `/exit`, which stops the Daemon and quits) itself and submits only text the Agent acts on (`/provider`, `/clear`, `/config`, `/quit`, a Skill). `/reload` re-reads `miso.toml` (including `[providers]` and URL overrides), Modes, instruction files, skills and agent definitions for the Client and every live root, showing `Reloaded` or an error notice and keeping the old inputs when either read fails. A built-in creates no User Turn.
+Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/theme`, `/mode`, `/agents`, `/permissions`, `/auto`, `/yolo`, `/mcp`, a bare `/`, `/reload`, `/restart`, which stops the Daemon so the Client starts one from its own build, and `/exit`, which stops the Daemon and quits) itself and submits only text the Agent acts on (`/model`, `/clear`, `/config`, `/quit`, a Skill). `/reload` re-reads `miso.toml` (including `[providers]` and URL overrides), Modes, instruction files, skills and agent definitions for the Client and every live root, showing `Reloaded` or an error notice and keeping the old inputs when either read fails. A built-in creates no User Turn.
 _Avoid_: UI control, session history, prompt text.
 
 **Command Registry**:
@@ -315,12 +315,12 @@ The Modal that presents shortcut and command help. `?` and `/help` open the same
 _Avoid_: External documentation, session output.
 
 **Model Picker**:
-The Modal that lists the models of one Provider Profile, the current one for `/model` or the one just chosen in the Provider Picker, and sends the chosen Model ID to the Agent. The Status Bar shows only the model's own name.
-_Avoid_: Config editor, provider discovery.
+The Modal opened by `/model` that lists the models of every Provider Profile whose Readiness is not blocked, each by its Model ID, and sends the chosen one to the Agent. The model in force comes first, then the Recent Models, then the rest alphabetically. The Status Bar shows only the model's own name.
+_Avoid_: Config editor, provider discovery, Provider Picker.
 
-**Provider Picker**:
-The Modal opened by `/provider` that lists each Provider Profile, marks the current one, and says whether it is ready (see Readiness in the Auth glossary). Choosing one opens the Model Picker for it, unless its Readiness is blocked, which closes the picker and shows the error in the Activity Row. It only filters the Model Picker: no provider changes until a model is chosen.
-_Avoid_: Config editor, credential manager.
+**Recent Models**:
+The Model IDs last picked in the Model Picker, newest first. They outlive a run and are shared by every Miso process.
+_Avoid_: Model history, favourites.
 
 **Config Prompt**:
 The prompt in the prompt band opened by `/config`, on the shared Prompt Panel like a question or permission prompt. It has five Tabs. General, Model, Permissions and Tools are forms of `field: value` rows over `miso.toml`. MCP lists the root's MCP Servers and its `.mcp.json` as published; Enter on a row shows its details with what the user can do there: reconnect, disable or enable a server, or give the Project Server Decision. In a Subagent's view it offers nothing to do. `/mcp` opens it on the MCP Tab. It replaces the Composer and has the keys while shown; Esc goes back a step, then closes it, and the draft returns untouched.

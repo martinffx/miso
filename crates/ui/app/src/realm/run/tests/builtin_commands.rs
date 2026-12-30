@@ -5,13 +5,12 @@ use miso_core::types::apply_model;
 fn pure_ui_builtins_open_their_picker_at_once_and_send_nothing() {
     for (text, marker) in [
         ("/help", "? for help menu"),
-        ("/model", "openai/gpt-5.5"),
         ("/theme", "Catppuccin Mocha theme"),
         ("/mode", "prompt mode"),
         ("/agents", "Reviewing Authentication"),
     ] {
         let (mut model, mut rx) = sink_model();
-        // The published Session carries the model the Status Bar and the picker show.
+        // The published Session carries the model the Status Bar shows.
         model.update_published(|session| apply_model(session, "openai/gpt-5.5".parse().unwrap()));
         // `/agents` opens only when the root has a child to list.
         let child = viewport_child(&Session::default(), "Agent-A");
@@ -73,10 +72,10 @@ fn permissions_opens_its_panel_at_once_and_sends_nothing() {
 }
 
 #[test]
-fn provider_and_config_wait_for_the_agent_to_answer() {
+fn model_and_config_wait_for_the_agent_to_answer() {
     use miso_core::protocol::Outcome;
     for (text, outcome) in [
-        ("/provider", Outcome::Providers(Vec::new())),
+        ("/model", Outcome::Providers(Vec::new())),
         ("/config", Outcome::Config(Vec::new())),
     ] {
         let (mut model, mut rx) = sink_model();

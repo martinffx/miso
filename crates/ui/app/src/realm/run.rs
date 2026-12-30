@@ -219,6 +219,7 @@ impl<T: MisoTerminal> Runtime<T> {
             skills: Arc::new(catalogs.skills),
             provider_table: config.providers.clone(),
             model_names,
+            recent_models: old.recent_models.clone(),
             provider_profile: config.model.provider().to_string(),
             current_model: miso_ui_views::picker_model_name(&config.model),
             current_theme: theme_name.clone(),

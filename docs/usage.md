@@ -56,8 +56,7 @@ with it, then the rest.
 | `/quit` | Exit Miso |
 | `/exit` | Exit Miso and stop the daemon (daemon build; `/quit` alias otherwise) |
 | `/restart` | Restart the daemon on this build (daemon build only) |
-| `/model` | Choose the active model for this run |
-| `/provider` | Choose the active provider, then a model for it |
+| `/model` | Choose the active model, from any provider |
 | `/theme` | Choose the theme for this run |
 | `/mode` | Choose the prompt Mode |
 | `/config` | Open the Config Prompt: view and save settings |
@@ -159,11 +158,12 @@ Setting one action twice, in two of these forms, is an error.
   edited with your `editor.*` keys.
 - An invalid entry (an unknown action or key, a sequence that is too long, one
   sequence bound to two actions or being the start of another) stops Miso at
-  startup with an error naming the entry.
+  startup with an error naming the entry. `command.provider` is no longer an action
+  (`/model` lists every provider), so remove any binding for it.
 
 | Action | Default |
 | --- | --- |
-| `command.help`, `clear`, `quit`, `model`, `provider`, `theme` | `<leader>h`, `n`, `q`, `m`, `p`, `t` |
+| `command.help`, `clear`, `quit`, `model`, `theme` | `<leader>h`, `n`, `q`, `m`, `t` |
 | `command.mode`, `agents`, `permissions`, `auto`, `yolo` | `<leader>o`, `a`, `s`, `u`, `y` |
 | `command.config`, `mcp`, `trust`, `reload`, `restart`, `exit` | `<leader>c`, `i`, `d`, `e`, `r`, `x` |
 | `composer.submit` | `enter` |
@@ -311,7 +311,7 @@ your current config; a Session saved before this change has no Model ID and uses
 If that provider has no credential (you logged out, or the variable is unset), or its login has
 expired and cannot be renewed, the Session still opens and shows the error with the fix. The same
 goes for a new Session. A message sent meanwhile fails and stays queued; it goes out with the next call, after you log in
-or switch provider with `/provider`.
+or switch provider with `/model`.
 Child (subagent) Sessions are excluded from `--continue` and
 `--resume`.
 
@@ -472,7 +472,7 @@ Known limits:
 - A `write` over an existing file shows as a new file.
 - MCP servers from the editor are ignored (warning logged). Images, embedded resources,
   the editor's file and terminal methods, delete, close and fork are not supported.
-- `/clear`, `/quit`, `/provider`, `/config` and the other terminal-only commands are
+- `/clear`, `/quit`, `/model`, `/config` and the other terminal-only commands are
   refused with a message. `!command` is sent as ordinary text.
 - Without `close`, each opened thread keeps its daemon connection until the editor exits.
 - An older daemon answers the session list with "method not found": run `/restart` in
@@ -1205,13 +1205,13 @@ saved at once, keeping the file's comments and layout, and the form returns. If 
 save fails, the tab shows a `Not saved: ...` banner.
 
 The form shows the saved defaults in `miso.toml`, which can differ from this run
-after `/model`, `/provider`, `/theme` or `/mode`, and from a resumed session. Theme,
+after `/model`, `/theme` or `/mode`, and from a resumed session. Theme,
 cursor, model, mode and reasoning effort apply at once. Max agents, log level, git timeout,
 the permission lists and the tool limits apply on restart; the sandbox mode also applies on
 `/clear` or `/reload`, fullscreen and verbosity the next time miso starts, and `flush_on_exit` at quit. A field
 whose environment variable is set (for example `MISO_THEME`, or `RUST_LOG` for `log_level`) is locked
 and read-only: its row says `set by VAR` and the tab shows a banner.
-`/theme`, `/model`, `/provider` and `/mode` save their pick as the Saved Default. If an env var locks the key (mode has no env lock) or no config is loaded, the pick applies for the session only and nothing is saved or reported. Shift-Tab mode cycling stays session-only.
+`/theme`, `/model` and `/mode` save their pick as the Saved Default. If an env var locks the key (mode has no env lock) or no config is loaded, the pick applies for the session only and nothing is saved or reported. Shift-Tab mode cycling stays session-only.
 `/permissions` and `/agents` are separate: `/permissions` opens the permissions page
 and `/agents` the child agents picker.
 
@@ -1445,7 +1445,7 @@ rejected, not truncated.
 
 ## Providers and models
 
-A model is named by its **Model ID**: the provider, a slash, then the model sent to that provider, such as `openai/gpt-6.2-sol` or `openrouter/moonshotai/kimi-k3`. Only the first segment names the provider. `model` in `miso.toml`, `MISO_MODEL` and an agent definition's `model` all take a Model ID. Any model ID the provider serves works in all three. `/model` and `/config` list a provider's models from the [models.dev](https://models.dev) cache, read when each client starts and again on `/reload`: on a first run, before the cache is fetched, `/model` lists only the active model, and the full list appears after the next `/reload` or restart.
+A model is named by its **Model ID**: the provider, a slash, then the model sent to that provider, such as `openai/gpt-6.2-sol` or `openrouter/moonshotai/kimi-k3`. Only the first segment names the provider. `model` in `miso.toml`, `MISO_MODEL` and an agent definition's `model` all take a Model ID. Any model ID the provider serves works in all three. `/model` and `/config` list models from the [models.dev](https://models.dev) cache, read when each client starts and again on `/reload`: on a first run, before the cache is fetched, `/model` lists only the active model and the extra `models` of configured profiles, and the full list appears after the next `/reload` or restart.
 
 | Provider | Set up with |
 | --- | --- |
@@ -1489,7 +1489,7 @@ Any provider that speaks the OpenAI Responses or Chat Completions API can be add
 | `token_limit_field` | Chat Completions only: request field that would carry an output-token limit; parsed and stored, no effect until Miso sends one | None |
 | `stream_usage` | Chat Completions only: ask for token usage in the stream with `stream_options` and `include_usage` | `true` |
 
-A faulty name, `url`, `endpoint`, `credential`, header, model list, body field or switch fails config load with an error naming its key. The switches `reasoning_field`, `token_limit_field` and `stream_usage` are rejected on a `responses` entry. A profile reads its token from its environment variable: when unset, `/provider` shows the profile unavailable with a hint naming it, and a call started with it unset fails naming it. The token never appears in logs. Clients for configured profiles do not follow redirects.
+A faulty name, `url`, `endpoint`, `credential`, header, model list, body field or switch fails config load with an error naming its key. The switches `reasoning_field`, `token_limit_field` and `stream_usage` are rejected on a `responses` entry. A profile reads its token from its environment variable: when unset, `/model` leaves the profile out, and a call started with it unset fails naming it. The token never appears in logs. Clients for configured profiles do not follow redirects.
 
 A profile named without a model (`provider = "cf"`) uses a built-in profile's own default model, or a configured profile's first model alphabetically from its mapping then extra models; with an empty list it uses the config's default model. The built-in defaults are `openai/gpt-6.2-sol` and `openrouter/deepseek/deepseek-v4.1-flash-1214`. A models.dev provider or model the cache lacks logs a warning; the model works without price or limits. A new, edited or removed `[providers.<name>]` entry or URL override takes effect on `/reload`: new Sessions and the pickers use it at once, and an idle open Session on an edited profile builds it again before its next call. A Session with a turn running keeps the provider it started with, and takes the change on a `/reload` once it is idle; a removed profile moves an idle Session to the default model. A provider whose entry did not change is kept as it is, so a running `claude-agent` process is not restarted. The daemon reads credentials from its own environment: a variable exported after it started needs `/restart`. Only the client that ran `/reload` updates its pickers; other open clients and `miso acp` pick up the change when they next start.
 
@@ -1499,9 +1499,9 @@ A profile named without a model (`provider = "cf"`) uses a built-in profile's ow
 
 Example entries for Cloudflare AI Gateway, Modal, Fireworks, Together, Groq, DeepInfra, Cerebras, Nebius Token Factory, Baseten, OpenCode Go and OpenCode Zen are in [docs/providers.md](providers.md).
 
-`/model` lists the current provider's models and `/provider` lists the profiles. `/provider` marks the current one and shows whether each has a credential; pick one with a credential, then pick one of its models. Picking a provider with no credential closes the picker and shows the error, with what to set up, in the Activity Row. `claude-agent` can always be picked: Miso only notes whether it found `claude`. A pick saves as the Saved Default when a config is loaded and the key is not env-locked; otherwise it applies to the current run only. The Status Bar shows the model's name without its provider.
+`/model` lists one `provider/model` row for every model of every provider that has a credential. A provider without one is left out, except `claude-agent`, which is always listed: Miso cannot tell whether your `claude` login works. The model in use comes first, then your recent `/model` picks, newest first, then the rest alphabetically. The last 20 picks are kept in `recent-models.json` in the state directory (`$XDG_STATE_HOME/miso`, or `~/.local/state/miso`) and shared by every running Miso. A pick saves as the Saved Default when a config is loaded and the key is not env-locked; otherwise it applies to the current run only. The Status Bar shows the model's name without its provider.
 
-Changing the model within the current provider works at any time. Changing provider only works while the assistant is idle (otherwise: "finish or stop the current turn first"). If the new provider's credential cannot be resolved the switch fails and nothing changes. A Session opened without a credential for its provider leaves it the same way: pick a provider (or, after logging in, a model of the same provider) with `/provider` or `/model`. Running child agents keep the provider they launched with. Reasoning from one provider is not replayed to another; switching back restores the earlier provider's reasoning.
+Changing the model within the current provider works at any time. Changing provider only works while the assistant is idle (otherwise: "finish or stop the current turn first"). If the new provider's credential cannot be resolved the switch fails and nothing changes. A Session opened without a credential for its provider leaves it the same way: pick a model of another provider (or, after logging in, of the same one) with `/model`. Running child agents keep the provider they launched with. Reasoning from one provider is not replayed to another; switching back restores the earlier provider's reasoning.
 
 Reasoning effort has no picker: set `reasoning_effort` or `MISO_REASONING_EFFORT`. It is not sent on Chat Completions.
 

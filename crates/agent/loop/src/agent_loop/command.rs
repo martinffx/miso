@@ -169,11 +169,6 @@ pub(super) async fn dispatch_command<P: Provider>(
             submission_id,
             text,
         } => {
-            let activity = if idle {
-                TurnActivity::of(live.session(), work, call)
-            } else {
-                TurnActivity::Running
-            };
             handle_submission(
                 env,
                 mcp.registry(),
@@ -181,7 +176,6 @@ pub(super) async fn dispatch_command<P: Provider>(
                 live,
                 work,
                 (submission_id, &text),
-                activity,
             )
             .await?;
         }

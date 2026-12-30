@@ -5,6 +5,7 @@ use std::sync::Arc;
 use miso_client::SandboxStatus;
 use miso_core::config::{ModelNames, ProviderTable};
 use miso_core::prompt::ModeCatalogEntry;
+use miso_core::recent_models::RecentModels;
 pub use miso_core::shell_permissions::PermissionsOverview;
 use miso_core::view_state::CursorStyle;
 use miso_core::view_state::Verbosity;
@@ -22,6 +23,8 @@ pub struct StartupSelectionMetadata {
     pub provider_table: ProviderTable,
     /// The model names of each models.dev provider, read from the cache at startup.
     pub model_names: ModelNames,
+    /// Where `/model` picks are remembered; `None` remembers none.
+    pub recent_models: Option<RecentModels>,
     pub provider_profile: String,
     pub current_model: String,
     pub current_theme: String,
@@ -97,6 +100,7 @@ impl Default for StartupSelectionMetadata {
             skills: Arc::default(),
             provider_table,
             model_names,
+            recent_models: None,
             provider_profile: miso_core::config::OPENAI_OAUTH_PROVIDER.to_string(),
             current_model: "openai/gpt-5.5".to_string(),
             current_theme: "default".to_string(),

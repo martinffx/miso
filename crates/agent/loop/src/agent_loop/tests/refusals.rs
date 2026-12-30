@@ -130,21 +130,6 @@ async fn a_cross_provider_switch_during_a_turn_is_rejected_as_not_idle() {
 }
 
 #[tokio::test]
-async fn the_provider_picker_during_a_turn_is_rejected_as_not_idle() {
-    let s = switching(
-        Behaviour::Hang,
-        Resolution::Succeeds(Behaviour::Answer),
-        inert_child(),
-    );
-    s.harness.send(submit("hello"));
-    provider_called(&s).await;
-    assert_eq!(
-        replied(&s.harness, submit("/provider")).await,
-        rejected(Rejection::NotIdle)
-    );
-}
-
-#[tokio::test]
 async fn a_tool_response_during_a_turn_is_rejected_as_not_idle() {
     let s = switching(
         Behaviour::Hang,
@@ -191,10 +176,6 @@ async fn a_provider_switch_with_no_provider_switching_is_rejected_as_unavailable
     let harness = plain_root();
     assert_eq!(
         replied(&harness, Action::SetModel(other_provider())).await,
-        rejected(Rejection::ProviderUnavailable)
-    );
-    assert_eq!(
-        replied(&harness, submit("/provider")).await,
         rejected(Rejection::ProviderUnavailable)
     );
 }

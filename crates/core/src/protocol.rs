@@ -228,7 +228,7 @@ pub enum Decision {
     },
 }
 
-/// One provider with its credential status: plain data the Client lists in its Providers picker
+/// One provider with its credential status: plain data the Client uses in its Model Picker
 /// and Config Panel; the UI never sees `crate::provider`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ProviderStatus {
@@ -241,13 +241,13 @@ pub struct ProviderStatus {
 /// A built-in the Agent executes instead of creating a User Turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Builtin {
-    /// `/provider`: the Agent answers with the provider list, or refuses mid-turn.
-    ChooseProvider,
+    /// `/model`: the Agent answers with the provider list the Model Picker lists from.
+    ChooseModel,
     /// `/config`: the Agent answers with the provider list the Config Panel shows.
     OpenConfig,
     NewSession,
     Exit,
-    /// A built-in resolved in the Client (`/help`, `/model`, `/theme`, `/mode`, `/agents`,
+    /// A built-in resolved in the Client (`/help`, `/theme`, `/mode`, `/agents`,
     /// `/permissions`, `/auto`, a bare `/`). A Client resolves it itself; one sent here
     /// changes nothing.
     ClientOnly,
@@ -277,7 +277,7 @@ pub enum Outcome {
     NewSession { session_id: Option<Uuid> },
     /// `/quit`: the UI exits.
     Exit,
-    /// `/provider`: the providers the Client lists in its Providers picker.
+    /// `/model`: the providers the Client's Model Picker lists models from.
     Providers(Vec<ProviderStatus>),
     /// `/config`: the providers the Client's Config Panel shows.
     Config(Vec<ProviderStatus>),

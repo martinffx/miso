@@ -9,6 +9,7 @@ use miso_core::config::ThemeName;
 use miso_core::config::{Config, ModelNames};
 use miso_core::definitions::AgentCatalog;
 use miso_core::prompt::ModeCatalogEntry;
+use miso_core::recent_models::RecentModels;
 use miso_core::shell_permissions::PermissionsOverview;
 use miso_core::skills::SkillCatalog;
 use miso_ui::{AtQuit, LoadWarning, Options, StartupSelectionMetadata};
@@ -55,6 +56,7 @@ fn selection_metadata(
         skills,
         provider_table: config.providers.clone(),
         model_names: model_names.clone(),
+        recent_models: None,
         provider_profile: config.model.provider().to_string(),
         current_model: miso_ui::picker_model_name(&config.model),
         current_theme,
@@ -82,7 +84,9 @@ impl MisoUi {
         quit: Arc<std::sync::atomic::AtomicBool>,
     ) -> io::Result<AtQuit> {
         let theme = self.theme;
-        let selection_metadata = self.selection_metadata;
+        // Set here, where the UI really runs, so no test reads or writes the user's picks.
+        let mut selection_metadata = self.selection_metadata;
+        selection_metadata.recent_models = Some(RecentModels::in_state_dir());
         let catalog = self.catalog;
         let mode = selection_metadata.display_mode;
         let options = Options {

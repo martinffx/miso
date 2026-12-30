@@ -25,6 +25,7 @@ pub mod protocol;
 pub mod provider;
 pub mod providers;
 pub mod question;
+pub mod recent_models;
 pub mod replica;
 pub mod session_log;
 pub mod shell;

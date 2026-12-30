@@ -37,7 +37,6 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
         RecognizedSlash::Command(resolved) if resolved.args.trim().is_empty() => {
             match resolved.command.id {
                 SlashCommandId::Help => Some(Picker(PickerRequest::Help)),
-                SlashCommandId::Model => Some(Picker(PickerRequest::Models)),
                 SlashCommandId::Theme => Some(Picker(PickerRequest::Themes)),
                 SlashCommandId::Mode => Some(Picker(PickerRequest::Modes)),
                 SlashCommandId::Agents => Some(Picker(PickerRequest::Agents)),
@@ -49,7 +48,7 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
                 SlashCommandId::Reload => Some(LocalBuiltin::Reload),
                 SlashCommandId::Restart => Some(LocalBuiltin::Restart),
                 SlashCommandId::Exit => Some(LocalBuiltin::Exit),
-                SlashCommandId::Provider
+                SlashCommandId::Model
                 | SlashCommandId::Config
                 | SlashCommandId::Clear
                 | SlashCommandId::Quit => None,
@@ -362,7 +361,6 @@ mod tests {
     fn a_pure_ui_built_in_opens_its_picker_at_once_sends_nothing_and_settles_the_draft() {
         for (text, kind) in [
             ("/help", PickerKind::Help),
-            ("/model", PickerKind::Models),
             ("/theme", PickerKind::Themes),
             ("/mode", PickerKind::Modes),
             ("/agents", PickerKind::Agents),
@@ -404,7 +402,7 @@ mod tests {
 
     #[test]
     fn built_ins_the_agent_acts_on_and_built_ins_with_arguments_are_sent() {
-        for text in ["/provider", "/config", "/clear", "/quit", "/help me"] {
+        for text in ["/model", "/config", "/clear", "/quit", "/help me"] {
             let (stores, mut rx) = stores();
             stores.composer.borrow_mut().edit(text, text.len());
 

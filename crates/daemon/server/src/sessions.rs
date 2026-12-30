@@ -338,7 +338,7 @@ impl SessionRegistry {
             None => defaults.effective_model(),
         };
         // A missing credential must not keep the Session closed: it opens, shows why, and
-        // `/provider` can switch away.
+        // `/model` can switch away.
         let provider = host
             .providers()
             .get_or_unavailable(&model.provider())

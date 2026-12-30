@@ -199,7 +199,7 @@ impl ProviderPool {
                     ),
                 };
                 Ok(Arc::new(ActiveProvider::Unavailable(format!(
-                    "{problem}; or switch provider with /provider"
+                    "{problem}; or switch provider with /model"
                 ))))
             }
             other => other,

@@ -119,7 +119,7 @@ fn a_message_and_a_shell_draft_go_to_the_subagent_they_were_written_in() {
 
 #[test]
 fn a_built_in_typed_in_a_subagents_view_goes_to_main() {
-    for text in ["/clear", "/provider", "/config", "/quit", "/help me"] {
+    for text in ["/clear", "/model", "/config", "/quit", "/help me"] {
         let mut rig = Rig::new();
         rig.type_in(Some(Uuid::new_v4()), text);
 

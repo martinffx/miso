@@ -30,7 +30,7 @@ impl<P: 'static> FakeProviders<P> {
         })
     }
 
-    /// Providers for a provider switch: `statuses` is what `/provider` lists.
+    /// Providers for a provider switch: `statuses` is what `/model` answers with.
     pub fn switch(
         resolve: impl Fn(ProviderId) -> Resolving<P> + Send + Sync + 'static,
         statuses: impl Fn() -> Vec<(ProviderId, CredentialStatus)> + Send + Sync + 'static,

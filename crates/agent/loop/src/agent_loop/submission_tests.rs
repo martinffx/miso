@@ -167,7 +167,7 @@ async fn the_next_submission_clears_the_last_preparation_failure_and_error() {
         .await;
     assert_eq!(failed.live().preparation_failures().len(), 1);
 
-    let second = submit(&harness, "/model");
+    let second = submit(&harness, "/help");
     assert!(accepted_without_outcome(second).await);
     let cleared = harness
         .session_until(|s| s.live().preparation_submission().is_none())
@@ -206,15 +206,7 @@ async fn accepted_without_outcome(sent: tokio::sync::oneshot::Receiver<Reply>) -
 #[tokio::test]
 async fn client_only_builtins_change_nothing_when_they_reach_the_agent() {
     let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
-    for text in [
-        "/",
-        "/help",
-        "/model",
-        "/theme",
-        "/mode",
-        "/agents",
-        "/permissions",
-    ] {
+    for text in ["/", "/help", "/theme", "/mode", "/agents", "/permissions"] {
         let id = submit(&harness, text);
         assert!(accepted_without_outcome(id).await, "{text}");
         harness.flush().await;
@@ -338,7 +330,7 @@ async fn quit_while_streaming_interrupts_persists_and_ends_the_loop() {
     ));
 }
 
-// ---- /provider -----------------------------------------------------------
+// ---- /model --------------------------------------------------------------
 
 use miso_core::config::ProviderId;
 use miso_core::credentials::CredentialStatus;
@@ -347,8 +339,6 @@ use miso_core::protocol::ProviderStatus;
 fn provider_id(name: &str) -> ProviderId {
     ProviderId::new(name).unwrap()
 }
-
-const FINISH_FIRST: &str = "finish or stop the current turn first";
 
 fn provider_statuses() -> Vec<(ProviderId, CredentialStatus)> {
     vec![
@@ -374,17 +364,20 @@ fn provider_harness<P: Provider + Send + Sync + 'static>(
     )
 }
 
-/// `/provider` is refused with the exact message and no picker.
-async fn assert_provider_refused(harness: &mut LoopHarness) {
-    let id = submit(harness, "/provider");
+/// `/model` is answered with the providers for the picker.
+async fn assert_model_answered(harness: &mut LoopHarness) {
+    let id = submit(harness, "/model");
     let result = answer(id).await;
-    assert_eq!(result.unwrap_err().to_string(), FINISH_FIRST);
+    assert!(
+        matches!(&result, Ok(Outcome::Providers(entries)) if entries.len() == 2),
+        "{result:?}"
+    );
 }
 
 #[tokio::test]
-async fn idle_provider_command_lists_providers_with_hints_and_the_current_one() {
+async fn idle_model_command_lists_providers_with_hints_and_the_current_one() {
     let harness = provider_harness(inert_provider(), Vec::new());
-    let id = submit(&harness, "/provider");
+    let id = submit(&harness, "/model");
     let result = answer(id).await;
     let entries = vec![
         ProviderStatus {
@@ -402,29 +395,32 @@ async fn idle_provider_command_lists_providers_with_hints_and_the_current_one() 
     ];
     assert_eq!(result, Ok(Outcome::Providers(entries)));
     harness.flush().await;
-    assert!(harness.store.read(harness.id).is_err(), "/provider wrote");
+    assert!(harness.store.read(harness.id).is_err(), "/model wrote");
 }
 
 #[tokio::test]
-async fn provider_command_without_a_provider_switch_is_unavailable() {
+async fn model_command_without_a_provider_switch_lists_no_providers() {
     let harness = LoopHarness::root(inert_provider(), Arc::new(inert_provider()), Vec::new());
-    let id = submit(&harness, "/provider");
-    let result = answer(id).await;
-    assert_eq!(
-        result.unwrap_err().to_string(),
-        "provider switching is unavailable"
-    );
+    let id = submit(&harness, "/model");
+    assert_eq!(answer(id).await, Ok(Outcome::Providers(Vec::new())));
 }
 
 #[tokio::test]
-async fn provider_command_is_refused_while_streaming() {
+async fn provider_is_no_longer_a_built_in() {
+    let harness = provider_harness(inert_provider(), Vec::new());
+    let id = submit(&harness, "/provider");
+    assert_eq!(answer(id).await, Ok(Outcome::UserTurn));
+}
+
+#[tokio::test]
+async fn model_command_is_answered_while_streaming() {
     let (streams_tx, mut streams) = mpsc::unbounded_channel();
     let mut harness = provider_harness(ChannelProvider(streams_tx), Vec::new());
     submit(&harness, "hello");
     let stream = streams.recv().await.unwrap();
     stream.send(ProviderEvent::TextDelta("one".into())).unwrap();
     harness.session_until(|s| s.turns().len() == 2).await;
-    assert_provider_refused(&mut harness).await;
+    assert_model_answered(&mut harness).await;
 }
 
 /// A provider whose stream never starts, holding the loop in its startup gap.
@@ -442,7 +438,7 @@ impl Provider for StalledStartup {
 }
 
 #[tokio::test]
-async fn provider_command_is_refused_during_startup_after_a_subagent_wake() {
+async fn model_command_is_answered_during_startup_after_a_subagent_wake() {
     let (started_tx, mut started) = mpsc::unbounded_channel();
     let mut harness = provider_harness(StalledStartup(started_tx), Vec::new());
     let child = super::root_subagent_tests::terminal_child(
@@ -455,7 +451,7 @@ async fn provider_command_is_refused_during_startup_after_a_subagent_wake() {
     harness.finish_child(child);
     // The wake started a provider call whose stream has not begun.
     started.recv().await.unwrap();
-    assert_provider_refused(&mut harness).await;
+    assert_model_answered(&mut harness).await;
 }
 
 pub(super) fn pending_approval() -> miso_core::tool::ApprovalRequest {
@@ -485,7 +481,7 @@ pub(super) fn finished_call(name: &str, arguments: &str) -> Vec<ProviderEvent> {
 }
 
 #[tokio::test]
-async fn provider_command_is_refused_while_an_approval_is_pending() {
+async fn model_command_is_answered_while_an_approval_is_pending() {
     let (streams_tx, mut streams) = mpsc::unbounded_channel();
     let shell = Arc::new(super::harness::HoldTool::new("shell").approval(pending_approval()));
     let mut harness = provider_harness(
@@ -500,11 +496,11 @@ async fn provider_command_is_refused_while_an_approval_is_pending() {
     harness
         .session_until(|s| !s.awaiting_approvals().is_empty())
         .await;
-    assert_provider_refused(&mut harness).await;
+    assert_model_answered(&mut harness).await;
 }
 
 #[tokio::test]
-async fn provider_command_is_refused_while_a_question_is_pending() {
+async fn model_command_is_answered_while_a_question_is_pending() {
     let (streams_tx, mut streams) = mpsc::unbounded_channel();
     let question = Arc::new(miso_tools::QuestionTool::new());
     let mut harness = provider_harness(
@@ -520,11 +516,11 @@ async fn provider_command_is_refused_while_a_question_is_pending() {
     harness
         .session_until(|s| !s.asked_questions().is_empty())
         .await;
-    assert_provider_refused(&mut harness).await;
+    assert_model_answered(&mut harness).await;
 }
 
 #[tokio::test]
-async fn provider_command_is_refused_while_tools_run() {
+async fn model_command_is_answered_while_tools_run() {
     let (streams_tx, mut streams) = mpsc::unbounded_channel();
     let shell = Arc::new(super::harness::HoldTool::new("shell"));
     let mut harness = provider_harness(
@@ -537,12 +533,12 @@ async fn provider_command_is_refused_while_tools_run() {
         stream.send(event).unwrap();
     }
     shell.entered.notified().await;
-    assert_provider_refused(&mut harness).await;
+    assert_model_answered(&mut harness).await;
     shell.release.notify_one();
 }
 
 #[tokio::test]
-async fn provider_command_is_refused_while_file_references_resolve() {
+async fn model_command_is_answered_while_file_references_resolve() {
     let read = Arc::new(super::harness::HoldTool::new("read"));
     let mut harness = provider_harness(
         inert_provider(),
@@ -550,12 +546,12 @@ async fn provider_command_is_refused_while_file_references_resolve() {
     );
     submit(&harness, "read @context.txt");
     read.entered.notified().await;
-    assert_provider_refused(&mut harness).await;
+    assert_model_answered(&mut harness).await;
     read.release.notify_one();
 }
 
 #[tokio::test]
-async fn provider_command_is_accepted_while_only_background_children_run() {
+async fn model_command_is_answered_while_only_background_children_run() {
     let (streams_tx, mut streams) = mpsc::unbounded_channel();
     let (launched, mut launches) = mpsc::unbounded_channel();
     let mut harness = LoopHarness::root_with_providers(
@@ -590,7 +586,7 @@ async fn provider_command_is_accepted_while_only_background_children_run() {
                     && t.status() == miso_core::types::TurnStatus::Finalized)
         })
         .await;
-    let id = submit(&harness, "/provider");
+    let id = submit(&harness, "/model");
     let result = answer(id).await;
     assert!(matches!(result, Ok(Outcome::Providers(_))), "{result:?}");
 }

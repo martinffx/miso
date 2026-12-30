@@ -216,14 +216,14 @@ fn a_rebound_cycle_mode_cycles_on_the_new_key_and_not_the_old() {
 #[test]
 fn a_single_chord_command_opens_its_picker_and_leaves_the_draft_alone() {
     let mut composer = Composer::detached();
-    rebind(&composer, &[("command.model", "ctrl+o")]);
+    rebind(&composer, &[("command.theme", "ctrl+o")]);
     type_text(&mut composer, "hi");
 
     assert_eq!(composer.on(&ctrl_key(Key::Char('o'))), None);
 
     assert_eq!(
         composer.ui.borrow().select(picker_open),
-        Some(PickerKind::Models)
+        Some(PickerKind::Themes)
     );
     assert_eq!(draft(&composer), "hi");
 }
@@ -268,17 +268,17 @@ fn the_leader_alone_waits_for_the_next_key() {
 }
 
 #[test]
-fn the_leader_then_m_opens_the_models_picker_and_leaves_the_draft_alone() {
-    let mut composer = Composer::detached();
+fn the_leader_then_m_asks_the_agent_for_models_and_leaves_the_draft_alone() {
+    let (mut composer, mut rx) = sending_composer();
     type_text(&mut composer, "hi");
 
     composer.on(&ctrl_key(Key::Char('x')));
     assert_eq!(composer.on(&key(Key::Char('m'))), None);
 
-    assert_eq!(
-        composer.ui.borrow().select(picker_open),
-        Some(PickerKind::Models)
-    );
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Action::SubmitComposer { text, .. }) if text == "/model"
+    ));
     assert_eq!(draft(&composer), "hi");
     assert_eq!(pending_chords(&composer), None);
 }
