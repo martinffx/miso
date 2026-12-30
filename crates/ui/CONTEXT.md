@@ -60,7 +60,7 @@ The pure function that lays out the Views for the Screen and draws them: it meas
 _Avoid_: Layout manager, root component.
 
 **Screen**:
-What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's Transcript, or the permissions panel) with at most one prompt band. The Composer has the keys over the root layout and over a Viewed Agent's Transcript alike, unless the Agent List has asked for them (List Focus) or the Transcript is in Select Mode or Find. A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), then the Config Prompt when it is open, then the Trust Prompt, then the Project Servers Prompt.
+What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's Transcript, the permissions panel or the Usage and Context Panel) with at most one prompt band. The Composer has the keys over the root layout and over a Viewed Agent's Transcript alike, unless the Agent List has asked for them (List Focus) or the Transcript is in Select Mode or Find. A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question), then the Config Prompt when it is open, then the Trust Prompt, then the Project Servers Prompt.
 _Avoid_: Page, mode.
 
 **Viewed Agent**:
@@ -127,6 +127,9 @@ _Avoid_: Scroll offset, scroll state, row number.
 **Viewport**:
 The live terminal region Miso redraws while it is running.
 _Avoid_: Scrollback.
+
+**Usage and Context Panel**:
+A fullscreen view of Session Usage including Subagents on the Usage Tab and of a single Session's latest Context Fill and Context Breakdown on the Context Tab. Selecting a Subagent here keeps the Viewed Agent in place.
 
 **Panel**:
 The bordered interface drawn inside the Viewport.
@@ -270,7 +273,7 @@ The UI projection-only content block rendered inside an ItemCard or AnswerBlock,
 _Avoid_: Agent Content Block when the UI-derived form matters.
 
 **Slash Command**:
-Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/theme`, `/mode`, `/agents`, `/permissions`, `/auto`, `/yolo`, `/mcp`, a bare `/`, `/reload`, `/restart`, which stops the Daemon so the Client starts one from its own build, and `/exit`, which stops the Daemon and quits) itself and submits only text the Agent acts on (`/model`, `/clear`, `/config`, `/quit`, a Skill). `/reload` re-reads `miso.toml` (including `[providers]` and URL overrides), Modes, instruction files, skills and agent definitions for the Client and every live root, showing `Reloaded` or an error notice and keeping the old inputs when either read fails. A built-in creates no User Turn.
+Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/theme`, `/mode`, `/agents`, `/usage`, `/context`, `/permissions`, `/auto`, `/yolo`, `/mcp`, a bare `/`, `/reload`, `/restart`, which stops the Daemon so the Client starts one from its own build, and `/exit`, which stops the Daemon and quits) itself and submits only text the Agent acts on (`/model`, `/clear`, `/config`, `/quit`, a Skill). `/reload` re-reads `miso.toml` (including `[providers]` and URL overrides), Modes, instruction files, skills and agent definitions for the Client and every live root, showing `Reloaded` or an error notice and keeping the old inputs when either read fails. A built-in creates no User Turn.
 _Avoid_: UI control, session history, prompt text.
 
 **Command Registry**:
@@ -318,7 +321,7 @@ The prompt in the prompt band that asks whether to start the MCP servers a repo'
 _Avoid_: MCP dialog, server approval.
 
 **Tab**:
-One of the titled parts of the Config Prompt, shown one at a time: a form over `miso.toml`, or the list of MCP Servers. It is not a Screen and not a Modal.
+One of the titled parts of the Usage and Context Panel or Config Prompt, shown one at a time: usage totals, a context breakdown, a form over `miso.toml`, or the list of MCP Servers. It is not a Screen and not a Modal.
 _Avoid_: Page.
 
 **Theme Picker**:

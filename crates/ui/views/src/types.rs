@@ -14,6 +14,7 @@ pub enum Id {
     Approval,
     Question,
     PlanReview,
+    UsageContext,
     Permissions,
     Config,
     Trust,

@@ -30,6 +30,7 @@ mod todos;
 mod transcript;
 mod trust_prompt;
 mod types;
+mod usage_context;
 mod viewed_agent;
 mod which_key;
 
@@ -60,6 +61,7 @@ pub use todos::Checklist;
 pub use transcript::Transcript;
 pub use trust_prompt::{TrustPrompt, asks_at_startup, sandbox_active, standing as trust_standing};
 pub use types::{Id, RealmApp, UiMsg};
+pub use usage_context::UsageContext;
 pub use which_key::WhichKey;
 
 /// Selector: the colours of the UI Store's active theme.

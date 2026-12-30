@@ -80,6 +80,13 @@ impl Default for KeyHints {
     }
 }
 
+/// Which tab the Usage and Context Panel opens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageTab {
+    Usage,
+    Context,
+}
+
 /// A tab of the Config Prompt. It lives here so that an action can name one without the store
 /// importing the component.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -162,6 +169,8 @@ pub struct UiState {
     pub config_opens: u64,
     /// The tab the last of those openings starts on.
     pub config_tab: ConfigTab,
+    /// Each opening gives the View a fresh visit, even when it opens on the same tab.
+    pub usage_context: Option<Arc<UsageTab>>,
     /// The `/permissions` panel is open.
     pub permissions_open: bool,
     /// How many times the panel was opened from closed.
@@ -220,6 +229,7 @@ impl Default for UiState {
             config: None,
             config_opens: 0,
             config_tab: ConfigTab::General,
+            usage_context: None,
             permissions_open: false,
             permissions_opens: 0,
             trust: TrustRequest::Closed,
@@ -248,13 +258,19 @@ pub enum UiAction {
     /// The Checklist goes back to compact (a new Session, no todos, or a permission prompt).
     CollapseChecklist,
     /// A frame began in this animation phase, at this wall-clock time.
-    Phase { phase: usize, now: DateTime<Utc> },
+    Phase {
+        phase: usize,
+        now: DateTime<Utc>,
+    },
     /// The startup config says what the Activity Row shows for a working turn.
     SpinnerVerbs(SpinnerVerbs),
     /// A probe returned this Git Snapshot.
     Git(GitSnapshot),
     /// The Exit Confirmation window opened at `at`, on this draft.
-    ArmExit { at: Instant, draft: Arc<str> },
+    ArmExit {
+        at: Instant,
+        draft: Arc<str>,
+    },
     /// The Exit Confirmation window closed.
     DisarmExit,
     /// Miso is to quit, or not.
@@ -304,6 +320,8 @@ pub enum UiAction {
     OpenConfig(Vec<ProviderStatus>, Option<ConfigTab>),
     /// The Config Prompt closed.
     CloseConfig,
+    OpenUsageContext(UsageTab),
+    CloseUsageContext,
     /// `/permissions`: the panel opens.
     OpenPermissions,
     /// The panel closed.
@@ -378,6 +396,14 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
         }
         UiAction::CloseConfig => UiState {
             config: None,
+            ..state
+        },
+        UiAction::OpenUsageContext(tab) => UiState {
+            usage_context: Some(Arc::new(tab)),
+            ..state
+        },
+        UiAction::CloseUsageContext => UiState {
+            usage_context: None,
             ..state
         },
         UiAction::OpenPermissions => UiState {
@@ -645,6 +671,11 @@ pub fn config_opening(state: &UiState) -> (u64, ConfigTab, Option<Vec<ProviderSt
 /// Selector: whether the Config Prompt is open.
 pub fn config_open(state: &UiState) -> bool {
     state.config.is_some()
+}
+
+/// Selector: the opening request shared by the Screen and the View.
+pub fn usage_context(state: &UiState) -> Option<Arc<UsageTab>> {
+    state.usage_context.clone()
 }
 
 /// Selector: whether the `/permissions` panel is open.

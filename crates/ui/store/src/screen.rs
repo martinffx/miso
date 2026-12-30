@@ -42,6 +42,8 @@ pub enum Base {
     Root,
     /// A Viewed Subagent's view.
     Subagent(uuid::Uuid),
+    /// The Usage and Context Panel, retaining the Composer target underneath.
+    UsageContext(Option<uuid::Uuid>),
     /// The permissions panel.
     Permissions,
 }
@@ -63,6 +65,7 @@ pub enum Keys {
     Composer,
     /// The Agent List: Up and Down move its cursor and Enter views the highlighted agent.
     AgentList,
+    UsageContext,
     Permissions,
     /// The Transcript in select mode or find: its cursor moves and marks, or its query is typed.
     Transcript,
@@ -85,6 +88,7 @@ impl Screen {
     /// The Subagent whose view is the base, `None` for main: the agent the Composer writes to.
     pub fn viewed(&self) -> Option<uuid::Uuid> {
         match self.base {
+            Base::UsageContext(viewed) => viewed,
             Base::Subagent(child) => Some(child),
             Base::Root | Base::Permissions => None,
         }
@@ -174,6 +178,7 @@ pub(crate) fn screen(
         (Some(kind), _) => Keys::Prompt(kind),
         (None, _) if modal_picker => Keys::Picker,
         (None, Base::Permissions) => Keys::Permissions,
+        (None, Base::UsageContext(_)) => Keys::UsageContext,
         (None, Base::Root | Base::Subagent(_)) if agent_list == AgentList::Focused => {
             Keys::AgentList
         }
@@ -197,6 +202,15 @@ pub fn current(agent: &AgentStore, ui: &UiState) -> Screen {
         project_servers_open(ui),
     );
     let viewed = inspected(ui);
+    if ui.usage_context.is_some() {
+        return Screen {
+            base: Base::UsageContext(viewed.filter(|id| lists_child(agent.root(), *id))),
+            prompt,
+            keys: prompt.map_or(Keys::UsageContext, Keys::Prompt),
+            agent_list: AgentList::Hidden,
+            modal_picker: false,
+        };
+    }
     let cursor = highlighted(agent.state(), ui);
     screen(
         agent.root(),

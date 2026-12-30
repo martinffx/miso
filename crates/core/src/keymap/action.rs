@@ -238,6 +238,8 @@ const COMMAND_KEYS: &[(SlashCommandId, &[&str])] = &[
     (SlashCommandId::Theme, &["<leader>t"]),
     (SlashCommandId::Mode, &["<leader>o"]),
     (SlashCommandId::Agents, &["<leader>a"]),
+    (SlashCommandId::Usage, &["<leader>b"]),
+    (SlashCommandId::Context, &["<leader>w"]),
     (SlashCommandId::Permissions, &["<leader>s"]),
     (SlashCommandId::Auto, &["<leader>u"]),
     (SlashCommandId::Yolo, &["<leader>y"]),

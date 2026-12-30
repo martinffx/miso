@@ -45,6 +45,18 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         description: "Inspect child agents",
     },
     SlashCommand {
+        id: SlashCommandId::Usage,
+        name: "usage",
+        aliases: &[],
+        description: "Show session token counts and costs",
+    },
+    SlashCommand {
+        id: SlashCommandId::Context,
+        name: "context",
+        aliases: &[],
+        description: "Inspect context fill by agent",
+    },
+    SlashCommand {
         id: SlashCommandId::Permissions,
         name: "permissions",
         aliases: &[],
@@ -109,6 +121,8 @@ pub enum SlashCommandId {
     Model,
     Theme,
     Mode,
+    Usage,
+    Context,
     Permissions,
     Auto,
     Yolo,
@@ -133,6 +147,8 @@ impl SlashCommandId {
             | SlashCommandId::Theme
             | SlashCommandId::Mode
             | SlashCommandId::Agents
+            | SlashCommandId::Usage
+            | SlashCommandId::Context
             | SlashCommandId::Permissions
             | SlashCommandId::Auto
             | SlashCommandId::Yolo
@@ -286,6 +302,8 @@ mod tests {
                 "theme",
                 "mode",
                 "agents",
+                "usage",
+                "context",
                 "permissions",
                 "auto",
                 "yolo",
@@ -297,7 +315,7 @@ mod tests {
                 "exit",
             ]
         );
-        assert_eq!(commands().len(), 16);
+        assert_eq!(commands().len(), 18);
     }
 
     #[test]
