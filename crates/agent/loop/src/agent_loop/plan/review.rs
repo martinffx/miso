@@ -1,5 +1,6 @@
 use super::*;
-use miso_core::types::{PlanDecision, PlanReview};
+use miso_core::types::event::Rejection;
+use miso_core::types::{ApprovedPlan, BuildContext, PlanDecision, PlanReview};
 use uuid::Uuid;
 
 pub(super) fn snapshot(
@@ -50,17 +51,17 @@ pub(in crate::agent_loop) fn answer<P>(
         .plan_review()
         .filter(|r| r.review_id == review_id && live.session().id() == session_id)
     else {
-        live.record_rejection(miso_core::types::event::Rejection::NotWaiting);
+        live.record_rejection(Rejection::NotWaiting);
         return Ok(Response::Rejected);
     };
     let id = review.tool_item_id;
     match decision {
-        PlanDecision::Feedback(text) if !text.trim().is_empty() => {
-            let result =
-                ToolResult::from_execution(Ok(format!("Plan feedback: {text}").into()), false);
+        PlanDecision::Revise(feedback) if !feedback.trim().is_empty() => {
+            let feedback = PlanDecision::revision_result(&feedback);
+            let result = ToolResult::from_execution(Ok(feedback.into()), false);
             live.change(|draft| draft.apply_decider(|s| s.settle_provider_tool(id, result)))?;
         }
-        PlanDecision::BuildHere | PlanDecision::BuildFresh => {
+        PlanDecision::Approve { context, note } => {
             let current = match snapshot(live, id, env, choice.supports_review()) {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
@@ -71,21 +72,23 @@ pub(in crate::agent_loop) fn answer<P>(
                     return Ok(Response::Resume);
                 }
             };
-            let approved = match super::build::ApprovedPlan::verified(current, review) {
-                Ok(approved) => approved,
-                Err(updated) => {
-                    live.change(|draft| draft.apply_decider(|s| s.request_plan_review(updated)))?;
-                    live.record_rejection(miso_core::types::event::Rejection::NotWaiting);
-                    return Ok(Response::Rejected);
-                }
-            };
-            if decision == PlanDecision::BuildFresh {
+            if current.path != review.path || current.markdown != review.markdown {
+                // A failed request writes none of its own events, so the new review is
+                // published outside it.
+                let request = live.suspend_request();
+                live.change(|draft| draft.apply_decider(|s| s.request_plan_review(current)))?;
+                live.resume_request(request);
+                live.fail_request("The plan changed on disk. Read it again before deciding.");
+                return Ok(Response::Rejected);
+            }
+            let approved = ApprovedPlan::new(current.path, current.markdown, note);
+            if context == BuildContext::Clear {
                 return Ok(Response::Fresh(approved.instruction()));
             }
             if choice.set_mode("code", live) != Change::Applied {
                 return Ok(Response::Rejected);
             }
-            let result = ToolResult::from_execution(Ok(approved.instruction().into()), false);
+            let result = ToolResult::from_execution(Ok(approved.into_output()), false);
             live.change(|draft| {
                 draft.apply_decider(|s| s.settle_provider_tool(id, result))?;
                 draft.apply_certain_decider(|s| s.set_active_plan(None));
@@ -93,8 +96,9 @@ pub(in crate::agent_loop) fn answer<P>(
             })?;
         }
         PlanDecision::Dismiss => return Ok(Response::Stop),
-        _ => {
-            live.record_rejection(miso_core::types::event::Rejection::NotWaiting);
+        // A blank Revise, and Refresh, which this build does not serve yet.
+        PlanDecision::Revise(_) | PlanDecision::Refresh => {
+            live.record_rejection(Rejection::NotWaiting);
             return Ok(Response::Rejected);
         }
     }

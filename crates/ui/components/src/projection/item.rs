@@ -11,7 +11,7 @@ use crate::text::sanitize_terminal_text;
 use miso_core::shell::{ShellOutputChunk, ShellResult};
 use miso_core::tool::FileDiff;
 use miso_core::types::{
-    DelegatedMessageStatus, DelegatedMessageTurn, Item, ItemId, MessageContent,
+    DelegatedMessageStatus, DelegatedMessageTurn, Item, ItemId, MessageContent, PlanDecision,
     ReasoningItemStatus, Session, ToolItemStatus, ToolKind, UserTurn, UserTurnStatus,
 };
 use std::collections::HashMap;
@@ -421,7 +421,7 @@ fn tool_card_block(
         // Of a completed plan call's results, only the Revise feedback is news.
         && (!plan
             || tool.status() != ToolItemStatus::Completed
-            || output.starts_with("Plan feedback: "))
+            || PlanDecision::is_revision_result(&output))
     {
         body.push(RenderedContentBlock::Pre(pre_block(
             &output,

@@ -40,6 +40,11 @@ pub fn test_build_id() -> semver::Version {
 /// `QuestionLifecycle::PlanReview` in Session Logs and Snapshots. Older Clients cannot decode
 /// these variants. Older Daemons reject `Action::PlanDecision` and ignore `AttachParams::plan_reviews`.
 /// Older logs default to no active draft. An omitted review capability defaults to false.
+/// The same release must cover `PlanDecision::{Approve, Revise, Refresh}`, which replace
+/// `BuildHere`, `BuildFresh` and `Feedback`: an older peer cannot read the new variants, nor a new
+/// one the old, so the decision is refused. It must also cover `ApprovedPlan`, on a tool output
+/// and as the User Item's optional approved plan: an older Miso ignores the latter, so it never
+/// shows the plan.
 /// A release shipping
 /// `ShellApproval::justification` (an Unsandboxed Request) must raise it too: an older Client
 /// would ignore the field and show the request as an ordinary prompt, without its reason or that

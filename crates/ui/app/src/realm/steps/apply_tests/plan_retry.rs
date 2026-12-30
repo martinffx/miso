@@ -1,7 +1,14 @@
 use super::*;
 use miso_core::types::{
-    PlanDecision, PlanReview, apply_certain_decider, apply_start_assistant_turn,
+    BuildContext, PlanDecision, PlanReview, apply_certain_decider, apply_start_assistant_turn,
 };
+
+fn approve(context: BuildContext) -> PlanDecision {
+    PlanDecision::Approve {
+        context,
+        note: None,
+    }
+}
 
 fn failed_handoff() -> Rig {
     let mut rig = Rig::new();
@@ -25,7 +32,7 @@ fn failed_handoff() -> Rig {
     let key = rig.agent.borrow().shown_plan_review().unwrap().0;
     rig.agent
         .borrow_mut()
-        .decide_plan(key, PlanDecision::BuildFresh);
+        .decide_plan(key, approve(BuildContext::Clear));
     rig.sent.try_recv().unwrap();
     rig.answer(Reply::Failed {
         message: "startup failed".into(),
@@ -38,8 +45,8 @@ fn failed_handoff() -> Rig {
 #[test]
 fn plan_retry_clears_only_the_failed_review_notice() {
     for decision in [
-        PlanDecision::BuildHere,
-        PlanDecision::Feedback("revise".into()),
+        approve(BuildContext::Keep),
+        PlanDecision::Revise("revise".into()),
     ] {
         let mut rig = failed_handoff();
         let key = rig.agent.borrow().shown_plan_review().unwrap().0;
@@ -57,7 +64,7 @@ fn plan_retry_clears_only_the_failed_review_notice() {
     let key = rig.agent.borrow().shown_plan_review().unwrap().0;
     rig.agent
         .borrow_mut()
-        .decide_plan(key, PlanDecision::BuildHere);
+        .decide_plan(key, approve(BuildContext::Keep));
     rig.sent.try_recv().unwrap();
     rig.answer(accepted_without_outcome());
     rig.observe();

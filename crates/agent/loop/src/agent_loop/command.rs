@@ -59,6 +59,7 @@ pub(super) async fn dispatch_command<P: Provider>(
             review_id,
             reply,
             destination,
+            note,
         }) => {
             if !live.begin_request(request_id, reply) {
                 return Ok(Next::Continue);
@@ -67,7 +68,10 @@ pub(super) async fn dispatch_command<P: Provider>(
             Action::PlanDecision {
                 session_id,
                 review_id,
-                decision: miso_core::types::PlanDecision::BuildFresh,
+                decision: miso_core::types::PlanDecision::Approve {
+                    context: miso_core::types::BuildContext::Clear,
+                    note,
+                },
             }
         }
         Some(Command::StartPlan { instruction, reply }) => {

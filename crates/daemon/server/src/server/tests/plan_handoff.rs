@@ -1,5 +1,5 @@
 use super::*;
-use miso_core::types::PlanDecision;
+use miso_core::types::{BuildContext, PlanDecision};
 
 async fn terminal(f: &Fixture, start: OpenStart) -> (Client, Uuid) {
     let mut c = f.connect();
@@ -37,14 +37,19 @@ async fn plan_handoff_moves_only_the_winner_and_replays_its_reply() {
     let action = |review_id| Action::PlanDecision {
         session_id: id,
         review_id,
-        decision: PlanDecision::BuildFresh,
+        decision: PlanDecision::Approve {
+            context: BuildContext::Clear,
+            note: Some("small steps".into()),
+        },
     };
     let markdown = format!("/clear\n@missing.rs\n{}", "x".repeat(33_000));
     std::fs::write(&review.path, &markdown).unwrap();
-    assert!(matches!(
+    assert_eq!(
         a.request(id, action(review.review_id)).await,
-        Reply::Rejected { .. }
-    ));
+        Reply::Failed {
+            message: "The plan changed on disk. Read it again before deciding.".into()
+        }
+    );
     let refreshed = until_session(&original, |s| {
         s.plan_review()
             .is_some_and(|r| r.review_id != review.review_id)
@@ -116,7 +121,9 @@ async fn plan_handoff_moves_only_the_winner_and_replays_its_reply() {
             .iter()
             .any(|v| v["content"][0]["text"]
                 .as_str()
-                .is_some_and(|s| s.ends_with(&markdown) && s.contains(&review.path))),
+                .is_some_and(|s| s.ends_with(&format!(
+                    "{markdown}\n\n## Note from the user\n\nsmall steps"
+                )) && s.contains(&review.path))),
         "{}",
         input["input"]
             .to_string()
@@ -162,7 +169,10 @@ async fn plan_handoff_failed_start_keeps_the_only_terminal_and_allows_retry() {
     let action = Action::PlanDecision {
         session_id: id,
         review_id: review.review_id,
-        decision: PlanDecision::BuildFresh,
+        decision: PlanDecision::Approve {
+            context: BuildContext::Clear,
+            note: None,
+        },
     };
     let launch = f.launch();
     let moved = launch.with_file_name("offline");

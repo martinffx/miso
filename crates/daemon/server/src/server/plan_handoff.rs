@@ -2,7 +2,12 @@
 //! The Agent sends the verified instruction only to the winning request.
 use super::{Attached, Command, Reply, ReplySender, RequestId, Uuid};
 
-pub(super) async fn build(attached: &mut Attached, id: RequestId, review_id: Uuid) -> Reply {
+pub(super) async fn build(
+    attached: &mut Attached,
+    id: RequestId,
+    review_id: Uuid,
+    note: Option<String>,
+) -> Reply {
     let (destination, mut approved) = tokio::sync::mpsc::channel(1);
     let (reply, settled) = ReplySender::channel();
     let command = Command::BuildFresh {
@@ -11,6 +16,7 @@ pub(super) async fn build(attached: &mut Attached, id: RequestId, review_id: Uui
         review_id,
         reply,
         destination,
+        note,
     };
     let failed = || Reply::Failed {
         message: "The planning Session ended during handoff".into(),

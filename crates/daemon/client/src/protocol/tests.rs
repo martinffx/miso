@@ -17,6 +17,8 @@ use std::collections::BTreeMap;
 use tokio::io::{AsyncWriteExt, DuplexStream, duplex};
 use uuid::Uuid;
 
+mod plan;
+
 type ClientReader = Reader<DuplexStream, ClientMessage>;
 
 fn client_pipe() -> (DuplexStream, ClientReader) {
@@ -941,26 +943,4 @@ fn a_snapshot_without_a_sandbox_status_omits_the_field_and_reads_back_without_on
     assert!(line.get("sandbox").is_none(), "{line}");
     let read: Snapshot = serde_json::from_value(line).unwrap();
     assert_eq!(read.sandbox, None);
-}
-
-#[test]
-fn plan_decisions_round_trip() {
-    use miso_core::types::PlanDecision;
-    for decision in [
-        PlanDecision::Dismiss,
-        PlanDecision::Feedback("edit".into()),
-        PlanDecision::BuildHere,
-        PlanDecision::BuildFresh,
-    ] {
-        let call = message(ClientCall::Request(RequestParams {
-            session_id: Uuid::new_v4(),
-            action: Action::PlanDecision {
-                session_id: Uuid::new_v4(),
-                review_id: Uuid::new_v4(),
-                decision,
-            },
-        }));
-        let line = serde_json::to_string(&call).unwrap();
-        assert_eq!(ClientMessage::parse(&line).unwrap(), call);
-    }
 }
