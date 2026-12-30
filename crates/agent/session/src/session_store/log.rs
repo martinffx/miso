@@ -52,6 +52,9 @@ pub enum LogError {
     Import(#[from] SessionStoreError),
     #[error("an earlier write to the session log failed")]
     Poisoned,
+    /// The Session's changes never reached a log: its log failed to open, or was left broken.
+    #[error("the Session's changes were never saved to its log")]
+    Unsaved,
     #[error("a draft was committed after the Session changed since it was made")]
     StaleDraft,
     #[error("a session log already exists at {}", .0.display())]
@@ -240,6 +243,35 @@ pub(crate) fn fail_next_write_on_open_for_test() {
     FAIL_NEXT_WRITE_ON_OPEN.with(|flag| flag.set(true));
 }
 
+/// Test support: the seam each armed directory's next log writes through, by directory.
+#[cfg(any(test, feature = "test-support"))]
+static NEXT_OPENED_SEAMS: std::sync::Mutex<Vec<(PathBuf, Arc<Seam>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Test support: a handle on the seam of the first log opened after this whose path is under
+/// `dir`, whichever thread opens it, for a test that cannot hold the log when a Server opens it on
+/// its own. Scoped to `dir` so other tests' logs, in directories of their own, never take it. Arm
+/// it as any `WriterFaults`.
+#[cfg(any(test, feature = "test-support"))]
+pub fn writer_faults_for_next_opened_log_under(dir: &Path) -> WriterFaults {
+    let seam = Arc::new(Seam::default());
+    NEXT_OPENED_SEAMS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((dir.to_path_buf(), seam.clone()));
+    WriterFaults(seam)
+}
+
+/// The seam armed for `path`, if any, taken so only the first log opened there gets it.
+#[cfg(any(test, feature = "test-support"))]
+fn armed_seam_for(path: &Path) -> Option<Arc<Seam>> {
+    let mut armed = NEXT_OPENED_SEAMS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let index = armed.iter().position(|(dir, _)| path.starts_with(dir))?;
+    Some(armed.remove(index).1)
+}
+
 /// Test seam: counts fsyncs and injects a write error.
 #[derive(Default)]
 struct Seam {
@@ -405,6 +437,9 @@ impl SessionLog {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         let mut contents = parse_contents(&bytes)?;
+        #[cfg(any(test, feature = "test-support"))]
+        let seam = armed_seam_for(path).unwrap_or_default();
+        #[cfg(not(any(test, feature = "test-support")))]
         let seam = Arc::new(Seam::default());
         #[cfg(any(test, feature = "test-support"))]
         if FAIL_NEXT_WRITE_ON_OPEN.with(|flag| flag.replace(false)) {

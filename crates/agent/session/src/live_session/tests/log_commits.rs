@@ -227,13 +227,153 @@ async fn close_syncs_the_last_commit_and_releases_the_logs_lock() {
     let store = live.store().clone();
     live.change(|draft| add_finished_user_turn(draft, "last words"));
 
-    live.close().await;
+    live.close().await.unwrap();
 
     // The log is synced and its lock released, so another writer can take it.
     let (reopened, session) =
         SessionLog::open_writer(&store.log_path(old), old, store.origin()).unwrap();
     assert_eq!(session.unwrap().turns().len(), 1);
     drop(reopened);
+}
+
+/// The close's result is the last changes' fate: a failed write leaves them unsaved, and the
+/// caller is told rather than only a log line.
+#[tokio::test]
+async fn close_reports_the_failure_when_the_last_changes_did_not_reach_the_disk() {
+    let (_dir, mut live) = new_live();
+    let id = live.session().id();
+    let store = live.store().clone();
+    live.change(|draft| add_finished_user_turn(draft, "kept in memory"));
+    live.flush().await.unwrap();
+    live.log_for_test().fail_write_after_for_test(0);
+    live.change(|draft| add_finished_user_turn(draft, "never written"));
+    // The batch was sent and failed; no commit observed it, so the writer's poison stands.
+    live.flush().await.unwrap_err();
+
+    let closed = live.close().await;
+
+    assert!(matches!(closed, Err(LogError::Poisoned)), "{closed:?}");
+    // The log holds the turn that reached it, not the one the failure kept in memory.
+    let written = std::fs::read_to_string(store.log_path(id)).unwrap();
+    assert!(written.contains("kept in memory"), "{written}");
+    assert!(!written.contains("never written"), "{written}");
+}
+
+/// A root with no turns has nothing to save, and no log to flush: closing it saved everything.
+#[tokio::test]
+async fn close_of_a_turnless_root_with_no_log_saved_everything() {
+    let (_dir, live) = new_live();
+
+    assert!(live.close().await.is_ok());
+}
+
+/// A delete that leaves the root turnless with no log is the same empty root: nothing is lost.
+#[tokio::test]
+async fn close_after_the_log_of_a_turnless_root_was_deleted_saved_everything() {
+    let (_dir, mut live) = new_live();
+    let id = live.session().id();
+    // A rejected turn leaves restorations pending, which keeps its log; acknowledging them
+    // removes the log with the last turn.
+    let rejected = live.change(|draft| {
+        draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("@missing.txt")))
+            .unwrap()
+    });
+    live.flush().await.unwrap();
+    live.change(|draft| {
+        draft
+            .apply_decider(|s| s.reject_user_turn(rejected))
+            .unwrap()
+    });
+    live.flush().await.unwrap();
+    live.acknowledge_restorations(id, &[rejected])
+        .await
+        .unwrap();
+    live.flush().await.unwrap();
+    assert!(live.store().read(id).is_err(), "the log was deleted");
+
+    assert!(live.close().await.is_ok());
+}
+
+/// The log never opened, so the changes are in memory only: the close says so rather than
+/// reporting a save that never happened. A later commit that opens the log makes it saved.
+#[tokio::test]
+async fn close_reports_the_failure_when_the_log_never_opened_and_a_later_open_saves_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().join("state"), project());
+    let mut live = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let id = live.session().id();
+    // A directory where the log file belongs: its open fails, and the commit is kept in memory.
+    let path = store.log_path(id);
+    std::fs::create_dir_all(&path).unwrap();
+    let mut draft = live.draft();
+    add_finished_user_turn(&mut draft, "kept in memory");
+    assert!(live.commit(draft).is_err());
+
+    // Once the obstruction is gone the next commit opens the log and writes everything.
+    std::fs::remove_dir(&path).unwrap();
+    live.change(|draft| add_finished_user_turn(draft, "written after all"));
+    live.flush().await.unwrap();
+
+    assert!(live.close().await.is_ok());
+    let written = std::fs::read_to_string(store.log_path(id)).unwrap();
+    assert!(written.contains("written after all"), "{written}");
+}
+
+/// The log's open was refused for good and nothing reopened it: the close reports it.
+#[tokio::test]
+async fn close_reports_the_failure_when_the_log_never_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().join("state"), project());
+    let mut live = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let id = live.session().id();
+    let path = store.log_path(id);
+    std::fs::create_dir_all(&path).unwrap();
+    let mut draft = live.draft();
+    add_finished_user_turn(&mut draft, "kept in memory");
+    assert!(live.commit(draft).is_err());
+
+    let closed = live.close().await;
+
+    assert!(matches!(closed, Err(LogError::Unsaved)), "{closed:?}");
+}
+
+/// A stored Session opens its log at start, so a reopened Session's close found it open and
+/// saved without needing a new commit.
+#[tokio::test]
+async fn close_of_a_reopened_session_found_its_log_open_and_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), project());
+    let mut first = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
+    let id = first.session().id();
+    first.change(|draft| add_finished_user_turn(draft, "saved before"));
+    first.close().await.unwrap();
+
+    let reopened = LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(id)).unwrap();
+
+    assert!(reopened.close().await.is_ok());
+}
+
+/// A root whose log path already holds a file that is not its own: the log is refused for good,
+/// so the close reports the unsaved changes instead of an empty successful flush.
+#[tokio::test]
+async fn close_reports_the_failure_when_the_log_is_broken() {
+    let (_dir, mut live) = new_live();
+    let id = live.session().id();
+    let store = live.store().clone();
+    // A log holding another Session is at this Session's path, so opening it is refused.
+    let other = Session::default();
+    crate::session_store::log::seed_log(&store, &other);
+    let path = store.log_path(id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::copy(store.log_path(other.id()), &path).unwrap();
+    let mut draft = live.draft();
+    add_finished_user_turn(&mut draft, "refused");
+    assert!(matches!(live.commit(draft), Err(LogError::Exists(_))));
+
+    let closed = live.close().await;
+
+    assert!(matches!(closed, Err(LogError::Unsaved)), "{closed:?}");
 }
 
 #[tokio::test]
@@ -440,7 +580,7 @@ async fn closing_a_live_session_whose_published_session_diverged_from_its_log_pa
         })
         .unwrap();
     });
-    live.close().await;
+    live.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -458,7 +598,7 @@ async fn a_request_holds_its_commits_and_writes_them_as_one_batch_with_its_id() 
     assert_eq!(live.session().turns().len(), 2);
     live.finish_request();
     let reply = replied.await.unwrap();
-    live.close().await;
+    live.close().await.unwrap();
 
     let lines = log_lines(&store, id);
     let own: Vec<_> = lines

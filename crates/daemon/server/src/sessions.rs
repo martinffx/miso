@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -219,12 +220,13 @@ impl SessionRegistry {
         Ok(())
     }
 
-    /// Stops the work of every root and resolves once each has closed and saved. One still starting
-    /// is stopped as soon as it is live.
-    pub(crate) async fn stop_roots(&self) {
+    /// Stops the work of every root and resolves once each has closed. True when every root got its
+    /// last changes to the disk as it closed. One still starting is stopped as soon as it is live.
+    pub(crate) async fn stop_roots(&self) -> bool {
         while let Some(changing) = self.0.roots.stop_live() {
             wait(changing).await;
         }
+        self.0.roots.every_saved()
     }
 
     /// The seat for a root, found or started on a task of its own: a Client that stops waiting
@@ -385,7 +387,12 @@ impl SessionRegistry {
             let (roots, live) = (roots.clone(), live.clone());
             Box::new(move || roots.begin_close(&live, 0))
         };
-        root.close = Some(RootClose::new(live.clients.subscribe(), handshake));
+        root.close = Some(
+            RootClose::new(live.clients.subscribe(), handshake).with_record(Box::new({
+                let roots = roots.clone();
+                move |saved| roots.record_saved(saved)
+            })),
+        );
         let handle = root.spawn(command_rx);
         tokio::spawn(watch_root(roots, live, handle));
         Ok(seat)
@@ -613,7 +620,12 @@ enum Slot {
 /// The slots of the roots, behind the one lock every change of state is made under. The lock is a
 /// std mutex and is never held across an await.
 #[derive(Default)]
-struct Roots(Mutex<HashMap<Uuid, Slot>>);
+struct Roots {
+    slots: Mutex<HashMap<Uuid, Slot>>,
+    /// Whether some root's loop closed without its last changes reaching the disk; kept once set,
+    /// for `stop_roots` to answer with.
+    unsaved: AtomicBool,
+}
 
 enum Claim {
     /// The root is live and a seat on it is taken.
@@ -626,7 +638,20 @@ enum Claim {
 
 impl Roots {
     fn lock(&self) -> MutexGuard<'_, HashMap<Uuid, Slot>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.slots.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records whether a root's last changes reached the disk as its loop closed. Called by the
+    /// loop itself, before the root's slot is released.
+    fn record_saved(&self, saved: bool) {
+        if !saved {
+            self.unsaved.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Whether every root that closed in this registry saved its last changes.
+    fn every_saved(&self) -> bool {
+        !self.unsaved.load(Ordering::SeqCst)
     }
 
     fn claim(self: &Arc<Self>, id: Uuid) -> Claim {

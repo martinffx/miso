@@ -175,7 +175,7 @@ where
                     Rejection::DeliveryFailed("the Subagent was stopped before it restarted".into())
                 }
             };
-            live.close().await;
+            let _ = live.close().await;
             return unchanged(messages, settled, reason);
         }
     };
@@ -187,7 +187,7 @@ where
         .messages()
         .partition(|message| matches!(message.from, Sender::UserShellCall));
     if commands_held.is_empty() && texts.is_empty() {
-        live.close().await;
+        let _ = live.close().await;
         return unchanged(
             messages,
             settled,
@@ -199,7 +199,7 @@ where
         None => (None, &texts[..]),
     };
     if let Err(error) = open_assignment(&mut live, first, catalog) {
-        live.close().await;
+        let _ = live.close().await;
         return unchanged(messages, settled, Rejection::DeliveryFailed(error));
     }
     if let Some(breakdown) = settled.breakdown {
@@ -213,7 +213,7 @@ where
         .iter()
         .try_for_each(|message| accept_message(&mut live, message, catalog).map(drop));
     if let Err(error) = later {
-        live.close().await;
+        let _ = live.close().await;
         messages.settle(Ok(()));
         return End::Ended(Box::new(Err(error)));
     }

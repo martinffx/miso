@@ -442,7 +442,7 @@ mod tests {
         let feed = live.feed_handle();
         // A closed Live Session has released its flusher, so its feed can no longer read lines,
         // while its log stays readable on disk.
-        live.close().await;
+        live.close().await.unwrap();
         let children = ChildFeeds::default();
         children.insert(child, feed);
         let mut follow = Follow::new(root, children, store);

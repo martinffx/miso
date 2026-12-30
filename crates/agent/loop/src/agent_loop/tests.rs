@@ -106,6 +106,7 @@ mod auto_approval_yolo;
 mod child_messages;
 mod child_requests;
 mod child_user_shell;
+mod close_report;
 mod delegated_messages;
 mod integration;
 mod later_assignment;

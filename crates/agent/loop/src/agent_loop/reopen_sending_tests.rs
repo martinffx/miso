@@ -92,7 +92,7 @@ fn working_child(root: &Session) -> Session {
 async fn child_log(store: &SessionStore, child: &Session, then: impl FnOnce(&mut LiveSession)) {
     let mut live = LiveSession::start_child(store.clone(), child.clone()).unwrap();
     then(&mut live);
-    live.close().await;
+    live.close().await.unwrap();
 }
 
 /// The Subagent takes message `id`, as its loop does: its log holds an `Accepted` reply for it.

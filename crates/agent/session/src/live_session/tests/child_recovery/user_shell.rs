@@ -30,7 +30,7 @@ async fn a_command_a_crash_left_running_is_interrupted_its_turn_recorded_and_its
     seed(&store, &root);
     let child = running_command(&root);
     let started = LiveSession::start_child(store.clone(), child.clone()).unwrap();
-    started.close().await;
+    started.close().await.unwrap();
 
     let (settled, draft) = recover_children_in_draft(&store, root.id());
 

@@ -27,9 +27,10 @@ pub const FAST_WAIT: Duration = Duration::from_millis(250);
 /// returns as soon as they are gone; only a stuck blocking task uses all of this.
 const DROP_GRACE: Duration = Duration::from_secs(1);
 
-/// The wait ran out before every root had closed.
+/// The Session's last changes are not on the disk: the wait ran out before
+/// it closed, or a root's final save failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("Miso stopped before the Session had closed, so its last changes may not be saved")]
+#[error("Miso stopped before the Session's last changes were saved, so they may be lost")]
 pub struct NotSaved;
 
 /// A Server for one Client in this process. End it with `stop`.
@@ -64,7 +65,9 @@ impl Hosted {
     }
 
     /// Disconnects the Client, stops all work and ends the processes it started. It waits up to
-    /// `wait` (`SAVE_WAIT` or `FAST_WAIT`) for the Session to close and save.
+    /// `wait` (`SAVE_WAIT` or `FAST_WAIT`) for the Session to close and save, and reports
+    /// `NotSaved` when its last changes are not on the disk: the wait ran out, or a root's save
+    /// failed.
     pub fn stop(self, wait: Duration) -> Result<(), NotSaved> {
         let Self {
             runtime,
@@ -78,7 +81,10 @@ impl Hosted {
         });
         end_runtime_within(runtime, DROP_GRACE);
         miso_tools::stop_all_servers();
-        closed.map_err(|_| NotSaved)
+        match closed {
+            Ok(true) => Ok(()),
+            Ok(false) | Err(_) => Err(NotSaved),
+        }
     }
 }
 
