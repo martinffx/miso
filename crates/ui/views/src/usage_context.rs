@@ -5,9 +5,7 @@ use miso_core::keymap::{Chord, EditCommand, KeyAction, Resolution};
 use miso_core::types::{ContextBreakdown, SessionUsage};
 use miso_ui_components::context::{self, Group, RowId};
 use miso_ui_components::{Memo, text::one_line, theme::UiTheme, usage};
-use miso_ui_store::agent::{
-    ChildrenSlice, child, children_in_launch_order, children_slice, session_label,
-};
+use miso_ui_store::agent::{ChildrenSlice, child, children_in_launch_order, children_slice};
 use miso_ui_store::ui::{UiAction, UsageTab, usage_context};
 use miso_ui_store::{AgentStore, Shared, UiStore};
 use ratatui::text::{Line, Span};
@@ -37,6 +35,24 @@ struct Row {
 impl Row {
     fn plain(line: Line<'static>) -> Self {
         Self { line, target: None }
+    }
+}
+
+struct SelectorProps {
+    children: Arc<ChildrenSlice>,
+    selected: Option<Uuid>,
+    open: bool,
+    theme: UiTheme,
+    width: u16,
+}
+
+impl Same for SelectorProps {
+    fn same(&self, other: &Self) -> bool {
+        self.children.same(&other.children)
+            && self.selected == other.selected
+            && self.open == other.open
+            && self.theme == other.theme
+            && self.width == other.width
     }
 }
 
@@ -191,11 +207,10 @@ pub struct UsageContext {
     ui: Shared<UiStore>,
     visit: Visit,
     rows: Memo<Props, Vec<Row>>,
-    agents: Memo<Arc<ChildrenSlice>, Vec<(Option<Uuid>, String)>>,
+    selector: Memo<SelectorProps, Vec<Row>>,
     totals: Memo<miso_core::types::Session, SessionUsage>,
     area: Rect,
     body: Rect,
-    selector: Vec<Row>,
 }
 
 impl UsageContext {
@@ -205,11 +220,10 @@ impl UsageContext {
             ui,
             visit: Visit::new(Arc::new(UsageTab::Usage)),
             rows: Memo::new(),
-            agents: Memo::new(),
+            selector: Memo::new(),
             totals: Memo::new(),
             area: Rect::default(),
             body: Rect::default(),
-            selector: Vec::new(),
         }
     }
 
@@ -227,9 +241,9 @@ impl UsageContext {
         let state = agent.state();
         let mut usage = SessionUsage::default();
         let mut breakdown = None;
-        self.selector.clear();
         match self.visit.tab {
             UsageTab::Usage => {
+                self.selector = Memo::new();
                 if let Some(root) = agent.root() {
                     usage = self
                         .totals
@@ -238,55 +252,53 @@ impl UsageContext {
                 }
             }
             UsageTab::Context => {
-                if self
-                    .visit
-                    .session
-                    .is_some_and(|id| child(state, id).is_none())
-                {
+                let selected = self.visit.session.and_then(|id| child(state, id));
+                if self.visit.session.is_some() && selected.is_none() {
                     self.visit.choose(None);
                 }
-                let session = self
-                    .visit
-                    .session
-                    .and_then(|id| child(state, id))
-                    .map(|view| view.session())
+                let session = selected
+                    .map(|entry| entry.session())
                     .or_else(|| agent.root());
                 if let Some(session) = session {
                     usage = session.usage().clone();
                     breakdown = session.live().context_breakdown().cloned();
                 }
-                let label = self
-                    .visit
-                    .session
-                    .and_then(|id| session_label(state, id))
-                    .map_or_else(|| "main".to_owned(), one_line);
-                let marker = if self.visit.choosing { "▾" } else { "▸" };
-                self.selector.push(Row {
-                    line: Line::styled(format!("{marker} {label}"), theme.primary_bold),
-                    target: Some(Target::Selector),
-                });
-                if self.visit.choosing {
-                    let options = self.agents.get(children_slice(state), |_| {
-                        let mut agents = vec![(None, "main".to_owned())];
+                let props = SelectorProps {
+                    children: children_slice(state),
+                    selected: self.visit.session,
+                    open: self.visit.choosing,
+                    theme: theme.clone(),
+                    width,
+                };
+                self.selector.get(props, |props| {
+                    let label = selected
+                        .and_then(|entry| entry.session().delegation())
+                        .map_or_else(|| "main".to_owned(), |meta| one_line(&meta.label));
+                    let marker = if props.open { "▾" } else { "▸" };
+                    let mut rows = vec![Row {
+                        line: Line::styled(format!("{marker} {label}"), props.theme.primary_bold),
+                        target: Some(Target::Selector),
+                    }];
+                    if props.open {
+                        let mut option = |id, name: &str| {
+                            let current = if id == props.selected { "✓" } else { " " };
+                            rows.push(Row {
+                                line: Line::styled(
+                                    format!("  {current} {}", one_line(name)),
+                                    props.theme.primary,
+                                ),
+                                target: Some(Target::Session(id)),
+                            });
+                        };
+                        option(None, "main");
                         for entry in children_in_launch_order(state) {
                             if let Some(meta) = entry.session().delegation() {
-                                agents.push((Some(entry.session().id()), one_line(&meta.label)));
+                                option(Some(entry.session().id()), &meta.label);
                             }
                         }
-                        agents
-                    });
-                    for (id, name) in options {
-                        let current = if *id == self.visit.session {
-                            "✓"
-                        } else {
-                            " "
-                        };
-                        self.selector.push(Row {
-                            line: Line::styled(format!("  {current} {name}"), theme.primary),
-                            target: Some(Target::Session(*id)),
-                        });
                     }
-                }
+                    rows
+                });
             }
         }
         let has_details = breakdown
@@ -306,7 +318,7 @@ impl UsageContext {
 
     fn page(&self) -> Page<'_> {
         Page {
-            selector: &self.selector,
+            selector: self.selector.cached().map_or(&[], Vec::as_slice),
             body: self.rows.cached().map_or(&[], Vec::as_slice),
         }
     }
@@ -377,19 +389,40 @@ impl UsageContext {
         self.visit.tab = tab;
     }
 
+    /// Several keys can arrive before the next frame. Navigation and drawing use the same rows.
+    fn prepare(&mut self, area: Rect, theme: &UiTheme) -> usize {
+        let height = area.height.saturating_sub(2);
+        let body_changed = self.body.width != area.width || self.body.height != height;
+        // Follow a visible row as it moves. Keep a deliberate scroll across tab switches.
+        let top = self.visit.context_offset;
+        let follow = body_changed
+            || (self.visit.tab == UsageTab::Context
+                && self.selector.cached().is_some()
+                && self
+                    .page()
+                    .find(&self.visit.focus)
+                    .is_none_or(|index| (top..top + usize::from(height)).contains(&index)));
+        self.body = Rect::new(area.x, area.y.saturating_add(1), area.width, height);
+        let has_details = self.refresh(self.body.width, theme);
+        self.visible_offset(follow, has_details)
+    }
+
     fn key(&mut self, key: &tuirealm::event::KeyEvent) {
         let action = self
             .ui
             .borrow()
             .select(|s| s.keymap.resolve(&[], Chord::from(key)));
+        if key.code != Key::Esc {
+            let theme = self.ui.borrow().select(crate::theme);
+            self.prepare(self.area, &theme);
+        }
         match key.code {
             Key::Esc => {
                 self.ui.borrow_mut().dispatch(UiAction::CloseUsageContext);
                 // Drop references to the closed Session and its last report.
                 self.totals = Memo::new();
                 self.rows = Memo::new();
-                self.agents = Memo::new();
-                self.selector.clear();
+                self.selector = Memo::new();
             }
             Key::Tab | Key::BackTab => self.switch(match self.visit.tab {
                 UsageTab::Usage => UsageTab::Context,
@@ -475,20 +508,8 @@ impl Component for UsageContext {
             tab("  Context  ", UsageTab::Context),
         ]);
         frame.render_widget(tabs, area);
-        let height = area.height.saturating_sub(2);
-        let body_changed = self.body.width != area.width || self.body.height != height;
-        // Follow a visible row as it moves. Keep a deliberate scroll across tab switches.
-        let top = self.visit.context_offset;
-        let follow = body_changed
-            || (active == UsageTab::Context
-                && !self.selector.is_empty()
-                && self
-                    .page()
-                    .find(&self.visit.focus)
-                    .is_none_or(|index| (top..top + usize::from(height)).contains(&index)));
-        self.body = Rect::new(area.x, area.y.saturating_add(1), area.width, height);
-        let has_details = self.refresh(self.body.width, &theme);
-        let offset = self.visible_offset(follow, has_details);
+        let offset = self.prepare(area, &theme);
+        let height = self.body.height;
         let page = self.page();
         for (i, row) in page
             .selector

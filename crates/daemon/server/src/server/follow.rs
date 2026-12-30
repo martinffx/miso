@@ -253,7 +253,20 @@ impl Follow {
             return Ok(
                 match finished_session(&self.store, self.root, child).await {
                     // Only the root's copy of a finished child holds what happened to it (its error).
-                    Ok((seq, session)) => Some(ChildSnapshot::of(child, seq, session, copy.live())),
+                    Ok((seq, session)) => {
+                        // The child's log can advance between the root snapshot and feed removal.
+                        let matching = copy.delegation().zip(session.delegation()).is_some_and(
+                            |(previous, latest)| {
+                                previous.is_settled()
+                                    && previous.assignment_number() == latest.assignment_number()
+                            },
+                        );
+                        let mut snapshot = ChildSnapshot::of(child, seq, session, copy.live());
+                        if !matching {
+                            snapshot.context_breakdown = None;
+                        }
+                        Some(snapshot)
+                    }
                     Err(error) => {
                         tracing::warn!(%child, %error, "skipping a finished child that cannot be read");
                         None
@@ -281,15 +294,13 @@ impl From<Result<Option<SessionUpdate>, Lagged>> for Read {
     }
 }
 
-// review-decision: catch-up replays a child's committed lines and the Provider Pause that is still
-// on, not its other earlier live updates — a pause can last minutes, and a Subagent that starts
-// during one publishes it before the Server joins its feed. Other Live Changes emitted before its
-// ChildStarted reaches the Server (its first Mode, an early Error) are not replayed, and a child
-// joined mid-turn shows its first streamed turn only once that turn commits; a child's failure also
-// arrives as ChildEnded{Failed}. The Transcript reads child.live().error(), which a reattach fills
-// in, so an early error before a reattach is an accepted narrow gap. Reconsider if the Transcript
-// must show an early error before a reattach, when the P3 Client shows a child's turn as it
-// streams, or when a Client shows another part of a child's live state.
+// review-decision: catch-up sends a child’s committed lines, then the active Provider Pause
+// and latest Context Breakdown captured at that sequence. Either can arrive before the
+// Server joins the feed. If the child has already finished, ChildEnded carries its final
+// breakdown. Other early Live Changes, including the first Mode and an early Error, are
+// still omitted. A Client joining mid-turn sees the turn when it commits. ChildEnded
+// reports failure, and reattaching restores the error for the Transcript. Reconsider if
+// a Client needs earlier errors, mid-turn text or another live field before reattaching.
 /// What a running or finished child has logged so far, and its feed if it is still running (its
 /// log is read only when it has no feed, so it has finished);
 /// `None` when it can be neither followed nor read, which the Client recovers from by attaching

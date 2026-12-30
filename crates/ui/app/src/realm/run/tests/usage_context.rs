@@ -318,6 +318,26 @@ fn usage_context_follows_a_visible_tool_as_new_entries_move_it() {
 }
 
 #[test]
+fn usage_context_selects_a_child_with_three_keys_in_one_frame() {
+    let mut h = UiHarness::new();
+    let root = Session::default();
+    let id = h.root(root.clone());
+    let mut child = viewport_child_labeled(&root, "review", None, "Reviewer".into());
+    report(&mut child, "openai/reviewer", 100);
+    h.child(id, child);
+    open(&mut h, "/context");
+    h.key(Key::Enter);
+    h.key(Key::Down);
+    h.key(Key::Enter);
+    let frame = h.frame();
+    assert!(
+        frame.contains("▸ Reviewer") && frame.contains("openai/reviewer"),
+        "{frame}"
+    );
+    assert!(!frame.contains("✓ main"), "{frame}");
+}
+
+#[test]
 fn usage_context_can_inspect_a_child_without_moving_usage_away_from_main() {
     let mut h = UiHarness::new();
     let root = Session::default();

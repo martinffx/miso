@@ -250,8 +250,14 @@ impl Replicas {
                 delegation,
             } => {
                 self.seen.insert(*session_id);
-                let listed = self.children.iter().any(|child| child.id == *session_id);
-                if !listed {
+                let newly_listed = if let Some(child) = self
+                    .children
+                    .iter_mut()
+                    .find(|child| child.id == *session_id)
+                {
+                    child.delegation = delegation.clone();
+                    false
+                } else {
                     // Its feed follows with a `Created` line that fills in the whole Session.
                     self.children.push(Child {
                         id: *session_id,
@@ -259,8 +265,9 @@ impl Replicas {
                         replica: Replica::new(0, Session::default()),
                         outcome: None,
                     });
-                }
-                self.unfinished.insert(*session_id) || !listed
+                    true
+                };
+                self.unfinished.insert(*session_id) || newly_listed
             }
             LiveChange::ChildEnded {
                 session_id,
@@ -274,7 +281,11 @@ impl Replicas {
                     .iter_mut()
                     .find(|child| child.id == *session_id)
                 {
+                    // A late join can replay a later Assignment before this end arrives.
                     if let Some(details) = context_breakdown
+                        && child.replica.session().delegation().is_some_and(|d| {
+                            d.assignment_number() == child.delegation.assignment_number()
+                        })
                         && child.replica.session().live().context_breakdown().is_none()
                     {
                         let mut session = child.replica.session().clone();
