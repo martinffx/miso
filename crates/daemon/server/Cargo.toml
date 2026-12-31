@@ -18,6 +18,7 @@ miso-provider-http = { path = "../../provider/http" }
 miso-session = { path = "../../agent/session" }
 miso-tools = { path = "../../agent/tools" }
 semver = { version = "1", features = ["serde"] }
+serde_json = "1.0"
 thiserror = "2.0"
 tokio = { version = "1.44", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"

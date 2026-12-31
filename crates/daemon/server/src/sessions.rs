@@ -40,6 +40,9 @@ use miso_session::{SessionStore, SessionStoreError};
 use miso_session::{Startup, StartupError, resolve_startup};
 use miso_tools::ShellSandbox;
 
+mod resume;
+use resume::Markers;
+
 /// Why a root could not be opened, or Sessions could not be listed. The server maps each to its
 /// wire error.
 #[derive(Debug, thiserror::Error)]
@@ -108,12 +111,19 @@ struct Inner {
     store_root: PathBuf,
     user: UserPaths,
     roots: Arc<Roots>,
+    /// None for one `miso -p` run, whose work no Daemon takes up.
+    markers: Option<Markers>,
 }
 
 impl SessionRegistry {
     pub(crate) fn new(serving: Serving, host: Host, store_root: PathBuf, user: UserPaths) -> Self {
+        let markers = match serving {
+            Serving::Daemon => Some(Markers::beside(&store_root)),
+            Serving::OneRun => None,
+        };
         Self(Arc::new(Inner {
             serving,
+            markers,
             host: Arc::new(host),
             store_root,
             user,
@@ -396,6 +406,10 @@ impl SessionRegistry {
                 }
             },
         };
+        // Before the loop is spawned, so work that starts always has its marker.
+        if let Some(markers) = &self.0.markers {
+            markers.write(id, root.context.origin.clone()).await;
+        }
         // Live, with the opener's seat counted, before the loop makes its first check.
         let seat = pending.live(live.clone());
         let roots = self.0.roots.clone();
@@ -410,7 +424,7 @@ impl SessionRegistry {
             })),
         );
         let handle = root.spawn(command_rx);
-        tokio::spawn(watch_root(roots, live, handle));
+        tokio::spawn(watch_root(roots, self.0.markers.clone(), live, handle));
         Ok(seat)
     }
 }
@@ -792,19 +806,27 @@ async fn wait(mut done: watch::Receiver<()>) {
 /// is done.
 async fn watch_root(
     roots: Arc<Roots>,
+    markers: Option<Markers>,
     root: Arc<LiveRoot>,
     handle: JoinHandle<Result<(), AgentError>>,
 ) {
-    report(handle.await);
+    let ran_to_end = report(handle.await);
+    // A loop that failed leaves its marker, as a crash does. Removed before the release, so an
+    // open waiting for the slot cannot have its new marker deleted.
+    if ran_to_end && let Some(markers) = markers {
+        markers.remove(root.id).await;
+    }
     roots.release(&root);
 }
 
-fn report(result: Result<Result<(), AgentError>, tokio::task::JoinError>) {
+/// Logs how a root's loop ended; true when it ran to its end.
+fn report(result: Result<Result<(), AgentError>, tokio::task::JoinError>) -> bool {
     match result {
-        Ok(Ok(())) => {}
+        Ok(Ok(())) => return true,
         Ok(Err(error)) => tracing::error!(%error, "a root's agent loop failed"),
         Err(error) => tracing::error!(%error, "a root's agent task did not finish"),
     }
+    false
 }
 
 /// A task that did not finish: a panic is raised again here, a cancellation is an error.
@@ -820,6 +842,8 @@ fn joined<T>(result: Result<T, tokio::task::JoinError>) -> Result<T, OpenError> 
 #[cfg(test)]
 mod reload_tests;
 #[cfg(test)]
+mod resume_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
@@ -830,7 +854,7 @@ mod stored_model_fallback_tests {
     use std::collections::BTreeMap;
 
     #[derive(Clone)]
-    struct LogWriter(Arc<Mutex<Vec<u8>>>);
+    pub(super) struct LogWriter(Arc<Mutex<Vec<u8>>>);
 
     impl std::io::Write for LogWriter {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -842,7 +866,7 @@ mod stored_model_fallback_tests {
         }
     }
 
-    fn capture_warnings() -> (
+    pub(super) fn capture_warnings() -> (
         LogWriter,
         tracing::subscriber::DefaultGuard,
         tracing::Dispatch,
@@ -860,7 +884,7 @@ mod stored_model_fallback_tests {
         (logs, guard, second)
     }
 
-    fn output(logs: &LogWriter) -> String {
+    pub(super) fn output(logs: &LogWriter) -> String {
         String::from_utf8(logs.0.lock().unwrap().clone()).unwrap()
     }
 
