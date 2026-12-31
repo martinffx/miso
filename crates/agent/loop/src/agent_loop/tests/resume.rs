@@ -469,7 +469,8 @@ async fn a_subagent_start_that_never_ran_keeps_its_call_id() {
         .session_until(|session| statuses(session).get(1) == Some(&ToolItemStatus::Completed))
         .await;
     let child = second.child_started(1).await;
-    let child = second.child_until(child, |_| true).await;
+    // Read from its log: it may have ended already, and its Feed with it.
+    let child = second.record(child).await;
     assert_eq!(child.delegation().unwrap().spawn_tool_call_id, "subagent-1");
 }
 
