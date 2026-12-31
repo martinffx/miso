@@ -1,5 +1,8 @@
 use super::*;
-use miso_core::types::{ApprovalNote, BuildContext, PlanDecision};
+use miso_core::types::{
+    ApprovalNote, BuildContext, InterruptCause, PlanDecision, apply_certain_decider,
+};
+use miso_ui_store::agent::ItemState;
 use miso_ui_store::test_support::ask_plan_review;
 
 fn approve(context: BuildContext) -> PlanDecision {
@@ -82,4 +85,31 @@ fn accepting_a_replacement_review_clears_the_notice_of_the_one_it_replaced() {
     rig.answer(accepted_without_outcome());
     rig.observe();
     assert_eq!(reason(&rig), None);
+}
+
+#[test]
+fn a_failure_for_a_replaced_request_leaves_the_new_review_open_and_clean() {
+    let mut rig = Rig::new();
+    rig.publish(|s| {
+        ask_plan_review(s, "/tmp/plan.md", "# A");
+    });
+    let key = rig.agent.borrow().shown_plan_review().unwrap().0;
+    rig.agent
+        .borrow_mut()
+        .decide_plan(key, approve(BuildContext::Clear));
+    rig.sent.try_recv().unwrap();
+    // Another terminal settles A, and the model asks for B.
+    rig.publish(|s| {
+        apply_certain_decider(s, |s| s.interrupt_assistant_turn(InterruptCause::UserStop));
+        ask_plan_review(s, "/tmp/plan.md", "# B");
+    });
+
+    rig.answer(Reply::Failed {
+        message: "startup failed".into(),
+    });
+    rig.observe();
+
+    assert_eq!(reason(&rig), None);
+    let (_, state) = rig.agent.borrow().shown_plan_review().unwrap();
+    assert_eq!(state, ItemState::Open);
 }

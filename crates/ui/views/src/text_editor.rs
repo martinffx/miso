@@ -255,9 +255,14 @@ impl TextEditor {
         CmdResult::Changed(State::None)
     }
 
+    /// The edit `key` stands for here; `None` for a key that is not editing.
+    pub(crate) fn action(&self, key: &KeyEvent) -> Option<EditAction> {
+        EditAction::resolve(&self.keymap, key)
+    }
+
     /// Applies the edit a key stands for; any other key changes nothing.
     pub(crate) fn on_key(&mut self, key: &KeyEvent) -> CmdResult {
-        match EditAction::resolve(&self.keymap, key) {
+        match self.action(key) {
             Some(action) => self.edit(&action),
             None => CmdResult::NoChange,
         }

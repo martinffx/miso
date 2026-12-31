@@ -431,6 +431,9 @@ fn marks_that_may_be_part_of_the_text_are_drawn_as_typed() {
         "delete *.log and build/*",
         "(*a*) _b_ ~~c~~ __d__",
         "**crates/ui/**",
+        "globs: **/*.ts,**/*.tsx",
+        r#""**/dist","**/build""#,
+        "**/a,**/b,**/c",
     ] {
         assert_eq!(rows(typed, 80), [format!("  {typed}")], "{typed:?}");
     }

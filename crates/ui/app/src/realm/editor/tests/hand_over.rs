@@ -25,7 +25,21 @@ struct Terminal {
     log: Log,
     fail_suspend: bool,
     fail_resume: bool,
-    interrupt_on_suspend: bool,
+    /// Raises the terminal's interrupts as it is given up and taken back.
+    interrupt: bool,
+}
+
+impl Terminal {
+    /// What Ctrl-C and Ctrl-\ send while the terminal is not raw.
+    fn interrupts(&self) {
+        if self.interrupt {
+            // SAFETY: raising a signal has no precondition.
+            unsafe {
+                libc::raise(libc::SIGINT);
+                libc::raise(libc::SIGQUIT);
+            }
+        }
+    }
 }
 
 impl MisoTerminal for Terminal {
@@ -47,14 +61,7 @@ impl MisoTerminal for Terminal {
 
     fn suspend(&mut self) -> io::Result<()> {
         self.log.borrow_mut().push("suspend");
-        if self.interrupt_on_suspend {
-            // What Ctrl-C and Ctrl-\ send while the terminal is no longer raw.
-            // SAFETY: raising a signal has no precondition.
-            unsafe {
-                libc::raise(libc::SIGINT);
-                libc::raise(libc::SIGQUIT);
-            }
-        }
+        self.interrupts();
         match self.fail_suspend {
             true => Err(io::Error::other("no suspend")),
             false => Ok(()),
@@ -63,6 +70,7 @@ impl MisoTerminal for Terminal {
 
     fn resume(&mut self) -> io::Result<()> {
         self.log.borrow_mut().push("resume");
+        self.interrupts();
         match self.fail_resume {
             true => Err(io::Error::other("no resume")),
             false => Ok(()),
@@ -310,7 +318,7 @@ fn interrupted_suspend_child() {
         libc::signal(libc::SIGQUIT, libc::SIG_DFL);
     }
     let mut rig = Rig::new();
-    rig.terminal.interrupt_on_suspend = true;
+    rig.terminal.interrupt = true;
 
     rig.hand_over(ok).unwrap();
 

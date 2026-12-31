@@ -196,7 +196,14 @@ fn exit_status_child() {
     );
     // The shell's code for a program it cannot run: 126 or 127, by shell.
     let missing = run(&mut editor(&[("EDITOR", "/nonexistent/ed")])).unwrap_err();
-    assert!(missing.starts_with("ed exited with code 12"), "{missing}");
+    assert!(
+        missing.starts_with("could not start ed (code 12"),
+        "{missing}"
+    );
+    assert_eq!(
+        run(&mut editor(&[("EDITOR", "no-such-editor-miso")])),
+        Err("could not start no-such-editor-miso (code 127): check $VISUAL and $EDITOR".into())
+    );
 }
 
 #[test]

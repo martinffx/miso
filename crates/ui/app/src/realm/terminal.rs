@@ -1,5 +1,7 @@
 use std::cell::Cell;
-use std::io::{self, Write};
+use std::fs::File;
+use std::io::{self, IsTerminal, Write};
+use std::os::fd::{AsFd, AsRawFd};
 use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
 
 mod screen_backend;
@@ -70,8 +72,32 @@ impl Tty {
         held: &PROCESS_MODES,
         enable_raw: terminal::enable_raw_mode,
         disable_raw: terminal::disable_raw_mode,
-        discard_input: super::editor::discard_input,
+        discard_input,
     };
+}
+
+/// The terminal Miso reads: stdin, or `/dev/tty` when stdin is something else.
+pub(super) fn process_tty() -> io::Result<File> {
+    let stdin = io::stdin();
+    if stdin.is_terminal() {
+        stdin.as_fd().try_clone_to_owned().map(File::from)
+    } else {
+        File::options().read(true).write(true).open("/dev/tty")
+    }
+}
+
+/// Drops what the terminal holds that was typed and not read.
+fn discard_input() {
+    let flushed = process_tty().and_then(|tty| {
+        // SAFETY: the descriptor is open.
+        match unsafe { libc::tcflush(tty.as_raw_fd(), libc::TCIFLUSH) } {
+            0 => Ok(()),
+            _ => Err(io::Error::last_os_error()),
+        }
+    });
+    if let Err(error) = flushed {
+        tracing::warn!(%error, "failed to drop what was typed for the editor");
+    }
 }
 
 pub(crate) trait MisoTerminal {

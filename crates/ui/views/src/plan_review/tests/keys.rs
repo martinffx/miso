@@ -72,14 +72,23 @@ fn three_highlights_revise_and_sends_nothing() {
 #[test]
 fn with_text_typed_a_digit_or_a_paste_on_approve_goes_into_the_text() {
     for row in 0..2 {
-        for digit in ['1', '2', '9'] {
-            let mut rig = Rig::typed_then_on("use x", row);
+        // With no text typed, `1`, `2` and `3` are the choices; every other digit is text.
+        for (text, digit) in [
+            ("use x", '1'),
+            ("use x", '2'),
+            ("use x", '9'),
+            ("use x", '0'),
+            ("use x", '4'),
+            ("", '0'),
+            ("", '4'),
+        ] {
+            let mut rig = Rig::typed_then_on(text, row);
             rig.press(Key::Char(digit));
             assert!(highlighted(&rig.draw()).starts_with("❯ 3."));
             rig.wait();
             assert_eq!(rig.sent(), None);
             rig.press(Key::Enter);
-            assert_eq!(rig.sent(), Some(revise(&format!("use x{digit}"))));
+            assert_eq!(rig.sent(), Some(revise(&format!("{text}{digit}"))));
         }
         let mut rig = Rig::typed_then_on("use x", row);
         rig.paste(" and y");
@@ -87,6 +96,127 @@ fn with_text_typed_a_digit_or_a_paste_on_approve_goes_into_the_text() {
         rig.wait();
         rig.press(Key::Enter);
         assert_eq!(rig.sent(), Some(revise("use x and y")));
+    }
+}
+
+#[test]
+fn three_highlights_revise_before_the_wait_is_over() {
+    let mut rig = Rig::new();
+    rig.draw();
+    rig.press(Key::Char('3'));
+    assert!(highlighted(&rig.draw()).starts_with("❯ 3."));
+    rig.type_text("x");
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), None);
+    rig.wait();
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), Some(revise("x")));
+}
+
+#[test]
+fn typing_on_approve_writes_a_revise() {
+    for row in 0..2 {
+        for waited in [false, true] {
+            let mut rig = Rig::new();
+            rig.draw();
+            if row == 1 {
+                rig.press(Key::Down);
+            }
+            if waited {
+                rig.wait();
+            }
+            rig.type_text("step 2 is wrong");
+            assert_eq!(rig.sent(), None, "{row} {waited}");
+            rig.wait();
+            rig.press(Key::Enter);
+            assert_eq!(
+                rig.sent(),
+                Some(revise("step 2 is wrong")),
+                "{row} {waited}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_end_of_a_message_typed_ahead_lands_in_the_text_and_sends_nothing() {
+    const GAP: Duration = Duration::from_millis(100);
+    for (tail, text) in [
+        ("s good", "s good"),
+        ("fix step 2 too", "fix step 2 too"),
+        ("3 more steps", " more steps"),
+        ("1 more", " more"),
+        (" 1 2 3 done", " 1 2 3 done"),
+    ] {
+        let mut rig = Rig::new();
+        rig.draw();
+        for ch in tail.chars() {
+            advance(&rig.now, GAP);
+            rig.press(Key::Char(ch));
+        }
+        advance(&rig.now, GAP);
+        rig.press(Key::Enter);
+        assert_eq!(rig.sent(), None, "{tail:?}");
+        let screen = rig.draw();
+        assert!(shows(&screen, text.trim()), "{tail:?}: {screen:#?}");
+        rig.wait();
+        rig.press(Key::Enter);
+        assert_eq!(rig.sent(), Some(revise(text)), "{tail:?}");
+    }
+}
+
+#[test]
+fn every_editing_key_on_approve_returns_to_the_text() {
+    for row in 0..2 {
+        for (code, modifiers) in [
+            (Key::Backspace, KeyModifiers::NONE),
+            (Key::Delete, KeyModifiers::NONE),
+            (Key::Left, KeyModifiers::NONE),
+            (Key::Right, KeyModifiers::NONE),
+            (Key::Enter, KeyModifiers::SHIFT),
+            (Key::Char('w'), KeyModifiers::CONTROL),
+            (Key::Char('u'), KeyModifiers::CONTROL),
+            (Key::Char('a'), KeyModifiers::CONTROL),
+        ] {
+            let mut rig = Rig::typed_then_on("use x", row);
+            rig.press_with(code, modifiers);
+            let screen = rig.draw();
+            assert!(highlighted(&screen).starts_with("❯ 3."), "{row} {code:?}");
+            rig.wait();
+            rig.press(Key::Enter);
+            let sent = rig.sent();
+            assert!(
+                matches!(sent, None | Some(PlanDecision::Revise(_))),
+                "{row} {code:?}: {sent:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn emptying_the_text_from_approve_sends_nothing() {
+    for row in 0..2 {
+        let mut rig = Rig::typed_then_on("use x", row);
+        for _ in 0..6 {
+            rig.press(Key::Backspace);
+        }
+        rig.press(Key::Enter);
+        assert_eq!(rig.sent(), None, "{row}");
+        assert!(!shows(&rig.draw(), "use"), "{row}");
+    }
+}
+
+#[test]
+fn keys_that_edit_nothing_leave_the_highlight() {
+    for (code, modifiers) in [
+        (Key::Char('x'), KeyModifiers::CONTROL),
+        (Key::Function(5), KeyModifiers::NONE),
+    ] {
+        let mut rig = Rig::ready();
+        rig.press_with(code, modifiers);
+        assert!(highlighted(&rig.draw()).starts_with("❯ 1."), "{code:?}");
+        rig.press(Key::Enter);
+        assert_eq!(rig.sent(), Some(approve(BuildContext::Keep, "")));
     }
 }
 
@@ -169,7 +299,9 @@ fn keys_before_the_first_draw_do_nothing() {
         code: Key::Esc,
         modifiers: KeyModifiers::NONE,
     }));
+    rig.view.on(&Event::Paste("early".into()));
     assert_eq!(rig.sent(), None);
+    assert!(!shows(&rig.draw(), "early"));
 }
 
 /// A key down since before the review opened: a first repeat after 500 ms, then every 33 ms.
@@ -202,8 +334,8 @@ fn a_held_key_cannot_approve() {
 }
 
 #[test]
-fn an_early_digit_only_restarts_the_wait() {
-    for digit in ['1', '2', '3'] {
+fn an_early_one_or_two_only_restarts_the_wait() {
+    for digit in ['1', '2'] {
         let mut rig = Rig::new();
         rig.draw();
         advance(&rig.now, HELD_KEY_DWELL / 2);
@@ -226,6 +358,11 @@ fn typing_never_waits() {
     rig.press(Key::Down);
     rig.type_text("now");
     assert!(shows(&rig.draw(), "now"));
+
+    let mut rig = Rig::new();
+    rig.draw();
+    rig.type_text("from approve");
+    assert!(shows(&rig.draw(), "from approve"));
 }
 
 /// The wait is on the review as the user sees it, not as its draw began.
@@ -277,14 +414,15 @@ fn losing_the_keys_restarts_the_wait() {
 }
 
 #[test]
-fn a_paste_on_revise_is_text_and_is_ignored_on_approve() {
-    let mut rig = Rig::ready();
-    rig.paste("ignored");
-    rig.press(Key::Char('3'));
-    rig.paste("first\r\nsecond");
-    rig.wait();
-    rig.press(Key::Enter);
-    assert_eq!(rig.sent(), Some(revise("first\nsecond")));
+fn a_paste_is_text_on_every_choice() {
+    for row in 0..3 {
+        let mut rig = Rig::typed_then_on("", row);
+        rig.paste("first\r\nsecond\n");
+        assert_eq!(rig.sent(), None, "{row}");
+        rig.wait();
+        rig.press(Key::Enter);
+        assert_eq!(rig.sent(), Some(revise("first\nsecond")), "{row}");
+    }
 }
 
 #[test]

@@ -156,16 +156,23 @@ impl PlanReviewView {
         self.scroll = 0;
     }
 
+    fn restart_wait(&mut self) {
+        let now = (self.clock)();
+        if let Some(drawn) = &mut self.drawn {
+            drawn.since = now;
+        }
+    }
+
     /// Whether the wait is over; a key that comes sooner starts it again, so a held key or the
     /// end of a message being typed cannot approve.
     fn armed(&mut self) -> bool {
         let now = (self.clock)();
-        let Some(drawn) = &mut self.drawn else {
+        let Some(drawn) = self.drawn else {
             return false;
         };
         let armed = now >= drawn.since + HELD_KEY_DWELL;
         if !armed {
-            drawn.since = now;
+            self.restart_wait();
         }
         armed
     }
@@ -174,13 +181,12 @@ impl PlanReviewView {
     /// Off screen, the wait starts again, so a key still held when the frame grows does nothing.
     fn may_decide(&mut self, choice: Choice) -> bool {
         let armed = self.armed();
-        let now = (self.clock)();
-        let Some(drawn) = &mut self.drawn else {
+        let Some(drawn) = self.drawn else {
             return false;
         };
         let shown = drawn.on_screen[choice as usize];
         if !shown {
-            drawn.since = now;
+            self.restart_wait();
         }
         armed && shown
     }
@@ -190,10 +196,11 @@ impl PlanReviewView {
         !self.editor.text().trim().is_empty()
     }
 
-    /// Edits the text, taking the highlight back to it.
-    fn type_key(&mut self, key: &KeyEvent) {
+    /// Edits the text with an editing key, taking the highlight to it.
+    fn type_key(&mut self, action: &EditAction) {
+        self.armed();
         self.highlight = Choice::Revise;
-        self.editor.on_key(key);
+        self.editor.edit(action);
         self.editor.reset_cursor();
     }
 
@@ -207,17 +214,13 @@ impl PlanReviewView {
     /// Up goes through the rows of the text first. Leaving typed text starts the wait again,
     /// even one already over, so a held Up and an Enter cannot approve.
     fn up(&mut self) {
+        self.armed();
         let typing = self.highlight == Choice::Revise;
         if typing && self.move_in_text(Direction::Up) {
             return;
         }
         if typing && self.typed() {
-            let now = (self.clock)();
-            if let Some(drawn) = &mut self.drawn {
-                drawn.since = now;
-            }
-        } else {
-            self.armed();
+            self.restart_wait();
         }
         self.highlight = self.highlight.up();
     }
@@ -259,18 +262,22 @@ impl PlanReviewView {
         self.scroll = self.scroll.saturating_add_signed(rows);
     }
 
-    fn on_key(&mut self, key: &KeyEvent) {
-        let Some(review) = self.sync() else {
-            return;
-        };
-        // A key that arrives before the review is drawn was meant for something else.
-        if self.drawn.is_none_or(|drawn| drawn.review.0 != review.0) {
-            return;
-        }
+    /// The review a key or a paste acts on: the one on screen.
+    fn drawn_review(&mut self) -> Option<(ReviewKey, ItemState)> {
+        let review = self.sync()?;
+        // Input that arrives before the review is drawn was meant for something else.
+        let drawn = self.drawn.filter(|drawn| drawn.review.0 == review.0)?;
         // Sent, or reopened after a failure: the next draw starts a new wait.
-        if self.drawn.is_some_and(|drawn| drawn.review != review) {
+        if drawn.review != review {
             self.drawn = None;
         }
+        Some(review)
+    }
+
+    fn on_key(&mut self, key: &KeyEvent) {
+        let Some(review) = self.drawn_review() else {
+            return;
+        };
         let address = review.0;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let plain = key.modifiers.is_empty();
@@ -286,24 +293,28 @@ impl PlanReviewView {
             Key::PageUp => self.scroll_by(-page),
             Key::PageDown => self.scroll_by(page),
             Key::Up if plain => self.up(),
-            Key::Down if plain && typing => {
-                self.move_in_text(Direction::Down);
-            }
             Key::Down if plain => {
                 self.armed();
-                self.highlight = self.highlight.down();
+                if typing {
+                    self.move_in_text(Direction::Down);
+                } else {
+                    self.highlight = self.highlight.down();
+                }
             }
             Key::BackTab if plain || shift => self.approve_with_note(address),
             Key::Tab if shift => self.approve_with_note(address),
             Key::Enter if plain => self.enter(address),
-            Key::Char(_) if (plain || shift) && !typing && self.typed() => self.type_key(key),
-            Key::Char(digit @ '0'..='9') if plain && !typing => self.digit(address, digit),
-            _ if typing => self.type_key(key),
-            Key::Home => self.scroll = 0,
-            Key::End => self.scroll = usize::MAX,
-            _ => {
-                self.armed();
+            Key::Char(digit @ '1'..='3') if plain && !typing && !self.typed() => {
+                self.digit(address, digit);
             }
+            Key::Home if !typing => self.scroll = 0,
+            Key::End if !typing => self.scroll = usize::MAX,
+            _ => match self.editor.action(key) {
+                Some(action) => self.type_key(&action),
+                None => {
+                    self.armed();
+                }
+            },
         }
     }
 
@@ -333,20 +344,20 @@ impl PlanReviewView {
         }
     }
 
-    /// A digit on an Approve choice, with no text typed: once the wait is over it picks a choice
-    /// and answers with it. Revise is only highlighted, as it needs text.
+    /// `1` or `2` on an Approve choice with no text typed: once the wait is over, picks that
+    /// choice and answers with it. `3` highlights Revise at any time, as that sends nothing.
     fn digit(&mut self, key: ReviewKey, digit: char) {
-        if !self.armed() {
+        let armed = self.armed();
+        if digit == '3' {
+            self.highlight = Choice::Revise;
+            return;
+        }
+        if !armed {
             return;
         }
         let (choice, context) = match digit {
             '1' => (Choice::Approve, BuildContext::Keep),
-            '2' => (Choice::ApproveClear, BuildContext::Clear),
-            '3' => {
-                self.highlight = Choice::Revise;
-                return;
-            }
-            _ => return,
+            _ => (Choice::ApproveClear, BuildContext::Clear),
         };
         self.highlight = choice;
         if self.may_decide(choice) {
@@ -355,16 +366,13 @@ impl PlanReviewView {
     }
 
     fn on_paste(&mut self, text: &str) {
-        if self.sync().is_none() || self.drawn.is_none() {
+        if self.drawn_review().is_none() {
             return;
         }
-        if self.highlight == Choice::Revise || self.typed() {
-            self.highlight = Choice::Revise;
-            self.editor.paste(text);
-            self.editor.reset_cursor();
-        } else {
-            self.armed();
-        }
+        self.armed();
+        self.highlight = Choice::Revise;
+        self.editor.paste(text);
+        self.editor.reset_cursor();
     }
 }
 
