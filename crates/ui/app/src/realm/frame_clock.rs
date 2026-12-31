@@ -172,6 +172,14 @@ impl<S: InputSource> InputSource for Gated<S> {
     }
 }
 
+/// Whether `event` is a key press with a modifier that converting it would drop, which would
+/// make Super+Enter an Enter.
+fn has_dropped_modifier(event: &crossterm::Event) -> bool {
+    use crossterm::KeyModifiers as Modifiers;
+    let dropped = Modifiers::SUPER | Modifiers::HYPER | Modifiers::META;
+    matches!(event, crossterm::Event::Key(key) if key.modifiers.intersects(dropped))
+}
+
 /// Polled without pause: `poll` does the waiting.
 pub(super) struct FrameClock<S> {
     source: S,
@@ -236,6 +244,7 @@ impl<S: InputSource> Poll<NoUserEvent> for FrameClock<S> {
         }
         let wait = self.due.saturating_duration_since(self.source.now());
         match self.source.read(wait) {
+            Ok(Some(event)) if has_dropped_modifier(&event) => Ok(self.tick()),
             Ok(Some(event)) => {
                 // Input ends a rest: what it changes is drawn within one interval.
                 self.active = self.source.now();

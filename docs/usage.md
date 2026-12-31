@@ -72,7 +72,8 @@ with it, then the rest.
 
 Built-ins take no arguments, except `/plan <task>` (`/clear x` is an error and keeps your text). Unknown
 `/something` text is sent to the assistant as an ordinary message. Skills also
-appear in the picker; see [Skills](#skills).
+appear in the picker; see [Skills](#skills). A space after the name of a command or Skill closes the
+picker and keeps the text, so Enter sends what you typed, arguments included.
 
 ### Composer keys
 
@@ -215,7 +216,8 @@ Terminals without the Kitty keyboard protocol cannot report `shift+enter` or
 `ctrl+enter`, so those bindings never fire there; rebind
 `composer.send_queued` to send queued messages from one. Binding
 `composer.newline` to `ctrl+enter` leaves `composer.send_queued` without a key.
-A binding on a printable key wins over typing it.
+A binding on a printable key wins over typing it. Miso ignores a key pressed with Super (Cmd),
+Hyper or Meta, arrows included.
 
 ## The Composer
 
@@ -549,6 +551,8 @@ What works in the editor:
   started in the terminal streams into the open thread. Zed's thread import lists
   without a directory, so a Session saved by a v4 build appears only after it has been
   opened once from its directory.
+- Thread titles are the first prompt. A Session started with Approve and clear context is
+  titled with the plan's first heading, else its file name.
 - Model (every signed-in provider), Mode, Yolo Mode and Auto Approval as config options;
   the last two are on/off toggles. A change made in the terminal updates the editor. A
   model or mode picked in the editor applies to that Session only.
@@ -897,7 +901,8 @@ rest of the Session, never the whole server.
 While the panel is shown it has the keyboard and the Composer is hidden; any open
 picker closes. Your draft is kept and comes back when the panel goes. The panel also
 appears over the `/permissions` page and a child's view. A key the panel does not
-use is ignored, so typing can never answer a prompt by accident. Enter acts only once the command as
+use answers nothing and starts the 300 ms wait below again, so typing or a leader sequence
+such as `<leader>1` cannot answer a prompt by accident. Enter acts only once the command as
 shown (the first 12 lines of a longer one, plus the rules that Always allow
 would store) has been drawn and 300 ms have passed since the last early Enter, digit
 or arrow, so a repeated or held key cannot decide a call you have not seen. Enter
@@ -1391,6 +1396,9 @@ edits of yours, so copy the file first if you want to keep it.
 **The review.** When the model asks for approval, the review takes the whole
 screen: the rendered plan from the top, then **Approve** (preselected), **Approve
 and clear context** and **Revise**.
+
+If you send a message while the model drafts, no review opens yet: the model gets
+your message first, and asks for approval again after it.
 
 | Key | Action |
 | --- | --- |

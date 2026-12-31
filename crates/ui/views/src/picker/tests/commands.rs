@@ -453,8 +453,8 @@ fn a_space_after_plan_over_another_previewed_row_writes_plan_and_closes() {
 }
 
 #[test]
-fn a_space_after_another_name_keeps_the_picker_open() {
-    for typed in ["planner x", "review x", "zzz x"] {
+fn a_space_after_a_name_nothing_has_keeps_the_picker_open() {
+    for typed in ["planner x", "zzz x", "start a"] {
         let mut fixture = fixture();
         fixture.opens_after("/");
 
@@ -462,5 +462,28 @@ fn a_space_after_another_name_keeps_the_picker_open() {
 
         assert!(fixture.is_open(), "{typed}");
         assert_eq!(fixture.draft(), format!("/{typed}"));
+    }
+}
+
+/// The arguments would match the Skill's own hint or description, and Enter in the picker would
+/// write the row over them.
+#[test]
+fn a_space_after_a_command_or_skill_closes_the_picker_and_keeps_the_arguments() {
+    for typed in [
+        "review <path>",
+        "review code",
+        "skill:review code",
+        "skill:help me",
+        "clear x",
+        "model ",
+    ] {
+        let mut fixture = fixture();
+        fixture.opens_after("/");
+
+        types(&mut fixture, typed);
+
+        assert!(!fixture.is_open(), "{typed}");
+        assert_eq!(fixture.draft(), format!("/{typed}"));
+        assert!(fixture.sent.try_recv().is_err(), "nothing is sent");
     }
 }

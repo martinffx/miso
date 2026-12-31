@@ -6,7 +6,7 @@ use crate::file_reference::{FileReference, rank_file_references};
 use crate::slash::catalog::command_catalog;
 use crate::slash::{PickerItem, PickerState};
 use crate::submit::send_submission;
-use miso_core::command::registry::{SlashCommandId, lookup};
+use miso_core::command::registry::{RecognizedSlash, SkillLookup, recognize, skill_named_by};
 use miso_core::definitions::AgentCatalog;
 use miso_core::file_path::is_agent_reference;
 use miso_core::input_limits::input_fits;
@@ -349,13 +349,12 @@ impl Picker {
             picker.preview = Preview::Query;
         }
         self.write(format!("/{query}"));
-        // What follows `/plan` is the task, not a query: the picker goes and the text stays.
-        // `close` would put the earlier draft back over it.
-        if query
-            .split_once(char::is_whitespace)
-            .is_some_and(|(name, _)| {
-                lookup(name).is_some_and(|command| command.id == SlashCommandId::Plan)
-            })
+        // What follows a command or Skill is its arguments, not a query: the picker goes and the
+        // text stays. `close` would put the earlier draft back over it.
+        let typed = format!("/{query}");
+        if query.contains(char::is_whitespace)
+            && (matches!(recognize(&typed), RecognizedSlash::Command(_))
+                || skill_named_by(&typed, &self.skills) != SkillLookup::None)
         {
             self.open = None;
             self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
