@@ -46,7 +46,7 @@ Answers settled during the unattended run, for review. Where one differs from `p
 
 ## F7: a finished `!` command not yet sent
 
-- **Answer:** A `!` command that ended main's turn at a tool step is sent again after a restart. One that finished while the turn was still open goes with the next tool step. One that finished while main was idle, and waits behind another command, waits for the next message.
+- **Answer:** A `!` command that ended main's turn at a tool step is sent again after a restart. One that finished while the turn was still open goes with the next tool step. One that finished while main was idle, and waits behind another command, waits for the next message. It counts no cut-off, as a queued message does not. A command that a restart interrupted is not sent.
 - **Why:** In the first case main's own work had stopped for it. In the last, only the reply to the command is late, and the log cannot tell it from a cancelled answer.
 - **Source:** `feat/restart-continuation`, PR 1 review round 2.
 
@@ -108,7 +108,7 @@ Answers settled during the unattended run, for review. Where one differs from `p
 
 ## F1: a message queued before the first event of a reply
 
-- **Answer:** The reply is placed ahead of every User Turn its call did not take, as it already is for Delegated Results.
+- **Answer:** The reply is placed ahead of every User Turn its call did not take, as it already is for Delegated Results. A result behind a message that still loads waits for it, and one call takes both.
 - **Why:** Recovery read such a message as answered and never sent it again, and the model read an answer to one message as an answer to both.
 - **Source:** `feat/restart-continuation`, PR 1 review round 2.
 
@@ -171,5 +171,5 @@ Answers settled during the unattended run, for review. Where one differs from `p
 
 - **Answer:** On a signal or a Client's `shutdown`, the Daemon first closes every Session Log: queued commits are written (at most 1 s) and a later commit never returns. It then kills the process groups, sends each `claude` a SIGTERM and exits with its runtime still running and its Clients still connected. `miso -p` does the same only when its ordered stop runs out of time. This replaces T9's "end the runtime with a short grace before the sweep". It supersedes F5: a new Daemon waits for the lock for that write limit plus one second, still from one shared constant.
 - **Why:** Ending the runtime cancels tasks while a loop may still be polled. A cancelled tool was logged as failed, a dropped answer as a provider failure (so the turn never continued), and a loading message as withdrawn. In a stress run of the two shell stop tests they failed in 9 of 400 runs before and 0 of 2587 after. A new test compares the log before and after the stop; it fails without the gate. `claude` needs the signal because its closed pipes do not stop it: on 2.1.358, against a fake model, it took 47 s of a 47 s answer without one and ended in 0.1 s with one. It is a SIGTERM and not the group sweep's SIGKILL, which can lose a login it has just refreshed.
-- **Accepted limit:** The stop does not wait for `claude`, so one that ignores the SIGTERM is not killed. A `kill -9` or SIGQUIT of Miso sends no signal, so `claude` finishes the answer it is writing. No tool runs again, since Miso runs them.
+- **Accepted limit:** The stop does not wait for `claude`, so one that ignores the SIGTERM is not killed. A `kill -9` or SIGQUIT of Miso sends no signal, so `claude` finishes the answer it is writing. No tool runs again, since Miso runs them. The stop runs no clean-up, so a Sandboxed call's private temp dir, the temporary file of a `write` or `edit` in progress, and a login refreshed but not yet saved are left as a crash leaves them.
 - **Source:** `feat/restart-continuation`, PR 1 gate after review round 2.

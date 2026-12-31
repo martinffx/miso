@@ -102,9 +102,9 @@ fn continue_in_a_worktree_returns_that_worktrees_latest_session_never_the_others
     let (_, target_a) =
         LiveSession::validate_startup(&store_a, StartupSessionMode::Continue).unwrap();
 
-    assert_eq!(target_b.session, StartupSession::Stored(in_b.id()));
+    assert!(matches!(target_b.session, StartupSession::Stored { id, .. } if id == in_b.id()));
     assert_eq!(got_origin_b, origin_b);
-    assert_eq!(target_a.session, StartupSession::Stored(in_a.id()));
+    assert!(matches!(target_a.session, StartupSession::Stored { id, .. } if id == in_a.id()));
 }
 
 #[test]
@@ -146,7 +146,7 @@ fn resume_by_id_from_another_directory_returns_the_stored_origin() {
         LiveSession::validate_startup(&store_b, StartupSessionMode::Resume(record.id())).unwrap();
 
     assert_eq!(origin, origin_a);
-    assert_eq!(target.session, StartupSession::Stored(record.id()));
+    assert!(matches!(target.session, StartupSession::Stored { id, .. } if id == record.id()));
 }
 
 #[test]

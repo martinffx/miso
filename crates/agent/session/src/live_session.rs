@@ -161,20 +161,23 @@ impl From<LogError> for LiveSessionError {
     }
 }
 
-/// What a startup resolved to, read from the record once: the Session to open, the Model ID
-/// the Session was last saved with and whether opening it sets work going.
+/// What a startup resolved to, read from the record once: the Session to open and the Model ID
+/// it was last saved with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartupTarget {
     /// `None` for a new Session or a record saved before Model IDs were stored.
     pub model: Option<ModelId>,
     pub session: StartupSession,
-    pub continues: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupSession {
     New,
-    Stored(Uuid),
+    /// `continues`: whether opening it sets work going.
+    Stored {
+        id: Uuid,
+        continues: bool,
+    },
 }
 
 impl LiveSession {
@@ -193,7 +196,6 @@ impl LiveSession {
                     StartupTarget {
                         model: None,
                         session: StartupSession::New,
-                        continues: false,
                     },
                 ));
             }
@@ -209,9 +211,10 @@ impl LiveSession {
             record.origin.clone(),
             StartupTarget {
                 model: stored_model(&record.session).cloned(),
-                session: StartupSession::Stored(record.id()),
-                // A root's Subagents are not reopened with it.
-                continues: record.session.would_continue([]),
+                session: StartupSession::Stored {
+                    id: record.id(),
+                    continues: record.session.would_continue(),
+                },
             },
         ))
     }
@@ -234,7 +237,7 @@ impl LiveSession {
     pub fn start(store: SessionStore, session: StartupSession) -> Result<Self, LiveSessionError> {
         match session {
             StartupSession::New => Ok(Self::with_log(store, None, Session::default())),
-            StartupSession::Stored(session_id) => start_stored(store, session_id),
+            StartupSession::Stored { id, .. } => start_stored(store, id),
         }
     }
 
