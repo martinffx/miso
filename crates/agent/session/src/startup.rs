@@ -66,8 +66,11 @@ impl Startup {
     /// The stored Session, when opening it would set its work going.
     pub fn continuing(&self) -> Option<Uuid> {
         match self.target.session {
-            StartupSession::Stored(id) if self.target.continues => Some(id),
-            StartupSession::Stored(_) | StartupSession::New => None,
+            StartupSession::Stored {
+                id,
+                continues: true,
+            } => Some(id),
+            StartupSession::Stored { .. } | StartupSession::New => None,
         }
     }
 
@@ -102,7 +105,7 @@ pub fn resolve_startup(
     let context = ProjectContext::resolve(origin, env, user, limits, providers, launch_directory)?;
     let target_label = match target.session {
         StartupSession::New => "new".to_string(),
-        StartupSession::Stored(id) => id.to_string(),
+        StartupSession::Stored { id, .. } => id.to_string(),
     };
     tracing::info!(
         session = %target_label,

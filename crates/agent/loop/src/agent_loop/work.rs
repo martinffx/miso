@@ -18,7 +18,8 @@ use miso_core::tool::context::ToolProgress;
 use miso_core::tool::{ToolError, ToolResult};
 use miso_core::types::event::{LiveDelta, SessionDraft};
 use miso_core::types::{
-    InterruptCause, ItemId, LiveChange, Session, ToolItemStatus, ToolKind, TurnId, UserTurnStatus,
+    InterruptCause, ItemId, LiveChange, ResultDeliveryState, Session, ToolItemStatus, ToolKind,
+    Turn, TurnId, UserTurn, UserTurnStatus,
 };
 use miso_session::LiveSession;
 use miso_tools::{Scheduler, SchedulerEvent, ToolInvocation, ToolRegistry};
@@ -233,29 +234,31 @@ impl Work {
             && (session.has_assistant_continuation_ready() || !self.user_shells.is_running())
     }
 
-    /// Whether a message waits for one written before it that still loads, so that one call sends
-    /// both, in order.
+    /// Whether a message or a Delegated Result waits for a message written before it that still
+    /// loads, so that one call sends both, in order.
     fn holds_for_a_load(&self, session: &Session) -> bool {
-        let loads = |turn_id| {
-            self.materialization
-                .iter()
-                .any(|coordinator| coordinator.turn_id() == turn_id && coordinator.is_loading())
+        let loads = |user: &UserTurn| {
+            user.status() == UserTurnStatus::Materializing
+                && self.materialization.iter().any(|coordinator| {
+                    coordinator.turn_id() == user.id() && coordinator.is_loading()
+                })
         };
         !session.has_active_assistant_turn()
             && session
                 .turns()
                 .iter()
-                .filter_map(|turn| turn.as_user())
-                .skip_while(|user| {
-                    user.status() != UserTurnStatus::Materializing || !loads(user.id())
-                })
-                .any(|user| {
-                    matches!(
+                .skip_while(|turn| !turn.as_user().is_some_and(loads))
+                .any(|turn| match &**turn {
+                    Turn::User(user) => matches!(
                         user.status(),
                         UserTurnStatus::Ready
                             | UserTurnStatus::Submitting
                             | UserTurnStatus::Recorded
-                    )
+                    ),
+                    Turn::DelegatedResult(result) => {
+                        result.attribution().delivery != ResultDeliveryState::Accepted
+                    }
+                    Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => false,
                 })
     }
 

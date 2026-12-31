@@ -9,7 +9,7 @@ type Stream = mpsc::UnboundedSender<ProviderEvent>;
 
 const PATIENCE: Duration = Duration::from_secs(3);
 
-/// A root loop whose provider calls and one `commit` tool the test drives by hand.
+/// A root loop whose provider calls, `commit` tool and `read` tool the test drives by hand.
 struct Main {
     _dir: tempfile::TempDir,
     store: SessionStore,
@@ -20,6 +20,7 @@ struct Main {
     follower: Follower,
     entered: Arc<tokio::sync::Notify>,
     release: Arc<tokio::sync::Notify>,
+    read: Arc<HoldTool>,
     run: tokio::task::JoinHandle<Result<Session, miso_core::protocol::AgentError>>,
 }
 
@@ -69,6 +70,8 @@ impl Main {
                 release: release.clone(),
             }))
             .unwrap();
+        let read = Arc::new(HoldTool::new("read"));
+        registry.register(read.clone()).unwrap();
         let (calls, prompts) = mpsc::unbounded_channel();
         let (commands, input) = root_channel(root);
         let run = tokio::spawn(run_agent_loop(LoopConfig {
@@ -89,6 +92,7 @@ impl Main {
             follower,
             entered,
             release,
+            read,
             run,
         }
     }
@@ -136,6 +140,14 @@ impl Main {
         tokio::time::timeout(PATIENCE, self.entered.notified())
             .await
             .expect("the tool runs");
+    }
+
+    /// Says `text`, whose file reference then loads until `read` is released.
+    async fn loading(&mut self, text: &str) {
+        self.say(text);
+        tokio::time::timeout(PATIENCE, self.read.entered.notified())
+            .await
+            .expect("the file is being read");
     }
 
     async fn until(&mut self, pred: impl FnMut(&Session) -> bool) -> Session {
@@ -463,5 +475,75 @@ async fn a_restart_between_the_cut_and_the_reply_keeps_the_result_for_the_next_p
             .is_some_and(|turn| turn.status() == TurnStatus::Finalized)
     })
     .await;
+    main.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_result_behind_a_loading_message_waits_and_one_call_takes_both() {
+    let mut main = Main::new();
+    main.loading("look at @slow.txt").await;
+    main.finish(completed("child answer")).await;
+    main.no_call().await;
+
+    main.read.release.notify_one();
+    let (prompt, _stream) = main.call().await;
+    assert!(said(&prompt, "look at") < said(&prompt, "child answer"));
+    main.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_result_behind_a_load_that_fails_is_sent_alone_and_leaves_nothing_to_continue() {
+    let mut main = Main::new();
+    // The traversal fails the load once the other file has been read.
+    main.loading("look at @slow.txt and @../outside").await;
+    main.finish(completed("child answer")).await;
+    main.read.release.notify_one();
+    let (prompt, stream) = main.call().await;
+    assert!(carries(&prompt, "child answer"));
+    assert!(!carries(&prompt, "look at"));
+    reply(&stream, "noted");
+    main.until(|session| answered(session) && !session.has_submitting_child_results())
+        .await;
+
+    let mut main = main.restart().await;
+    assert!(!main.follower.session().would_continue());
+    main.no_call().await;
+    main.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_result_that_ends_a_turn_while_a_message_loads_waits_for_it() {
+    let mut main = Main::new();
+    main.working().await;
+    main.loading("look at @slow.txt").await;
+    main.finish(completed("child answer")).await;
+    main.release.notify_one();
+    main.until(answered).await;
+    main.no_call().await;
+
+    main.read.release.notify_one();
+    let (prompt, _stream) = main.call().await;
+    assert!(said(&prompt, "look at") < said(&prompt, "child answer"));
+    main.shut_down().await;
+}
+
+#[tokio::test]
+async fn a_cancel_during_a_load_leaves_the_result_behind_it_waiting() {
+    let mut main = Main::new();
+    main.loading("look at @slow.txt").await;
+    main.finish(completed("child answer")).await;
+    let session = main.follower.session();
+    main.commands.send(cancel_latest(&session)).unwrap();
+    // The stop waits for the read to end.
+    main.read.release.notify_one();
+    let session = main
+        .until(|session| !session.pending_restorations().is_empty())
+        .await;
+    assert!(session.has_pending_child_results());
+    main.no_call().await;
+
+    main.say("go on");
+    let (prompt, _stream) = main.call().await;
+    assert!(carries(&prompt, "child answer"));
     main.shut_down().await;
 }

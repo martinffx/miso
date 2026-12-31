@@ -184,13 +184,14 @@ impl Session {
             events.extend(self.finished_stop(&sends));
             return Decided::new((), events);
         };
-        // Not part of `unanswered_sends`: a finished stop would read them as accepted.
-        sends.extend(self.untaken_commands());
         let open = self.open_assistant_turn();
         let fresh = self.is_unanswered_first_assignment();
         // A parked turn waits for the user, so recovering it again is not another cut-off.
         let continues = (open.is_some() && !self.is_parked()) || !sends.is_empty() || fresh;
         let cut_offs = cut_offs.saturating_add(u32::from(continues));
+        // Queued as a Ready message is, so sending them is no cut-off. Not part of
+        // `unanswered_sends`: a finished stop would read them as accepted.
+        sends.extend(self.untaken_commands());
         if continues && cut_offs >= MAX_CUT_OFFS {
             events.extend(self.end_unanswered(&sends, Continuation::GivenUp));
         } else {
@@ -261,10 +262,10 @@ impl Session {
     }
 
     /// Whether opening this Session would set work going: a cut-off or parked turn, or work to
-    /// wake it for.
-    pub fn would_continue<'a>(&self, children: impl IntoIterator<Item = &'a Session>) -> bool {
+    /// wake it for. Its Subagents do not count: opening a root does not continue them.
+    pub fn would_continue(&self) -> bool {
         !self.continuation.holds()
-            && (self.has_active_assistant_turn() || self.has_work_to_wake(children))
+            && (self.has_active_assistant_turn() || self.has_work_to_wake([]))
     }
 
     /// Whether this is a Subagent whose first Assignment no Assistant Turn has answered. Unlike
@@ -320,24 +321,32 @@ impl Session {
             .collect()
     }
 
-    /// The `!` commands that ended a turn at a tool step, so that the next call would carry
-    /// them, and that no call has taken.
+    /// The `!` commands that ran to their end after a turn ended at a tool step, so that the
+    /// next call would carry them, and that no call has taken.
     fn untaken_commands(&self) -> Vec<&Turn> {
-        let steered = self.turns.iter().rposition(|turn| {
-            turn.as_assistant()
-                .is_some_and(|turn| turn.interrupt_cause() == Some(InterruptCause::Steering))
-        });
-        let Some(steered) = steered else {
+        let steered = self
+            .turns
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, turn)| Some((index, turn.as_assistant()?)))
+            .filter(|(_, turn)| turn.interrupt_cause() == Some(InterruptCause::Steering));
+        let Some((index, _)) = steered else {
             return Vec::new();
         };
-        let later = self.turns.iter().skip(steered + 1);
-        if later.clone().any(|turn| turn.as_assistant().is_some()) {
-            return Vec::new();
-        }
-        later
+        self.turns
+            .iter()
+            .skip(index + 1)
             .filter(|turn| {
-                turn.as_user()
-                    .is_some_and(|user| user.status == UserTurnStatus::Recorded)
+                turn.as_user().is_some_and(|user| {
+                    user.status == UserTurnStatus::Recorded
+                        && user.shell_item().is_some_and(|tool| {
+                            matches!(
+                                tool.status(),
+                                ToolItemStatus::Completed | ToolItemStatus::Failed
+                            )
+                        })
+                })
             })
             .map(|turn| &**turn)
             .collect()

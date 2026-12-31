@@ -1,6 +1,6 @@
 //! Finishing a stop the user asked for, and which Sessions have work to wake.
 
-use super::continuation::{FIFTH, FRESH, Run, child_of, cut_offs, deliveries};
+use super::continuation::{FIFTH, FRESH, Run, child_of, deliveries};
 use super::*;
 
 #[test]
@@ -290,17 +290,17 @@ fn only_a_session_whose_work_would_continue_says_so() {
     parked.await_tools();
     for run in [&mut cut_off, &mut queued, &mut parked] {
         run.restart();
-        assert!(run.live.would_continue([]));
+        assert!(run.live.would_continue());
         for held in [Continuation::Stopped, Continuation::GivenUp] {
             run.set(held);
-            assert!(!run.live.would_continue([]));
+            assert!(!run.live.would_continue());
         }
     }
 
     let mut idle = Run::new(Session::new());
     idle.answering();
     idle.finalize();
-    assert!(!idle.live.would_continue([]));
+    assert!(!idle.live.would_continue());
 }
 
 #[test]
@@ -343,9 +343,25 @@ fn a_command_that_ended_a_turn_is_sent_again_when_no_call_took_it() {
         let (status, continuation) = if stopped {
             (UserTurnStatus::Recorded, Continuation::Stopped)
         } else {
-            (UserTurnStatus::Ready, cut_offs(1))
+            (UserTurnStatus::Ready, FRESH)
         };
         assert_eq!(run.user_status(command), status);
         assert_eq!(run.live.continuation(), continuation);
     }
+}
+
+#[test]
+fn a_command_cut_off_after_a_turn_ended_is_not_sent() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    run.asked();
+    run.await_tools();
+    run.step(|s| Ok::<_, ()>(s.interrupt_assistant_turn(InterruptCause::Steering)));
+    run.step(|s| Ok::<_, ()>(s.begin_user_shell_call("make")));
+    run.restart();
+
+    run.recover();
+
+    assert!(!run.wakes());
+    assert!(run.recover().is_empty());
 }
