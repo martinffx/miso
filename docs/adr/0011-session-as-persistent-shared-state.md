@@ -67,7 +67,7 @@ Consequences that change:
 
 Design: [Restart Continuation](../specs/2026-12-30-restart-continuation/design.md). How a cut-off turn recovers is in [ADR-0015](0015-agent-daemon-and-client-protocol.md).
 
-- A call that recovery would not rerun now waits until its start is saved, and does not run if that cannot be written. `read` and `skill` do not wait, because they are run again.
+- A call that recovery would not rerun now waits until its start is saved, and does not run if that cannot be written. `read` and `skill` do not wait, because they are run again. A `!` command does not wait either: it is logged as Running when typed and is never run again.
 - The user's stop (a Cancel, or `/clear` on a root no other Client holds) is written at once, ahead of the request's batch, and before any tool is ended. A crash while a Cancel drains therefore does not continue the work.
 - Loading a Session still runs nothing. It logs what it decided, and a root's loop then sends the reopened calls through the Execution Gate.
 - The Session Log gains the `Continuation` and `Mode` fields and the `interrupted_by_restart` tool result. A build that predates them cannot open a log that holds one. Logs without them load unchanged and no format bump is made.

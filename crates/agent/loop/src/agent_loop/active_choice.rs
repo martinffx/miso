@@ -160,6 +160,17 @@ impl<P> ActiveChoice<P> {
         Change::Applied
     }
 
+    /// The Mode a reload of `modes` and `state` switches to, if it changes the Mode. The config
+    /// may be newer than the reload's Modes; the reload that brings the Mode is queued behind it.
+    pub(super) fn reloaded_mode<'a>(
+        &self,
+        modes: &PromptModeRegistry,
+        state: &'a ConfigState,
+    ) -> Option<&'a str> {
+        let saved = &state.saved.mode;
+        (self.mode.id() != saved && modes.get(saved).is_some()).then_some(saved)
+    }
+
     /// Applies the reloaded Mode registry and saved Model, Mode and reasoning effort to the
     /// choice. `changed` are the providers whose definition changed. A Model for the caller to
     /// switch when it can is returned for another provider, or for this one when its definition
@@ -172,11 +183,10 @@ impl<P> ActiveChoice<P> {
         live: &mut LiveSession,
     ) -> Option<ModelId> {
         self.stale |= changed.contains(&self.settings.model.provider());
+        let mode = self.reloaded_mode(&modes, state);
         self.modes = modes;
-        // The config may be newer than this reload's Modes; the reload that brings the Mode is
-        // queued behind it.
-        if self.mode.id() != state.saved.mode && self.modes.get(&state.saved.mode).is_some() {
-            let _ = self.set_mode(&state.saved.mode, live);
+        if let Some(mode) = mode {
+            let _ = self.set_mode(mode, live);
         }
         let effort = state.effective_reasoning_effort();
         if self.settings.reasoning_effort != effort {

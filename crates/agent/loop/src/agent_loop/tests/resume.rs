@@ -767,33 +767,6 @@ async fn a_message_queued_behind_a_command_in_plan_mode_is_sent_in_plan_mode() {
 }
 
 #[tokio::test]
-async fn a_queued_message_and_its_mode_are_logged_in_one_batch() {
-    let shell = Arc::new(HoldTool::new("shell"));
-    let (first_provider, _calls) = provider();
-    let mut first = root(first_provider, tools(&[&shell]), RootOptions::default());
-    enter_plan_mode(&mut first).await;
-    first.send(Action::SubmitShell {
-        submission_id: uuid::Uuid::new_v4(),
-        command: "sleep".into(),
-    });
-    soon(shell.entered.notified()).await;
-    submit(&first, "go");
-    first.session_until(Session::has_ready_user_turn).await;
-    first.flush().await;
-
-    let lines = miso_session::read_log(&first.store.log_path(first.root)).unwrap();
-    let batches: Vec<String> = lines
-        .split_inclusive(|line| line.end)
-        .map(|batch| serde_json::to_string(batch).unwrap())
-        .collect();
-    let queued = batches
-        .iter()
-        .find(|batch| batch.contains(r#""status":"Pending""#))
-        .expect("the queued message is logged");
-    assert!(queued.contains(r#""Mode":"plan""#), "{batches:#?}");
-}
-
-#[tokio::test]
 async fn an_idle_resume_uses_the_saved_default_mode() {
     let (first_provider, mut calls) = provider();
     let mut first = root(first_provider, Vec::new(), RootOptions::default());

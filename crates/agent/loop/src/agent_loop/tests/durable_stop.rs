@@ -512,6 +512,11 @@ async fn a_plan_exit_saves_the_stop_while_the_turn_ends_and_lifts_it_after() {
             Continuation::Stopped,
             "{exit:?}"
         );
+        assert_eq!(
+            stored(&planning.harness, root).logged_mode(),
+            Some("plan"),
+            "{exit:?}"
+        );
         planning.probe.release.notify_one();
         planning
             .harness

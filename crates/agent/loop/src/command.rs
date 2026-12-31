@@ -40,10 +40,14 @@ pub enum Command {
     /// read. It carries no Client reply: the delivering side learns what became of it from the
     /// coordinator, not from this loop.
     Deliver(Message),
-    /// Persist state and shut the agent down gracefully. The work is not stopped: a later run
-    /// may continue it.
+    /// Ends the loop when the Server inside `miso -p` stops, once the Session is saved. An open
+    /// turn, one waiting for the user included, ends Interrupted (`Restart`) and does not
+    /// continue. A message the model has not begun to answer stays queued for the next open. No
+    /// stop is logged.
     Shutdown,
-    /// As `Shutdown`, for a root the user cleared and no Client holds: its work is stopped.
+    /// As `Shutdown`, for a root the user cleared and no Client holds, but a stop of its work is
+    /// logged first, so none of it continues, a message queued behind it included. With no work
+    /// to stop, none is logged, and a queued message is sent at the next open.
     Clear,
     /// A terminal follow owns the strong reference until it disconnects.
     PlanReviews(std::sync::Weak<()>),

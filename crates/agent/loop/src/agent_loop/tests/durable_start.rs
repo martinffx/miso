@@ -107,28 +107,6 @@ async fn read_and_skill_start_without_waiting_for_the_log_writer() {
 }
 
 #[tokio::test]
-async fn a_user_shell_call_waits_for_the_log_writer() {
-    let mut rig = Rig::seeded();
-    let tool = Arc::new(HoldTool::new("shell"));
-    let mut registry = ToolRegistry::default();
-    registry
-        .register_all(vec![tool.clone() as Arc<dyn Tool>])
-        .unwrap();
-    rig.work.submit_shell(&registry, &mut rig.live, "true");
-    let started = rig.next_started().await;
-    let pause = rig.live.writer_faults_for_test().pause();
-
-    let mut reduce = std::pin::pin!(rig.work.reduce(&mut rig.live, started));
-    assert!(futures::poll!(&mut reduce).is_pending());
-    settle_tasks().await;
-    assert!(!ran(&tool));
-
-    drop(pause);
-    reduce.await.unwrap();
-    tool.entered.notified().await;
-}
-
-#[tokio::test]
 async fn a_call_does_not_run_when_the_log_never_opened() {
     let mut rig = Rig::new();
     // A directory where the log belongs, so that opening it fails.
@@ -148,6 +126,27 @@ async fn a_call_does_not_run_when_the_log_never_opened() {
         rig.live.session().tool_item_status(id),
         Some(ToolItemStatus::Failed)
     );
+}
+
+#[tokio::test]
+async fn a_user_shell_call_runs_when_the_log_cannot_be_saved() {
+    let mut rig = Rig::new();
+    // A directory where the log belongs, so that opening it fails.
+    let log = rig.live.store().log_path(rig.live.session().id());
+    assert!(log.starts_with(rig.state.path()));
+    std::fs::create_dir_all(log).unwrap();
+    let tool = Arc::new(HoldTool::new("shell"));
+    let mut registry = ToolRegistry::default();
+    registry
+        .register_all(vec![tool.clone() as Arc<dyn Tool>])
+        .unwrap();
+    rig.work.submit_shell(&registry, &mut rig.live, "true");
+    let started = rig.next_started().await;
+
+    rig.work.reduce(&mut rig.live, started).await.unwrap();
+    settle_tasks().await;
+
+    assert!(ran(&tool));
 }
 
 /// Hands the test each call's prompt and the sender that drives its stream.
@@ -228,7 +227,8 @@ async fn a_failed_write_fails_the_call_without_running_it_and_the_loop_goes_on()
     assert!(
         prompt.turns().iter().any(|turn| matches!(turn,
             PromptTurn::ToolOutput { output, .. }
-                if output.contains("earlier write to the session log failed"))),
+                if output.contains("earlier write to the session log failed")
+                    && output.contains("opened again"))),
         "{:?}",
         prompt.turns()
     );
