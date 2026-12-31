@@ -434,3 +434,20 @@ async fn yolo_runs_a_readable_in_workspace_command_without_an_approval_request()
     assert_eq!(result.status(), ToolStatus::Completed);
     assert!(root.path().join("made").exists());
 }
+
+#[tokio::test]
+async fn a_shell_spawn_waits_for_another_spawn_to_finish() {
+    let runtime = tokio::runtime::Handle::current();
+    let other_spawn = spawn_lock();
+    let (spawned, done) = std::sync::mpsc::channel();
+    let shell = std::thread::spawn(move || {
+        let _runtime = runtime.enter();
+        let process = spawn_shell(Command::new("/usr/bin/true"), std::path::Path::new("/"));
+        spawned.send(process.is_ok()).unwrap();
+    });
+
+    assert!(done.recv_timeout(Duration::from_millis(200)).is_err());
+    drop(other_spawn);
+    assert_eq!(done.recv_timeout(Duration::from_secs(10)), Ok(true));
+    shell.join().unwrap();
+}

@@ -520,6 +520,16 @@ async fn wait_for_child_bounded(
     }
 }
 
+/// Held while a child that may outlive a moment is spawned. macOS has no `pipe2`, so std marks a
+/// new child's pipes close-on-exec only after making them. A child forked in between keeps them
+/// open for as long as it lives, and the Shell Call they belong to never sees its output end.
+pub(crate) fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
+    static SPAWN: Mutex<()> = Mutex::new(());
+    SPAWN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Wires the cwd, the pipes and the process group around the command `Run::command` built.
 fn spawn_shell(mut process: Command, workspace_root: &std::path::Path) -> io::Result<ShellProcess> {
     process
@@ -527,6 +537,7 @@ fn spawn_shell(mut process: Command, workspace_root: &std::path::Path) -> io::Re
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    let _alone = spawn_lock();
     // A session of its own has no terminal, so nothing it runs can write to or wait on the user's.
     CommandWrap::from(process)
         .wrap(ProcessSession)

@@ -2,6 +2,7 @@
 
 use super::HeldSlot;
 use super::process_group::GroupGuard;
+use crate::tools::shell::spawn_lock;
 use miso_core::mcp_permissions::ServerName;
 use miso_core::project::ClientEnv;
 use process_wrap::tokio::{CommandWrap, KillOnDrop, ProcessSession};
@@ -85,9 +86,11 @@ pub(super) fn spawn(
     let mut wrapped = CommandWrap::from(process);
     // A session of its own has no terminal, so nothing it runs can write to or wait on the user's.
     wrapped.wrap(ProcessSession).wrap(KillOnDrop);
-    let (transport, stderr) = TokioChildProcess::builder(wrapped)
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let builder = TokioChildProcess::builder(wrapped).stderr(Stdio::piped());
+    // A server lives for the Session: forked while a Shell Call makes its pipes, it would keep them.
+    let alone = spawn_lock();
+    let (transport, stderr) = builder.spawn()?;
+    drop(alone);
     // The guard comes first, so every way out from here kills the group. If it is refused, the
     // transport is dropped and `rmcp` cleans up the leader too.
     let group = GroupGuard::new(
