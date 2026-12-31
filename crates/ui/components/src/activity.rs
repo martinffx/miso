@@ -83,9 +83,9 @@ impl ActivityProps {
     }
 
     /// These props saying that Miso gave the turn up.
-    pub fn with_given_up(mut self) -> Self {
+    pub fn with_given_up(mut self, given_up: bool) -> Self {
         // An error or a notice wins, and only an interrupted turn can have been given up.
-        self.given_up = self.turn == TurnSummary::Interrupted;
+        self.given_up = given_up && self.turn == TurnSummary::Interrupted;
         self
     }
 
@@ -408,7 +408,7 @@ mod tests {
 
     #[test]
     fn a_given_up_turn_says_why_it_stopped() {
-        let given_up = props(TurnSummary::Interrupted).with_given_up();
+        let given_up = props(TurnSummary::Interrupted).with_given_up(true);
         assert_eq!(
             row(given_up.clone()),
             "Stopped after 5 restarts without progress."
@@ -422,7 +422,7 @@ mod tests {
             TurnSummary::Notice("done".into()),
             TurnSummary::Streaming,
         ] {
-            assert!(props(turn.clone()).with_given_up().same(&props(turn)));
+            assert!(props(turn.clone()).with_given_up(true).same(&props(turn)));
         }
     }
 

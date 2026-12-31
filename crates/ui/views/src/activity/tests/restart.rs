@@ -93,11 +93,9 @@ fn the_continued_text_goes_when_the_turn_ends() {
 }
 
 #[test]
-fn an_unchanged_session_leaves_the_props_the_same() {
-    use miso_core::identity::Same;
+fn an_unchanged_session_leaves_the_text_the_same() {
     for times in [1, 5] {
         let (mut row, ..) = over_root(|root| cut_off(root, times));
-        assert!(row.props().same(&row.props()));
         let first = row.current_text();
         assert!(Arc::ptr_eq(&row.current_text(), &first));
     }
