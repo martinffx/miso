@@ -147,8 +147,8 @@ impl Owner {
 
     /// The connection dropped: connects again, once, and resumes the Session on it. The changes of
     /// an option in flight are failed, for their replies are lost. A prompt stays open: the new
-    /// Daemon continues its turn, and it ends with it, unless the Snapshot has no item of it. Nothing is
-    /// sent again.
+    /// Daemon continues its turn, and it ends with it, unless the Snapshot has no item of it or the
+    /// root it loaded will not answer it (`RootLoop`). This Client sends nothing again.
     pub(super) async fn reconnect(&mut self) -> Result<(), Stop> {
         let lost = Failure::Lost.to_string();
         self.fail_changes(&lost);
@@ -169,8 +169,7 @@ impl Owner {
         self.outbox =
             write_daemon(sending).map_err(|error| Failure::Reconnect(error.to_string()))?;
         // The Daemon may have only dropped the connection, and then the same loop runs on. That
-        // cannot be told here, so `LoadedAgain` infers nothing a live loop would contradict while
-        // it has a reply open.
+        // cannot be told here, so `LoadedAgain` ends nothing while a reply is open or being sent.
         self.resnapshot(*seated.snapshot, RootLoop::LoadedAgain)?;
         self.follow.prompts().unreached(&lost);
         Ok(())
