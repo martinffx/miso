@@ -19,7 +19,7 @@ miso-session = { path = "../../agent/session" }
 miso-tools = { path = "../../agent/tools" }
 semver = { version = "1", features = ["serde"] }
 thiserror = "2.0"
-tokio = { version = "1.44", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.44", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1.15", features = ["v4", "serde"] }
@@ -34,7 +34,7 @@ miso-provider-claude = { path = "../../provider/claude", features = ["test-suppo
 miso-provider-http = { path = "../../provider/http", features = ["test-support"] }
 miso-session = { path = "../../agent/session", features = ["test-support"] }
 miso-tools = { path = "../../agent/tools", features = ["test-support"] }
-tokio = { version = "1.44", features = ["process", "test-util"] }
+tokio = { version = "1.44", features = ["test-util"] }
 toml = "1.2"
 wiremock = "0.6"
 

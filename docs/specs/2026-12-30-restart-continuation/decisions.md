@@ -258,3 +258,11 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Answer:** The Session Log round-trip test holds only `Stopped`. The scan of the listed Subagents for an open one stays written out twice in `continuation.rs`. The three spawn blocks in `coordinate` stay separate. The wait for a Subagent's approval stays written out in the tests. The Session tests of a Subagent whose log holds no Mode, and of one whose root was stopped, stay.
 - **Why:** The round trip pins no spelling, and a loop test reloads a stored `NoMode`. A helper for two uses saves no lines. `TaskEnd::ended` already holds what the spawn blocks share, and no test drives a panicking Subagent, so a slip there would go unseen. The wait is one statement. No other test fails if the Mode-less Subagent stops settling Interrupted in recovery, or if a stopped root's Subagent sends its accepted message again.
 - **Source:** `feat/restart-continuation-subagents`, PR 2 follow-up pass
+
+## T12: what the login shell gets, and direnv in bash
+
+- **Answer:** The shell starts with only `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `TMPDIR` and `XDG_RUNTIME_DIR` of the Daemon's variables. The interactive attempt gets 3 of the 5 seconds, so one that hangs leaves time for the plain login shell. The end of the data is marked, because a background process of a startup file can hold the pipe open.
+- **Why:** The Daemon's own environment is that of whichever Client started it, and may belong to another project.
+- **Checked by hand (macOS, temporary homes):** zsh loads direnv and mise, and bash loads mise. bash does not load direnv, which runs from `PROMPT_COMMAND`, and `-c` never runs that.
+- **Accepted limits:** In bash, a Session woken with no Client misses direnv's variables. `SSH_AUTH_SOCK` is there only if a startup file sets it. fish was not installed, so the script is untested there.
+- **Source:** `feat/restart-continuation-wake`, T12

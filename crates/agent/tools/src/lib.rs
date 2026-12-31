@@ -14,8 +14,8 @@ pub use auto_approval::{
     Ruling,
 };
 pub use mcp::{
-    BinaryKind, CallFailure, CallResult, ListedTool, McpConnection, McpContent, McpFailure,
-    ProcessSlot, stop_all_process_groups, without_library_logs,
+    BinaryKind, CallFailure, CallResult, GroupGuard, ListedTool, McpConnection, McpContent,
+    McpFailure, ProcessSlot, stop_all_process_groups, without_library_logs,
 };
 pub use tool::{
     Scheduler, SchedulerEvent, SharedAdmission, SkillTool, ToolInvocation, ToolRegistry,

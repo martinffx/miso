@@ -1,0 +1,11 @@
+#!/bin/sh
+# A fake login shell for the tests of `login_env`. A checked-in file, never written by a test, so a
+# start cannot fail with ETXTBSY. It does what `$HOME/behaviour` says, with its own arguments.
+
+# Runs the script Miso passed, which is the last argument.
+run() {
+  for script; do :; done
+  eval "$script"
+}
+
+. "$HOME/behaviour"

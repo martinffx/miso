@@ -10,8 +10,7 @@ mod http;
 mod process_group;
 mod stdio;
 
-pub(crate) use process_group::GroupGuard;
-pub use process_group::stop_all_process_groups;
+pub use process_group::{GroupGuard, stop_all_process_groups};
 
 use miso_core::config::{ResolvedMcpServer, ResolvedTransport};
 use miso_core::project::ClientEnv;
