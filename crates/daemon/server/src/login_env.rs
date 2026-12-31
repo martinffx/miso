@@ -20,8 +20,10 @@ use tokio::time::{Instant, timeout_at};
 
 /// For both attempts together.
 const LIMIT: Duration = Duration::from_secs(5);
-/// The shell's descriptor for the variables. A single digit, so that every shell can name it.
-const PIPE_FD: i32 = 9;
+/// The shell's descriptor for the variables. The script names it by path, since `sh` takes only one
+/// digit after `>&`. macOS's bash closes 3 to 19 when it starts as an interactive login shell, and
+/// startup files use the low ones themselves (`exec 9>lock`).
+const PIPE_FD: i32 = 23;
 /// Far more than an environment can be when it is passed to a program.
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 /// What the shell gets of the Daemon's environment. The rest came from whichever Client started
@@ -97,7 +99,8 @@ async fn login_env_within(
 }
 
 /// The script for sh, bash, zsh and fish. The extra NUL at the end marks the environment as
-/// complete: a background process of a startup file can hold the pipe open for good.
+/// complete: a background process of a startup file can hold the pipe open for good. `test -p` stops
+/// the script when a startup file has opened a file there, so the variables never reach a disk.
 fn script(launch_directory: &Path) -> OsString {
     let mut script = b"cd '".to_vec();
     for &byte in launch_directory.as_os_str().as_bytes() {
@@ -109,8 +112,11 @@ fn script(launch_directory: &Path) -> OsString {
         }
     }
     script.extend_from_slice(
-        format!("' && /usr/bin/env -0 >&{PIPE_FD} && command printf '\\000' >&{PIPE_FD}")
-            .as_bytes(),
+        format!(
+            "' && test -p /dev/fd/{PIPE_FD} && /usr/bin/env -0 >/dev/fd/{PIPE_FD} \
+             && command printf '\\000' >/dev/fd/{PIPE_FD}"
+        )
+        .as_bytes(),
     );
     OsString::from_vec(script)
 }
