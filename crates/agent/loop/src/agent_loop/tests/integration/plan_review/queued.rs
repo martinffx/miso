@@ -1,5 +1,6 @@
 //! Messages the user sent while the model drafted: they reach the model before a review opens.
 use super::*;
+use crate::agent_loop::HoldTool;
 use miso_core::config::ToolLimits;
 use miso_core::projection::PromptProjection;
 use miso_core::provider::trait_def::Provider;
@@ -101,6 +102,7 @@ struct Drafting {
     commands: RootCommands,
     calls: mpsc::UnboundedReceiver<Call>,
     release: Arc<Notify>,
+    shell: Arc<HoldTool>,
     handle: tokio::task::JoinHandle<Result<Session, miso_core::protocol::AgentError>>,
 }
 
@@ -144,6 +146,8 @@ impl Drafting {
             .registry
             .lookup("plan", &serde_json::json!({"action": "read"}), "plan");
         registry.register(plan.unwrap()).unwrap();
+        let shell = Arc::new(HoldTool::new("shell"));
+        registry.register(shell.clone()).unwrap();
         config.registry = Arc::new(registry);
         config.wiring.env = miso_core::project::ClientEnv::from_vars([("HOME", dir.path())]);
         config.prompt_modes = mode_registry();
@@ -155,6 +159,7 @@ impl Drafting {
             commands,
             calls,
             release,
+            shell,
             handle,
         };
         rig.submit("plan this");
@@ -331,5 +336,66 @@ async fn a_queued_message_changes_nothing_where_no_review_can_show() {
         sent.contains("supports plan review") && !sent.contains(DEFERRED),
         "{sent}"
     );
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_message_arriving_before_the_response_ends_goes_first() {
+    let (mut rig, call) = Drafting::new(true).await;
+    call.plan(&[r#"{"action":"request_approval"}"#]);
+    wait_for_snapshot(5000, |s| s.pending_plan_review().is_some()).await;
+    rig.submit("also cover errors");
+    wait_for_snapshot(5000, |s| {
+        waiting(s, "also cover errors", UserTurnStatus::Ready)
+    })
+    .await;
+    call.done();
+    let next = rig.call().await;
+    let sent = next.sent();
+    assert!(
+        sent.contains("also cover errors") && sent.contains(DEFERRED),
+        "{sent}"
+    );
+    rig.opens_a_review(next).await;
+    rig.finish().await;
+}
+
+#[tokio::test]
+async fn a_response_that_fails_after_the_request_opens_no_review() {
+    let (mut rig, call) = Drafting::new(true).await;
+    call.plan(&[r#"{"action":"request_approval"}"#]);
+    wait_for_snapshot(5000, |s| s.pending_plan_review().is_some()).await;
+    rig.submit("also cover errors");
+    wait_for_snapshot(5000, |s| {
+        waiting(s, "also cover errors", UserTurnStatus::Ready)
+    })
+    .await;
+    // The stream ends without its `Done`.
+    drop(call);
+    let next = rig.call().await;
+    let sent = next.sent();
+    assert!(
+        sent.contains("also cover errors") && !sent.contains(DEFERRED),
+        "{sent}"
+    );
+    rig.opens_a_review(next).await;
+    rig.finish().await;
+}
+
+/// A running `!` command is no message: there is nothing for the model to read first.
+#[tokio::test]
+async fn a_running_shell_command_does_not_hold_the_review_back() {
+    let (mut rig, call) = Drafting::new(true).await;
+    rig.commands
+        .send(Action::SubmitShell {
+            submission_id: Uuid::new_v4(),
+            command: "make".into(),
+        })
+        .unwrap();
+    rig.shell.entered.notified().await;
+    call.request_approval();
+    wait_for_snapshot(5000, |s| s.plan_review().is_some()).await;
+    rig.no_call().await;
+    rig.shell.release.notify_one();
     rig.finish().await;
 }
