@@ -163,4 +163,10 @@
 - **Decided:** the plan is not presented while the user's messages are pending. A new turn takes them first, and only then can the plan be presented ("you should start a new turn with pending turns before presenting plan").
 - **Why:** after "Approve and clear context" the planning Session answered such a message and the build never saw it (`miso-7ois`).
 - **Unchanged:** a message that arrives after the review has opened.
+- **When:** decided once, as the response that asked for approval ends. A `!` command, running or settled, is not a message.
 - **Source:** the user, 2026-12-31
+
+## Command Picker: a space after a Skill
+
+- **Fixed:** a space after a Skill's name closes the picker and keeps the text, as after `/plan`, so its arguments are never lost (`miso-fr56`). This replaces "Skills and other commands are unchanged" in the T14 entry for Skills only.
+- **Source:** the user asked for the fix, 2026-12-31

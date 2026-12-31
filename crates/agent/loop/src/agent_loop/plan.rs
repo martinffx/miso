@@ -74,7 +74,7 @@ fn handle<P>(
     let action = if choice.mode().id() == "plan" && live.session().pending_plan_review().is_some() {
         Err(ToolError::failure(
             "review_pending",
-            "A plan review is already waiting. Wait for the decision.",
+            "This response already asked for approval, so this call did nothing.",
         ))
     } else {
         action
