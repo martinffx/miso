@@ -1,5 +1,5 @@
-//! A Subagent's Live Session: starting one, and settling the children a root left unfinished when
-//! it resumes.
+//! A Subagent's Live Session: starting one, and recovering the children a root left unfinished
+//! when it resumes.
 
 use super::requests::Known;
 use super::{LiveSession, LiveSessionError, amend_log, close_log, created_event, lock};
@@ -94,16 +94,17 @@ impl LiveSession {
     }
 }
 
-/// Settles each unsettled child of the root `draft` (Interrupted, its open turns settled first),
-/// lists every child in the draft's live state, imports its result and settles each Delegated
-/// Message still sending. Returns, per child settled here, the events for that child's own log,
+/// Recovers each unsettled child of the root `draft`, leaving its Assignment open unless it cannot
+/// be continued, lists every child in the draft's live state, imports each settled result and
+/// settles each Delegated Message still sending. A root that may answer an imported result selects
+/// it for its next call. Returns, per child recovered here, the events for that child's own log,
 /// which the caller writes before the draft's import events.
 pub(super) fn recover_children_in(
     store: &SessionStore,
     draft: &mut SessionDraft,
 ) -> Result<Vec<(Uuid, Vec<SessionEvent>)>, LiveSessionError> {
     let mut records = store.children(draft.session().id())?;
-    let mut settled = Vec::new();
+    let mut recoveries = Vec::new();
     for record in &mut records {
         if record
             .session
@@ -113,35 +114,40 @@ pub(super) fn recover_children_in(
             let mut child = SessionDraft::new(record.session.clone());
             // The root's own steps, in its order: a User Turn a crash left half sent or half
             // prepared would keep every later Assignment from settling.
-            child.apply_certain_decider(|s| s.recover_submitting_user_turns());
-            child.apply_certain_decider(|s| s.recover_open_tool_response_turns());
-            // A command that was running is Failed and its turn Recorded, so the next message
-            // carries its output and nothing runs it again.
-            child.apply_certain_decider(|s| s.recover_running_user_shell_calls());
+            child.apply_certain_decider(Session::recover_cut_off_work);
             child.apply_certain_decider(|s| s.recover_materializing_user_turns());
-            let incomplete_response = child
-                .session()
-                .assignment_last_assistant_turn()
-                .map(|assistant| assistant.response_text())
-                .unwrap_or_default();
-            child
-                .apply_decider(|s| {
-                    s.settle_delegation(RunOutcome::Interrupted {
-                        incomplete_response,
-                    })
-                })
-                .map_err(|error| SessionStoreError::Validation(error.to_string()))?;
+            if let Some(outcome) = child.session().recovered_outcome(draft.session()) {
+                child.apply_certain_decider(|s| s.end_assignment(outcome));
+            }
             let (recovered, events, _) = child.into_parts();
-            settled.push((recovered.id(), events));
+            if !events.is_empty() {
+                recoveries.push((recovered.id(), events));
+            }
             record.session = recovered;
         }
     }
+    let mut answer = false;
     for record in &records {
         draft.live_mut().put_child(record.session.clone());
-        draft.apply_certain_decider(|s| s.import_child_result(&record.session));
+        let imported = draft.apply_certain_decider(|s| s.import_child_result(&record.session));
+        answer |= imported
+            && record
+                .session
+                .delegation()
+                .and_then(|metadata| metadata.outcome())
+                .is_some_and(RunOutcome::delivers_without_prompt);
+    }
+    // An open turn takes the result itself. Without a logged Mode there is none to answer in.
+    let root = draft.session();
+    if answer
+        && !root.continuation().holds()
+        && !root.has_active_assistant_turn()
+        && root.logged_mode().is_some()
+    {
+        draft.apply_certain_decider(Session::select_child_results);
     }
     settle_sending_messages(store, draft);
-    Ok(settled)
+    Ok(recoveries)
 }
 
 /// Settles each Delegated Message of the root `draft` that a crash left sending: delivered if its
@@ -181,7 +187,7 @@ fn settle_sending_messages(store: &SessionStore, draft: &mut SessionDraft) {
     }
 }
 
-/// Appends each settled child's events to that child's own log, one at a time, and syncs them.
+/// Appends each recovered child's events to that child's own log, one at a time, and syncs them.
 pub(super) fn write_child_settlements(
     store: &SessionStore,
     root_id: Uuid,

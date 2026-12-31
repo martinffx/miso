@@ -1,7 +1,9 @@
-//! Takes up the turn a stop of Miso cut off. Recovery has left it awaiting its tools; the calls
-//! it left open go through the registry, scheduler and gate again, so that nothing runs on an
-//! approval given before the restart.
+//! Takes up the work a stop of Miso cut off. Recovery has left a cut-off turn awaiting its tools;
+//! the calls it left open go through the registry, scheduler and gate again, so that nothing runs
+//! on an approval given before the restart. A root also starts its Subagents whose Assignment is
+//! still open.
 
+use super::root_subagents::launch_context;
 use super::tool_call_assembly::ToolCallAssembly;
 use super::{LoopRole, LoopState, send_error};
 use miso_core::prompt::PromptModeRegistry;
@@ -27,12 +29,48 @@ pub(super) fn opening_mode(
         Some(logged) => format!("Mode '{logged}' no longer exists"),
         None => "An older Miso did not record this Session's Mode".to_owned(),
     };
+    // With only Subagents open, main has nothing of its own to end.
+    if !live.session().has_own_work_to_continue() {
+        return saved;
+    }
     live.change(|draft| draft.apply_certain_decider(Session::abandon_cut_off_work));
     send_error(
         live,
         AgentError::Config(format!("{why}, so the work a restart cut off was ended")),
     );
     saved
+}
+
+/// Runs once, when a root's loop starts: each Subagent whose Assignment is still open is started
+/// on it again, in its own logged Mode. One whose Mode is gone settles Interrupted.
+pub(super) fn continue_subagents<P>(role: &mut LoopRole, live: &LiveSession, state: &LoopState<P>) {
+    let Some(children) = role.root_subagents_mut() else {
+        return;
+    };
+    let session = live.session();
+    let open = session
+        .live()
+        .children()
+        .iter()
+        .map(|(_, child)| child)
+        .filter(|child| child.delegation().is_some_and(|run| !run.is_settled()));
+    for child in open {
+        let context = child
+            .logged_mode()
+            .and_then(|mode| state.choice.mode_named(mode))
+            .map(|mode| {
+                launch_context(
+                    state.choice.settings(),
+                    mode,
+                    &state.env,
+                    state.mcp.registry(),
+                )
+            });
+        // A held root, or one not in its own Mode, keeps these results for the user's message.
+        let results_wait = session.continuation().holds()
+            || session.logged_mode() != Some(state.choice.mode().id());
+        children.resume(child.clone(), context, results_wait);
+    }
 }
 
 /// Runs once, when the loop starts. Without an open turn it does nothing.

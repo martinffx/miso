@@ -85,6 +85,9 @@ pub(super) struct RootSubagents {
     events: mpsc::UnboundedReceiver<ChildEvent>,
     binding: SharedSpawnBinding,
     signal: ChildSignal,
+    /// Whether the results of Subagents started again after a restart wake nothing, until main
+    /// next calls its model.
+    results_wait: bool,
     /// The user's messages to Subagents that main has not yet answered. Boxed to keep `LoopRole`'s
     /// variants close in size.
     sending: Box<Sending>,
@@ -99,6 +102,7 @@ impl RootSubagents {
             events,
             binding: Arc::new(RwLock::new(None)),
             signal: ChildSignal::Idle,
+            results_wait: false,
             sending: Box::default(),
         }
     }
@@ -124,6 +128,19 @@ impl RootSubagents {
     }
     pub(super) fn clear_wake(&mut self) {
         self.signal.clear_wake();
+    }
+    /// Starts `child` again on its open Assignment; with no `context` it cannot be.
+    pub(super) fn resume(
+        &mut self,
+        child: Session,
+        context: Option<LaunchContext>,
+        results_wait: bool,
+    ) {
+        self.results_wait = results_wait;
+        self.owner.handle().resume(child, context);
+    }
+    pub(super) fn call_starts(&mut self) {
+        self.results_wait = false;
     }
     /// Next child event. A closed channel (the coordinator task
     /// exited) never resolves, so it cannot win a `select!` arm forever.
@@ -155,12 +172,7 @@ impl RootSubagents {
         if !launch_context_stale(self.last_launch_generation.as_ref(), &generation) {
             return;
         }
-        let context = LaunchContext {
-            settings: settings.clone(),
-            tools: Arc::new(registry.for_child(prompt_mode.id(), None)),
-            mode: prompt_mode.clone(),
-            instructions: (*env.instruction_set).clone(),
-        };
+        let context = launch_context(settings, prompt_mode, env, registry);
         self.refresh(context, call.tool_call_ids());
         self.last_launch_generation = Some(generation);
     }
@@ -211,6 +223,21 @@ impl RootSubagents {
             .write()
             .unwrap_or_else(|poison| poison.into_inner()) = None;
         self.owner.shutdown().await
+    }
+}
+
+/// What a Subagent resolves its definition against: `settings` in `mode`.
+pub(super) fn launch_context(
+    settings: &CallSettings,
+    mode: &PromptMode,
+    env: &LoopEnv,
+    registry: &ToolRegistry,
+) -> LaunchContext {
+    LaunchContext {
+        settings: settings.clone(),
+        tools: Arc::new(registry.for_child(mode.id(), None)),
+        mode: mode.clone(),
+        instructions: (*env.instruction_set).clone(),
     }
 }
 
@@ -722,7 +749,7 @@ pub(super) fn forward_and_wake(
     if let Some((child, imported)) = finished {
         children.confirm_after_flush(child, imported, live.flush_handle());
     }
-    if wake {
+    if wake && !children.results_wait {
         children.raise_wake();
     }
 }

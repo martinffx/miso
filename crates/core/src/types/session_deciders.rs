@@ -156,11 +156,7 @@ impl Session {
         };
         let start = delegation.start();
         if delegation.delegating_session_id != self.id
-            || self.turns.iter().any(|turn| {
-                matches!(&**turn, Turn::DelegatedResult(result)
-                if result.attribution.child_session_id == child.id
-                    && result.attribution.assignment_number == start.number)
-            })
+            || self.imported_outcome(child.id, start.number).is_some()
         {
             return Decided::new(false, Vec::new());
         }
@@ -187,6 +183,19 @@ impl Session {
             events.push(SessionEvent::UsageAbsorbed { usage: gained });
         }
         Decided::new(true, events)
+    }
+
+    /// The outcome of the Delegated Result this Session holds for one Assignment of Subagent
+    /// `child`.
+    pub(super) fn imported_outcome(&self, child: Uuid, assignment: u32) -> Option<&RunOutcome> {
+        self.turns
+            .iter()
+            .filter_map(|turn| turn.as_delegated_result())
+            .find(|result| {
+                result.attribution.child_session_id == child
+                    && result.attribution.assignment_number == assignment
+            })
+            .map(|result| &result.attribution.outcome)
     }
 
     /// Selects every Pending result for the call that starts now. A result keeps its place,

@@ -160,13 +160,79 @@ impl Session {
         Decided::new((), events)
     }
 
-    /// Whether this recovered Session has work to continue: a turn is open or something is still
-    /// to be sent. It continues in `logged_mode`; idle or held work needs no Mode.
+    /// Whether this recovered Session has work to continue: its own, or a listed Subagent whose
+    /// Assignment is open and whose result will wake it. It continues in `logged_mode`; idle or
+    /// held work needs no Mode.
     pub fn has_work_to_continue(&self) -> bool {
+        self.has_own_work_to_continue()
+            || (!self.continuation.holds()
+                && self
+                    .live
+                    .children()
+                    .iter()
+                    .any(|(_, child)| child.delegation().is_some_and(|run| !run.is_settled())))
+    }
+
+    /// `has_work_to_continue` without the Subagents: a turn is open or something is still to be
+    /// sent.
+    pub fn has_own_work_to_continue(&self) -> bool {
         !self.continuation.holds()
             && (self.has_active_assistant_turn()
                 || self.has_queued_message()
                 || self.has_submitting_child_results())
+    }
+
+    /// How recovery settles this Subagent's open Assignment under `root`; `None` leaves it open,
+    /// to be continued.
+    pub fn recovered_outcome(&self, root: &Session) -> Option<RunOutcome> {
+        let run = self.delegation().filter(|run| !run.is_settled())?;
+        if let Some(held) = root.imported_outcome(self.id, run.assignment_number()) {
+            return Some(held.clone());
+        }
+        let cancelled = root.continuation == Continuation::Stopped
+            || self.continuation == Continuation::Stopped
+            || self
+                .assignment_last_assistant_turn()
+                .is_some_and(|turn| turn.interrupt_cause() == Some(InterruptCause::UserStop));
+        if cancelled {
+            Some(RunOutcome::Cancelled {
+                incomplete_response: self.partial_response(),
+            })
+        } else if self.continuation == Continuation::GivenUp || self.logged_mode().is_none() {
+            // Without a Mode it could be offered tools it was not to have.
+            Some(self.interrupted_outcome())
+        } else {
+            None
+        }
+    }
+
+    /// The outcome of an Assignment that cannot be continued.
+    pub fn interrupted_outcome(&self) -> RunOutcome {
+        RunOutcome::Interrupted {
+            incomplete_response: self.partial_response(),
+        }
+    }
+
+    fn partial_response(&self) -> String {
+        self.assignment_last_assistant_turn()
+            .map(AssistantTurn::response_text)
+            .unwrap_or_default()
+    }
+
+    /// Settles the open Assignment with `outcome`, ending a turn it left open.
+    pub fn end_assignment(&self, outcome: RunOutcome) -> Decided<()> {
+        let cause = match outcome {
+            RunOutcome::Cancelled { .. } => InterruptCause::UserStop,
+            RunOutcome::Completed { .. }
+            | RunOutcome::Failed { .. }
+            | RunOutcome::Interrupted { .. } => InterruptCause::Restart,
+        };
+        let mut events = self.interrupt_assistant_turn(cause).events;
+        // Refused only when it is settled already, which leaves nothing to add.
+        if let Ok(settled) = self.settle_delegation(outcome) {
+            events.extend(settled.events);
+        }
+        Decided::new((), events)
     }
 
     /// Whether a message waits to be sent, one not yet Ready included.
@@ -249,38 +315,61 @@ impl Session {
     }
 
     /// Whether a root, or a Subagent in `children`, has work that nothing but loading it would
-    /// continue. A parked Session waits for the user, and a stopped or given up one for a message.
+    /// continue. A parked Session waits for the user, and a stopped or given up one for a
+    /// message; a given up root's Subagents go on.
     pub fn has_work_to_wake<'a>(&self, children: impl IntoIterator<Item = &'a Session>) -> bool {
-        if self.continuation.holds() {
+        if self.continuation == Continuation::Stopped {
             return false;
         }
+        let held = self.continuation.holds();
         let open = self.has_active_assistant_turn();
-        let own = if open {
-            !self.is_parked()
-        } else {
-            self.has_queued_message()
-                || self.is_unanswered_first_assignment()
-                || !self.unanswered_sends().is_empty()
-                || !self.untaken_commands().is_empty()
-        };
+        let own = !held
+            && if open {
+                !self.is_parked()
+            } else {
+                self.has_queued_message()
+                    || self.is_unanswered_first_assignment()
+                    || !self.unanswered_sends().is_empty()
+                    || !self.untaken_commands().is_empty()
+            };
+        // An open turn takes a result itself, and a held root keeps it for the next message.
+        let answers = !held && !open;
         own || children.into_iter().any(|child| {
             let Some(run) = child.delegation() else {
                 return false;
             };
-            match run.outcome() {
-                None => !child.continuation.holds() && !child.is_parked(),
-                // An open turn takes the result itself.
-                Some(RunOutcome::Cancelled { .. }) => false,
-                Some(_) => !open && self.import_child_result(child).value,
+            if let Some(outcome) = run.outcome() {
+                return answers
+                    && outcome.delivers_without_prompt()
+                    && self.import_child_result(child).value;
+            }
+            if child.logged_mode().is_none() {
+                return false;
+            }
+            match child.recovered_outcome(self) {
+                None => !child.is_parked(),
+                Some(outcome) => {
+                    answers
+                        && outcome.delivers_without_prompt()
+                        && self
+                            .imported_outcome(child.id, run.assignment_number())
+                            .is_none()
+                }
             }
         })
     }
 
-    /// Whether opening this Session would set work going: a cut-off or parked turn, or work to
-    /// wake it for. Its Subagents do not count: opening a root does not continue them.
-    pub fn would_continue(&self) -> bool {
-        !self.continuation.holds()
-            && (self.has_active_assistant_turn() || self.has_work_to_wake([]))
+    /// Whether opening this root would set work going: a cut-off or parked turn, its own or a
+    /// Subagent's in `children`, or work to wake it for.
+    pub fn would_continue<'a>(&self, children: impl IntoIterator<Item = &'a Session>) -> bool {
+        let children: Vec<&Session> = children.into_iter().collect();
+        (!self.continuation.holds() && self.has_active_assistant_turn())
+            || self.has_work_to_wake(children.iter().copied())
+            || children.iter().any(|child| {
+                child.delegation().is_some_and(|run| !run.is_settled())
+                    && child.logged_mode().is_some()
+                    && child.recovered_outcome(self).is_none()
+            })
     }
 
     /// Whether this is a Subagent whose first Assignment no Assistant Turn has answered. Unlike

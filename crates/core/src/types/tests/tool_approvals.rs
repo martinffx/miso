@@ -207,9 +207,9 @@ fn session_saved_with_reviewing_call_recovers_as_cancelled_unanswered() {
         Some(&GateReview::Reviewing)
     );
 
-    assert!(apply_certain_decider(&mut restored, |s| {
-        s.recover_open_tool_response_turns()
-    }));
+    apply_certain_decider(&mut restored, |s| {
+        s.interrupt_assistant_turn(InterruptCause::Restart)
+    });
     let tool = restored.provider_tool_item(id).unwrap();
     assert_eq!(tool.status(), ToolItemStatus::Cancelled);
     assert_eq!(tool.review(), None);

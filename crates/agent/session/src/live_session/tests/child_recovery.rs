@@ -473,5 +473,6 @@ async fn a_resumed_root_lists_its_stored_children_before_its_loop_runs() {
     assert_eq!(listed, vec![child.id()]);
 }
 
+mod continued;
 mod reopen;
 mod user_shell;

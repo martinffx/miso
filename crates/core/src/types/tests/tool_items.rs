@@ -383,7 +383,7 @@ fn cancel_running_tool_items_marks_running_tools_cancelled() {
 }
 
 #[test]
-fn recover_open_tool_response_turns_interrupts_and_cancels_open_tools_only() {
+fn interrupting_for_a_restart_cancels_open_tools_only() {
     let (pending_id, pending_tool) = tool_item(ToolItemStatus::Pending, None);
     let (running_id, running_tool) = tool_item(ToolItemStatus::Running, None);
     let (completed_id, completed_tool) = tool_item(ToolItemStatus::Completed, Some("done"));
@@ -395,9 +395,9 @@ fn recover_open_tool_response_turns_interrupts_and_cancels_open_tools_only() {
         ..Session::default()
     };
 
-    assert!(apply_certain_decider(&mut session, |s| {
-        s.recover_open_tool_response_turns()
-    }));
+    apply_certain_decider(&mut session, |s| {
+        s.interrupt_assistant_turn(InterruptCause::Restart)
+    });
 
     let Turn::Assistant(assistant) = &*session.turns[0] else {
         panic!("expected assistant turn");
@@ -437,9 +437,9 @@ fn recovering_a_yolo_session_interrupts_its_open_shell_calls_instead_of_running_
     };
     apply_decider(&mut session, |s| s.set_yolo(true)).unwrap();
 
-    assert!(apply_certain_decider(&mut session, |s| {
-        s.recover_open_tool_response_turns()
-    }));
+    apply_certain_decider(&mut session, |s| {
+        s.interrupt_assistant_turn(InterruptCause::Restart)
+    });
 
     assert!(session.yolo(), "recovery keeps the Session in yolo");
     assert_eq!(

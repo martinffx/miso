@@ -7,6 +7,7 @@ use miso_core::provider::types::ProviderEvent;
 use miso_core::types::RunOutcome;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
+use std::sync::atomic::AtomicBool;
 
 struct Pending;
 impl Provider for Pending {

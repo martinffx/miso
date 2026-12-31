@@ -112,6 +112,11 @@ impl<P> ActiveChoice<P> {
         &self.mode
     }
 
+    /// Mode `id`, if it still exists.
+    pub(super) fn mode_named(&self, id: &str) -> Option<&PromptMode> {
+        self.modes.get(id)
+    }
+
     /// The provider the next call streams from. A call owns its handle, so a later swap never
     /// reaches a call that is open: the swap only happens while none is.
     pub(super) fn provider(&self) -> Arc<P> {

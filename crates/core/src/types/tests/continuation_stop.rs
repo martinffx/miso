@@ -84,10 +84,11 @@ fn an_unsettled_child_wakes_an_idle_root_unless_it_is_parked_or_stopped() {
     assert!(!root.live.has_work_to_wake([&parked.live]));
     assert!(root.live.has_work_to_wake([&parked.live, &child.live]));
 
-    for stop in [Continuation::Stopped, Continuation::GivenUp] {
-        child.set(stop);
-        assert!(!root.live.has_work_to_wake([&child.live]));
-    }
+    child.set(Continuation::Stopped);
+    assert!(!root.live.has_work_to_wake([&child.live]));
+    // Recovery settles a given up one Interrupted, which main answers.
+    child.set(Continuation::GivenUp);
+    assert!(root.live.has_work_to_wake([&child.live]));
 
     let mut settled = child_of(&root.live);
     apply_decider(&mut settled, |s| {
@@ -290,17 +291,17 @@ fn only_a_session_whose_work_would_continue_says_so() {
     parked.await_tools();
     for run in [&mut cut_off, &mut queued, &mut parked] {
         run.restart();
-        assert!(run.live.would_continue());
+        assert!(run.live.would_continue([]));
         for held in [Continuation::Stopped, Continuation::GivenUp] {
             run.set(held);
-            assert!(!run.live.would_continue());
+            assert!(!run.live.would_continue([]));
         }
     }
 
     let mut idle = Run::new(Session::new());
     idle.answering();
     idle.finalize();
-    assert!(!idle.live.would_continue());
+    assert!(!idle.live.would_continue([]));
 }
 
 #[test]

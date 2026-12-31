@@ -232,9 +232,9 @@ fn imported_results_never_become_active_continuations_or_interruption_targets() 
     apply_certain_decider(&mut parent, |s| {
         s.interrupt_assistant_turn(Default::default())
     });
-    assert!(!apply_certain_decider(&mut parent, |s| {
-        s.recover_open_tool_response_turns()
-    }));
+    apply_certain_decider(&mut parent, |s| {
+        s.interrupt_assistant_turn(InterruptCause::Restart)
+    });
     assert_eq!(parent, before);
 }
 

@@ -366,10 +366,10 @@ pub enum RunOutcome {
 }
 
 impl RunOutcome {
-    /// Whether a Delegated Result with this outcome wakes an idle Delegating Session: completed
-    /// and failed ones do; cancelled and interrupted ones go with the next call that starts.
+    /// Whether a Delegated Result with this outcome wakes an idle Delegating Session. A
+    /// cancelled one goes with the next call that starts: the user ended that work.
     pub fn delivers_without_prompt(&self) -> bool {
-        matches!(self, Self::Completed { .. } | Self::Failed { .. })
+        !matches!(self, Self::Cancelled { .. })
     }
 
     pub fn response(&self) -> &str {
@@ -460,7 +460,7 @@ impl DelegatedResultTurn {
 }
 
 impl Turn {
-    fn as_delegated_result(&self) -> Option<&DelegatedResultTurn> {
+    pub(super) fn as_delegated_result(&self) -> Option<&DelegatedResultTurn> {
         match self {
             Turn::DelegatedResult(result) => Some(result),
             Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {

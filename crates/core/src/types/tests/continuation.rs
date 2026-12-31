@@ -426,8 +426,9 @@ impl Run {
     }
 }
 
+/// A Subagent of `root`, launched in Code Mode.
 pub(super) fn child_of(root: &Session) -> Session {
-    Session::delegated(
+    let mut child = Session::delegated(
         Default::default(),
         DelegationMetadata::new(
             root.id(),
@@ -440,7 +441,9 @@ pub(super) fn child_of(root: &Session) -> Session {
             },
             "Inspection".into(),
         ),
-    )
+    );
+    apply_certain_decider(&mut child, |s| s.record_mode("code"));
+    child
 }
 
 pub(super) fn deliveries(session: &Session) -> Vec<ResultDeliveryState> {

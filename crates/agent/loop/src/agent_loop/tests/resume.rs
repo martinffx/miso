@@ -4,6 +4,9 @@
 
 mod interrupted;
 mod parked;
+// Beside the coordinator it covers, and here for this module's restart fixtures.
+#[path = "../../subagents/resume_tests.rs"]
+mod subagents;
 
 use super::durable_start::PromptProvider;
 use super::*;
@@ -171,15 +174,33 @@ impl Restart {
         tools: Vec<Arc<dyn Tool>>,
         options: RootOptions,
     ) -> LoopHarness {
+        self.start_with_children(provider, Arc::new(inert_provider()), tools, options)
+    }
+
+    fn start_with_children<C: Provider + Send + Sync + 'static>(
+        &self,
+        provider: PromptProvider,
+        child_provider: Arc<C>,
+        tools: Vec<Arc<dyn Tool>>,
+        options: RootOptions,
+    ) -> LoopHarness {
         LoopHarness::root_resumed_with_options(
             self.dir.clone(),
             self.store.clone(),
             self.id,
             provider,
-            Arc::new(inert_provider()),
+            child_provider,
             tools,
             options,
         )
+    }
+
+    /// Rewrites `from` in the log of Subagent `child`, keeping its lines.
+    fn edit_child_log(&self, child: uuid::Uuid, from: &str, to: &str) {
+        let path = self.store.child_log_path(self.id, child);
+        let log = std::fs::read_to_string(&path).unwrap();
+        assert!(log.contains(from), "{log}");
+        std::fs::write(path, log.replace(from, to)).unwrap();
     }
 }
 
@@ -497,6 +518,9 @@ async fn a_result_of_a_subagent_the_restart_interrupted_reaches_the_continued_tu
         .session_until(|session| statuses(session).get(1) == Some(&ToolItemStatus::Completed))
         .await;
     let restart = Restart::of(&first).await;
+    // It cannot be continued, so it settles Interrupted while main's turn goes on.
+    let child = first.store.children(first.root).unwrap()[0].session.id();
+    restart.edit_child_log(child, r#","mode":"code""#, "");
 
     let read = Arc::new(HoldTool::new("read"));
     let (second_provider, mut calls) = provider();
