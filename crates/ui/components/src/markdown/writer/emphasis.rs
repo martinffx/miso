@@ -26,6 +26,8 @@ fn may_be_text(source: &str, range: &Range<usize>) -> bool {
     touches(source[..range.start].chars().next_back())
         || touches(source[range.end..].chars().next())
         || inner.ends_with('/')
+        // Globs joined without a space, as in `**/a,**/b`.
+        || (inner.starts_with('/') && source[range.end..].starts_with('/'))
         || inner.starts_with([',', ';', ':', ')', ']', '}', '"', '\''])
 }
 

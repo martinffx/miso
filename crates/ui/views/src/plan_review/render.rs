@@ -239,7 +239,7 @@ impl PlanReviewView {
         let hint_count = take(&mut left, hint.len());
         let footer_count = take(&mut left, footer.len());
         message_count += take(&mut left, messages.len().saturating_sub(1));
-        // A long text scrolls, so it leaves most of the frame to the plan.
+        // A long text scrolls past a third of the frame, so it cannot push the plan out.
         let more_text = (editor_rows - 1).min(usize::from(area.height / 3));
         choice_count += take(&mut left, more_text);
         let count_row = take(&mut left, 1);

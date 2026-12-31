@@ -6,9 +6,9 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, IsTerminal};
+use std::io;
 use std::ops::ControlFlow;
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -27,7 +27,7 @@ use tuirealm::event::NoUserEvent;
 use tuirealm::listener::EventListenerCfg;
 
 use super::frame_clock::InputGate;
-use super::terminal::MisoTerminal;
+use super::terminal::{MisoTerminal, process_tty};
 
 /// How often the wait looks at the editor, the Daemon's updates and the quit flag.
 const WAIT_STEP: Duration = Duration::from_millis(20);
@@ -122,7 +122,7 @@ impl ExternalEditor {
             show_failure(ui, review.request, reason);
             return Ok(());
         }
-        // Until the terminal is raw again, Ctrl-C and Ctrl-\\ are signals.
+        // Until the terminal is raw again, Ctrl-C and Ctrl-\ are signals.
         let _signals = HeldSignals::hold();
         if let Err(error) = terminal.suspend() {
             self.gate.resume();
@@ -185,30 +185,6 @@ pub(super) struct ShellEditor {
     command: OsString,
     /// The terminal whose settings are put back after the editor.
     tty: fn() -> io::Result<File>,
-}
-
-/// The terminal Miso reads: stdin, or `/dev/tty` when stdin is something else.
-fn process_tty() -> io::Result<File> {
-    let stdin = io::stdin();
-    if stdin.is_terminal() {
-        stdin.as_fd().try_clone_to_owned().map(File::from)
-    } else {
-        File::options().read(true).write(true).open("/dev/tty")
-    }
-}
-
-/// Drops what the terminal holds that was typed and not read.
-pub(super) fn discard_input() {
-    let flushed = process_tty().and_then(|tty| {
-        // SAFETY: the descriptor is open.
-        match unsafe { libc::tcflush(tty.as_raw_fd(), libc::TCIFLUSH) } {
-            0 => Ok(()),
-            _ => Err(io::Error::last_os_error()),
-        }
-    });
-    if let Err(error) = flushed {
-        tracing::warn!(%error, "failed to drop what was typed for the editor");
-    }
 }
 
 impl ShellEditor {
@@ -308,6 +284,10 @@ impl Editor for ShellEditor {
 fn outcome(name: &str, status: ExitStatus) -> Result<(), String> {
     match (status.code(), status.signal()) {
         (Some(0), _) => Ok(()),
+        // The shell's codes for a program it could not find or run.
+        (Some(code @ (126 | 127)), _) => Err(format!(
+            "could not start {name} (code {code}): check $VISUAL and $EDITOR"
+        )),
         (Some(code), _) => Err(format!("{name} exited with code {code}")),
         (None, Some(signal)) => Err(format!("{name} was ended by signal {signal}")),
         (None, None) => Err(format!("{name} failed: {status}")),
