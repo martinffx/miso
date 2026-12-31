@@ -148,3 +148,4 @@
 - **Source:** Coordinator, review round 3
 - **Fixed, `<leader>1` approved:** a key that does nothing in the review restarts the wait, even one already over. Key Sequences work only in the Composer, so the leader did nothing and the `1` approved. Cost: after such a key, Ctrl+Enter included, Enter needs a one-second pause. Source: Resolver, review round 3.
 - **Tracked, older gaps:** Super, Hyper and Meta presses act as plain keys (`miso-50cz`), and a leader sequence can answer the shared prompt panel (`miso-tj8x`).
+- **Tracked, review round 4:** a prompt from an editor, Ready behind a turn that was being sent when the Daemon restarted, gets a false error before its answer (`miso-8ru3`). It was already so behind a typed turn; it now also covers plan and `!` command turns. Accepted here because the hang this round fixed is far likelier.
