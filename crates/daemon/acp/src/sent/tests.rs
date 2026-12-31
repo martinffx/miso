@@ -516,6 +516,38 @@ fn the_title_is_one_line_and_sent_once() {
 }
 
 #[test]
+fn a_clean_context_build_is_titled_by_its_plan_and_echoes_its_text() {
+    let message = miso_core::types::UserMessage {
+        plan: Some(miso_core::types::ApprovedPlan {
+            path: "/plans/draft.md".into(),
+            markdown: "# Cache the listing".into(),
+            note: None,
+        }),
+        ..miso_core::types::UserMessage::new("Implement the approved plan at /plans/draft.md.")
+    };
+    let mut session = Session::default();
+    let turn =
+        miso_core::types::apply_decider(&mut session, |s| s.create_pending_user_turn(message))
+            .unwrap();
+    miso_core::types::apply_decider(&mut session, |s| s.mark_user_turn_ready(turn)).unwrap();
+    miso_core::types::apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
+    miso_core::types::apply_decider(&mut session, |s| s.mark_submitting_user_turns_done(&[turn]))
+        .unwrap();
+
+    let first = shown(Sent::new(root()).compare(&session, &none()));
+
+    assert_eq!(first.title.as_deref(), Some("Cache the listing"));
+    assert!(
+        first
+            .texts
+            .values()
+            .any(|(_, text)| text.contains("Implement the approved plan")),
+        "{:?}",
+        first.texts
+    );
+}
+
+#[test]
 fn a_live_error_is_not_content() {
     let session = Session::default().apply_live(&miso_core::types::LiveChange::Error(Some(
         AgentError::Other("boom".into()),

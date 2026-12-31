@@ -30,6 +30,7 @@ mod rejection;
 mod session_deciders;
 mod settings;
 mod text;
+mod title;
 mod tool_deciders;
 mod tool_item;
 mod tool_lifecycle;
