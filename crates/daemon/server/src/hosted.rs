@@ -4,8 +4,9 @@
 //!
 //! The Daemon's work outlives its Clients; this must leave nothing behind. `Hosted::stop` is that
 //! way out, in an order that matters: roots stop and save while the runtime still runs, ending the
-//! runtime drops, and so kills, any shell command or `claude` a root still held, and the sweep of
-//! MCP servers and shell commands goes last, when no task is left that could start one.
+//! runtime drops, and so ends, any shell command or `claude` a root still held, and the sweep of
+//! MCP servers and shell commands goes last, when no task is left that could start one. When the
+//! wait for the roots runs out, the rest is `cut_off`, as in the Daemon.
 
 use std::io;
 use std::os::unix::net::UnixStream;
@@ -14,7 +15,7 @@ use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
-use super::process::{DROP_GRACE, DaemonInputs, end_runtime_within, registry, serve_connection};
+use super::process::{DaemonInputs, cut_off, end_runtime_within, registry, serve_connection};
 use super::server::Server;
 use super::sessions::{Serving, SessionRegistry};
 
@@ -22,6 +23,9 @@ use super::sessions::{Serving, SessionRegistry};
 pub const SAVE_WAIT: Duration = Duration::from_secs(5);
 /// How long a fast exit does.
 pub const FAST_WAIT: Duration = Duration::from_millis(250);
+/// How long the ended runtime gets to drop its tasks, which kills the processes they hold. Only a
+/// stuck blocking task uses all of it.
+const DROP_GRACE: Duration = Duration::from_secs(1);
 
 /// The Session's last changes are not on the disk: the wait ran out before
 /// it closed, or a root's final save failed.
@@ -75,12 +79,15 @@ impl Hosted {
             let _ = connection.await;
             tokio::time::timeout(wait, registry.stop_roots()).await
         });
+        let Ok(saved) = closed else {
+            // Roots still run, so the rest is a crash.
+            cut_off();
+            runtime.shutdown_background();
+            return Err(NotSaved);
+        };
         end_runtime_within(runtime, DROP_GRACE);
         miso_tools::stop_all_process_groups();
-        match closed {
-            Ok(true) => Ok(()),
-            Ok(false) | Err(_) => Err(NotSaved),
-        }
+        if saved { Ok(()) } else { Err(NotSaved) }
     }
 }
 

@@ -7,6 +7,7 @@
 //! Messages queue without a bound, so serving never waits on a caller that is not polling: a
 //! long wait adds only a heartbeat every 30 s.
 
+use crate::running;
 use crate::tools::{ToolDef, Tools, tool_prefix};
 use crate::wire::{Initialized, Login, Message, ParseError, TurnResult};
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessSession};
@@ -119,6 +120,9 @@ struct Exit {
 pub struct ClaudeProcess {
     /// `None` only once [`Drop`] has handed it to the thread that stops it.
     child: Option<Box<dyn ChildWrapper>>,
+    /// Kept from the start: the child no longer gives it once reaped, which a dropped
+    /// [`Self::next`] can leave it.
+    pid: u32,
     stop_grace: Duration,
     lines: mpsc::UnboundedSender<String>,
     tools: Arc<Tools>,
@@ -196,13 +200,16 @@ impl ClaudeProcess {
             .wrap(KillOnDrop)
             .spawn()
             .map_err(Error::Spawn)?;
-        let (Some(stdin), Some(stdout), Some(stderr)) = (
+        let (Some(stdin), Some(stdout), Some(stderr), Some(pid)) = (
             child.stdin().take(),
             child.stdout().take(),
             child.stderr().take(),
+            child.id(),
         ) else {
-            return Err(Error::Spawn(io::Error::other("missing pipe")));
+            return Err(Error::Spawn(io::Error::other("missing pipe or pid")));
         };
+        // Refused only when this process is exiting; dropping the child then kills it.
+        running::add(pid).map_err(Error::Spawn)?;
         let (lines, queued) = mpsc::unbounded_channel();
         let (sender, messages) = mpsc::unbounded_channel();
         let tools = Arc::new(Tools::new(
@@ -212,6 +219,7 @@ impl ClaudeProcess {
         ));
         Ok(Self {
             child: Some(child),
+            pid,
             stop_grace: options.stop_grace,
             lines,
             tools: tools.clone(),
@@ -288,6 +296,8 @@ impl ClaudeProcess {
             Some(child) => child.wait().await.ok().and_then(|s: ExitStatus| s.code()),
             None => None,
         };
+        // Reaped, so the id may be reused. Before the next wait, where this may be dropped.
+        running::remove(self.pid);
         let unknown_option = tokio::time::timeout(Duration::from_secs(1), &mut self.stderr)
             .await
             .is_ok_and(|seen| seen.unwrap_or(false));
@@ -304,15 +314,16 @@ impl Drop for ClaudeProcess {
     /// Never blocks. `claude` gets a SIGTERM, which lets it save a login it has just refreshed
     /// (a SIGKILL in that moment loses it), and its group is killed after `stop_grace` if it has
     /// not exited. Once the exit was seen the group is reaped and its id may be reused, so it is
-    /// left alone. If Miso itself ends during the grace, `claude` ends on its own a few seconds
-    /// after its parent.
+    /// left alone. If Miso itself ends during the grace, nothing kills the group; a `claude` waiting
+    /// on a tool call still ends a few seconds after its parent. An exit that drops nothing sends the
+    /// SIGTERM with [`stop_all_claude_processes`](crate::stop_all_claude_processes).
     fn drop(&mut self) {
         self.stderr.abort();
         self.tasks.iter().for_each(JoinHandle::abort);
         if self.exit.is_none()
             && let Some(child) = self.child.take()
         {
-            stop(child, self.stop_grace);
+            stop(child, self.pid, self.stop_grace);
         }
     }
 }
@@ -321,10 +332,16 @@ const SIGTERM: i32 = 15;
 const STOP_POLL: Duration = Duration::from_millis(10);
 
 /// Ends `child`, a process group leader that has not been seen to exit, without blocking the caller.
-fn stop(child: Box<dyn ChildWrapper>, grace: Duration) {
-    // To `claude` alone: its own children are for it to stop, and the group follows below.
-    let Some(pid) = child.id() else { return };
-    let _ = child.inner().signal(SIGTERM);
+fn stop(child: Box<dyn ChildWrapper>, pid: u32, grace: Duration) {
+    let unsignalled = running::remove(pid);
+    // Reaped already, so the group's id may be reused.
+    if child.id().is_none() {
+        return;
+    }
+    if unsignalled {
+        // To `claude` alone: its own children are for it to stop, and the group follows below.
+        let _ = child.inner().signal(SIGTERM);
+    }
     let reaper = std::thread::Builder::new()
         .name("claude-stop".into())
         .spawn(move || reap(child, pid, grace));

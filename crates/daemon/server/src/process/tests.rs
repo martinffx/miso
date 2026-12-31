@@ -89,6 +89,39 @@ async fn a_shutdown_request_is_answered_and_stops_the_daemon_as_a_signal_does() 
     assert_eq!(stopped(daemon).await, Stop::Signal(libc::SIGTERM));
 }
 
+/// A stop is a crash: a root that saw its Clients leave would close, which a crash does not do.
+#[tokio::test]
+async fn a_stopped_daemon_keeps_its_clients_until_the_process_ends() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let fixture = Fixture::new(instant("hi")).await;
+    let daemon = start(&fixture, Duration::from_secs(60));
+    let (read, mut write) = connect(&fixture).await.into_split();
+    let mut lines = BufReader::new(read).lines();
+    let id = uuid::Uuid::new_v4();
+    for (method, params) in [
+        ("hello", serde_json::json!({"version": "0.0.0"})),
+        (
+            "open",
+            serde_json::json!({"start": "New", "cwd": fixture.launch(), "env": {"SHELL": "/bin/sh"}}),
+        ),
+        ("shutdown", serde_json::json!({})),
+    ] {
+        let request =
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        write
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let answer = lines.next_line().await.unwrap().unwrap();
+        assert!(answer.contains("result"), "{answer}");
+    }
+
+    assert_eq!(stopped(daemon).await, Stop::Signal(libc::SIGTERM));
+
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(fixture.registry.live_roots().len(), 1);
+}
+
 #[tokio::test]
 async fn the_runtime_directory_and_lock_are_private() {
     let fixture = Fixture::new(instant("hi")).await;

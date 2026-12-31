@@ -12,7 +12,7 @@ pub use live_session::{
     StartupTarget, SuspendedRequest, resolve_stored_model,
 };
 pub use plan_file::PlanFile;
-pub use session_store::log::{LogError, read_log};
+pub use session_store::log::{LogError, SAVE_GRACE, read_log, stop_saving};
 pub use session_store::{SessionStore, SessionStoreError, StoredSession};
 pub use startup::{Startup, StartupError, map_live_session_error, resolve_startup};
 

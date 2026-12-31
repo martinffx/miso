@@ -1,10 +1,10 @@
 //! The process groups of stdio servers and shell commands, and the end of them all when the Daemon
 //! exits.
 //!
-//! The Daemon ends its runtime first, for a bounded time, which drops the tasks that hold these
-//! processes. The sweep then ends whatever is left, because the exit runs no destructors. `rmcp`
-//! kills a server's group in a task it spawns when the connection is dropped, and a runtime that
-//! is ending may never run that task.
+//! A Daemon stopped by a signal exits with its tasks still running and runs no destructors, so the
+//! sweep ends every group. A runtime that ends drops the tasks that hold these processes, but
+//! `rmcp` kills a server's group in a task it spawns when the connection is dropped, and a runtime
+//! that is ending may never run that task.
 //! A `GroupGuard` therefore kills the group itself, in `Drop`, with no await. It is created the
 //! moment the process is spawned. For a server, a failed handshake, a startup timeout (the connect
 //! future is dropped) and a closed connection all reach it; for a shell command, its end, timeout,
@@ -109,9 +109,10 @@ impl Drop for GroupGuard {
 
 /// Signals the group of every live server and shell command and refuses new ones. It does not
 /// wait, so the Daemon's exit is not delayed by them. The Daemon calls it on every way out it
-/// handles, once its runtime has ended: a task still running would take a killed command's end for
-/// its result. `kill -9` and SIGQUIT can leave processes running. So can an exit in the moment one
-/// is being spawned, such as a server that ignores the end of its input.
+/// handles, once no task can record a killed command's end as its result: the Session Logs are
+/// closed (`miso_session::stop_saving`) or its runtime has ended. `kill -9` and SIGQUIT can leave
+/// processes running. So can an exit in the moment one is being spawned, such as a server that
+/// ignores the end of its input.
 pub fn stop_all_process_groups() {
     let swept = std::mem::replace(&mut *groups(), Groups::Swept);
     if let Groups::Live(live) = swept {

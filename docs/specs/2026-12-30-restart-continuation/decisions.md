@@ -150,6 +150,7 @@ Answers settled during the unattended run, for review. Where one differs from `p
 
 ## F5: how long a new Daemon waits for the old one's lock
 
+- **Superseded** by "T9/F5: a stopping Daemon logged what its own stop ended" below: there is no runtime grace on such a stop.
 - **Answer:** The runtime grace plus one second, from one shared constant.
 - **Why:** Both were 1 s, so `/restart` could leave no Daemon running.
 - **Source:** `feat/restart-continuation`, PR 1 review round 2.
@@ -165,3 +166,10 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Answer:** The line is a test placeholder. The round was voided and run again from the start, with the screening rule in each prompt and a list of lines to leave out. The helper was not changed.
 - **Why:** The review skill stops the whole review on a block and has no exception for a false alarm. None of the left-out lines is in this PR's diff.
 - **Source:** `feat/restart-continuation`, PR 1 review round 1.
+
+## T9/F5: a stopping Daemon logged what its own stop ended
+
+- **Answer:** On a signal or a Client's `shutdown`, the Daemon first closes every Session Log: queued commits are written (at most 1 s) and a later commit never returns. It then kills the process groups, sends each `claude` a SIGTERM and exits with its runtime still running and its Clients still connected. `miso -p` does the same only when its ordered stop runs out of time. This replaces T9's "end the runtime with a short grace before the sweep". It supersedes F5: a new Daemon waits for the lock for that write limit plus one second, still from one shared constant.
+- **Why:** Ending the runtime cancels tasks while a loop may still be polled. A cancelled tool was logged as failed, a dropped answer as a provider failure (so the turn never continued), and a loading message as withdrawn. In a stress run of the two shell stop tests they failed in 9 of 400 runs before and 0 of 2587 after. A new test compares the log before and after the stop; it fails without the gate. `claude` needs the signal because its closed pipes do not stop it: on 2.1.358, against a fake model, it took 47 s of a 47 s answer without one and ended in 0.1 s with one. It is a SIGTERM and not the group sweep's SIGKILL, which can lose a login it has just refreshed.
+- **Accepted limit:** The stop does not wait for `claude`, so one that ignores the SIGTERM is not killed. A `kill -9` or SIGQUIT of Miso sends no signal, so `claude` finishes the answer it is writing. No tool runs again, since Miso runs them.
+- **Source:** `feat/restart-continuation`, PR 1 gate after review round 2.

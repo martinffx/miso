@@ -465,20 +465,15 @@ fn run_daemon(
         miso_core::model_catalog::fetch::spawn_refresh(inputs.models.clone());
         miso_daemon::run_foreground(&lock, inputs).await
     });
-    // Every way out that the Daemon handles (SIGINT, SIGTERM, SIGHUP, a Client's `shutdown`,
-    // idleness or a failure) ends the MCP servers and shell commands: the runtime first, so no
-    // task is left to take a swept command's end for its result, then the sweep, which signals
-    // each process group and does not wait for it.
     if let Ok(miso_daemon::Stop::Signal(signal)) = stopped {
-        // A crash-only stop: no drain. `lock` stays held until the process is gone.
-        miso_daemon::end_runtime_within(runtime, miso_daemon::DROP_GRACE);
-        miso_tools::stop_all_process_groups();
+        // `lock` stays held until the process is gone.
+        miso_daemon::cut_off();
         flush_tracing();
         std::process::exit(128 + signal);
     }
     let stopped = stopped.inspect_err(|e| tracing::error!(error = %e, "daemon failed"));
     // Idle exit or failure: the Daemon no longer serves, so free the lock now for the next one
-    // rather than after the runtime ends.
+    // rather than after the runtime ends. The sweep goes last, when no task can start a process.
     drop(lock);
     miso_daemon::end_runtime(runtime);
     miso_tools::stop_all_process_groups();

@@ -68,6 +68,7 @@ Consequences that change:
 Design: [Restart Continuation](../specs/2026-12-30-restart-continuation/design.md). How a cut-off turn recovers is in [ADR-0015](0015-agent-daemon-and-client-protocol.md).
 
 - A call that recovery would not rerun now waits until its start is saved, and does not run if that cannot be written. `read` and `skill` do not wait, because they are run again. A `!` command does not wait either: it is logged as Running when typed and is never run again.
+- A stop of the Daemon first closes every Session Log. What was committed is written and a later commit never returns, so nothing the stop itself ends is recorded. A `miso -p` run does the same only when its ordered stop runs out of time. The last writes are not waited for to reach the disk.
 - The user's stop (a Cancel, or `/clear` on a root no other Client holds) is written at once, ahead of the request's batch, and before any tool is ended. A crash while a Cancel drains therefore does not continue the work.
 - Loading a Session still runs nothing. It logs what it decided, and a root's loop then sends the reopened calls through the Execution Gate.
 - The Session Log gains the `Continuation` and `Mode` fields and the `interrupted_by_restart` tool result. A build that predates them cannot open a log that holds one. Logs without them load unchanged and no format bump is made.

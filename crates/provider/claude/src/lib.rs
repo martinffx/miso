@@ -3,6 +3,8 @@
 
 mod claude_agent;
 
+// `::` names the crate: the module above has the same name.
+pub use ::claude_agent::stop_all_claude_processes;
 pub use claude_agent::{ClaudeAgentProvider, credential_status};
 
 #[cfg(any(test, feature = "test-support"))]
