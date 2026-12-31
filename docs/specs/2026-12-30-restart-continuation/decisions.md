@@ -272,3 +272,30 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Answer:** A marker with no Session Log is deleted without a warning. A log that cannot be read, or not by this build, keeps its marker, with a warning. Only a missing Workspace Root counts as "folder gone"; with the Launch Directory gone, the Session is woken in its Workspace Root, as opening it does. A root whose loop failed keeps its marker, as after a crash.
 - **Why:** A Session that never logged anything has a marker and nothing to continue. Another build may read the log.
 - **Source:** `feat/restart-continuation-wake`, T13 and T14
+
+## T14 review: folders that become Git repositories, and an open that fails
+
+- **Answer:** A woken Session is opened from its Workspace Root, and its login shell still runs in its Launch Directory. The pass waits for a Client's open that is under way and takes the Session up if that open fails. A marker whose log is not found is deleted with a warning, also when the Session never logged anything. This replaces "deleted without a warning" in T14.
+- **Why:** After `git init` in a launch subfolder, that folder belongs to another Project, so the Session was never found there. A Client that starts the Daemon opens its Session just as the pass runs, and a failed open left the Session asleep. The design's table says to warn when a Session is gone.
+- **Accepted limit:** After `git init` in the Workspace Root itself, the Session is not woken. Its Project key changes, so no open finds its log, by hand either. That is older than this work. Storing the key in the marker would not help, because the open works the key out again from the folder. It has its own issue.
+- **Source:** `feat/restart-continuation-wake`, PR 3 review
+
+## T13 review: two Daemons on one config folder
+
+- **Answer:** Accepted limit. With different runtime directories, a Daemon that starts later deletes the markers of the other's idle roots, and of those whose folder it cannot see. Work such a root does afterwards is not woken by itself if its Daemon stops. Opening the Session continues it.
+- **Why:** It takes two Daemons, a root that was idle when the second one started, and work cut off with no Client. A folder per runtime directory would leave markers behind when `XDG_RUNTIME_DIR` changes. The log's lock does not cover a new root, which has no log yet. A lock held on each marker is new state for a rare setup.
+- **Source:** `feat/restart-continuation-wake`, PR 3 review
+
+## T12 review: the descriptor the login shell writes to
+
+- **Answer:** The script writes to `/dev/fd/23` and first checks that it is still a pipe.
+- **Why:** With descriptor 9, a startup file that runs `exec 9>file` got the whole environment in that file. macOS's bash also closes 3 to 19 when it starts as an interactive login shell, so the interactive attempt never worked there and the plain login shell always answered.
+- **Checked by hand:** sh, bash 3.2, zsh and dash on macOS; bash 5.2, dash, zsh 5.9 and fish 3.7.1 on Linux. This replaces "the script is untested there" for fish in T12.
+- **Accepted limit:** A startup file that puts another pipe on exactly descriptor 23 gets the variables. Of the shells tested, only newer bash lets a startup file do that.
+- **Source:** `feat/restart-continuation-wake`, PR 3 review
+
+## T13, T14 review: names and tests
+
+- **Answer:** The code says wake, not resume: `sessions/wake.rs`, `wake_cut_off`, `sessions/wake_tests.rs` and `tests/daemon/wake.rs`, not the names in `plan.json` and design.md. That a marker goes before its root's slot is tested by looking at the marker as soon as the root is gone. The View tests for a waiting prompt and for an error or notice over the given-up text stay.
+- **Why:** The glossary keeps Resume for opening a Session. The old test of that order read private state. T15 asks for the prompt test, and only a View test sees that a notice wins over the turn's own state.
+- **Source:** `feat/restart-continuation-wake`, PR 3 review
