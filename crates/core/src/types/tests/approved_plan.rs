@@ -1,5 +1,7 @@
 use super::*;
-use crate::types::{ApprovalNote, ApprovedPlan, apply_certain_decider, apply_decider};
+use crate::types::{
+    ApprovalNote, ApprovedPlan, apply_certain_decider, apply_decider, apply_start_assistant_turn,
+};
 
 fn plan() -> ApprovedPlan {
     ApprovedPlan {
@@ -93,7 +95,7 @@ fn a_cancel_records_an_unsent_plan_turn_instead_of_restoring_it() {
 }
 
 #[test]
-fn recovery_records_a_plan_turn_a_crash_left_unsent() {
+fn a_finished_stop_records_a_plan_turn_it_takes_back() {
     let (mut session, turn) = session_with_plan_turn(UserTurnStatus::Submitting);
     apply_certain_decider(&mut session, Session::recover_submitting_user_turns);
     assert_eq!(
@@ -120,7 +122,7 @@ fn an_unsent_plan_turn_goes_only_with_a_ready_one() {
         ("failed call", |session| {
             apply_decider(session, |s| s.revert_all_submitting_user_turns_to_ready()).unwrap();
         }),
-        ("crash", |session| {
+        ("finished stop", |session| {
             apply_certain_decider(session, Session::recover_submitting_user_turns);
         }),
     ];
@@ -144,4 +146,41 @@ fn an_unsent_plan_turn_goes_only_with_a_ready_one() {
             "{way}"
         );
     }
+}
+
+#[test]
+fn a_cut_off_build_is_sent_again_and_a_stopped_one_is_not() {
+    let (mut session, turn) = session_with_plan_turn(UserTurnStatus::Submitting);
+    apply_certain_decider(&mut session, Session::recover_cut_off_work);
+    let status = |session: &Session| session.user_turn(turn).map(UserTurn::status);
+    assert_eq!(status(&session), Some(UserTurnStatus::Ready));
+
+    let (mut session, turn) = session_with_plan_turn(UserTurnStatus::Submitting);
+    apply_certain_decider(&mut session, Session::record_stop);
+    apply_certain_decider(&mut session, Session::recover_cut_off_work);
+    let status = session.user_turn(turn).map(UserTurn::status);
+    assert_eq!(status, Some(UserTurnStatus::Recorded));
+}
+
+/// The plan waits, and the reply to a later `!` command answers the command, not the plan.
+#[test]
+fn a_reply_stands_below_what_its_call_took_past_a_held_plan() {
+    let (mut session, plan_turn) = session_with_plan_turn(UserTurnStatus::Submitting);
+    apply_certain_decider(&mut session, Session::recover_submitting_user_turns);
+    let (shell, _) = apply_certain_decider(&mut session, |s| s.begin_user_shell_call("ls"));
+    apply_decider(&mut session, |s| {
+        s.settle_user_shell_call(shell, crate::tool::ToolResult::Interrupted { output: None })
+    })
+    .unwrap();
+    apply_certain_decider(&mut session, Session::select_ready_user_turns);
+    apply_decider(&mut session, |s| {
+        s.mark_submitting_user_turns_done(&[shell])
+    })
+    .unwrap();
+
+    apply_start_assistant_turn(&mut session).unwrap();
+
+    let order: Vec<_> = session.turns().iter().map(|turn| turn.id()).collect();
+    assert_eq!(order[..2], [plan_turn, shell]);
+    assert!(session.turns().last().unwrap().as_assistant().is_some());
 }

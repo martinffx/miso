@@ -211,7 +211,8 @@ enum PlanDecision {
 - **Clean context:** the first user message has the instruction as its text and an optional `ApprovedPlan` for display. The field defaults to none.
 - **Instruction text:** the current sentence, the approved Markdown, then the note under its own heading if there is one.
 - **Handoff:** the Agent sends the Daemon the `ApprovedPlan` with the Yolo and Auto Approval values. The new Session applies them before its first call. If Auto Approval can't run there, it stays off and Miso says why.
-- **Unsent plan:** a plan that didn't reach the model, whatever stopped it, waits for the user's next message, which sends it in the Session's Mode at that moment. A `!` command, a Subagent result or a restart does not send it on its own: it goes with the user's next message, including one already queued behind the build.
+- **Unsent plan:** a plan that didn't reach the model, because the user stopped the build or its first call failed, waits for the user's next message, which sends it in the Session's Mode at that moment. A `!` command or a Subagent result does not send it on its own, also after a later restart: it goes with the user's next message, including one already queued behind the build.
+- **Cut-off build:** a build that a restart cut off, before or after the model's first event, is not unsent. It continues by itself in the Mode it ran in, by the ordinary recovery of [Restart Continuation](../2026-12-30-restart-continuation/design.md), cut-off count included.
 
 **Compatibility.** Session Logs from v0.1.0 load unchanged. Stored calls to `start` and `update` are history text; their transcript lines read `WritePlan` and `UpdatePlan`. `PlanReview` keeps its stored form. The new `PlanDecision` breaks the Client protocol, so the release must raise `MIN_SUPPORTED`, and its comment in `protocol.rs` must list these types.
 

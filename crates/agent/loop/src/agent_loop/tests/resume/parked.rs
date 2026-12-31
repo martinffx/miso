@@ -6,7 +6,7 @@ use crate::agent_loop::RootClose;
 use futures::FutureExt;
 use miso_core::protocol::{QuestionId, QuestionResponse};
 use miso_core::question::QuestionReply;
-use miso_core::types::PlanDecision;
+use miso_core::types::{ApprovalNote, PlanDecision};
 use tokio::sync::watch;
 
 /// A daemon root's close over `seats` Clients. Nothing changes the count, so it stays.
@@ -147,7 +147,7 @@ async fn unattended_closes_keep_a_plan_review_waiting() {
         &[
             (
                 "plan",
-                r#"{"action":"start","topic":"test","markdown":"plan"}"#,
+                r#"{"action":"write","topic":"test","markdown":"plan"}"#,
             ),
             ("plan", r#"{"action":"request_approval"}"#),
         ],
@@ -171,7 +171,7 @@ async fn unattended_closes_keep_a_plan_review_waiting() {
     opened.send(Action::PlanDecision {
         session_id: waiting.id(),
         review_id: waiting.plan_review().unwrap().review_id,
-        decision: PlanDecision::Feedback("shorter".into()),
+        decision: PlanDecision::Revise(ApprovalNote::parse("shorter").unwrap()),
     });
     let (prompt, call) = next_call(&mut calls).await;
     assert!(times(&prompt, "shorter") > 0);
@@ -237,4 +237,56 @@ async fn an_approval_and_a_queued_message_in_a_log_without_a_mode_do_not_go_on()
     assert_eq!(times(&prompt, "queued"), 1);
     assert_eq!(times(&prompt, "next"), 1);
     assert_eq!(shell.executions(), 0);
+}
+
+/// Recorded as the call's arguments complete, so it can be in the log though the response never
+/// ended.
+#[tokio::test]
+async fn a_plan_review_cut_off_mid_response_opens_after_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let at_home = || RootOptions {
+        env: miso_core::project::ClientEnv::from_vars([("HOME", home.path())]),
+        ..RootOptions::default()
+    };
+    let (first_provider, mut calls) = provider();
+    let mut first = root(first_provider, plan_tools(), at_home());
+    let terminal = Arc::new(());
+    first.send_command(Command::PlanReviews(Arc::downgrade(&terminal)));
+    enter_plan_mode(&mut first).await;
+    submit(&first, "go");
+    let (_, call) = next_call(&mut calls).await;
+    for (id, arguments) in [
+        (
+            "write",
+            r#"{"action":"write","topic":"test","markdown":"plan"}"#,
+        ),
+        ("ask", r#"{"action":"request_approval"}"#),
+    ] {
+        call.send(ProviderEvent::ToolCallStarted {
+            item_id: id.into(),
+            call_id: id.into(),
+            name: "plan".into(),
+        })
+        .unwrap();
+        call.send(ProviderEvent::ToolCallArgumentsDone {
+            item_id: id.into(),
+            arguments: arguments.into(),
+        })
+        .unwrap();
+    }
+    first
+        .session_until(|session| session.pending_plan_review().is_some())
+        .await;
+    let restart = Restart::of(&first).await;
+
+    let (provider, mut calls) = provider();
+    let mut opened = restart.start_with(provider, plan_tools(), at_home());
+    opened.send_command(Command::PlanReviews(Arc::downgrade(&terminal)));
+    let waiting = opened
+        .session_until(|session| session.plan_review().is_some() && session.live().mode() == "plan")
+        .await;
+
+    assert_eq!(waiting.plan_review().unwrap().markdown, "plan");
+    assert!(waiting.active_plan().is_some());
+    assert!(calls.try_recv().is_err());
 }
