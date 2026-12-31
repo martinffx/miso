@@ -14,7 +14,7 @@ use super::decider::Decided;
 use super::event::{SessionEvent, SessionField};
 use super::user_turn::user_header;
 use super::{
-    AssistantTurn, AssistantTurnStatus, DelegatedResultTurn, InterruptCause, Item,
+    AssistantTurn, AssistantTurnStatus, DelegatedResultTurn, InterruptCause, Item, MessageContent,
     ResultDeliveryState, RunOutcome, Session, ToolItemStatus, ToolKind, Turn, TurnHeader, TurnId,
     TurnStatus, UserTurnStatus,
 };
@@ -76,6 +76,13 @@ impl Continuation {
             // A Cancelled result never starts a call, so this does not undo a Cancel.
             TurnHeader::DelegatedResult(result)
                 if result.attribution.delivery == ResultDeliveryState::Submitting =>
+            {
+                self.lifted()
+            }
+            // A message to a Subagent lifts too, so that its new work continues; the user's
+            // stop of one does not.
+            TurnHeader::DelegatedMessage(sent)
+                if is_new && !matches!(sent.content(), MessageContent::Stop) =>
             {
                 self.lifted()
             }
@@ -381,7 +388,7 @@ impl Session {
     }
 
     /// Whether every open call of the turn waits for the user.
-    fn is_parked(&self) -> bool {
+    pub fn is_parked(&self) -> bool {
         let Some(turn) = self.awaiting_assistant_turn() else {
             return false;
         };

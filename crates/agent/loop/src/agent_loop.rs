@@ -25,7 +25,9 @@ mod tool_call_assembly;
 mod user_shell;
 mod work;
 use crate::config_owner::ConfigFollow;
-use crate::subagents::{ChildEvent, ChildHandoff, CoordinatorConfig, SubagentCoordinator};
+use crate::subagents::{
+    ChildEnd, ChildEvent, ChildHandoff, CoordinatorConfig, SubagentCoordinator,
+};
 use crate::tools::subagent::delegation_tools;
 use active_choice::{ActiveChoice, Change, SwitchWait};
 #[cfg(any(test, feature = "test-support"))]
@@ -472,7 +474,13 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
 
     // Both cleanup steps must run even if one fails, and neither may replace `result`:
     // the loop's own outcome is what the caller (and delegated-settlement below) needs.
-    let drain_result = drain_children(role.root_subagents_mut(), &mut live, &rules).await;
+    let drain_result = drain_children(
+        role.root_subagents_mut(),
+        &mut live,
+        &rules,
+        ChildEnd::Close,
+    )
+    .await;
     let shutdown_result = match &mut role {
         LoopRole::Root(subagents) => match subagents.take() {
             Some(children) => children.shutdown().await,
@@ -542,7 +550,8 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         if !matches!(state.call.stage(), CallStage::Starting { .. }) {
             match role.root_subagents().map(RootSubagents::signal) {
                 Some(ChildSignal::Cancel) => {
-                    drain_children(role.root_subagents_mut(), live, env.rules.as_ref()).await?;
+                    let children = role.root_subagents_mut();
+                    drain_children(children, live, env.rules.as_ref(), ChildEnd::Stop).await?;
                 }
                 Some(ChildSignal::Wake) => state.work.wake(),
                 Some(ChildSignal::Idle) | None => {}
@@ -726,6 +735,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                     state.work.stop(live, StopPoint::Shutdown).await?;
                     return Ok(());
                 }
+                Next::Leave => return Ok(()),
             }
             // A `/reload` that arrived while a provider switch resolved was held rather than
             // dropped; run each one through the normal reload path, in arrival order.
@@ -836,6 +846,8 @@ fn record_restored(live: &mut LiveSession, before: usize) {
 enum Next {
     Continue,
     Shutdown,
+    /// A Subagent's loop ends with its turn and Assignment left as they are.
+    Leave,
 }
 
 /// Reports a refusal as the Session's error, worded as its Rejection, and records it as the open

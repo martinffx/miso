@@ -590,7 +590,9 @@ async fn a_confirmation_during_a_drain_opens_no_assignment_and_refuses_the_held_
 
     // Both reach the coordinator before the busy Subagent can end, so the drain is still on when
     // the confirmation arrives.
-    rig.owner.request_cancel_all().unwrap();
+    rig.owner
+        .request_end_all(crate::subagents::ChildEnd::Stop)
+        .unwrap();
     rig.handle.confirm(id, Confirmation::Imported);
 
     assert_eq!(rig.settled(&held).await, Err(Rejection::ChildNotWaiting));

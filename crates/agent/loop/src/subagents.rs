@@ -70,6 +70,17 @@ pub(crate) enum StopStatus {
     Idle(RunOutcome),
 }
 
+/// How the coordinator ends a child's loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChildEnd {
+    /// The work is stopped, by a Cancel, `/clear` or the model: the child saves the stop, so that
+    /// nothing continues it.
+    Stop,
+    /// The root's loop is ending: the child logs no stop, and leaves a turn parked on the user
+    /// open for the next open of the root.
+    Close,
+}
+
 /// A Cancel the coordinator sends to a child's loop. It names no turn: whoever asked (the root
 /// loop's check, a drain, a model's stop) already decided to stop the child, and a child loop
 /// does not compare turns.
@@ -95,11 +106,15 @@ fn stop_child(id: Uuid, state: &SubagentState) -> StopStatus {
     }
 }
 
-/// Asks every running child to stop.
-fn cancel_running(states: &HashMap<Uuid, SubagentState>) {
+/// Tells every running child to end. A child reads its commands in order, so a stop sent before
+/// a close stays a stop.
+fn end_running(states: &HashMap<Uuid, SubagentState>, end: ChildEnd) {
     for (id, state) in states {
         if let SubagentState::Running(child) = state {
-            let _ = child.commands.send(cancel_child(*id));
+            let _ = child.commands.send(match end {
+                ChildEnd::Stop => cancel_child(*id),
+                ChildEnd::Close => Command::Shutdown,
+            });
         }
     }
 }
@@ -179,6 +194,8 @@ enum Request {
     SettledReply(Uuid, RequestId, Reply<Option<miso_core::protocol::Reply>>),
     Update(CoordinatorUpdate, Reply<()>),
     Drain {
+        end: ChildEnd,
+        /// Whether the coordinator ends once the children have.
         close: bool,
         reply: Option<Reply<()>>,
     },
@@ -364,25 +381,29 @@ impl SubagentCoordinator {
             .map_err(|_| closed())?;
         rx.await.map_err(|_| closed())?
     }
+    #[cfg(test)]
     pub(crate) async fn cancel_all(&self) -> Result<(), AgentError> {
-        self.drain(false).await
+        self.drain(ChildEnd::Stop, false).await
     }
 
-    /// Signal child cancellation before the root begins its own cleanup.
-    pub(crate) fn request_cancel_all(&self) -> Result<(), AgentError> {
+    /// Signal the children to end before the root begins its own cleanup.
+    pub(crate) fn request_end_all(&self, end: ChildEnd) -> Result<(), AgentError> {
         self.handle
             .tx
             .send(Request::Drain {
+                end,
                 close: false,
                 reply: None,
             })
             .map_err(|_| closed())
     }
-    async fn drain(&self, close: bool) -> Result<(), AgentError> {
+    /// Ends every running child and waits for it; with `close`, the coordinator ends too.
+    pub(crate) async fn drain(&self, end: ChildEnd, close: bool) -> Result<(), AgentError> {
         let (tx, rx) = oneshot::channel();
         self.handle
             .tx
             .send(Request::Drain {
+                end,
                 close,
                 reply: Some(tx),
             })
@@ -390,7 +411,7 @@ impl SubagentCoordinator {
         rx.await.map_err(|_| closed())?
     }
     pub(crate) async fn shutdown(mut self) -> Result<(), AgentError> {
-        self.drain(true).await?;
+        self.drain(ChildEnd::Close, true).await?;
         if let Some(task) = self.task.take() {
             task.await
                 .map_err(|err| AgentError::Other(err.to_string()))?;
@@ -402,6 +423,7 @@ impl Drop for SubagentCoordinator {
     fn drop(&mut self) {
         // Dropping the root owner cannot leave cloned tool handles accepting new work.
         let _ = self.handle.tx.send(Request::Drain {
+            end: ChildEnd::Close,
             close: true,
             reply: None,
         });
@@ -705,12 +727,12 @@ async fn coordinate<P: Provider + Send + Sync + 'static>(
                         TaskEnd::ended(id, ended, &handed_back)
                     });
                 }
-                Some(Request::Drain { close, reply }) => {
+                Some(Request::Drain { end, close, reply }) => {
                     lifecycle.request_drain(close);
                     if let Some(reply) = reply { waiters.push(reply); }
-                    cancel_running(&states);
+                    end_running(&states, end);
                 }
-                None => { lifecycle.request_drain(true); cancel_running(&states); }
+                None => { lifecycle.request_drain(true); end_running(&states, ChildEnd::Close); }
             }
         }
         for restart in restarts {

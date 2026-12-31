@@ -4,7 +4,7 @@ use super::AutoApproval;
 use super::provider_call::CallOutcome;
 use super::submission::{clear_finished_checklist, message_needs_preparation};
 use super::work::Work;
-use super::{LoopConfig, LoopEnv, LoopWiring, run_agent_loop};
+use super::{LoopConfig, LoopEnv, LoopWiring, Next, run_agent_loop};
 use crate::child_settings::ChildSettings;
 use crate::command::Command;
 use crate::subagents::ChildHandoff;
@@ -219,16 +219,25 @@ pub(super) struct ChildRun {
     provider_failure: Option<String>,
     /// The user's commands the restart handed over, run before the loop reads anything.
     start: Vec<Message>,
+    /// The loop ends without settling, so that the next open of the root continues it.
+    left_open: bool,
 }
 
 impl ChildRun {
     pub(super) fn new(handoff: Option<&ChildHandoff>) -> Self {
         Self {
             provider_failure: None,
+            left_open: false,
             start: handoff
                 .map(|handoff| handoff.start.clone())
                 .unwrap_or_default(),
         }
+    }
+
+    /// Ends the loop leaving its turn and Assignment as they are.
+    pub(super) fn leave_open(&mut self) -> Next {
+        self.left_open = true;
+        Next::Leave
     }
 
     /// Runs the commands a restart opened this Assignment for. They run before the loop's first
@@ -289,13 +298,18 @@ impl ChildRun {
     }
 
     /// Ends the run: lets already-committing tools finish (even after an error exit), then
-    /// settles the delegation with the outcome. `result` is the loop's own result.
+    /// settles the delegation with the outcome. `result` is the loop's own result. A run left
+    /// open does neither: draining would log its waiting calls as cancelled. Dropping its work
+    /// still cancels what runs.
     pub(super) async fn finish(
         &self,
         live: &mut LiveSession,
         work: &mut Work,
         result: &Result<(), AgentError>,
     ) -> Result<(), AgentError> {
+        if self.left_open {
+            return result.clone();
+        }
         let drained = work.drain(live).await;
         let failure = result.as_ref().err().or(drained.as_ref().err());
         let outcome = self.settle(live.session(), failure);

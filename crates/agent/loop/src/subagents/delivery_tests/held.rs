@@ -111,6 +111,23 @@ async fn a_cancelled_calls_message_held_beside_a_users_is_dropped_while_the_rest
     assert!(!prompt.contains("MSG-TOOL"), "{prompt}");
 }
 
+/// Waits until Subagent `id`'s log holds the outcome of Assignment `number`.
+async fn until_settled(rig: &Rig, id: Uuid, number: u32) {
+    let parent = rig.owner.delegating_session_id;
+    tokio::time::timeout(WAIT, async {
+        while !rig.store.read_child(parent, id).is_ok_and(|record| {
+            record
+                .session
+                .delegation()
+                .is_some_and(|run| run.assignment_number() == number && run.is_settled())
+        }) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the Assignment settles")
+}
+
 #[tokio::test]
 async fn held_before_the_loop_stopped_reading_then_handed_back_then_later_ones() {
     let (second, _open) = says_after_silence("second");
@@ -138,7 +155,8 @@ async fn held_before_the_loop_stopped_reading_then_handed_back_then_later_ones()
     );
     assert_eq!(stopped.unwrap(), StopStatus::Cancelling);
     assert_eq!(delivery, Delivery::Steered);
-    // The loop has stopped reading and its task has not yet ended.
+    // The loop saves the stop before it stops reading, and settles only after.
+    until_settled(&rig, id, 1).await;
     assert_eq!(deliver(&rig.handle, id, after).await, Delivery::Held);
     rig.finished().await;
     rig.handle.confirm(id, Confirmation::Imported);
