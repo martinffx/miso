@@ -178,6 +178,13 @@ pub enum ToolStatus {
     Interrupted,
 }
 
+impl ToolStatus {
+    /// Whether the call ran to its end, rather than being refused or stopped.
+    pub fn ran_to_its_end(self) -> bool {
+        matches!(self, Self::Completed | Self::Failed)
+    }
+}
+
 /// A tool's terminal outcome, replacing a `status: ToolStatus` field plus
 /// three independently-optional `output`/`code`/`message` fields whose valid
 /// combination depended on which status was present. Each real state now

@@ -1,5 +1,5 @@
 use super::*;
-use miso_core::types::apply_settings;
+use miso_core::types::{apply_certain_decider, apply_settings};
 
 /// Log barriers by store, so a test can wait for the background log writer without holding the
 /// `LiveSession` that the loop owns.
@@ -188,8 +188,10 @@ pub(crate) fn start_runtime(
 }
 
 /// Starts a Live Session whose Session is `session`, as built, with no recovery: its log is
-/// created by the first commit, with `Created` carrying `session`.
-pub(crate) fn start_runtime_with_session(store: SessionStore, session: Session) -> LiveSession {
+/// created by the first commit, with `Created` carrying `session`. Its work is this build's, so it
+/// records a Mode.
+pub(crate) fn start_runtime_with_session(store: SessionStore, mut session: Session) -> LiveSession {
+    apply_certain_decider(&mut session, |s| s.record_mode("code"));
     let runtime = LiveSession::start_with_session(store.clone(), session);
     track_flush(&store, &runtime);
     remember_feed(runtime.feed_handle());

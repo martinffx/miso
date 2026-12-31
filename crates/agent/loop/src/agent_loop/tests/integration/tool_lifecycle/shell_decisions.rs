@@ -250,6 +250,7 @@ async fn restored_shell_calls_cannot_regain_execution_authority() {
         })
         .unwrap();
         apply_start_assistant_turn(&mut session).unwrap();
+        apply_certain_decider(&mut session, |s| s.record_mode("code"));
         let tool_item_id = apply_decider(&mut session, |s| {
             s.append_provider_tool_call(
                 "old",

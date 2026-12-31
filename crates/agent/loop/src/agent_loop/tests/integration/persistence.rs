@@ -4,6 +4,7 @@ use chrono::Utc;
 use miso_core::config::ToolLimits;
 use miso_core::protocol::Action;
 use miso_core::provider::types::{ProviderEvent, StopReason};
+use miso_core::types::apply_certain_decider;
 use miso_core::types::apply_decider;
 use miso_core::types::apply_settings;
 use miso_core::types::{CallSettings, Session, ToolItemStatus, TurnStatus, UserMessage};
@@ -129,6 +130,7 @@ async fn resumed_startup_with_pending_turns_calls_provider_without_new_input() {
         s.create_pending_user_turn(UserMessage::new("saved"))
     })
     .unwrap();
+    apply_certain_decider(&mut session, |s| s.record_mode("code"));
     let record = stored_record(session, Utc::now());
     seed_record(&store, &record);
     flush_store(&store).await;

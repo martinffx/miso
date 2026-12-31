@@ -244,6 +244,7 @@ fn store_a_cut_off_shell_call(home: &Home) -> uuid::Uuid {
     let mut live = LiveSession::start_mode(store, StartupSessionMode::New).expect("a Session");
     live.change(|draft| {
         add_turn(draft, "run it");
+        draft.apply_certain_decider(|s| s.record_mode("code"));
         draft.start_assistant_turn().expect("an answer starts");
         draft
             .apply_decider(|s| {

@@ -95,6 +95,12 @@ impl HoldTool {
         self
     }
 
+    /// Which Modes are offered the tool (default: all).
+    pub(in crate::agent_loop) fn eligibility(mut self, eligibility: ToolEligibility) -> Self {
+        self.definition.eligibility = eligibility;
+        self
+    }
+
     /// The argument schema (default: any object).
     pub(in crate::agent_loop) fn parameters(mut self, parameters: serde_json::Value) -> Self {
         self.definition.parameters = parameters;

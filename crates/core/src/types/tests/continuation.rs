@@ -92,16 +92,18 @@ fn a_mode_is_recorded_once_and_never_for_a_root_without_turns() {
 }
 
 #[test]
-fn only_work_left_to_continue_needs_the_logged_mode() {
+fn only_an_open_turn_or_an_unsent_message_is_work_to_continue() {
     let mut run = Run::new(Session::new());
     run.queue_user_turn();
+    // With or without a Mode: the loop ends work that recorded none.
+    assert!(run.live.has_work_to_continue());
     run.step(|s| Ok::<_, ()>(s.record_mode("plan")));
-    assert_eq!(run.live.mode_to_continue(), Some("plan"));
+    assert!(run.live.has_work_to_continue());
 
     run.set(Continuation::Stopped);
-    assert_eq!(run.live.mode_to_continue(), None);
+    assert!(!run.live.has_work_to_continue());
     run.set(Continuation::GivenUp);
-    assert_eq!(run.live.mode_to_continue(), None);
+    assert!(!run.live.has_work_to_continue());
 
     run.set(FRESH);
     run.select();
@@ -109,7 +111,7 @@ fn only_work_left_to_continue_needs_the_logged_mode() {
         let selected: Vec<_> = s.turns().iter().map(|turn| turn.id()).collect();
         s.mark_submitting_user_turns_done(&selected)
     });
-    assert_eq!(run.live.mode_to_continue(), None);
+    assert!(!run.live.has_work_to_continue());
 }
 
 #[test]
@@ -249,7 +251,7 @@ fn a_new_user_turn_lifts_a_stop() {
 
         let mut command = Run::new(Session::new());
         command.set(stop);
-        command.shell_call();
+        command.shell_call(ToolItemStatus::Completed);
         assert_eq!(command.live.continuation(), FRESH);
         command.assert_replays_to_live();
     }
@@ -411,10 +413,10 @@ impl Run {
         self.live.user_turn(id).unwrap().status()
     }
 
-    /// A User Shell Call that ran to its end, not sent yet.
-    pub(super) fn shell_call(&mut self) -> TurnId {
+    /// A User Shell Call that settled with `status`, not sent yet.
+    pub(super) fn shell_call(&mut self, status: ToolItemStatus) -> TurnId {
         let (turn, _) = self.step(|s| Ok::<_, ()>(s.begin_user_shell_call("make")));
-        let done = crate::types::fixture_tool_result(ToolItemStatus::Completed, "ok".into());
+        let done = crate::types::fixture_tool_result(status, "ok".into());
         self.step(|s| s.settle_user_shell_call(turn, done));
         turn
     }
@@ -526,7 +528,7 @@ fn a_fresh_assignment_starts_again() {
 #[test]
 fn a_first_assignment_holding_only_a_recorded_command_starts_again() {
     let mut run = Run::new(child_of(&Session::new()));
-    let turn = run.shell_call();
+    let turn = run.shell_call(ToolItemStatus::Completed);
     run.restart();
     assert!(run.wakes());
 
@@ -557,7 +559,7 @@ fn a_command_running_during_a_first_answer_is_interrupted_and_the_assignment_sta
 #[test]
 fn a_ready_first_message_leaves_recorded_commands_to_ride_along() {
     let mut run = Run::new(child_of(&Session::new()));
-    let command = run.shell_call();
+    let command = run.shell_call(ToolItemStatus::Completed);
     let message = run.queue_user_turn();
 
     run.recover();
@@ -570,7 +572,7 @@ fn a_ready_first_message_leaves_recorded_commands_to_ride_along() {
 #[test]
 fn a_first_assignment_with_a_command_is_given_up_with_an_empty_turn_behind_it() {
     let mut run = Run::new(child_of(&Session::new()));
-    let turn = run.shell_call();
+    let turn = run.shell_call(ToolItemStatus::Completed);
     run.set(FIFTH);
 
     run.recover();
@@ -749,7 +751,7 @@ fn a_running_user_shell_call_is_interrupted_and_recorded() {
 fn a_sent_user_shell_call_alone_is_ready_again_when_unanswered() {
     for accepted in [false, true] {
         let mut run = Run::new(Session::new());
-        let turn = run.shell_call();
+        let turn = run.shell_call(ToolItemStatus::Completed);
         run.select();
         if accepted {
             run.accept(turn);

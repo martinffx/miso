@@ -200,9 +200,6 @@ impl ToolCallAssembly {
             return Ok(());
         };
         let id = call.id();
-        if call.name() == "plan" && self.allowed_tool_names.contains(call.name()) {
-            self.plans.push_back((item_id.into(), id));
-        }
         self.sequences.insert(item_id.into(), self.item_ids.len());
         self.item_ids.insert(item_id.into(), id);
         self.call_ids.insert(call.call_id().into(), id);

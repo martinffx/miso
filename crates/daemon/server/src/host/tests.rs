@@ -362,6 +362,7 @@ async fn a_resumed_session_runs_in_its_stored_root_not_the_launch_directory() {
         f.startup_as(&a, sh(), StartupSessionMode::New).into_parts();
     let mut live = miso_session::LiveSession::start(created_store, created_target.session).unwrap();
     live.change(|draft| miso_session::add_turn(draft, "hi"));
+    live.change(|draft| draft.apply_certain_decider(|s| s.record_mode("code")));
     live.flush().await.unwrap();
     let id = live.session().id();
     drop(live);

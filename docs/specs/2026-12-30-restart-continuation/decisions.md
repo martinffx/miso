@@ -46,8 +46,9 @@ Answers settled during the unattended run, for review. Where one differs from `p
 
 ## F7: a finished `!` command not yet sent
 
-- **Answer:** A `!` command that ended main's turn at a tool step is sent again after a restart. One that finished while the turn was still open goes with the next tool step. One that finished while main was idle, and waits behind another command, waits for the next message. It counts no cut-off, as a queued message does not. A command that a restart interrupted is not sent.
+- **Answer:** A `!` command that ended main's turn at a tool step is sent again after a restart. It counts no cut-off, as a queued message does not. A command that a restart interrupted starts no call; it goes with the next one. One that finished while the turn was still open goes with the next tool step. One that finished while main was idle, and waits behind another command, waits for the next message.
 - **Why:** In the first case main's own work had stopped for it. In the last, only the reply to the command is late, and the log cannot tell it from a cancelled answer.
+- **Accepted limit:** A reply to a `!` command that leaving Plan Mode or dismissing a plan ended before its first event is asked for again when the Session is next opened. The log cannot tell it from one that no call took, and the command does not run again.
 - **Source:** `feat/restart-continuation`, PR 1 review round 2.
 
 ## T5: leaving Plan Mode, dismissing a plan or a reload that leaves it
@@ -108,7 +109,7 @@ Answers settled during the unattended run, for review. Where one differs from `p
 
 ## F1: a message queued before the first event of a reply
 
-- **Answer:** The reply is placed ahead of every User Turn its call did not take, as it already is for Delegated Results. A result behind a message that still loads waits for it, and one call takes both.
+- **Answer:** The reply is placed ahead of every User Turn its call did not take, as it already is for Delegated Results. A result behind a message that still loads waits for it, and one call takes both. If Miso stops during the load, the result waits for the next message.
 - **Why:** Recovery read such a message as answered and never sent it again, and the model read an answer to one message as an answer to both.
 - **Source:** `feat/restart-continuation`, PR 1 review round 2.
 
@@ -173,3 +174,29 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Why:** Ending the runtime cancels tasks while a loop may still be polled. A cancelled tool was logged as failed, a dropped answer as a provider failure (so the turn never continued), and a loading message as withdrawn. In a stress run of the two shell stop tests they failed in 9 of 400 runs before and 0 of 2587 after. A new test compares the log before and after the stop; it fails without the gate. `claude` needs the signal because its closed pipes do not stop it: on 2.1.358, against a fake model, it took 47 s of a 47 s answer without one and ended in 0.1 s with one. It is a SIGTERM and not the group sweep's SIGKILL, which can lose a login it has just refreshed.
 - **Accepted limit:** The stop does not wait for `claude`, so one that ignores the SIGTERM is not killed. A `kill -9` or SIGQUIT of Miso sends no signal, so `claude` finishes the answer it is writing. No tool runs again, since Miso runs them. The stop runs no clean-up, so a Sandboxed call's private temp dir, the temporary file of a `write` or `edit` in progress, and a login refreshed but not yet saved are left as a crash leaves them.
 - **Source:** `feat/restart-continuation`, PR 1 gate after review round 2.
+
+## F22: work cut off by v0.1.0, whose log holds no Mode
+
+- **Answer:** It is ended when the Session is opened, through the same path as a Mode that no longer exists: an open turn ends Interrupted, the Session is `Stopped`, and an error says an older Miso did not record the Mode. A message queued behind an open turn is held until the next message. With no open turn, unsent messages are marked done. Waiting approvals, questions and plan reviews are cancelled. This replaces "opening one that still holds a cut-off turn continues it" in `plan.json` and design.md's "opening one by hand continues its cut-off work".
+- **Why:** v0.1.0 was published on 2026-12-30 and logs no Mode, so "no released log format is affected" was false. Its stop leaves the turn open, and the work then continued in the Saved Default. There `write` and `edit` are offered and never ask, so a plan turn could change files. The log cannot settle it: Plan Mode entered with Shift-Tab leaves no trace, and an active plan can outlive Plan Mode.
+- **Accepted limit:** One lost continuation per Session cut off during the upgrade, in Code Mode too. v0.1.0 itself would have sent a queued message. It does not recur, since every later message or Provider Call logs its Mode.
+- **Carried by:** T10 settles a Subagent whose log holds no Mode Interrupted, logs a Subagent's Mode at launch, and wakes an idle main only in its logged Mode.
+- **Source:** `feat/restart-continuation`, PR 1 follow-up pass.
+
+## Q3: a call the Decision Model left to the user, then a restart
+
+- **Answer:** It passes the gate again. With Auto Approval on, the Decision Model reviews it again and may now approve it.
+- **Why:** The design's recovery table and ADR-0016's amendment say so. The user had decided nothing, and Auto Approval hands this decision to the model. Keeping the earlier escalation would need new stored state.
+- **Source:** `feat/restart-continuation`, PR 1 follow-up pass
+
+## F10: `continue_cut_off_turn` skips a Pending call that holds canonical arguments
+
+- **Answer:** Kept, though recovery never leaves such a call.
+- **Why:** The tests of `Action::ToolResponse` start a loop on one, and no other state accepts that action. Two earlier issues decided to keep the action (miso-p2w, miso-qk46.80). If it is ever removed, remove this filter too.
+- **Source:** `feat/restart-continuation`, PR 1 follow-up pass
+
+## F13, F16, G6, Q2: left as they are
+
+- **Answer:** The glossary's clause on a Subagent's first Assignment and the rules behind it stay, and T10 must make them true. The binary test of the `miso -p` refusal stays. A Snapshot taken while a plan exit ends its tools can hold the stop's sequence number without the stop.
+- **Why:** PR 2 would put the clause back. Only the binary test checks the exit code and output of that refusal. The lift that follows the stop corrects the Snapshot, and no Client reads the field in PR 1.
+- **Source:** `feat/restart-continuation`, PR 1 follow-up pass
