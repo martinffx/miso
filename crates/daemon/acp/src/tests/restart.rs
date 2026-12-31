@@ -468,3 +468,114 @@ async fn a_pending_result_no_call_will_take_does_not_hold_the_prompt_after_a_loa
 
     assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
 }
+
+/// The editor's prompt "mine", whose reply has ended and launched a Subagent whose result is being
+/// delivered.
+async fn delivering_a_result(open: &mut Open) -> Prompted {
+    let (prompted, request) = open.prompt("mine");
+    open.accept(request);
+    open.type_in(Some(request), "mine");
+    open.take_up();
+    open.say("launched");
+    open.deliver_a_child_result();
+    prompted
+}
+
+/// `session` once the new loop's call for the result it was sending has failed.
+fn delivery_failed(session: &Session) -> (Session, Vec<LiveChange>) {
+    let mut session = recovered(session);
+    apply_certain_decider(&mut session, Session::revert_child_results);
+    let error = AgentError::Other("not signed in".into());
+    (session, vec![LiveChange::Error(Some(error))])
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_the_new_loop_failed_to_send_again_fails_the_prompt() {
+    let mut open = Open::new().await;
+    let prompted = delivering_a_result(&mut open).await;
+    let (session, live) = delivery_failed(open.script.session());
+
+    load(&mut open, Loaded::AfterAClose, session, live);
+
+    failed_with(prompted.answer().await, "failed before it started");
+}
+
+/// The reply to a result had begun and was not logged, so nothing shows that it ever started.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_reply_to_a_result_that_nothing_answers_again_ends_the_prompt() {
+    for failed_call in [true, false] {
+        let mut open = Open::new().await;
+        let prompted = delivering_a_result(&mut open).await;
+        let updates = open.script.commit(None, |draft| {
+            draft.apply_certain_decider(Session::accept_child_results);
+        });
+        open.conn.feed(updates);
+        let stored = open.script.session().clone();
+        let updates = open.script.commit(None, start_reply);
+        open.conn.feed(updates);
+        open.say("partial");
+        if failed_call {
+            let (session, live) = delivery_failed(&stored);
+            load(&mut open, Loaded::AfterAClose, session, live);
+            failed_with(prompted.answer().await, "failed before it started");
+        } else {
+            // The loop reports nothing when all it abandons is a result, which then waits.
+            let session = recovered_as(&stored, Held::NoMode);
+            load(&mut open, Loaded::AfterAClose, session, Vec::new());
+            assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
+        }
+    }
+}
+
+/// A result that arrives while another is being sent goes with the call after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_connection_leaves_the_prompt_open_until_a_later_result_is_answered() {
+    let mut open = Open::new().await;
+    let mut prompted = delivering_a_result(&mut open).await;
+    let child = finished_subagent(open.script.session());
+    let updates = open.script.commit(None, |draft| {
+        draft.apply_certain_decider(|s| s.import_child_result(&child));
+    });
+    open.conn.feed(updates);
+    let session = open.script.session().clone();
+
+    load(&mut open, Loaded::ByANewDaemon, session, Vec::new());
+    answer_the_result(&mut open);
+    assert!(
+        prompted.still_open().await,
+        "one result is not answered yet"
+    );
+
+    let updates = open.script.commit(None, |draft| {
+        draft.apply_certain_decider(Session::select_child_results);
+    });
+    open.conn.feed(updates);
+    answer_the_result(&mut open);
+
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
+}
+
+/// Another Client's message is held with the root, and the prompt was answered before it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_root_finishes_the_answered_prompt_ahead_of_a_queued_turn() {
+    let mut open = Open::new().await;
+    let mut prompted = taken_up(&mut open).await;
+    let updates = open.script.commit(None, start_reply);
+    open.conn.feed(updates);
+    open.say("done");
+    open.type_in(None, "theirs");
+    let turn = open.latest_turn();
+    let updates = open.script.commit(None, |draft| {
+        draft
+            .apply_decider(|s| s.mark_user_turn_ready(turn))
+            .unwrap();
+    });
+    open.conn.feed(updates);
+    open.finish();
+    assert!(prompted.still_open().await);
+    let session = recovered_as(open.script.session(), Held::Stopped);
+
+    load(&mut open, Loaded::AfterAClose, session, Vec::new());
+
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
+}

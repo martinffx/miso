@@ -36,9 +36,10 @@
 //! that has claimed no item is matched to the new user item with its text. After a lag the same loop
 //! runs, so a turn that went back in it fell back as above. A root that was loaded again
 //! (`RootLoop::LoadedAgain`) has recovered: what was sent and not answered is queued to be sent
-//! again and an open reply stays open, so neither is a failure. A prompt ends there only when the
-//! new loop will not answer it (`loaded`): the root is held (the user's stop, too many cut-offs, or
-//! no Mode to go on in) or the loop has already failed to send.
+//! again and an open reply stays open, so neither is a failure. A live error in the Snapshot says
+//! the new loop has already failed to send, and then what went back counts as above. A prompt also
+//! ends there when the new loop will not answer it (`loaded`): the root is held (the user's stop,
+//! too many cut-offs, or no Mode to go on in) or that error left it queued.
 //!
 //! An accepted Cancel's answer waits for the lines it committed, which the Daemon may write after
 //! its reply.
@@ -229,6 +230,8 @@ impl PromptCalls {
         root_loop: RootLoop,
     ) -> bool {
         self.mid_commit = false;
+        // The Snapshot holds any reply that has started, so none announced before is still due.
+        self.replying = None;
         self.seen = seq;
         let mut new = Vec::new();
         for user in after.turns().iter().filter_map(|turn| turn.as_user()) {
@@ -259,19 +262,23 @@ impl PromptCalls {
             }
         }
         // A call can have failed and put its turns back while its lines were missed.
-        self.stops(&[], true, root_loop == RootLoop::Same, before, after);
+        let gave_up = root_loop == RootLoop::Same || after.live().error().is_some();
+        self.stops(&[], true, gave_up, before, after);
         if root_loop == RootLoop::LoadedAgain {
             self.loaded(after);
         }
         ambiguous
     }
 
-    /// `root` may have been loaded again. With a reply open it goes on, and takes what waits.
-    /// Without one, a Pending result waits for the next call, and a held root or a loop that has
-    /// already failed to send answers no more: the prompts it leaves unanswered end here. (Only the
-    /// connection may have dropped, which reads the same.)
+    /// `root` may have been loaded again. With a reply open or a send in progress it goes on, and
+    /// takes what waits. Without either, a Pending result waits for the next call, and a held root
+    /// or a loop that has already failed to send answers no more: the prompts it leaves unanswered
+    /// end here. (Only the connection may have dropped, which reads the same.)
     fn loaded(&mut self, root: &Session) {
-        if root.has_active_assistant_turn() {
+        if root.has_active_assistant_turn()
+            || root.has_submitting_user_turn()
+            || root.has_submitting_child_results()
+        {
             return;
         }
         self.undelivered.extend(
@@ -282,10 +289,7 @@ impl PromptCalls {
         );
         let continuation = root.continuation();
         let error = root.live().error().map(ToString::to_string);
-        if !(continuation.holds() || error.is_some())
-            || root.has_submitting_user_turn()
-            || root.has_submitting_child_results()
-        {
+        if !(continuation.holds() || error.is_some()) {
             return;
         }
         let queued = root.has_ready_user_turn() || root.pending_user_turn_id().is_some();
@@ -311,7 +315,6 @@ impl PromptCalls {
                     _ if queued => Answer::Finished,
                     _ => continue,
                 },
-                Some(UserTurnStatus::Submitting) => continue,
                 // Taken back, or still queued, and nothing sends it.
                 None if !continuation.holds() => continue,
                 None
@@ -319,7 +322,8 @@ impl PromptCalls {
                     UserTurnStatus::Pending
                     | UserTurnStatus::Materializing
                     | UserTurnStatus::Ready
-                    | UserTurnStatus::Recorded,
+                    | UserTurnStatus::Recorded
+                    | UserTurnStatus::Submitting,
                 ) => ended.clone(),
             };
             prompt.ended.get_or_insert(answer);
@@ -450,16 +454,19 @@ impl PromptCalls {
         }
     }
 
-    /// Results delivered in `before` and back to Pending in `after` no longer hold the prompts
-    /// that were waiting for their answer. Whether there were any.
+    /// Results being sent or accepted in `before` and back to Pending in `after` (accepted only if
+    /// their reply was lost in a load) no longer hold the prompts that were waiting for their
+    /// answer. Whether there were any.
     fn results_fell_back(&mut self, cancel: bool, before: &Session, after: &Session) -> bool {
         let mut fell = false;
         for turn in before.turns().iter().rev() {
             let Turn::DelegatedResult(result) = &**turn else {
                 continue;
             };
-            if result.attribution().delivery != ResultDeliveryState::Submitting
-                || delivery(after, turn.id()) != Some(ResultDeliveryState::Pending)
+            if !matches!(
+                result.attribution().delivery,
+                ResultDeliveryState::Submitting | ResultDeliveryState::Accepted
+            ) || delivery(after, turn.id()) != Some(ResultDeliveryState::Pending)
             {
                 continue;
             }
