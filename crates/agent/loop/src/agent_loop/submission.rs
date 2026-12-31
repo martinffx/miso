@@ -121,7 +121,7 @@ pub(super) async fn prepare_activated_session(
     // After a stop or giving up, a queued message waits for a new one. Only at a start, because
     // one queued behind a Cancel is still sent while the loop runs. Last, because preparing a
     // turn re-reads the latch.
-    // review-decision: a Pending message that loads files is still sent once they load, though the Session is stopped or given up — this needs a crash between the two batches that accept it, with a turn open whose Mode was then removed, and only the user's own message goes out. Reconsider if a message can stay Pending in the log for longer.
+    // review-decision: a Pending message that loads files is still sent once they load, though the Session is stopped or given up — this needs a crash between the two batches that accept it, with a turn open whose Mode was removed or never logged (v0.1.0), and only the user's own message goes out. Reconsider if a message can stay Pending in the log for longer.
     if live.session().continuation().holds() {
         work.close();
     }

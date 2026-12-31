@@ -60,7 +60,7 @@ Answers settled during the unattended run, for review. Where one differs from `p
 
 ## T5: a message sent after a Cancel, then a restart
 
-- **Answer:** A new User Turn or an opened Assignment lifts `Stopped`. This widens the design's "the next message sent to the model". A follow-up queued before the Cancel stays held until the next new message.
+- **Answer:** A new User Turn or an opened Assignment lifts `Stopped`. This widens the design's "the next message sent to the model". After the restart, a follow-up queued before the Cancel stays held until the next new message.
 - **Why:** US-2 says a queued follow-up is sent. The log's order tells the two cases apart.
 - **Source:** `feat/restart-continuation`, batch 1 review. Carried by T5.
 
@@ -98,7 +98,7 @@ Answers settled during the unattended run, for review. Where one differs from `p
 
 - **Answer:** The call records that a restart interrupted it (`ToolResult::InterruptedByRestart`), and projects with the design's text however its turn ends. A tool boundary then follows, so the queued message or result goes with the first Provider Call. This replaces T3's "in a turn that is not Interrupted".
 - **Why:** Ending the turn for the queued message made it Interrupted, and most Providers then told the model nothing about the call (US-3). Send Now also interrupts calls without a restart, so the turn cannot carry the fact.
-- **Accepted limit:** When the fifth cut-off or a removed Mode ends the turn, the model is not told about the last running call. The design promises the text only for a turn that continues.
+- **Accepted limit:** When the fifth cut-off ends the turn, a running call records a plain interruption, so only a Stopped Reply carries it and other Providers are told nothing about it. A removed Mode loses nothing, since recovery records the restart before the Mode is checked.
 - **Source:** `feat/restart-continuation`, batch 2 review.
 
 ## T7: the Mode of a message that is not Ready yet
@@ -179,7 +179,7 @@ Answers settled during the unattended run, for review. Where one differs from `p
 
 - **Answer:** It is ended when the Session is opened, through the same path as a Mode that no longer exists: an open turn ends Interrupted, the Session is `Stopped`, and an error says an older Miso did not record the Mode. A message queued behind an open turn is held until the next message. With no open turn, unsent messages are marked done. Waiting approvals, questions and plan reviews are cancelled. This replaces "opening one that still holds a cut-off turn continues it" in `plan.json` and design.md's "opening one by hand continues its cut-off work".
 - **Why:** v0.1.0 was published on 2026-12-30 and logs no Mode, so "no released log format is affected" was false. Its stop leaves the turn open, and the work then continued in the Saved Default. There `write` and `edit` are offered and never ask, so a plan turn could change files. The log cannot settle it: Plan Mode entered with Shift-Tab leaves no trace, and an active plan can outlive Plan Mode.
-- **Accepted limit:** One lost continuation per Session cut off during the upgrade, in Code Mode too. v0.1.0 itself would have sent a queued message. It does not recur, since every later message or Provider Call logs its Mode.
+- **Accepted limit:** One lost continuation per Session cut off during the upgrade, in Code Mode too. v0.1.0 itself would have sent a queued message. It does not recur, since every later message or Provider Call logs its Mode. With a turn open, a Pending message that still loads files is sent once they load, as in F37.
 - **Carried by:** T10 settles a Subagent whose log holds no Mode Interrupted, logs a Subagent's Mode at launch, and wakes an idle main only in its logged Mode.
 - **Source:** `feat/restart-continuation`, PR 1 follow-up pass.
 
