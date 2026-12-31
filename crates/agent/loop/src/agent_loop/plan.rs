@@ -5,16 +5,12 @@ use miso_core::project::ClientEnv;
 use miso_core::protocol::AgentError;
 use miso_core::tool::{GateRequest, ToolError, ToolResult};
 use miso_core::types::ActivePlan;
-use miso_core::types::{ItemId, Session, UserTurnStatus};
+use miso_core::types::{ItemId, PlanReview, Session, UserTurnStatus};
 use miso_session::{LiveSession, PlanEditError, PlanFile};
 use miso_tools::PlanAction;
 use std::io;
 pub(super) mod build;
 pub(super) mod review;
-
-/// The result of a `request_approval` whose response ends while the user's messages wait.
-const MESSAGES_FIRST: &str = "The user sent a message, which comes next. No review was shown. \
-Answer it, update the draft if needed, then call request_approval again.";
 
 /// At the end of a response, the point where its review is presented: a message waiting then
 /// goes to the model first, and no review opens.
@@ -24,7 +20,7 @@ pub(super) fn messages_go_first(live: &mut LiveSession, work: &mut Work) -> Resu
         && message_waits(session)
     {
         let id = review.tool_item_id;
-        let result = ToolResult::from_execution(Ok(MESSAGES_FIRST.into()), false);
+        let result = ToolResult::from_execution(Ok(PlanReview::MESSAGES_FIRST.into()), false);
         live.change(|draft| draft.apply_decider(|s| s.settle_provider_tool(id, result)))?;
         work.answer_messages_first();
     }
