@@ -33,7 +33,11 @@
 //! Ready, for the loop gave up starting it.
 //!
 //! A fresh Snapshot (after a lag or a lost Daemon) shows turns whose lines were not seen: a prompt
-//! that has claimed no item is matched to the new user item with its text.
+//! that has claimed no item is matched to the new user item with its text. After a lag the same loop
+//! runs, so a turn that went back in it fell back as above. A root that was loaded again
+//! (`RootLoop::LoadedAgain`) has a new loop, which starts what went back: that is no failure, unless
+//! the Snapshot carries an error, for the new loop has then already given up. What the old loop had
+//! not logged never comes, and a result waits for the new loop's next call, so neither holds a prompt.
 //!
 //! An accepted Cancel's answer waits for the lines it committed, which the Daemon may write after
 //! its reply.
@@ -71,6 +75,15 @@ pub enum Answer {
     Cancelled,
     /// It failed, with this message.
     Failed(String),
+}
+
+/// Which loop a fresh Snapshot is of, next to the one followed until now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RootLoop {
+    /// The same one, as after a lag.
+    Same,
+    /// A new one: the Daemon was restarted, or closed the root and opened it again.
+    LoadedAgain,
 }
 
 struct PromptCall {
@@ -197,7 +210,7 @@ impl PromptCalls {
             self.replying = Some(last_assistant_id(before));
         }
         if !self.open.is_empty() {
-            self.stops(lines, upserted, before, after);
+            self.stops(lines, upserted, true, before, after);
         }
     }
 
@@ -205,7 +218,13 @@ impl PromptCalls {
     /// that were never seen. A prompt none of whose lines came is matched by its text to the
     /// user items that are new, which then count as ours. `Follow` calls this once it has
     /// reattached the replicas. Returns whether the match spanned more than one possible turn.
-    pub(crate) fn snapshotted(&mut self, before: &Session, after: &Session, seq: Seq) -> bool {
+    pub(crate) fn snapshotted(
+        &mut self,
+        before: &Session,
+        after: &Session,
+        seq: Seq,
+        root_loop: RootLoop,
+    ) -> bool {
         self.mid_commit = false;
         self.seen = seq;
         let mut new = Vec::new();
@@ -237,8 +256,38 @@ impl PromptCalls {
             }
         }
         // A call can have failed and put its turns back while its lines were missed.
-        self.stops(&[], true, before, after);
+        let gave_up = root_loop == RootLoop::Same || after.live().error().is_some();
+        self.stops(&[], true, gave_up, before, after);
+        if root_loop == RootLoop::LoadedAgain {
+            self.loaded(after);
+        }
         ambiguous
+    }
+
+    /// The loop that was writing `root` is gone: the reply it had announced never starts, a result
+    /// back to Pending waits for the next call, and a reply it had not logged is lost.
+    fn loaded(&mut self, root: &Session) {
+        self.replying = None;
+        self.undelivered.extend(
+            root.turns()
+                .iter()
+                .map(|turn| turn.id())
+                .filter(|id| delivery(root, *id) == Some(ResultDeliveryState::Pending)),
+        );
+        if !settled(root, &self.undelivered, None) {
+            return;
+        }
+        for prompt in &mut self.open {
+            let lost = prompt.items.first().is_some_and(|key| {
+                user_turn(root, key.turn).is_some_and(|turn| turn.status() == UserTurnStatus::Done)
+                    && last_assistant_after(root, key.turn).is_none()
+            });
+            if lost {
+                prompt
+                    .ended
+                    .get_or_insert(Answer::Failed(ENDED_EARLY.into()));
+            }
+        }
     }
 
     /// The Daemon was lost and the Session is now as the Snapshot shows it: a prompt with no item
@@ -280,8 +329,16 @@ impl PromptCalls {
     }
 
     /// A request that is none of our prompts moves turns only by stopping them (a Cancel, by us or
-    /// another Client). Without one, a turn that falls back or is taken back was failed.
-    fn stops(&mut self, lines: &[LogLine], upserted: bool, before: &Session, after: &Session) {
+    /// another Client). Without one, a turn that falls back or is taken back was failed. A turn that
+    /// went back to the queue counts only if the loop that put it there `gave_up`.
+    fn stops(
+        &mut self,
+        lines: &[LogLine],
+        upserted: bool,
+        gave_up: bool,
+        before: &Session,
+        after: &Session,
+    ) {
         let cancel = lines.iter().any(|line| {
             line.request_id
                 .is_some_and(|id| !self.requests.contains(&id))
@@ -312,12 +369,16 @@ impl PromptCalls {
             };
             let was = user_turn(before, first.turn).map(UserTurn::status);
             let now = user_turn(after, first.turn).map(UserTurn::status);
-            if matches!(
+            let went_back = matches!(
                 (was, now),
                 (
                     Some(UserTurnStatus::Submitting),
                     Some(UserTurnStatus::Pending | UserTurnStatus::Ready)
-                ) | (
+                )
+            );
+            let taken_back = matches!(
+                (was, now),
+                (
                     Some(
                         UserTurnStatus::Pending
                             | UserTurnStatus::Ready
@@ -326,13 +387,16 @@ impl PromptCalls {
                     ),
                     None
                 )
-            ) {
+            );
+            if taken_back || (went_back && gave_up) {
                 prompt.fell = Some(Fell::of(cancel));
             }
         }
-        back |= reverted(before, after);
-        if upserted {
-            back |= self.results_fell_back(cancel, before, after);
+        if gave_up {
+            back |= reverted(before, after);
+            if upserted {
+                back |= self.results_fell_back(cancel, before, after);
+            }
         }
         if back {
             // Whichever turn or result went back, the loop gave up its start latch, and nothing

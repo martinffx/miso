@@ -395,7 +395,7 @@ fn a_snapshot_matches_the_prompts_whose_lines_were_missed_to_new_items_by_text()
 
     scene
         .prompts
-        .snapshotted(&scene.session, &daemon.session, 9);
+        .snapshotted(&scene.session, &daemon.session, 9, RootLoop::Same);
     scene.session = daemon.session.clone();
 
     assert_eq!(scene.prompts.ours().len(), 1, "the one new item is ours");

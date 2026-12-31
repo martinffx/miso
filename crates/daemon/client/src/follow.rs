@@ -16,7 +16,7 @@ mod prompt;
 mod replicas;
 mod waiting;
 
-pub use prompt::{Answer, PromptCalls, REASON_GRACE, running};
+pub use prompt::{Answer, PromptCalls, REASON_GRACE, RootLoop, running};
 pub use replicas::{Gap, Replicas, Subagent, Work};
 pub use waiting::Waiting;
 
@@ -87,10 +87,19 @@ impl Follow {
     /// Returns true if an unclaimed prompt matched several User Turns by text. A Client cannot
     /// safely decide or cancel work on the strength of such a match.
     pub fn resnapshot(&mut self, snapshot: Snapshot) -> bool {
+        self.resnapshot_of(snapshot, RootLoop::Same)
+    }
+
+    /// As `resnapshot`, saying whether the root was loaded again since it was last followed.
+    pub fn resnapshot_of(&mut self, snapshot: Snapshot, root_loop: RootLoop) -> bool {
         let before = self.replicas.root().clone();
         self.replicas.reattach(snapshot);
-        self.prompts
-            .snapshotted(&before, self.replicas.root(), self.replicas.seq())
+        self.prompts.snapshotted(
+            &before,
+            self.replicas.root(),
+            self.replicas.seq(),
+            root_loop,
+        )
     }
 
     /// The Sessions followed: the root and its Subagents, as the updates left them.

@@ -58,6 +58,12 @@ impl Open {
         self.type_in(None, "look around");
         self.take_up();
         self.say("launched");
+        self.deliver_a_child_result();
+    }
+
+    /// The open reply launched a Subagent: the reply ends, the Subagent finishes and its result
+    /// is being delivered.
+    pub(super) fn deliver_a_child_result(&mut self) {
         let child = subagent(self.script.session());
         self.conn.update(miso_client::Update::Live {
             after_seq: 0,

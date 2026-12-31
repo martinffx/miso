@@ -68,6 +68,11 @@ impl Script {
         self.seq
     }
 
+    /// The root was loaded again as `session`; its log goes on from here.
+    pub(crate) fn load(&mut self, session: Session) {
+        self.session = session;
+    }
+
     /// The first line of a Subagent's feed, which carries the whole Session as it is now.
     pub(crate) fn created(&mut self) -> Update {
         self.seq += 1;
