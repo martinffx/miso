@@ -1,6 +1,6 @@
 //! Finishing a stop the user asked for, and which Sessions have work to wake.
 
-use super::continuation::{FIFTH, FRESH, Run, child_of, deliveries};
+use super::continuation::{FIFTH, FRESH, Run, child_of, cut_offs, deliveries};
 use super::*;
 
 #[test]
@@ -274,4 +274,78 @@ fn a_given_up_session_stays_given_up_and_a_new_message_lifts_it() {
 
     assert_eq!(run.live.continuation(), FRESH);
     assert!(run.wakes());
+}
+
+#[test]
+fn only_a_session_whose_work_would_continue_says_so() {
+    let mut cut_off = Run::new(Session::new());
+    cut_off.answering();
+    let mut queued = Run::new(Session::new());
+    queued.answering();
+    queued.finalize();
+    queued.queue_user_turn();
+    let mut parked = Run::new(Session::new());
+    parked.answering();
+    parked.asked();
+    parked.await_tools();
+    for run in [&mut cut_off, &mut queued, &mut parked] {
+        run.restart();
+        assert!(run.live.would_continue([]));
+        for held in [Continuation::Stopped, Continuation::GivenUp] {
+            run.set(held);
+            assert!(!run.live.would_continue([]));
+        }
+    }
+
+    let mut idle = Run::new(Session::new());
+    idle.answering();
+    idle.finalize();
+    assert!(!idle.live.would_continue([]));
+}
+
+#[test]
+fn a_message_queued_before_the_first_event_is_sent_again_when_its_answer_is_cut_off() {
+    let mut run = Run::new(Session::new());
+    let first = run.send();
+    let queued = run.queue_user_turn();
+    run.accept(first);
+    run.start_answer();
+    run.finalize();
+    run.select();
+    run.accept(queued);
+    run.start_answer();
+    run.restart();
+    assert!(run.wakes());
+
+    run.recover();
+
+    assert_eq!(run.user_status(queued), UserTurnStatus::Ready);
+}
+
+#[test]
+fn a_command_that_ended_a_turn_is_sent_again_when_no_call_took_it() {
+    for stopped in [false, true] {
+        let mut run = Run::new(Session::new());
+        run.answering();
+        let call = run.running("shell");
+        run.await_tools();
+        let command = run.shell_call();
+        run.finish(call);
+        run.step(|s| Ok::<_, ()>(s.interrupt_assistant_turn(InterruptCause::Steering)));
+        if stopped {
+            run.set(Continuation::Stopped);
+        }
+        run.restart();
+        assert_eq!(run.wakes(), !stopped);
+
+        run.recover();
+
+        let (status, continuation) = if stopped {
+            (UserTurnStatus::Recorded, Continuation::Stopped)
+        } else {
+            (UserTurnStatus::Ready, cut_offs(1))
+        };
+        assert_eq!(run.user_status(command), status);
+        assert_eq!(run.live.continuation(), continuation);
+    }
 }

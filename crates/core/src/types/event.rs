@@ -377,9 +377,9 @@ impl Session {
                 if self.has_active_assistant_turn() {
                     return Err(super::SessionValidationError::MultipleActiveAssistantTurns.into());
                 }
-                // A Delegated Result still Pending arrived after the call was made, so the reply
-                // goes ahead of it: the call that takes it then finds it in its place.
-                let at = self.unseen_results_start();
+                // A Delegated Result or message the call did not take arrived after it was made, so
+                // the reply goes ahead of it: the call that takes it then finds it in its place.
+                let at = self.unseen_turns_start();
                 next.turns.insert(
                     at,
                     std::sync::Arc::new(Turn::Assistant(AssistantTurn {

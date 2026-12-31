@@ -91,6 +91,18 @@ impl Call {
         );
     }
 
+    /// Both requests end with the queued message, straight after `before`.
+    fn assert_ends_with_two_after(&self, before: &str) {
+        for (messages, backend) in [(&self.responses, "responses"), (&self.chat, "chat")] {
+            let [.., reply, last] = messages.as_slice() else {
+                panic!("{backend}: {messages:?}");
+            };
+            assert!(reply.to_string().contains(before), "{backend}: {reply}");
+            assert_eq!(last["role"], "user", "{backend}: {messages:?}");
+            assert!(last.to_string().contains("two"), "{backend}: {last}");
+        }
+    }
+
     fn reply(&self, text: &str) {
         self.emit(ProviderEvent::TextDelta(text.into()));
         self.emit(DONE);
@@ -229,7 +241,7 @@ async fn a_prompt_sent_before_the_first_event_leaves_a_request_that_ends_with_a_
     session
         .call()
         .await
-        .assert_closed_after_the_reply("answer one");
+        .assert_ends_with_two_after("answer one");
 }
 
 #[tokio::test]
@@ -241,10 +253,20 @@ async fn a_shell_command_sent_before_the_first_event_leaves_the_same() {
     session.queued().await;
     first.reply("answer one");
 
-    session
-        .call()
-        .await
-        .assert_closed_after_the_reply("answer one");
+    let call = session.call().await;
+    let [.., reply, request, output] = call.responses.as_slice() else {
+        panic!("{:?}", call.responses);
+    };
+    assert!(reply.to_string().contains("answer one"), "{reply}");
+    assert_eq!(request["type"], "function_call");
+    assert_eq!(output["type"], "function_call_output");
+    assert!(output.to_string().contains("hi"), "{output}");
+    let [.., request, output] = call.chat.as_slice() else {
+        panic!("{:?}", call.chat);
+    };
+    assert!(request.to_string().contains("answer one"), "{request}");
+    assert_eq!(request["tool_calls"][0]["function"]["name"], "shell");
+    assert_eq!(output["role"], "tool");
 }
 
 #[tokio::test]
@@ -292,7 +314,13 @@ async fn a_reply_stopped_after_a_thought_with_a_prompt_queued_leaves_the_same() 
         .current_turn_id();
     session.send(Action::Cancel { turn_id });
 
-    session.call().await.assert_closed_after_reasoning();
+    let call = session.call().await;
+    let [.., before, last] = call.responses.as_slice() else {
+        panic!("{:?}", call.responses);
+    };
+    assert_eq!(before["type"], "reasoning", "{:?}", call.responses);
+    assert_eq!(last["role"], "user", "{:?}", call.responses);
+    assert!(last.to_string().contains("two"), "{last}");
 }
 
 #[tokio::test]

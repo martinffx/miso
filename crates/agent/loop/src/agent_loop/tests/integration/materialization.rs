@@ -687,10 +687,11 @@ async fn ready_batches_remain_immutable_while_new_materialization_settles_during
             .collect::<Vec<_>>(),
         vec![Some(UserTurnStatus::Done); 2]
     );
+    assert!(matches!(&*accepted.turns()[2], Turn::Assistant(_)));
     assert_eq!(
         accepted
             .turns()
-            .get(2)
+            .get(3)
             .map(|turn| &**turn)
             .and_then(user_turn_status),
         Some(UserTurnStatus::Ready)

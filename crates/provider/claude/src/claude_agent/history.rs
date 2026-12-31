@@ -82,8 +82,8 @@ impl Seen {
     /// call. It takes `self`, so a process cannot be matched twice against the same state.
     ///
     /// What was seen must be there in order, unchanged. Anything else must come from the user and
-    /// is new, also when it stands before a seen reply: the Session puts a message sent between a
-    /// call and its first event there.
+    /// is new, also when it stands before a seen reply: an older log holds a message sent between
+    /// a call and its first event there.
     pub fn advance(self, projection: &PromptProjection) -> Next {
         let (now, _) = entries(projection);
         let mut seen = VecDeque::from(self.0);
@@ -155,8 +155,8 @@ impl Seen {
 /// The whole conversation as one user message, for a process that has seen nothing, and what that
 /// process has then seen.
 ///
-/// What the call submits is new, wherever it stands: the Session puts a message sent between a call
-/// and its first event before the reply. A call that submits nothing, such as a continuation, a
+/// What the call submits is new, wherever it stands: an older log holds a message sent between a
+/// call and its first event before the reply. A call that submits nothing, such as a continuation, a
 /// review or a Subagent's first, has as new what the user said last.
 pub fn replay(projection: &PromptProjection) -> (String, Seen) {
     let (entries, mut is_new) = entries(projection);

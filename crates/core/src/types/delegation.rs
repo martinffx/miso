@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use super::{
     AssistantTurn, CallSettings, Effort, InterruptCause, Session, SessionUsage, Turn, TurnId,
+    UserTurnStatus,
 };
 use crate::config::ModelId;
 use crate::identity::Same;
@@ -508,8 +509,9 @@ impl Session {
         false
     }
 
-    /// Where the Pending results behind the latest Assistant Turn start, else the end.
-    pub(super) fn unseen_results_start(&self) -> usize {
+    /// Where the turns behind the latest Assistant Turn that no call has taken start, else the
+    /// end: a Pending result, or a User Turn not yet being sent.
+    pub(super) fn unseen_turns_start(&self) -> usize {
         let after_reply = self
             .turns
             .iter()
@@ -518,9 +520,16 @@ impl Session {
         self.turns
             .iter()
             .skip(after_reply)
-            .position(|turn| {
-                turn.as_delegated_result()
-                    .is_some_and(|result| result.delivery_is(ResultDeliveryState::Pending))
+            .position(|turn| match &**turn {
+                Turn::DelegatedResult(result) => result.delivery_is(ResultDeliveryState::Pending),
+                Turn::User(user) => match user.status() {
+                    UserTurnStatus::Pending
+                    | UserTurnStatus::Materializing
+                    | UserTurnStatus::Ready
+                    | UserTurnStatus::Recorded => true,
+                    UserTurnStatus::Submitting | UserTurnStatus::Done => false,
+                },
+                Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => false,
             })
             .map_or(self.turns.len(), |found| after_reply + found)
     }

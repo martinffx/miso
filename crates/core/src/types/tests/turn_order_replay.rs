@@ -143,6 +143,23 @@ fn a_steering_turn_created_after_a_tool_call_replays_in_order() {
 }
 
 #[test]
+fn a_message_queued_before_the_first_event_replays_below_the_reply() {
+    let mut run = Run::new();
+    let first = run.step(|s| s.create_pending_user_turn(UserMessage::new("one")));
+    run.step(|s| s.mark_user_turn_ready(first));
+    let selected = run.certain(|s| s.select_ready_user_turns());
+    let queued = run.step(|s| s.create_pending_user_turn(UserMessage::new("two")));
+    run.step(|s| s.mark_user_turn_ready(queued));
+    run.step(|s| s.mark_submitting_user_turns_done(&selected));
+    apply_start_assistant_turn(&mut run.live).unwrap();
+    apply_response_text(&mut run.live, "answer one").unwrap();
+    run.step(|s| s.finalize_assistant_turn());
+
+    assert_eq!(kinds(&run.live), ["user", "assistant", "user"]);
+    run.assert_replays_to_live();
+}
+
+#[test]
 fn a_child_result_imported_mid_stream_replays_after_the_streaming_turn() {
     let mut run = Run::new();
     run.user_turn_done("first");
