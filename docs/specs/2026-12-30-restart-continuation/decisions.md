@@ -288,7 +288,7 @@ Answers settled during the unattended run, for review. Where one differs from `p
 
 ## T12 review: the descriptor the login shell writes to
 
-- **Answer:** The script appends to `/dev/fd/23` and first checks that it is still a pipe. It appends because macOS's bash refuses `>` to that path when a startup file sets `noclobber`.
+- **Answer:** The script appends to `/dev/fd/23` and first checks that it is still a pipe. It appends because macOS's bash refuses `>` to that path when a startup file sets `noclobber`. It goes on whatever `cd` returns, because a user's own `cd` can change directory and still report failure. The caller has checked that the directory exists.
 - **Why:** With descriptor 9, a startup file that runs `exec 9>file` got the whole environment in that file. macOS's bash also closes 3 to 19 when it starts as an interactive login shell, so the interactive attempt never worked there and the plain login shell always answered.
 - **Checked by hand:** sh, bash 3.2, zsh and dash on macOS; bash 5.2, dash, zsh 5.9 and fish 3.7 on Linux, also with `noclobber` and a `test` function of the user's. This replaces "the script is untested there" for fish in T12.
 - **Accepted limit:** A startup file that puts another pipe on exactly descriptor 23 gets the variables. Of the shells tested, only newer bash lets a startup file do that.
