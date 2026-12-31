@@ -654,7 +654,7 @@ async fn a_login_shell_that_fails_keeps_the_marker_and_logs_no_values() {
     let id = seed(&f, cut_off).await;
     let own = daemon_env(
         &f,
-        "echo printed-secret; export TOKEN=exported-secret; exit 3",
+        "echo printed-value; export SEEN=exported-value; exit 3",
     );
     let (logs, _guard, _second) = capture_warnings();
 
@@ -664,7 +664,7 @@ async fn a_login_shell_that_fails_keeps_the_marker_and_logs_no_values() {
     assert!(marker(&f, id).exists(), "{logs}");
     assert!(logs.contains(&id.to_string()), "{logs}");
     assert!(logs.contains("login shell"), "{logs}");
-    assert!(!logs.contains("secret"), "{logs}");
+    assert!(!logs.contains("-value"), "{logs}");
     assert!(f.roots().is_empty());
 }
 
