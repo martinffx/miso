@@ -27,6 +27,8 @@ pub struct Working {
     pub verb: Option<Arc<str>>,
     /// The Current Run's figures; `None` before the Agent has a turn for the submission.
     pub progress: Option<TurnProgress>,
+    /// The work was cut off and continued, and has made no progress since.
+    pub continued: bool,
 }
 
 /// How far the Current Run has got.
@@ -54,7 +56,7 @@ impl TurnProgress {
 
 /// The working row: `⠋ Fermenting… (16s · ↓ 886 tokens)`, or `⠋ working... (16s)` without a verb.
 /// No parenthesis without progress, nor while the run is under a second old with no tokens; the
-/// token part is left out at 0.
+/// token part is left out at 0. A continued run says so last, so a narrow row cuts that first.
 pub(crate) fn live_activity_status(tick: usize, working: Option<&Working>) -> String {
     let spinner = activity_spinner_frame(tick);
     let mut text = match working.and_then(|working| working.verb.as_deref()) {
@@ -72,6 +74,9 @@ pub(crate) fn live_activity_status(tick: usize, working: Option<&Working>) -> St
             ));
         }
         text.push(')');
+    }
+    if working.is_some_and(|working| working.continued) {
+        text.push_str(" \u{b7} Continued after a restart");
     }
     text
 }
