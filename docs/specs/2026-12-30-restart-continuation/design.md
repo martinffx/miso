@@ -175,9 +175,9 @@ Subagents. `/clear` still stops the old Session's work for good when no other Cl
   environment values or conversation text.
 - **`SessionField::Continuation`** in the Session Log, one enum so that a stopped Session cannot also
   be counting restarts. A log without it reads as `Allowed { cut_offs: 0 }`.
-  - `Allowed { cut_offs }`: recovery adds 1 when it continues work. It returns to 0 when a tool call
-    settles Completed, Failed or Denied, or an Assistant Turn is Finalized. Interrupted and Cancelled
-    calls are not progress.
+  - `Allowed { cut_offs }`: recovery adds 1 when it continues work. It returns to 0 when an
+    Assistant Turn is Finalized, a new User Turn is added or an Assignment opens; a settled tool
+    call is not progress.
   - `Stopped`: written when the user stops the work, before anything is ended. A new User Turn, an
     opened Assignment, or a message or Delegated Result being sent to the model returns it to
     `Allowed { cut_offs: 0 }`. A message queued before the stop is not new, so it stays held.
