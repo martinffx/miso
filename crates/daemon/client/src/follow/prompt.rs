@@ -666,12 +666,13 @@ impl PromptCalls {
     }
 }
 
-/// Whether a User Turn that was Submitting in `before` is back in the queue in `after`.
+/// Whether a User Turn that was Submitting in `before` went back in `after`: to the queue, or to
+/// Recorded for an Approved Plan or a User Shell Call.
 fn reverted(before: &Session, after: &Session) -> bool {
     before.submitting_user_turn_ids().into_iter().any(|id| {
         matches!(
             user_turn(after, id).map(UserTurn::status),
-            Some(UserTurnStatus::Pending | UserTurnStatus::Ready)
+            Some(UserTurnStatus::Pending | UserTurnStatus::Ready | UserTurnStatus::Recorded)
         )
     })
 }

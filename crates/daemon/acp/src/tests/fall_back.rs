@@ -9,7 +9,11 @@ use super::open::Open;
 use super::prompt::subagent;
 use super::stop::failed_with;
 use miso_core::protocol::{Reply, RequestId};
-use miso_core::types::{LiveChange, RunOutcome, Session, TurnId, apply_decider};
+use miso_core::tool::ToolResult;
+use miso_core::types::{
+    ApprovedPlan, LiveChange, RunOutcome, Session, TurnId, UserMessage, UserTurnStatus,
+    apply_decider,
+};
 
 impl Open {
     pub(super) fn latest_turn(&self) -> TurnId {
@@ -164,4 +168,48 @@ async fn a_tuis_turn_that_goes_back_ends_the_prompt_ready_behind_it() {
     open.revert(None);
 
     failed_with(prompted.answer().await, "failed before it started");
+}
+
+/// An Approved Plan's turn or a `!` command's goes back to Recorded, not to Ready: the loop gave up
+/// all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_ahead_that_goes_back_to_recorded_ends_the_prompt_ready_behind_it() {
+    for shell in [false, true] {
+        let mut open = Open::new().await;
+        let ahead = open.script.commit(None, |draft| {
+            if shell {
+                let (turn, _) = draft.apply_certain_decider(|s| s.begin_user_shell_call("ls"));
+                let ran = ToolResult::Interrupted { output: None };
+                draft
+                    .apply_decider(|s| s.settle_user_shell_call(turn, ran))
+                    .unwrap();
+            } else {
+                let plan = ApprovedPlan {
+                    path: "/plans/draft.md".into(),
+                    markdown: "# Plan".into(),
+                    note: None,
+                };
+                let message = UserMessage {
+                    plan: Some(plan),
+                    ..UserMessage::new("build it")
+                };
+                draft
+                    .apply_decider(|s| s.create_pending_user_turn(message))
+                    .unwrap();
+            }
+        });
+        open.conn.feed(ahead);
+        let turn = open.latest_turn();
+        open.submit();
+        let (prompted, ours) = open.prompt("mine");
+        open.accept(ours);
+        open.type_in(Some(ours), "mine");
+        open.ready();
+
+        open.revert(None);
+        let status = open.script.session().user_turn(turn).unwrap().status();
+        assert_eq!(status, UserTurnStatus::Recorded, "shell: {shell}");
+
+        failed_with(prompted.answer().await, "failed before it started");
+    }
 }
