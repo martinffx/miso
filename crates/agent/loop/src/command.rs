@@ -46,7 +46,8 @@ pub enum Command {
     /// stop is logged.
     ///
     /// A Subagent's coordinator sends it when the root's loop ends. A Subagent whose turn waits
-    /// for the user then keeps that turn and its Assignment open; any other settles Cancelled.
+    /// for the user, or that has not started again yet after a restart, keeps its Assignment
+    /// open, and the turn with it; any other settles Cancelled.
     Shutdown,
     /// As `Shutdown`, for a root the user cleared and no Client holds, but a stop of its work is
     /// logged first, so none of it continues, a message queued behind it included. With no work

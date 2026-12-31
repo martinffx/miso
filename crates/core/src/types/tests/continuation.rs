@@ -428,7 +428,13 @@ impl Run {
 
 /// A Subagent of `root`, launched in Code Mode.
 pub(super) fn child_of(root: &Session) -> Session {
-    let mut child = Session::delegated(
+    let mut child = child_without_mode(root);
+    apply_certain_decider(&mut child, |s| s.record_mode("code"));
+    child
+}
+
+pub(super) fn child_without_mode(root: &Session) -> Session {
+    Session::delegated(
         Default::default(),
         DelegationMetadata::new(
             root.id(),
@@ -441,9 +447,7 @@ pub(super) fn child_of(root: &Session) -> Session {
             },
             "Inspection".into(),
         ),
-    );
-    apply_certain_decider(&mut child, |s| s.record_mode("code"));
-    child
+    )
 }
 
 pub(super) fn deliveries(session: &Session) -> Vec<ResultDeliveryState> {

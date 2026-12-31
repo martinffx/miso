@@ -85,10 +85,15 @@ where
 }
 
 impl<P> LaunchWiring<P> {
-    /// Makes a child's Feed findable and, in tests, its log writer flushable.
+    /// Makes a child's Feed findable and announces it to the root and, in tests, makes its log
+    /// writer flushable.
     fn register(&self, live: &LiveSession) -> FeedHandle {
         let feed = live.feed_handle();
         self.feeds.insert(live.session().id(), feed.clone());
+        let _ = self.events.send(ChildEvent::Started {
+            delegating_session_id: self.config.delegating_session_id,
+            session: live.session().clone(),
+        });
         #[cfg(test)]
         self.flushers.lock().unwrap().push(live.flush_handle());
         feed
@@ -161,7 +166,6 @@ where
         live.change(|draft| draft.live_mut().set_context_breakdown(breakdown));
     }
     handoff.start = commands_held.into_iter().cloned().collect();
-    let feed = wiring.register(&live);
     // Each further message is a request of its own, so a crash between two leaves the first
     // delivered and the second not.
     let later = later
@@ -172,6 +176,7 @@ where
         messages.settle(Ok(()));
         return End::Ended(Box::new(Err(error)));
     }
+    let feed = wiring.register(&live);
     handoff.servicing.store(true, Ordering::SeqCst);
     messages.settle(Ok(()));
     End::Ended(Box::new(
@@ -182,7 +187,7 @@ where
 /// Starts the loop of `child` again on the Assignment a stop of Miso left open. With no `settings`
 /// (its Agent Definition or Mode is gone), or with its log or provider unavailable, it settles
 /// Interrupted instead, which the root imports as any finished Subagent's result.
-pub(super) async fn resume<P>(
+pub(super) async fn continue_assignment<P>(
     child: Session,
     settings: Option<ChildSettings>,
     mut commands: mpsc::UnboundedReceiver<Command>,
@@ -203,6 +208,8 @@ where
             return End::Ended(Box::new(Ok(settled)));
         }
     };
+    // Before anything slow or that settles it, so that no update goes unfollowed.
+    let feed = wiring.register(&live);
     let Some(mut settings) = settings else {
         tracing::warn!(child = %id, "a Subagent's definition or Mode is gone");
         return settle(live, Session::interrupted_outcome).await;
@@ -227,7 +234,6 @@ where
             .await;
         }
     };
-    let feed = wiring.register(&live);
     handoff.servicing.store(true, Ordering::SeqCst);
     End::Ended(Box::new(
         run_loop(live, feed, provider, settings, commands, handoff, &wiring).await,
@@ -365,12 +371,6 @@ where
     // The root's copy of the child is folded from the child's Feed, as a Client's is. Following
     // starts before the task is first polled, so the copy begins at the child's first Session.
     let mut follower = ChildFollower::attach(feed).await;
-    if let Some(follower) = &follower {
-        let _ = events.send(ChildEvent::Session {
-            delegating_session_id: parent,
-            session: follower.replica.session().clone(),
-        });
-    }
     let result = loop {
         tokio::select! {
             result = &mut task => break result,

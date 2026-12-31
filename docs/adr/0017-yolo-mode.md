@@ -39,10 +39,10 @@ prompt.
 3. **Yolo Mode is persisted on the root Session.** Resume restores it. This departs from
    ADR-0001's "recovery never restores execution authority" for this flag only. Calls that were in
    flight when Miso stopped are still interrupted on recovery and need a new Provider call.
-   (Amended 2026-12-31: in a root turn that continues, a running `read` or `skill` call runs again
-   and a call that had not started passes the gate again, under the restored flag, unless its
-   response was unfinished. Any other running call is still interrupted, and a Subagent's calls
-   recover as before.)
+   (Amended 2026-12-31: in a turn that continues, a root's or a Subagent's, a running `read` or
+   `skill` call runs again and a call that had not started passes the gate again, under the
+   restored flag, unless its response was unfinished. Any other running call is still
+   interrupted.)
 
 4. **A new Session starts with Yolo Mode off.** `/clear` and `/restart` before the first turn
    begin a Session without it. The setting belongs to the Session, not the process.

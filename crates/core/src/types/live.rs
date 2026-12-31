@@ -44,7 +44,8 @@ pub enum LiveChange {
     /// file that is gone or a root the user marked untrusted. Root only. A Snapshot carries it in
     /// a field of its own, so an older Client reads the Snapshot.
     ProjectServers(Option<Arc<ProjectServersSummary>>),
-    /// A child started: its own feed follows. Sent again for each later Assignment of a Subagent.
+    /// A child started: its own feed follows. Sent again for each later Assignment of a Subagent,
+    /// and can repeat for one already announced.
     /// Root only. A follower learns of the child from this; the Live Session lists it through the
     /// root's `children`, so applying it changes nothing.
     ChildStarted {

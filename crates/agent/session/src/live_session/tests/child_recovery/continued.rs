@@ -2,7 +2,7 @@
 //! how the others settle.
 
 use super::*;
-use miso_core::types::{ResultDeliveryState, RunOutcome};
+use miso_core::types::{InterruptCause, ResultDeliveryState, RunOutcome, UserTurnStatus};
 
 const QUESTION: &str = r#"{"questions":[{"header":"Scope","question":"Which?","options":[{"label":"A","description":"a"},{"label":"B","description":"b"}]}]}"#;
 
@@ -106,6 +106,28 @@ fn a_stop_of_main_or_of_the_subagent_settles_it_cancelled() {
         );
         assert_eq!(deliveries(&root), [ResultDeliveryState::Pending]);
     }
+}
+
+#[test]
+fn a_subagent_of_a_stopped_root_does_not_send_its_accepted_message_again() {
+    let (mut root, mut child) = root_and_child();
+    apply_certain_decider(&mut root, Session::record_stop);
+    let id = apply_decider(&mut child, |s| {
+        s.create_pending_user_turn(UserMessage::new("go"))
+    })
+    .unwrap();
+    apply_decider(&mut child, |s| s.mark_user_turn_ready(id)).unwrap();
+    apply_certain_decider(&mut child, |s| s.select_ready_user_turns());
+    apply_decider(&mut child, |s| s.mark_submitting_user_turns_done(&[id])).unwrap();
+
+    let (_, child) = reopened(&root, &child);
+
+    assert_eq!(child.user_turn(id).unwrap().status(), UserTurnStatus::Done);
+    let answer = child.turns().last().and_then(|turn| turn.as_assistant());
+    assert_eq!(
+        answer.and_then(|turn| turn.interrupt_cause()),
+        Some(InterruptCause::UserStop)
+    );
 }
 
 #[test]

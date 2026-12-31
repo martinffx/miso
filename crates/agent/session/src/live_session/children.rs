@@ -7,7 +7,9 @@ use crate::session_store::log::{LogError, RequestId, SessionLog};
 use crate::session_store::{SessionStore, SessionStoreError};
 use miso_core::protocol::Reply;
 use miso_core::types::event::{SessionDraft, SessionEvent};
-use miso_core::types::{DelegatedMessageStatus, RunOutcome, Session, SessionKind, Turn};
+use miso_core::types::{
+    Continuation, DelegatedMessageStatus, RunOutcome, Session, SessionKind, Turn,
+};
 use std::collections::HashMap;
 use tokio::sync::watch;
 use uuid::Uuid;
@@ -112,6 +114,10 @@ pub(super) fn recover_children_in(
             .is_some_and(|metadata| !metadata.is_settled())
         {
             let mut child = SessionDraft::new(record.session.clone());
+            // The root's stop is the Subagent's too, so what it had taken is not sent again.
+            if draft.session().continuation() == Continuation::Stopped {
+                child.apply_certain_decider(Session::record_stop);
+            }
             // Unlike a root's, a message still loading stays, and its next loop loads and sends it:
             // a Subagent has no Composer to give the text back to.
             child.apply_certain_decider(Session::recover_cut_off_work);

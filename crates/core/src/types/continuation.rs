@@ -31,6 +31,9 @@ pub enum Continuation {
     Stopped,
     /// The work was cut off too many times in a row. It holds and lifts as `Stopped` does.
     GivenUp,
+    /// The Mode the work ran in is gone or was never logged. It holds and lifts as `Stopped`
+    /// does, but Subagents go on.
+    NoMode,
 }
 
 impl Default for Continuation {
@@ -47,7 +50,7 @@ impl Continuation {
     /// Whether nothing continues the work until something new lifts this.
     pub fn holds(self) -> bool {
         match self {
-            Self::Stopped | Self::GivenUp => true,
+            Self::Stopped | Self::GivenUp | Self::NoMode => true,
             Self::Allowed { .. } => false,
         }
     }
@@ -171,22 +174,15 @@ impl Session {
     /// Assignment is open and whose result will wake it. It continues in `logged_mode`; idle or
     /// held work needs no Mode.
     pub fn has_work_to_continue(&self) -> bool {
-        self.has_own_work_to_continue()
-            || (!self.continuation.holds()
-                && self
+        !self.continuation.holds()
+            && (self.has_active_assistant_turn()
+                || self.has_queued_message()
+                || self.has_submitting_child_results()
+                || self
                     .live
                     .children()
                     .iter()
                     .any(|(_, child)| child.delegation().is_some_and(|run| !run.is_settled())))
-    }
-
-    /// `has_work_to_continue` without the Subagents: a turn is open or something is still to be
-    /// sent.
-    pub fn has_own_work_to_continue(&self) -> bool {
-        !self.continuation.holds()
-            && (self.has_active_assistant_turn()
-                || self.has_queued_message()
-                || self.has_submitting_child_results())
     }
 
     /// The final answer of the Assignment, if it finished its last turn and every message is
@@ -277,18 +273,21 @@ impl Session {
         self.turns.iter().any(|turn| is_queued(turn))
     }
 
-    /// Ends recovered work that cannot continue, so that nothing sends it again. It is held as
-    /// stopped work is.
-    pub fn abandon_cut_off_work(&self) -> Decided<()> {
+    /// Ends recovered work whose Mode cannot be had, so that nothing sends it again. A result on
+    /// its way waits again. True when a turn or message of this Session was ended.
+    pub fn abandon_cut_off_work(&self) -> Decided<bool> {
         // A queued follow-up of an open turn stays queued, as after a Cancel.
         let open = self.has_active_assistant_turn();
         let unanswered: Vec<&Turn> = self
             .turns
             .iter()
             .map(|turn| &**turn)
+            .filter(|turn| turn.as_user().is_some())
             .filter(|turn| is_being_sent(turn) || (!open && is_queued(turn)))
             .collect();
-        Decided::new((), self.end_unanswered(&unanswered, Continuation::Stopped))
+        let mut events = self.revert_child_results().events;
+        events.extend(self.end_unanswered(&unanswered, Continuation::NoMode));
+        Decided::new(open || !unanswered.is_empty(), events)
     }
 
     /// Settles what a stop of Miso left open, so that the work can continue, or finishes the
@@ -305,7 +304,10 @@ impl Session {
         let open = self.open_assistant_turn();
         let fresh = self.is_unanswered_first_assignment();
         // A parked turn waits for the user, so recovering it again is not another cut-off.
-        let continues = (open.is_some() && !self.is_parked()) || !sends.is_empty() || fresh;
+        // A Subagent loads and sends its own message; a root's goes back to the Composer.
+        let loading = self.delegation().is_some() && !self.materializing_user_turn_ids().is_empty();
+        let continues =
+            (open.is_some() && !self.is_parked()) || !sends.is_empty() || fresh || loading;
         let cut_offs = cut_offs.saturating_add(u32::from(continues));
         // Queued as a Ready message is, so sending them is no cut-off. Not part of
         // `unanswered_sends`: a finished stop would read them as accepted.
@@ -366,8 +368,9 @@ impl Session {
             } else {
                 self.has_work_to_send()
             };
-        // An open turn takes a result itself, and a held root keeps it for the next message.
-        let answers = !held && !open;
+        // An open turn takes a result itself, a held root keeps it for the next message, and
+        // without a logged Mode there is none to answer in.
+        let answers = !held && !open && self.logged_mode().is_some();
         own || children.into_iter().any(|child| {
             let Some(run) = child.delegation() else {
                 return false;
@@ -376,9 +379,6 @@ impl Session {
                 return answers
                     && outcome.delivers_without_prompt()
                     && self.import_child_result(child).value;
-            }
-            if child.logged_mode().is_none() {
-                return false;
             }
             match child.recovered_outcome(self) {
                 None => !child.is_parked(),
@@ -401,7 +401,6 @@ impl Session {
             || self.has_work_to_wake(children.iter().copied())
             || children.iter().any(|child| {
                 child.delegation().is_some_and(|run| !run.is_settled())
-                    && child.logged_mode().is_some()
                     && child.recovered_outcome(self).is_none()
             })
     }
@@ -575,8 +574,9 @@ impl Session {
         leaving(self, turn, after, ()).events
     }
 
-    /// Ends work that is not to continue and leaves the Session holding `left`. With no answer
-    /// begun, an empty one records that what was sent is not to be sent again.
+    /// Ends work that is not to continue and leaves the Session holding `left`. With something
+    /// sent or a first Assignment to answer and no answer begun, an empty one records that it is
+    /// not to be sent again.
     fn end_unanswered(&self, sends: &[&Turn], left: Continuation) -> Vec<SessionEvent> {
         let mut events = Vec::new();
         let unsettled = sends
@@ -598,7 +598,7 @@ impl Session {
                 self.interrupt_assistant_turn(InterruptCause::Restart)
                     .events,
             );
-        } else {
+        } else if !sends.is_empty() || self.is_unanswered_first_assignment() {
             let after = sends
                 .last()
                 .map(|turn| turn.id())

@@ -194,7 +194,7 @@ async fn a_new_child_emits_started_once_and_a_finishing_child_emits_ended_not_cl
     let rules = LoopRules::None;
 
     forward_child_event(
-        ChildEvent::Session {
+        ChildEvent::Started {
             delegating_session_id: root,
             session: child.clone(),
         },
@@ -261,7 +261,11 @@ async fn a_restarted_child_is_announced_again_once_and_listed_running() {
         delegating_session_id: root,
         session: child.clone(),
     };
-    forward_child_event(session(&child), &mut live, &rules);
+    let started = |child: &Session| ChildEvent::Started {
+        delegating_session_id: root,
+        session: child.clone(),
+    };
+    forward_child_event(started(&child), &mut live, &rules);
     apply_decider(&mut child, |s| {
         s.settle_delegation(RunOutcome::Completed {
             response: "done".into(),
@@ -272,7 +276,7 @@ async fn a_restarted_child_is_announced_again_once_and_listed_running() {
 
     // The Subagent is messaged: its next Assignment opens and its Sessions are published again.
     apply_decider(&mut child, |s| s.open_assignment()).unwrap();
-    forward_child_event(session(&child), &mut live, &rules);
+    forward_child_event(started(&child), &mut live, &rules);
     forward_child_event(session(&child), &mut live, &rules);
 
     let changes = live_changes(&mut attached).await;
@@ -304,6 +308,33 @@ fn listed_child_settled(live: &LiveSession, id: uuid::Uuid) -> bool {
         .find(|(known, _)| *known == id)
         .and_then(|(_, child)| child.delegation())
         .is_some_and(|run| run.is_settled())
+}
+
+#[tokio::test]
+async fn a_feed_announced_for_a_listed_assignment_starts_the_child_again() {
+    use miso_core::types::LiveChange;
+    let (_dir, mut live) = live();
+    let root = live.session().id();
+    let child = child_of(root);
+    // Recovery lists a continued Subagent before its Feed exists.
+    live.change(|draft| draft.live_mut().put_child(child.clone()));
+    let mut attached = live.attach(None).await.unwrap();
+
+    forward_child_event(
+        ChildEvent::Started {
+            delegating_session_id: root,
+            session: child.clone(),
+        },
+        &mut live,
+        &LoopRules::None,
+    );
+
+    let changes = live_changes(&mut attached).await;
+    assert!(
+        matches!(&changes[..], [Some(LiveChange::ChildStarted { session_id, .. })]
+            if *session_id == child.id()),
+        "{changes:?}"
+    );
 }
 
 #[tokio::test]
@@ -455,7 +486,7 @@ async fn a_child_loop_that_ends_with_an_error_ends_as_failed_with_that_error() {
     let child = child_of(root);
     let mut attached = live.attach(None).await.unwrap();
     forward_child_event(
-        ChildEvent::Session {
+        ChildEvent::Started {
             delegating_session_id: root,
             session: child.clone(),
         },

@@ -759,9 +759,6 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
     state: &mut LoopState<P>,
 ) {
     let continuation_start = live.session().has_assistant_continuation_ready();
-    if let Some(children) = role.root_subagents_mut() {
-        children.call_starts();
-    }
     // Ahead of the send, so that a call cut off is continued in the Mode it was made in.
     record_mode(live, state.choice.mode().id());
 

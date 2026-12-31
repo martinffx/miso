@@ -250,6 +250,25 @@ fn a_delegated_result_waiting_to_be_answered_holds_it() {
 }
 
 #[test]
+fn a_held_root_does_not_wait_for_a_waiting_result() {
+    for held in [true, false] {
+        let mut scene = Scene::new();
+        let id = scene.begin();
+        scene.run(id, "go");
+        if held {
+            scene.commit(None, |draft| {
+                draft.apply_certain_decider(Session::record_stop);
+            });
+        }
+        push_result(&mut scene, completed(), ResultDeliveryState::Pending);
+
+        let answers = scene.settle();
+
+        assert_eq!(answers, if held { finished(id) } else { Vec::new() });
+    }
+}
+
+#[test]
 fn an_accepted_result_is_held_until_its_assistant_turn_has_started() {
     let mut scene = Scene::new();
     let id = scene.begin();

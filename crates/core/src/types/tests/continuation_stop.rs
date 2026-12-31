@@ -1,6 +1,6 @@
 //! Finishing a stop the user asked for, and which Sessions have work to wake.
 
-use super::continuation::{FIFTH, FRESH, Run, child_of, deliveries};
+use super::continuation::{FIFTH, FRESH, Run, child_of, child_without_mode, cut_offs, deliveries};
 use super::*;
 
 #[test]
@@ -69,6 +69,8 @@ fn an_unsettled_child_wakes_an_idle_root_unless_it_is_parked_or_stopped() {
     let mut root = Run::new(Session::new());
     root.answering();
     root.finalize();
+
+    root.step(|s| Ok::<_, ()>(s.record_mode("code")));
 
     let mut child = Run::new(child_of(&root.live));
     assert!(root.live.has_work_to_wake([&child.live]));
@@ -207,6 +209,7 @@ fn a_settled_child_wakes_an_idle_root_until_its_result_is_imported_unless_cancel
             incomplete_response: String::new(),
         },
     );
+    root.step(|s| Ok::<_, ()>(s.record_mode("code")));
     // The open turn takes the result with its own continuation.
     root.asked();
     root.await_tools();
@@ -409,7 +412,8 @@ fn open_next_assignment(child: &mut Run) {
 #[test]
 fn a_subagent_with_nothing_left_to_send_settles_the_same_loaded_and_recovered() {
     for case in ["command", "no message", "provider failure", "answered"] {
-        let (root, mut child) = idle_root_and_answered_child();
+        let (mut root, mut child) = idle_root_and_answered_child();
+        root.step(|s| Ok::<_, ()>(s.record_mode("code")));
         let expected = match case {
             "command" => {
                 open_next_assignment(&mut child);
@@ -459,4 +463,71 @@ fn a_subagent_loading_a_message_stays_open_loaded_and_recovered() {
     child.recover();
 
     assert_eq!(child.live.recovered_outcome(&root.live), None);
+}
+
+#[test]
+fn an_abandoned_main_leaves_its_subagents_to_continue() {
+    let mut root = Run::new(Session::new());
+    root.answering();
+    let child = Run::new(child_of(&root.live));
+
+    root.step(|s| Ok::<_, ()>(s.abandon_cut_off_work()));
+
+    assert_eq!(child.live.recovered_outcome(&root.live), None);
+    assert!(root.live.has_work_to_wake([&child.live]));
+}
+
+#[test]
+fn abandoning_only_a_result_on_its_way_keeps_it_waiting_and_adds_no_turn() {
+    let mut run = Run::new(Session::new());
+    run.answering();
+    run.finalize();
+    run.import_result();
+    run.send_results();
+    let turns = run.live.turns().len();
+
+    run.step(|s| Ok::<_, ()>(s.abandon_cut_off_work()));
+
+    assert_eq!(deliveries(&run.live), [ResultDeliveryState::Pending]);
+    assert_eq!(run.live.turns().len(), turns);
+    assert_eq!(run.live.continuation(), Continuation::NoMode);
+}
+
+#[test]
+fn a_subagent_cut_off_while_only_loading_a_message_counts_it() {
+    let (_, mut child) = idle_root_and_answered_child();
+    open_next_assignment(&mut child);
+    let id = child.step(|s| s.create_pending_user_turn(UserMessage::new("see @notes.txt")));
+    child.step(|s| s.start_user_turn_materialization(id));
+    let turns = child.live.turns().len();
+
+    for count in 1..=4 {
+        child.recover();
+        assert_eq!(child.live.continuation(), cut_offs(count));
+    }
+    child.recover();
+
+    assert_eq!(child.live.continuation(), Continuation::GivenUp);
+    assert_eq!(child.live.turns().len(), turns);
+    assert_eq!(child.user_status(id), UserTurnStatus::Materializing);
+}
+
+#[test]
+fn a_settled_result_wakes_only_a_root_that_logged_a_mode() {
+    let (mut root, mut child) = idle_root_and_answered_child();
+    child.step(|s| s.settle_delegation(completed("found")));
+    assert!(!root.live.has_work_to_wake([&child.live]));
+
+    root.step(|s| Ok::<_, ()>(s.record_mode("code")));
+
+    assert!(root.live.has_work_to_wake([&child.live]));
+}
+
+#[test]
+fn a_subagent_with_no_mode_wakes_a_root_that_has_one() {
+    let (mut root, _) = idle_root_and_answered_child();
+    root.step(|s| Ok::<_, ()>(s.record_mode("code")));
+    let child = Run::new(child_without_mode(&root.live));
+
+    assert!(root.live.has_work_to_wake([&child.live]));
 }

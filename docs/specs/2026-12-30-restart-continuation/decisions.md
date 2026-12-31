@@ -219,3 +219,36 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Why:** Cancelled would say the user stopped the work, and main would not react (US-5). Nobody can reach text restored in a Subagent, while main shows the message as delivered (US-2). A message to a Subagent already lifts main's hold, and main always reacts to its result (ADR-0020).
 - **Accepted limits:** A provider failure cut off before its Assignment settled is reported Interrupted, without its error text. A Client's Cancel of a Subagent whose provider is still being resolved stops it, whatever turn it names, but is answered "turn moved", as for a Subagent being restarted. A message to a Subagent after a crash in the middle of a Cancel also releases main's queued follow-up.
 - **Source:** `feat/restart-continuation-subagents`, review
+
+## T7/F22/T10 review: main's Mode is gone or was never logged
+
+- **Answer:** `Continuation` gains `NoMode`, which replaces `Stopped` in T7 and F22. It holds and lifts as `Stopped` does, but main's Subagents go on. It is also set when only Subagents have work. Results on their way to main go back to waiting, and an error is shown only when a turn or message of main's was ended. Whether results of continued Subagents wake main is read from this state, not from a flag in the loop.
+- **Why:** `Stopped` made a second restart cancel Subagents nobody had stopped. `GivenUp` would show the "5 restarts" text, which would be untrue.
+- **Source:** `feat/restart-continuation-subagents`, review
+
+## T10 review: a result that waits and a prompt
+
+- **Answer:** A waiting result does not make a Session busy for `miso -p`. An open prompt waits for one only while the root is not held.
+- **Why:** The next prompt's own call takes it. Otherwise `miso -p --continue` was refused for good, and an ACP prompt open across a restart never ended.
+- **Accepted limit:** A crash between a result's import and the call that sends it leaves the result waiting. An ACP prompt open across it lasts until it is cancelled or main next calls its model.
+- **Source:** `feat/restart-continuation-subagents`, review
+
+## T10, T11 review: stops, loading messages and the wake query
+
+- **Answer:** A Subagent of a stopped root is recovered as stopped, so a message it had taken is not sent again. A Subagent cut off while only loading a message counts a cut-off. The wake query counts a settled Subagent's result only if main's log holds a Mode.
+- **Why:** A cancelled message went out with the next Assignment (US-4). Loading was outside the five-restart limit (US-6). The query must match what opening does.
+- **Accepted limit:** After the fifth cut-off the loading message stays for the next Assignment, as after a stop.
+- **Source:** `feat/restart-continuation-subagents`, review
+
+## T10 review: a Client that attaches while a continued Subagent is starting
+
+- **Answer:** A Subagent's Feed is announced when it is registered, by its own event, and a continued one registers as soon as its log is open. The root then always sends `ChildStarted`, also for an Assignment it already lists.
+- **Why:** The root listed the Assignment from recovery, so it announced nothing, and a Client attached before the Feed existed never followed the Subagent. A repeated `ChildStarted` changes nothing for a Client that follows it already.
+- **Accepted limit:** If a Subagent's log cannot be reopened, an attached Client sees it end but keeps its last transcript.
+- **Source:** `feat/restart-continuation-subagents`, review
+
+## T10: names and test file
+
+- **Answer:** Going on with a Subagent's Assignment is `continue_assignment` in code. Its tests are in `agent_loop/tests/resume/subagents.rs`, not `subagents/resume_tests.rs` as in `plan.json`.
+- **Why:** The glossary keeps Resume for opening a Session. The tests use that module's fixtures.
+- **Source:** `feat/restart-continuation-subagents`, review

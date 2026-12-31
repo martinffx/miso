@@ -85,9 +85,6 @@ pub(super) struct RootSubagents {
     events: mpsc::UnboundedReceiver<ChildEvent>,
     binding: SharedSpawnBinding,
     signal: ChildSignal,
-    /// Whether the results of Subagents started again after a restart wake nothing, until main
-    /// next calls its model or the user messages a Subagent.
-    results_wait: bool,
     /// The user's messages to Subagents that main has not yet answered. Boxed to keep `LoopRole`'s
     /// variants close in size.
     sending: Box<Sending>,
@@ -102,7 +99,6 @@ impl RootSubagents {
             events,
             binding: Arc::new(RwLock::new(None)),
             signal: ChildSignal::Idle,
-            results_wait: false,
             sending: Box::default(),
         }
     }
@@ -130,17 +126,8 @@ impl RootSubagents {
         self.signal.clear_wake();
     }
     /// Starts `child` again on its open Assignment; with no `context` it cannot be.
-    pub(super) fn resume(
-        &mut self,
-        child: Session,
-        context: Option<LaunchContext>,
-        results_wait: bool,
-    ) {
-        self.results_wait = results_wait;
-        self.owner.handle().resume(child, context);
-    }
-    pub(super) fn call_starts(&mut self) {
-        self.results_wait = false;
+    pub(super) fn continue_assignment(&mut self, child: Session, context: Option<LaunchContext>) {
+        self.owner.handle().continue_assignment(child, context);
     }
     /// Next child event. A closed channel (the coordinator task
     /// exited) never resolves, so it cannot win a `select!` arm forever.
@@ -316,7 +303,7 @@ fn finished_child(event: &ChildEvent, live: &LiveSession) -> Option<(uuid::Uuid,
 /// child names no turn, so it stops the child regardless; a client-addressed one is checked
 /// against the child's own Session.
 pub(super) fn names_active_work(session: &Session, turn_id: TurnId) -> bool {
-    // A coordinator-driven cancel (a drain or cancel-all) names no turn: it stops a child even
+    // A coordinator-driven cancel (a drain or a stop) names no turn: it stops a child even
     // when its Session has settled turns. A client-addressed Cancel names a turn and is checked.
     if turn_id.is_nil() && matches!(session.kind(), SessionKind::Delegated(_)) {
         return true;
@@ -395,14 +382,12 @@ pub(super) async fn route_command(
             children
                 .sending
                 .deliver_user_input(handle, skills, live, request_id, session_id, input);
-            // A refused message records nothing, so results go on waiting.
-            children.results_wait &= live.session().delegated_message(request_id).is_none();
         }
         return None;
     }
     // A Cancel addressed to a child is routed like any other action: the child's own Session
     // checks the turn id and replies on its effect. The coordinator keeps `stop` for its own
-    // drain/cancel-all only. One the root's copy says stops active work is recorded when the child
+    // drains only. One the root's copy says stops active work is recorded when the child
     // takes it.
     let stopped = match &action {
         Action::Cancel { turn_id } => stopped_child(live, session_id, *turn_id),
@@ -575,7 +560,7 @@ fn end_children(subagents: Option<&mut RootSubagents>, live: &mut LiveSession, e
 // the UI test fixtures that call put_child as a statement, for no change in behaviour. Reconsider
 // if the children list can grow large or another caller needs to know.
 /// Tells followers of a child the root has not listed yet, or of a Subagent that began a later
-/// Assignment than the listed copy holds: its own feed follows.
+/// Assignment than the listed copy holds, when it ended with no Feed to announce it.
 fn announce_child(draft: &mut SessionDraft, child: &Session) {
     let Some(delegation) = child.delegation() else {
         return;
@@ -620,6 +605,25 @@ pub(super) fn forward_child_event(
     rules: &LoopRules,
 ) -> bool {
     match event {
+        // Announced even when listed: recovery lists a continued Subagent before its Feed
+        // exists, and followers join on the announcement.
+        ChildEvent::Started {
+            delegating_session_id,
+            session,
+        } => {
+            if delegating_session_id == live.session().id()
+                && let Some(delegation) = session.delegation().cloned()
+            {
+                live.change(|draft| {
+                    draft.emit(LiveChange::ChildStarted {
+                        session_id: session.id(),
+                        delegation,
+                    });
+                    draft.live_mut().put_child(session);
+                });
+            }
+            false
+        }
         // A child's latest Session replaces its entry in the root's live state, which is where
         // the UI reads it. A child of a Session the root has left is dropped. A listed child
         // stays unsettled until `Finished`, which puts the final child and imports its result in
@@ -631,10 +635,7 @@ pub(super) fn forward_child_event(
         } => {
             if delegating_session_id == live.session().id() && !would_settle_listed(live, &session)
             {
-                live.change(|draft| {
-                    announce_child(draft, &session);
-                    draft.live_mut().put_child(session);
-                });
+                live.change(|draft| draft.live_mut().put_child(session));
             }
             false
         }
@@ -729,8 +730,8 @@ pub(super) fn forward_child_event(
     }
 }
 
-/// Applies a child event to the root's Live Session and, if the child
-/// completed or failed, raises the coordinator's Wake signal (a pending Cancel
+/// Applies a child event to the root's Live Session and, if it brought in any result but a
+/// cancelled one and main is not held, raises the coordinator's Wake signal (a pending Cancel
 /// still wins). Called from the `select!` arm that awaits `next_child_event()`.
 pub(super) fn forward_and_wake(
     role: &mut LoopRole,
@@ -749,7 +750,8 @@ pub(super) fn forward_and_wake(
     if let Some((child, imported)) = finished {
         children.confirm_after_flush(child, imported, live.flush_handle());
     }
-    if wake && !children.results_wait {
+    // A held root keeps the result for the user's message.
+    if wake && !live.session().continuation().holds() {
         children.raise_wake();
     }
 }

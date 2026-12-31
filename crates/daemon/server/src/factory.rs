@@ -264,7 +264,7 @@ impl ProviderPool {
 
     /// Test seam: `get` with `build` standing in for the credential lookup and the build.
     #[cfg(test)]
-    async fn get_with<F, Fut>(
+    pub(crate) async fn get_with<F, Fut>(
         &self,
         provider: &ProviderId,
         build: F,

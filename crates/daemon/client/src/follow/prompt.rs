@@ -683,7 +683,17 @@ pub fn running(root: &Session) -> bool {
 
 /// Whether the root has any turn or result left to run, or a Cancel would stop something.
 pub(super) fn busy(root: &Session) -> bool {
-    running(root) || !settled(root, &HashSet::new(), None)
+    // A waiting result is not work: the next prompt's own call takes it.
+    let waiting: HashSet<TurnId> = root
+        .turns()
+        .iter()
+        .filter(|turn| {
+            matches!(&***turn, Turn::DelegatedResult(result)
+                if result.attribution().delivery == ResultDeliveryState::Pending)
+        })
+        .map(|turn| turn.id())
+        .collect();
+    running(root) || !settled(root, &waiting, None)
 }
 
 mod read;
