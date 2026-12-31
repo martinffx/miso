@@ -311,9 +311,8 @@ impl PlanReviewView {
             Key::End if !typing => self.scroll = usize::MAX,
             _ => match self.editor.action(key) {
                 Some(action) => self.type_key(&action),
-                None => {
-                    self.armed();
-                }
+                // It may begin a Key Sequence, such as `<leader>1`, whose digit would approve.
+                None => self.restart_wait(),
             },
         }
     }

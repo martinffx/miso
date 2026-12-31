@@ -207,16 +207,21 @@ fn emptying_the_text_from_approve_sends_nothing() {
 }
 
 #[test]
-fn keys_that_edit_nothing_leave_the_highlight() {
+fn keys_that_edit_nothing_leave_the_highlight_and_restart_the_wait() {
     for (code, modifiers) in [
         (Key::Char('x'), KeyModifiers::CONTROL),
         (Key::Function(5), KeyModifiers::NONE),
     ] {
-        let mut rig = Rig::ready();
-        rig.press_with(code, modifiers);
-        assert!(highlighted(&rig.draw()).starts_with("❯ 1."), "{code:?}");
-        rig.press(Key::Enter);
-        assert_eq!(rig.sent(), Some(approve(BuildContext::Keep, "")));
+        for answer in [Key::Enter, Key::Char('1'), Key::Char('2')] {
+            let mut rig = Rig::ready();
+            rig.press_with(code, modifiers);
+            rig.press(answer);
+            assert_eq!(rig.sent(), None, "{code:?} {answer:?}");
+            assert!(highlighted(&rig.draw()).starts_with("❯ 1."), "{code:?}");
+            rig.wait();
+            rig.press(Key::Enter);
+            assert_eq!(rig.sent(), Some(approve(BuildContext::Keep, "")));
+        }
     }
 }
 
@@ -348,6 +353,20 @@ fn an_early_one_or_two_only_restarts_the_wait() {
         rig.press(Key::Enter);
         assert_eq!(rig.sent(), Some(approve(BuildContext::Keep, "")));
     }
+}
+
+#[test]
+fn an_early_paste_restarts_the_wait() {
+    let mut rig = Rig::new();
+    rig.draw();
+    advance(&rig.now, HELD_KEY_DWELL / 2);
+    rig.paste("x");
+    advance(&rig.now, HELD_KEY_DWELL / 2 + Duration::from_millis(1));
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), None);
+    rig.wait();
+    rig.press(Key::Enter);
+    assert_eq!(rig.sent(), Some(revise("x")));
 }
 
 #[test]
