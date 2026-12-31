@@ -364,6 +364,40 @@ fn a_busy_session_is_refused_and_yolo_is_not_turned_on_for_its_work() {
 }
 
 #[test]
+fn a_cut_off_session_is_refused_with_no_daemon() {
+    let home = Home::new();
+    let daemon = home.spawn_daemon();
+    let mut client = home.client();
+    let id = client.open_new(&home);
+    client.attach(id);
+    client.submit(id, "cut off marker");
+    home.proxy.wait_for_connections(1);
+    client.wait_until_stored(id);
+    drop(daemon);
+    let log = session_log(&home.config_dir(), &id.to_string()).expect("the Session Log");
+    let left = std::fs::read(&log).expect("read the log");
+
+    let output = run(&home, &["--resume", &id.to_string(), "-p", "second"]);
+
+    assert_eq!(output.code, Some(1), "{}", output.stderr);
+    assert_eq!(output.stdout, "");
+    assert_eq!(resumable(&output.stderr), id.to_string());
+    assert_eq!(std::fs::read(&log).expect("read the log"), left);
+    assert_eq!(home.proxy.connections(), 1);
+}
+
+fn session_log(dir: &std::path::Path, id: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir).ok()?.find_map(|entry| {
+        let path = entry.ok()?.path();
+        if path.is_dir() {
+            session_log(&path, id)
+        } else {
+            path.file_name()?.to_str()?.contains(id).then_some(path)
+        }
+    })
+}
+
+#[test]
 fn ctrl_c_exits_130_and_leaves_nothing_behind() {
     let home = Home::new();
     let print = Print::spawn(&home, &mut miso(&home, &["-p", "hi"]));

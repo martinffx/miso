@@ -14,18 +14,14 @@ use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
-use super::process::{DaemonInputs, end_runtime_within, registry, serve_connection};
+use super::process::{DROP_GRACE, DaemonInputs, end_runtime_within, registry, serve_connection};
 use super::server::Server;
-use super::sessions::SessionRegistry;
+use super::sessions::{Serving, SessionRegistry};
 
 /// How long a normal exit waits for the Session to close and save.
 pub const SAVE_WAIT: Duration = Duration::from_secs(5);
 /// How long a fast exit does.
 pub const FAST_WAIT: Duration = Duration::from_millis(250);
-
-/// How long the runtime gets to drop its tasks, which kills the processes they hold. Ending it
-/// returns as soon as they are gone; only a stuck blocking task uses all of this.
-const DROP_GRACE: Duration = Duration::from_secs(1);
 
 /// The Session's last changes are not on the disk: the wait ran out before
 /// it closed, or a root's final save failed.
@@ -48,7 +44,7 @@ impl Hosted {
         let (client, stream) = UnixStream::pair()?;
         stream.set_nonblocking(true)?;
         let (models, version) = (inputs.models.clone(), inputs.version.clone());
-        let registry = registry(inputs)?;
+        let registry = registry(inputs, Serving::OneRun)?;
         let server = Server::new(registry.clone(), version);
         let runtime = Runtime::new()?;
         let connection = runtime.block_on(async {

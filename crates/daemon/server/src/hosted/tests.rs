@@ -487,25 +487,61 @@ fn a_stop_with_nothing_to_save_succeeds() {
     });
 }
 
+/// Resumes `id` and returns why it was refused.
+fn refusal(stream: UnixStream, root: &Path, id: Uuid) -> String {
+    let open = OpenParams {
+        start: OpenStart::Resume { id },
+        cwd: root.join("work"),
+        env: Default::default(),
+    };
+    match Client::open_session_on_stream(stream, &test_build_id(), &open) {
+        Ok(_) => panic!("the Session was opened"),
+        Err(error) => error.to_string(),
+    }
+}
+
 #[test]
-fn work_restarted_by_opening_a_session_stops_at_once() {
+fn a_session_with_work_to_continue_is_refused_and_left_as_it_was() {
     alone(
-        "work_restarted_by_opening_a_session_stops_at_once",
+        "a_session_with_work_to_continue_is_refused_and_left_as_it_was",
         |root| {
             let model = Model::silent();
             let (stream, hosted) = start(root, &model, "");
             let mut seat = Seat::open(stream, root, OpenStart::New);
             seat.submit("hi");
             eventually("the first call", || model.calls() == 1);
+            let id = seat.id;
+            let log = || {
+                let name = id.to_string();
+                files_under(root)
+                    .into_iter()
+                    .find(|file| file.to_string_lossy().contains(&name))
+            };
+            eventually("the call is logged", || {
+                log().is_some_and(|log| {
+                    std::fs::read_to_string(log).is_ok_and(|text| text.contains("Submitting"))
+                })
+            });
+            let log = log().unwrap();
+            let cut_off = std::fs::read(&log).unwrap();
+            // A stop before the first event leaves the prompt queued.
             assert_eq!(hosted.stop(SAVE_WAIT), Ok(()));
+            let queued = std::fs::read(&log).unwrap();
 
-            let (stream, hosted) = start(root, &model, "");
-            let _reopened = Seat::open(stream, root, OpenStart::Resume { id: seat.id });
-            eventually("the cut-off work restarts", || model.calls() == 2);
+            for left in [queued, cut_off] {
+                std::fs::write(&log, &left).unwrap();
+                let (stream, hosted) = start(root, &model, "");
 
-            let stopping = Instant::now();
-            assert_eq!(hosted.stop(SAVE_WAIT), Ok(()));
-            assert!(stopping.elapsed() < SAVE_WAIT / 2, "it waited for the work");
+                let refused = refusal(stream, root, id);
+
+                assert!(
+                    refused.ends_with(&format!("\nmiso --resume {id}")),
+                    "{refused}"
+                );
+                assert_eq!(hosted.stop(SAVE_WAIT), Ok(()));
+                assert_eq!(std::fs::read(&log).unwrap(), left);
+                assert_eq!(model.calls(), 1);
+            }
         },
     );
 }

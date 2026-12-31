@@ -93,7 +93,16 @@ impl From<StartupError> for OpenError {
 #[derive(Clone)]
 pub(crate) struct SessionRegistry(Arc<Inner>);
 
+/// Whom a registry serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Serving {
+    Daemon,
+    /// One `miso -p` run, which stops all work as it ends.
+    OneRun,
+}
+
 struct Inner {
+    serving: Serving,
     host: Arc<Host>,
     /// The directory the Session Store lives under.
     store_root: PathBuf,
@@ -102,8 +111,9 @@ struct Inner {
 }
 
 impl SessionRegistry {
-    pub(crate) fn new(host: Host, store_root: PathBuf, user: UserPaths) -> Self {
+    pub(crate) fn new(serving: Serving, host: Host, store_root: PathBuf, user: UserPaths) -> Self {
         Self(Arc::new(Inner {
+            serving,
             host: Arc::new(host),
             store_root,
             user,
@@ -331,6 +341,12 @@ impl SessionRegistry {
             })
             .await,
         )??;
+        // Before the open, which writes to the log: the run's end would stop that work for good.
+        if self.0.serving == Serving::OneRun
+            && let Some(id) = startup.continuing()
+        {
+            return Err(OpenError::Io(miso_client::busy_session(id)));
+        }
         let model = match startup.model() {
             Some(stored) => resolve_stored_model(
                 stored,

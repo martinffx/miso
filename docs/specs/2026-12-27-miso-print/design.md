@@ -73,7 +73,7 @@ Every launch except `miso auth` and `miso daemon` is a Client of the Daemon, whi
 - Prompts are capped at 32,000 characters.
 - With Auto Approval on, a call is briefly committed as waiting before its Review starts. The shared query already skips it.
 - A Session can look settled for a moment between two commits. The ACP rules handle each case.
-- Opening a stored Session with a queued or cut-off turn starts that work again.
+- Opening a stored Session with a queued or cut-off turn starts that work again. With no Daemon, `-p` therefore refuses such a Session without opening it.
 - Without a Client that supports plan reviews, `request_approval` fails with `unsupported` and the model carries on. If a TUI is attached to the same Session, the review appears there. `-p` does not wait for it: it fails with the `miso --resume <uuid>` line and leaves the work running.
 
 ## Architecture
@@ -107,7 +107,7 @@ src/main.rs: reads the prompt and stdin, picks a connection, maps the exit code
 - **Connection.** If a Daemon is listening, use it. If the socket is missing or refuses the connection, host in process. Any other connection error, including an unsupported version, fails the run.
 - **In-process hosting.** It takes no Instance Lock and opens no socket, so nothing else can attach.
 - **Shutdown in process.** Disconnect, wait up to 5 seconds for the Session to close and save, then stop MCP servers.
-- **Busy check.** Made on the Snapshot, before anything is submitted. A Session whose queued or cut-off turn restarts on opening counts as busy. The error names `miso --resume <uuid>`, so the user can finish that work in the TUI.
+- **Busy check.** Made on the Snapshot, before anything is submitted. A Session whose queued or cut-off turn restarts on opening counts as busy. With no Daemon, the in-process Server refuses a Session with work to continue without opening it, because the run's end would stop that work for good. The error names `miso --resume <uuid>`, so the user can finish that work in the TUI.
 - **Takeover.** Until the prompt is taken up, any open Assistant Turn is a takeover, whether an update or a fresh Snapshot shows it. Once the prompt is taken up, alone or together with other people's, everything the root runs belongs to this run, until an Assistant Turn starts only from other people's User Turns, which is a takeover too. So is an open turn when a fresh Snapshot leaves unclear whether their User Turns started it. Subagents already unfinished when the prompt is taken up do not belong to this run. At a takeover, `-p` decides none of that work's calls, sends no Cancel and leaves the work running. Once its submission has been answered, it fails with the `miso --resume <uuid>` line. If the submission was refused, the refusal is the reason given. If the prompt was accepted but not taken up, stderr says that it may still run in that Session and should not be sent again, because the Protocol cannot withdraw it alone.
 - **Ctrl-C** always exits 130, whatever follows. It sends nothing before the prompt is submitted or after a takeover is seen. Otherwise it cancels the root's work, as Stop does in the TUI. If the prompt has not been stopped once the Cancel is answered and its updates have arrived, stderr says the same as at a takeover.
 - **Denials** carry a note that nobody is available to approve, so the model does not read them as an objection.
