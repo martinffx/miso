@@ -134,7 +134,7 @@ async fn two_hanging_attempts_share_one_limit() {
 
     let error = home.read(LIMIT).await.unwrap_err();
 
-    assert!(started.elapsed() < LIMIT * 5 / 3, "{:?}", started.elapsed());
+    assert!(started.elapsed() < LIMIT * 3 / 2, "{:?}", started.elapsed());
     assert!(error.to_string().ends_with("timed out"), "{error}");
     let pids = home.pids("pids");
     assert_eq!(pids.len(), 4, "both attempts ran");
@@ -332,7 +332,8 @@ fn installed_shells() -> impl Iterator<Item = &'static str> {
     .filter(|shell| Path::new(shell).exists())
 }
 
-/// Fish does not read these startup files.
+/// Fish does not read these startup files. `set -C` refuses `>` to what already exists, and a
+/// user can have a `test` of their own.
 #[tokio::test]
 async fn each_shell_answers_as_an_interactive_one() {
     for shell in installed_shells().filter(|shell| !shell.ends_with("fish")) {
@@ -340,7 +341,7 @@ async fn each_shell_answers_as_an_interactive_one() {
         for file in [".profile", ".zprofile"] {
             std::fs::write(
                 home.path().join(file),
-                "case $- in *i*) export INTERACTIVE=yes;; esac\n",
+                "case $- in *i*) export INTERACTIVE=yes;; esac\nset -C\ntest() { return 1; }\n",
             )
             .unwrap();
         }

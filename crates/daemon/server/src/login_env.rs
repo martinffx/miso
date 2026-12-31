@@ -101,6 +101,7 @@ async fn login_env_within(
 /// The script for sh, bash, zsh and fish. The extra NUL at the end marks the environment as
 /// complete: a background process of a startup file can hold the pipe open for good. `test -p` stops
 /// the script when a startup file has opened a file there, so the variables never reach a disk.
+/// `>>` works where a startup file has set `noclobber`; bash then refuses `>` to this path on macOS.
 fn script(launch_directory: &Path) -> OsString {
     let mut script = b"cd '".to_vec();
     for &byte in launch_directory.as_os_str().as_bytes() {
@@ -113,8 +114,8 @@ fn script(launch_directory: &Path) -> OsString {
     }
     script.extend_from_slice(
         format!(
-            "' && test -p /dev/fd/{PIPE_FD} && /usr/bin/env -0 >/dev/fd/{PIPE_FD} \
-             && command printf '\\000' >/dev/fd/{PIPE_FD}"
+            "' && command test -p /dev/fd/{PIPE_FD} && /usr/bin/env -0 >>/dev/fd/{PIPE_FD} \
+             && command printf '\\000' >>/dev/fd/{PIPE_FD}"
         )
         .as_bytes(),
     );

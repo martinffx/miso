@@ -390,7 +390,7 @@ Miso does not continue:
   open the Session;
 - work cut off five times before its answer finished. Finished tool calls do not
   count;
-- a Session whose directory became a Git repository (`git init`) after it started.
+- a Session started outside Git whose directory is now in a Git repository.
   `--continue` and `--resume` do not find it either;
 - work that Miso 0.1.0 was doing, or work in a Mode that no longer exists. It ends with an
   error when the Session opens, and you can send a new message.

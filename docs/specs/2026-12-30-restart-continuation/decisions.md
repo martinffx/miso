@@ -288,9 +288,9 @@ Answers settled during the unattended run, for review. Where one differs from `p
 
 ## T12 review: the descriptor the login shell writes to
 
-- **Answer:** The script writes to `/dev/fd/23` and first checks that it is still a pipe.
+- **Answer:** The script appends to `/dev/fd/23` and first checks that it is still a pipe. It appends because macOS's bash refuses `>` to that path when a startup file sets `noclobber`.
 - **Why:** With descriptor 9, a startup file that runs `exec 9>file` got the whole environment in that file. macOS's bash also closes 3 to 19 when it starts as an interactive login shell, so the interactive attempt never worked there and the plain login shell always answered.
-- **Checked by hand:** sh, bash 3.2, zsh and dash on macOS; bash 5.2, dash, zsh 5.9 and fish 3.7.1 on Linux. This replaces "the script is untested there" for fish in T12.
+- **Checked by hand:** sh, bash 3.2, zsh and dash on macOS; bash 5.2, dash, zsh 5.9 and fish 3.7 on Linux, also with `noclobber` and a `test` function of the user's. This replaces "the script is untested there" for fish in T12.
 - **Accepted limit:** A startup file that puts another pipe on exactly descriptor 23 gets the variables. Of the shells tested, only newer bash lets a startup file do that.
 - **Source:** `feat/restart-continuation-wake`, PR 3 review
 
@@ -298,4 +298,9 @@ Answers settled during the unattended run, for review. Where one differs from `p
 
 - **Answer:** The code says wake, not resume: `sessions/wake.rs`, `wake_cut_off`, `sessions/wake_tests.rs` and `tests/daemon/wake.rs`, not the names in `plan.json` and design.md. That a marker goes before its root's slot is tested by looking at the marker as soon as the root is gone. The View tests for a waiting prompt and for an error or notice over the given-up text stay.
 - **Why:** The glossary keeps Resume for opening a Session. The old test of that order read private state. T15 asks for the prompt test, and only a View test sees that a notice wins over the turn's own state.
+- **Source:** `feat/restart-continuation-wake`, PR 3 review
+
+## PR 3 follow-up pass
+
+- **Answer:** The first review's non-blocking findings were settled with the blocking ones, in the entries above, and the second review's were all fixed. Nothing else was left as it is.
 - **Source:** `feat/restart-continuation-wake`, PR 3 review
