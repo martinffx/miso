@@ -24,7 +24,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use super::host::{Host, HostInputs};
 use super::server::Server;
-use super::sessions::{Serving, SessionRegistry};
+use super::sessions::{Serving, SessionRegistry, resume_cut_off};
 use crate::factory::ProviderPool;
 use miso_core::config::{Config, ConfigState, ModelNames};
 use miso_core::fs_private::{
@@ -32,7 +32,7 @@ use miso_core::fs_private::{
     repair_private_file, runtime_dir,
 };
 use miso_core::model_catalog::ModelCatalog;
-use miso_core::project::UserPaths;
+use miso_core::project::{ClientEnv, UserPaths};
 use miso_core::prompt::PromptModeRegistry;
 
 /// How long the Daemon stays up with no Client and no executing work.
@@ -165,7 +165,15 @@ pub(crate) fn end_runtime_within(runtime: Runtime, grace: Duration) {
 pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Result<Stop> {
     let version = inputs.version.clone();
     let registry = registry(inputs, Serving::Daemon)?;
-    run(lock, &runtime_dir(), IDLE_GRACE, registry, version).await
+    run(
+        lock,
+        &runtime_dir(),
+        IDLE_GRACE,
+        registry,
+        version,
+        ClientEnv::capture(),
+    )
+    .await
 }
 
 /// The registry over a new Host, the same for the Daemon and for `Hosted`.
@@ -204,13 +212,16 @@ pub(crate) fn registry(inputs: DaemonInputs, serving: Serving) -> io::Result<Ses
 }
 
 /// Replaces a stale socket in `dir` and serves Clients on it, one task per connection, until a
-/// signal or `grace` of idleness. The `InstanceLock` is the proof that no other Daemon serves `dir`.
+/// signal or `grace` of idleness. Meanwhile it takes up the work the last Daemon was cut off from,
+/// each login shell starting from `own_env`, and is not idle until it has. The
+/// `InstanceLock` is the proof that no other Daemon serves `dir`.
 pub(crate) async fn run(
     _lock: &InstanceLock,
     dir: &Path,
     grace: Duration,
     registry: SessionRegistry,
     version: Version,
+    own_env: ClientEnv,
 ) -> io::Result<Stop> {
     let socket = dir.join(SOCKET_FILE);
     let listener = bind(&socket)?;
@@ -221,6 +232,8 @@ pub(crate) async fn run(
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut hangup = signal(SignalKind::hangup())?;
+    // With the handlers in place, so that a signal stops what this starts.
+    let resume_pass = tokio::spawn(resume_cut_off(registry.clone(), own_env));
     // Idleness only starts or ends at an accept, a hang-up or a root closing, and a root closes
     // with no event the Daemon can wait on, so the Daemon looks at a few times per grace.
     let mut poll =
@@ -249,7 +262,7 @@ pub(crate) async fn run(
             _ = terminate.recv() => return Ok(stopped_by(libc::SIGTERM, connections)),
             _ = hangup.recv() => return Ok(stopped_by(libc::SIGHUP, connections)),
         }
-        if connections.is_empty() && registry.live_roots().is_empty() {
+        if resume_pass.is_finished() && connections.is_empty() && registry.live_roots().is_empty() {
             if idle_since.get_or_insert_with(Instant::now).elapsed() >= grace {
                 break;
             }

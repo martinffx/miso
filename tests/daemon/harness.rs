@@ -101,6 +101,8 @@ impl Home {
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.home)
+            // The shell a daemon asks for a woken Session's environment, never the user's.
+            .env("SHELL", "/bin/sh")
             .env("XDG_RUNTIME_DIR", &self.run)
             .env("XDG_STATE_HOME", &self.state)
             .env("XDG_CONFIG_HOME", &self.config)

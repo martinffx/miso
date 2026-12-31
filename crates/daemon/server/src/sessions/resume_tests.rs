@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::stored_model_fallback_tests::{capture_warnings, output};
 use super::*;
-use crate::process::{DaemonInputs, registry};
+use crate::process::{DaemonInputs, InstanceLock, Stop, registry, run};
 use crate::test_support::{
     Fixture, McpSetup, Script, answered, eventually, instant, until_session,
 };
@@ -16,7 +16,12 @@ use miso_core::config::{Config, ConfigState, ModelNames};
 use miso_core::model_catalog::ModelCatalog;
 use miso_core::prompt::PromptModeRegistry;
 use miso_core::protocol::{Action, Reply, ReplySender};
-use miso_core::types::UserTurnStatus;
+use miso_core::types::event::{SessionDraft, SessionEvent, SessionField};
+use miso_core::types::{
+    AssignmentProvenance, Continuation, DelegatedAssignment, DelegationMetadata, RunOutcome,
+    Session, ToolItemStatus, UserMessage, UserTurnStatus,
+};
+use miso_session::{LiveSession, add_turn};
 
 async fn open(f: &Fixture, start: OpenStart) -> Attached {
     let env = ClientEnv::from_vars([("SHELL", "/bin/sh")]);
@@ -264,4 +269,444 @@ async fn removing_a_marker_that_is_already_gone_warns_of_nothing() {
     Markers::beside(tmp.path()).remove(Uuid::new_v4()).await;
 
     assert_eq!(output(&logs), "");
+}
+
+// --- the resume pass ---
+
+const FAKE_SHELL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/login_env/fake_shell");
+
+/// A login shell that lets the pass through at once.
+const PROMPT_SHELL: &str = r#"run "$@""#;
+
+/// A login shell that says it started and waits until the test lets it go, alone or with the rest.
+const HELD_SHELL: &str = r#"echo $$ >> "$HOME/started"
+until [ -e "$HOME/go" ] || [ -e "$HOME/go.$$" ]; do sleep 0.02; done
+run "$@""#;
+
+fn home(f: &Fixture) -> PathBuf {
+    f.tmp.path().join("home")
+}
+
+/// The Daemon's environment, with a login shell of the test's own that reads no user's files.
+fn daemon_env(f: &Fixture, behaviour: &str) -> ClientEnv {
+    std::fs::create_dir_all(home(f)).unwrap();
+    std::fs::write(home(f).join("behaviour"), behaviour).unwrap();
+    ClientEnv::from_vars([
+        ("HOME", home(f).into_os_string()),
+        ("SHELL", FAKE_SHELL.into()),
+    ])
+}
+
+async fn pass(f: &Fixture, own: ClientEnv) {
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        resume_cut_off(f.registry.clone(), own),
+    )
+    .await
+    .expect("the pass ends");
+}
+
+fn origin(f: &Fixture) -> SessionOrigin {
+    SessionOrigin::from_launch(&f.launch()).unwrap()
+}
+
+fn store(f: &Fixture) -> SessionStore {
+    store_for(f.tmp.path().join("state"), &f.launch()).unwrap()
+}
+
+async fn mark(f: &Fixture, id: Uuid) {
+    Markers::beside(&f.tmp.path().join("state"))
+        .write(id, origin(f))
+        .await;
+}
+
+/// A marked root as a stopped Daemon would have left it.
+async fn seed(f: &Fixture, turns: impl FnOnce(&mut SessionDraft)) -> Uuid {
+    let mut live = LiveSession::start_mode(store(f), StartupSessionMode::New).unwrap();
+    live.change(|draft| {
+        turns(draft);
+        draft.apply_certain_decider(|s| s.record_mode("code"));
+    });
+    let id = live.session().id();
+    live.close().await.unwrap();
+    mark(f, id).await;
+    id
+}
+
+/// A prompt the model has not answered.
+fn cut_off(draft: &mut SessionDraft) {
+    add_turn(draft, "hello");
+}
+
+fn answered_turn(draft: &mut SessionDraft) {
+    add_turn(draft, "hello");
+    draft.start_assistant_turn().unwrap();
+    draft
+        .apply_decider(|s| s.finalize_assistant_turn())
+        .unwrap();
+}
+
+fn stored(f: &Fixture, id: Uuid) -> Session {
+    store(f).read(id).unwrap().session
+}
+
+async fn requests(f: &Fixture) -> usize {
+    f.model.received_requests().await.unwrap().len()
+}
+
+/// The login shells the test holds that are running now.
+fn held_shells(f: &Fixture) -> Vec<libc::pid_t> {
+    std::fs::read_to_string(home(f).join("started"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.parse().ok())
+        // SAFETY: signal 0 only checks that the process exists.
+        .filter(|&pid| unsafe { libc::kill(pid, 0) == 0 })
+        .collect()
+}
+
+fn let_go(f: &Fixture, pid: Option<libc::pid_t>) {
+    let name = pid.map_or("go".to_owned(), |pid| format!("go.{pid}"));
+    std::fs::write(home(f).join(name), "").unwrap();
+}
+
+/// Waits for the roots to finish, then expects each of `ids` answered and its marker gone.
+async fn all_answered(f: &Fixture, ids: &[Uuid]) {
+    eventually("every woken root closes", || f.roots().is_empty()).await;
+    for &id in ids {
+        let session = stored(f, id);
+        assert!(answered(&session, "answer"), "{:?}", session.turns());
+        assert!(!marker(f, id).exists());
+    }
+}
+
+#[tokio::test]
+async fn cut_off_sessions_all_continue_at_most_four_at_once() {
+    let f = Fixture::new(instant("answer")).await;
+    let mut ids = Vec::new();
+    for _ in 0..6 {
+        ids.push(seed(&f, cut_off).await);
+    }
+    let own = daemon_env(&f, HELD_SHELL);
+    let running = tokio::spawn(resume_cut_off(f.registry.clone(), own));
+
+    eventually("four login shells start", || held_shells(&f).len() == 4).await;
+    // Nothing says a fifth will not start, so give it the time to.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let first = held_shells(&f);
+    assert_eq!(first.len(), 4, "{first:?}");
+
+    let_go(&f, Some(first[0]));
+    eventually("a fifth starts once one ends", || {
+        held_shells(&f).iter().any(|pid| !first.contains(pid))
+    })
+    .await;
+    let_go(&f, None);
+    running.await.unwrap();
+
+    all_answered(&f, &ids).await;
+    assert_eq!(requests(&f).await, 6);
+}
+
+#[tokio::test]
+async fn a_queued_follow_up_is_sent_with_no_client() {
+    let f = Fixture::new(instant("answer")).await;
+    let id = seed(&f, |draft| {
+        answered_turn(draft);
+        let queued = draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("and then")))
+            .unwrap();
+        draft
+            .apply_decider(|s| s.mark_user_turn_ready(queued))
+            .unwrap();
+    })
+    .await;
+
+    pass(&f, daemon_env(&f, PROMPT_SHELL)).await;
+
+    all_answered(&f, &[id]).await;
+    assert_eq!(requests(&f).await, 1);
+}
+
+/// A marked idle root with one Subagent, as `ended` leaves it.
+async fn seed_with_subagent(f: &Fixture, ended: Option<RunOutcome>) -> (Uuid, Uuid) {
+    let id = seed(f, answered_turn).await;
+    let assignment = DelegatedAssignment {
+        provenance: AssignmentProvenance::DelegatingAssistant,
+        text: "look around".into(),
+    };
+    let mut child = SessionDraft::new(Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            id,
+            "spawn".into(),
+            "general".into(),
+            None,
+            assignment,
+            "look".into(),
+        ),
+    ));
+    child.apply_certain_decider(|s| s.record_mode("code"));
+    if let Some(outcome) = ended {
+        child.apply_certain_decider(|s| s.end_assignment(outcome));
+    }
+    let child = LiveSession::start_child(store(f), child.into_parts().0).unwrap();
+    let child_id = child.session().id();
+    child.close().await.unwrap();
+    (id, child_id)
+}
+
+#[tokio::test]
+async fn an_idle_main_with_a_running_subagent_wakes_for_it() {
+    let f = Fixture::new(instant("answer")).await;
+    let (id, child_id) = seed_with_subagent(&f, None).await;
+
+    pass(&f, daemon_env(&f, PROMPT_SHELL)).await;
+
+    eventually("the root closes", || f.roots().is_empty()).await;
+    let child = store(&f).read_child(id, child_id).unwrap().session;
+    assert!(child.delegation().unwrap().is_settled());
+    // The Subagent's call, then main's answer to its result.
+    assert_eq!(requests(&f).await, 2);
+    assert!(!marker(&f, id).exists());
+}
+
+/// Nothing runs when this root opens but the call that takes the result.
+#[tokio::test]
+async fn an_idle_main_wakes_for_a_result_it_never_took() {
+    let f = Fixture::new(instant("answer")).await;
+    let found = RunOutcome::Completed {
+        response: "found".into(),
+    };
+    let (id, _) = seed_with_subagent(&f, Some(found)).await;
+
+    pass(&f, daemon_env(&f, PROMPT_SHELL)).await;
+
+    eventually("the root closes", || f.roots().is_empty()).await;
+    assert_eq!(requests(&f).await, 1);
+    assert!(!marker(&f, id).exists());
+}
+
+#[tokio::test]
+async fn a_client_is_not_kept_waiting_by_the_login_shell_and_the_pass_joins_its_root() {
+    let f = Fixture::new(instant("answer")).await;
+    let id = seed(&f, cut_off).await;
+    let running = tokio::spawn(resume_cut_off(
+        f.registry.clone(),
+        daemon_env(&f, HELD_SHELL),
+    ));
+    eventually("the login shell starts", || held_shells(&f).len() == 1).await;
+
+    let attached = tokio::time::timeout(Duration::from_secs(2), open(&f, OpenStart::Resume { id }))
+        .await
+        .expect("the open does not wait for the shell");
+    assert!(!running.is_finished());
+    until_session(&attached, |session| answered(session, "answer")).await;
+    let_go(&f, None);
+    running.await.unwrap();
+
+    assert_eq!(f.roots(), [id]);
+    assert_eq!(requests(&f).await, 1);
+    assert!(marker(&f, id).exists());
+    drop(attached);
+    f.settle().await;
+}
+
+#[tokio::test]
+async fn the_marker_of_a_session_a_client_holds_is_left_alone() {
+    let f = Fixture::new(instant("answer")).await;
+    let attached = open(&f, OpenStart::New).await;
+    let id = attached.session_id();
+
+    pass(&f, daemon_env(&f, PROMPT_SHELL)).await;
+
+    assert!(marker(&f, id).exists());
+    drop(attached);
+    f.settle().await;
+}
+
+#[tokio::test]
+async fn idle_cancelled_given_up_and_parked_sessions_are_not_woken() {
+    let f = Fixture::new(Script::ShellCall).await;
+    let attached = open(&f, OpenStart::New).await;
+    let parked = attached.session_id();
+    submit(&attached).await;
+    until_session(&attached, |session| {
+        session.turns().iter().any(|turn| {
+            turn.as_assistant().is_some_and(|assistant| {
+                assistant.items().iter().any(|item| {
+                    matches!(&**item, miso_core::types::Item::Tool(tool)
+                        if tool.status() == ToolItemStatus::AwaitingApproval)
+                })
+            })
+        })
+    })
+    .await;
+    drop(attached);
+    eventually("the parked root closes", || f.roots().is_empty()).await;
+    mark(&f, parked).await;
+    let idle = seed(&f, answered_turn).await;
+    let cancelled = seed(&f, |draft| {
+        cut_off(draft);
+        draft.apply_certain_decider(Session::record_stop);
+    })
+    .await;
+    let given_up = seed(&f, |draft| {
+        cut_off(draft);
+        draft
+            .apply([SessionEvent::SessionSet(SessionField::Continuation(
+                Continuation::GivenUp,
+            ))])
+            .unwrap();
+    })
+    .await;
+
+    // A login shell that would fail keeps a marker, so one that goes was not to be woken.
+    pass(&f, daemon_env(&f, "exit 1")).await;
+
+    for id in [parked, idle, cancelled, given_up] {
+        assert!(!marker(&f, id).exists(), "{id}");
+    }
+    assert!(f.roots().is_empty());
+    assert_eq!(requests(&f).await, 1, "only the parked root's own call");
+}
+
+#[tokio::test]
+async fn a_marker_with_nothing_behind_it_is_deleted_with_a_warning() {
+    let f = Fixture::new(instant("unused")).await;
+    let unreadable = Uuid::new_v4();
+    mark(&f, unreadable).await;
+    std::fs::write(marker(&f, unreadable), "not json").unwrap();
+    let gone_folder = Uuid::new_v4();
+    let gone = f.tmp.path().join("gone");
+    Markers::beside(&f.tmp.path().join("state"))
+        .write(gone_folder, SessionOrigin::new(gone.clone(), gone).unwrap())
+        .await;
+    // A log with nothing in it holds no Session.
+    let gone_session = seed(&f, cut_off).await;
+    std::fs::write(store(&f).log_path(gone_session), "").unwrap();
+    let (logs, _guard, _second) = capture_warnings();
+
+    pass(&f, daemon_env(&f, PROMPT_SHELL)).await;
+
+    let logs = output(&logs);
+    for id in [unreadable, gone_folder, gone_session] {
+        assert!(!marker(&f, id).exists(), "{id}: {logs}");
+        assert!(logs.contains(&id.to_string()), "{id}: {logs}");
+    }
+}
+
+#[tokio::test]
+async fn a_session_that_never_logged_loses_its_marker_and_other_files_are_left() {
+    let f = Fixture::new(instant("unused")).await;
+    let id = Uuid::new_v4();
+    mark(&f, id).await;
+    let others = [
+        format!(".{id}.json.tmp"),
+        format!("{}.json", id.simple()),
+        "notes.txt".to_owned(),
+    ];
+    for name in &others {
+        std::fs::write(folder(&f).join(name), "other").unwrap();
+    }
+    let (logs, _guard, _second) = capture_warnings();
+
+    pass(&f, daemon_env(&f, PROMPT_SHELL)).await;
+
+    assert!(!marker(&f, id).exists());
+    for name in &others {
+        assert!(folder(&f).join(name).exists(), "{name}");
+    }
+    assert_eq!(output(&logs), "");
+}
+
+#[tokio::test]
+async fn a_missing_marker_folder_is_nothing_to_do() {
+    let f = Fixture::new(instant("unused")).await;
+    let (logs, _guard, _second) = capture_warnings();
+
+    pass(&f, daemon_env(&f, PROMPT_SHELL)).await;
+
+    assert_eq!(output(&logs), "");
+}
+
+#[tokio::test]
+async fn a_log_that_cannot_be_replayed_keeps_its_marker() {
+    let f = Fixture::new(instant("unused")).await;
+    let id = seed(&f, cut_off).await;
+    let mut log = std::fs::read(store(&f).log_path(id)).unwrap();
+    // As a newer build might write.
+    log.extend_from_slice(b"{\"from\":\"the future\"}\n");
+    std::fs::write(store(&f).log_path(id), log).unwrap();
+    let (logs, _guard, _second) = capture_warnings();
+
+    pass(&f, daemon_env(&f, PROMPT_SHELL)).await;
+
+    let logs = output(&logs);
+    assert!(marker(&f, id).exists(), "{logs}");
+    assert!(logs.contains(&id.to_string()), "{logs}");
+    assert!(f.roots().is_empty());
+}
+
+#[tokio::test]
+async fn a_login_shell_that_fails_keeps_the_marker_and_logs_no_values() {
+    let f = Fixture::new(instant("unused")).await;
+    let id = seed(&f, cut_off).await;
+    let own = daemon_env(
+        &f,
+        "echo printed-secret; export TOKEN=exported-secret; exit 3",
+    );
+    let (logs, _guard, _second) = capture_warnings();
+
+    pass(&f, own).await;
+
+    let logs = output(&logs);
+    assert!(marker(&f, id).exists(), "{logs}");
+    assert!(logs.contains(&id.to_string()), "{logs}");
+    assert!(logs.contains("login shell"), "{logs}");
+    assert!(!logs.contains("secret"), "{logs}");
+    assert!(f.roots().is_empty());
+}
+
+#[tokio::test]
+async fn a_session_another_process_holds_keeps_its_marker() {
+    let f = Fixture::new(instant("unused")).await;
+    let id = seed(&f, cut_off).await;
+    let held = LiveSession::start_mode(store(&f), StartupSessionMode::Resume(id)).unwrap();
+    let (logs, _guard, _second) = capture_warnings();
+
+    pass(&f, daemon_env(&f, PROMPT_SHELL)).await;
+
+    let logs = output(&logs);
+    assert!(marker(&f, id).exists(), "{logs}");
+    assert!(logs.contains(&id.to_string()), "{logs}");
+    assert!(f.roots().is_empty());
+    held.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_daemon_does_not_idle_out_while_the_pass_runs() {
+    const GRACE: Duration = Duration::from_millis(100);
+    let f = Fixture::new(instant("answer")).await;
+    let id = seed(&f, cut_off).await;
+    let own = daemon_env(&f, HELD_SHELL);
+    let (dir, served) = (f.tmp.path().join("run"), f.registry.clone());
+    let daemon = tokio::spawn(async move {
+        let lock = InstanceLock::take(&dir)?;
+        let version = miso_client::test_build_id();
+        run(&lock, &dir, GRACE, served, version, own).await
+    });
+    eventually("the login shell starts", || held_shells(&f).len() == 1).await;
+
+    tokio::time::sleep(GRACE * 5).await;
+    assert!(!daemon.is_finished());
+    let_go(&f, None);
+
+    let stop = tokio::time::timeout(Duration::from_secs(10), daemon)
+        .await
+        .expect("the daemon idles out after the pass")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stop, Stop::Idle);
+    all_answered(&f, &[id]).await;
 }
