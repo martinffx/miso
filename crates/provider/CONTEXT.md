@@ -118,9 +118,9 @@ _Avoid_: Transcript, Session history, request body when the domain boundary matt
 
 Settled Tool Items project their correlated call and common result in history order,
 independently of execution order. Open calls do not enter Prompt Projection, and
-cancelled ones enter it only in a Stopped Reply. A call a restart interrupted in a turn that then
-continued projects with a result saying it may have partially run, however that turn later ends; any
-other interrupted call enters only in a Stopped Reply. Results include model-facing text and structured data, excluding
+cancelled ones enter it only in a Stopped Reply. A call a restart interrupted projects with a result
+saying it may have partially run, however its turn ends; any other interrupted call enters only in a
+Stopped Reply. Results include model-facing text and structured data, excluding
 UI-only metadata. Domain error codes are owned by implementations.
 
 The Agent snapshots eligible definitions from its Tool Registry for each Provider
@@ -145,7 +145,7 @@ The conversation so far, given as text to a Claude Process that has not seen it.
 _Avoid_: Resume, restore, transcript, Compaction.
 
 **Stopped Reply**:
-What an Interrupted Assistant Turn leaves out of the conversation: its cancelled or interrupted calls (not those a restart interrupted in a turn that then continued, which project as calls), or that it had said nothing yet. It tells Claude which work was cut off, so that it is not taken for a new request. Other Providers are not sent it.
+What an Interrupted Assistant Turn leaves out of the conversation: its cancelled or interrupted calls (not those a restart interrupted, which project as calls however the turn ends), or that it had said nothing yet. It tells Claude which work was cut off, so that it is not taken for a new request. Other Providers are not sent it.
 _Avoid_: Cancelled turn, failed reply, partial reply (text that did come out is ordinary Assistant text).
 
 ## Diagram

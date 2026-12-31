@@ -181,9 +181,9 @@ Subagents. `/clear` still stops the old Session's work for good when no other Cl
     call is not progress.
   - `Stopped`: written when the user stops the work, before anything is ended. A new User Turn, an
     opened Assignment, or a message or Delegated Result being sent to the model returns it to
-    `Allowed { cut_offs: 0 }`. A message queued before the stop is not new, so it stays held.
-    Leaving Plan Mode, dismissing a plan or a reload that leaves Plan Mode saves it while the turn
-    ends and lifts it after, since the Subagents go on.
+    `Allowed { cut_offs: 0 }`. A message queued before the stop is not new, so after a
+    restart it is held. Leaving Plan Mode, dismissing a plan or a reload that leaves Plan Mode saves
+    it while the turn ends and lifts it after, since the Subagents go on.
   - `GivenUp`: written by recovery on the fifth cut-off. It holds and lifts as `Stopped` does.
 - On the fifth cut-off in a row, recovery ends the turn Interrupted (`Restart`) and does not continue.
   If no answer had begun, it logs an empty Assistant Turn ended that way, so the prompt is not sent again.

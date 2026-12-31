@@ -115,7 +115,7 @@ The flag in Work that says whether the Agent loop may start the next Provider Ca
 _Avoid_: Start flag, provider gate.
 
 **Active Choice**:
-The Provider, Model, reasoning effort and Mode the next Provider Call uses. Only the Agent changes it, and a change to the Model may swap the Provider. A Session records its Mode once it has Turns. A root with an open Assistant Turn, a queued message or a Delegated Result whose sending a restart cut off starts in the recorded Mode if that Mode is known and still exists, unless its work was stopped or given up; any other start uses the Saved Default.
+The Provider, Model, reasoning effort and Mode the next Provider Call uses. Only the Agent changes it, and a change to the Model may swap the Provider. A Session records its Mode once it has Turns. A root with cut-off work to continue starts in the recorded Mode; any other start uses the Saved Default.
 _Avoid_: Mode state.
 
 **Pending User Turn**:
@@ -127,7 +127,7 @@ A User Turn whose user-requested context is being prepared before it can be sent
 _Avoid_: Submitting User Turn, model-requested tool work.
 
 **Recorded User Turn**:
-A prepared User Turn holding only a User Shell Call. The next Provider call takes it with any Ready User Turns, in Session order, and during an Assistant Turn it ends the turn at a tool boundary like Steering. A call that ran to its end starts that Provider call. One the user cancelled, or a restart interrupted, starts none and goes with the next one. It becomes a Ready User Turn, without its command running again, when a restart cut off the answer to it, when it ran to its end, ended a turn at a tool boundary and a restart came before any call took it, or when it is all a Subagent's first Assignment has to start on.
+A prepared User Turn holding only a User Shell Call. The next Provider call takes it with any Ready User Turns, in Session order, and during an Assistant Turn it ends the turn at a tool boundary like Steering. A call that ran to its end starts that Provider call. One the user cancelled, or a restart interrupted, starts none and goes with the next one. It becomes a Ready User Turn, without its command running again, when a restart cut off the answer to it, when it ran to its end and ended a turn at a tool boundary, but a restart came before any call took it, or when it is all a Subagent's first Assignment has to start on.
 _Avoid_: Ready User Turn, silent turn.
 
 **Ready User Turn**:
@@ -159,7 +159,7 @@ Why an Assistant Turn ended Interrupted, recorded with it: `UserStop` (the user 
 _Avoid_: Interrupt reason, stop reason (a Provider's), interrupt status.
 
 **Continuation**:
-Whether a Session's work may continue after a stop of Miso cuts it off: allowed, counting the cut-offs in a row without progress; stopped, because the user stopped the work; or given up, because it was cut off five times in a row. Progress is a finished Assistant Turn, a new User Turn or a new Assignment. Stopped and given up hold the work until something lifts them: a new User Turn, a new Assignment, or a message or Delegated Result being sent to the model. A message queued before the stop does not lift it by waiting: a running Agent still sends one the stop left queued, but after a restart it waits for a new message. Leaving Plan Mode or dismissing a plan ends the turn and not the Subagents, so it leaves no stop.
+Whether a Session's work may continue after a stop of Miso cuts it off: allowed, counting the cut-offs in a row without progress; stopped, because the user stopped the work; or given up, because it was cut off five times in a row. Progress is a finished Assistant Turn, a new User Turn or a new Assignment. Stopped and given up hold the work until something lifts them: a new User Turn, a new Assignment, or a message or Delegated Result being sent to the model. A message queued before the stop does not lift it by waiting: a running root still sends one the stop left queued, but after a restart it waits for a new message. Leaving Plan Mode or dismissing a plan ends the turn and not the Subagents, so it leaves no stop.
 _Avoid_: Resume (opening a Session), retry, Assistant Continuation (one turn taking up its tool results).
 
 **Assistant Item**:

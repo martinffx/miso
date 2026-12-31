@@ -627,14 +627,13 @@ async fn a_stopped_root_holds_a_queued_message_until_a_new_one() {
         .await;
 }
 
-fn write_tool() -> (Arc<HoldTool>, Arc<dyn Tool>) {
+fn write_tool() -> Arc<HoldTool> {
     // Offered outside Plan Mode only, as the file-changing tools are.
-    let held = Arc::new(
+    Arc::new(
         HoldTool::new("write")
             .approval(shell_approval())
             .eligibility(miso_core::tool::ToolEligibility::NonPlanModes),
-    );
-    (held.clone(), held)
+    )
 }
 
 async fn enter_plan_mode(harness: &mut LoopHarness) {
@@ -651,7 +650,7 @@ fn offers_write(prompt: &PromptProjection) -> bool {
 /// A root cut off mid-answer in Plan Mode, under a Code default.
 async fn cut_off_in_plan_mode() -> Restart {
     let (first_provider, mut calls) = provider();
-    let mut first = root(first_provider, vec![write_tool().1], RootOptions::default());
+    let mut first = root(first_provider, vec![write_tool()], RootOptions::default());
     enter_plan_mode(&mut first).await;
     submit(&first, "go");
     let (prompt, call) = next_call(&mut calls).await;
@@ -669,6 +668,8 @@ fn replace_logged_mode(restart: &Restart, field: &str) {
     let log = std::fs::read_to_string(&path).unwrap();
     let logged = r#""Mode":"plan""#;
     assert!(log.contains(logged), "{log}");
+    // An earlier turn's Mode would otherwise stand in for the one replaced.
+    let log = log.replace(r#""Mode":"code""#, field);
     std::fs::write(path, log.replace(logged, field)).unwrap();
 }
 
@@ -676,9 +677,9 @@ fn replace_logged_mode(restart: &Restart, field: &str) {
 async fn work_cut_off_in_plan_mode_cannot_write_after_a_restart() {
     let restart = cut_off_in_plan_mode().await;
 
-    let (held, write) = write_tool();
+    let held = write_tool();
     let (second_provider, mut calls) = provider();
-    let second = restart.start(second_provider, vec![write]);
+    let second = restart.start(second_provider, vec![held.clone()]);
     let (prompt, call) = next_call(&mut calls).await;
     assert!(!offers_write(&prompt));
     call_tools(&call, &[("write", "{}")]);
@@ -694,7 +695,7 @@ async fn a_switch_to_plan_mode_during_a_shell_call_survives_the_cut_off() {
     let shell = shell_tool();
     let (first_provider, mut calls) = provider();
     let mut offered = tools(&[&shell]);
-    offered.push(write_tool().1);
+    offered.push(write_tool());
     let mut first = root(first_provider, offered, RootOptions::default());
     submit(&first, "go");
     call_tools(
@@ -709,9 +710,9 @@ async fn a_switch_to_plan_mode_during_a_shell_call_survives_the_cut_off() {
     enter_plan_mode(&mut first).await;
     let restart = Restart::of(&first).await;
 
-    let (held, write) = write_tool();
+    let held = write_tool();
     let (second_provider, mut calls) = provider();
-    let second = restart.start(second_provider, vec![write]);
+    let second = restart.start(second_provider, vec![held.clone()]);
     let (prompt, _) = next_call(&mut calls).await;
 
     assert!(!offers_write(&prompt));
@@ -738,7 +739,7 @@ async fn a_message_queued_behind_a_command_in_plan_mode_is_sent_in_plan_mode() {
     let restart = Restart::of(&first).await;
 
     let (second_provider, mut calls) = provider();
-    let _second = restart.start(second_provider, vec![write_tool().1]);
+    let _second = restart.start(second_provider, vec![write_tool()]);
     let (prompt, _) = next_call(&mut calls).await;
 
     assert_eq!(times(&prompt, "go"), 1);
@@ -758,7 +759,7 @@ async fn an_idle_resume_uses_the_saved_default_mode() {
     let restart = Restart::of(&first).await;
 
     let (second_provider, mut calls) = provider();
-    let second = restart.start(second_provider, vec![write_tool().1]);
+    let second = restart.start(second_provider, vec![write_tool()]);
     submit(&second, "next");
     let (prompt, _) = next_call(&mut calls).await;
 
@@ -796,6 +797,35 @@ async fn work_whose_mode_is_gone_or_unknown_ends_interrupted_and_stays_ended() {
         assert_eq!(times(&prompt, "next"), 1);
         assert!(third.session().live().error().is_none());
     }
+}
+
+#[tokio::test]
+async fn a_result_being_sent_in_plan_mode_is_sent_again_only_in_that_mode() {
+    let (mut first, mut calls) = root_with_scripted_children(vec![write_tool()]).await;
+    enter_plan_mode(&mut first).await;
+    finish(&first, "the-finding");
+    let (prompt, call) = next_call(&mut calls).await;
+    assert!(!offers_write(&prompt));
+    call.send(ProviderEvent::TextDelta("so".into())).unwrap();
+    first
+        .session_until(|session| results(session) == [ResultDeliveryState::Accepted])
+        .await;
+
+    let restart = Restart::of(&first).await;
+    let (second_provider, mut calls) = provider();
+    let _second = restart.start(second_provider, vec![write_tool()]);
+    let (prompt, _) = next_call(&mut calls).await;
+    assert_eq!(times(&prompt, "the-finding"), 1);
+    assert!(!offers_write(&prompt));
+
+    let restart = Restart::of(&first).await;
+    replace_logged_mode(&restart, NO_MODE);
+    let (third_provider, mut calls) = provider();
+    let mut third = restart.start(third_provider, vec![write_tool()]);
+    third
+        .session_until(|session| session.continuation() == Continuation::Stopped)
+        .await;
+    assert!(calls.try_recv().is_err());
 }
 
 #[tokio::test]

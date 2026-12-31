@@ -48,7 +48,6 @@ fn pending_message(run: &mut Run) -> TurnId {
 fn a_message_not_yet_ready_is_work_to_continue_and_to_wake() {
     let mut run = Run::new(Session::new());
     let id = pending_message(&mut run);
-    run.step(|s| Ok::<_, ()>(s.record_mode("plan")));
 
     assert!(run.recover().is_empty());
 

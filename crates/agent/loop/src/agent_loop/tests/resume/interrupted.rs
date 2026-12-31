@@ -240,7 +240,7 @@ fn cut_after_the_pending_batch(restart: &Restart) {
 async fn a_message_cut_off_before_it_was_ready_is_sent_in_its_mode() {
     for idle in [false, true] {
         let (first_provider, mut calls) = provider();
-        let mut first = root(first_provider, vec![write_tool().1], RootOptions::default());
+        let mut first = root(first_provider, vec![write_tool()], RootOptions::default());
         if idle {
             submit(&first, "hello");
             answer(&next_call(&mut calls).await.1, "hi");
@@ -255,7 +255,7 @@ async fn a_message_cut_off_before_it_was_ready_is_sent_in_its_mode() {
         cut_after_the_pending_batch(&restart);
 
         let (second_provider, mut calls) = provider();
-        let _second = restart.start(second_provider, vec![write_tool().1]);
+        let _second = restart.start(second_provider, vec![write_tool()]);
         let (prompt, _) = next_call(&mut calls).await;
 
         assert_eq!(times(&prompt, "go-on"), 1, "idle: {idle}");
