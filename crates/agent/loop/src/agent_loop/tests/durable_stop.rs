@@ -506,7 +506,20 @@ async fn a_plan_exit_saves_the_stop_while_the_turn_ends_and_lifts_it_after() {
         let root = planning.harness.root;
 
         planning.leave(exit);
-        soon(planning.probe.signalled.notified()).await;
+        let signalled = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            planning.probe.signalled.notified(),
+        );
+        if signalled.await.is_err() {
+            let session = planning.harness.session();
+            panic!(
+                "{exit:?}: the tool was not cancelled; error {:?}, mode {}, {:?}, turns {:#?}",
+                session.live().error(),
+                session.live().mode(),
+                session.continuation(),
+                session.turns(),
+            );
+        }
         assert_eq!(
             stored(&planning.harness, root).continuation(),
             Continuation::Stopped,
