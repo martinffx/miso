@@ -6,7 +6,9 @@ use crate::file_reference::{FileReference, rank_file_references};
 use crate::slash::catalog::command_catalog;
 use crate::slash::{PickerItem, PickerState};
 use crate::submit::send_submission;
-use miso_core::command::registry::{RecognizedSlash, SkillLookup, recognize, skill_named_by};
+use miso_core::command::registry::{
+    RecognizedSlash, SkillLookup, SlashCommandId, recognize, skill_named_by,
+};
 use miso_core::definitions::AgentCatalog;
 use miso_core::file_path::is_agent_reference;
 use miso_core::input_limits::input_fits;
@@ -349,11 +351,12 @@ impl Picker {
             picker.preview = Preview::Query;
         }
         self.write(format!("/{query}"));
-        // What follows a command or Skill is its arguments, not a query: the picker goes and the
-        // text stays. `close` would put the earlier draft back over it.
+        // What follows `/plan` or a Skill is its arguments, not a query: the picker goes and the
+        // text stays. `close` would put the earlier draft back over it. Other built-ins take no
+        // arguments and keep the picker, which runs them and restores that draft.
         let typed = format!("/{query}");
         if query.contains(char::is_whitespace)
-            && (matches!(recognize(&typed), RecognizedSlash::Command(_))
+            && (matches!(recognize(&typed), RecognizedSlash::Command(resolved) if resolved.command.id == SlashCommandId::Plan)
                 || skill_named_by(&typed, &self.skills) != SkillLookup::None)
         {
             self.open = None;

@@ -453,8 +453,8 @@ fn a_space_after_plan_over_another_previewed_row_writes_plan_and_closes() {
 }
 
 #[test]
-fn a_space_after_a_name_nothing_has_keeps_the_picker_open() {
-    for typed in ["planner x", "zzz x", "start a"] {
+fn a_space_after_a_name_that_takes_no_arguments_keeps_the_picker_open() {
+    for typed in ["planner x", "zzz x", "start a", "clear x", "model "] {
         let mut fixture = fixture();
         fixture.opens_after("/");
 
@@ -468,14 +468,12 @@ fn a_space_after_a_name_nothing_has_keeps_the_picker_open() {
 /// The arguments would match the Skill's own hint or description, and Enter in the picker would
 /// write the row over them.
 #[test]
-fn a_space_after_a_command_or_skill_closes_the_picker_and_keeps_the_arguments() {
+fn a_space_after_plan_or_a_skill_closes_the_picker_and_keeps_the_arguments() {
     for typed in [
         "review <path>",
         "review code",
         "skill:review code",
         "skill:help me",
-        "clear x",
-        "model ",
     ] {
         let mut fixture = fixture();
         fixture.opens_after("/");
@@ -486,4 +484,16 @@ fn a_space_after_a_command_or_skill_closes_the_picker_and_keeps_the_arguments() 
         assert_eq!(fixture.draft(), format!("/{typed}"));
         assert!(fixture.sent.try_recv().is_err(), "nothing is sent");
     }
+}
+
+#[test]
+fn enter_after_a_built_in_and_a_space_runs_it_and_restores_the_draft() {
+    let mut fixture = fixture();
+    fixture.opens_after("/foo");
+    types(&mut fixture, "clear ");
+
+    fixture.forwards(PickerKey::Select);
+
+    assert!(fixture.sent.try_recv().is_ok(), "the built-in is run");
+    assert_eq!(fixture.draft(), "foo");
 }

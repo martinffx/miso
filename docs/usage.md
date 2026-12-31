@@ -72,7 +72,7 @@ with it, then the rest.
 
 Built-ins take no arguments, except `/plan <task>` (`/clear x` is an error and keeps your text). Unknown
 `/something` text is sent to the assistant as an ordinary message. Skills also
-appear in the picker; see [Skills](#skills). A space after the name of a command or Skill closes the
+appear in the picker; see [Skills](#skills). A space after `/plan` or the name of a Skill closes the
 picker and keeps the text, so Enter sends what you typed, arguments included.
 
 ### Composer keys
@@ -901,8 +901,8 @@ rest of the Session, never the whole server.
 While the panel is shown it has the keyboard and the Composer is hidden; any open
 picker closes. Your draft is kept and comes back when the panel goes. The panel also
 appears over the `/permissions` page and a child's view. A key the panel does not
-use answers nothing and starts the 300 ms wait below again, so typing or a leader sequence
-such as `<leader>1` cannot answer a prompt by accident. Enter acts only once the command as
+use answers nothing and starts the 300 ms wait below again, so typing, or a leader sequence
+such as `<leader>1`, answers nothing unless you pause for 300 ms first. Enter acts only once the command as
 shown (the first 12 lines of a longer one, plus the rules that Always allow
 would store) has been drawn and 300 ms have passed since the last early Enter, digit
 or arrow, so a repeated or held key cannot decide a call you have not seen. Enter
