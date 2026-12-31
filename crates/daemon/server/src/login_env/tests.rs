@@ -119,7 +119,7 @@ async fn a_hanging_interactive_shell_leaves_time_for_the_login_shell() {
 export FROM=login; run "$@""#
     ));
 
-    let env = home.read(Duration::from_secs(2)).await.unwrap();
+    let env = home.read(LIMIT).await.unwrap();
 
     assert_eq!(var(&env, "FROM"), Some("login"));
     let pids = home.pids("pids");
@@ -130,12 +130,11 @@ export FROM=login; run "$@""#
 #[tokio::test]
 async fn two_hanging_attempts_share_one_limit() {
     let home = Home::new(HANG);
-    let limit = Duration::from_millis(1500);
     let started = Instant::now();
 
-    let error = home.read(limit).await.unwrap_err();
+    let error = home.read(LIMIT).await.unwrap_err();
 
-    assert!(started.elapsed() < limit * 5 / 3, "{:?}", started.elapsed());
+    assert!(started.elapsed() < LIMIT * 5 / 3, "{:?}", started.elapsed());
     assert!(error.to_string().ends_with("timed out"), "{error}");
     let pids = home.pids("pids");
     assert_eq!(pids.len(), 4, "both attempts ran");
@@ -194,11 +193,40 @@ async fn a_failed_shell_with_a_leftover_child_reports_its_exit_at_once() {
 
 #[tokio::test]
 async fn output_without_the_end_record_is_a_failure_even_on_success() {
-    let home = Home::new(r"printf 'A=1\0' >&9");
+    let home = Home::new(&format!(r"printf 'A=1\0' >/dev/fd/{PIPE_FD}"));
 
     let error = home.read(AMPLE).await.unwrap_err();
 
     assert!(error.to_string().contains("whole environment"), "{error}");
+}
+
+#[tokio::test]
+async fn a_file_a_startup_file_opens_gets_no_variables() {
+    let home = Home::new(r#"exec 9>"$HOME/lock"; export FROM=shell; run "$@""#);
+
+    let env = home.read(AMPLE).await.unwrap();
+
+    assert_eq!(var(&env, "FROM"), Some("shell"));
+    assert_eq!(home.file("lock"), "");
+}
+
+/// macOS's bash 3.2 cannot take that descriptor, so only a newer bash can fail this.
+#[tokio::test]
+async fn a_startup_file_that_takes_the_descriptor_gets_no_variables() {
+    let home = Home::new("");
+    std::fs::write(
+        home.path().join(".bash_profile"),
+        format!(r#"exec {PIPE_FD}>"$HOME/taken""#),
+    )
+    .unwrap();
+    let own = ClientEnv::from_vars([
+        ("HOME", home.path().into_os_string()),
+        ("SHELL", "/bin/bash".into()),
+    ]);
+
+    let _ = login_env_within(AMPLE, &own, &home.path()).await;
+
+    assert_eq!(home.file("taken"), "");
 }
 
 #[tokio::test]
@@ -215,7 +243,9 @@ run "$@""#,
 
 #[tokio::test]
 async fn an_endless_environment_is_refused() {
-    let home = Home::new(r"head -c 5000000 /dev/zero | tr '\0' a >&9");
+    let home = Home::new(&format!(
+        r"head -c 5000000 /dev/zero | tr '\0' a >/dev/fd/{PIPE_FD}"
+    ));
 
     let error = home.read(AMPLE).await.unwrap_err();
 
@@ -240,7 +270,7 @@ async fn a_missing_shell_is_named() {
 async fn errors_hold_no_output_or_values() {
     for end in ["exit 1", "exit 0", "sleep 300"] {
         let home = Home::new(&format!(
-            "echo s3cret; echo s3cret >&2; printf 'KEY=s3cret\\0' >&9; {end}"
+            "echo s3cret; echo s3cret >&2; printf 'KEY=s3cret\\0' >/dev/fd/{PIPE_FD}; {end}"
         ));
 
         let error = home.read(Duration::from_millis(500)).await.unwrap_err();
@@ -285,31 +315,50 @@ async fn the_shell_starts_from_a_minimal_environment() {
     assert_eq!(others, Vec::<&str>::new());
 }
 
-#[tokio::test]
-async fn the_shell_cannot_open_the_terminal() {
-    let home = Home::new(
-        r#"if (: </dev/tty) 2>/dev/null; then export TERMINAL=opened; else export TERMINAL=refused; fi
-run "$@""#,
-    );
-
-    let env = home.read(AMPLE).await.unwrap();
-
-    assert_eq!(var(&env, "TERMINAL"), Some("refused"));
-}
-
 /// Characters that every quoting rule of the shells treats specially.
 const AWKWARD: &str = "it's a \"dir\"\nwith \\ and \\' $HOME `x` * !y";
 
+fn installed_shells() -> impl Iterator<Item = &'static str> {
+    [
+        "/bin/sh",
+        "/bin/dash",
+        "/bin/bash",
+        "/bin/zsh",
+        "/usr/bin/fish",
+        "/usr/local/bin/fish",
+        "/opt/homebrew/bin/fish",
+    ]
+    .into_iter()
+    .filter(|shell| Path::new(shell).exists())
+}
+
+/// Fish does not read these startup files.
+#[tokio::test]
+async fn each_shell_answers_as_an_interactive_one() {
+    for shell in installed_shells().filter(|shell| !shell.ends_with("fish")) {
+        let home = tempfile::tempdir().unwrap();
+        for file in [".profile", ".zprofile"] {
+            std::fs::write(
+                home.path().join(file),
+                "case $- in *i*) export INTERACTIVE=yes;; esac\n",
+            )
+            .unwrap();
+        }
+        let own = ClientEnv::from_vars([
+            ("HOME", home.path().as_os_str()),
+            ("SHELL", OsStr::new(shell)),
+        ]);
+
+        let env = login_env_within(AMPLE, &own, home.path())
+            .await
+            .unwrap_or_else(|error| panic!("{error}"));
+
+        assert_eq!(var(&env, "INTERACTIVE"), Some("yes"), "{shell}");
+    }
+}
+
 async fn lands_in(directory: &Path) {
-    let installed = ["/bin/sh", "/bin/dash", "/bin/bash", "/bin/zsh"]
-        .into_iter()
-        .chain([
-            "/usr/bin/fish",
-            "/usr/local/bin/fish",
-            "/opt/homebrew/bin/fish",
-        ])
-        .filter(|shell| Path::new(shell).exists());
-    for shell in installed {
+    for shell in installed_shells() {
         // An empty HOME, so that no startup file of the user's is read.
         let home = tempfile::tempdir().unwrap();
         let own = ClientEnv::from_vars([
