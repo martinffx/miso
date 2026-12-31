@@ -115,7 +115,7 @@ The flag in Work that says whether the Agent loop may start the next Provider Ca
 _Avoid_: Start flag, provider gate.
 
 **Active Choice**:
-The Provider, Model, reasoning effort and Mode the next Provider Call uses. Only the Agent changes it, and a change to the Model may swap the Provider. A Session records its Mode once it has Turns. A root with cut-off work to continue starts in the recorded Mode; any other start uses the Saved Default.
+The Provider, Model, reasoning effort and Mode the next Provider Call uses. Only the Agent changes it, and a change to the Model may swap the Provider. A Session records its Mode once it has Turns. A root with an open Assistant Turn or something still to send, neither stopped nor given up, starts in the recorded Mode if it still exists; any other start uses the Saved Default.
 _Avoid_: Mode state.
 
 **Pending User Turn**:
