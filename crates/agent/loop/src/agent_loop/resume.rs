@@ -66,9 +66,7 @@ pub(super) fn continue_cut_off_turn<P>(
         .cloned()
         .collect();
     if pending.is_empty() {
-        let cut_off = turn_calls(live.session())
-            .any(|call| matches!(call.result(), Some(ToolResult::InterruptedByRestart)));
-        if cut_off {
+        if ends_in_a_cut_off_call(live.session()) {
             // The restart ended a call, so this is a tool boundary: what waits goes with the call
             // that tells the model.
             state.work.after_tool_response(live);
@@ -108,6 +106,21 @@ pub(super) fn continue_cut_off_turn<P>(
     // Calls that all settled at once leave no scheduler event to move the turn on.
     state.work.after_tool_response(live);
     Ok(())
+}
+
+/// Whether a restart ended a call made since the model's last text. An earlier one has already
+/// been told to the model, so it is no tool boundary now.
+fn ends_in_a_cut_off_call(session: &Session) -> bool {
+    let turns = session.turns().iter().rev();
+    turns
+        .filter_map(|turn| turn.as_assistant())
+        .take(1)
+        .flat_map(|turn| turn.items().iter().rev())
+        .take_while(|item| !matches!(***item, Item::Response(_)))
+        .any(|item| {
+            matches!(&**item, Item::Tool(tool)
+                if matches!(tool.result(), Some(ToolResult::InterruptedByRestart)))
+        })
 }
 
 /// The provider tool calls of the latest Assistant Turn, in call order.

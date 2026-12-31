@@ -1,6 +1,7 @@
 //! A stop the user asked for is saved before anything is ended, so that a restart in the middle
 //! of it does not continue the work.
 
+use super::resume::{done, soon, submit};
 use super::*;
 use crate::agent_loop::harness::RootOptions;
 use miso_core::protocol::Reply;
@@ -8,16 +9,9 @@ use miso_core::session_log::LogLine;
 use miso_core::tool::Tool;
 use miso_core::types::event::{SessionEvent, SessionField};
 use miso_core::types::{Continuation, InterruptCause, TurnStatus};
-use std::time::Duration;
 use tokio::sync::oneshot;
 
 type Calls = mpsc::UnboundedReceiver<mpsc::UnboundedSender<ProviderEvent>>;
-
-async fn soon<T>(what: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(5), what)
-        .await
-        .expect("the event arrives")
-}
 
 fn provider() -> (ChannelProvider, Calls) {
     let (calls_tx, calls) = mpsc::unbounded_channel();
@@ -40,20 +34,6 @@ fn call_tool(call: &mpsc::UnboundedSender<ProviderEvent>, name: &str, arguments:
     })
     .unwrap();
     done(call);
-}
-
-fn done(call: &mpsc::UnboundedSender<ProviderEvent>) {
-    call.send(ProviderEvent::Done {
-        stop_reason: miso_core::provider::types::StopReason::EndTurn,
-    })
-    .unwrap();
-}
-
-fn submit(harness: &LoopHarness, text: &str) {
-    harness.send(Action::SubmitComposer {
-        submission_id: uuid::Uuid::new_v4(),
-        text: text.into(),
-    });
 }
 
 /// A root whose turn is running the tool `write`, which holds on after it is cancelled.

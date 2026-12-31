@@ -84,11 +84,6 @@ fn apply_materialization_outcome(
     }
 }
 
-fn mark_ready(live: &mut LiveSession, turn_id: TurnId) -> Result<(), AgentError> {
-    live.change(|draft| draft.apply_decider(|s| s.mark_user_turn_ready(turn_id)))?;
-    Ok(())
-}
-
 /// Whether a restart or a materialization has a turn to start on, or a Delegated Result that ended
 /// a turn is waiting for its call. A Recorded turn is not one: it starts a call only when a User
 /// Shell Call that just ran to its end opens the latch, so a recovered one waits for the next
@@ -161,7 +156,7 @@ impl Work {
     // --- the start latch: five transitions ---
 
     /// Closed: nothing is waiting to start.
-    fn close(&mut self) {
+    pub(super) fn close(&mut self) {
         self.start_latch = false;
         self.shell_answer_due = false;
     }
@@ -195,12 +190,6 @@ impl Work {
     /// At a start: open for a turn a stop of Miso cut off that has nothing left to run.
     pub(super) fn continue_turn(&mut self, session: &Session) {
         self.open_if(session.has_assistant_continuation_ready());
-    }
-
-    /// At a start: after a stop or giving up, a queued message waits for a new one. Only here,
-    /// because a message queued behind a Cancel is still sent while the loop runs.
-    pub(super) fn hold(&mut self) {
-        self.close();
     }
 
     /// Opened by a settled call; never closed by one.
@@ -636,7 +625,7 @@ impl Work {
                 coordinator.submission = submission.or(coordinator.submission);
             }
             if status == UserTurnStatus::Pending {
-                mark_ready(live, turn_id)?;
+                live.change(|draft| draft.apply_decider(|s| s.mark_user_turn_ready(turn_id)))?;
             }
             self.resync(live.session());
             return Ok(());
@@ -672,7 +661,7 @@ impl Work {
                     status,
                     UserTurnStatus::Pending | UserTurnStatus::Materializing
                 ) {
-                    mark_ready(live, turn_id)?;
+                    live.change(|draft| draft.apply_decider(|s| s.mark_user_turn_ready(turn_id)))?;
                 }
             }
             Some(MaterializationOutcome::Ready(snapshots)) => {

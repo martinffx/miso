@@ -17,7 +17,7 @@ use std::time::Duration;
 type Call = (PromptProjection, mpsc::UnboundedSender<ProviderEvent>);
 type Calls = mpsc::UnboundedReceiver<Call>;
 
-async fn soon<T>(what: impl Future<Output = T>) -> T {
+pub(super) async fn soon<T>(what: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(5), what)
         .await
         .expect("the event arrives")
@@ -43,7 +43,7 @@ fn tools(tools: &[&Arc<HoldTool>]) -> Vec<Arc<dyn Tool>> {
         .collect()
 }
 
-fn done(call: &mpsc::UnboundedSender<ProviderEvent>) {
+pub(super) fn done(call: &mpsc::UnboundedSender<ProviderEvent>) {
     call.send(ProviderEvent::Done {
         stop_reason: miso_core::provider::types::StopReason::EndTurn,
     })
@@ -74,7 +74,7 @@ fn answer(call: &mpsc::UnboundedSender<ProviderEvent>, text: &str) {
     done(call);
 }
 
-fn submit(harness: &LoopHarness, text: &str) {
+pub(super) fn submit(harness: &LoopHarness, text: &str) {
     harness.send(Action::SubmitComposer {
         submission_id: uuid::Uuid::new_v4(),
         text: text.into(),

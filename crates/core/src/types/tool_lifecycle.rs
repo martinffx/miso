@@ -238,10 +238,6 @@ impl ToolLifecycle {
         }
     }
 
-    pub(super) fn is_unprepared(&self) -> bool {
-        matches!(self, Self::Exec(lifecycle) if lifecycle.is_unprepared())
-    }
-
     /// An unprepared call becomes a waiting question. Only a call that has not been prepared,
     /// started or settled can be asked.
     pub(super) fn asked(&self) -> Result<Self, ToolItemUpdateError> {

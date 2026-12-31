@@ -118,9 +118,11 @@ pub(super) async fn prepare_activated_session(
     if let Some(turn_id) = live.session().pending_user_turn_id() {
         prepare_pending_user_turn(env, registry, live, work, turn_id)?;
     }
-    // Last, because preparing a turn re-reads the latch.
+    // After a stop or giving up, a queued message waits for a new one. Only at a start, because
+    // one queued behind a Cancel is still sent while the loop runs. Last, because preparing a
+    // turn re-reads the latch.
     if live.session().continuation().holds() {
-        work.hold();
+        work.close();
     }
     Ok(())
 }
