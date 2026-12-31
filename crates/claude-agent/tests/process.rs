@@ -4,7 +4,7 @@
 mod fake_claude;
 
 use claude_agent::{ClaudeProcess, Error, Message, SystemPrompt};
-use fake_claude::Fake;
+use fake_claude::{Fake, alive, gone_within};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -296,15 +296,6 @@ async fn control_requests_during_the_handshake_get_a_reply() {
     assert_eq!(answer["response"]["request_id"], "R1");
 }
 
-fn alive(pid: &str) -> bool {
-    let out = std::process::Command::new("ps")
-        .args(["-o", "stat=", "-p", pid])
-        .output()
-        .expect("ps");
-    let stat = String::from_utf8_lossy(&out.stdout);
-    !stat.trim().is_empty() && !stat.trim().starts_with('Z')
-}
-
 #[tokio::test]
 async fn dropping_kills_the_child_and_its_grandchild() {
     let fake = Fake::new("grandchild");
@@ -320,18 +311,6 @@ async fn dropping_kills_the_child_and_its_grandchild() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     panic!("still running after drop");
-}
-
-/// Waits (without a clock to wait on) until every pid is gone.
-async fn gone_within(pids: &[&str], limit: Duration) -> bool {
-    let start = std::time::Instant::now();
-    while start.elapsed() < limit {
-        if pids.iter().all(|pid| !alive(pid)) {
-            return true;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    false
 }
 
 #[tokio::test]

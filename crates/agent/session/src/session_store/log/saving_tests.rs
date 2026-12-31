@@ -1,5 +1,5 @@
 //! `stop_saving` is process-wide and final, so its test runs in a process of its own.
-use super::super::{SessionLog, read_log, replay_log};
+use super::super::{SessionLog, read_log};
 use crate::session_store::{SessionStore, test_origin};
 use miso_core::types::Session;
 use miso_core::types::event::{SessionEvent, SessionField};
@@ -30,9 +30,13 @@ fn the_stopping_child() {
     let (session, event) = created();
     let path = store.log_path(session.id());
     let (mut log, _) = SessionLog::open_writer(&path, session.id(), store.origin()).unwrap();
-    let paused = log.pause_writer_for_test();
+    // The first write also syncs the new log's directory: keep that out of the time limit.
     log.append(None, vec![event]).unwrap();
-    assert!(read_log(&path).unwrap().is_empty(), "still queued");
+    log.flush().unwrap();
+    let paused = log.pause_writer_for_test();
+    let queued = SessionEvent::SessionSet(SessionField::Mode("plan".into()));
+    log.append(None, vec![queued]).unwrap();
+    assert_eq!(read_log(&path).unwrap().len(), 1, "still queued");
     let release = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(100));
         drop(paused);
@@ -40,7 +44,7 @@ fn the_stopping_child() {
 
     assert!(super::stop_saving(), "what was queued is written");
     release.join().unwrap();
-    assert!(replay_log(&path).unwrap().is_some());
+    assert_eq!(read_log(&path).unwrap().len(), 2);
 
     let (tried, done) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -56,7 +60,7 @@ fn the_stopping_child() {
         done.recv_timeout(Duration::from_millis(500)).is_err(),
         "a later commit went on"
     );
-    assert_eq!(read_log(&path).unwrap().len(), 1);
+    assert_eq!(read_log(&path).unwrap().len(), 2);
 }
 
 #[test]

@@ -110,8 +110,8 @@ impl InstanceLock {
 
 /// Takes the instance lock in the user's runtime directory. `miso daemon` calls it before any
 /// other startup work, so a second Daemon fails before it resolves credentials or builds a Host.
-/// A held lock is retried for a moment: a stopping Daemon closes its connections before its lock
-/// goes, so the Client that lost it can have started this one already, and it launches only once.
+/// A held lock is retried for a moment: a stopping Daemon closes its socket before its lock
+/// goes, so a Client can have started this one already, and it launches only once.
 pub fn acquire_lock() -> io::Result<InstanceLock> {
     take_within(&runtime_dir(), LOCK_PATIENCE)
 }
@@ -131,11 +131,12 @@ fn take_within(dir: &Path, patience: Duration) -> io::Result<InstanceLock> {
     }
 }
 
-/// How long a stopped Daemon's runtime gets to finish what it is writing.
+/// How long the runtime gets to finish what it is writing after an idle exit or a failure.
 const EXIT_GRACE: Duration = Duration::from_secs(5);
 
-/// Ends the Daemon's runtime once it has stopped. Dropping a runtime waits without limit for its
-/// blocking tasks, and one that is stuck would leave an unreachable process behind.
+/// Ends the Daemon's runtime after an idle exit or a failure; a stop by signal uses `cut_off`.
+/// Dropping a runtime waits without limit for its blocking tasks, and one that is stuck would
+/// leave an unreachable process behind.
 pub fn end_runtime(runtime: Runtime) {
     end_runtime_within(runtime, EXIT_GRACE);
 }
@@ -144,7 +145,9 @@ pub fn end_runtime(runtime: Runtime) {
 /// close first, so nothing the stop ends is recorded: not a killed command's result, a dropped
 /// stream or a Client gone. The runtime is left running: ending it would only let tasks see each
 /// other end. Each `claude` gets a SIGTERM, as when it is dropped: closing its pipes would let it
-/// finish its answer first.
+/// finish its answer first. What was half done stays as a crash leaves it: a Sandboxed call's
+/// private temp dir, a `write`'s or `edit`'s temporary file beside its target, a refreshed login
+/// not yet saved.
 pub fn cut_off() {
     if !miso_session::stop_saving() {
         tracing::warn!("the last changes of some Session were not written in time");
