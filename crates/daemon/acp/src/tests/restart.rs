@@ -6,13 +6,14 @@ use agent_client_protocol::v1::schema::StopReason;
 
 use super::harness::{Prompted, Script, Stored};
 use super::open::{Open, start_reply};
+use super::prompt::subagent;
 use super::recover::snapshot;
 use super::stop::failed_with;
 use miso_client::{Snapshot, Update};
 use miso_core::protocol::AgentError;
 use miso_core::tool::ToolResult;
 use miso_core::types::event::SessionDraft;
-use miso_core::types::{ApprovedPlan, LiveChange, Session, UserMessage};
+use miso_core::types::{ApprovedPlan, LiveChange, RunOutcome, Session, UserMessage, apply_decider};
 
 /// What another Client's turn ahead of the prompt holds.
 #[derive(Debug, Clone, Copy)]
@@ -205,6 +206,51 @@ async fn a_prompt_whose_unsaved_reply_the_daemon_lost_ends() {
     load(&mut open, Loaded::ByANewDaemon, stored, Vec::new());
 
     failed_with(prompted.answer().await, "ended early");
+}
+
+/// The loop that runs on delivers a finished Subagent's result by itself once its reply ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_connection_leaves_the_prompt_open_until_the_result_is_answered() {
+    let mut open = Open::new().await;
+    let (mut prompted, request) = open.prompt("mine");
+    open.accept(request);
+    open.type_in(Some(request), "mine");
+    open.take_up();
+    open.say("launched");
+    let mut child = subagent(open.script.session());
+    apply_decider(&mut child, |s| {
+        s.settle_delegation(RunOutcome::Completed {
+            response: "all quiet".into(),
+        })
+    })
+    .unwrap();
+    let updates = open.script.commit(None, |draft| {
+        draft.apply_certain_decider(|s| s.import_child_result(&child));
+    });
+    open.conn.feed(updates);
+    let session = open.script.session().clone();
+
+    // Only the connection drops: the Daemon answers with its live root, the reply still open.
+    load(&mut open, Loaded::ByANewDaemon, session, Vec::new());
+    open.finish();
+    assert!(
+        prompted.still_open().await,
+        "the result is not answered yet"
+    );
+
+    let updates = open.script.commit(None, |draft| {
+        draft.apply_certain_decider(Session::select_child_results);
+    });
+    open.conn.feed(updates);
+    let updates = open.script.commit(None, |draft| {
+        draft.apply_certain_decider(Session::accept_child_results);
+        start_reply(draft);
+    });
+    open.conn.feed(updates);
+    open.say("noted");
+    open.finish();
+
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
 }
 
 /// The new loop delivers a result that went back to Pending only with its next call.
