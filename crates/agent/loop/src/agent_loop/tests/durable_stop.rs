@@ -176,12 +176,16 @@ async fn a_failed_write_does_not_block_the_stop() {
 
 #[tokio::test]
 async fn cancelling_an_idle_session_logs_nothing() {
-    let (harness, _) = LoopHarness::root_with_writer_faults(
+    let (mut harness, _) = LoopHarness::root_with_writer_faults(
         inert_provider(),
         Arc::new(inert_provider()),
         Vec::new(),
     );
     let id = harness.root;
+    // The loop logs its model as it starts.
+    harness
+        .session_until(|session| matches!(session.kind(), SessionKind::Root { model: Some(_), .. }))
+        .await;
     harness.flush().await;
     let before = log_lines(harness.store.log_path(id)).len();
 
