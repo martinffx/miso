@@ -312,7 +312,7 @@ mod tests {
         assert!(session.turns().iter().all(|turn| turn.as_user().is_none()));
         assert!(!session.has_pending_user_turn());
         assert!(!session.has_ready_user_turn());
-        assert!(!session.has_recorded_user_turn());
+        assert!(!session.has_recorded_shell_call());
         assert!(!session.has_submitting_user_turn());
         assert!(!session.has_unanswered_user_turn());
         assert!(session.open_accumulation_turn_id().is_none());

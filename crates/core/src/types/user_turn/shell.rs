@@ -42,11 +42,10 @@ impl UserTurn {
         self.items.iter().any(|item| item.plan.is_some())
     }
 
-    /// The status a Submitting turn returns to when its send never completed: Recorded for a
-    /// User Shell Call, Ready for a prompt or an approved plan. A Cancel records a plan turn
-    /// instead (`Session::restore_unsent_user_turns`). Derived from the content, never stored.
+    /// The status a Submitting turn returns to when its send never completed: Recorded for one
+    /// that is never restored, Ready for a prompt. Derived from the content, never stored.
     pub(in crate::types) fn returned_status(&self) -> UserTurnStatus {
-        if self.shell_item().is_some() {
+        if self.is_never_restored() {
             UserTurnStatus::Recorded
         } else {
             UserTurnStatus::Ready

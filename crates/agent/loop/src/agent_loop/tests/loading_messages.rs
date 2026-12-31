@@ -78,7 +78,7 @@ async fn two_messages(second: &str) -> Rig {
     let mut rig = around_a_command("first @a", second).await;
     rig.shell.release.notify_one();
     rig.harness
-        .session_until(Session::has_recorded_user_turn)
+        .session_until(Session::has_recorded_shell_call)
         .await;
     rig
 }

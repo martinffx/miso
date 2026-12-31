@@ -52,8 +52,8 @@ The design is in [`specs/2026-12-30-plan-mode/design.md`](../specs/2026-12-30-pl
 - In Code the tool has `enter`. In Plan it has `write`, which creates the draft or
   replaces the active one, `edit`, which replaces a unique piece of text unless
   `replace_all` is set, `read` and `request_approval`. The model calls `enter` when the
-  user asked for a plan and asks first otherwise; the user can also type `/plan`. Miso
-  cannot tell whose idea planning was, so the asking is guidance.
+  user asked for a plan; when it thinks one is needed, it asks first. The user can also
+  type `/plan`. Miso cannot tell whose idea planning was, so the asking is guidance.
 - The review takes the whole terminal and renders the plan. Nothing the model receives
   may go unseen, so a block that rendering would cut shows as its source and characters
   that draw nothing show as escapes.

@@ -36,11 +36,11 @@ pub fn test_build_id() -> semver::Version {
 /// removes something a supported peer still needs raises it to its own version (US-4a), as does a
 /// release shipping new Session data an older peer cannot read (`Approver::Model`,
 /// `SessionField::AutoApproval` and the call's review state).
-/// The first release after v0.1.0 must cover `SessionField::ActivePlan` and
+/// The first plan-tool release must cover `SessionField::ActivePlan` and
 /// `QuestionLifecycle::PlanReview` in Session Logs and Snapshots. Older Clients cannot decode
 /// these variants. Older Daemons reject `Action::PlanDecision` and ignore `AttachParams::plan_reviews`.
 /// Older logs default to no active draft. An omitted review capability defaults to false.
-/// The same release must cover `PlanDecision::{Approve, Revise, Refresh}`, which replace
+/// The first release after v0.1.0 must cover `PlanDecision::{Approve, Revise, Refresh}`, which replace
 /// `BuildHere`, `BuildFresh` and `Feedback`: an older peer cannot read the new variants, nor a new
 /// one the old, so the decision is refused. It must also cover `ApprovedPlan`, on a tool output
 /// and as the User Item's optional approved plan: an older Miso ignores the latter, so it never
