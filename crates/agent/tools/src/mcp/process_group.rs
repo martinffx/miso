@@ -124,7 +124,10 @@ mod tests {
     use super::*;
     use crate::tools::shell::execute_shell;
     use crate::tools::shell_input::{ShellInput, ShellResult, parse_shell_input};
+    use std::io::Write;
+    use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
+    use std::process::Stdio;
     use std::time::{Duration, Instant};
 
     fn input(command: &str) -> ShellInput {
@@ -153,10 +156,27 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         };
+        // A process whose guard has ended it, so the sweep must leave it: it was not signalled.
+        let mut ended = std::process::Command::new(shell)
+            .args(["-c", "read x; exit 7"])
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        GroupGuard::new(ended.id())
+            .unwrap()
+            .kill_with(|| Ok(()))
+            .unwrap();
+        // Pinned, so that the command is still alive when the sweep runs.
+        let command = execute_shell(&running, &root, shell);
+        tokio::pin!(command);
         tokio::select! {
-            result = execute_shell(&running, &root, shell) => panic!("ended early: {result:?}"),
-            () = started => stop_all_process_groups(),
+            result = &mut command => panic!("ended early: {result:?}"),
+            () = started => {}
         }
+        stop_all_process_groups();
+        writeln!(ended.stdin.take().unwrap()).unwrap();
+        assert_eq!(ended.wait().unwrap().code(), Some(7));
         // A command that starts after the sweep is refused.
         let late = execute_shell(&input("true"), &root, shell).await;
         assert!(matches!(late, ShellResult::Error { .. }), "{late:?}");
@@ -186,18 +206,5 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
-    }
-
-    /// The kernel reuses ids, so the sweep must hold none of a finished command's.
-    #[tokio::test]
-    async fn a_finished_command_leaves_no_group_for_the_sweep() {
-        let root = tempfile::tempdir().unwrap();
-        let result = execute_shell(&input("echo $$"), root.path(), Path::new("/bin/sh")).await;
-        let ShellResult::Completed { stdout, .. } = result else {
-            panic!("{result:?}");
-        };
-        let group: pid_t = stdout.trim().parse().unwrap();
-
-        assert!(!matches!(&*groups(), Groups::Live(live) if live.contains(&group)));
     }
 }
