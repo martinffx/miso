@@ -17,10 +17,15 @@ use std::time::Duration;
 type Call = (PromptProjection, mpsc::UnboundedSender<ProviderEvent>);
 type Calls = mpsc::UnboundedReceiver<Call>;
 
-pub(super) async fn soon<T>(what: impl Future<Output = T>) -> T {
-    tokio::time::timeout(Duration::from_secs(5), what)
-        .await
-        .expect("the event arrives")
+/// Waits for `what`; a timeout names the line that waited.
+#[track_caller]
+pub(super) fn soon<T>(what: impl Future<Output = T>) -> impl Future<Output = T> {
+    let caller = std::panic::Location::caller();
+    async move {
+        tokio::time::timeout(Duration::from_secs(5), what)
+            .await
+            .unwrap_or_else(|_| panic!("the event awaited at {caller} never arrived"))
+    }
 }
 
 fn provider() -> (PromptProvider, Calls) {
