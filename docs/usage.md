@@ -566,7 +566,8 @@ What works in the editor:
 - Closing a thread or the editor never stops work; only Stop does. When the editor exits,
   the daemon finishes the turn.
 - If the daemon is lost, `miso acp` reconnects once. A running prompt stays open and ends
-  when the continued turn settles.
+  when the continued turn settles. If the restarted daemon will not continue the work, the
+  prompt ends: as cancelled if you had stopped it, else with the reason.
 
 Known limits:
 

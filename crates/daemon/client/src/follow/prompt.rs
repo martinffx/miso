@@ -35,10 +35,10 @@
 //! A fresh Snapshot (after a lag or a lost Daemon) shows turns whose lines were not seen: a prompt
 //! that has claimed no item is matched to the new user item with its text. After a lag the same loop
 //! runs, so a turn that went back in it fell back as above. A root that was loaded again
-//! (`RootLoop::LoadedAgain`) has a new loop, which starts what went back: that is no failure, unless
-//! the Snapshot carries an error, for the new loop has then already given up. What the old loop had
-//! not logged never comes, and a result with no reply open waits for the new loop's next call, so
-//! neither holds a prompt.
+//! (`RootLoop::LoadedAgain`) has recovered: what was sent and not answered is queued to be sent
+//! again and an open reply stays open, so neither is a failure. A prompt ends there only when the
+//! new loop will not answer it (`loaded`): the root is held (the user's stop, too many cut-offs, or
+//! no Mode to go on in) or the loop has already failed to send.
 //!
 //! An accepted Cancel's answer waits for the lines it committed, which the Daemon may write after
 //! its reply.
@@ -58,7 +58,8 @@ use miso_core::session_log::LOG_WRITE_FAILED;
 use miso_core::session_log::{LogLine, Seq};
 use miso_core::types::event::{Rejection, SessionEvent};
 use miso_core::types::{
-    ResultDeliveryState, Session, Turn, TurnId, TurnStatus, UserTurn, UserTurnStatus,
+    Continuation, MAX_CUT_OFFS, ResultDeliveryState, Session, Turn, TurnId, TurnStatus, UserTurn,
+    UserTurnStatus,
 };
 
 /// How long a stopped prompt waits for the reason the Daemon gives right after: an error is sent
@@ -68,6 +69,7 @@ pub const REASON_GRACE: Duration = Duration::from_millis(300);
 const CALL_FAILED: &str = "the model call failed before it started";
 const ENDED_EARLY: &str = "the model's response ended early";
 const NOT_PREPARED: &str = "the message could not be prepared";
+const NOT_CONTINUED: &str = "the work a restart cut off was ended";
 
 /// How a prompt ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -257,41 +259,70 @@ impl PromptCalls {
             }
         }
         // A call can have failed and put its turns back while its lines were missed.
-        let gave_up = root_loop == RootLoop::Same || after.live().error().is_some();
-        self.stops(&[], true, gave_up, before, after);
+        self.stops(&[], true, root_loop == RootLoop::Same, before, after);
         if root_loop == RootLoop::LoadedAgain {
             self.loaded(after);
         }
         ambiguous
     }
 
-    /// `root` may have been loaded again: the reply announced before never starts, and a reply that
-    /// was not logged is lost. A result Pending with no reply open waits for the next call. Beside
-    /// an open reply, the loop never stopped (only the connection did) and delivers it: a loaded
-    /// root's first call takes every Pending result.
+    /// `root` may have been loaded again. With a reply open it goes on, and takes what waits.
+    /// Without one, a Pending result waits for the next call, and a held root or a loop that has
+    /// already failed to send answers no more: the prompts it leaves unanswered end here. (Only the
+    /// connection may have dropped, which reads the same.)
     fn loaded(&mut self, root: &Session) {
-        self.replying = None;
-        if !root.has_active_assistant_turn() {
-            self.undelivered.extend(
-                root.turns()
-                    .iter()
-                    .map(|turn| turn.id())
-                    .filter(|id| delivery(root, *id) == Some(ResultDeliveryState::Pending)),
-            );
-        }
-        if !settled(root, &self.undelivered, None) {
+        if root.has_active_assistant_turn() {
             return;
         }
-        for prompt in &mut self.open {
-            let lost = prompt.items.first().is_some_and(|key| {
-                user_turn(root, key.turn).is_some_and(|turn| turn.status() == UserTurnStatus::Done)
-                    && last_assistant_after(root, key.turn).is_none()
-            });
-            if lost {
-                prompt
-                    .ended
-                    .get_or_insert(Answer::Failed(ENDED_EARLY.into()));
+        self.undelivered.extend(
+            root.turns()
+                .iter()
+                .map(|turn| turn.id())
+                .filter(|id| delivery(root, *id) == Some(ResultDeliveryState::Pending)),
+        );
+        let continuation = root.continuation();
+        let error = root.live().error().map(ToString::to_string);
+        if !(continuation.holds() || error.is_some())
+            || root.has_submitting_user_turn()
+            || root.has_submitting_child_results()
+        {
+            return;
+        }
+        let queued = root.has_ready_user_turn() || root.pending_user_turn_id().is_some();
+        let ended = match (continuation, error) {
+            (Continuation::Stopped, _) => Answer::Cancelled,
+            (_, Some(error)) => Answer::Failed(error),
+            (Continuation::GivenUp, None) => Answer::Failed(format!(
+                "stopped after {MAX_CUT_OFFS} restarts without progress"
+            )),
+            (Continuation::NoMode | Continuation::Allowed { .. }, None) => {
+                Answer::Failed(NOT_CONTINUED.into())
             }
+        };
+        for prompt in &mut self.open {
+            let Some(first) = prompt.items.first().map(|key| key.turn) else {
+                continue;
+            };
+            let answer = match user_turn(root, first).map(UserTurn::status) {
+                Some(UserTurnStatus::Done) if !continuation.holds() => continue,
+                Some(UserTurnStatus::Done) => match last_assistant_after(root, first) {
+                    Some((_, TurnStatus::Interrupted)) => ended.clone(),
+                    // It was answered. A queued turn that is held would keep it from settling.
+                    _ if queued => Answer::Finished,
+                    _ => continue,
+                },
+                Some(UserTurnStatus::Submitting) => continue,
+                // Taken back, or still queued, and nothing sends it.
+                None if !continuation.holds() => continue,
+                None
+                | Some(
+                    UserTurnStatus::Pending
+                    | UserTurnStatus::Materializing
+                    | UserTurnStatus::Ready
+                    | UserTurnStatus::Recorded,
+                ) => ended.clone(),
+            };
+            prompt.ended.get_or_insert(answer);
         }
     }
 
