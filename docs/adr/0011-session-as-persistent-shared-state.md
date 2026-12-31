@@ -26,7 +26,7 @@ Saving is best effort. A background loop writes the latest durable state when it
 Accepted limitations:
 
 - Saving is best effort. A kill -9 or OOM kill loses the unsaved tail, at most the save in flight.
-- There is no Running checkpoint. A tool may run before its Running state is on disk. Recovery reports a tool as Interrupted only if its Running state was saved, and as Cancelled otherwise, so the model may read "cancelled" for a command that ran. The window is a few milliseconds, and a shell call that matches no Permission Rule needs approval again before it can repeat.
+- There is no Running checkpoint. A tool may run before its Running state is on disk. Recovery reports a tool as Interrupted only if its Running state was saved, and as Cancelled otherwise, so the model may read "cancelled" for a command that ran. The window is a few milliseconds, and a shell call that matches no Permission Rule needs approval again before it can repeat. (Amended 2026-12-31: see the amendment on cut-off work below.)
 - Accepted no longer means stored. A submission can be accepted and then lost by a hard crash.
 - An approval is no longer durable before the call runs. After a crash, recovery never restores approval authority, so a call approved but not yet saved is asked again or cancelled.
 - Power loss or a kernel crash may lose the latest edits of a Session, because rewrites are not fsynced; the older version usually survives. A new Session's first record is synced, so it is never left empty or torn.
@@ -57,8 +57,17 @@ What stands: the Session is persistent immutable data, the Live Session is its s
 Consequences that change:
 
 - A process crash loses only what was committed but not yet written, and streamed text not yet settled.
-- A request's commits are applied and published at once but written as one batch when the request ends. A handler that awaits (Cancel draining the scheduler, Shutdown, a model switch resolving a provider) holds every commit made meanwhile, settled tool results and child imports included; a crash in that window loses them, and recovery marks those tools Interrupted or Cancelled. This is accepted so each request has one atomic effect. Recovery's decisions (Interrupted turn, Cancelled or Interrupted tools) are logged as events.
+- A request's commits are applied and published at once but written as one batch when the request ends. A handler that awaits (Cancel draining the scheduler, Shutdown, a model switch resolving a provider) holds every commit made meanwhile, settled tool results and child imports included; a crash in that window loses them, and recovery marks those tools Interrupted or Cancelled. This is accepted so each request has one atomic effect. (Amended 2026-12-31: the user's stop is the exception, see below.) Recovery's decisions (Interrupted turn, Cancelled or Interrupted tools) are logged as events.
 - Saving costs one append per settled change rather than a rewrite of the whole Session.
 - The log only grows; there are no stored snapshots or compaction, and open replays the whole log.
 - Text of a withdrawn (rejected) User Turn and acknowledged Pending Restorations stay in the Session Log for the Session's life; the old record rewrite dropped them. Only a root left with no turns and no restorations deletes its log.
 - The lock is advisory and unreliable on network filesystems.
+
+## Amendment (2026-12-31): cut-off work continues
+
+Design: [Restart Continuation](../specs/2026-12-30-restart-continuation/design.md). How a cut-off turn recovers is in [ADR-0015](0015-agent-daemon-and-client-protocol.md).
+
+- A call that recovery would not rerun now waits until its start is saved, and does not run if that cannot be written. `read` and `skill` do not wait, because they are run again.
+- The user's stop (a Cancel, or `/clear` on a root no other Client holds) is written at once, ahead of the request's batch, and before any tool is ended. A crash while a Cancel drains therefore does not continue the work.
+- Loading a Session still runs nothing. It logs what it decided, and a root's loop then sends the reopened calls through the Execution Gate.
+- The Session Log gains the `Continuation` and `Mode` fields and the `interrupted_by_restart` tool result. A build that predates them cannot open a log that holds one. Logs without them load unchanged and no format bump is made.

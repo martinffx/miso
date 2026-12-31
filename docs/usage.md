@@ -552,8 +552,8 @@ Ready tool calls can run while others wait for approval, so calls do not always
 execute in the provider's order. Mutations to the same file never run at the same
 time. Your `@path` reads have priority for free capacity.
 
-If Miso crashes after a write commits but before its result is saved, the Session
-can show that tool as cancelled even though the file changed.
+If Miso stops after a write commits but before its result is saved, the Session
+shows that call as interrupted even though the file changed.
 
 ### The `shell` tool
 
@@ -987,7 +987,8 @@ sends no partial answers and does not cancel the turn; the assistant gets a decl
 result and continues. If the agent refuses the reply, the panel reopens with the
 error and keeps your answers.
 History shows each answer and note, and marks dismissed and interrupted questions.
-Restarting does not restore unsent answers or reopen unfinished questions.
+A question still waiting when Miso restarts is asked again when you next open the
+Session, without the answers you had not sent.
 
 Limits per call: 10 questions with up to 10 options each; question text 2,000
 characters, option labels 120, descriptions 500, IDs and headers 64. Oversized
