@@ -168,7 +168,9 @@ impl Owner {
         // Dropping the old outbox closes the old connection.
         self.outbox =
             write_daemon(sending).map_err(|error| Failure::Reconnect(error.to_string()))?;
-        // The Daemon may have only dropped the connection; a root that was still live reads the same.
+        // The Daemon may have only dropped the connection, and then the same loop runs on. That
+        // cannot be told here, so `LoadedAgain` infers nothing a live loop would contradict while
+        // it has a reply open.
         self.resnapshot(*seated.snapshot, RootLoop::LoadedAgain)?;
         self.follow.prompts().unreached(&lost);
         Ok(())

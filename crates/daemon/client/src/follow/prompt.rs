@@ -37,7 +37,8 @@
 //! runs, so a turn that went back in it fell back as above. A root that was loaded again
 //! (`RootLoop::LoadedAgain`) has a new loop, which starts what went back: that is no failure, unless
 //! the Snapshot carries an error, for the new loop has then already given up. What the old loop had
-//! not logged never comes, and a result waits for the new loop's next call, so neither holds a prompt.
+//! not logged never comes, and a result with no reply open waits for the new loop's next call, so
+//! neither holds a prompt.
 //!
 //! An accepted Cancel's answer waits for the lines it committed, which the Daemon may write after
 //! its reply.
@@ -264,16 +265,20 @@ impl PromptCalls {
         ambiguous
     }
 
-    /// The loop that was writing `root` is gone: the reply it had announced never starts, a result
-    /// back to Pending waits for the next call, and a reply it had not logged is lost.
+    /// `root` may have been loaded again: the reply announced before never starts, and a reply that
+    /// was not logged is lost. A result Pending with no reply open waits for the next call. Beside
+    /// an open reply, the loop never stopped (only the connection did) and delivers it: a loaded
+    /// root's first call takes every Pending result.
     fn loaded(&mut self, root: &Session) {
         self.replying = None;
-        self.undelivered.extend(
-            root.turns()
-                .iter()
-                .map(|turn| turn.id())
-                .filter(|id| delivery(root, *id) == Some(ResultDeliveryState::Pending)),
-        );
+        if !root.has_active_assistant_turn() {
+            self.undelivered.extend(
+                root.turns()
+                    .iter()
+                    .map(|turn| turn.id())
+                    .filter(|id| delivery(root, *id) == Some(ResultDeliveryState::Pending)),
+            );
+        }
         if !settled(root, &self.undelivered, None) {
             return;
         }
