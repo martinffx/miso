@@ -236,7 +236,7 @@ impl SessionOrigin {
     }
 }
 
-/// The environment variables captured from a Client for a Live Session; never stored.
+/// The environment variables of a Live Session, from a Client or a login shell; never stored.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ClientEnv(BTreeMap<OsString, OsString>);
 
