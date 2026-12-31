@@ -118,9 +118,9 @@ _Avoid_: Transcript, Session history, request body when the domain boundary matt
 
 Settled Tool Items project their correlated call and common result in history order,
 independently of execution order. Open calls do not enter Prompt Projection, and
-cancelled ones enter it only in a Stopped Reply. A call a restart interrupted projects with a result
-saying it may have partially run, however its turn ends; any other interrupted call enters only in a
-Stopped Reply. Results include model-facing text and structured data, excluding
+a cancelled call of the model's enters it only in a Stopped Reply. One that a restart interrupted
+projects with a result saying it may have partially run, however its turn ends; any other
+interrupted one enters only in a Stopped Reply. Results include model-facing text and structured data, excluding
 UI-only metadata. Domain error codes are owned by implementations.
 
 The Agent snapshots eligible definitions from its Tool Registry for each Provider
