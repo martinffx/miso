@@ -142,7 +142,8 @@ pub(super) struct RootOptions {
 }
 
 impl LoopHarness {
-    /// A fresh root loop built with `options`.
+    /// A fresh root loop built with `options`. Its Workspace Root is its own temporary directory,
+    /// so a `/reload` finds a root to build tools from.
     pub(super) fn root_with_options<P, C>(
         provider: P,
         child_provider: Arc<C>,
@@ -154,7 +155,10 @@ impl LoopHarness {
         C: Provider + Send + Sync + 'static,
     {
         let dir = Arc::new(tempfile::tempdir().unwrap());
-        let store = SessionStore::for_test_in(&dir);
+        let path = dir.path().to_owned();
+        let origin = miso_core::project::SessionOrigin::new(path.clone(), path.clone()).unwrap();
+        let project = miso_core::project::Project::from_cwd(dir.path()).unwrap();
+        let store = SessionStore::new(path, project, origin).keeping(&dir);
         let runtime = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
         Self::spawn_root(
             dir,
