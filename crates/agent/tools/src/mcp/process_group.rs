@@ -1,5 +1,5 @@
-//! The process groups of stdio servers and shell commands, and the end of them all when the Daemon
-//! exits.
+//! The process groups of stdio servers, shell commands and the Daemon's login shells, and the end
+//! of them all when the Daemon exits.
 //!
 //! A Daemon stopped by a signal exits with its tasks still running and runs no destructors, so the
 //! sweep ends every group. A runtime that ends drops the tasks that hold these processes, but
@@ -50,9 +50,10 @@ fn kill_group(group: pid_t) {
     }
 }
 
-/// Owns the process group led by one server or shell command. Dropping it kills the group.
+/// Owns the process group led by one server, shell command or login shell. Dropping it kills the
+/// group.
 #[derive(Debug)]
-pub(crate) struct GroupGuard {
+pub struct GroupGuard {
     group: pid_t,
 }
 
@@ -60,7 +61,7 @@ impl GroupGuard {
     /// Takes the group led by the child `leader`, which must have been spawned as its leader.
     /// It fails, with the group killed, when the Daemon is already exiting, and with nothing
     /// signalled when `leader` is not an id that can name a group.
-    pub(crate) fn new(leader: u32) -> io::Result<Self> {
+    pub fn new(leader: u32) -> io::Result<Self> {
         let group = pid_t::try_from(leader)
             .ok()
             .filter(|group| *group > 1)

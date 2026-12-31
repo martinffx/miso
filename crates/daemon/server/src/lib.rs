@@ -8,6 +8,8 @@ mod factory;
 mod host;
 mod hosted;
 mod log_tag;
+#[cfg_attr(not(test), expect(dead_code, reason = "the resume pass will call it"))]
+mod login_env;
 mod process;
 mod server;
 mod sessions;
