@@ -208,7 +208,7 @@ fn list_project(
                         .turns()
                         .iter()
                         .find_map(|turn| match &**turn {
-                            Turn::User(user) => Some(user.text()),
+                            Turn::User(user) => Some(user.title()),
                             _ => None,
                         }),
                     updated_at: record.updated_at,

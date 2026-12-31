@@ -559,6 +559,47 @@ fn probe_title_follows_a_replaced_turn_and_ignores_a_removed_one() {
     assert_eq!(probe(&store, &session), (false, None));
 }
 
+/// A Session that opens with Approve and clear context's turn.
+fn building(markdown: &str) -> Session {
+    let message = miso_core::types::UserMessage {
+        plan: Some(miso_core::types::ApprovedPlan {
+            path: "/plans/draft.md".into(),
+            markdown: markdown.into(),
+            note: None,
+        }),
+        ..miso_core::types::UserMessage::new("Implement the approved plan at /plans/draft.md.")
+    };
+    let mut session = Session::default();
+    miso_core::types::apply_decider(&mut session, |s| s.create_pending_user_turn(message)).unwrap();
+    session
+}
+
+#[test]
+fn a_clean_context_build_is_listed_under_its_plans_subject() {
+    for (markdown, title) in [
+        ("# Cache the listing\n\nSteps.", "Cache the listing"),
+        ("Steps only.", "draft.md"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = log_store(&dir, "/work/a");
+        let session = Session::default();
+        seeded_at(&store, &session);
+        append_events(
+            &store,
+            &session,
+            vec![upserted(&building(markdown).turns()[0], None)],
+        );
+        let mut record = record_with_origin(store.origin().clone(), Utc::now());
+        record.session = building(markdown);
+        stage_record(&store, &record);
+
+        let listed: Vec<_> = store.list().unwrap().into_iter().map(|l| l.title).collect();
+
+        // The log and the record not imported yet.
+        assert_eq!(listed, [Some(title.to_string()), Some(title.to_string())]);
+    }
+}
+
 #[test]
 fn probe_reads_turns_of_a_log_whose_session_cannot_be_replayed() {
     let dir = tempfile::tempdir().unwrap();

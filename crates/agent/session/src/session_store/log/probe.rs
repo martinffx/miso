@@ -1,12 +1,12 @@
 //! Reading just enough of a log to list it: which Session it is, where it runs now, when it was
-//! last written, whether it has turns and what its first User Turn said. The Session is never
+//! last written, whether it has turns and what its first User Turn titles it. The Session is never
 //! replayed, so a listing does not pay for it and is not stopped by a log that cannot be replayed;
 //! turn data the probe cannot read is skipped, not an error.
 
 use super::{LogError, Numbered, Seq, parse_contents};
 use chrono::{DateTime, Utc};
 use miso_core::project::SessionOrigin;
-use miso_core::types::{SessionKind, TurnId};
+use miso_core::types::{ApprovedPlan, SessionKind, TurnId};
 use serde::Deserialize;
 use std::fs::OpenOptions;
 use std::io::Read;
@@ -36,7 +36,7 @@ impl Numbered for ProbeLine {
 }
 
 /// A `SessionEvent` seen through a listing. Serde ignores the fields a listing does not read, so
-/// the Session is not parsed beyond its turns' ids and a user turn's text. A field that cannot be
+/// the Session is not parsed beyond its turns' ids and a user turn's text and plan. A field that cannot be
 /// read is `None`: the log still competes in `latest`, and its replay reports the error.
 #[derive(Deserialize)]
 #[serde(tag = "type")]
@@ -76,7 +76,7 @@ struct ProbeSession {
     turns: Vec<ProbeTurn>,
 }
 
-/// A turn, or a `TurnHeader`, as far as a listing reads it: its id and, for a user turn, its text.
+/// A turn, or a `TurnHeader`, as far as a listing reads it: its id and, for a user turn, its items.
 #[derive(Deserialize)]
 enum ProbeTurn {
     User { id: TurnId, items: Vec<ProbeItem> },
@@ -88,6 +88,8 @@ enum ProbeTurn {
 #[derive(Deserialize)]
 struct ProbeItem {
     text: String,
+    #[serde(default, deserialize_with = "lenient")]
+    plan: Option<ApprovedPlan>,
 }
 
 impl ProbeTurn {
@@ -100,11 +102,14 @@ impl ProbeTurn {
         }
     }
 
-    /// The text `UserTurn::text` gives; `None` for any other turn.
-    fn user_text(&self) -> Option<String> {
+    /// The title `UserTurn::title` gives; `None` for any other turn.
+    fn user_title(&self) -> Option<String> {
         let Self::User { items, .. } = self else {
             return None;
         };
+        if let Some(plan) = items.first().and_then(|item| item.plan.as_ref()) {
+            return Some(plan.title());
+        }
         Some(
             items
                 .iter()
@@ -126,7 +131,7 @@ pub(in crate::session_store) struct ListingProbe {
     pub(in crate::session_store) last_at: DateTime<Utc>,
     /// Whether the Session holds a turn once the log is replayed.
     pub(in crate::session_store) has_turns: bool,
-    /// The text of the Session's first User Turn.
+    /// The title of the Session's first User Turn.
     pub(in crate::session_store) title: Option<String>,
 }
 
@@ -156,12 +161,12 @@ pub(in crate::session_store) fn probe_log(path: &Path) -> Result<Option<ListingP
         });
     };
     let mut latest = origin.clone();
-    // The ids of the turns in Session order, with a user turn's text. A turn's place needs only
+    // The ids of the turns in Session order, with a user turn's title. A turn's place needs only
     // `after`, since a log holds no turn whose header is not logged yet.
     let mut turns: Vec<(TurnId, Option<String>)> = session
         .iter()
         .flat_map(|session| &session.turns)
-        .map(|turn| (turn.id(), turn.user_text()))
+        .map(|turn| (turn.id(), turn.user_title()))
         .collect();
     for (index, line) in lines.iter().enumerate() {
         match &line.event {
@@ -178,7 +183,7 @@ pub(in crate::session_store) fn probe_log(path: &Path) -> Result<Option<ListingP
                 turn: Some(turn),
                 after,
             } => {
-                let entry = (turn.id(), turn.user_text());
+                let entry = (turn.id(), turn.user_title());
                 if let Some(held) = turns.iter_mut().rev().find(|(id, _)| *id == entry.0) {
                     *held = entry;
                 } else {
@@ -207,6 +212,6 @@ pub(in crate::session_store) fn probe_log(path: &Path) -> Result<Option<ListingP
         origin: latest,
         last_at: last.at,
         has_turns: !turns.is_empty(),
-        title: turns.into_iter().find_map(|(_, text)| text),
+        title: turns.into_iter().find_map(|(_, title)| title),
     }))
 }

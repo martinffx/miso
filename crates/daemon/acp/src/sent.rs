@@ -188,7 +188,7 @@ impl Sent {
         out
     }
 
-    /// The first User Turn's text as one line, when it is known and changed.
+    /// The first User Turn's title as one line, when it is known and changed.
     fn title(&mut self, session: &Session, out: &mut Vec<SessionUpdate>) {
         let Some((turn, user)) = session
             .turns()
@@ -205,7 +205,7 @@ impl Sent {
             return;
         }
         self.title_turn = Some(turn.clone());
-        let title = convert::one_line(&user.text(), MAX_TITLE_CHARS);
+        let title = convert::one_line(&user.title(), MAX_TITLE_CHARS);
         if title.is_some() && title != self.title {
             out.extend(title.clone().map(|title| {
                 SessionUpdate::SessionInfoUpdate(SessionInfoUpdate::new().title(title))
