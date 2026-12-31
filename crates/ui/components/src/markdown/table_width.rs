@@ -7,10 +7,10 @@
 
 use crate::markdown::copy::Runs;
 use crate::projection::{joined, push_merged};
+use crate::text::width;
 use ratatui::style::Style;
 use ratatui::text::Span;
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 /// A cell's styled text, on one line, and its inline styles.
 #[derive(Clone, Default)]
@@ -21,11 +21,6 @@ pub(super) struct Cell {
 
 /// The narrowest a grid's column gets.
 const MIN_COLUMN_WIDTH: usize = 3;
-
-/// The cells `text` takes as it is drawn.
-pub(super) fn width(text: &str) -> usize {
-    text.graphemes(true).map(UnicodeWidthStr::width).sum()
-}
 
 pub(super) fn spans_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|span| width(&span.content)).sum()
@@ -58,13 +53,13 @@ pub(super) fn wrap(cell: &[Span<'_>], max: usize) -> Vec<(usize, Vec<Span<'stati
     // Each word goes with the spaces after it.
     for word in graphemes.chunk_by(|(a, _), (b, _)| *a != " " || *b == " ") {
         let letters = word.iter().take_while(|(g, _)| *g != " ");
-        let letters_width: usize = letters.map(|(g, _)| g.width()).sum();
+        let letters_width: usize = letters.map(|(g, _)| width(g)).sum();
         if used > 0 && used + letters_width > max {
             end_row(&mut row, start);
             used = 0;
         }
         for &(grapheme, style) in word {
-            if used > 0 && used + grapheme.width() > max {
+            if used > 0 && used + width(grapheme) > max {
                 if grapheme == " " {
                     // Whatever follows, even with no width, starts the next row: a row with a
                     // space left out of its middle would not be the cell's text.
@@ -80,7 +75,7 @@ pub(super) fn wrap(cell: &[Span<'_>], max: usize) -> Vec<(usize, Vec<Span<'stati
             }
             read += grapheme.len();
             row.push((grapheme, style));
-            used += grapheme.width();
+            used += width(grapheme);
         }
     }
     end_row(&mut row, start);

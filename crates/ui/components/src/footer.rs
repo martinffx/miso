@@ -9,7 +9,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::agent_header::identity_color;
-use crate::text::SafeText;
+use crate::text::{SafeText, width as cells};
 use crate::theme::UiTheme;
 use miso_core::provider::types::{MicroUsd, TokenCounts};
 use miso_core::types::SessionUsage;
@@ -95,9 +95,9 @@ impl StatusParts {
 
     fn left_width(&self) -> usize {
         INDENT.len()
-            + Span::raw(self.model.as_str()).width()
-            + self.branch.as_ref().map_or(0, Span::width)
-            + self.diff.iter().flatten().map(Span::width).sum::<usize>()
+            + cells(&self.model)
+            + self.branch.as_ref().map_or(0, span_cells)
+            + self.diff.iter().flatten().map(span_cells).sum::<usize>()
     }
 
     fn right_width(&self) -> usize {
@@ -190,15 +190,19 @@ fn context_span(usage: &SessionUsage, theme: &UiTheme) -> Option<Span<'static>> 
     })
 }
 
+fn span_cells(span: &Span<'_>) -> usize {
+    cells(&span.content)
+}
+
 /// `text` cut to `room` cells, ending in `…` when cut; empty when there is no room.
 pub(super) fn shorten(text: &str, room: usize) -> String {
-    if Span::raw(text).width() <= room {
+    if cells(text) <= room {
         return text.to_string();
     }
     let mut out = String::new();
     let mut used = 0;
     for ch in text.chars() {
-        let w = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+        let w = crate::text::cells(ch);
         if used + w + 1 > room {
             break;
         }
@@ -617,6 +621,21 @@ mod tests {
         for (model, width, expected) in cases {
             assert_eq!(row(model, width), expected, "{model} at {width} cells");
         }
+    }
+
+    #[test]
+    fn a_model_name_with_sound_marks_leaves_the_right_side_in_the_row() {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        use ratatui::widgets::Widget;
+
+        let marks = "\u{ff76}\u{ff9e}".repeat(20);
+        let area = Rect::new(0, 0, 40, 1);
+        let mut buffer = Buffer::empty(area);
+        let line = status_bar_line(&marks, None, &full(), &UiTheme::default(), 40);
+        ratatui::widgets::Paragraph::new(line).render(area, &mut buffer);
+        let drawn: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(drawn.ends_with("72.4k (18%) "), "{drawn:?}");
     }
 
     #[test]

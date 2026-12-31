@@ -554,3 +554,13 @@ fn every_character_of_a_documents_text_reaches_the_screen_in_order() {
         }
     }
 }
+
+#[test]
+fn a_table_with_sound_marks_draws_as_records_that_fit() {
+    let marks = "\u{ff76}\u{ff9e}".repeat(8);
+    let source = format!("| a | b |\n|---|---|\n| {marks} | {marks} |");
+    let rows = rows(&source, 30);
+    assert!(!rows.iter().any(|row| row.contains('|')), "{rows:?}");
+    // Not the source, which is what a row too wide for the view falls back to.
+    assert_eq!(rows.concat().matches('\u{ff9e}').count(), 16, "{rows:?}");
+}

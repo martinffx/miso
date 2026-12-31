@@ -3,7 +3,7 @@
 
 use crate::footer::shorten;
 use crate::logo::{self, Pose};
-use crate::text::SafeText;
+use crate::text::{SafeText, width as cells};
 use crate::theme::UiTheme;
 use miso_core::skills::SkillCatalog;
 use ratatui::buffer::Buffer;
@@ -72,7 +72,7 @@ fn sandbox_line(sandbox: &SandboxNotice<'_>) -> Line<'static> {
 /// `path` in `room` cells: whole when it fits, else `…` and the last folders that fit, or the end
 /// of the last one when not even that does.
 fn fit_path(path: &str, room: usize) -> String {
-    if path.width() <= room {
+    if cells(path) <= room {
         return path.to_string();
     }
     let Some(room) = room.checked_sub(1) else {
@@ -83,7 +83,7 @@ fn fit_path(path: &str, room: usize) -> String {
     let tail = folders
         .chain(anywhere)
         .map(|at| &path[at..])
-        .find(|tail| tail.width() <= room)
+        .find(|tail| cells(tail) <= room)
         .unwrap_or_default();
     format!("…{tail}")
 }

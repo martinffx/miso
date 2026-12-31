@@ -14,11 +14,11 @@
 
 use crate::markdown::copy::{CopyLine, SelectedLine};
 use crate::projection::LogicalLine;
+use crate::text::width;
 use ratatui::text::Line;
 use std::ops::Range;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 /// Whether each byte of `text` is a character of one cell.
 fn is_plain(text: &str) -> bool {
@@ -91,7 +91,7 @@ impl TextLayout {
                 let cells = if is_plain(shown) {
                     shown.len()
                 } else {
-                    shown.graphemes(true).map(UnicodeWidthStr::width).sum()
+                    width(shown)
                 };
                 self.widest = self.widest.max(row.gutter_width + cells);
                 self.sources.push(RowSource {
@@ -168,7 +168,7 @@ impl TextLayout {
         for (at, grapheme) in self.text[source.range.clone()].grapheme_indices(true) {
             let start = source.range.start + at;
             let left = right;
-            right += grapheme.width();
+            right += width(grapheme);
             if start < range.end && start + grapheme.len() > range.start {
                 cells.get_or_insert(left..right).end = right;
             }
@@ -205,7 +205,7 @@ impl TextLayout {
         };
         let mut right = source.column;
         for (at, grapheme) in self.text[source.range.clone()].grapheme_indices(true) {
-            right += grapheme.width();
+            right += width(grapheme);
             if usize::from(column) < right {
                 return source.range.start + at;
             }
@@ -226,7 +226,7 @@ impl TextLayout {
         let before: usize = self.text[source.range.clone()]
             .grapheme_indices(true)
             .take_while(|(at, grapheme)| source.range.start + at + grapheme.len() <= offset)
-            .map(|(_, grapheme)| grapheme.width())
+            .map(|(_, grapheme)| width(grapheme))
             .sum();
         let column = u16::try_from(source.column + before).unwrap_or(u16::MAX);
         (row, column)
@@ -357,6 +357,29 @@ mod tests {
         // An offset inside a character names that character's cell.
         assert_eq!(layout.position_of(4), (0, 3));
         assert_eq!(layout.offset_at(9, 0), text.len());
+    }
+
+    #[test]
+    fn a_sound_mark_takes_the_cell_it_is_drawn_in() {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        use ratatui::widgets::Widget;
+
+        let text = "\u{ff76}\u{ff9e}x";
+        let layout = TextLayout::new(vec![line("> ", true, text, Wrap::Character)], 40);
+        let area = Rect::new(0, 0, 10, 1);
+        let mut buffer = Buffer::empty(area);
+        ratatui::widgets::Paragraph::new(layout.rows()[0].as_ref().clone())
+            .render(area, &mut buffer);
+        assert_eq!(buffer[(4, 0)].symbol(), "x");
+
+        let x = text.find('x').unwrap();
+        assert_eq!(layout.cells(0, &(x..text.len())), 4..5);
+        assert_eq!(layout.offset_at(0, 4), x);
+        assert_eq!(layout.offset_at(0, 3), 0);
+        assert_eq!(layout.position_of(x), (0, 4));
+        assert!(layout.cut(x, 4));
+        assert!(layout.overflows(4));
     }
 
     #[test]
