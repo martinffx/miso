@@ -179,6 +179,7 @@ async fn accept_user_message(
     let mut draft = live.draft();
     let turn_id = append_pending_user_turn(catalog, &mut draft, message)?;
     clear_finished_checklist(&mut draft)?;
+    record_queued_mode(&mut draft);
     live.commit_or_report(draft);
     live.record_outcome(Outcome::UserTurn);
     // The request ends here, so the Pending User Turn is written and replied first: a rejection
@@ -195,6 +196,13 @@ async fn accept_user_message(
         })
         .ok_or_else(|| AgentError::Other("accepted user turn is missing".to_string()))?;
     work.prepare_user_turn(env, registry, live, turn_id, prepare)
+}
+
+/// Records the Mode in the change that creates a message, so that a crash cannot keep the message
+/// without the Mode it was sent in.
+pub(super) fn record_queued_mode(draft: &mut SessionDraft) {
+    let mode = draft.session().live().mode().to_string();
+    draft.apply_certain_decider(|s| s.record_mode(&mode));
 }
 
 /// A new User Turn replaces a Checklist whose every Todo is Done with an empty one.

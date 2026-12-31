@@ -211,7 +211,13 @@ pub enum ToolResult {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<ToolOutput>,
     },
+    /// Cut off by a stop of Miso while running, and not rerun. Kept apart from `Interrupted`
+    /// because the model is told of it however its turn ends.
+    InterruptedByRestart,
 }
+
+const INTERRUPTED_BY_RESTART: &str = "Interrupted by a restart of Miso. It may have partially run. \
+    Check the current state before repeating it.";
 
 impl ToolResult {
     /// The status this result corresponds to, derived from the variant
@@ -222,17 +228,17 @@ impl ToolResult {
             Self::Failed { .. } => ToolStatus::Failed,
             Self::Denied { .. } => ToolStatus::Denied,
             Self::Cancelled { .. } => ToolStatus::Cancelled,
-            Self::Interrupted { .. } => ToolStatus::Interrupted,
+            Self::Interrupted { .. } | Self::InterruptedByRestart => ToolStatus::Interrupted,
         }
     }
 
-    /// The tool output this result carries, when it carries one. Every
-    /// variant but `Failed`/`Denied` can carry output.
+    /// The tool output this result carries, when it carries one. Only a completed, cancelled
+    /// or interrupted result can.
     pub fn output(&self) -> Option<&ToolOutput> {
         match self {
             Self::Completed { output } => Some(output),
             Self::Cancelled { output } | Self::Interrupted { output } => output.as_ref(),
-            Self::Failed { .. } | Self::Denied { .. } => None,
+            Self::Failed { .. } | Self::Denied { .. } | Self::InterruptedByRestart => None,
         }
     }
 
@@ -262,6 +268,7 @@ impl ToolResult {
             Self::Denied { message } => format!("Denied: {message}"),
             Self::Cancelled { .. } => "Tool execution cancelled.".into(),
             Self::Interrupted { .. } => "Tool execution interrupted.".into(),
+            Self::InterruptedByRestart => INTERRUPTED_BY_RESTART.into(),
             Self::Completed { .. } => String::new(),
         }
     }
@@ -364,6 +371,10 @@ mod tests {
             (
                 ToolResult::Interrupted { output: None },
                 json!({"status": "interrupted"}),
+            ),
+            (
+                ToolResult::InterruptedByRestart,
+                json!({"status": "interrupted_by_restart"}),
             ),
         ];
         for (result, expected_json) in cases {

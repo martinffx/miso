@@ -2,6 +2,7 @@
 //! runs one loop to the cut-off point, then starts a second on a copy of the log as it is on
 //! disk at that moment, which is what a new Daemon would find.
 
+mod interrupted;
 mod parked;
 
 use super::durable_start::PromptProvider;
@@ -787,7 +788,7 @@ async fn a_queued_message_and_its_mode_are_logged_in_one_batch() {
         .collect();
     let queued = batches
         .iter()
-        .find(|batch| batch.contains(r#""status":"Ready""#))
+        .find(|batch| batch.contains(r#""status":"Pending""#))
         .expect("the queued message is logged");
     assert!(queued.contains(r#""Mode":"plan""#), "{batches:#?}");
 }

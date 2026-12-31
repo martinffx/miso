@@ -117,17 +117,26 @@ fn reasoning_replays_only_to_the_provider_that_produced_it() {
     assert_eq!(summaries(&session), ["openrouter", "untagged"]);
 }
 
-/// A `shell` call that a stop of Miso settled Interrupted.
+/// A `shell` call the user or a queued message interrupted.
 fn interrupted_call() -> Item {
+    shell_call_settled(crate::types::fixture_tool_result(
+        ToolItemStatus::Interrupted,
+        "partial".to_string(),
+    ))
+}
+
+/// A `shell` call that a stop of Miso cut off.
+fn call_interrupted_by_restart() -> Item {
+    shell_call_settled(crate::tool::ToolResult::InterruptedByRestart)
+}
+
+fn shell_call_settled(result: crate::tool::ToolResult) -> Item {
     Item::Tool(
         ToolItem::fixture(
             "shell",
             "{\"command\":\"make\"}",
             ToolItemStatus::Interrupted,
-            Some(crate::types::fixture_tool_result(
-                ToolItemStatus::Interrupted,
-                "partial".to_string(),
-            )),
+            Some(result),
         )
         .with_origin(ToolItemOrigin::provider("fc_1", "call_1")),
     )
@@ -138,7 +147,11 @@ fn a_call_interrupted_in_a_continuing_turn_says_it_may_have_partially_run() {
     for status in [TurnStatus::AwaitingToolResponse, TurnStatus::Finalized] {
         let session = Session::with_turns_for_test(vec![assistant_turn(
             status,
-            vec![response_item("a"), interrupted_call(), response_item("b")],
+            vec![
+                response_item("a"),
+                call_interrupted_by_restart(),
+                response_item("b"),
+            ],
         )]);
 
         assert_eq!(
@@ -184,4 +197,33 @@ fn a_call_interrupted_in_a_turn_the_user_stopped_stays_in_the_stopped_reply() {
         ),
         "{turns:?}"
     );
+}
+
+#[test]
+fn a_call_a_restart_interrupted_keeps_its_output_however_its_turn_ends() {
+    let session = Session::with_turns_for_test(vec![assistant_turn(
+        TurnStatus::Interrupted,
+        vec![call_interrupted_by_restart()],
+    )]);
+
+    let turns = prompt_turns_for_pending_call(&session);
+
+    assert!(
+        matches!(
+            turns.as_slice(),
+            [PromptTurn::ToolCall { .. }, PromptTurn::ToolOutput { output, .. }]
+                if output.starts_with("Interrupted by a restart of Miso.")
+        ),
+        "{turns:?}"
+    );
+}
+
+#[test]
+fn any_other_interrupted_call_of_an_open_turn_is_not_projected() {
+    let session = Session::with_turns_for_test(vec![assistant_turn(
+        TurnStatus::AwaitingToolResponse,
+        vec![interrupted_call()],
+    )]);
+
+    assert_eq!(prompt_turns_for_pending_call(&session), Vec::new());
 }

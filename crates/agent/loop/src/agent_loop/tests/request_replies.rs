@@ -235,8 +235,15 @@ async fn an_enveloped_command_commits_one_batch_carrying_its_request_id() {
         .filter(|line| !matches!(line.event, SessionEvent::Created { .. }))
         .collect();
 
-    // The request ends once its Pending User Turn is written; preparation commits after it.
-    assert_eq!(own.len(), 1, "the request is one line: {lines:?}");
+    // The request ends once its Pending User Turn and Mode are written; preparation commits after.
+    assert_eq!(own.len(), 2, "the request is two lines: {lines:?}");
+    assert!(
+        matches!(
+            own[1].event,
+            SessionEvent::SessionSet(miso_core::types::event::SessionField::Mode(_))
+        ),
+        "{own:?}"
+    );
     assert_eq!(own.iter().filter(|line| line.end).count(), 1);
     assert!(own.last().unwrap().end);
     let (first, last) = (own[0].seq, own.last().unwrap().seq);

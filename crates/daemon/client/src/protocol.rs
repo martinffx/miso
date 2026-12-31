@@ -93,6 +93,8 @@ pub fn test_build_id() -> semver::Version {
 /// field: an older Client ignores both, but an older Miso cannot open a log that holds the event.
 /// The same release must cover `SessionField::Mode` and the Session's `mode` field, on the same
 /// terms.
+/// The same release must cover `ToolResult::InterruptedByRestart`: an older Client cannot decode
+/// an update holding it, and an older Miso cannot open a log that does.
 /// It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
 pub(crate) const MIN_SUPPORTED: &str = "0.1.0";
 
