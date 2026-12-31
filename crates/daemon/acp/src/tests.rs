@@ -16,6 +16,7 @@ mod prompt;
 mod questions;
 mod real_loop;
 mod recover;
+mod restart;
 mod sessions;
 mod stop;
 mod streaming;

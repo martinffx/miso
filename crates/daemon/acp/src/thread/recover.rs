@@ -20,7 +20,7 @@ use miso_client::{
     AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, ServerResult, Snapshot,
 };
 use miso_client::{Client as Daemon, Receiving};
-use miso_client::{Gap, Target};
+use miso_client::{Gap, RootLoop, Target};
 use miso_core::protocol::RequestId;
 
 /// Why a thread ended.
@@ -58,7 +58,7 @@ pub(super) enum Recovery {
     Following,
     /// `open` is out under this id; the `attach` follows its answer.
     Opening(RequestId),
-    Attaching(RequestId),
+    Attaching(RequestId, RootLoop),
 }
 
 impl Owner {
@@ -67,7 +67,7 @@ impl Owner {
         tracing::warn!(%gap, session = %self.id, "asking the daemon for a snapshot");
         match gap {
             Gap::Lagged | Gap::Fold(_) => {
-                self.attach();
+                self.attach(RootLoop::Same);
                 Ok(())
             }
             Gap::Closed => self.reopen(),
@@ -76,7 +76,7 @@ impl Owner {
 
     /// Whether call `id` is one that recovery waits on.
     pub(super) fn recovering(&self, id: RequestId) -> bool {
-        matches!(self.recovery, Recovery::Opening(asked) | Recovery::Attaching(asked) if asked == id)
+        matches!(self.recovery, Recovery::Opening(asked) | Recovery::Attaching(asked, _) if asked == id)
     }
 
     /// The Daemon refused call `id`: if recovery waited on it, the thread cannot recover.
@@ -91,11 +91,11 @@ impl Owner {
     pub(super) fn recovered(&mut self, result: ServerResult) -> Result<(), Stop> {
         match (self.recovery, result) {
             (Recovery::Opening(_), ServerResult::Opened(_)) => {
-                self.attach();
+                self.attach(RootLoop::LoadedAgain);
                 Ok(())
             }
-            (Recovery::Attaching(_), ServerResult::Snapshot(snapshot)) => {
-                self.resnapshot(*snapshot)
+            (Recovery::Attaching(_, root_loop), ServerResult::Snapshot(snapshot)) => {
+                self.resnapshot(*snapshot, root_loop)
             }
             (_, other) => {
                 Err(Failure::Reopen(format!("it answered with {other:?} instead")).into())
@@ -103,7 +103,7 @@ impl Owner {
         }
     }
 
-    fn attach(&mut self) {
+    fn attach(&mut self, root_loop: RootLoop) {
         let id = RequestId::new_v4();
         let call = ClientCall::Attach(AttachParams {
             plan_reviews: false,
@@ -111,7 +111,7 @@ impl Owner {
         });
         // A write that fails is followed by the drop, which reconnects.
         self.recovery = if self.send_call(id, call) {
-            Recovery::Attaching(id)
+            Recovery::Attaching(id, root_loop)
         } else {
             Recovery::Following
         };
@@ -168,14 +168,15 @@ impl Owner {
         // Dropping the old outbox closes the old connection.
         self.outbox =
             write_daemon(sending).map_err(|error| Failure::Reconnect(error.to_string()))?;
-        self.resnapshot(*seated.snapshot)?;
+        // The Daemon may have only dropped the connection; a root that was still live reads the same.
+        self.resnapshot(*seated.snapshot, RootLoop::LoadedAgain)?;
         self.follow.prompts().unreached(&lost);
         Ok(())
     }
 
     /// Follows `snapshot` instead, and sends the editor what it lacks.
-    fn resnapshot(&mut self, snapshot: Snapshot) -> Result<(), Stop> {
-        self.follow.resnapshot(snapshot);
+    fn resnapshot(&mut self, snapshot: Snapshot, root_loop: RootLoop) -> Result<(), Stop> {
+        self.follow.resnapshot_of(snapshot, root_loop);
         self.recovery = Recovery::Following;
         self.send_updates()?;
         self.acknowledge();

@@ -35,7 +35,7 @@ async fn texts(editor: &mut Editor, n: usize) -> Vec<String> {
 }
 
 /// What the Daemon holds of `script`'s Session, as an attach answers it.
-fn snapshot(script: &Script) -> Snapshot {
+pub(super) fn snapshot(script: &Script) -> Snapshot {
     Snapshot {
         seq: script.seq(),
         session: script.session().clone(),
