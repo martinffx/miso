@@ -262,3 +262,45 @@ async fn a_message_cut_off_before_it_was_ready_is_sent_in_its_mode() {
         assert!(!offers_write(&prompt), "idle: {idle}");
     }
 }
+
+#[tokio::test]
+async fn a_command_waiting_behind_another_is_answered_after_a_restart() {
+    let read = Arc::new(HoldTool::new("read"));
+    let shell = Arc::new(HoldTool::new("shell"));
+    let (first_provider, mut calls) = provider();
+    let mut first = root(
+        first_provider,
+        tools(&[&read, &shell]),
+        RootOptions::default(),
+    );
+    let run = |first: &LoopHarness, command: &str| {
+        first.send(Action::SubmitShell {
+            submission_id: uuid::Uuid::new_v4(),
+            command: command.into(),
+        });
+    };
+    submit(&first, "go");
+    call_tools(&next_call(&mut calls).await.1, &[("read", "{}")]);
+    soon(read.entered.notified()).await;
+    run(&first, "first-command");
+    soon(shell.entered.notified()).await;
+    shell.release.notify_one();
+    first.session_until(Session::has_recorded_user_turn).await;
+    run(&first, "second-command");
+    soon(shell.entered.notified()).await;
+    // The turn ends for the first command, and the call waits for the second.
+    read.release.notify_one();
+    first
+        .session_until(|session| last_answer(session) == Some(TurnStatus::Interrupted))
+        .await;
+    let restart = Restart::of(&first).await;
+
+    let again = Arc::new(HoldTool::new("shell"));
+    let (second_provider, mut calls) = provider();
+    let _second = restart.start(second_provider, tools(&[&read, &again]));
+    let (prompt, _) = next_call(&mut calls).await;
+
+    assert!(times(&prompt, "first-command") > 0);
+    assert!(times(&prompt, "second-command") > 0);
+    assert_eq!(again.executions(), 0);
+}

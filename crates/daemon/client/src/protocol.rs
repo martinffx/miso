@@ -95,6 +95,8 @@ pub fn test_build_id() -> semver::Version {
 /// terms.
 /// The same release must cover `ToolResult::InterruptedByRestart`: an older Client cannot decode
 /// an update holding it, and an older Miso cannot open a log that does.
+/// The same release must cover where a reply is drawn: above a message its call did not take. An
+/// older peer draws that message above the reply until its next Snapshot.
 /// It is kept at `"0.1.0"` while `CARGO_PKG_VERSION` is `"0.1.0"` in dev builds.
 pub(crate) const MIN_SUPPORTED: &str = "0.1.0";
 

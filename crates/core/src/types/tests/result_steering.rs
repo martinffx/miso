@@ -286,3 +286,72 @@ fn a_session_steered_by_a_result_is_still_at_work_in_the_same_run() {
     assert_eq!(turn.summary, TurnSummary::Interrupted);
     assert_eq!(turn.current, None);
 }
+
+fn queue(draft: &mut SessionDraft, status: UserTurnStatus) {
+    let finish = |draft: &mut SessionDraft, turn| {
+        let result = crate::types::fixture_tool_result(ToolItemStatus::Completed, "ok".into());
+        draft
+            .apply_decider(|s| s.settle_user_shell_call(turn, result))
+            .unwrap();
+    };
+    let message = |draft: &mut SessionDraft| {
+        draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new("two")))
+            .unwrap()
+    };
+    match status {
+        UserTurnStatus::Pending => {
+            message(draft);
+        }
+        UserTurnStatus::Ready => {
+            let id = message(draft);
+            draft.apply_decider(|s| s.mark_user_turn_ready(id)).unwrap();
+        }
+        UserTurnStatus::Materializing => {
+            draft.apply_certain_decider(|s| s.begin_user_shell_call("make"));
+        }
+        UserTurnStatus::Recorded => {
+            let (turn, _) = draft.apply_certain_decider(|s| s.begin_user_shell_call("make"));
+            finish(draft, turn);
+        }
+        UserTurnStatus::Submitting | UserTurnStatus::Done => unreachable!("sent with the call"),
+    }
+}
+
+#[test]
+fn a_message_the_call_did_not_take_stays_below_the_reply() {
+    for status in [
+        UserTurnStatus::Pending,
+        UserTurnStatus::Materializing,
+        UserTurnStatus::Ready,
+        UserTurnStatus::Recorded,
+    ] {
+        let mut draft = SessionDraft::new(Session::default());
+        draft.start_assistant_turn().unwrap();
+        draft.apply_certain_decider(|s| s.finalize_assistant_turn().unwrap());
+        queue(&mut draft, status);
+
+        draft.start_assistant_turn().unwrap();
+
+        assert_eq!(
+            kinds(draft.session()),
+            ["assistant", "assistant", "user"],
+            "{status:?}"
+        );
+    }
+}
+
+#[test]
+fn messages_being_sent_beside_a_result_stay_above_the_reply() {
+    let mut draft = SessionDraft::new(Session::default());
+    import(&mut draft, completed("answer"));
+    draft.apply_certain_decider(Session::select_child_results);
+    queue(&mut draft, UserTurnStatus::Ready);
+    draft.apply_certain_decider(Session::select_ready_user_turns);
+
+    draft
+        .accept_submitting_turn_on_first_provider_event()
+        .unwrap();
+
+    assert_eq!(kinds(draft.session()), ["accepted", "user", "assistant"]);
+}

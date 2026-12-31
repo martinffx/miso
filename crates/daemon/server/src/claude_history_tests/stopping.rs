@@ -108,7 +108,7 @@ async fn a_reply_stopped_while_thinking_is_history() {
     }
 }
 
-/// The Session holds such a message before the reply, since a turn begins at the first event.
+/// An older log holds such a message before the reply, and it is new in either order.
 #[tokio::test]
 async fn a_message_queued_before_the_stopped_reply_began_is_new() {
     for partial in [Some("Once upon"), None] {

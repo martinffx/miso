@@ -61,7 +61,7 @@ async fn steering_while_tools_ran_arrives_with_the_results() {
     assert_eq!(chat.exchange("thanks", "ok").await.sent(), "thanks");
 }
 
-/// The Session then holds the new text before the reply, since a turn begins at the first event.
+/// An older log holds the new text before the reply, and the match holds in either order.
 #[tokio::test]
 async fn text_sent_before_the_reply_began_is_new_text() {
     let mut chat = Chat::start();

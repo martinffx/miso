@@ -153,6 +153,9 @@ fn end_times_are_clamped_to_the_turn_start() {
     })
     .unwrap();
     assert_eq!(session.turns[0].as_user().unwrap().ended_at(), future);
+    apply_decider(&mut session, |s| s.mark_user_turn_ready(user)).unwrap();
+    apply_certain_decider(&mut session, |s| s.select_ready_user_turns());
+    apply_decider(&mut session, |s| s.mark_submitting_user_turns_done(&[user])).unwrap();
 
     apply_start_assistant_turn(&mut session).unwrap();
     Arc::make_mut(&mut session.turns[1])

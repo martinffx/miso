@@ -13,7 +13,7 @@ use uuid::Uuid;
 /// A position in a log: 1 for the first line, then one more for each line.
 pub type Seq = u64;
 
-// review-decision: the Session Log carries no format marker — no older log format exists and a later one can add a marker read as v1 when absent (ADR-0006). Yolo mode added a SessionField variant, and Lasting Subagents added SessionField::AssignmentOpened and Turn::DelegatedMessage: a pre-change binary cannot read a log containing either (accepted downgrade cost, ADR-0017). Reconsider before the next breaking change to SessionEvent or LogLine, or when Miso leaves alpha.
+// review-decision: the Session Log carries no format marker — every change so far only added variants, so each build reads all older logs, and a later format can add a marker read as v1 when absent (ADR-0006). A build that predates a variant cannot open a log holding it: Yolo Mode's SessionField, SessionField::AssignmentOpened, Turn::DelegatedMessage, SessionField::Continuation, SessionField::Mode and ToolResult::InterruptedByRestart (accepted downgrade cost, ADR-0011, ADR-0017). Reconsider before a change that would make a build misread or refuse an older log, or when Miso leaves alpha.
 /// One line of a log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogLine {
