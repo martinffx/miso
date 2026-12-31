@@ -30,13 +30,11 @@ use miso_session::SessionStore;
 use miso_session::SharedReplies;
 use miso_tools::{SharedAdmission, ToolRegistry};
 pub(crate) use state::ChildHandoff;
-pub(crate) use state::HandedBack;
 use state::{ActiveChild, Settled, SubagentState, deliver_child_command, settled_reply};
 use std::collections::HashMap;
 #[cfg(any(test, feature = "test-support"))]
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 use uuid::Uuid;
@@ -189,6 +187,9 @@ enum Request {
     Confirm(Uuid, Confirmation),
     /// The launch context a restart resolves its Agent Definition against.
     Context(Box<LaunchContext>),
+    /// A Subagent whose Assignment a stop of Miso left open, and the context it resolves
+    /// against; none when its Mode is gone.
+    Resume(Box<Session>, Option<Box<LaunchContext>>),
 }
 
 #[derive(Clone)]
@@ -218,6 +219,12 @@ impl SubagentHandle {
     /// Gives the coordinator the launch context a restart resolves against.
     pub(crate) fn set_context(&self, context: LaunchContext) {
         let _ = self.tx.send(Request::Context(Box::new(context)));
+    }
+    /// Starts `child` again on its open Assignment.
+    pub(crate) fn resume(&self, child: Session, context: Option<LaunchContext>) {
+        let _ = self
+            .tx
+            .send(Request::Resume(Box::new(child), context.map(Box::new)));
     }
     /// Requests cancellation immediately; capacity remains reserved until cleanup finishes.
     pub(crate) async fn stop(&self, id: Uuid) -> Result<StopStatus, AgentError> {
@@ -605,24 +612,10 @@ async fn coordinate<P: Provider + Send + Sync + 'static>(
                         }, request.label).with_call_settings(&settings.call_settings));
                     let id = session.id();
                     let receipt = SpawnReceipt { child_session_id: id, definition: definition_name.clone(), label };
-                    let (command_tx, command_rx) = mpsc::unbounded_channel();
-                    let servicing = Arc::new(AtomicBool::new(true));
                     // The replies the child settles, shared with it for its whole life and kept
                     // after it finishes so a same-id retry still gets the original answer.
-                    let replies: SharedReplies = Arc::default();
-                    // Registration is the reservation: startup and cleanup both count.
-                    states.insert(id, SubagentState::Running(ActiveChild {
-                        commands: command_tx,
-                        servicing: servicing.clone(),
-                        replies: replies.clone(),
-                        definition: definition_name,
-                    }));
-                    let handoff = ChildHandoff {
-                        servicing,
-                        replies,
-                        handed_back: HandedBack::default(),
-                        start: Vec::new(),
-                    };
+                    let (state, command_rx, handoff) = ActiveChild::register(definition_name, SharedReplies::default(), true);
+                    states.insert(id, state);
                     let handed_back = handoff.handed_back.clone();
                     let wiring = wiring.clone();
                     tasks.spawn(async move {
@@ -691,6 +684,27 @@ async fn coordinate<P: Provider + Send + Sync + 'static>(
                     restarts.extend(deliveries.confirm(&mut states, &wiring.config, id, confirmation).map(|restart| *restart));
                 }
                 Some(Request::Context(context)) => deliveries.set_context(*context),
+                // Whatever the limit: these were running already.
+                Some(Request::Resume(child, context)) => {
+                    let Some(name) = child.delegation().map(|run| run.definition.clone()) else {
+                        continue;
+                    };
+                    let id = child.id();
+                    let settings = context.and_then(|context| {
+                        let definition = wiring.config.catalog.get(&name)?;
+                        Some(resolve_definition(definition, &context.settings, &context.mode, &context.instructions, &context.tools))
+                    });
+                    let (state, commands, handoff) = ActiveChild::register(name, SharedReplies::default(), false);
+                    states.insert(id, state);
+                    let handed_back = handoff.handed_back.clone();
+                    let wiring = wiring.clone();
+                    tasks.spawn(async move {
+                        use futures::FutureExt;
+                        let ended = std::panic::AssertUnwindSafe(launch::resume(*child, settings, commands, handoff, wiring))
+                            .catch_unwind().await;
+                        TaskEnd::ended(id, ended, &handed_back)
+                    });
+                }
                 Some(Request::Drain { close, reply }) => {
                     lifecycle.request_drain(close);
                     if let Some(reply) = reply { waiters.push(reply); }

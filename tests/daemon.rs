@@ -25,7 +25,8 @@ mod harness;
 
 use harness::{Home, session_id};
 use miso_core::project::{Project, SessionOrigin};
-use miso_core::types::Session;
+use miso_core::types::event::SessionDraft;
+use miso_core::types::{AssignmentProvenance, DelegatedAssignment, DelegationMetadata, Session};
 use miso_session::{LiveSession, SessionStore, StartupSessionMode, add_turn};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -256,6 +257,46 @@ fn store_a_cut_off_shell_call(home: &Home) -> uuid::Uuid {
     live.flush_blocking_for_test()
         .expect("the Session is stored");
     live.session().id()
+}
+
+/// Stores an idle root whose Subagent a daemon stop cut off before its first answer, which
+/// opening the root continues.
+fn store_a_cut_off_subagent(home: &Home) -> uuid::Uuid {
+    let origin = SessionOrigin::from_launch(&home.workspace).expect("origin");
+    let project = Project::from_origin(&origin).expect("project");
+    let store = SessionStore::new(home.config_dir(), project, origin);
+    let mut live =
+        LiveSession::start_mode(store.clone(), StartupSessionMode::New).expect("a Session");
+    live.change(|draft| {
+        add_turn(draft, "look into it");
+        draft.apply_certain_decider(|s| s.record_mode("code"));
+        draft.start_assistant_turn().expect("an answer starts");
+        draft
+            .apply_decider(|s| s.finalize_assistant_turn())
+            .expect("it ends");
+    });
+    live.flush_blocking_for_test()
+        .expect("the Session is stored");
+    let id = live.session().id();
+    let assignment = DelegatedAssignment {
+        provenance: AssignmentProvenance::DelegatingAssistant,
+        text: "look around".into(),
+    };
+    let mut child = SessionDraft::new(Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            id,
+            "spawn".into(),
+            "general".into(),
+            None,
+            assignment,
+            "look".into(),
+        ),
+    ));
+    child.apply_certain_decider(|s| s.record_mode("code"));
+    let (child, _, _) = child.into_parts();
+    LiveSession::start_child(store, child).expect("the Subagent is stored");
+    id
 }
 
 /// The shell call of the Snapshot's last turn.
@@ -553,9 +594,10 @@ fn session_logs(home: &Home) -> String {
     logs
 }
 
-/// Starts a daemon, runs a shell command that has a child of its own, stops the daemon with
-/// `stop`, and expects both to be gone with no result of the call in the Session Log. It is a
-/// User Shell Call, which needs no model, and runs as the model's Shell Calls do.
+/// Starts a daemon with a Subagent at work, runs a shell command that has a child of its own,
+/// stops the daemon with `stop`, and expects both processes to be gone with no result of the call
+/// or of the Subagent in the Session Logs. It is a User Shell Call, which needs no model, and runs
+/// as the model's Shell Calls do.
 fn a_stop_ends_a_running_shell_command(
     stop: impl FnOnce(&mut harness::Daemon, &mut harness::Conn),
 ) {
@@ -564,10 +606,12 @@ fn a_stop_ends_a_running_shell_command(
     std::fs::create_dir(&dir).unwrap();
     // `Servers` kills whatever a failed test leaves of the two.
     let processes = Servers(dir.clone());
+    let id = store_a_cut_off_subagent(&home);
     let mut daemon = home.spawn_daemon();
     let mut client = home.client();
-    let id = client.open_new(&home);
+    client.open_resume(&home, id).expect("open");
     client.attach(id);
+    home.proxy.wait_for_connections(1);
     let command = format!(
         "/bin/sleep 300 & echo $! > {dir}/helper.pid; echo $$ > {dir}/server.pid; wait",
         dir = dir.display()
@@ -592,9 +636,23 @@ fn a_stop_ends_a_running_shell_command(
     let logs = session_logs(&home);
     assert!(logs.contains("Running"), "{logs}");
     // Any result the old daemon logged for the killed shell would carry one of these.
-    for settled in ["Settled", "Completed", "Interrupted", "Failed", "Cancelled"] {
+    // The answer the test stored is the root's only finished turn.
+    for settled in [
+        "Settled",
+        "Completed",
+        "Interrupted",
+        "Failed",
+        "Cancelled",
+        "DelegationOutcome",
+    ] {
         assert!(!logs.contains(settled), "{settled}: {logs}");
     }
+    // The next daemon takes the Subagent up again.
+    drop(client);
+    let _new = home.spawn_daemon();
+    let mut resumed = home.client();
+    resumed.open_resume(&home, id).expect("open");
+    home.proxy.wait_for_connections(2);
 }
 
 #[test]

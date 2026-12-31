@@ -20,8 +20,7 @@ use miso_core::types::event::Rejection;
 use miso_session::SharedReplies;
 use miso_session::{SessionStore, SessionStoreError};
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -481,7 +480,6 @@ impl Deliveries {
         let Some(SubagentState::Idle(settled)) = states.remove(&id) else {
             return None;
         };
-        let (commands_tx, commands) = mpsc::unbounded_channel();
         // Not read until the new Assignment is open: a message sent before then is held.
         // review-decision: a message held while this restart opens waits until the Assignment it
         // opens has ended, and the user's reply waits with it: handing it to the loop once it
@@ -490,22 +488,9 @@ impl Deliveries {
         // response, or two attached Clients at once), so the `message` tool description tells the
         // model to send one message per Subagent per response. Reconsider if steering in this
         // window becomes required, or if a restart's reopen or provider resolve becomes slow.
-        let servicing = Arc::new(AtomicBool::new(false));
-        states.insert(
-            id,
-            SubagentState::Running(ActiveChild {
-                commands: commands_tx,
-                servicing: servicing.clone(),
-                replies: settled.replies.clone(),
-                definition: settled.definition.clone(),
-            }),
-        );
-        let handoff = ChildHandoff {
-            servicing,
-            replies: settled.replies.clone(),
-            handed_back: Arc::default(),
-            start: Vec::new(),
-        };
+        let (state, commands, handoff) =
+            ActiveChild::register(settled.definition.clone(), settled.replies.clone(), false);
+        states.insert(id, state);
         Some(Box::new(Restart {
             id,
             settled,

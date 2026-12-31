@@ -139,6 +139,10 @@ pub(super) struct RootOptions {
     pub(super) env: miso_core::project::ClientEnv,
     /// How the root closes itself unattended, as a daemon root does (default: never).
     pub(super) close: Option<crate::agent_loop::RootClose>,
+    /// How many Subagents may run at once (default: 4).
+    pub(super) max_children: Option<usize>,
+    /// No provider can be built for a Subagent.
+    pub(super) no_child_provider: bool,
 }
 
 impl LoopHarness {
@@ -627,6 +631,8 @@ impl LoopHarness {
         let requested_log = requested_providers.clone();
         let child_models = models.clone();
         let child_feeds = feed.children();
+        let max_concurrent = options.max_children.unwrap_or(4);
+        let no_child_provider = options.no_child_provider;
         let mut children = RootSubagents::new({
             let child_provider = child_provider.clone();
             let requested_log = requested_log.clone();
@@ -639,7 +645,7 @@ impl LoopHarness {
                     catalog: factory_catalog.clone(),
                     limits: ToolLimits::default(),
                     admission: child_admission.clone(),
-                    max_concurrent: 4,
+                    max_concurrent,
                     shell_rules: child_shell_rules.clone(),
                     models,
                     auto_approval: None,
@@ -647,7 +653,12 @@ impl LoopHarness {
                 move |requested| {
                     let provider = child_provider.clone();
                     requested_log.lock().unwrap().push(requested.to_string());
-                    async move { Ok(provider) }
+                    async move {
+                        if no_child_provider {
+                            return Err(AgentError::Other("no provider to build".into()));
+                        }
+                        Ok(provider)
+                    }
                 },
                 child_feeds.clone(),
             )

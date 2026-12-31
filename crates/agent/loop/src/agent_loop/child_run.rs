@@ -68,13 +68,10 @@ pub(super) fn child_action_allowed(session: &Session, action: &Action) -> bool {
         )
 }
 
-/// Whether a child loop may run on `session`: a fresh Assignment, or an open one that a User Turn
-/// is queued in or the restart handed a command to run. A settled Assignment has nothing to run.
-fn runnable_assignment(session: &Session, handoff: Option<&ChildHandoff>) -> bool {
-    session.has_fresh_child_assignment()
-        || (session.delegation().is_some_and(|d| !d.is_settled())
-            && (session.has_unanswered_user_turn()
-                || handoff.is_some_and(|handoff| !handoff.start.is_empty())))
+/// Whether a child loop may run on `session`: its Assignment is open, whether fresh, opened on a
+/// message or command, or left open by a stop of Miso. A settled one has nothing to run.
+fn runnable_assignment(session: &Session) -> bool {
+    session.delegation().is_some_and(|d| !d.is_settled())
 }
 
 /// Queues `message` in the Subagent's Session and returns the User Turn the caller must load
@@ -180,11 +177,9 @@ pub(crate) async fn child_task_with_handoff<P: Provider + Send + Sync + 'static>
     env: ClientEnv,
     catalog: Option<Arc<AgentCatalog>>,
 ) -> Result<Session, AgentError> {
-    if !runnable_assignment(live.session(), handoff.as_ref()) {
+    if !runnable_assignment(live.session()) {
         return Err(AgentError::Config(
-            "child execution requires an open Assignment: a fresh delegated Session, or one \
-             with a User Turn queued"
-                .into(),
+            "child execution requires an open Assignment".into(),
         ));
     }
     let mode_id = settings.mode.id().to_string();

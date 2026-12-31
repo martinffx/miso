@@ -356,7 +356,7 @@ async fn steering_and_then_stopping_ends_the_assignment_and_keeps_the_queued_mes
 }
 
 #[tokio::test]
-async fn a_child_runs_only_an_open_assignment_with_a_queued_message() {
+async fn a_child_runs_only_an_open_assignment() {
     let (_dir, store) = store();
     let child = answered_once(&store, "first answer").await;
     let (parent, id) = child;
@@ -372,11 +372,20 @@ async fn a_child_runs_only_an_open_assignment_with_a_queued_message() {
     });
     assert!(refused(reopened).await);
 
-    // Open, but with no message queued and earlier turns behind it.
+    // Open with nothing left to do, as a stop of Miso can leave it: it settles without a call.
     let (parent, id) = answered_once(&store, "first answer").await;
     let mut reopened = LiveSession::reopen_child(store.clone(), parent, id).unwrap();
     reopened.change(|draft| draft.apply_decider(|s| s.open_assignment()).unwrap());
-    assert!(refused(reopened).await);
+    let (provider, prompts) = Script::new(Vec::new());
+    let (_commands, task) = run(reopened, provider, ToolRegistry::default());
+    let ended = ends(task).await;
+    assert_eq!(
+        ended.delegation().unwrap().outcome(),
+        Some(&RunOutcome::Cancelled {
+            incomplete_response: String::new()
+        })
+    );
+    assert!(prompts.lock().unwrap().is_empty());
 }
 
 /// Whether the child loop refuses to run on `live`, without a provider call.

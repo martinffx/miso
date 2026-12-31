@@ -67,6 +67,37 @@ pub(super) struct ActiveChild {
     pub(super) definition: String,
 }
 
+impl ActiveChild {
+    /// The state of a Subagent that is about to run, the queue its loop reads and its handoff.
+    /// Registering it is the reservation: startup and cleanup count. With `serving` false,
+    /// nothing is queued for it until its loop is ready: a message is held.
+    pub(super) fn register(
+        definition: String,
+        replies: SharedReplies,
+        serving: bool,
+    ) -> (
+        SubagentState,
+        mpsc::UnboundedReceiver<Command>,
+        ChildHandoff,
+    ) {
+        let (commands, receiver) = mpsc::unbounded_channel();
+        let servicing = Arc::new(AtomicBool::new(serving));
+        let state = SubagentState::Running(Self {
+            commands,
+            servicing: servicing.clone(),
+            replies: replies.clone(),
+            definition,
+        });
+        let handoff = ChildHandoff {
+            servicing,
+            replies,
+            handed_back: HandedBack::default(),
+            start: Vec::new(),
+        };
+        (state, receiver, handoff)
+    }
+}
+
 /// A Subagent whose loop has ended: its outcome, with the same shared reply index so a same-id
 /// retry through the root still gets the child's original answer.
 pub(super) struct Settled {

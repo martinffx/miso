@@ -73,9 +73,9 @@ fn recover_completes_a_running_reasoning() {
     apply_start_assistant_turn(&mut session).unwrap();
     apply_reasoning_summary(&mut session, None, "pondering").unwrap();
 
-    assert!(apply_certain_decider(&mut session, |s| {
-        s.recover_open_tool_response_turns()
-    }));
+    apply_certain_decider(&mut session, |s| {
+        s.interrupt_assistant_turn(InterruptCause::Restart)
+    });
 
     let reasoning = reasoning_items(&session);
     assert_eq!(reasoning[0].status(), ReasoningItemStatus::Completed);

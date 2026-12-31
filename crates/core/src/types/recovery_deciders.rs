@@ -2,14 +2,10 @@
 //! left open, so recovery is an ordinary commit. Accumulation is in-memory only; the steps that
 //! close it say so beside their events.
 
-use super::assistant_deciders::leaving;
 use super::decider::Decided;
 use super::event::{SessionEvent, SessionField};
 use super::user_turn::user_header;
-use super::{
-    Accumulation, AssistantTurn, AssistantTurnStatus, InterruptCause, RestoredUserTurn, Session,
-    ToolItemStatus, UserTurnStatus, end_time_after,
-};
+use super::{Accumulation, RestoredUserTurn, Session, ToolItemStatus, UserTurnStatus};
 use crate::tool::ToolResult;
 
 impl Session {
@@ -137,36 +133,5 @@ impl Session {
             restorations,
         )));
         events
-    }
-
-    /// Interrupts every Streaming or AwaitingToolResponse assistant turn, cancelling its open
-    /// tools and completing its running reasoning. The value is whether there was one.
-    ///
-    /// A Streaming turn with no logged tool item is not in the log; its events still upsert it
-    /// so the in-memory Session settles it as well.
-    pub fn recover_open_tool_response_turns(&self) -> Decided<bool> {
-        let mut events = Vec::new();
-        let mut any = false;
-        for turn in self.turns.iter().filter_map(|turn| turn.as_assistant()) {
-            if !matches!(
-                turn.status,
-                AssistantTurnStatus::Streaming | AssistantTurnStatus::AwaitingToolResponse
-            ) {
-                continue;
-            }
-            any = true;
-            let mut after: AssistantTurn = turn.clone();
-            after.settle_open_items();
-            after.status = AssistantTurnStatus::Interrupted {
-                ended_at: end_time_after(after.started_at),
-                cause: InterruptCause::Restart,
-            };
-            events.extend(leaving(self, turn, after, ()).events);
-        }
-        Decided {
-            value: any,
-            events,
-            accumulation: None,
-        }
     }
 }

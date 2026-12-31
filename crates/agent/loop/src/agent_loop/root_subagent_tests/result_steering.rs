@@ -506,7 +506,7 @@ async fn a_result_behind_a_load_that_fails_is_sent_alone_and_leaves_nothing_to_c
         .await;
 
     let mut main = main.restart().await;
-    assert!(!main.follower.session().would_continue());
+    assert!(!main.follower.session().would_continue([]));
     main.no_call().await;
     main.shut_down().await;
 }

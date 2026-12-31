@@ -200,3 +200,9 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Answer:** The glossary's clause on a Subagent's first Assignment and the rules behind it stay, and T10 must make them true. The binary test of the `miso -p` refusal stays. A Snapshot taken while a plan exit ends its tools can hold the stop's sequence number without the stop.
 - **Why:** PR 2 would put the clause back. Only the binary test checks the exit code and output of that refusal. The lift that follows the stop corrects the Snapshot, and no Client reads the field in PR 1.
 - **Source:** `feat/restart-continuation`, PR 1 follow-up pass
+
+## T10: what the settled design left open
+
+- **Answer:** An interrupted Delegated Result wakes an idle main, as completed and failed ones do. Recovery selects an imported result for main only when main's log holds a Mode. Results of continued Subagents do not wake a main that is held, or that is not running in its logged Mode. Opening a root whose only unfinished work is a Subagent's, in a Mode that is gone, ends nothing of main's. A message sent to a continued Subagent while its provider is still being resolved is held until that Assignment ends.
+- **Why:** A result must never be lost, and main must never answer in another Mode than the one it recorded. A message in that short window is handled as for a Subagent that is being restarted.
+- **Source:** `feat/restart-continuation-subagents`, T10

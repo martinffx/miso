@@ -207,13 +207,17 @@ impl LiveSession {
             StartupSessionMode::Resume(session_id) => store.read(session_id)?,
         };
         ensure_root(&record.session)?;
+        let children = store.children(record.id())?;
+        let continues = record
+            .session
+            .would_continue(children.iter().map(|child| &child.session));
         Ok((
             record.origin.clone(),
             StartupTarget {
                 model: stored_model(&record.session).cloned(),
                 session: StartupSession::Stored {
                     id: record.id(),
-                    continues: record.session.would_continue(),
+                    continues,
                 },
             },
         ))

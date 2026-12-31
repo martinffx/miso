@@ -107,7 +107,7 @@ fn refused_transitions_leave_the_session_same() {
         apply_certain_decider(s, |x| x.interrupt_assistant_turn(Default::default()));
     });
     assert_refused_leaves_same(&empty, |s| {
-        assert!(!apply_certain_decider(s, |x| x.recover_open_tool_response_turns()));
+        apply_certain_decider(s, |x| x.interrupt_assistant_turn(InterruptCause::Restart));
     });
 
     let mut streaming = Session::default();
@@ -140,7 +140,7 @@ fn refused_transitions_leave_the_session_same() {
         apply_certain_decider(s, |x| x.interrupt_assistant_turn(Default::default()));
     });
     assert_refused_leaves_same(&ended, |s| {
-        assert!(!apply_certain_decider(s, |x| x.recover_open_tool_response_turns()));
+        apply_certain_decider(s, |x| x.interrupt_assistant_turn(InterruptCause::Restart));
     });
 }
 

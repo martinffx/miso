@@ -5,6 +5,7 @@ use super::ChildFlushers;
 use super::delivery::{End, HeldMessages, Restart};
 use super::{ChildEvent, ChildHandoff, CoordinatorConfig, Reply, SpawnReceipt};
 use crate::agent_loop::{accept_message, queue_message};
+use crate::child_settings::ChildSettings;
 use crate::command::Command;
 use miso_core::definitions::AgentCatalog;
 use miso_core::identity::Same;
@@ -12,13 +13,15 @@ use miso_core::protocol::{AgentError, Message, ReplySender, Sender};
 use miso_core::provider::trait_def::Provider;
 use miso_core::providers::SharedProviders;
 use miso_core::replica::Replica;
-use miso_core::types::Session;
-use miso_core::types::event::Rejection;
+use miso_core::types::event::{Rejection, SessionDraft};
+use miso_core::types::{RunOutcome, Session};
 use miso_session::LiveSession;
 use miso_session::{Attachment, ChildFeeds, FeedHandle, Lagged, Start};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
 /// What every loop this coordinator starts is wired to: shared by a first launch and a restart.
 pub(super) struct LaunchWiring<P> {
@@ -33,7 +36,7 @@ pub(super) struct LaunchWiring<P> {
 pub(super) async fn launch<P>(
     session: Session,
     receipt: SpawnReceipt,
-    settings: crate::child_settings::ChildSettings,
+    settings: ChildSettings,
     mut commands: mpsc::UnboundedReceiver<Command>,
     mut reply: Reply<SpawnReceipt>,
     handoff: ChildHandoff,
@@ -51,11 +54,14 @@ where
     // Session creation and the first persist are blocking std::fs calls; this task
     // already runs off the coordinator's own loop, but still shouldn't tie up a
     // tokio worker thread for disk I/O.
-    let first_session = session.clone();
+    // Logged from the start, so a crash before its first call still says which Mode it runs in.
+    let mut first_session = SessionDraft::new(session);
+    first_session.apply_certain_decider(|s| s.record_mode(settings.mode.id()));
+    let (first_session, _, _) = first_session.into_parts();
     let store = wiring.config.store.clone();
     let prepared =
         tokio::task::spawn_blocking(move || LiveSession::start_child(store, first_session)).await;
-    let mut live = match prepared {
+    let live = match prepared {
         Ok(Ok(started)) => started,
         Ok(Err(error)) => {
             let _ = reply.send(Err(AgentError::Other(error.to_string())));
@@ -68,28 +74,10 @@ where
     };
     let feed = wiring.register(&live);
     if reply.send(Ok(receipt)).is_err() {
-        // Settle through the Live Session and drop it on the blocking pool: its Drop syncs the
-        // log, so the outcome is on disk before the root imports it. A failed write is only
-        // logged (ADR-0011), so the outcome stays Cancelled.
-        let settled = live.change(|draft| {
-            draft.apply_decider(|s| {
-                s.settle_delegation(miso_core::types::RunOutcome::Cancelled {
-                    incomplete_response: String::new(),
-                })
-            })
-        });
-        if let Err(error) = settled {
-            return End::Ended(Box::new(Err(AgentError::Other(error.to_string()))));
-        }
-        let session = live.session().clone();
-        return End::Ended(Box::new(
-            tokio::task::spawn_blocking(move || {
-                drop(live);
-                session
-            })
-            .await
-            .map_err(|join_error| AgentError::Other(join_error.to_string())),
-        ));
+        return settle(live, |_| RunOutcome::Cancelled {
+            incomplete_response: String::new(),
+        })
+        .await;
     }
     End::Ended(Box::new(
         run_loop(live, feed, provider, settings, commands, handoff, &wiring).await,
@@ -126,45 +114,12 @@ where
         messages.settle(Err(reason));
         End::Unchanged(settled)
     };
-    let (store, parent) = (
-        wiring.config.store.clone(),
-        wiring.config.delegating_session_id,
-    );
-    let reopened =
-        tokio::task::spawn_blocking(move || LiveSession::reopen_child(store, parent, id)).await;
-    let mut live = match reopened {
-        Ok(Ok(live)) => live,
-        Ok(Err(error)) => {
-            return unchanged(
-                messages,
-                settled,
-                Rejection::DeliveryFailed(error.to_string()),
-            );
-        }
-        Err(error) => {
-            return unchanged(
-                messages,
-                settled,
-                Rejection::DeliveryFailed(error.to_string()),
-            );
-        }
+    let mut live = match reopen(&wiring, id).await {
+        Ok(live) => live,
+        Err(error) => return unchanged(messages, settled, Rejection::DeliveryFailed(error)),
     };
-    // It runs on the Model it launched with, whatever the root uses now.
-    if let Some(launched) = live
-        .session()
-        .delegation()
-        .and_then(|d| Some((d.model.clone()?, d.reasoning_effort)))
-    {
-        (
-            settings.call_settings.model,
-            settings.call_settings.reasoning_effort,
-        ) = launched;
-    }
-    let provider = tokio::select! {
-        biased;
-        _ = commands.recv() => None,
-        result = wiring.providers.get(settings.call_settings.model.provider()) => Some(result.map_err(AgentError::from)),
-    };
+    keep_launched_model(&live, &mut settings);
+    let provider = provider_unless_stopped(&wiring, &settings, &mut commands).await;
     messages.drop_abandoned();
     let provider = match provider {
         Some(Ok(provider)) => provider,
@@ -198,7 +153,7 @@ where
         Some((first, later)) => (Some(*first), later),
         None => (None, &texts[..]),
     };
-    if let Err(error) = open_assignment(&mut live, first, catalog) {
+    if let Err(error) = open_assignment(&mut live, first, catalog, settings.mode.id()) {
         let _ = live.close().await;
         return unchanged(messages, settled, Rejection::DeliveryFailed(error));
     }
@@ -224,28 +179,135 @@ where
     ))
 }
 
+/// Starts the loop of `child` again on the Assignment a stop of Miso left open. With no `settings`
+/// (its Agent Definition or Mode is gone), or with its log or provider unavailable, it settles
+/// Interrupted instead, which the root imports as any finished Subagent's result.
+pub(super) async fn resume<P>(
+    child: Session,
+    settings: Option<ChildSettings>,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    handoff: ChildHandoff,
+    wiring: Arc<LaunchWiring<P>>,
+) -> End
+where
+    P: Provider + Send + Sync + 'static,
+{
+    let id = child.id();
+    let live = match reopen(&wiring, id).await {
+        Ok(live) => live,
+        Err(error) => {
+            tracing::warn!(child = %id, %error, "a Subagent could not be continued");
+            let mut settled = SessionDraft::new(child);
+            settled.apply_certain_decider(|s| s.end_assignment(s.interrupted_outcome()));
+            let (settled, _, _) = settled.into_parts();
+            return End::Ended(Box::new(Ok(settled)));
+        }
+    };
+    let Some(mut settings) = settings else {
+        tracing::warn!(child = %id, "a Subagent's definition or Mode is gone");
+        return settle(live, Session::interrupted_outcome).await;
+    };
+    keep_launched_model(&live, &mut settings);
+    let provider = match provider_unless_stopped(&wiring, &settings, &mut commands).await {
+        Some(Ok(provider)) => provider,
+        Some(Err(error)) => {
+            tracing::warn!(child = %id, %error, "a Subagent's provider is not available");
+            return settle(live, Session::interrupted_outcome).await;
+        }
+        None => {
+            return settle(live, |session| RunOutcome::Cancelled {
+                incomplete_response: session.interrupted_outcome().response().to_owned(),
+            })
+            .await;
+        }
+    };
+    let feed = wiring.register(&live);
+    handoff.servicing.store(true, Ordering::SeqCst);
+    End::Ended(Box::new(
+        run_loop(live, feed, provider, settings, commands, handoff, &wiring).await,
+    ))
+}
+
+async fn reopen<P>(wiring: &LaunchWiring<P>, id: Uuid) -> Result<LiveSession, String> {
+    let (store, parent) = (
+        wiring.config.store.clone(),
+        wiring.config.delegating_session_id,
+    );
+    tokio::task::spawn_blocking(move || LiveSession::reopen_child(store, parent, id))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
+/// A Subagent runs on the Model it launched with, whatever the root uses now.
+fn keep_launched_model(live: &LiveSession, settings: &mut ChildSettings) {
+    if let Some(launched) = live
+        .session()
+        .delegation()
+        .and_then(|d| Some((d.model.clone()?, d.reasoning_effort)))
+    {
+        (
+            settings.call_settings.model,
+            settings.call_settings.reasoning_effort,
+        ) = launched;
+    }
+}
+
+/// The provider of `settings`, or `None` if the Subagent is stopped while it resolves.
+async fn provider_unless_stopped<P: Provider + Send + Sync + 'static>(
+    wiring: &LaunchWiring<P>,
+    settings: &ChildSettings,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+) -> Option<Result<P, AgentError>> {
+    tokio::select! {
+        biased;
+        _ = commands.recv() => None,
+        result = wiring.providers.get(settings.call_settings.model.provider()) => Some(result.map_err(AgentError::from)),
+    }
+}
+
+/// Settles a Subagent that runs no loop, and returns once its log holds the outcome.
+async fn settle(mut live: LiveSession, outcome: impl FnOnce(&Session) -> RunOutcome) -> End {
+    // A failed write is only logged (ADR-0011), so the outcome stands.
+    live.change(|draft| {
+        let outcome = outcome(draft.session());
+        draft.apply_certain_decider(|s| s.end_assignment(outcome));
+    });
+    let session = live.session().clone();
+    // Dropped on the blocking pool: its Drop syncs the log, before the root imports the outcome.
+    End::Ended(Box::new(
+        tokio::task::spawn_blocking(move || {
+            drop(live);
+            session
+        })
+        .await
+        .map_err(|join_error| AgentError::Other(join_error.to_string())),
+    ))
+}
+
 /// Opens the next Assignment and takes its first message in the same commit, so the log never
-/// holds an Assignment without the message that opened it. A message the Subagent has already
-/// taken opens nothing. With no `first` (a restart for commands alone) the Assignment opens
-/// alone: the command is taken, under its own Request ID, when the loop runs it.
+/// holds an Assignment without the message that opened it, or the Mode it runs in. A message the
+/// Subagent has already taken opens nothing. With no `first` (a restart for commands alone) the
+/// Assignment opens alone: the command is taken, under its own Request ID, when the loop runs it.
 fn open_assignment(
     live: &mut LiveSession,
     first: Option<&Message>,
     catalog: Option<&AgentCatalog>,
+    mode: &str,
 ) -> Result<(), String> {
-    let Some(first) = first else {
-        return live
-            .change(|draft| draft.apply_decider(|s| s.open_assignment()))
-            .map_err(|e| e.to_string());
-    };
-    if !live.begin_request(first.id, ReplySender::channel().0) {
+    if let Some(first) = first
+        && !live.begin_request(first.id, ReplySender::channel().0)
+    {
         return Err("the Subagent already took that message".into());
     }
     let mut draft = live.draft();
     draft
         .apply_decider(|s| s.open_assignment())
         .map_err(|e| e.to_string())?;
-    queue_message(&mut draft, first, catalog).map_err(|e| e.to_string())?;
+    draft.apply_certain_decider(|s| s.record_mode(mode));
+    if let Some(first) = first {
+        queue_message(&mut draft, first, catalog).map_err(|e| e.to_string())?;
+    }
     live.commit_or_report(draft);
     live.finish_request();
     Ok(())
@@ -256,7 +318,7 @@ async fn run_loop<P>(
     live: LiveSession,
     feed: FeedHandle,
     provider: P,
-    settings: crate::child_settings::ChildSettings,
+    settings: ChildSettings,
     commands: mpsc::UnboundedReceiver<Command>,
     handoff: ChildHandoff,
     wiring: &LaunchWiring<P>,
@@ -275,21 +337,24 @@ where
         .auto_approval
         .clone()
         .map(|child| child.into_auto_approval(Arc::clone(&wiring.providers)));
-    let task = crate::agent_loop::child_task_with_handoff(
-        commands,
-        provider,
-        live,
-        settings,
-        config.limits.clone(),
-        config.admission.clone(),
-        config.shell_rules.clone(),
-        config.models.clone(),
-        Some(remember_tx),
-        Some(handoff),
-        auto_approval,
-        config.env.clone(),
-        Some(Arc::clone(&config.catalog)),
-    );
+    // Boxed and typed, which keeps the compiler's `Send` proof of the coordinator's tasks within
+    // its recursion limit.
+    let mut task: Pin<Box<dyn Future<Output = Result<Session, AgentError>> + Send>> =
+        Box::pin(crate::agent_loop::child_task_with_handoff(
+            commands,
+            provider,
+            live,
+            settings,
+            config.limits.clone(),
+            config.admission.clone(),
+            config.shell_rules.clone(),
+            config.models.clone(),
+            Some(remember_tx),
+            Some(handoff),
+            auto_approval,
+            config.env.clone(),
+            Some(Arc::clone(&config.catalog)),
+        ));
     // The root's copy of the child is folded from the child's Feed, as a Client's is. Following
     // starts before the task is first polled, so the copy begins at the child's first Session.
     let mut follower = ChildFollower::attach(feed).await;
@@ -299,7 +364,6 @@ where
             session: follower.replica.session().clone(),
         });
     }
-    tokio::pin!(task);
     let result = loop {
         tokio::select! {
             result = &mut task => break result,
