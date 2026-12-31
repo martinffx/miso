@@ -242,6 +242,10 @@ async fn clear_by_the_only_client_stops_the_old_roots_turn_and_child() {
         session.turns()
     );
     assert!(session.last_turn_interrupted(), "the turn stopped");
+    assert_eq!(
+        session.continuation(),
+        miso_core::types::Continuation::Stopped
+    );
     assert!(!child_running(&session), "the child is not left running");
     drop((reopened, caller));
     f.settle().await;

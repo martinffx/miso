@@ -5,7 +5,7 @@
 mod fake_claude;
 
 use claude_agent::{Error, stop_all_claude_processes};
-use fake_claude::{Fake, gone_within};
+use fake_claude::{Fake, alive, gone_within};
 use std::time::Duration;
 
 #[tokio::test]
@@ -26,6 +26,7 @@ async fn every_running_claude_gets_a_sigterm_and_no_new_one_starts() {
 
     // Dropping it clears the helper it left in its group.
     let helper = fake.record("grandchild");
+    assert!(alive(helper.trim()));
     drop(process);
     assert!(gone_within(&[helper.trim()], Duration::from_secs(10)).await);
 }
