@@ -330,8 +330,8 @@ async fn every_refusal_status_pauses_with_its_reason() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn each_waiting_call_adds_up_to_a_quarter_of_the_pause_or_a_second() {
-    for (retry_after, expected) in [(2, 3.0), (100, 125.0)] {
+async fn each_waiting_call_adds_up_to_half_the_pause_or_five_seconds() {
+    for (retry_after, expected) in [(1, 6.0), (2, 7.0), (10, 15.0), (34, 51.0), (60, 90.0)] {
         let fake = Fake::new(vec![refused(retry_after)]);
         let paced = Paced::with(fake.clone(), full_jitter, wall);
 
@@ -401,25 +401,22 @@ async fn calls_to_one_model_share_a_pause_and_other_models_are_sent() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn calls_waiting_on_one_pause_go_again_at_different_moments() {
+async fn four_calls_refused_together_draw_their_own_retry_times() {
     thread_local!(static DRAWS: Cell<u32> = const { Cell::new(0) });
     /// Longer on every draw.
     fn growing_jitter(max: Duration) -> Duration {
         DRAWS.set(DRAWS.get() + 1);
-        max * DRAWS.get() / 10
+        max * DRAWS.get() / 4
     }
-    let fake = Fake::new(vec![refused(40)]);
+    let fake = Fake::new((0..4).map(|_| refused(34)).collect());
     let paced = Paced::with(fake.clone(), growing_jitter, wall);
-    let mut first = open(&paced, "m").await;
-    wait(first.next().await);
-    let mut second = open(&paced, "m").await;
-    wait(second.next().await);
+    let mut calls = Vec::new();
+    for _ in 0..4 {
+        calls.push(open(&paced, "m").await);
+    }
+    futures::future::join_all(calls.into_iter().map(|stream| stream.collect::<Vec<_>>())).await;
 
-    tokio::join!(first.collect::<Vec<_>>(), second.collect::<Vec<_>>());
-
-    let sent = fake.sent();
-    assert_eq!(sent.len(), 3);
-    assert!(40.0 < sent[1] && sent[1] < sent[2], "{sent:?}");
+    assert_eq!(fake.sent(), [0.0, 0.0, 0.0, 0.0, 38.3, 42.5, 46.8, 51.0]);
 }
 
 #[tokio::test]
