@@ -294,6 +294,10 @@ Miso stores each Session as an append-only log of JSON lines under
 `{session-id}/children/{child-id}.jsonl`. Each settled change is appended; nothing
 is rewritten. Text still streaming when Miso is killed is lost.
 
+If a change cannot be saved, anything after the failure is lost, and until you
+close the Session in every Miso and open it again, only `read`, `skill` and `!`
+commands still run.
+
 Only one Miso process can have a Session open. A second one that resumes it fails
 with "Session <id> is open in another Miso process"; the Session frees up when the
 first exits or crashes.
@@ -427,6 +431,8 @@ calls. A prompt restored to the Composer loses its piped text, and `miso acp`
 shows no indication that a prompt had piped text.
 
 If the Session is working or waiting for you, Miso refuses the new prompt.
+With no daemon, a Session with work to continue, such as a cut-off turn or a
+queued prompt, is refused without being opened, so finish that work first.
 If a model call fails before it starts, the prompt stays queued for the next
 call. `miso --continue -p` refuses another prompt until you finish or clear
 the queued one in the TUI. Open the Session with `miso --resume <uuid>` to

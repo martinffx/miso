@@ -388,8 +388,13 @@ impl Work {
         let saved: Pin<Box<dyn Future<Output = _> + Send + '_>> = Box::pin(live.last_saved());
         let error = saved.await.err()?;
         self.scheduler.reject_started(item_id);
-        let failure =
-            ToolError::failure("log_write_failed", format!("The tool did not run: {error}"));
+        let failure = ToolError::failure(
+            "log_write_failed",
+            format!(
+                "The tool did not run: {error}. Until this Session is closed in every Miso and \
+                 opened again, only `read` and `skill` run."
+            ),
+        );
         Some(ToolResult::from_execution(Err(failure), false))
     }
 
@@ -400,18 +405,6 @@ impl Work {
         mut event: Option<SchedulerEvent>,
     ) -> Result<(), AgentError> {
         if let Some(shell_event) = event.take_if(|event| self.user_shells.owns(event)) {
-            // A User Shell Call is never rerun.
-            if let SchedulerEvent::Started { item_id, work, .. } = shell_event
-                && let Some(result) = self.refuse_unsaved(live, item_id).await
-            {
-                let finished = SchedulerEvent::Finished {
-                    sequence: 0,
-                    item_id,
-                    result,
-                    work,
-                };
-                return self.reduce_user_shell(live, finished);
-            }
             return self.reduce_user_shell(live, shell_event);
         }
         if event

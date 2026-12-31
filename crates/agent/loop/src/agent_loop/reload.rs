@@ -99,16 +99,21 @@ pub(super) async fn apply<P: Provider + Send + Sync + 'static>(
         tracing::warn!(%error, "subagent coordinator did not take the reloaded values");
     }
     work.reload_limits(&reload.tool_limits);
-    let was_planning = choice.mode().id() == "plan";
+    // Before the new Mode is logged, so that a restart meanwhile does not continue the plan turn
+    // in it.
+    if choice.mode().id() == "plan"
+        && choice
+            .reloaded_mode(&reload.prompt_modes, &config)
+            .is_some()
+    {
+        super::command::exit_plan(live, work, call, stage).await?;
+    }
     let pending_model = choice.apply_reloaded(
         reload.prompt_modes,
         &config,
         &reload.changed_providers,
         live,
     );
-    if was_planning && choice.mode().id() != "plan" {
-        super::command::exit_plan(live, work, call, stage).await?;
-    }
     if let Some(model) = pending_model {
         let wait = super::command::switch_wait(
             stage,
