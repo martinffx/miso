@@ -155,8 +155,8 @@ impl Replicas {
     }
 
     /// Whether a Subagent may still be running: one has not ended, or the root's Session holds a
-    /// finished `subagent` call for one that is not announced yet (the receipt is sent before
-    /// the announcement). Only the root's `ChildEnded` ends one: the child's own outcome is
+    /// finished `subagent` call for one that is not announced yet (the receipt can come
+    /// before the announcement). Only the root's `ChildEnded` ends one: the child's own outcome is
     /// written before the root imports its result, so reading it would show a gap.
     pub fn subagents_unfinished(&self) -> bool {
         self.subagents_unfinished_besides(&HashSet::new())

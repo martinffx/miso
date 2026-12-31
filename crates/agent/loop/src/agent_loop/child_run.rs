@@ -18,8 +18,7 @@ use miso_core::provider::trait_def::Provider;
 use miso_core::shell_permissions::{LoopRules, RememberSink, ShellPermissions};
 use miso_core::types::event::SessionDraft;
 use miso_core::types::{
-    Accumulation, AssistantTurn, InterruptCause, RunOutcome, Session, SessionKind, TurnId,
-    UserMessage,
+    Accumulation, InterruptCause, RunOutcome, Session, SessionKind, TurnId, UserMessage,
 };
 use miso_session::LiveSession;
 use miso_tools::{SharedAdmission, ToolRegistry};
@@ -340,12 +339,7 @@ impl ChildRun {
     pub(super) fn settle(&self, session: &Session, failure: Option<&AgentError>) -> RunOutcome {
         let answer = session.assignment_answer();
         let completed = answer.is_some();
-        let response = answer.unwrap_or_else(|| {
-            session
-                .assignment_last_assistant_turn()
-                .map(AssistantTurn::response_text)
-                .unwrap_or_default()
-        });
+        let response = answer.unwrap_or_else(|| session.partial_response());
         if let Some(error) = failure {
             RunOutcome::Failed {
                 error: error.to_string(),

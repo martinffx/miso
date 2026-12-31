@@ -18,7 +18,7 @@
 //!   the User Turn, so the second finds the new turn open and notes nothing.
 //! - A child's result is imported, as a line, before its `ChildEnded`; an unfinished Subagent
 //!   is one the root has not ended, so the result holds the prompt from there on.
-//! - A Subagent is announced after the `subagent` receipt, but the turn that spawned it stays
+//! - A Subagent may be announced after the `subagent` receipt, but the turn that spawned it stays
 //!   open until its continuation finishes, which cannot happen before the announcement.
 //!
 //! How it ended is read from the last Assistant Turn once the Session has settled, because steering
@@ -681,7 +681,8 @@ pub fn running(root: &Session) -> bool {
     root.is_executing() || root.has_active_assistant_turn()
 }
 
-/// Whether the root has any turn or result left to run, or a Cancel would stop something.
+/// Whether the root has any turn left to run or result being sent, or a Cancel would stop
+/// something.
 pub(super) fn busy(root: &Session) -> bool {
     // A waiting result is not work: the next prompt's own call takes it.
     let waiting: HashSet<TurnId> = root

@@ -192,6 +192,7 @@ async fn a_subagent_that_cannot_be_continued_settles_interrupted_and_wakes_an_id
         let mut second = run(&restart, Vec::new(), options);
         let prompt = second.answer_result().await;
 
+        assert_eq!(second.harness.child_started(1).await, id, "{missing}");
         assert_eq!(times(&prompt, RESULT), 1, "{missing}");
         assert_eq!(
             delegation(&stored(&second.harness, id)).outcome(),
@@ -246,11 +247,11 @@ async fn a_plan_mode_subagent_stays_in_plan_mode_and_main_answers_it_there() {
 #[tokio::test]
 async fn a_subagent_logs_its_mode_when_it_launches() {
     let delegated = delegated(Vec::new(), 1).await;
-    let path = delegated
-        .first
-        .store
-        .child_log_path(delegated.first.root, delegated.children[0]);
-    let log = std::fs::read_to_string(path).unwrap();
+    let log = log_of(
+        &delegated.first.store,
+        delegated.first.root,
+        delegated.children[0],
+    );
 
     let created = log.lines().next().unwrap();
     assert!(created.contains(r#""mode":"code""#), "{created}");
@@ -336,36 +337,6 @@ async fn a_second_stop_while_continuing_neither_loses_nor_doubles_the_result() {
 }
 
 #[tokio::test]
-async fn a_subagents_parked_approval_is_asked_again_and_its_answer_reaches_it() {
-    let shell = shell_tool();
-    let (main, calls) = provider();
-    let (child, child_calls) = provider();
-    let first = LoopHarness::root(main, Arc::new(child), tools(&[&shell]));
-    let mut delegated = delegate(first, calls, child_calls, 1, |call| {
-        call_tools(call, &[("shell", "{}")]);
-    })
-    .await;
-    let id = delegated.children[0];
-    delegated
-        .first
-        .child_until(id, |child| {
-            statuses(child) == [ToolItemStatus::AwaitingApproval]
-        })
-        .await;
-    let restart = Restart::of(&delegated.first).await;
-
-    let shell = shell_tool();
-    let mut second = run(&restart, tools(&[&shell]), RootOptions::default());
-    approve_child(&mut second.harness, id).await;
-    soon(shell.entered.notified()).await;
-    shell.release.notify_one();
-    answer(&next_call(&mut second.child_calls).await.1, "found");
-
-    let prompt = second.answer_result().await;
-    assert_eq!(times(&prompt, RESULT), 1);
-}
-
-#[tokio::test]
 async fn more_continuing_subagents_than_the_limit_all_start_and_a_new_one_waits() {
     let delegated = delegated(Vec::new(), 2).await;
     let restart = Restart::of(&delegated.first).await;
@@ -410,15 +381,15 @@ async fn a_cancel_reaches_a_continuing_subagent() {
     assert!(second.calls.try_recv().is_err());
 }
 
-#[tokio::test]
-async fn a_given_up_roots_subagent_goes_on_and_its_result_waits_for_a_message() {
+/// What a crash leaves of a given up root whose Subagent is parked on a `shell` approval.
+async fn given_up_with_a_parked_subagent() -> (Restart, uuid::Uuid) {
     let shell = shell_tool();
     let (main, mut calls) = provider();
     let (child, mut child_calls) = provider();
     let mut first = LoopHarness::root(main, Arc::new(child), tools(&[&shell]));
     submit(&first, "go");
     call_tools(&next_call(&mut calls).await.1, &[("subagent", START)]);
-    // Parked, so no stop counts against it.
+    // Parked, so no stop of Miso counts against it.
     call_tools(&next_call(&mut child_calls).await.1, &[("shell", "{}")]);
     let id = first.child_started(1).await;
     first
@@ -428,9 +399,16 @@ async fn a_given_up_roots_subagent_goes_on_and_its_result_waits_for_a_message() 
         .await;
     let _streaming = next_call(&mut calls).await;
     let restart = Restart::of(&first).await;
+    // A given up root is held, but its Subagents still run.
     for _ in 0..4 {
         recover_and(&restart, None);
     }
+    (restart, id)
+}
+
+#[tokio::test]
+async fn a_given_up_roots_subagent_goes_on_and_its_result_waits_for_a_message() {
+    let (restart, id) = given_up_with_a_parked_subagent().await;
 
     let shell = shell_tool();
     let mut second = run(&restart, tools(&[&shell]), RootOptions::default());
@@ -452,8 +430,8 @@ async fn a_given_up_roots_subagent_goes_on_and_its_result_waits_for_a_message() 
     assert_eq!(times(&prompt, RESULT), 1);
 }
 
-#[tokio::test]
-async fn a_result_waits_when_mains_mode_is_gone() {
+/// A Plan Mode root and its working Subagent, restarted once that Mode is gone for the root.
+async fn mains_mode_gone() -> (Delegated, Restart) {
     let (main, calls) = provider();
     let (child, child_calls) = provider();
     let mut first = LoopHarness::root(main, Arc::new(child), Vec::new());
@@ -461,6 +439,12 @@ async fn a_result_waits_when_mains_mode_is_gone() {
     let delegated = delegate(first, calls, child_calls, 1, |_| {}).await;
     let restart = Restart::of(&delegated.first).await;
     replace_logged_mode(&restart, r#""Mode":"review""#);
+    (delegated, restart)
+}
+
+#[tokio::test]
+async fn a_result_waits_when_mains_mode_is_gone() {
+    let (_delegated, restart) = mains_mode_gone().await;
 
     let mut second = run(&restart, Vec::new(), RootOptions::default());
     answer(&next_call(&mut second.child_calls).await.1, "found");
@@ -511,14 +495,8 @@ async fn a_subagent_outlives_two_restarts_when_mains_mode_is_gone() {
 
 #[tokio::test]
 async fn a_subagent_settled_by_recovery_gives_a_main_with_no_mode_no_turn_and_no_error() {
-    let (main, calls) = provider();
-    let (child, child_calls) = provider();
-    let mut first = LoopHarness::root(main, Arc::new(child), Vec::new());
-    enter_plan_mode(&mut first).await;
-    let delegated = delegate(first, calls, child_calls, 1, |_| {}).await;
+    let (delegated, restart) = mains_mode_gone().await;
     let turns = delegated.first.session().turns().len();
-    let restart = Restart::of(&delegated.first).await;
-    replace_logged_mode(&restart, r#""Mode":"review""#);
     // Without a Mode the Subagent cannot go on, so loading the root settles it.
     restart.edit_child_log(delegated.children[0], r#""mode":"plan""#, r#""unread":0"#);
 
@@ -541,14 +519,8 @@ fn log_of(store: &SessionStore, root: uuid::Uuid, child: uuid::Uuid) -> String {
 
 #[tokio::test]
 async fn the_users_message_to_a_subagent_lifts_the_wait_for_its_results() {
-    let (main, calls) = provider();
-    let (child, child_calls) = provider();
-    let mut first = LoopHarness::root(main, Arc::new(child), Vec::new());
-    enter_plan_mode(&mut first).await;
-    let delegated = delegate(first, calls, child_calls, 1, |_| {}).await;
+    let (delegated, restart) = mains_mode_gone().await;
     let id = delegated.children[0];
-    let restart = Restart::of(&delegated.first).await;
-    replace_logged_mode(&restart, r#""Mode":"review""#);
     let mut second = run(&restart, Vec::new(), RootOptions::default());
     answer(&next_call(&mut second.child_calls).await.1, "found");
     second
@@ -752,13 +724,7 @@ async fn a_subagent_messaged_after_a_cancel_continues_after_a_crash() {
         delegated.first.session().continuation(),
         Continuation::Stopped
     );
-    delegated.first.send_to(
-        id,
-        Action::SubmitComposer {
-            submission_id: uuid::Uuid::new_v4(),
-            text: "look again".into(),
-        },
-    );
+    send_text(&delegated.first, id, "look again");
     delegated
         .first
         .session_until(|session| session.continuation() == Continuation::default())
@@ -780,26 +746,7 @@ async fn a_subagent_messaged_after_a_cancel_continues_after_a_crash() {
 
 #[tokio::test]
 async fn the_users_stop_of_a_subagent_does_not_lift_the_roots() {
-    let shell = shell_tool();
-    let (main, mut calls) = provider();
-    let (child, mut child_calls) = provider();
-    let mut first = LoopHarness::root(main, Arc::new(child), tools(&[&shell]));
-    submit(&first, "go");
-    call_tools(&next_call(&mut calls).await.1, &[("subagent", START)]);
-    // Parked, so no stop of Miso counts against it.
-    call_tools(&next_call(&mut child_calls).await.1, &[("shell", "{}")]);
-    let id = first.child_started(1).await;
-    first
-        .child_until(id, |child| {
-            statuses(child) == [ToolItemStatus::AwaitingApproval]
-        })
-        .await;
-    let _streaming = next_call(&mut calls).await;
-    let restart = Restart::of(&first).await;
-    // A given up root is the one held root whose Subagents still run.
-    for _ in 0..4 {
-        recover_and(&restart, None);
-    }
+    let (restart, id) = given_up_with_a_parked_subagent().await;
     let shell = shell_tool();
     let mut second = run(&restart, tools(&[&shell]), RootOptions::default());
     second

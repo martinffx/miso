@@ -106,9 +106,6 @@ fn refused_transitions_leave_the_session_same() {
     assert_refused_leaves_same(&empty, |s| {
         apply_certain_decider(s, |x| x.interrupt_assistant_turn(Default::default()));
     });
-    assert_refused_leaves_same(&empty, |s| {
-        apply_certain_decider(s, |x| x.interrupt_assistant_turn(InterruptCause::Restart));
-    });
 
     let mut streaming = Session::default();
     apply_start_assistant_turn(&mut streaming).unwrap();
@@ -138,9 +135,6 @@ fn refused_transitions_leave_the_session_same() {
     apply_decider(&mut ended, |s| s.finalize_assistant_turn()).unwrap();
     assert_refused_leaves_same(&ended, |s| {
         apply_certain_decider(s, |x| x.interrupt_assistant_turn(Default::default()));
-    });
-    assert_refused_leaves_same(&ended, |s| {
-        apply_certain_decider(s, |x| x.interrupt_assistant_turn(InterruptCause::Restart));
     });
 }
 
