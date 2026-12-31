@@ -652,10 +652,7 @@ async fn a_log_that_cannot_be_replayed_keeps_its_marker() {
 async fn a_login_shell_that_fails_keeps_the_marker_and_logs_no_values() {
     let f = Fixture::new(instant("unused")).await;
     let id = seed(&f, cut_off).await;
-    let own = daemon_env(
-        &f,
-        "echo printed-value; export SEEN=exported-value; exit 3",
-    );
+    let own = daemon_env(&f, "echo printed-value; export SEEN=exported-value; exit 3");
     let (logs, _guard, _second) = capture_warnings();
 
     pass(&f, own).await;
