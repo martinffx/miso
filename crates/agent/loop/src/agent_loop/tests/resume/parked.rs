@@ -240,32 +240,35 @@ async fn an_approval_and_a_queued_message_in_a_log_without_a_mode_do_not_go_on()
 }
 
 /// A root whose response has asked for approval of a draft and not yet ended, with the call that
-/// is still streaming it.
+/// is still streaming it. `beside` are the calls it made after asking.
 async fn asking_for_approval(
     home: &std::path::Path,
     terminal: &Arc<()>,
+    offered: Vec<Arc<dyn Tool>>,
+    beside: &[(&str, &str)],
 ) -> (LoopHarness, Calls, mpsc::UnboundedSender<ProviderEvent>) {
     let (first_provider, mut calls) = provider();
-    let mut first = root(first_provider, plan_tools(), at_home(home));
+    let mut first = root(first_provider, offered, at_home(home));
     first.send_command(Command::PlanReviews(Arc::downgrade(terminal)));
     enter_plan_mode(&mut first).await;
     submit(&first, "go");
     let (_, call) = next_call(&mut calls).await;
-    for (id, arguments) in [
-        (
-            "write",
-            r#"{"action":"write","topic":"test","markdown":"plan"}"#,
-        ),
-        ("ask", r#"{"action":"request_approval"}"#),
-    ] {
+    let write = (
+        "plan",
+        r#"{"action":"write","topic":"test","markdown":"plan"}"#,
+    );
+    let ask = ("plan", r#"{"action":"request_approval"}"#);
+    let asked = [write, ask].into_iter().chain(beside.iter().copied());
+    for (index, (name, arguments)) in asked.enumerate() {
+        let id = format!("cut-{index}");
         call.send(ProviderEvent::ToolCallStarted {
-            item_id: id.into(),
-            call_id: id.into(),
-            name: "plan".into(),
+            item_id: id.clone(),
+            call_id: id.clone(),
+            name: name.into(),
         })
         .unwrap();
         call.send(ProviderEvent::ToolCallArgumentsDone {
-            item_id: id.into(),
+            item_id: id,
             arguments: arguments.into(),
         })
         .unwrap();
@@ -302,7 +305,8 @@ async fn queue(harness: &mut LoopHarness, text: &str) {
 async fn a_plan_review_cut_off_mid_response_opens_after_a_restart() {
     let home = tempfile::tempdir().unwrap();
     let terminal = Arc::new(());
-    let (first, _calls, _call) = asking_for_approval(home.path(), &terminal).await;
+    let (first, _calls, _call) =
+        asking_for_approval(home.path(), &terminal, plan_tools(), &[]).await;
     let restart = Restart::of(&first).await;
 
     let (provider, mut calls) = provider();
@@ -321,7 +325,8 @@ async fn a_plan_review_cut_off_mid_response_opens_after_a_restart() {
 async fn a_message_queued_before_the_response_ended_goes_first_after_a_restart() {
     let home = tempfile::tempdir().unwrap();
     let terminal = Arc::new(());
-    let (mut first, _calls, _call) = asking_for_approval(home.path(), &terminal).await;
+    let (mut first, _calls, _call) =
+        asking_for_approval(home.path(), &terminal, plan_tools(), &[]).await;
     queue(&mut first, "also cover errors").await;
     let restart = Restart::of(&first).await;
 
@@ -356,7 +361,8 @@ async fn a_message_queued_before_the_response_ended_goes_first_after_a_restart()
 async fn a_review_already_open_stays_open_over_a_later_message_after_a_restart() {
     let home = tempfile::tempdir().unwrap();
     let terminal = Arc::new(());
-    let (mut first, _calls, call) = asking_for_approval(home.path(), &terminal).await;
+    let (mut first, _calls, call) =
+        asking_for_approval(home.path(), &terminal, plan_tools(), &[]).await;
     done(&call);
     first
         .session_until(|session| session.plan_review().is_some())
@@ -379,4 +385,93 @@ async fn a_review_already_open_stays_open_over_a_later_message_after_a_restart()
     });
     let (prompt, _call) = next_call(&mut calls).await;
     assert_eq!(times(&prompt, "also cover errors"), 1);
+}
+
+#[tokio::test]
+async fn a_question_beside_the_cut_off_request_is_answered_before_the_queued_message_goes() {
+    let home = tempfile::tempdir().unwrap();
+    let terminal = Arc::new(());
+    let offered = || {
+        let mut offered = plan_tools();
+        offered.extend(question_tools());
+        offered
+    };
+    let question =
+        r#"{"questions":[{"id":"q","question":"Choose?","options":[{"label":"Rust"}]}]}"#;
+    let (mut first, _calls, _call) =
+        asking_for_approval(home.path(), &terminal, offered(), &[("question", question)]).await;
+    // Answerable only once the response ends, so wait for the call to be running.
+    first
+        .session_until(|session| statuses(session).contains(&ToolItemStatus::Running))
+        .await;
+    queue(&mut first, "also cover errors").await;
+    let restart = Restart::of(&first).await;
+
+    let (provider, mut calls) = provider();
+    let mut opened = restart.start_with(provider, offered(), at_home(home.path()));
+    opened.send_command(Command::PlanReviews(Arc::downgrade(&terminal)));
+    let waiting = opened
+        .session_until(|session| {
+            !session.asked_questions().is_empty() && session.live().mode() == "plan"
+        })
+        .await;
+    assert!(waiting.pending_plan_review().is_none());
+    assert!(calls.try_recv().is_err());
+
+    opened.send(Action::QuestionResponse(QuestionResponse {
+        id: QuestionId {
+            session_id: waiting.id(),
+            tool_item_id: waiting.asked_questions()[0].0,
+        },
+        reply: QuestionReply::Declined {},
+    }));
+    let (prompt, call) = next_call(&mut calls).await;
+    assert_eq!(times(&prompt, "also cover errors"), 1);
+    assert_eq!(times(&prompt, "No review was shown"), 1);
+    answer(&call, "done");
+    opened
+        .session_until(|session| last_answer(session) == Some(TurnStatus::Finalized))
+        .await;
+}
+
+/// A `!` command holds no message, so the review opens as the response would have opened it.
+#[tokio::test]
+async fn a_shell_command_at_the_cut_off_does_not_hold_the_review_back() {
+    for settled in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let terminal = Arc::new(());
+        let shell = Arc::new(HoldTool::new("shell"));
+        let offered = |shell: &Arc<HoldTool>| {
+            let mut offered = plan_tools();
+            offered.extend(tools(&[shell]));
+            offered
+        };
+        let (mut first, _calls, _call) =
+            asking_for_approval(home.path(), &terminal, offered(&shell), &[]).await;
+        first.send(Action::SubmitShell {
+            submission_id: uuid::Uuid::new_v4(),
+            command: "make".into(),
+        });
+        soon(shell.entered.notified()).await;
+        if settled {
+            shell.release.notify_one();
+            first.session_until(Session::has_recorded_shell_call).await;
+        }
+        let restart = Restart::of(&first).await;
+
+        let (provider, mut calls) = provider();
+        let mut opened = restart.start_with(
+            provider,
+            offered(&Arc::new(HoldTool::new("shell"))),
+            at_home(home.path()),
+        );
+        opened.send_command(Command::PlanReviews(Arc::downgrade(&terminal)));
+        opened
+            .session_until(|session| {
+                session.plan_review().is_some() && session.live().mode() == "plan"
+            })
+            .await;
+        assert!(calls.try_recv().is_err(), "settled: {settled}");
+        shell.release.notify_one();
+    }
 }
