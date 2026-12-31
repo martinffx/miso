@@ -174,8 +174,9 @@ impl Work {
             // The loop holds a call that could start, until a config save settles or an earlier
             // message has loaded: stopped like one whose stream is starting.
             StopPoint::Cancel(CallStage::Idle)
-                if self.has_something_to_send(live.session())
-                    || self.holds_for_a_load(live.session()) =>
+                if !live.session().has_active_assistant_turn()
+                    && (self.has_something_to_send(live.session())
+                        || self.holds_for_a_load(live.session())) =>
             {
                 self.restore_unsent_messages(live)?;
                 self.drain_for(live, cause).await?;

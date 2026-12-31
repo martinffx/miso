@@ -126,6 +126,10 @@ The `plan` tool stays one root-only tool that the Agent loop handles in order. T
 
 The Code prompt tells the model to call `enter` when the user asked for a plan. When the model thinks one is needed, it asks first with `question`, and calls `enter` only on yes. Miso can't tell whose idea it was, so this is guidance.
 
+### Messages sent while drafting
+
+No review opens while a message the user sent has not gone to the model: queued, or still loading its File References. `request_approval` then completes with a short result saying a message comes next, and the open turn is interrupted as for steering, so the next call carries the message, in Plan Mode with the same draft. While a message still loads, the next call waits for it; if it is rejected, the model goes on without it and can ask again. A `!` command doesn't hold the review back. A message that arrives after the review has opened stays queued until the decision. This rule covers only a review that would otherwise open, so `miso -p` and `miso acp` are unchanged.
+
 ### `/plan`
 
 `/plan` alone switches the Mode. With a task, it switches the Mode and then submits the task to main. The Command Picker closes, keeping the text, as soon as a space follows `/plan`. The task is then ordinary Composer text: `@`, paste and Shift+Enter work, and one Enter sends it. Deleting the space doesn't reopen the picker. Other commands keep today's behaviour. A task that is itself a built-in command is refused, so `/plan /clear` can't drop the Session.

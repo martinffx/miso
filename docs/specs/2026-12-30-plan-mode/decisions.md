@@ -157,3 +157,10 @@
 - **Replaces:** the restart case in that entry and in review round 3, and our amendment to ADR-0015.
 - **Also:** the reply to a later call now stands below what that call took, though a held plan turn waits above it.
 - **Source:** the user, 2026-12-31, after rebasing on Restart Continuation
+
+## Messages queued while drafting
+
+- **Decided:** the plan is not presented while the user's messages are pending. A new turn takes them first, and only then can the plan be presented ("you should start a new turn with pending turns before presenting plan").
+- **Why:** after "Approve and clear context" the planning Session answered such a message and the build never saw it (`miso-7ois`).
+- **Unchanged:** a message that arrives after the review has opened.
+- **Source:** the user, 2026-12-31

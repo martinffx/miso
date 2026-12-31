@@ -729,5 +729,6 @@ async fn plan_review_reload_applies_saved_code_and_waits_with_the_draft() {
 
 mod build;
 mod drafts;
+mod queued;
 mod refresh;
 mod startup;

@@ -262,7 +262,7 @@ The Markdown draft a root Session is working on, kept across turns and resumes. 
 _Avoid_: Todo List, checklist.
 
 **Plan Review**:
-A pending request for the user's decision on the displayed version of the Active Plan. Only approving the current version builds it, in the same conversation or in a clean context, with an optional Approval Note. Approving a version whose file has since changed builds nothing and asks again. Revising, which requires an Approval Note, resumes planning. Refresh reads the file again and asks about what it holds now. Dismissal ends the turn and keeps the Active Plan.
+A pending request for the user's decision on the displayed version of the Active Plan. Only approving the current version builds it, in the same conversation or in a clean context, with an optional Approval Note. Approving a version whose file has since changed builds nothing and asks again. Revising, which requires an Approval Note, resumes planning. Refresh reads the file again and asks about what it holds now. Dismissal ends the turn and keeps the Active Plan. None opens while the user's messages wait to go to the model: they go first.
 _Avoid_: Permission Prompt, tool approval.
 
 **Approved Plan**:

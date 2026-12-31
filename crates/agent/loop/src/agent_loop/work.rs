@@ -128,6 +128,9 @@ pub(super) struct Work {
     /// meanwhile reads this back into the start latch, because a Recorded turn alone does not
     /// open it. A stop clears it: the user stopped the work.
     shell_answer_due: bool,
+    /// The turn owes the user's queued messages an answer before it goes on (a `plan` approval
+    /// request made while they waited), so it waits for any still loading.
+    messages_first: bool,
     /// Why a settle that ends the turn records it: `Steering` unless a stop or failure is draining.
     interrupting: InterruptCause,
     /// The loop runs one Assignment of a Subagent: a stop ends it, so a User Turn queued behind
@@ -149,6 +152,7 @@ impl Work {
             user_shells: UserShells::default(),
             start_latch: has_user_turn_start(session),
             shell_answer_due: false,
+            messages_first: false,
             interrupting: InterruptCause::Steering,
             delegated: session.delegation().is_some(),
             deferred_interrupt: false,
@@ -161,6 +165,12 @@ impl Work {
     pub(super) fn close(&mut self) {
         self.start_latch = false;
         self.shell_answer_due = false;
+        self.messages_first = false;
+    }
+
+    /// The open turn takes the user's queued messages before its next call.
+    pub(super) fn answer_messages_first(&mut self) {
+        self.messages_first = true;
     }
 
     /// Closed for a delegated loop, whose Assignment a stop or a failure ends: a User Turn queued
@@ -236,8 +246,17 @@ impl Work {
     }
 
     /// Whether a message or a Delegated Result waits for a message written before it that still
-    /// loads, so that one call sends both, in order.
+    /// loads, so that one call sends both, in order; or the open turn waits for a message it must
+    /// answer first.
     fn holds_for_a_load(&self, session: &Session) -> bool {
+        if self.messages_first
+            && self
+                .materialization
+                .iter()
+                .any(MaterializationCoordinator::is_loading)
+        {
+            return true;
+        }
         let loads = |user: &UserTurn| {
             user.status() == UserTurnStatus::Materializing
                 && self.materialization.iter().any(|coordinator| {
@@ -374,6 +393,7 @@ impl Work {
     /// not end the turn while the stream is still opening.
     pub(super) fn call_requested(&mut self) {
         self.deferred_interrupt = false;
+        self.messages_first = false;
     }
 
     /// Runs the interrupt a response that overflowed its tool call limit deferred.
@@ -450,6 +470,10 @@ impl Work {
                     self.resync(live.session());
                     // A command that ended while this turn held the next call is answered now.
                     self.open_if(self.shell_answer_due && live.session().has_recorded_shell_call());
+                    // The held turn steers to the loaded message, or goes on if it was rejected.
+                    if self.messages_first && live.session().has_assistant_continuation_ready() {
+                        self.after_tool_response(live);
+                    }
                     Ok(())
                 }
                 None | Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Progress { .. }) => {

@@ -1,15 +1,34 @@
+use super::work::Work;
 use super::{ActiveChoice, Change};
 use miso_core::config::home_of;
 use miso_core::project::ClientEnv;
 use miso_core::protocol::AgentError;
 use miso_core::tool::{GateRequest, ToolError, ToolResult};
 use miso_core::types::ActivePlan;
-use miso_core::types::ItemId;
+use miso_core::types::{ItemId, Session, UserTurnStatus};
 use miso_session::{LiveSession, PlanEditError, PlanFile};
 use miso_tools::PlanAction;
 use std::io;
 pub(super) mod build;
 pub(super) mod review;
+
+/// The result of a `request_approval` made while the user's messages wait.
+const MESSAGES_FIRST: &str = "The user sent a message, which comes next. No review was shown. \
+Answer it, update the draft if needed, then call request_approval again.";
+
+/// A message the user sent that has not gone to the model.
+fn message_waits(session: &Session) -> bool {
+    session
+        .turns()
+        .iter()
+        .filter_map(|turn| turn.as_user())
+        .any(|user| {
+            matches!(
+                user.status(),
+                UserTurnStatus::Pending | UserTurnStatus::Materializing | UserTurnStatus::Ready
+            )
+        })
+}
 
 /// Apply the actions in provider start order, checking the live Mode after every change.
 pub(super) fn drain<P>(
@@ -17,6 +36,7 @@ pub(super) fn drain<P>(
     choice: &mut ActiveChoice<P>,
     calls: &mut super::tool_call_assembly::ToolCallAssembly,
     env: &ClientEnv,
+    work: &mut Work,
 ) -> Result<(), AgentError> {
     while let Some(id) = calls.next_plan(live.session()) {
         let item = live
@@ -24,7 +44,7 @@ pub(super) fn drain<P>(
             .provider_tool_item(id)
             .expect("pending plan item");
         let action = PlanAction::parse(item.input());
-        handle(live, choice, id, action, env)?;
+        handle(live, choice, id, action, env, work)?;
     }
     Ok(())
 }
@@ -35,6 +55,7 @@ fn handle<P>(
     id: ItemId,
     action: Result<PlanAction, ToolError>,
     env: &ClientEnv,
+    work: &mut Work,
 ) -> Result<(), AgentError> {
     let action = if choice.mode().id() == "plan" && live.session().pending_plan_review().is_some() {
         Err(ToolError::failure(
@@ -46,6 +67,8 @@ fn handle<P>(
     };
     if choice.mode().id() == "plan" && matches!(action, Ok(PlanAction::RequestApproval {})) {
         match review::snapshot(live, id, env, choice.supports_review(), draft_error) {
+            // No review opens: the call settles below and the messages go first.
+            Ok(_) if message_waits(live.session()) => work.answer_messages_first(),
             Ok(review) => {
                 live.change(|draft| draft.apply_decider(|s| s.request_plan_review(review)))?;
                 return Ok(());
@@ -113,10 +136,8 @@ fn handle<P>(
             let path = draft_path(&files, name)?;
             Ok(format!("{path}\n{text}").into())
         }
-        ("plan", _) => Err(ToolError::failure(
-            "unavailable",
-            "This plan action is unavailable. Use write, edit, read or request_approval.",
-        )),
+        // Only a request that opens no review comes this far.
+        ("plan", PlanAction::RequestApproval {}) => Ok(MESSAGES_FIRST.into()),
         _ => Err(ToolError::failure(
             "wrong_mode",
             "Only enter is available in Code Mode. Other actions require Plan Mode.",
