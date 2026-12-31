@@ -251,8 +251,14 @@ async fn cancel_arriving_with_a_child_completion_cancels_children_and_starts_no_
     )
     .await
     .expect("the root cancelled its running child");
-    // The root took the completion in: a Client is told of the child it lists then.
-    assert_eq!(root.harness.child_started(1).await, finished_id);
+    // The root took the completion in.
+    root.harness
+        .session_until(|session| {
+            session.turns().iter().any(|turn| {
+                matches!(&**turn, Turn::DelegatedResult(result) if result.attribution().child_session_id == finished_id)
+            })
+        })
+        .await;
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     assert_eq!(
         calls.load(Ordering::SeqCst),

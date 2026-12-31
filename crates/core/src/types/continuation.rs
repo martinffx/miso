@@ -246,7 +246,8 @@ impl Session {
         }
     }
 
-    fn partial_response(&self) -> String {
+    /// What the Assignment's last answer said so far; empty when there is none.
+    pub fn partial_response(&self) -> String {
         self.assignment_last_assistant_turn()
             .map(AssistantTurn::response_text)
             .unwrap_or_default()
@@ -354,8 +355,8 @@ impl Session {
     }
 
     /// Whether a root, or a Subagent in `children`, has work that nothing but loading it would
-    /// continue. A parked Session waits for the user, and a stopped or given up one for a
-    /// message; a given up root's Subagents go on.
+    /// continue. A parked Session waits for the user, and a held one for a message; a held
+    /// root's Subagents go on unless it was stopped.
     pub fn has_work_to_wake<'a>(&self, children: impl IntoIterator<Item = &'a Session>) -> bool {
         if self.continuation == Continuation::Stopped {
             return false;

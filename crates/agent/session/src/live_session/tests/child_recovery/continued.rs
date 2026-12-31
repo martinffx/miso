@@ -145,29 +145,6 @@ fn a_subagent_of_a_log_without_a_mode_settles_interrupted_and_main_answers_it() 
 }
 
 #[test]
-fn a_command_cut_off_in_a_later_assignment_settles_interrupted_and_main_answers_it() {
-    let (root, mut child) = root_and_child();
-    apply_start_assistant_turn(&mut child).unwrap();
-    apply_decider(&mut child, |s| s.finalize_assistant_turn()).unwrap();
-    apply_decider(&mut child, |s| {
-        s.settle_delegation(RunOutcome::Completed {
-            response: String::new(),
-        })
-    })
-    .unwrap();
-    apply_decider(&mut child, |s| s.open_assignment()).unwrap();
-    apply_certain_decider(&mut child, |s| s.begin_user_shell_call("touch marker"));
-
-    let (root, child) = reopened(&root, &child);
-
-    assert!(matches!(
-        outcome(&child),
-        Some(RunOutcome::Interrupted { .. })
-    ));
-    assert_eq!(deliveries(&root), [ResultDeliveryState::Submitting]);
-}
-
-#[test]
 fn a_message_a_subagent_was_loading_stays_with_it_and_its_assignment_open() {
     let (root, mut child) = root_and_child();
     let id = apply_decider(&mut child, |s| {

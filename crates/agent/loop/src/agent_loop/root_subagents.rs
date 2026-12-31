@@ -12,7 +12,7 @@ use miso_core::config::ModelId;
 use miso_core::prompt::PromptMode;
 use miso_core::protocol::{Action, AgentError, Message, Reply};
 use miso_core::shell_permissions::{LoopRules, RememberedRules};
-use miso_core::types::event::{Rejection, SessionDraft};
+use miso_core::types::event::Rejection;
 use miso_core::types::{
     CallSettings, ItemId, LiveChange, RunOutcome, Session, SessionKind, Turn, TurnId,
 };
@@ -555,29 +555,6 @@ fn end_children(subagents: Option<&mut RootSubagents>, live: &mut LiveSession, e
     }
 }
 
-// review-decision: announce_child and the failure path look the child up before put_child or
-// fail_child changes the list — a second scan of a short list; having those report it would change
-// the UI test fixtures that call put_child as a statement, for no change in behaviour. Reconsider
-// if the children list can grow large or another caller needs to know.
-/// Tells followers of a child the root has not listed yet, or of a Subagent that began a later
-/// Assignment than the listed copy holds, when it ended with no Feed to announce it.
-fn announce_child(draft: &mut SessionDraft, child: &Session) {
-    let Some(delegation) = child.delegation() else {
-        return;
-    };
-    let listed = draft
-        .session()
-        .live()
-        .child(child.id())
-        .map(|held| held.delegation().map_or(0, |held| held.assignment_number()));
-    if listed.is_none_or(|held| held < delegation.assignment_number()) {
-        draft.emit(LiveChange::ChildStarted {
-            session_id: child.id(),
-            delegation: delegation.clone(),
-        });
-    }
-}
-
 /// How a finished child ended, if its delegation settled. A child closed on a turn waiting for
 /// the user leaves it open: nothing is imported, and the next open of the root continues it.
 fn child_outcome(child: &Session) -> Option<RunOutcome> {
@@ -673,7 +650,6 @@ pub(super) fn forward_child_event(
                 Ok(child) => {
                     let ended = child_outcome(&child);
                     let imported = live.change(|draft| {
-                        announce_child(draft, &child);
                         draft.live_mut().put_child(child.clone());
                         let imported =
                             draft.apply_certain_decider(|s| s.import_child_result(&child));
@@ -701,6 +677,7 @@ pub(super) fn forward_child_event(
                         // A child the root never listed has no delegation to announce, and one
                         // whose listed copy already settled keeps that outcome: followers see no
                         // end for either.
+                        // review-decision: the child is looked up before fail_child changes the list — a second scan of a short list. Reconsider if the children list can grow large or another caller needs to know.
                         let ends =
                             draft
                                 .session()

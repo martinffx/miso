@@ -134,10 +134,9 @@ pub(super) fn took_up_between(before: &Session, after: &Session) -> bool {
     })
 }
 
-/// Whether nothing of `root` is still to run. A Delegated Result in `undelivered` went back to
-/// Pending and nothing will deliver it. `replying` is the Assistant Turn that was last when the
-/// loop took something up, whose reply is a later one: it has not started while that is still the
-/// last.
+/// Whether nothing of `root` is still to run. A Pending Delegated Result in `undelivered` does not
+/// count. `replying` is the Assistant Turn that was last when the loop took something up, whose
+/// reply is a later one: it has not started while that is still the last.
 pub(super) fn settled(
     root: &Session,
     undelivered: &HashSet<TurnId>,

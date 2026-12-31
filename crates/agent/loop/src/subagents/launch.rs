@@ -229,7 +229,7 @@ where
         Err(Some(_)) => {
             live.change(|draft| draft.apply_certain_decider(Session::record_stop));
             return settle(live, |session| RunOutcome::Cancelled {
-                incomplete_response: session.interrupted_outcome().response().to_owned(),
+                incomplete_response: session.partial_response(),
             })
             .await;
         }

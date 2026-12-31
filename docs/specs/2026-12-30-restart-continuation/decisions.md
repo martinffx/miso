@@ -252,3 +252,9 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Answer:** Going on with a Subagent's Assignment is `continue_assignment` in code. Its tests are in `agent_loop/tests/resume/subagents.rs`, not `subagents/resume_tests.rs` as in `plan.json`.
 - **Why:** The glossary keeps Resume for opening a Session. The tests use that module's fixtures.
 - **Source:** `feat/restart-continuation-subagents`, review
+
+## PR 2 follow-up pass: left as they are
+
+- **Answer:** The Session Log round-trip test holds only `Stopped`. The scan of the listed Subagents for an open one stays written out twice in `continuation.rs`. The three spawn blocks in `coordinate` stay separate. The wait for a Subagent's approval stays written out in the tests. The Session tests of a Subagent whose log holds no Mode, and of one whose root was stopped, stay.
+- **Why:** The round trip pins no spelling, and a loop test reloads a stored `NoMode`. A helper for two uses saves no lines. `TaskEnd::ended` already holds what the spawn blocks share, and no test drives a panicking Subagent, so a slip there would go unseen. The wait is one statement. No other test fails if the Mode-less Subagent stops settling Interrupted in recovery, or if a stopped root's Subagent sends its accepted message again.
+- **Source:** `feat/restart-continuation-subagents`, PR 2 follow-up pass
