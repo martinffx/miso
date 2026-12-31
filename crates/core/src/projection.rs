@@ -361,6 +361,7 @@ fn prompt_assistant_turns(
     let mut turns = Vec::new();
     let mut blocks = Vec::new();
     let mut response = String::new();
+
     let flush_text =
         |turns: &mut Vec<PromptTurn>, blocks: &mut Vec<String>, response: &mut String| {
             if !response.is_empty() {

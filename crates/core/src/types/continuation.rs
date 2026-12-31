@@ -382,7 +382,7 @@ impl Session {
             } else if !running && streaming {
                 // It may be half of what the cut-off answer meant to ask for.
                 after.items.set(index, ended.items[index].clone());
-            } else if !tool.lifecycle.is_unprepared() {
+            } else {
                 let mut reopened = tool.clone();
                 // An open executable call can always go back.
                 if let Ok(lifecycle) = tool.lifecycle.reopened() {

@@ -76,9 +76,7 @@ impl GroupGuard {
             }
         }
     }
-}
 
-impl GroupGuard {
     /// Ends the group with `kill`, for an owner that has its own way to signal it and wants to
     /// hear why it failed. After the sweep, which has signalled it, `kill` does not run.
     pub(crate) fn kill_with(self, kill: impl FnOnce() -> io::Result<()>) -> io::Result<()> {

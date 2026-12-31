@@ -99,6 +99,32 @@ async fn a_queued_message_goes_with_the_note_once_a_rerun_call_settles() {
     assert_eq!(times(&prompt, "queued-meanwhile"), 1);
 }
 
+#[tokio::test]
+async fn a_second_restart_during_a_later_answer_keeps_a_queued_message_waiting() {
+    let shell = shell_tool();
+    let restart =
+        cut_off_during_a_shell_call(tools(&[&shell]), &shell, &[("shell", "{}")], async |_| {})
+            .await;
+    let read = Arc::new(HoldTool::new("read"));
+    read.release.notify_one();
+    let (second_provider, mut calls) = provider();
+    let mut second = restart.start(second_provider, tools(&[&shell_tool(), &read]));
+    let (_, call) = next_call(&mut calls).await;
+    call.send(ProviderEvent::TextDelta("checking".into()))
+        .unwrap();
+    call_tools(&call, &[("read", "{}")]);
+    let _later_answer = next_call(&mut calls).await;
+    queue_a_message(&mut second).await;
+    let restart = Restart::of(&second).await;
+
+    let (third_provider, mut calls) = provider();
+    let _third = restart.start(third_provider, tools(&[&shell_tool()]));
+    let (prompt, _) = next_call(&mut calls).await;
+
+    assert_eq!(times(&prompt, NOTE), 1);
+    assert_eq!(times(&prompt, "queued-meanwhile"), 0);
+}
+
 #[derive(Debug, Clone, Copy)]
 enum Ending {
     Steered,
