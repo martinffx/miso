@@ -229,7 +229,7 @@ async fn an_approval_and_a_queued_message_in_a_log_without_a_mode_do_not_go_on()
     let opened = second
         .session_until(|session| statuses(session) == [ToolItemStatus::Cancelled])
         .await;
-    assert_eq!(opened.continuation(), Continuation::Stopped);
+    assert_eq!(opened.continuation(), Continuation::NoMode);
     assert!(calls.try_recv().is_err());
 
     submit(&second, "next");

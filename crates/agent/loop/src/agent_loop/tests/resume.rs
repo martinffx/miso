@@ -4,8 +4,6 @@
 
 mod interrupted;
 mod parked;
-// Beside the coordinator it covers, and here for this module's restart fixtures.
-#[path = "../../subagents/resume_tests.rs"]
 mod subagents;
 
 use super::durable_start::PromptProvider;
@@ -812,7 +810,7 @@ async fn work_whose_mode_is_gone_or_unknown_ends_interrupted_and_stays_ended() {
             last_answer(&opened),
             Some(TurnStatus::Interrupted)
         ));
-        assert_eq!(opened.continuation(), Continuation::Stopped);
+        assert_eq!(opened.continuation(), Continuation::NoMode);
         let error = opened.live().error().expect("an error is shown");
         assert!(error.to_string().contains(reported), "{error}");
         assert!(calls.try_recv().is_err());
@@ -853,7 +851,7 @@ async fn a_result_being_sent_in_plan_mode_is_sent_again_only_in_that_mode() {
     let (third_provider, mut calls) = provider();
     let mut third = restart.start(third_provider, vec![write_tool()]);
     third
-        .session_until(|session| session.continuation() == Continuation::Stopped)
+        .session_until(|session| session.continuation() == Continuation::NoMode)
         .await;
     assert!(calls.try_recv().is_err());
 }

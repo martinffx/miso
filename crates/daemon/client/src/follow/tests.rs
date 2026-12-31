@@ -15,7 +15,7 @@ use miso_core::session_log::Seq;
 use miso_core::types::event::SessionDraft;
 use miso_core::types::{
     AssignmentProvenance, DelegatedAssignment, DelegationMetadata, InterruptCause, LiveChange,
-    Session, TurnId, UserMessage,
+    RunOutcome, Session, TurnId, UserMessage,
 };
 
 /// A root Session as the Daemon writes it, and the Client following it one commit at a time.
@@ -299,6 +299,57 @@ fn a_session_with_a_queued_turn_or_an_open_reply_is_busy() {
             .unwrap();
     });
     assert!(!scene.follow.is_busy(), "everything has settled");
+}
+
+/// An idle root holding one Delegated Result of `outcome`, imported and not yet read.
+fn with_result(outcome: RunOutcome) -> SessionDraft {
+    let root = Session::default();
+    let mut child = SessionDraft::new(Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            root.id(),
+            "spawn".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "look".into(),
+            },
+            "general".into(),
+        ),
+    ));
+    child
+        .apply_decider(|s| s.settle_delegation(outcome))
+        .unwrap();
+    let mut root = SessionDraft::new(root);
+    root.apply_certain_decider(|s| s.import_child_result(child.session()));
+    root
+}
+
+#[test]
+fn a_result_waiting_for_a_call_is_not_busy_and_one_being_sent_is() {
+    let text = String::new;
+    for outcome in [
+        RunOutcome::Completed { response: text() },
+        RunOutcome::Failed {
+            error: "boom".into(),
+            incomplete_response: text(),
+        },
+        RunOutcome::Interrupted {
+            incomplete_response: text(),
+        },
+    ] {
+        let mut root = with_result(outcome.clone());
+        assert!(
+            !Scene::of(root.session().clone()).follow.is_busy(),
+            "{outcome:?}"
+        );
+        root.apply_certain_decider(|s| s.select_child_results());
+        assert!(
+            Scene::of(root.into_parts().0).follow.is_busy(),
+            "{outcome:?}"
+        );
+    }
 }
 
 /// What a Client reads of `snapshot`.

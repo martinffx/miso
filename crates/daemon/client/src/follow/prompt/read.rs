@@ -162,9 +162,11 @@ pub(super) fn settled(
                 let result = result.attribution();
                 match result.delivery {
                     ResultDeliveryState::Submitting => return false,
-                    // The loop delivers some results unasked; the others wait for a prompt.
+                    // The loop delivers some results unasked, unless it is held; the others
+                    // wait for a prompt.
                     ResultDeliveryState::Pending
                         if result.outcome.delivers_without_prompt()
+                            && !root.continuation().holds()
                             && !undelivered.contains(&turn.id()) =>
                     {
                         return false;

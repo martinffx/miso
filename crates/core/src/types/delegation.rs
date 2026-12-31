@@ -367,7 +367,8 @@ pub enum RunOutcome {
 
 impl RunOutcome {
     /// Whether a Delegated Result with this outcome wakes an idle Delegating Session. A
-    /// cancelled one goes with the next call that starts: the user ended that work.
+    /// cancelled one goes with the next call that starts: its work was ended on purpose, by the
+    /// user, the model's `stop` or a close of the root.
     pub fn delivers_without_prompt(&self) -> bool {
         !matches!(self, Self::Cancelled { .. })
     }

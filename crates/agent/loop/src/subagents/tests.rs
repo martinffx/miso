@@ -189,11 +189,11 @@ async fn validation_and_persistence_failure_release_reservation() {
     owner.shutdown().await.unwrap();
 }
 #[tokio::test]
-async fn cancel_all_drains_and_allows_new_work_with_original_attribution() {
+async fn stopping_every_child_drains_and_allows_new_work_with_original_attribution() {
     let (_dir, owner, mut events, store) = fixture(1);
     let handle = owner.handle();
     let a = handle.spawn(request(), context()).await.unwrap();
-    owner.cancel_all().await.unwrap();
+    owner.drain(ChildEnd::Stop, false).await.unwrap();
     handle.confirm(a.child_session_id, Confirmation::Imported);
     assert!(
         store
@@ -212,7 +212,11 @@ async fn cancel_all_drains_and_allows_new_work_with_original_attribution() {
     owner.shutdown().await.unwrap();
     while let Some(event) = events.recv().await {
         match event {
-            ChildEvent::Session {
+            ChildEvent::Started {
+                delegating_session_id,
+                ..
+            }
+            | ChildEvent::Session {
                 delegating_session_id,
                 ..
             }
@@ -729,8 +733,8 @@ async fn the_forwarder_sends_the_first_session_at_once_and_never_repeats_an_unch
         .await
         .expect("the child's first Session is forwarded immediately")
         .unwrap();
-    let ChildEvent::Session { session: first, .. } = first else {
-        panic!("expected the child's Session first");
+    let ChildEvent::Started { session: first, .. } = first else {
+        panic!("expected the child announced first");
     };
     assert_eq!(first.id(), receipt.child_session_id);
 

@@ -337,6 +337,8 @@ pub(super) struct Fixture {
     pub(super) tmp: Arc<tempfile::TempDir>,
     pub(super) model: MockServer,
     pub(super) registry: SessionRegistry,
+    /// A clone of the Host's providers, so a test can hold one up.
+    pub(super) providers: ProviderPool,
 }
 
 impl Fixture {
@@ -518,16 +520,17 @@ impl Fixture {
                 .mcp;
             config.permissions.mcp = mcp.rules.iter().map(|rule| (*rule).to_owned()).collect();
         }
+        // Seeded with the mocked OpenAI; any other provider resolves from `auth_path`.
+        let providers = ProviderPool::new(
+            miso_core::config::ProviderId::new("openai").unwrap(),
+            provider,
+            auth_path.clone(),
+            &config,
+        );
         let host = Host::new(HostInputs {
             config: &config,
             prompt_modes: PromptModeRegistry::built_in(),
-            // Seeded with the mocked OpenAI; any other provider resolves from `auth_path`.
-            providers: ProviderPool::new(
-                miso_core::config::ProviderId::new("openai").unwrap(),
-                provider,
-                auth_path.clone(),
-                &config,
-            ),
+            providers: providers.clone(),
             auth_path,
             config_state,
             model_names: miso_core::config::ModelNames::default(),
@@ -548,6 +551,7 @@ impl Fixture {
             tmp,
             model,
             registry,
+            providers,
         }
     }
 

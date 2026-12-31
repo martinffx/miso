@@ -1,8 +1,18 @@
 //! `attach` and the updates that follow it, through the Server over a duplex pipe.
 
 use super::*;
+use crate::factory::ActiveProvider;
+use crate::sessions::Attached;
 use miso_client::{AttachParams, Snapshot};
-use miso_core::types::{LiveChange, Session};
+use miso_core::config::{ModelId, OPENROUTER_PROVIDER, ProviderId};
+use miso_core::types::event::SessionDraft;
+use miso_core::types::{
+    AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, LiveChange,
+    Session,
+};
+use miso_provider_http::{OpenRouterProvider, Paced, SecretValue};
+use miso_session::LiveSession;
+use tokio::sync::oneshot;
 
 /// What a Client does with an update: folds it into its copy of the Session. A delta it cannot
 /// apply is skipped, as the protocol says.
@@ -343,6 +353,93 @@ async fn attaching_again_gets_a_snapshot_with_the_live_state_missed_meanwhile() 
         snapshot.live
     );
     drop(probe);
+    client.leave().await;
+    f.settle().await;
+}
+
+/// Saves, for the idle root of `probe`, a Subagent on an open Assignment that no loop works on.
+fn seed_open_child(probe: &Attached, model: ModelId) -> Uuid {
+    let root = probe.session_id();
+    let settings = CallSettings {
+        model,
+        ..CallSettings::on_openai()
+    };
+    let metadata = DelegationMetadata::new(
+        root,
+        "spawn-1".into(),
+        "general".into(),
+        None,
+        DelegatedAssignment {
+            provenance: AssignmentProvenance::DelegatingAssistant,
+            text: "Inspect".into(),
+        },
+        "Inspection".into(),
+    )
+    .with_call_settings(&settings);
+    let mut child = SessionDraft::new(Session::delegated(settings, metadata));
+    child.apply_certain_decider(|s| s.record_mode("code"));
+    let child = child.into_parts().0;
+    let id = child.id();
+    drop(LiveSession::start_child(probe.store(), child).unwrap());
+    id
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_attached_while_a_continued_subagent_is_starting_follows_it() {
+    let f = Fixture::new(instant("hi")).await;
+    let (mut first, id) = f.open(OpenStart::New).await;
+    first.submit(id, "hello").await;
+    let probe = f.probe(id).await;
+    until_session(&probe, |session| answered(session, "hi")).await;
+    let openrouter = ProviderId::new(OPENROUTER_PROVIDER).unwrap();
+    let child = seed_open_child(
+        &probe,
+        ModelId::from_legacy(openrouter.clone(), "z-ai/glm-5.3-flash"),
+    );
+    drop(probe);
+    first.hang_up().await;
+    eventually("the root closes", || f.roots().is_empty()).await;
+
+    // The Subagent's provider is held until the Client has attached.
+    let (occupied, holding) = oneshot::channel();
+    let (release, released) = oneshot::channel::<()>();
+    let (pool, url) = (f.providers.clone(), f.model.uri());
+    let held = tokio::spawn(async move {
+        pool.get_with(&openrouter, || async move {
+            occupied.send(()).unwrap();
+            released.await.unwrap();
+            Ok(ActiveProvider::OpenRouter(Paced::new(
+                OpenRouterProvider::with_url_override(
+                    SecretValue::from("sk-or"),
+                    format!("{url}/responses"),
+                )
+                .unwrap(),
+            )))
+        })
+        .await
+    });
+    holding.await.unwrap();
+    let (mut client, _) = f.open(OpenStart::Resume { id }).await;
+    client.attach_snapshot(id).await;
+    release.send(()).unwrap();
+
+    let mut lines = 0;
+    loop {
+        match client.next_update().await {
+            (from, Update::Committed { lines: more }) if from == child => lines += more.len(),
+            (
+                _,
+                Update::Live {
+                    change: LiveChange::ChildEnded { session_id, .. },
+                    ..
+                },
+            ) if session_id == child => break,
+            _ => {}
+        }
+    }
+
+    assert!(lines > 0, "the Subagent's lines come before its end");
+    held.await.unwrap().unwrap();
     client.leave().await;
     f.settle().await;
 }

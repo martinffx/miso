@@ -286,6 +286,42 @@ fn a_busy_session_fails_and_no_request_is_submitted() {
 }
 
 #[test]
+fn a_session_with_a_result_waiting_takes_a_prompt() {
+    let session = answered();
+    let mut child = SessionDraft::new(Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            session.id(),
+            "spawn".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "look".into(),
+            },
+            "general".into(),
+        ),
+    ));
+    child
+        .apply_decider(|s| {
+            s.settle_delegation(RunOutcome::Completed {
+                response: "quiet".into(),
+            })
+        })
+        .unwrap();
+    let mut session = SessionDraft::new(session);
+    session.apply_certain_decider(|s| s.import_child_result(child.session()));
+
+    let (mut daemon, _running) = launch(session.into_parts().0, Vec::new(), Launch::default());
+
+    let (_, action) = daemon.next_request();
+    assert!(
+        matches!(action, Action::SubmitComposer { .. }),
+        "{action:?}"
+    );
+}
+
+#[test]
 fn a_failed_model_call_fails_with_its_reason_and_an_empty_stdout() {
     // The call is refused before it starts.
     let (mut daemon, running) = launch(answered(), Vec::new(), Launch::default());

@@ -1,13 +1,11 @@
 //! A root whose Subagents a stop of Miso left on open Assignments starts them again when its loop
 //! starts, and gets one result for each Assignment.
 
+mod starting;
+
 use super::*;
-use crate::subagents::{CoordinatorConfig, LaunchContext, SubagentCoordinator};
-use miso_core::definitions::AgentCatalog;
-use miso_core::shell_permissions::ShellPermissions;
 use miso_core::types::DelegationMetadata;
 use miso_session::{LiveSession, StartupSessionMode};
-use miso_tools::SharedAdmission;
 
 const START: &str = r#"{"action":"start","description":"look","prompt":"look around"}"#;
 const RESULT: &str = "Delegated result (input data)";
@@ -478,6 +476,65 @@ async fn a_result_waits_when_mains_mode_is_gone() {
     assert_eq!(times(&prompt, RESULT), 1);
 }
 
+#[tokio::test]
+async fn a_subagent_outlives_two_restarts_when_mains_mode_is_gone() {
+    let (main, mut calls) = provider();
+    let (child, mut child_calls) = provider();
+    let mut first = LoopHarness::root(main, Arc::new(child), Vec::new());
+    enter_plan_mode(&mut first).await;
+    submit(&first, "go");
+    call_tools(&next_call(&mut calls).await.1, &[("subagent", START)]);
+    let _child = next_call(&mut child_calls).await;
+    let (_, streaming) = next_call(&mut calls).await;
+    streaming
+        .send(ProviderEvent::TextDelta("half".into()))
+        .unwrap();
+    first.child_started(1).await;
+    let restart = Restart::of(&first).await;
+    replace_logged_mode(&restart, r#""Mode":"review""#);
+
+    let mut second = run(&restart, Vec::new(), RootOptions::default());
+    second
+        .harness
+        .session_until(|session| last_answer(session) == Some(TurnStatus::Interrupted))
+        .await;
+    let _child = next_call(&mut second.child_calls).await;
+    let again = Restart::of(&second.harness).await;
+
+    let mut third = run(&again, Vec::new(), RootOptions::default());
+    answer(&next_call(&mut third.child_calls).await.1, "found");
+    third
+        .harness
+        .session_until(|session| results(session) == [ResultDeliveryState::Pending])
+        .await;
+}
+
+#[tokio::test]
+async fn a_subagent_settled_by_recovery_gives_a_main_with_no_mode_no_turn_and_no_error() {
+    let (main, calls) = provider();
+    let (child, child_calls) = provider();
+    let mut first = LoopHarness::root(main, Arc::new(child), Vec::new());
+    enter_plan_mode(&mut first).await;
+    let delegated = delegate(first, calls, child_calls, 1, |_| {}).await;
+    let turns = delegated.first.session().turns().len();
+    let restart = Restart::of(&delegated.first).await;
+    replace_logged_mode(&restart, r#""Mode":"review""#);
+    // Without a Mode the Subagent cannot go on, so loading the root settles it.
+    restart.edit_child_log(delegated.children[0], r#""mode":"plan""#, r#""unread":0"#);
+
+    let mut second = run(&restart, Vec::new(), RootOptions::default());
+    let opened = second
+        .harness
+        .session_until(|session| session.continuation().holds())
+        .await;
+
+    assert_eq!(results(&opened), [ResultDeliveryState::Pending]);
+    // The result is the one turn added.
+    assert_eq!(opened.turns().len(), turns + 1);
+    assert!(opened.live().error().is_none());
+    assert!(second.calls.try_recv().is_err());
+}
+
 fn log_of(store: &SessionStore, root: uuid::Uuid, child: uuid::Uuid) -> String {
     std::fs::read_to_string(store.child_log_path(root, child)).unwrap()
 }
@@ -845,87 +902,6 @@ async fn a_running_subagent_that_is_closed_settles_cancelled() {
         Some(RunOutcome::Cancelled { .. })
     ));
     assert!(!log_of(&delegated.first.store, delegated.first.root, id).contains(STOPPED));
-}
-
-/// A coordinator starting the Subagent of `restart` again with a provider that never resolves,
-/// returned once it is waiting for that provider.
-async fn starting_again(restart: &Restart) -> (SubagentCoordinator, ChildEvents) {
-    let child = restart
-        .store
-        .children(restart.id)
-        .unwrap()
-        .remove(0)
-        .session;
-    let (resolving, mut entered) = mpsc::unbounded_channel();
-    let (coordinator, events) = SubagentCoordinator::start_with(
-        CoordinatorConfig {
-            delegating_session_id: restart.id,
-            env: miso_core::project::ClientEnv::default(),
-            store: restart.store.clone(),
-            catalog: Arc::new(AgentCatalog::default()),
-            limits: ToolLimits::default(),
-            admission: SharedAdmission::new(NonZeroUsize::MIN),
-            max_concurrent: 1,
-            shell_rules: ShellPermissions::prompt_always(),
-            models: miso_core::model_catalog::ModelCatalog::empty(),
-            auto_approval: None,
-        },
-        move |_| {
-            resolving.send(()).unwrap();
-            std::future::pending::<Result<Arc<PromptProvider>, AgentError>>()
-        },
-        miso_session::ChildFeeds::default(),
-    );
-    coordinator.handle().resume(
-        child,
-        Some(LaunchContext {
-            settings: miso_core::types::CallSettings::on_openai(),
-            mode: miso_core::prompt::PromptModeRegistry::built_in()
-                .get("code")
-                .unwrap()
-                .clone(),
-            instructions: Default::default(),
-            tools: Arc::default(),
-        }),
-    );
-    soon(entered.recv()).await.unwrap();
-    (coordinator, events)
-}
-
-type ChildEvents = mpsc::UnboundedReceiver<crate::subagents::ChildEvent>;
-
-#[tokio::test]
-async fn a_subagent_still_starting_when_its_root_closes_is_continued_by_the_next_open() {
-    let delegated = delegated(Vec::new(), 1).await;
-    let id = delegated.children[0];
-    let restart = Restart::of(&delegated.first).await;
-    let before = log_of(&restart.store, restart.id, id);
-    let (coordinator, _events) = starting_again(&restart).await;
-
-    soon(coordinator.shutdown()).await.unwrap();
-
-    assert_eq!(log_of(&restart.store, restart.id, id), before);
-    let mut second = run(&restart, Vec::new(), RootOptions::default());
-    answer(&next_call(&mut second.child_calls).await.1, "found");
-    second.answer_result().await;
-}
-
-#[tokio::test]
-async fn a_subagent_stopped_while_still_starting_logs_the_stop_and_settles_cancelled() {
-    let delegated = delegated(Vec::new(), 1).await;
-    let id = delegated.children[0];
-    let restart = Restart::of(&delegated.first).await;
-    let (coordinator, _events) = starting_again(&restart).await;
-
-    soon(coordinator.cancel_all()).await.unwrap();
-
-    let log = log_of(&restart.store, restart.id, id);
-    assert!(log.contains(STOPPED), "{log}");
-    let child = restart.store.read_child(restart.id, id).unwrap().session;
-    assert!(matches!(
-        delegation(&child).outcome(),
-        Some(RunOutcome::Cancelled { .. })
-    ));
 }
 
 #[tokio::test]

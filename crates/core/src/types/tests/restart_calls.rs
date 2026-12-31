@@ -67,6 +67,6 @@ fn abandoning_covers_a_message_not_yet_ready() {
     run.step(|s| Ok::<_, ()>(s.abandon_cut_off_work()));
 
     assert_eq!(run.user_status(id), UserTurnStatus::Done);
-    assert_eq!(run.live.continuation(), Continuation::Stopped);
+    assert_eq!(run.live.continuation(), Continuation::NoMode);
     assert!(!run.wakes());
 }

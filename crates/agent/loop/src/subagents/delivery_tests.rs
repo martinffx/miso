@@ -567,7 +567,7 @@ async fn a_drain_refuses_held_messages_without_waiting_for_a_confirmation() {
     let held = message("MSG-HELD");
     assert_eq!(deliver(&rig.handle, id, held.clone()).await, Delivery::Held);
 
-    tokio::time::timeout(WAIT, rig.owner.cancel_all())
+    tokio::time::timeout(WAIT, rig.owner.drain(ChildEnd::Stop, false))
         .await
         .expect("the drain does not wait for main's confirmation")
         .unwrap();
@@ -596,7 +596,7 @@ async fn a_confirmation_during_a_drain_opens_no_assignment_and_refuses_the_held_
     rig.handle.confirm(id, Confirmation::Imported);
 
     assert_eq!(rig.settled(&held).await, Err(Rejection::ChildNotWaiting));
-    tokio::time::timeout(WAIT, rig.owner.cancel_all())
+    tokio::time::timeout(WAIT, rig.owner.drain(ChildEnd::Stop, false))
         .await
         .expect("the drain does not hang")
         .unwrap();

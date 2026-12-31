@@ -106,7 +106,7 @@ async fn a_drain_while_a_restart_waits_for_its_provider_refuses_the_message_and_
     let id = idle(&mut rig).await;
     let first = restarting(&rig, id, message("MSG-FIRST"), &mut entered).await;
 
-    tokio::time::timeout(WAIT, rig.owner.cancel_all())
+    tokio::time::timeout(WAIT, rig.owner.drain(ChildEnd::Stop, false))
         .await
         .expect("the drain does not wait for the provider")
         .unwrap();

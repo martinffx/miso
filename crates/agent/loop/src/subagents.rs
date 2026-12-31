@@ -133,6 +133,12 @@ pub(crate) enum ChildCommand {
 /// Root identity is immutable even when these messages are consumed after navigation.
 #[derive(Debug)]
 pub(crate) enum ChildEvent {
+    /// A child's Feed is registered, so a follower can join it. The root lists the child and
+    /// announces it, also when it lists this Assignment already.
+    Started {
+        delegating_session_id: Uuid,
+        session: Session,
+    },
     /// A child published a new version of its Session. The root swaps it into its live state.
     Session {
         delegating_session_id: Uuid,
@@ -206,7 +212,7 @@ enum Request {
     Context(Box<LaunchContext>),
     /// A Subagent whose Assignment a stop of Miso left open, and the context it resolves
     /// against; none when its Mode is gone.
-    Resume(Box<Session>, Option<Box<LaunchContext>>),
+    ContinueAssignment(Box<Session>, Option<Box<LaunchContext>>),
 }
 
 #[derive(Clone)]
@@ -238,10 +244,11 @@ impl SubagentHandle {
         let _ = self.tx.send(Request::Context(Box::new(context)));
     }
     /// Starts `child` again on its open Assignment.
-    pub(crate) fn resume(&self, child: Session, context: Option<LaunchContext>) {
-        let _ = self
-            .tx
-            .send(Request::Resume(Box::new(child), context.map(Box::new)));
+    pub(crate) fn continue_assignment(&self, child: Session, context: Option<LaunchContext>) {
+        let _ = self.tx.send(Request::ContinueAssignment(
+            Box::new(child),
+            context.map(Box::new),
+        ));
     }
     /// Requests cancellation immediately; capacity remains reserved until cleanup finishes.
     pub(crate) async fn stop(&self, id: Uuid) -> Result<StopStatus, AgentError> {
@@ -381,11 +388,6 @@ impl SubagentCoordinator {
             .map_err(|_| closed())?;
         rx.await.map_err(|_| closed())?
     }
-    #[cfg(test)]
-    pub(crate) async fn cancel_all(&self) -> Result<(), AgentError> {
-        self.drain(ChildEnd::Stop, false).await
-    }
-
     /// Signal the children to end before the root begins its own cleanup.
     pub(crate) fn request_end_all(&self, end: ChildEnd) -> Result<(), AgentError> {
         self.handle
@@ -707,7 +709,7 @@ async fn coordinate<P: Provider + Send + Sync + 'static>(
                 }
                 Some(Request::Context(context)) => deliveries.set_context(*context),
                 // Whatever the limit: these were running already.
-                Some(Request::Resume(child, context)) => {
+                Some(Request::ContinueAssignment(child, context)) => {
                     let Some(name) = child.delegation().map(|run| run.definition.clone()) else {
                         continue;
                     };
@@ -722,7 +724,7 @@ async fn coordinate<P: Provider + Send + Sync + 'static>(
                     let wiring = wiring.clone();
                     tasks.spawn(async move {
                         use futures::FutureExt;
-                        let ended = std::panic::AssertUnwindSafe(launch::resume(*child, settings, commands, handoff, wiring))
+                        let ended = std::panic::AssertUnwindSafe(launch::continue_assignment(*child, settings, commands, handoff, wiring))
                             .catch_unwind().await;
                         TaskEnd::ended(id, ended, &handed_back)
                     });

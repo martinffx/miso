@@ -14,8 +14,9 @@ use miso_session::LiveSession;
 use std::sync::Arc;
 
 /// The Mode a root starts in: the logged one while cut-off work or a question waits on it, else
-/// `saved`, the Saved Default. Work whose Mode no longer exists, or was never logged (v0.1.0), is
-/// ended, since another Mode may offer it tools it was not to have.
+/// `saved`, the Saved Default. When that Mode no longer exists, or was never logged (v0.1.0),
+/// main's work is ended and main is held, since another Mode may offer it tools it was not to
+/// have. Its Subagents go on.
 pub(super) fn opening_mode(
     live: &mut LiveSession,
     modes: &PromptModeRegistry,
@@ -29,15 +30,12 @@ pub(super) fn opening_mode(
         Some(logged) => format!("Mode '{logged}' no longer exists"),
         None => "An older Miso did not record this Session's Mode".to_owned(),
     };
-    // With only Subagents open, main has nothing of its own to end.
-    if !live.session().has_own_work_to_continue() {
-        return saved;
+    if live.change(|draft| draft.apply_certain_decider(Session::abandon_cut_off_work)) {
+        send_error(
+            live,
+            AgentError::Config(format!("{why}, so the work a restart cut off was ended")),
+        );
     }
-    live.change(|draft| draft.apply_certain_decider(Session::abandon_cut_off_work));
-    send_error(
-        live,
-        AgentError::Config(format!("{why}, so the work a restart cut off was ended")),
-    );
     saved
 }
 
@@ -66,10 +64,7 @@ pub(super) fn continue_subagents<P>(role: &mut LoopRole, live: &LiveSession, sta
                     state.mcp.registry(),
                 )
             });
-        // A held root, or one not in its own Mode, keeps these results for the user's message.
-        let results_wait = session.continuation().holds()
-            || session.logged_mode() != Some(state.choice.mode().id());
-        children.resume(child.clone(), context, results_wait);
+        children.continue_assignment(child.clone(), context);
     }
 }
 
