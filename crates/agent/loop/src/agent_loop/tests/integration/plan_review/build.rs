@@ -535,3 +535,5 @@ async fn a_clean_context_approval_hands_over_the_plan_and_both_settings() {
     drop(commands);
     handle.await.unwrap().unwrap();
 }
+
+mod restart;

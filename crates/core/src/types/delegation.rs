@@ -513,14 +513,24 @@ impl Session {
     /// Where the turns behind the latest Assistant Turn that no call has taken start, else the
     /// end: a Pending result, or a User Turn not yet being sent.
     pub(super) fn unseen_turns_start(&self) -> usize {
-        let after_reply = self
+        // A call takes turns past a held Approved Plan, so the search starts after the last turn
+        // one took, not only after the last reply.
+        let after_taken = self
             .turns
             .iter()
-            .rposition(|turn| turn.as_assistant().is_some())
+            .rposition(|turn| match &**turn {
+                Turn::Assistant(_) => true,
+                Turn::User(user) => matches!(
+                    user.status(),
+                    UserTurnStatus::Submitting | UserTurnStatus::Done
+                ),
+                Turn::DelegatedResult(result) => !result.delivery_is(ResultDeliveryState::Pending),
+                Turn::DelegatedMessage(_) | Turn::Summary(_) => false,
+            })
             .map_or(0, |last| last + 1);
         self.turns
             .iter()
-            .skip(after_reply)
+            .skip(after_taken)
             .position(|turn| match &**turn {
                 Turn::DelegatedResult(result) => result.delivery_is(ResultDeliveryState::Pending),
                 Turn::User(user) => match user.status() {
@@ -532,7 +542,7 @@ impl Session {
                 },
                 Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => false,
             })
-            .map_or(self.turns.len(), |found| after_reply + found)
+            .map_or(self.turns.len(), |found| after_taken + found)
     }
 
     /// How many Assistant Turns the Session holds. They are never removed or reordered, so a count

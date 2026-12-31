@@ -104,9 +104,9 @@
 
 ## T6: a plan that didn't reach the model was sent without the person
 
-- **Answer:** a plan turn that didn't reach the model waits as Recorded, whether the user cancelled the build, its first call failed or Miso stopped. Only the user's next message sends it, in the Session's Mode at that moment. This supersedes, in "T6: a cancelled build could be sent without the person", the rules that only a Cancel records a plan turn and that a crash or failed call returns it to Ready. The rest stands.
+- **Answer:** a plan turn that didn't reach the model waits as Recorded, whether the user cancelled the build, its first call failed or Miso stopped. Only the user's next message sends it, in the Session's Mode at that moment. This supersedes, in "T6: a cancelled build could be sent without the person", the rules that only a Cancel records a plan turn and that a crash or failed call returns it to Ready. The rest stands. (Superseded for a restart: see "A restart continues a cut-off build".)
 - **Why:** a resumed Session opens in the Saved Default Mode, so with Plan saved the build went out in Plan Mode with nobody asking. After a failed call, Esc on a `!` command started the build, and a message with a File Reference went after the plan instead of with it. A turn cut off after its first event also waits after a restart: continuing one was never built.
-- **Cost:** after a restart before the model's first event, the Session is idle under "Plan approved" until the user writes. usage.md says so.
+- **Cost:** after a restart before the model's first event, the Session is idle under "Plan approved" until the user writes. usage.md says so. (Superseded, with the sentence above on a turn cut off after its first event: see "A restart continues a cut-off build".)
 - **Source:** Resolver, whole-branch review round 2
 
 ## Review findings left as they are
@@ -144,8 +144,16 @@
 
 - **Fixed, a prompt from an editor was never answered:** a plan or `!` command turn that goes back to Recorded now ends the prompts Ready behind it, as one that goes back to the queue does.
 - **Reworded, "never sends it":** a `!` command, a Subagent result or a restart does not send a waiting plan on its own; a message already queued behind the build takes it along.
-- **Amended, ADR-0015:** a turn cut off after its first event is not continued, and an Approved Plan that did not reach the model waits for the user's next message.
+- **Amended, ADR-0015:** a turn cut off after its first event is not continued, and an Approved Plan that did not reach the model waits for the user's next message. (Superseded, the amendment removed: see "A restart continues a cut-off build". The rewording above still holds, except that a restart now continues a build it cut off.)
 - **Source:** Coordinator, review round 3
 - **Fixed, `<leader>1` approved:** a key that does nothing in the review restarts the wait, even one already over. Key Sequences work only in the Composer, so the leader did nothing and the `1` approved. Cost: after such a key, Ctrl+Enter included, Enter needs a one-second pause. Source: Resolver, review round 3.
 - **Tracked, older gaps:** Super, Hyper and Meta presses act as plain keys (`miso-50cz`), and a leader sequence can answer the shared prompt panel (`miso-tj8x`).
 - **Tracked, review round 4:** a prompt from an editor, Ready behind a turn that was being sent when the Daemon restarted, gets a false error before its answer (`miso-8ru3`). It was already so behind a typed turn; it now also covers plan and `!` command turns. Accepted here because the hang this round fixed is far likelier.
+
+## A restart continues a cut-off build
+
+- **Decided:** a build that a restart cut off, before or after the model's first event, continues by itself when the Session is loaded, in the Mode it ran in, by the ordinary recovery (cut-off count and GivenUp included). A build the user stopped, or whose first call failed, still waits and goes only with the user's next message, also after a later restart.
+- **Why:** Restart Continuation now does for every turn what had not been built when "a plan that didn't reach the model was sent without the person" made a cut-off build wait, and it continues in the recorded Mode, so a Saved Default of Plan no longer changes what the build is sent in.
+- **Replaces:** the restart case in that entry and in review round 3, and our amendment to ADR-0015.
+- **Also:** the reply to a later call now stands below what that call took, though a held plan turn waits above it.
+- **Source:** the user, 2026-12-31, after rebasing on Restart Continuation

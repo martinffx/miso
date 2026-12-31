@@ -429,7 +429,7 @@ async fn planning_root_with_a_running_subagent() -> Planning {
         ("probe", "{}"),
         (
             "plan",
-            r#"{"action":"start","topic":"test","markdown":"plan"}"#,
+            r#"{"action":"write","topic":"test","markdown":"plan"}"#,
         ),
         ("plan", r#"{"action":"request_approval"}"#),
     ] {

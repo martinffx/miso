@@ -285,7 +285,7 @@ async fn a_command_waiting_behind_another_is_answered_after_a_restart() {
     run(&first, "first-command");
     soon(shell.entered.notified()).await;
     shell.release.notify_one();
-    first.session_until(Session::has_recorded_user_turn).await;
+    first.session_until(Session::has_recorded_shell_call).await;
     run(&first, "second-command");
     soon(shell.entered.notified()).await;
     // The turn ends for the first command, and the call waits for the second.
