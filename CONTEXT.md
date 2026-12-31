@@ -33,7 +33,7 @@ The exclusive hold that makes one Daemon the only one for a Runtime Directory. I
 _Avoid_: Pid file, daemon lock.
 
 **Idle Grace**:
-How long the Daemon stays up with no Client connected and no root executing before it exits.
+How long the Daemon stays up with no Client connected and no root executing before it exits. It does not begin before the Daemon has taken up the cut-off work it found when it started.
 _Avoid_: Idle timeout, keep-alive.
 
 **Host**:
@@ -43,6 +43,10 @@ _Avoid_: Global state.
 **Session Registry**:
 The Daemon's table of live root Sessions, which share one Host. It joins a Client to a root by id or starts one; a root it holds stops itself once no Client is attached to it and nothing in it is executing (a call parked on an approval or a question is not executing).
 _Avoid_: Session manager, session pool.
+
+**Live Marker**:
+The Daemon's note that a root Session is live. It goes when the root closes, so one left by a stopped Daemon tells the next which Sessions may have cut-off work.
+_Avoid_: Lock, pid file, heartbeat, checkpoint.
 
 **Attached**:
 A Client's hold on one live root Session, taken by opening it and given up by dropping it or by moving to a new Session (`/clear`), which leaves any other Client on the old one. Attaching and detaching only start and stop the Session updates a Client follows; the hold stays.
@@ -77,7 +81,7 @@ The single writable instance of a Session during a run, held by the Agent loop t
 _Avoid_: Session runtime, session service.
 
 **Client Environment**:
-The environment variables captured from a Client for a Live Session, never stored.
+The environment variables of a Live Session, taken from a Client, or from the user's login shell for a root the Daemon woke with no Client. A root keeps them until it closes, and they are never stored.
 _Avoid_: Process env, ambient environment.
 
 **Project**:
