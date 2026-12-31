@@ -266,3 +266,9 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Checked by hand (macOS, temporary homes):** zsh loads direnv and mise, and bash loads mise. bash does not load direnv, which runs from `PROMPT_COMMAND`, and `-c` never runs that.
 - **Accepted limits:** In bash, a Session woken with no Client misses direnv's variables. `SSH_AUTH_SOCK` is there only if a startup file sets it. fish was not installed, so the script is untested there.
 - **Source:** `feat/restart-continuation-wake`, T12
+
+## T14: what the failure table leaves open
+
+- **Answer:** A marker with no Session Log is deleted without a warning. A log that cannot be read, or not by this build, keeps its marker, with a warning. Only a missing Workspace Root counts as "folder gone"; with the Launch Directory gone, the Session is woken in its Workspace Root, as opening it does. A root whose loop failed keeps its marker, as after a crash.
+- **Why:** A Session that never logged anything has a marker and nothing to continue. Another build may read the log.
+- **Source:** `feat/restart-continuation-wake`, T13 and T14

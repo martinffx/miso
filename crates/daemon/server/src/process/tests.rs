@@ -15,7 +15,15 @@ fn start(fixture: &Fixture, grace: Duration) -> JoinHandle<io::Result<Stop>> {
     let (dir, registry) = (fixture.tmp.path().join("run"), fixture.registry.clone());
     tokio::spawn(async move {
         let lock = InstanceLock::take(&dir)?;
-        run(&lock, &dir, grace, registry, miso_client::test_build_id()).await
+        run(
+            &lock,
+            &dir,
+            grace,
+            registry,
+            miso_client::test_build_id(),
+            ClientEnv::default(),
+        )
+        .await
     })
 }
 

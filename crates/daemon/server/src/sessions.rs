@@ -42,6 +42,7 @@ use miso_tools::ShellSandbox;
 
 mod resume;
 use resume::Markers;
+pub(crate) use resume::resume_cut_off;
 
 /// Why a root could not be opened, or Sessions could not be listed. The server maps each to its
 /// wire error.
