@@ -5,7 +5,7 @@
 mod fake_claude;
 
 use claude_agent::{Error, stop_all_claude_processes};
-use fake_claude::Fake;
+use fake_claude::{Fake, gone_within};
 use std::time::Duration;
 
 #[tokio::test]
@@ -25,14 +25,9 @@ async fn every_running_claude_gets_a_sigterm_and_no_new_one_starts() {
     assert!(matches!(fake.start().await, Err(Error::Spawn(_))));
 
     // Dropping it clears the helper it left in its group.
-    let helper: i32 = fake.record("grandchild").trim().parse().expect("pid");
+    let helper = fake.record("grandchild");
     drop(process);
-    // SAFETY: signal 0 only checks that the process exists.
-    wait_until(
-        "the helper is gone",
-        || unsafe { libc::kill(helper, 0) } != 0,
-    )
-    .await;
+    assert!(gone_within(&[helper.trim()], Duration::from_secs(10)).await);
 }
 
 async fn wait_until(what: &str, done: impl Fn() -> bool) {

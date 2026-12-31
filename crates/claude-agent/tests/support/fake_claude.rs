@@ -140,3 +140,25 @@ impl Fake {
         std::fs::read_to_string(self.records.path().join(name)).unwrap_or_default()
     }
 }
+
+/// Whether the process still runs; a zombie does not.
+pub fn alive(pid: &str) -> bool {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .expect("ps");
+    let stat = String::from_utf8_lossy(&out.stdout);
+    !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+}
+
+/// Waits (without a clock to wait on) until every pid is gone.
+pub async fn gone_within(pids: &[&str], limit: Duration) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < limit {
+        if pids.iter().all(|pid| !alive(pid)) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    false
+}
