@@ -482,6 +482,127 @@ fn log_of(store: &SessionStore, root: uuid::Uuid, child: uuid::Uuid) -> String {
     std::fs::read_to_string(store.child_log_path(root, child)).unwrap()
 }
 
+#[tokio::test]
+async fn the_users_message_to_a_subagent_lifts_the_wait_for_its_results() {
+    let (main, calls) = provider();
+    let (child, child_calls) = provider();
+    let mut first = LoopHarness::root(main, Arc::new(child), Vec::new());
+    enter_plan_mode(&mut first).await;
+    let delegated = delegate(first, calls, child_calls, 1, |_| {}).await;
+    let id = delegated.children[0];
+    let restart = Restart::of(&delegated.first).await;
+    replace_logged_mode(&restart, r#""Mode":"review""#);
+    let mut second = run(&restart, Vec::new(), RootOptions::default());
+    answer(&next_call(&mut second.child_calls).await.1, "found");
+    second
+        .harness
+        .session_until(|session| results(session) == [ResultDeliveryState::Pending])
+        .await;
+
+    send_text(&second.harness, id, "look again");
+    answer(&next_call(&mut second.child_calls).await.1, "found again");
+
+    let (prompt, _) = next_call(&mut second.calls).await;
+    assert_eq!(times(&prompt, RESULT), 2);
+}
+
+fn send_text(harness: &LoopHarness, child: uuid::Uuid, text: &str) {
+    harness.send_to(
+        child,
+        Action::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: text.into(),
+        },
+    );
+}
+
+/// A root with a Subagent that answered and whose result main has read.
+async fn idle_subagent(tools: Vec<Arc<dyn Tool>>) -> Delegated {
+    let (main, calls) = provider();
+    let (child, child_calls) = provider();
+    let first = LoopHarness::root(main, Arc::new(child), tools);
+    let mut delegated = delegate(first, calls, child_calls, 1, |call| answer(call, "first")).await;
+    answer(&next_call(&mut delegated._calls.0).await.1, "noted");
+    delegated
+        .first
+        .session_until(|session| results(session) == [ResultDeliveryState::Accepted])
+        .await;
+    delegated
+}
+
+/// Waits until Subagent `child`'s log holds `text`. The writer has no event for a child's lines.
+async fn child_logged(harness: &LoopHarness, child: uuid::Uuid, text: &str) {
+    soon(async {
+        while !log_of(&harness.store, harness.root, child).contains(text) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_command_cut_off_in_an_idle_subagent_is_reported_to_main_and_not_to_it() {
+    let shell = Arc::new(HoldTool::new("shell"));
+    let delegated = idle_subagent(tools(&[&shell])).await;
+    let id = delegated.children[0];
+    delegated.first.send_to(
+        id,
+        Action::SubmitShell {
+            submission_id: uuid::Uuid::new_v4(),
+            command: "make".into(),
+        },
+    );
+    soon(shell.entered.notified()).await;
+    child_logged(&delegated.first, id, "!make").await;
+    let restart = Restart::of(&delegated.first).await;
+
+    let mut second = run(&restart, Vec::new(), RootOptions::default());
+    let (prompt, call) = next_call(&mut second.calls).await;
+    assert_eq!(times(&prompt, RESULT), 2);
+    answer(&call, "noted");
+    second
+        .harness
+        .session_until(|session| results(session) == [ResultDeliveryState::Accepted; 2])
+        .await;
+
+    assert!(matches!(
+        delegation(&stored(&second.harness, id)).outcome(),
+        Some(RunOutcome::Interrupted { .. })
+    ));
+    assert!(second.child_calls.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_message_a_subagent_was_loading_at_a_restart_is_loaded_and_answered() {
+    let read = Arc::new(HoldTool::new("read"));
+    let delegated = idle_subagent(tools(&[&read])).await;
+    let id = delegated.children[0];
+    send_text(&delegated.first, id, "see @notes.txt");
+    soon(read.entered.notified()).await;
+    child_logged(&delegated.first, id, "see @notes.txt").await;
+    let restart = Restart::of(&delegated.first).await;
+
+    let read = Arc::new(HoldTool::new("read"));
+    let mut second = run(&restart, tools(&[&read]), RootOptions::default());
+    soon(read.entered.notified()).await;
+    read.release.notify_one();
+    let (prompt, call) = next_call(&mut second.child_calls).await;
+    assert_eq!(times(&prompt, "see @notes.txt"), 1);
+    answer(&call, "found");
+    answer(&next_call(&mut second.calls).await.1, "noted");
+    second
+        .harness
+        .session_until(|session| results(session) == [ResultDeliveryState::Accepted; 2])
+        .await;
+
+    assert_eq!(
+        delegation(&stored(&second.harness, id)).outcome(),
+        Some(&RunOutcome::Completed {
+            response: "found".into()
+        })
+    );
+}
+
 const STOPPED: &str = r#""Continuation":"Stopped""#;
 
 /// Writes Subagent `child`'s log as `first` holds it, cut after its saved stop: what a crash in

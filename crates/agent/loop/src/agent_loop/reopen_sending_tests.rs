@@ -338,19 +338,11 @@ async fn a_message_still_loading_when_the_subagent_crashed_counts_as_delivered_a
     );
     let recovered = store.read_child(root.id(), child.id()).unwrap().session;
     assert!(
-        recovered
-            .turns()
-            .iter()
-            .all(|turn| user_turn_text(turn).is_none_or(|t| !t.contains("Cargo.toml"))),
-        "the loading turn is gone from the Subagent"
+        recovered.turns().iter().any(|turn| {
+            user_turn_status(turn) == Some(UserTurnStatus::Materializing)
+                && user_turn_text(turn).is_some_and(|t| t.contains("Cargo.toml"))
+        }),
+        "the loading turn stays in the Subagent"
     );
-    assert_eq!(
-        recovered
-            .pending_restorations()
-            .iter()
-            .map(|turn| turn.items.clone())
-            .collect::<Vec<_>>(),
-        vec![vec![text.to_string()]],
-        "its text waits among the Subagent's restorations"
-    );
+    assert!(recovered.pending_restorations().is_empty());
 }

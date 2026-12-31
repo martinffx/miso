@@ -112,10 +112,9 @@ pub(super) fn recover_children_in(
             .is_some_and(|metadata| !metadata.is_settled())
         {
             let mut child = SessionDraft::new(record.session.clone());
-            // The root's own steps, in its order: a User Turn a crash left half sent or half
-            // prepared would keep every later Assignment from settling.
+            // Unlike a root's, a message still loading stays, and its next loop loads and sends it:
+            // a Subagent has no Composer to give the text back to.
             child.apply_certain_decider(Session::recover_cut_off_work);
-            child.apply_certain_decider(|s| s.recover_materializing_user_turns());
             if let Some(outcome) = child.session().recovered_outcome(draft.session()) {
                 child.apply_certain_decider(|s| s.end_assignment(outcome));
             }

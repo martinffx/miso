@@ -189,6 +189,31 @@ impl Session {
                 || self.has_submitting_child_results())
     }
 
+    /// The final answer of the Assignment, if it finished its last turn and every message is
+    /// answered.
+    pub fn assignment_answer(&self) -> Option<String> {
+        self.assignment_last_assistant_turn()
+            .filter(|turn| turn.status() == TurnStatus::Finalized)
+            .filter(|_| !self.has_unanswered_user_turn())
+            .map(AssistantTurn::final_answer)
+    }
+
+    /// Whether a loop on this Subagent has anything to do. Only a Subagent counts loading
+    /// messages: a root's return to the Composer.
+    fn has_assignment_work(&self) -> bool {
+        self.has_active_assistant_turn()
+            || self.has_work_to_send()
+            || !self.materializing_user_turn_ids().is_empty()
+    }
+
+    /// Whether, between turns, something is still to be sent.
+    fn has_work_to_send(&self) -> bool {
+        self.has_queued_message()
+            || self.is_unanswered_first_assignment()
+            || !self.unanswered_sends().is_empty()
+            || !self.untaken_commands().is_empty()
+    }
+
     /// How recovery settles this Subagent's open Assignment under `root`; `None` leaves it open,
     /// to be continued.
     pub fn recovered_outcome(&self, root: &Session) -> Option<RunOutcome> {
@@ -208,8 +233,13 @@ impl Session {
         } else if self.continuation == Continuation::GivenUp || self.logged_mode().is_none() {
             // Without a Mode it could be offered tools it was not to have.
             Some(self.interrupted_outcome())
-        } else {
+        } else if self.has_assignment_work() {
             None
+        } else {
+            Some(match self.assignment_answer() {
+                Some(response) => RunOutcome::Completed { response },
+                None => self.interrupted_outcome(),
+            })
         }
     }
 
@@ -334,10 +364,7 @@ impl Session {
             && if open {
                 !self.is_parked()
             } else {
-                self.has_queued_message()
-                    || self.is_unanswered_first_assignment()
-                    || !self.unanswered_sends().is_empty()
-                    || !self.untaken_commands().is_empty()
+                self.has_work_to_send()
             };
         // An open turn takes a result itself, and a held root keeps it for the next message.
         let answers = !held && !open;

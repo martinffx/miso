@@ -212,3 +212,10 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Answer:** A message to a Subagent lifts the root's stop as the record of it is folded, as a new User Turn does, rather than by a `lift_stop` event of its own. It lifts a given up root too, as `lift_stop` would, and also when the message then is not delivered. A parked Subagent that is closed while a `!` command runs in it stays open: the command is cancelled and logs nothing, so recovery records it Interrupted.
 - **Why:** One commit cannot leave the message on disk without the lift. The design keeps a parked Subagent open with nothing cancelled or interrupted in its log.
 - **Source:** `feat/restart-continuation-subagents`, T11
+
+## T10, T11 review: Subagents with nothing left to send, loading messages and waking main
+
+- **Answer:** Recovery settles a Subagent's open Assignment that has nothing left to send: Completed when its last answer finished and every message is answered, otherwise Interrupted, which wakes main. This covers a `!` command a restart interrupted and a turn a provider failure ended. A message still loading files stays in the Subagent, which loads and sends it; only a root's returns to the Composer. Results of continued Subagents stop waiting once the user messages any Subagent, as well as when main next calls its model.
+- **Why:** Cancelled would say the user stopped the work, and main would not react (US-5). Nobody can reach text restored in a Subagent, while main shows the message as delivered (US-2). A message to a Subagent already lifts main's hold, and main always reacts to its result (ADR-0020).
+- **Accepted limits:** A provider failure cut off before its Assignment settled is reported Interrupted, without its error text. A Client's Cancel of a Subagent whose provider is still being resolved stops it, whatever turn it names, but is answered "turn moved", as for a Subagent being restarted. A message to a Subagent after a crash in the middle of a Cancel also releases main's queued follow-up.
+- **Source:** `feat/restart-continuation-subagents`, review

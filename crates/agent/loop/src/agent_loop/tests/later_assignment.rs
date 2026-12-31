@@ -372,7 +372,7 @@ async fn a_child_runs_only_an_open_assignment() {
     });
     assert!(refused(reopened).await);
 
-    // Open with nothing left to do, as a stop of Miso can leave it: it settles without a call.
+    // Open with nothing left to do: a loop given it settles it without a call.
     let (parent, id) = answered_once(&store, "first answer").await;
     let mut reopened = LiveSession::reopen_child(store.clone(), parent, id).unwrap();
     reopened.change(|draft| draft.apply_decider(|s| s.open_assignment()).unwrap());

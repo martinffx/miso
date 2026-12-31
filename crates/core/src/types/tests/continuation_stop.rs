@@ -377,3 +377,86 @@ fn a_command_cut_off_after_a_turn_ended_is_not_sent() {
     assert!(!run.wakes());
     assert!(run.recover().is_empty());
 }
+
+fn completed(response: &str) -> RunOutcome {
+    RunOutcome::Completed {
+        response: response.into(),
+    }
+}
+
+fn interrupted() -> RunOutcome {
+    RunOutcome::Interrupted {
+        incomplete_response: String::new(),
+    }
+}
+
+/// An idle root, and a Subagent of it that answered Assignment 0.
+fn idle_root_and_answered_child() -> (Run, Run) {
+    let mut root = Run::new(Session::new());
+    root.answering();
+    root.finalize();
+    let mut child = Run::new(child_of(&root.live));
+    child.answering();
+    child.finalize();
+    (root, child)
+}
+
+fn open_next_assignment(child: &mut Run) {
+    child.step(|s| s.settle_delegation(completed("")));
+    child.step(|s| s.open_assignment());
+}
+
+#[test]
+fn a_subagent_with_nothing_left_to_send_settles_the_same_loaded_and_recovered() {
+    for case in ["command", "no message", "provider failure", "answered"] {
+        let (root, mut child) = idle_root_and_answered_child();
+        let expected = match case {
+            "command" => {
+                open_next_assignment(&mut child);
+                child.step(|s| Ok::<_, ()>(s.begin_user_shell_call("make")));
+                interrupted()
+            }
+            "no message" => {
+                open_next_assignment(&mut child);
+                interrupted()
+            }
+            "provider failure" => {
+                open_next_assignment(&mut child);
+                child.answering();
+                child.step(|s| {
+                    Ok::<_, ()>(s.interrupt_assistant_turn(InterruptCause::ProviderFailure))
+                });
+                interrupted()
+            }
+            _ => completed(""),
+        };
+
+        child.restart();
+        let loaded = child.live.recovered_outcome(&root.live);
+        assert_eq!(loaded, Some(expected.clone()), "{case}");
+        assert!(root.live.has_work_to_wake([&child.live]), "{case}");
+
+        child.recover();
+
+        assert_eq!(
+            child.live.recovered_outcome(&root.live),
+            Some(expected),
+            "{case}"
+        );
+        assert!(root.live.has_work_to_wake([&child.live]), "{case}");
+    }
+}
+
+#[test]
+fn a_subagent_loading_a_message_stays_open_loaded_and_recovered() {
+    let (root, mut child) = idle_root_and_answered_child();
+    open_next_assignment(&mut child);
+    let id = child.step(|s| s.create_pending_user_turn(UserMessage::new("see @notes.txt")));
+    child.step(|s| s.start_user_turn_materialization(id));
+
+    child.restart();
+    assert_eq!(child.live.recovered_outcome(&root.live), None);
+    child.recover();
+
+    assert_eq!(child.live.recovered_outcome(&root.live), None);
+}

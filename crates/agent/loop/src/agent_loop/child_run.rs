@@ -18,7 +18,8 @@ use miso_core::provider::trait_def::Provider;
 use miso_core::shell_permissions::{LoopRules, RememberSink, ShellPermissions};
 use miso_core::types::event::SessionDraft;
 use miso_core::types::{
-    Accumulation, InterruptCause, RunOutcome, Session, SessionKind, TurnId, TurnStatus, UserMessage,
+    Accumulation, AssistantTurn, InterruptCause, RunOutcome, Session, SessionKind, TurnId,
+    UserMessage,
 };
 use miso_session::LiveSession;
 use miso_tools::{SharedAdmission, ToolRegistry};
@@ -337,14 +338,14 @@ impl ChildRun {
     /// selects `Completed` (with its final answer, not the narration) over `Cancelled` (with the
     /// raw partial text). An earlier Assignment's answer is never returned as this one's.
     pub(super) fn settle(&self, session: &Session, failure: Option<&AgentError>) -> RunOutcome {
-        let last = session.assignment_last_assistant_turn();
-        let completed = last.is_some_and(|turn| turn.status() == TurnStatus::Finalized)
-            && !session.has_unanswered_user_turn();
-        let response = match last {
-            Some(turn) if completed => turn.final_answer(),
-            Some(turn) => turn.response_text(),
-            None => String::new(),
-        };
+        let answer = session.assignment_answer();
+        let completed = answer.is_some();
+        let response = answer.unwrap_or_else(|| {
+            session
+                .assignment_last_assistant_turn()
+                .map(AssistantTurn::response_text)
+                .unwrap_or_default()
+        });
         if let Some(error) = failure {
             RunOutcome::Failed {
                 error: error.to_string(),

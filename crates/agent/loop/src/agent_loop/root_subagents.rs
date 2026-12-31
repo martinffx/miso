@@ -86,7 +86,7 @@ pub(super) struct RootSubagents {
     binding: SharedSpawnBinding,
     signal: ChildSignal,
     /// Whether the results of Subagents started again after a restart wake nothing, until main
-    /// next calls its model.
+    /// next calls its model or the user messages a Subagent.
     results_wait: bool,
     /// The user's messages to Subagents that main has not yet answered. Boxed to keep `LoopRole`'s
     /// variants close in size.
@@ -395,6 +395,8 @@ pub(super) async fn route_command(
             children
                 .sending
                 .deliver_user_input(handle, skills, live, request_id, session_id, input);
+            // A refused message records nothing, so results go on waiting.
+            children.results_wait &= live.session().delegated_message(request_id).is_none();
         }
         return None;
     }
