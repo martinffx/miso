@@ -44,11 +44,11 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Why:** A given-up child would otherwise stay unsettled, and a `!` command during a first answer would lose the Assignment (US-5).
 - **Source:** `feat/restart-continuation`, batch 1. Carried by T10.
 
-## Accepted limit: a finished `!` command not yet sent
+## F7: a finished `!` command not yet sent
 
-- **Answer:** A `!` command that finished during main's turn waits for the next tool step or message after a restart.
-- **Why:** That it was due is held only in memory, and nothing is lost: it is recorded and sent with the next call.
-- **Source:** `feat/restart-continuation`, batch 1
+- **Answer:** A `!` command that ended main's turn at a tool step is sent again after a restart. One that finished while the turn was still open goes with the next tool step. One that finished while main was idle, and waits behind another command, waits for the next message.
+- **Why:** In the first case main's own work had stopped for it. In the last, only the reply to the command is late, and the log cannot tell it from a cancelled answer.
+- **Source:** `feat/restart-continuation`, PR 1 review round 2.
 
 ## T5: leaving Plan Mode, dismissing a plan or a reload that leaves it
 
@@ -105,3 +105,63 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Answer:** The Mode is logged with the batch that first holds the message, and a message that was only `Pending` counts as work to continue and to wake.
 - **Why:** Such a message is sent by itself after a restart, and went out in the default Mode with `write` offered. One whose files were still loading returns to the Composer, so it needs nothing.
 - **Source:** `feat/restart-continuation`, batch 2 review.
+
+## F1: a message queued before the first event of a reply
+
+- **Answer:** The reply is placed ahead of every User Turn its call did not take, as it already is for Delegated Results.
+- **Why:** Recovery read such a message as answered and never sent it again, and the model read an answer to one message as an answer to both.
+- **Source:** `feat/restart-continuation`, PR 1 review round 2.
+
+## F2: `miso -p` with no Daemon on a Session with work to continue
+
+- **Answer:** The in-process Server refuses to open it, before anything is written or started. The error names `miso --resume`.
+- **Why:** Opening it restarted the work, and the refused run's stop then ended that work for good.
+- **Source:** `feat/restart-continuation`, PR 1 review round 2.
+
+## F8: a `!` command when the log cannot be written
+
+- **Answer:** It runs. Only the model's calls wait for their start to be saved.
+- **Why:** It is never rerun, so an unsaved start cannot repeat it.
+- **Source:** `feat/restart-continuation`, PR 1 review round 2.
+
+## F9: the way out after a failed log write
+
+- **Answer:** The refused call says to close the Session in every Miso and open it again. The live error's text does not change.
+- **Why:** Clients recognise that error by its exact text.
+- **Source:** `feat/restart-continuation`, PR 1 review round 2.
+
+## F23: the Session Log still has no format marker
+
+- **Answer:** Kept. The comment names the three new variants and now reconsiders only on a change that breaks reading older logs.
+- **Why:** The branch only adds variants, and logs without them load unchanged.
+- **Source:** `feat/restart-continuation`, PR 1 review round 2.
+
+## F37: a Pending message of a stopped Session
+
+- **Answer:** Accepted limit. If it loads files, it is sent once they load.
+- **Why:** A message is Pending only between two log batches of the step that accepts it, and a new message resets the count and lifts a stop. The result is that the user's own unsent message is sent; no cancelled work comes back and no effect repeats.
+- **Source:** `feat/restart-continuation`, PR 1 review round 2.
+
+## F38: a reload that leaves Plan Mode
+
+- **Answer:** The plan turn ends before the new Mode is logged.
+- **Why:** The other order could continue a plan turn in a Mode that can write.
+- **Source:** `feat/restart-continuation`, PR 1 review round 2.
+
+## F5: how long a new Daemon waits for the old one's lock
+
+- **Answer:** The runtime grace plus one second, from one shared constant.
+- **Why:** Both were 1 s, so `/restart` could leave no Daemon running.
+- **Source:** `feat/restart-continuation`, PR 1 review round 2.
+
+## F12: what `Command::Shutdown` does
+
+- **Answer:** It ends an open turn for good and keeps unanswered messages queued. Only the in-process Server sends it.
+- **Why:** The old text said the work may continue, which is true only when the process ends without the command.
+- **Source:** `feat/restart-continuation`, PR 1 review round 2.
+
+## PR 1 review, round 1: the screening helper blocked a line in `src/main.rs`
+
+- **Answer:** The line is a test placeholder. The round was voided and run again from the start, with the screening rule in each prompt and a list of lines to leave out. The helper was not changed.
+- **Why:** The review skill stops the whole review on a block and has no exception for a false alarm. None of the left-out lines is in this PR's diff.
+- **Source:** `feat/restart-continuation`, PR 1 review round 1.
