@@ -53,7 +53,7 @@ with it, then the rest.
 | `/help` | Show available commands (`?` in an empty Composer does the same) |
 | `/clear` | Start a fresh Session |
 | `/quit` | Exit Miso |
-| `/exit` | Exit Miso and stop the daemon (daemon build; `/quit` alias otherwise) |
+| `/exit` | Exit Miso and stop the daemon (daemon build; `/quit` alias otherwise). Unfinished work [continues later](#after-a-restart-or-crash) |
 | `/restart` | Restart the daemon on this build (daemon build only) |
 | `/model` | Choose the active model, from any provider |
 | `/theme` | Choose the theme for this run |
@@ -366,6 +366,47 @@ longer open that Session. It does not migrate anything older than v4:
 `--resume` on one fails with "written by an older miso, not migrated". Those are
 not rewritten or deleted.
 
+### After a restart or crash
+
+`/restart`, `/exit`, `miso auth`, a signal to the daemon and a crash all stop it
+in the middle of whatever it is doing. The next daemon carries that work on, for
+main and Subagents, even with no terminal attached, so **it can spend tokens
+while nobody is watching**.
+
+- A reply that was being written is asked for again. The part already written may
+  be lost.
+- Finished tool results are kept. A `read` or `skill` call that was running runs
+  again. Other running calls, and `!` commands, do not: the model is told a call
+  of its own may have partly run.
+- A call that had not started goes through approval again. One from a reply that
+  was still arriving is cancelled.
+- Queued messages are sent. One still loading its files returns to the Composer.
+
+Miso does not continue:
+
+- work you cancelled;
+- a turn waiting for your approval, answer or plan review. It asks again when you
+  open the Session;
+- work cut off five times in a row without progress;
+- work cut off by Miso 0.1.0, or in a Mode that no longer exists. It ends with an
+  error when the Session opens, and you can send a new message.
+
+To stop work for good, cancel it before you stop Miso. After a crash, nothing runs
+until something starts the daemon: an open terminal does when it reconnects,
+otherwise the next `miso` you start. `miso -p` does not. A shell command running
+at the time of a crash may still be running when the work continues.
+
+A Session that the daemon picks up before any terminal opens it takes its
+environment from your login shell (`$SHELL`), run in the directory the Session was
+started from. Variables you set by hand in a terminal are missing, and bash does
+not load direnv there. The Session keeps this environment until it closes, even once
+you open it. If the shell fails or takes more than 5 seconds, the Session
+waits for you to open it and uses your terminal's environment.
+
+The line above the Composer reads `Continued after a restart` until the work makes
+progress. After the fifth cut-off it reads
+`Stopped after 5 restarts without progress.`
+
 ## One prompt from the shell
 
 Use `miso -p "prompt"` (or `--print`) to ask one question without opening the TUI.
@@ -452,8 +493,8 @@ again. If Miso loses the connection, it exits without resending the prompt.
 
 Killing `-p` outright leaves the daemon working. With no daemon, Miso uses the
 current shell's environment and runs the Session in the same process. It leaves
-no daemon behind. If you kill that process, Miso recovers the Session the next
-time you open it.
+no daemon behind. If you kill that process, no daemon picks its work up: it
+[continues](#after-a-restart-or-crash) when you next open the Session.
 
 If two processes refresh the same ChatGPT login at once, one may fail.
 This can happen when two runs start without a daemon or a daemon starts during
@@ -511,7 +552,7 @@ What works in the editor:
 - Closing a thread or the editor never stops work; only Stop does. When the editor exits,
   the daemon finishes the turn.
 - If the daemon is lost, `miso acp` reconnects once. A running prompt stays open and ends
-  when the recovered turn settles.
+  when the continued turn settles.
 
 Known limits:
 
@@ -937,12 +978,13 @@ arrived, and the root's later work appears below it.
 `subagent` with the action `stop` requests cancellation and returns at once
 (`stopping`, or `idle` when the child was not running); cleanup may still be
 running, and file changes are not undone. Cancelling the root stops all children
-and suppresses automatic continuation. Starting or switching Sessions, and exiting,
-also stops children.
+and suppresses automatic continuation. `/clear` also stops them, unless another
+terminal still has the Session open. `/quit` leaves them working.
 
-Child transcripts stay inspectable after completion or restart. Recovery marks
-unfinished children interrupted and never restarts one by itself; a message from
-you or the assistant does.
+Child transcripts stay inspectable after completion or restart. A child cut off
+by a restart or crash [continues](#after-a-restart-or-crash) its assignment. One
+that cannot be reopened ends interrupted and the root carries on. An idle child
+starts again only on a message from you or the assistant.
 
 ## File references
 
@@ -1269,8 +1311,9 @@ An Instruction File that cannot be read is skipped and logged (no banner warning
 
 ## Modes
 
-A Mode chooses the system prompt for future provider calls. The active Mode is
-runtime state and is not stored in the Session.
+A Mode chooses the system prompt for future provider calls. Resuming a Session
+uses your configured Mode, except that work
+[cut off by a restart](#after-a-restart-or-crash) continues in the Mode it ran in.
 
 - `code` (default): coding behavior.
 - `plan`: planning only. Only the `plan` tool can write a draft. Project edits and
@@ -1797,7 +1840,8 @@ shell sandbox does not approve its `.mcp.json`. The two are separate answers.
 ### Variables
 
 `${VAR}` in `command`, `args`, `env`, `url` and `headers` (names and values) is replaced from the
-environment of the Miso you launched. `${VAR:-default}` uses `default` when the variable is unset
+environment of the Miso you launched, or of your login shell for a Session
+[continued with no terminal](#after-a-restart-or-crash). `${VAR:-default}` uses `default` when the variable is unset
 or empty. A variable that is unset, with no default, fails that server and the message names the
 variable. A `${` inside a default, as in `${A:-${B}}`, is refused, and so is a `${` with no closing
 `}` or a name that is not letters, digits and `_`. A literal `${` cannot be written; put such a
