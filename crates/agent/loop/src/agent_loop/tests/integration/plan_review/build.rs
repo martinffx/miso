@@ -4,7 +4,7 @@ use crate::command::{BuildStart, Command};
 use crate::fake_providers::FakeProviders;
 use miso_core::config::{ConfigState, ModelNames, ProviderTable, ToolLimits};
 use miso_core::credentials::CredentialStatus;
-use miso_core::provider::types::{ProviderEvent, StopReason};
+use miso_core::provider::types::{ProviderError, ProviderEvent, StopReason};
 use miso_core::shell_permissions::{DefaultRules, ShellPermissions, ShellRules, Verdict};
 use miso_core::types::{LiveChange, Session, Turn, TurnStatus, UserTurnStatus};
 use miso_core::workspace_scope::WorkspaceScope;
@@ -219,8 +219,61 @@ fn user_contents(observations: &ProviderObservations, index: usize) -> Vec<Strin
         .collect()
 }
 
+/// How the build's first call ends without reaching the model.
+#[derive(Debug, Clone, Copy)]
+enum Unsent {
+    Cancel,
+    FailedCall,
+}
+
+impl Unsent {
+    fn script(self) -> StreamScript {
+        match self {
+            Self::Cancel => StreamScript::Hanging(Vec::new()),
+            Self::FailedCall => StreamScript::Finite(vec![ProviderEvent::Error(
+                ProviderError::Internal("boom".into()),
+            )]),
+        }
+    }
+
+    /// Hands `run` the plan and returns once its first call has ended this way.
+    async fn build(self, run: &Destination) {
+        run.start(false, false).await;
+        wait_for_prompt_count(&run.observations, 1).await;
+        if let Self::Cancel = self {
+            let turn_id = attached_now().turns()[0].id();
+            run.commands
+                .request(Action::Cancel { turn_id })
+                .await
+                .unwrap();
+        }
+        wait_for_published(2_000, |session| {
+            session.turns()[0]
+                .as_user()
+                .is_some_and(|user| user.status() == UserTurnStatus::Recorded)
+        })
+        .await;
+    }
+}
+
+async fn submit(run: &Destination, text: &str) {
+    run.commands
+        .request(Action::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: text.into(),
+        })
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
-async fn a_shell_call_after_a_cancelled_build_never_sends_the_plan() {
+async fn a_shell_call_never_sends_a_plan_that_did_not_reach_the_model() {
+    for how in [Unsent::Cancel, Unsent::FailedCall] {
+        a_shell_call_leaves_the_plan_waiting(how).await;
+    }
+}
+
+async fn a_shell_call_leaves_the_plan_waiting(how: Unsent) {
     let read = StreamScript::Finite(vec![
         ProviderEvent::ToolCallStarted {
             item_id: "read-item".into(),
@@ -238,15 +291,9 @@ async fn a_shell_call_after_a_cancelled_build_never_sends_the_plan() {
     let run = Destination::new(
         false,
         CredentialStatus::Available,
-        vec![StreamScript::Hanging(Vec::new()), read, done(), done()],
+        vec![how.script(), read, done(), done()],
     );
-    run.start(false, false).await;
-    wait_for_prompt_count(&run.observations, 1).await;
-    let turn_id = attached_now().turns()[0].id();
-    run.commands
-        .request(Action::Cancel { turn_id })
-        .await
-        .unwrap();
+    how.build(&run).await;
 
     run.commands
         .request(Action::SubmitShell {
@@ -271,7 +318,10 @@ async fn a_shell_call_after_a_cancelled_build_never_sends_the_plan() {
         .iter()
         .filter(|turn| matches!(&***turn, Turn::Assistant(_)))
         .count();
-    assert_eq!(assistants, 1, "the plan ended the shell answer's turn");
+    assert_eq!(
+        assistants, 1,
+        "{how:?}: the plan ended the shell answer's turn"
+    );
     assert_eq!(
         answered.turns()[0].as_user().map(|user| user.status()),
         Some(UserTurnStatus::Recorded)
@@ -293,7 +343,71 @@ async fn a_shell_call_after_a_cancelled_build_never_sends_the_plan() {
 }
 
 #[tokio::test]
-async fn a_build_stopped_with_its_first_call_opening_starts_again_on_resume() {
+async fn a_cancelled_shell_call_after_a_failed_first_call_starts_no_build() {
+    let run = Destination::new(
+        false,
+        CredentialStatus::Available,
+        vec![Unsent::FailedCall.script(), done()],
+    );
+    Unsent::FailedCall.build(&run).await;
+
+    run.commands
+        .request(Action::SubmitShell {
+            submission_id: Uuid::new_v4(),
+            command: "sleep 30".into(),
+        })
+        .await
+        .unwrap();
+    let running = wait_for_published(2_000, |session| {
+        session.turns().last().is_some_and(|turn| {
+            turn.as_user()
+                .is_some_and(|user| user.status() == UserTurnStatus::Materializing)
+        })
+    })
+    .await;
+    let turn_id = running.turns().last().unwrap().id();
+    run.commands
+        .request(Action::Cancel { turn_id })
+        .await
+        .unwrap();
+
+    submit(&run, "carry on").await;
+    wait_for_prompt_count(&run.observations, 2).await;
+    assert_eq!(
+        user_contents(&run.observations, 1),
+        [plan().instruction().as_str(), "carry on"]
+    );
+    run.stop().await;
+}
+
+#[tokio::test]
+async fn a_message_with_a_file_reference_takes_the_waiting_plan_with_it() {
+    let run = Destination::new(
+        false,
+        CredentialStatus::Available,
+        vec![Unsent::FailedCall.script(), done()],
+    );
+    Unsent::FailedCall.build(&run).await;
+
+    submit(&run, "read @miso.toml").await;
+    wait_for_prompt_count(&run.observations, 2).await;
+    wait_for_published(2_000, |session| {
+        session.turns().last().is_some_and(|turn| {
+            matches!(&**turn, Turn::Assistant(turn) if turn.status() == TurnStatus::Finalized)
+        })
+    })
+    .await;
+
+    assert_eq!(run.observations.prompts.lock().unwrap().len(), 2);
+    assert_eq!(
+        user_contents(&run.observations, 1),
+        [plan().instruction().as_str(), "read @miso.toml"]
+    );
+    run.stop().await;
+}
+
+#[tokio::test]
+async fn a_build_stopped_with_its_first_call_opening_waits_for_the_next_message_on_resume() {
     let run = Destination::new(
         false,
         CredentialStatus::Available,
@@ -317,10 +431,18 @@ async fn a_build_stopped_with_its_first_call_opening_starts_again_on_resume() {
         StartupSessionMode::Resume(id),
         vec![done()],
     );
+    resumed
+        .commands
+        .request(Action::SubmitComposer {
+            submission_id: Uuid::new_v4(),
+            text: "carry on".into(),
+        })
+        .await
+        .unwrap();
     wait_for_prompt_count(&resumed.observations, 1).await;
     assert_eq!(
         user_contents(&resumed.observations, 0),
-        [plan().instruction()]
+        [plan().instruction().as_str(), "carry on"]
     );
     resumed.shutdown().await;
 }

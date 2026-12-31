@@ -93,12 +93,12 @@ fn a_cancel_records_an_unsent_plan_turn_instead_of_restoring_it() {
 }
 
 #[test]
-fn recovery_leaves_a_plan_turn_caught_being_sent_ready_and_records_one_still_loading() {
+fn recovery_records_a_plan_turn_a_crash_left_unsent() {
     let (mut session, turn) = session_with_plan_turn(UserTurnStatus::Submitting);
     apply_certain_decider(&mut session, Session::recover_submitting_user_turns);
     assert_eq!(
         session.user_turn(turn).unwrap().status(),
-        UserTurnStatus::Ready
+        UserTurnStatus::Recorded
     );
 
     let (mut session, turn) = session_with_plan_turn(UserTurnStatus::Materializing);
@@ -111,32 +111,37 @@ fn recovery_leaves_a_plan_turn_caught_being_sent_ready_and_records_one_still_loa
 }
 
 #[test]
-fn a_failed_call_leaves_a_plan_turn_ready_for_the_next_one() {
-    let (mut session, turn) = session_with_plan_turn(UserTurnStatus::Submitting);
-    apply_decider(&mut session, |s| {
-        s.revert_all_submitting_user_turns_to_ready()
-    })
-    .unwrap();
-    assert_eq!(
-        session.user_turn(turn).unwrap().status(),
-        UserTurnStatus::Ready
-    );
-}
+fn an_unsent_plan_turn_goes_only_with_a_ready_one() {
+    type Unsend = fn(&mut Session);
+    let ways: [(&str, Unsend); 3] = [
+        ("cancel", |session| {
+            apply_certain_decider(session, Session::restore_unsent_user_turns);
+        }),
+        ("failed call", |session| {
+            apply_decider(session, |s| s.revert_all_submitting_user_turns_to_ready()).unwrap();
+        }),
+        ("crash", |session| {
+            apply_certain_decider(session, Session::recover_submitting_user_turns);
+        }),
+    ];
+    for (way, unsend) in ways {
+        let (mut session, turn) = session_with_plan_turn(UserTurnStatus::Submitting);
+        unsend(&mut session);
+        assert!(!session.has_recorded_shell_call(), "{way}: it ends no turn");
+        apply_certain_decider(&mut session, Session::select_ready_user_turns);
+        assert!(session.submitting_user_turn_ids().is_empty(), "{way}");
 
-#[test]
-fn a_cancelled_plan_turn_goes_only_with_a_ready_one() {
-    let (mut session, turn) = session_with_plan_turn(UserTurnStatus::Submitting);
-    apply_certain_decider(&mut session, Session::restore_unsent_user_turns);
-    assert!(!session.has_recorded_user_turn(), "it ends no turn");
-    apply_certain_decider(&mut session, Session::select_ready_user_turns);
-    assert!(session.submitting_user_turn_ids().is_empty());
+        let follow_up = apply_decider(&mut session, |s| {
+            s.create_pending_user_turn(UserMessage::new("carry on"))
+        })
+        .unwrap();
+        apply_decider(&mut session, |s| s.mark_user_turn_ready(follow_up)).unwrap();
+        apply_certain_decider(&mut session, Session::select_ready_user_turns);
 
-    let follow_up = apply_decider(&mut session, |s| {
-        s.create_pending_user_turn(UserMessage::new("carry on"))
-    })
-    .unwrap();
-    apply_decider(&mut session, |s| s.mark_user_turn_ready(follow_up)).unwrap();
-    apply_certain_decider(&mut session, Session::select_ready_user_turns);
-
-    assert_eq!(session.submitting_user_turn_ids(), [turn, follow_up]);
+        assert_eq!(
+            session.submitting_user_turn_ids(),
+            [turn, follow_up],
+            "{way}"
+        );
+    }
 }

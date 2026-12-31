@@ -221,7 +221,7 @@ pub enum UserTurnStatus {
     Pending,
     Materializing,
     Ready,
-    /// A settled User Shell Call turn, or an approved plan's turn whose build the user cancelled:
+    /// A settled User Shell Call turn, or an approved plan's turn that did not reach the model:
     /// prepared like Ready, but it starts no Provider call of its own.
     Recorded,
     Submitting,
@@ -434,7 +434,7 @@ impl Session {
         if self.has_submitting_user_turn() {
             return Decided::new(Vec::new(), Vec::new());
         }
-        // A plan the user cancelled goes only with their next message.
+        // A plan that did not reach the model goes only with the user's next message.
         let takes_ready = self.has_ready_user_turn();
         let ready: Vec<&UserTurn> = self
             .turns

@@ -165,7 +165,7 @@ fn selection_takes_ready_and_recorded_turns_in_session_order() {
     let (last, _) = begin(&mut session, "pwd");
     settle(&mut session, last, completed("b"));
 
-    assert!(session.has_recorded_user_turn());
+    assert!(session.has_recorded_shell_call());
     assert_eq!(
         apply_certain_decider(&mut session, |s| s.select_ready_user_turns()),
         vec![first, ready, last]
@@ -177,10 +177,10 @@ fn selection_takes_ready_and_recorded_turns_in_session_order() {
 fn a_lone_recorded_turn_is_not_ready() {
     let mut session = Session::default();
     let (id, _) = begin(&mut session, "ls");
-    assert!(!session.has_recorded_user_turn());
+    assert!(!session.has_recorded_shell_call());
     settle(&mut session, id, completed("a"));
 
-    assert!(session.has_recorded_user_turn());
+    assert!(session.has_recorded_shell_call());
     assert!(!session.has_ready_user_turn());
 }
 

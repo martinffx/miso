@@ -88,7 +88,7 @@ fn apply_materialization_outcome(
 /// Whether a restart or a materialization has a turn to start on, or a Delegated Result that ended
 /// a turn is waiting for its call. A Recorded turn is not one: a User Shell Call starts a call
 /// only when it just ran to its end and opened the latch, so a recovered one waits for the next
-/// prompt, as a cancelled Approved Plan does.
+/// prompt, as an Approved Plan that did not reach the model does.
 fn has_user_turn_start(session: &Session) -> bool {
     session.has_fresh_child_assignment()
         || session.has_ready_user_turn()
@@ -99,12 +99,12 @@ fn has_user_turn_start(session: &Session) -> bool {
 /// Whether a provider call has something to run on: a fresh assignment, a queued User Turn
 /// (Ready, or a Recorded User Shell Call) or child result with no turn open, or a continuation
 /// ready. A Recorded turn starts a call only when the start latch was opened for it, which a User
-/// Shell Call that ran to its end does; a restart reads Ready turns only. A cancelled Approved
-/// Plan is Recorded and never counts: it rides along with a Ready turn.
+/// Shell Call that ran to its end does; a restart reads Ready turns only. An Approved Plan that
+/// did not reach the model is Recorded and never counts: it rides along with a Ready turn.
 fn can_start_provider_call(session: &Session) -> bool {
     session.has_fresh_child_assignment()
         || ((session.has_ready_user_turn()
-            || session.has_recorded_user_turn()
+            || session.has_recorded_shell_call()
             || session.has_submitting_user_turn()
             || session.has_pending_child_results()
             || session.has_submitting_child_results())
@@ -180,7 +180,7 @@ impl Work {
     /// whose User Shell Call ran to its end while the turn was active.
     fn after_interrupt(&mut self, session: &Session) {
         self.start_latch = session.has_ready_user_turn()
-            || (self.shell_answer_due && session.has_recorded_user_turn());
+            || (self.shell_answer_due && session.has_recorded_shell_call());
         self.shell_answer_due = false;
     }
 
@@ -449,7 +449,7 @@ impl Work {
                     })?;
                     self.resync(live.session());
                     // A command that ended while this turn held the next call is answered now.
-                    self.open_if(self.shell_answer_due && live.session().has_recorded_user_turn());
+                    self.open_if(self.shell_answer_due && live.session().has_recorded_shell_call());
                     Ok(())
                 }
                 None | Some(SchedulerEvent::Prepared { .. } | SchedulerEvent::Progress { .. }) => {

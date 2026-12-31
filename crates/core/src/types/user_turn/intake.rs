@@ -165,9 +165,9 @@ impl Session {
         })
     }
 
-    /// Whether a Recorded User Shell Call waits for a call to take it. A cancelled Approved Plan
-    /// is Recorded too and does not count: it starts no call and ends no Assistant Turn.
-    pub fn has_recorded_user_turn(&self) -> bool {
+    /// Whether a Recorded User Shell Call waits for a call to take it. An Approved Plan can be
+    /// Recorded too: it starts no call and ends no Assistant Turn.
+    pub fn has_recorded_shell_call(&self) -> bool {
         self.turns.iter().any(|turn| {
             turn.as_user().is_some_and(|user| {
                 user.status() == UserTurnStatus::Recorded && !user.holds_approved_plan()

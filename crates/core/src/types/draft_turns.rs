@@ -42,7 +42,7 @@ impl SessionDraft {
     }
 
     /// The one rule for what follows a settled call, read from Session state alone: a queued User
-    /// Turn (Ready or Recorded) or a Pending Delegated Result interrupts the turn once no call is
+    /// Turn (Ready, or Recorded with a User Shell Call) or a Pending Delegated Result interrupts the turn once no call is
     /// open, otherwise the turn continues when its continuation is ready. Every settle path (a
     /// scheduler result, a decision, an answer, the end of a response) goes through here. The turn
     /// ends for `cause`: steering, unless a stop or failure is draining the calls.
@@ -58,7 +58,7 @@ impl SessionDraft {
         let result_steers = cause == InterruptCause::Steering
             && session.awaiting_assistant_turn().is_some()
             && session.has_pending_child_results();
-        if session.has_ready_user_turn() || session.has_recorded_user_turn() || result_steers {
+        if session.has_ready_user_turn() || session.has_recorded_shell_call() || result_steers {
             self.interrupt_assistant_turn(cause);
             if result_steers {
                 self.apply_certain_decider(Session::select_child_results);
