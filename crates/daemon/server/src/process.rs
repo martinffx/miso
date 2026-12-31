@@ -24,7 +24,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use super::host::{Host, HostInputs};
 use super::server::Server;
-use super::sessions::{Serving, SessionRegistry, resume_cut_off};
+use super::sessions::{Serving, SessionRegistry, wake_cut_off};
 use crate::factory::ProviderPool;
 use miso_core::config::{Config, ConfigState, ModelNames};
 use miso_core::fs_private::{
@@ -233,7 +233,7 @@ pub(crate) async fn run(
     let mut terminate = signal(SignalKind::terminate())?;
     let mut hangup = signal(SignalKind::hangup())?;
     // With the handlers in place, so that a signal stops what this starts.
-    let resume_pass = tokio::spawn(resume_cut_off(registry.clone(), own_env));
+    let wake_pass = tokio::spawn(wake_cut_off(registry.clone(), own_env));
     // Idleness only starts or ends at an accept, a hang-up or a root closing, and a root closes
     // with no event the Daemon can wait on, so the Daemon looks at a few times per grace.
     let mut poll =
@@ -262,7 +262,7 @@ pub(crate) async fn run(
             _ = terminate.recv() => return Ok(stopped_by(libc::SIGTERM, connections)),
             _ = hangup.recv() => return Ok(stopped_by(libc::SIGHUP, connections)),
         }
-        if resume_pass.is_finished() && connections.is_empty() && registry.live_roots().is_empty() {
+        if wake_pass.is_finished() && connections.is_empty() && registry.live_roots().is_empty() {
             if idle_since.get_or_insert_with(Instant::now).elapsed() >= grace {
                 break;
             }

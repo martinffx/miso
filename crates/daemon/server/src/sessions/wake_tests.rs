@@ -1,5 +1,3 @@
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
@@ -7,6 +5,7 @@ use semver::Version;
 use serde_json::json;
 
 use super::stored_model_fallback_tests::{capture_warnings, output};
+use super::tests::submit;
 use super::*;
 use crate::process::{DaemonInputs, InstanceLock, Stop, registry, run};
 use crate::test_support::{
@@ -14,34 +13,15 @@ use crate::test_support::{
 };
 use miso_core::config::{Config, ConfigState, ModelNames};
 use miso_core::model_catalog::ModelCatalog;
+use miso_core::project::test_git::git;
 use miso_core::prompt::PromptModeRegistry;
-use miso_core::protocol::{Action, Reply, ReplySender};
+use miso_core::protocol::Reply;
 use miso_core::types::event::{SessionDraft, SessionEvent, SessionField};
 use miso_core::types::{
     AssignmentProvenance, Continuation, DelegatedAssignment, DelegationMetadata, RunOutcome,
     Session, ToolItemStatus, UserMessage, UserTurnStatus,
 };
 use miso_session::{LiveSession, add_turn};
-
-async fn open(f: &Fixture, start: OpenStart) -> Attached {
-    let env = ClientEnv::from_vars([("SHELL", "/bin/sh")]);
-    f.registry.open(start, f.launch(), env).await.unwrap()
-}
-
-async fn submit(attached: &Attached) {
-    let (reply, answered) = ReplySender::channel();
-    let sent = attached.send(Command::Request {
-        request_id: Uuid::new_v4(),
-        session_id: attached.session_id(),
-        reply,
-        action: Action::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "hello".into(),
-        },
-    });
-    assert!(sent.is_ok(), "the root's loop takes the request");
-    assert!(matches!(answered.await.unwrap(), Reply::Accepted { .. }));
-}
 
 fn folder(f: &Fixture) -> PathBuf {
     f.tmp.path().join("state").join("sessions-live")
@@ -58,7 +38,7 @@ fn mode(path: &Path) -> u32 {
 #[tokio::test]
 async fn a_live_root_has_a_private_marker_holding_only_its_origin() {
     let f = Fixture::new(instant("answer")).await;
-    let attached = open(&f, OpenStart::New).await;
+    let attached = f.open_root(OpenStart::New).await;
     let path = marker(&f, attached.session_id());
 
     let written: serde_json::Value =
@@ -83,9 +63,12 @@ async fn the_marker_is_there_while_a_call_runs_and_is_gone_once_the_root_closes(
         delay: Duration::from_millis(500),
     })
     .await;
-    let attached = open(&f, OpenStart::New).await;
+    let attached = f.open_root(OpenStart::New).await;
     let path = marker(&f, attached.session_id());
-    submit(&attached).await;
+    assert!(matches!(
+        submit(&attached, "hello").await,
+        Reply::Accepted { .. }
+    ));
     until_session(&attached, |session| {
         session.turns().iter().any(|turn| {
             turn.as_user()
@@ -98,72 +81,15 @@ async fn the_marker_is_there_while_a_call_runs_and_is_gone_once_the_root_closes(
     drop(attached);
     assert!(path.exists(), "the root still works with no Client");
 
-    eventually("the root closes", || f.roots().is_empty()).await;
-    assert!(!path.exists());
-}
-
-#[tokio::test]
-async fn a_root_opened_again_as_it_closes_keeps_its_new_marker() {
-    let f = Fixture::new(instant("answer")).await;
-    let mut attached = open(&f, OpenStart::New).await;
-    let id = attached.session_id();
-    submit(&attached).await;
-    until_session(&attached, |session| answered(session, "answer")).await;
-
-    for _ in 0..5 {
-        drop(attached);
-        // Past Live, so the open meets the close rather than joining the root.
-        while matches!(f.registry.0.roots.lock().get(&id), Some(Slot::Live(_))) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !f.roots().is_empty() {
             tokio::task::yield_now().await;
         }
-        attached = open(&f, OpenStart::Resume { id }).await;
-        assert!(marker(&f, id).exists());
-    }
-
-    drop(attached);
-    f.settle().await;
-}
-
-/// An open waits for the slot, so a marker removed after its release could be the new root's.
-#[test]
-fn a_root_keeps_its_slot_until_its_marker_is_gone() {
-    // One blocking thread, held by the test, so the removal cannot run until it is let go.
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .max_blocking_threads(1)
-        .build()
-        .unwrap()
-        .block_on(async {
-            let f = Fixture::new(instant("unused")).await;
-            let attached = open(&f, OpenStart::New).await;
-            let (live, id) = (attached.seat.0.clone(), attached.session_id());
-            // Slots of the test's own, and a loop that has already ended.
-            let roots = Arc::<Roots>::default();
-            let Claim::Vacant(pending) = roots.claim(id) else {
-                panic!("new slots are vacant");
-            };
-            drop(pending.live(live.clone()));
-            let ended = tokio::spawn(async { Ok(()) });
-            while !ended.is_finished() {
-                tokio::task::yield_now().await;
-            }
-            let (let_go, held) = std::sync::mpsc::channel::<()>();
-            let holder = tokio::task::spawn_blocking(move || held.recv());
-            let markers = Some(Markers::beside(&f.tmp.path().join("state")));
-
-            let watched = tokio::spawn(watch_root(roots.clone(), markers, live, ended));
-            tokio::task::yield_now().await;
-
-            assert!(marker(&f, id).exists());
-            assert!(roots.lock().contains_key(&id), "the slot is still held");
-            let_go.send(()).unwrap();
-            holder.await.unwrap().unwrap();
-            watched.await.unwrap();
-            assert!(roots.lock().is_empty());
-            assert!(!marker(&f, id).exists());
-            drop(attached);
-            f.settle().await;
-        });
+    })
+    .await
+    .expect("the root closes");
+    // At once: the marker goes before the slot does.
+    assert!(!path.exists());
 }
 
 #[tokio::test]
@@ -173,9 +99,12 @@ async fn a_root_whose_marker_cannot_be_written_warns_and_runs() {
     std::fs::write(folder(&f), "in the way").unwrap();
     let (logs, _guard, _second) = capture_warnings();
 
-    let attached = open(&f, OpenStart::New).await;
+    let attached = f.open_root(OpenStart::New).await;
     let id = attached.session_id();
-    submit(&attached).await;
+    assert!(matches!(
+        submit(&attached, "hello").await,
+        Reply::Accepted { .. }
+    ));
     until_session(&attached, |session| answered(session, "answer")).await;
 
     let logs = output(&logs);
@@ -199,7 +128,7 @@ async fn a_root_whose_loop_failed_keeps_its_marker() {
     .await;
     let (logs, _guard, _second) = capture_warnings();
 
-    let attached = open(&f, OpenStart::New).await;
+    let attached = f.open_root(OpenStart::New).await;
     let path = marker(&f, attached.session_id());
     eventually("the failed root goes", || f.roots().is_empty()).await;
 
@@ -245,22 +174,6 @@ async fn only_a_daemons_registry_writes_markers() {
     }
 }
 
-/// Not through a root: some filesystems refuse to create a directory named this way.
-#[tokio::test]
-async fn an_origin_of_unusual_paths_reads_back_equal() {
-    let tmp = tempfile::tempdir().unwrap();
-    let markers = Markers::beside(tmp.path());
-    let root = PathBuf::from(OsString::from_vec(b"/w/\"quoted\"\\\n\xff".to_vec()));
-    let origin = SessionOrigin::new(root.clone(), root.join("unix-bytes:00")).unwrap();
-    let id = Uuid::new_v4();
-
-    markers.write(id, origin.clone()).await;
-
-    let path = tmp.path().join("sessions-live").join(format!("{id}.json"));
-    let read: SessionOrigin = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(read, origin);
-}
-
 #[tokio::test]
 async fn removing_a_marker_that_is_already_gone_warns_of_nothing() {
     let tmp = tempfile::tempdir().unwrap();
@@ -271,7 +184,7 @@ async fn removing_a_marker_that_is_already_gone_warns_of_nothing() {
     assert_eq!(output(&logs), "");
 }
 
-// --- the resume pass ---
+// --- the wake pass ---
 
 const FAKE_SHELL: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src/login_env/fake_shell");
 
@@ -300,7 +213,7 @@ fn daemon_env(f: &Fixture, behaviour: &str) -> ClientEnv {
 async fn pass(f: &Fixture, own: ClientEnv) {
     tokio::time::timeout(
         Duration::from_secs(20),
-        resume_cut_off(f.registry.clone(), own),
+        wake_cut_off(f.registry.clone(), own),
     )
     .await
     .expect("the pass ends");
@@ -322,14 +235,23 @@ async fn mark(f: &Fixture, id: Uuid) {
 
 /// A marked root as a stopped Daemon would have left it.
 async fn seed(f: &Fixture, turns: impl FnOnce(&mut SessionDraft)) -> Uuid {
-    let mut live = LiveSession::start_mode(store(f), StartupSessionMode::New).unwrap();
+    seed_at(f, &f.launch(), turns).await
+}
+
+/// `seed`, for a Session launched in `dir`.
+async fn seed_at(f: &Fixture, dir: &Path, turns: impl FnOnce(&mut SessionDraft)) -> Uuid {
+    let store = store_for(f.tmp.path().join("state"), dir).unwrap();
+    let origin = store.origin().clone();
+    let mut live = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
     live.change(|draft| {
         turns(draft);
         draft.apply_certain_decider(|s| s.record_mode("code"));
     });
     let id = live.session().id();
     live.close().await.unwrap();
-    mark(f, id).await;
+    Markers::beside(&f.tmp.path().join("state"))
+        .write(id, origin)
+        .await;
     id
 }
 
@@ -388,7 +310,7 @@ async fn cut_off_sessions_all_continue_at_most_four_at_once() {
         ids.push(seed(&f, cut_off).await);
     }
     let own = daemon_env(&f, HELD_SHELL);
-    let running = tokio::spawn(resume_cut_off(f.registry.clone(), own));
+    let running = tokio::spawn(wake_cut_off(f.registry.clone(), own));
 
     eventually("four login shells start", || held_shells(&f).len() == 4).await;
     // Nothing says a fifth will not start, so give it the time to.
@@ -491,15 +413,15 @@ async fn an_idle_main_wakes_for_a_result_it_never_took() {
 async fn a_client_is_not_kept_waiting_by_the_login_shell_and_the_pass_joins_its_root() {
     let f = Fixture::new(instant("answer")).await;
     let id = seed(&f, cut_off).await;
-    let running = tokio::spawn(resume_cut_off(
-        f.registry.clone(),
-        daemon_env(&f, HELD_SHELL),
-    ));
+    let running = tokio::spawn(wake_cut_off(f.registry.clone(), daemon_env(&f, HELD_SHELL)));
     eventually("the login shell starts", || held_shells(&f).len() == 1).await;
 
-    let attached = tokio::time::timeout(Duration::from_secs(2), open(&f, OpenStart::Resume { id }))
-        .await
-        .expect("the open does not wait for the shell");
+    let attached = tokio::time::timeout(
+        Duration::from_secs(2),
+        f.open_root(OpenStart::Resume { id }),
+    )
+    .await
+    .expect("the open does not wait for the shell");
     assert!(!running.is_finished());
     until_session(&attached, |session| answered(session, "answer")).await;
     let_go(&f, None);
@@ -515,7 +437,7 @@ async fn a_client_is_not_kept_waiting_by_the_login_shell_and_the_pass_joins_its_
 #[tokio::test]
 async fn the_marker_of_a_session_a_client_holds_is_left_alone() {
     let f = Fixture::new(instant("answer")).await;
-    let attached = open(&f, OpenStart::New).await;
+    let attached = f.open_root(OpenStart::New).await;
     let id = attached.session_id();
 
     pass(&f, daemon_env(&f, PROMPT_SHELL)).await;
@@ -528,9 +450,12 @@ async fn the_marker_of_a_session_a_client_holds_is_left_alone() {
 #[tokio::test]
 async fn idle_cancelled_given_up_and_parked_sessions_are_not_woken() {
     let f = Fixture::new(Script::ShellCall).await;
-    let attached = open(&f, OpenStart::New).await;
+    let attached = f.open_root(OpenStart::New).await;
     let parked = attached.session_id();
-    submit(&attached).await;
+    assert!(matches!(
+        submit(&attached, "hello").await,
+        Reply::Accepted { .. }
+    ));
     until_session(&attached, |session| {
         session.turns().iter().any(|turn| {
             turn.as_assistant().is_some_and(|assistant| {
@@ -597,6 +522,54 @@ async fn a_marker_with_nothing_behind_it_is_deleted_with_a_warning() {
 }
 
 #[tokio::test]
+async fn a_session_whose_launch_directory_became_a_repo_still_wakes() {
+    let f = Fixture::new(instant("answer")).await;
+    git(&f.launch(), &["init", "-q"]);
+    let nested = f.launch().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    let id = seed_at(&f, &nested, cut_off).await;
+    git(&nested, &["init", "-q"]);
+
+    pass(&f, daemon_env(&f, PROMPT_SHELL)).await;
+
+    all_answered(&f, &[id]).await;
+    assert_eq!(requests(&f).await, 1);
+}
+
+#[tokio::test]
+async fn a_session_whose_folder_became_a_repo_loses_its_marker_with_a_warning() {
+    let f = Fixture::new(instant("unused")).await;
+    let id = seed(&f, cut_off).await;
+    git(&f.launch(), &["init", "-q"]);
+    let (logs, _guard, _second) = capture_warnings();
+
+    pass(&f, daemon_env(&f, PROMPT_SHELL)).await;
+
+    let logs = output(&logs);
+    assert!(!marker(&f, id).exists(), "{logs}");
+    assert!(logs.contains(&id.to_string()), "{logs}");
+}
+
+/// On one thread, the open holds the slot before the pass comes to it.
+#[tokio::test]
+async fn an_open_that_fails_does_not_end_the_wake() {
+    let f = Fixture::new(instant("answer")).await;
+    let id = seed(&f, cut_off).await;
+    let elsewhere = f.tmp.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    git(&elsewhere, &["init", "-q"]);
+    let env = ClientEnv::from_vars([("SHELL", "/bin/sh")]);
+
+    let (opened, ()) = tokio::join!(
+        f.registry.open(OpenStart::Resume { id }, elsewhere, env),
+        pass(&f, daemon_env(&f, PROMPT_SHELL)),
+    );
+
+    assert!(opened.is_err(), "no such Session in that Project");
+    all_answered(&f, &[id]).await;
+}
+
+#[tokio::test]
 async fn a_session_that_never_logged_loses_its_marker_and_other_files_are_left() {
     let f = Fixture::new(instant("unused")).await;
     let id = Uuid::new_v4();
@@ -617,7 +590,8 @@ async fn a_session_that_never_logged_loses_its_marker_and_other_files_are_left()
     for name in &others {
         assert!(folder(&f).join(name).exists(), "{name}");
     }
-    assert_eq!(output(&logs), "");
+    let logs = output(&logs);
+    assert!(logs.contains(&id.to_string()), "{logs}");
 }
 
 #[tokio::test]

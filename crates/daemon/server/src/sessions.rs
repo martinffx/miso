@@ -40,9 +40,9 @@ use miso_session::{SessionStore, SessionStoreError};
 use miso_session::{Startup, StartupError, resolve_startup};
 use miso_tools::ShellSandbox;
 
-mod resume;
-use resume::Markers;
-pub(crate) use resume::resume_cut_off;
+mod wake;
+use wake::Markers;
+pub(crate) use wake::wake_cut_off;
 
 /// Why a root could not be opened, or Sessions could not be listed. The server maps each to its
 /// wire error.
@@ -843,9 +843,9 @@ fn joined<T>(result: Result<T, tokio::task::JoinError>) -> Result<T, OpenError> 
 #[cfg(test)]
 mod reload_tests;
 #[cfg(test)]
-mod resume_tests;
-#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wake_tests;
 
 #[cfg(test)]
 mod stored_model_fallback_tests {
