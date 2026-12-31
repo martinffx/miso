@@ -17,7 +17,7 @@ impl Fixture {
         self.registry.open(start, self.launch(), env).await
     }
 
-    async fn open_root(&self, start: OpenStart) -> Attached {
+    pub(super) async fn open_root(&self, start: OpenStart) -> Attached {
         self.try_open(start).await.unwrap()
     }
 
@@ -70,7 +70,7 @@ fn submission(text: &str) -> Action {
     }
 }
 
-async fn submit(attached: &Attached, text: &str) -> Reply {
+pub(super) async fn submit(attached: &Attached, text: &str) -> Reply {
     queue(attached, submission(text)).await.unwrap()
 }
 

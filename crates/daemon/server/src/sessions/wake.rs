@@ -1,6 +1,6 @@
 //! The marker of each live root, `sessions-live/<session id>.json` beside the Session Store: its
 //! Session Origin, so that the next Daemon finds the roots a stop left behind. That Daemon's
-//! resume pass opens those with work to continue, as a Client would.
+//! wake pass opens those with work to continue, as a Client would.
 
 use std::fs;
 use std::io;
@@ -13,7 +13,7 @@ use miso_core::project::{ClientEnv, Project, SessionOrigin};
 use miso_session::{SessionStore, SessionStoreError};
 use uuid::Uuid;
 
-use super::{Claim, SessionRegistry};
+use super::{Claim, SessionRegistry, wait};
 use crate::login_env::login_env;
 
 /// How many marked Sessions are taken up at once.
@@ -21,11 +21,12 @@ const AT_ONCE: usize = 4;
 
 /// Takes up the work that the marked Sessions were cut off from, with no Client. `own` is the
 /// Daemon's environment, from which each login shell starts.
-pub(crate) async fn resume_cut_off(registry: SessionRegistry, own: ClientEnv) {
+pub(crate) async fn wake_cut_off(registry: SessionRegistry, own: ClientEnv) {
     let Some(markers) = registry.0.markers.clone() else {
         return;
     };
-    let ids = match off_executor(move || markers.list()).await {
+    let listed = markers.clone();
+    let ids = match off_executor(move || listed.list()).await {
         Ok(ids) => ids,
         Err(error) => {
             tracing::warn!(%error, "could not list the live markers, so no Session is woken");
@@ -35,7 +36,7 @@ pub(crate) async fn resume_cut_off(registry: SessionRegistry, own: ClientEnv) {
     futures::stream::iter(ids)
         .for_each_concurrent(AT_ONCE, |id| {
             // On a task of its own, so that a panic ends neither the pass nor the Daemon.
-            let woken = tokio::spawn(wake(registry.clone(), own.clone(), id));
+            let woken = tokio::spawn(wake(registry.clone(), markers.clone(), own.clone(), id));
             async move {
                 if let Err(error) = woken.await {
                     tracing::warn!(session = %id, %error, "waking the Session failed");
@@ -45,21 +46,27 @@ pub(crate) async fn resume_cut_off(registry: SessionRegistry, own: ClientEnv) {
         .await;
 }
 
-async fn wake(registry: SessionRegistry, own: ClientEnv, id: Uuid) {
-    let Some(markers) = registry.0.markers.clone() else {
-        return;
-    };
+async fn wake(registry: SessionRegistry, markers: Markers, own: ClientEnv, id: Uuid) {
     // The slot is held while the marker and the log are read, so no root can start meanwhile and
-    // a marker removed here is never a live root's. A root that is there already owns its marker.
-    let Claim::Vacant(slot) = registry.0.roots.claim(id) else {
-        return;
+    // a marker removed here is never a live root's.
+    let slot = loop {
+        match registry.0.roots.claim(id) {
+            Claim::Vacant(slot) => break slot,
+            // A root that is there already owns its marker.
+            Claim::Joined(_) => return,
+            // A Client's open can still fail, and a root that closes removes its marker first.
+            Claim::Wait(done) => wait(done).await,
+        }
     };
     let (reader, store_root) = (markers.clone(), registry.0.store_root.clone());
     let found = tokio::task::spawn_blocking(move || reader.inspect(store_root, id))
         .await
         .unwrap_or_else(|error| Found::Unreadable(error.to_string()));
-    let launch_directory = match found {
-        Found::CutOff(launch_directory) => launch_directory,
+    let (workspace_root, launch_directory) = match found {
+        Found::CutOff {
+            workspace_root,
+            launch_directory,
+        } => (workspace_root, launch_directory),
         Found::Nothing => return markers.remove(id).await,
         Found::Gone(why) => {
             tracing::warn!(session = %id, %why, "the marked Session is not there to wake");
@@ -81,7 +88,9 @@ async fn wake(registry: SessionRegistry, own: ClientEnv, id: Uuid) {
         }
     };
     // Joins the root if a Client opened it meanwhile. The seat goes at once: the work holds it.
-    let opened = registry.open(OpenStart::Resume { id }, launch_directory, env);
+    // From the Workspace Root, where the log was found: the Launch Directory may be a repository
+    // of its own by now. The Session keeps its own Launch Directory.
+    let opened = registry.open(OpenStart::Resume { id }, workspace_root, env);
     if let Err(error) = opened.await {
         tracing::warn!(session = %id, %error, "could not open the Session to continue its work");
     }
@@ -89,8 +98,11 @@ async fn wake(registry: SessionRegistry, own: ClientEnv, id: Uuid) {
 
 /// What a marker leads to.
 enum Found {
-    /// Work to continue, and the directory to continue it from.
-    CutOff(PathBuf),
+    /// Work to continue, the root to open it from and the directory for its login shell.
+    CutOff {
+        workspace_root: PathBuf,
+        launch_directory: PathBuf,
+    },
     /// Nothing to do, so the marker goes.
     Nothing,
     /// The marker leads nowhere, so it goes too, with a warning.
@@ -162,6 +174,7 @@ impl Markers {
             _ => root,
         }
         .to_path_buf();
+        let workspace_root = root.to_path_buf();
         let project = match Project::from_origin(&origin) {
             Ok(project) => project,
             Err(error) => return Found::Unreadable(error.to_string()),
@@ -170,12 +183,7 @@ impl Markers {
         let session = match store.read(id) {
             Ok(stored) => stored.session,
             Err(error @ SessionStoreError::NotFound { .. }) => {
-                // A root that never logged anything has a marker and no log.
-                return if store.log_path(id).exists() {
-                    Found::Gone(error.to_string())
-                } else {
-                    Found::Nothing
-                };
+                return Found::Gone(error.to_string());
             }
             Err(error) => return Found::Unreadable(error.to_string()),
         };
@@ -183,7 +191,10 @@ impl Markers {
             Ok(children)
                 if session.has_work_to_wake(children.iter().map(|child| &child.session)) =>
             {
-                Found::CutOff(launch_directory)
+                Found::CutOff {
+                    workspace_root,
+                    launch_directory,
+                }
             }
             Ok(_) => Found::Nothing,
             Err(error) => Found::Unreadable(error.to_string()),

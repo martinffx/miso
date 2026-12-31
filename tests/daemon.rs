@@ -22,8 +22,8 @@
 mod acp;
 #[path = "daemon/harness.rs"]
 mod harness;
-#[path = "daemon/resume.rs"]
-mod resume;
+#[path = "daemon/wake.rs"]
+mod wake;
 
 use harness::{Home, session_id};
 use miso_core::project::{Project, SessionOrigin};

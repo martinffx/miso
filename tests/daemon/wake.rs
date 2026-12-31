@@ -9,7 +9,7 @@ fn a_hard_killed_daemons_replacement_continues_the_turn_with_no_client() {
     let mut client = home.client();
     let id = client.open_new(&home);
     client.attach(id);
-    client.submit(id, "resume marker");
+    client.submit(id, "hello");
     home.proxy.wait_for_connections(1);
     client.wait_until_stored(id);
 
