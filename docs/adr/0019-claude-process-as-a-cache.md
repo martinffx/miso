@@ -36,5 +36,6 @@ A Claude plan is usable only through the user's own Claude Code. `claude` is not
 - Restart, resume, cancel, errors, provider switches and compaction need no special case: each ends in a replay.
 - A replay turns earlier assistant and tool messages into text, resends the history and drops Claude's reasoning, which is never stored in a replayable form.
 - A live conversation holds a `claude` process and its memory.
+- A stop that Miso handles sends each `claude` a SIGTERM, as a drop does, but waits for none and kills no group. After a `kill -9` of Miso, one that is writing an answer first takes the rest of it, which counts against the plan. One waiting on a tool call ends in a few seconds.
 - The comparison must stay strict. A false match lets Claude answer a conversation the user does not see; a false mismatch only costs a replay.
 - The exception covers this provider only. An API that can take the whole history still follows ADR-0010.

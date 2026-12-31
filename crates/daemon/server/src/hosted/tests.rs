@@ -3,6 +3,7 @@
 //! `stop` sweeps the MCP servers of the whole process for good, and the paths Miso reads come from
 //! the environment, so each test runs its body in a process of its own (`alone`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,6 +17,7 @@ use miso_core::config::{Config, ConfigState, ModelNames, OPENROUTER_PROVIDER, Pr
 use miso_core::model_catalog::ModelCatalog;
 use miso_core::protocol::Action;
 use miso_core::types::Session;
+use miso_provider_claude::{FakeClaude, says};
 use serde_json::{Value, json};
 use uuid::Uuid;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::method};
@@ -185,11 +187,15 @@ fn stream(events: &[Value]) -> ResponseTemplate {
 
 /// Starts Miso as the binary does, on a `miso.toml` that sends its calls to `model`.
 fn start(root: &Path, model: &Model, more: &str) -> (UnixStream, Hosted) {
+    start_on("openrouter/test/model", root, model, more)
+}
+
+fn start_on(model_id: &str, root: &Path, model: &Model, more: &str) -> (UnixStream, Hosted) {
     let config_path = root.join("config/miso/miso.toml");
     std::fs::create_dir_all(config_path.parent().unwrap()).unwrap();
     std::fs::write(
         &config_path,
-        format!("model = \"openrouter/test/model\"\n[sandbox]\nmode = \"off\"\n{more}"),
+        format!("model = \"{model_id}\"\n[sandbox]\nmode = \"off\"\n{more}"),
     )
     .unwrap();
     let auth_path = root.join("auth.json");
@@ -226,12 +232,21 @@ struct Seat {
 
 impl Seat {
     fn open(stream: UnixStream, root: &Path, start: OpenStart) -> Self {
+        let env = [("SHELL", "/bin/sh"), ("PATH", "/usr/bin:/bin")];
+        let env = env.map(|(name, value)| (name.into(), value.into())).into();
+        Self::open_with(stream, root, start, env)
+    }
+
+    fn open_with(
+        stream: UnixStream,
+        root: &Path,
+        start: OpenStart,
+        env: BTreeMap<String, String>,
+    ) -> Self {
         let open = OpenParams {
             start,
             cwd: root.join("work"),
-            env: [("SHELL", "/bin/sh"), ("PATH", "/usr/bin:/bin")]
-                .map(|(name, value)| (name.into(), value.into()))
-                .into(),
+            env,
         };
         let seated = Client::open_session_on_stream(stream, &test_build_id(), &open).unwrap();
         Self {
@@ -262,8 +277,12 @@ impl Seat {
     }
 
     fn until_answered(&mut self) {
+        self.until(|session| answered(session, "hello"));
+    }
+
+    fn until(&mut self, done: impl Fn(&Session) -> bool) {
         let started = Instant::now();
-        while !answered(self.session(), "hello") {
+        while !done(self.session()) {
             assert!(started.elapsed() < PATIENCE, "{:#?}", self.session());
             for inbound in self.client.drain().collect::<Vec<_>>() {
                 match inbound {
@@ -344,8 +363,8 @@ done
 sleep 300
 "#;
 
-/// Exits with an MCP server connected and a shell command running.
-fn exits_while_busy(root: &Path, wait: Duration, stopped: Result<(), NotSaved>) {
+/// Miso with an MCP server connected and a shell command running.
+fn busy(root: &Path) -> (Model, Hosted, Seat) {
     let dir = root.display();
     std::fs::write(root.join("server.sh"), SERVER).unwrap();
     std::fs::write(
@@ -376,7 +395,12 @@ env = {{ DIR = "{dir}", PATH = "/usr/bin:/bin" }}
                 .iter()
                 .all(|file| pid(&root.join(file)).is_some_and(alive))
     });
+    (model, hosted, seat)
+}
 
+/// Exits with an MCP server connected and a shell command running.
+fn exits_while_busy(root: &Path, wait: Duration, stopped: Result<(), NotSaved>) {
+    let (_model, hosted, _seat) = busy(root);
     assert_eq!(hosted.stop(wait), stopped);
     // As the binary may: no destructor or thread gets to finish the job.
     std::process::exit(0);
@@ -399,6 +423,40 @@ fn a_fast_exit_ends_them_too_and_reports_that_the_wait_ran_out() {
     let home = alone(
         "a_fast_exit_ends_them_too_and_reports_that_the_wait_ran_out",
         |root| exits_while_busy(root, Duration::ZERO, Err(NotSaved)),
+    );
+    home.unwrap().assert_all_gone();
+}
+
+/// As the Daemon's stop on a signal: its runtime still runs when the commands are killed, so the
+/// root sees them end.
+#[test]
+fn a_cut_off_records_nothing_of_the_commands_it_ends() {
+    let home = alone(
+        "a_cut_off_records_nothing_of_the_commands_it_ends",
+        |root| {
+            let (_model, hosted, seat) = busy(root);
+            // Its roots block for ever once the logs are closed, so dropping it would too.
+            std::mem::forget(hosted);
+            let id = seat.id.to_string();
+            let log = || {
+                files_under(root)
+                    .iter()
+                    .filter(|file| file.to_string_lossy().contains(&id))
+                    .map(|file| std::fs::read_to_string(file).unwrap())
+                    .collect::<String>()
+            };
+            eventually("the running call is saved", || log().contains("Running"));
+            let before = log();
+
+            cut_off();
+
+            let shell = pid(&root.join("shell.pid")).unwrap();
+            eventually("the command is gone", || !alive(shell));
+            // Long enough for the root to record it, were it to.
+            std::thread::sleep(Duration::from_millis(500));
+            assert_eq!(log(), before);
+            std::process::exit(0);
+        },
     );
     home.unwrap().assert_all_gone();
 }
@@ -498,6 +556,33 @@ fn refusal(stream: UnixStream, root: &Path, id: Uuid) -> String {
         Ok(_) => panic!("the Session was opened"),
         Err(error) => error.to_string(),
     }
+}
+
+/// Its pipes stay open here, so only a signal can end it.
+#[test]
+fn a_cut_off_ends_a_claude_that_is_answering() {
+    alone("a_cut_off_ends_a_claude_that_is_answering", |root| {
+        let claude = FakeClaude::new();
+        let mut begun = says("half");
+        begun.truncate(3);
+        claude.reply(begun);
+        let model = Model::silent();
+        let (stream, hosted) = start_on("claude-agent/haiku", root, &model, "");
+        std::mem::forget(hosted);
+        let env = claude.env(&[("SHELL", "/bin/sh")]).utf8_vars();
+        let mut seat = Seat::open_with(stream, root, OpenStart::New, env);
+        seat.submit("hi");
+        seat.until(|session| {
+            session.turns().iter().any(|turn| {
+                turn.as_assistant()
+                    .is_some_and(|turn| turn.response_text().contains("half"))
+            })
+        });
+
+        cut_off();
+
+        Runtime::new().unwrap().block_on(claude.starts()[0].gone());
+    });
 }
 
 #[test]

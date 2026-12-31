@@ -38,13 +38,9 @@ use miso_core::prompt::PromptModeRegistry;
 /// How long the Daemon stays up with no Client and no executing work.
 pub(crate) const IDLE_GRACE: Duration = Duration::from_secs(5 * 60);
 
-/// How long an ended runtime gets to drop its tasks, which kills the processes they hold. Only a
-/// stuck blocking task uses all of it.
-pub const DROP_GRACE: Duration = Duration::from_secs(1);
-
-/// How long `acquire_lock` waits for a held lock, and how often it tries meanwhile. A signalled
-/// Daemon holds the lock for up to `DROP_GRACE`, then sweeps and flushes its log.
-const LOCK_PATIENCE: Duration = DROP_GRACE.saturating_add(Duration::from_secs(1));
+/// How long `acquire_lock` waits for a held lock, and how often it tries meanwhile. A stopped
+/// Daemon holds the lock for up to `SAVE_GRACE` (see `cut_off`).
+const LOCK_PATIENCE: Duration = miso_session::SAVE_GRACE.saturating_add(Duration::from_secs(1));
 const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 /// The instance lock's file name in the runtime directory; the running Daemon holds it, so a second one cannot start.
@@ -144,8 +140,21 @@ pub fn end_runtime(runtime: Runtime) {
     end_runtime_within(runtime, EXIT_GRACE);
 }
 
-/// `end_runtime` for a stop that cannot wait as long, such as a signal.
-pub fn end_runtime_within(runtime: Runtime, grace: Duration) {
+/// Ends this process's work as a crash would, for a caller that exits next (ADR-0015). The logs
+/// close first, so nothing the stop ends is recorded: not a killed command's result, a dropped
+/// stream or a Client gone. The runtime is left running: ending it would only let tasks see each
+/// other end. Each `claude` gets a SIGTERM, as when it is dropped: closing its pipes would let it
+/// finish its answer first.
+pub fn cut_off() {
+    if !miso_session::stop_saving() {
+        tracing::warn!("the last changes of some Session were not written in time");
+    }
+    miso_tools::stop_all_process_groups();
+    miso_provider_claude::stop_all_claude_processes();
+}
+
+/// `end_runtime` for a stop that cannot wait as long.
+pub(crate) fn end_runtime_within(runtime: Runtime, grace: Duration) {
     runtime.shutdown_timeout(grace);
 }
 
@@ -231,11 +240,11 @@ pub(crate) async fn run(
             _ = poll.tick() => {}
             _ = server.shutdown_requested() => {
                 tracing::info!("a Client asked the daemon to shut down");
-                return Ok(stopped_by(libc::SIGTERM));
+                return Ok(stopped_by(libc::SIGTERM, connections));
             }
-            _ = interrupt.recv() => return Ok(stopped_by(libc::SIGINT)),
-            _ = terminate.recv() => return Ok(stopped_by(libc::SIGTERM)),
-            _ = hangup.recv() => return Ok(stopped_by(libc::SIGHUP)),
+            _ = interrupt.recv() => return Ok(stopped_by(libc::SIGINT, connections)),
+            _ = terminate.recv() => return Ok(stopped_by(libc::SIGTERM, connections)),
+            _ = hangup.recv() => return Ok(stopped_by(libc::SIGHUP, connections)),
         }
         if connections.is_empty() && registry.live_roots().is_empty() {
             if idle_since.get_or_insert_with(Instant::now).elapsed() >= grace {
@@ -256,7 +265,9 @@ pub(crate) async fn run(
     Ok(Stop::Idle)
 }
 
-fn stopped_by(signal: i32) -> Stop {
+/// The connections go with the process, not before it: a root must not see its Clients leave.
+fn stopped_by(signal: i32, mut connections: JoinSet<()>) -> Stop {
+    connections.detach_all();
     tracing::info!(signal, "daemon stopped by signal");
     Stop::Signal(signal)
 }
