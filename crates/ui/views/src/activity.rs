@@ -64,7 +64,7 @@ pub fn activity_props(
     };
     // A failure is shown over an interruption.
     let interrupted = hold && !matches!(turn, TurnSummary::Error(_) | TurnSummary::Notice(_));
-    let props = ActivityProps::new(
+    ActivityProps::new(
         turn,
         interrupted,
         gone,
@@ -74,12 +74,8 @@ pub fn activity_props(
         tick,
     )
     .with_working(working(ui, agent.borrow().root(), shown.current))
-    .with_wait(wait);
-    if given_up {
-        props.with_given_up()
-    } else {
-        props
-    }
+    .with_wait(wait)
+    .with_given_up(given_up)
 }
 
 /// Selector: the Activity Row's props for the Viewed Agent `id`: the working line of its own
@@ -110,7 +106,7 @@ fn viewed_activity_props(
         }
         (None, _, summary) => summary,
     };
-    let props = ActivityProps::new(
+    ActivityProps::new(
         turn,
         false,
         agent_gone(state),
@@ -123,12 +119,8 @@ fn viewed_activity_props(
     .with_wait(wait_text(
         Some(session),
         ui.borrow().select(|state| state.now),
-    ));
-    if given_up {
-        props.with_given_up()
-    } else {
-        props
-    }
+    ))
+    .with_given_up(given_up)
 }
 
 /// Whether restarts ended the last turn of `session`, which `own` sums up.
