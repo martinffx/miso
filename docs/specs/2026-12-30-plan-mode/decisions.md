@@ -170,3 +170,9 @@
 
 - **Fixed:** a space after a Skill's name closes the picker and keeps the text, as after `/plan`, so its arguments are never lost (`miso-fr56`). This replaces "Skills and other commands are unchanged" in the T14 entry for Skills only.
 - **Source:** the user asked for the fix, 2026-12-31
+
+## A restart during the response that asks for approval
+
+- **Decided:** a review whose response a restart cut off was never presented. If a message waits, recovery settles the call with the "a message comes next" result and the message goes first. Without one, the review opens. A review that was already presented stays open.
+- **How they are told apart:** the logged turn is still Streaming only if the response never ended. Recovery moves it on, so it must decide there; nothing new is stored.
+- **Source:** applying the user's rule in "Messages queued while drafting"

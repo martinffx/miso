@@ -6,7 +6,7 @@ use crate::agent_loop::RootClose;
 use futures::FutureExt;
 use miso_core::protocol::{QuestionId, QuestionResponse};
 use miso_core::question::QuestionReply;
-use miso_core::types::{ApprovalNote, PlanDecision};
+use miso_core::types::{ApprovalNote, PlanDecision, UserTurnStatus};
 use tokio::sync::watch;
 
 /// A daemon root's close over `seats` Clients. Nothing changes the count, so it stays.
@@ -239,19 +239,15 @@ async fn an_approval_and_a_queued_message_in_a_log_without_a_mode_do_not_go_on()
     assert_eq!(shell.executions(), 0);
 }
 
-/// Recorded as the call's arguments complete, so it can be in the log though the response never
-/// ended.
-#[tokio::test]
-async fn a_plan_review_cut_off_mid_response_opens_after_a_restart() {
-    let home = tempfile::tempdir().unwrap();
-    let at_home = || RootOptions {
-        env: miso_core::project::ClientEnv::from_vars([("HOME", home.path())]),
-        ..RootOptions::default()
-    };
+/// A root whose response has asked for approval of a draft and not yet ended, with the call that
+/// is still streaming it.
+async fn asking_for_approval(
+    home: &std::path::Path,
+    terminal: &Arc<()>,
+) -> (LoopHarness, Calls, mpsc::UnboundedSender<ProviderEvent>) {
     let (first_provider, mut calls) = provider();
-    let mut first = root(first_provider, plan_tools(), at_home());
-    let terminal = Arc::new(());
-    first.send_command(Command::PlanReviews(Arc::downgrade(&terminal)));
+    let mut first = root(first_provider, plan_tools(), at_home(home));
+    first.send_command(Command::PlanReviews(Arc::downgrade(terminal)));
     enter_plan_mode(&mut first).await;
     submit(&first, "go");
     let (_, call) = next_call(&mut calls).await;
@@ -277,10 +273,40 @@ async fn a_plan_review_cut_off_mid_response_opens_after_a_restart() {
     first
         .session_until(|session| session.pending_plan_review().is_some())
         .await;
+    (first, calls, call)
+}
+
+fn at_home(home: &std::path::Path) -> RootOptions {
+    RootOptions {
+        env: miso_core::project::ClientEnv::from_vars([("HOME", home)]),
+        ..RootOptions::default()
+    }
+}
+
+async fn queue(harness: &mut LoopHarness, text: &str) {
+    submit(harness, text);
+    harness
+        .session_until(|session| {
+            session
+                .turns()
+                .iter()
+                .filter_map(|turn| turn.as_user())
+                .any(|user| user.text() == text && user.status() == UserTurnStatus::Ready)
+        })
+        .await;
+}
+
+/// Recorded as the call's arguments complete, so it can be in the log though the response never
+/// ended.
+#[tokio::test]
+async fn a_plan_review_cut_off_mid_response_opens_after_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let terminal = Arc::new(());
+    let (first, _calls, _call) = asking_for_approval(home.path(), &terminal).await;
     let restart = Restart::of(&first).await;
 
     let (provider, mut calls) = provider();
-    let mut opened = restart.start_with(provider, plan_tools(), at_home());
+    let mut opened = restart.start_with(provider, plan_tools(), at_home(home.path()));
     opened.send_command(Command::PlanReviews(Arc::downgrade(&terminal)));
     let waiting = opened
         .session_until(|session| session.plan_review().is_some() && session.live().mode() == "plan")
@@ -289,4 +315,68 @@ async fn a_plan_review_cut_off_mid_response_opens_after_a_restart() {
     assert_eq!(waiting.plan_review().unwrap().markdown, "plan");
     assert!(waiting.active_plan().is_some());
     assert!(calls.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_message_queued_before_the_response_ended_goes_first_after_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let terminal = Arc::new(());
+    let (mut first, _calls, _call) = asking_for_approval(home.path(), &terminal).await;
+    queue(&mut first, "also cover errors").await;
+    let restart = Restart::of(&first).await;
+
+    let (provider, mut calls) = provider();
+    let mut opened = restart.start_with(provider, plan_tools(), at_home(home.path()));
+    opened.send_command(Command::PlanReviews(Arc::downgrade(&terminal)));
+    let (prompt, call) = next_call(&mut calls).await;
+
+    assert_eq!(times(&prompt, "also cover errors"), 1);
+    assert_eq!(times(&prompt, "No review was shown"), 1);
+    assert!(opened.session().pending_plan_review().is_none());
+    assert_eq!(opened.session().live().mode(), "plan");
+
+    // The copied Session Store has its own drafts folder, so the draft is written again.
+    call_tools(
+        &call,
+        &[
+            (
+                "plan",
+                r#"{"action":"write","topic":"test","markdown":"plan"}"#,
+            ),
+            ("plan", r#"{"action":"request_approval"}"#),
+        ],
+    );
+    opened
+        .session_until(|session| session.plan_review().is_some())
+        .await;
+}
+
+/// It was presented before the message arrived, so it stays, as without a restart.
+#[tokio::test]
+async fn a_review_already_open_stays_open_over_a_later_message_after_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    let terminal = Arc::new(());
+    let (mut first, _calls, call) = asking_for_approval(home.path(), &terminal).await;
+    done(&call);
+    first
+        .session_until(|session| session.plan_review().is_some())
+        .await;
+    queue(&mut first, "also cover errors").await;
+    let restart = Restart::of(&first).await;
+
+    let (provider, mut calls) = provider();
+    let mut opened = restart.start_with(provider, plan_tools(), at_home(home.path()));
+    opened.send_command(Command::PlanReviews(Arc::downgrade(&terminal)));
+    let waiting = opened
+        .session_until(|session| session.plan_review().is_some() && session.live().mode() == "plan")
+        .await;
+    assert!(calls.try_recv().is_err());
+
+    opened.send(Action::PlanDecision {
+        session_id: waiting.id(),
+        review_id: waiting.plan_review().unwrap().review_id,
+        decision: PlanDecision::Revise(ApprovalNote::parse("shorter").unwrap()),
+    });
+    let (prompt, _call) = next_call(&mut calls).await;
+    assert_eq!(times(&prompt, "also cover errors"), 1);
 }

@@ -15,8 +15,8 @@ use super::event::{SessionEvent, SessionField};
 use super::user_turn::user_header;
 use super::{
     AssistantTurn, AssistantTurnStatus, DelegatedResultTurn, InterruptCause, Item, MessageContent,
-    ResultDeliveryState, RunOutcome, Session, ToolItemStatus, ToolKind, Turn, TurnHeader, TurnId,
-    TurnStatus, UserTurnStatus,
+    PlanReview, ResultDeliveryState, RunOutcome, Session, ToolItemStatus, ToolKind, Turn,
+    TurnHeader, TurnId, TurnStatus, UserTurnStatus, end_time_after,
 };
 
 /// The cut-off in a row that ends the work instead of continuing it.
@@ -531,11 +531,17 @@ impl Session {
 
     /// The events that leave a cut-off `turn` awaiting its tools, so that it continues. Empty
     /// when it already waits as it should.
+    ///
+    /// A plan review is presented when its response ends, so one cut off before that was never
+    /// seen. If a message waits, no review opens: the call says so, and the turn ends for the
+    /// message as by steering.
     fn continued_turn(&self, turn: &AssistantTurn) -> Vec<SessionEvent> {
         // What ending the turn would make of each open item.
         let mut ended = turn.clone();
         ended.settle_open_items();
         let streaming = turn.is_streaming();
+        let unpresented = streaming && self.has_queued_message();
+        let mut withheld = false;
         let mut after = turn.clone();
         after.status = AssistantTurnStatus::AwaitingToolResponse;
         for (index, item) in turn.items.iter().enumerate() {
@@ -543,6 +549,17 @@ impl Session {
                 // The answer that was writing it is gone.
                 Item::Reasoning(_) => {
                     after.items.set(index, ended.items[index].clone());
+                    continue;
+                }
+                Item::Tool(tool) if unpresented && tool.lifecycle.plan_review().is_some() => {
+                    let said = PlanReview::MESSAGES_FIRST.into();
+                    let result = ToolResult::from_execution(Ok(said), false);
+                    let mut settled = tool.clone();
+                    if let Ok(lifecycle) = tool.lifecycle.settled(result) {
+                        settled.lifecycle = lifecycle;
+                        after.items.set(index, Arc::new(Item::Tool(settled)));
+                        withheld = true;
+                    }
                     continue;
                 }
                 Item::Tool(tool) if tool.lifecycle.is_open() && !tool.lifecycle.is_asked() => tool,
@@ -568,6 +585,17 @@ impl Session {
                     after.items.set(index, Arc::new(Item::Tool(reopened)));
                 }
             }
+        }
+        // With calls still open, the turn ends for the message once they settle.
+        let open = after
+            .items
+            .iter()
+            .any(|item| matches!(&**item, Item::Tool(tool) if tool.lifecycle.is_open()));
+        if withheld && !open {
+            after.status = AssistantTurnStatus::Interrupted {
+                ended_at: end_time_after(after.started_at),
+                cause: InterruptCause::Steering,
+            };
         }
         if after == *turn {
             return Vec::new();

@@ -86,4 +86,6 @@ No review opens while the user's messages wait to go to the model when the
 response that asked for it ends. The request
 completes with a result saying so, the model gets the messages first, and it asks
 again. Otherwise the review would ask about a plan written without them, and a
-clean-context build would never see them.
+clean-context build would never see them. The same holds when a restart cuts off
+that response: recovery knows from the turn still streaming that no review was
+presented.

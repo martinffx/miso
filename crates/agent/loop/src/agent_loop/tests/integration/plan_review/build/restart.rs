@@ -62,7 +62,7 @@ async fn a_restart_continues_a_cut_off_build_once_in_code_mode() {
             CredentialStatus::Available,
             vec![StreamScript::Hanging(begun.clone())],
         );
-        run.start(false, false).await;
+        run.start(true, true).await;
         wait_for_prompt_count(&run.observations, 1).await;
         if !begun.is_empty() {
             wait_for_published(2_000, |session| session.has_active_assistant_turn()).await;
@@ -72,6 +72,8 @@ async fn a_restart_continues_a_cut_off_build_once_in_code_mode() {
 
         let session = answered(&run).await;
         assert_eq!(session.live().mode(), "code", "{begun:?}");
+        // The settings the build was handed come from its log, though neither is saved.
+        assert_eq!((session.yolo(), session.auto_approval()), (true, true));
         assert_eq!(
             run.observations.system_contexts.lock().unwrap().as_slice(),
             ["code system\n"]

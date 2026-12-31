@@ -12,6 +12,14 @@ pub struct PlanReview {
     pub markdown: String,
 }
 
+impl PlanReview {
+    /// The result of a `request_approval` whose review is not presented, because the user's
+    /// messages wait.
+    pub const MESSAGES_FIRST: &'static str = "The user sent a message, which comes next. No \
+        review was shown. Answer it, update the draft if needed, then call request_approval \
+        again.";
+}
+
 /// Which conversation an approved plan is built in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BuildContext {
