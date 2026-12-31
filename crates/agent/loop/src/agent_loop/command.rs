@@ -92,7 +92,14 @@ pub(super) async fn dispatch_command<P: Provider>(
         Some(command) => {
             match route_command(role.root_subagents_mut(), &env.skills, command, live).await {
                 Some(Routed::Action(action)) => action,
-                Some(Routed::Shutdown) => return Ok(Next::Shutdown),
+                Some(Routed::Shutdown) => {
+                    return Ok(match role {
+                        // As a root closing unattended does: a turn waiting for the user stays
+                        // open, to be asked again.
+                        LoopRole::Child(run) if live.session().is_parked() => run.leave_open(),
+                        LoopRole::Child(_) | LoopRole::Root(_) => Next::Shutdown,
+                    });
+                }
                 Some(Routed::Message(message)) => {
                     if let LoopRole::Child(run) = role {
                         run.take_message(env, mcp.registry(), live, work, &message)?;
@@ -102,7 +109,13 @@ pub(super) async fn dispatch_command<P: Provider>(
                 None => return Ok(Next::Continue),
             }
         }
-        None => return Ok(Next::Shutdown),
+        // A Subagent's coordinator is gone without saying how to end, so nothing is settled.
+        None => {
+            return Ok(match role {
+                LoopRole::Child(run) => run.leave_open(),
+                LoopRole::Root(_) => Next::Shutdown,
+            });
+        }
     };
     if !child_action_allowed(live.session(), &cmd) {
         live.record_rejection(Rejection::ChildNotWaiting);
@@ -209,10 +222,6 @@ pub(super) async fn dispatch_command<P: Provider>(
             if let Some(applied) = decide(live, &[tool_item_id], decision, env.rules.as_ref()) {
                 applied.settle(live, work);
             }
-        }
-        // A Subagent's coordinator names no turn, and sends the same Cancel when Miso stops.
-        Action::Cancel { turn_id } if turn_id.is_nil() && live.session().delegation().is_some() => {
-            end_work(live, work, call, stage).await?
         }
         Action::Cancel { .. } => cancel(live, work, call, stage).await?,
         Action::SendQueued => send_queued(live, work, call).await?,

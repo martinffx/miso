@@ -122,10 +122,10 @@ where
     let provider = provider_unless_stopped(&wiring, &settings, &mut commands).await;
     messages.drop_abandoned();
     let provider = match provider {
-        Some(Ok(provider)) => provider,
+        Ok(Ok(provider)) => provider,
         other => {
             let reason = match other {
-                Some(Err(error)) => Rejection::DeliveryFailed(error.to_string()),
+                Ok(Err(error)) => Rejection::DeliveryFailed(error.to_string()),
                 _ => {
                     Rejection::DeliveryFailed("the Subagent was stopped before it restarted".into())
                 }
@@ -193,7 +193,7 @@ where
     P: Provider + Send + Sync + 'static,
 {
     let id = child.id();
-    let live = match reopen(&wiring, id).await {
+    let mut live = match reopen(&wiring, id).await {
         Ok(live) => live,
         Err(error) => {
             tracing::warn!(child = %id, %error, "a Subagent could not be continued");
@@ -209,12 +209,18 @@ where
     };
     keep_launched_model(&live, &mut settings);
     let provider = match provider_unless_stopped(&wiring, &settings, &mut commands).await {
-        Some(Ok(provider)) => provider,
-        Some(Err(error)) => {
+        Ok(Ok(provider)) => provider,
+        Ok(Err(error)) => {
             tracing::warn!(child = %id, %error, "a Subagent's provider is not available");
             return settle(live, Session::interrupted_outcome).await;
         }
-        None => {
+        // Closed, or its coordinator is gone: it has run nothing, so its Assignment stays open.
+        Err(Some(Command::Shutdown) | None) => {
+            let _ = live.close().await;
+            return End::Gone;
+        }
+        Err(Some(_)) => {
+            live.change(|draft| draft.apply_certain_decider(Session::record_stop));
             return settle(live, |session| RunOutcome::Cancelled {
                 incomplete_response: session.interrupted_outcome().response().to_owned(),
             })
@@ -253,16 +259,17 @@ fn keep_launched_model(live: &LiveSession, settings: &mut ChildSettings) {
     }
 }
 
-/// The provider of `settings`, or `None` if the Subagent is stopped while it resolves.
+/// The provider of `settings`, or what arrived first while it resolved: a command, or `None` for
+/// a closed channel.
 async fn provider_unless_stopped<P: Provider + Send + Sync + 'static>(
     wiring: &LaunchWiring<P>,
     settings: &ChildSettings,
     commands: &mut mpsc::UnboundedReceiver<Command>,
-) -> Option<Result<P, AgentError>> {
+) -> Result<Result<P, AgentError>, Option<Command>> {
     tokio::select! {
         biased;
-        _ = commands.recv() => None,
-        result = wiring.providers.get(settings.call_settings.model.provider()) => Some(result.map_err(AgentError::from)),
+        command = commands.recv() => Err(command),
+        result = wiring.providers.get(settings.call_settings.model.provider()) => Ok(result.map_err(AgentError::from)),
     }
 }
 

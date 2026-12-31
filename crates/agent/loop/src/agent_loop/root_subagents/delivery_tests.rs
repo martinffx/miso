@@ -228,9 +228,14 @@ async fn a_drain_while_main_still_flushes_a_result_does_not_release_its_subagent
 
     // What Ctrl-C does while main's log has not yet written the result.
     let Rig { role, live, .. } = &mut rig;
-    drain_children(role.root_subagents_mut(), live, &LoopRules::None)
-        .await
-        .unwrap();
+    drain_children(
+        role.root_subagents_mut(),
+        live,
+        &LoopRules::None,
+        ChildEnd::Stop,
+    )
+    .await
+    .unwrap();
     let held = Rig::message("MSG-LATER");
     let handle = rig.children().owner.handle();
     let delivery = deliver(&handle, id, held.clone()).await;
@@ -264,7 +269,7 @@ async fn after_a_drain_a_message_to_an_idle_subagent_still_starts_it() {
     events.send(finished).unwrap();
     rig.children().replace_events(unread);
     let Rig { role, live, .. } = &mut rig;
-    drain_children(role.root_subagents_mut(), live, &rules)
+    drain_children(role.root_subagents_mut(), live, &rules, ChildEnd::Stop)
         .await
         .unwrap();
     assert!(rig.children().binding().read().unwrap().is_none());

@@ -206,3 +206,9 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Answer:** An interrupted Delegated Result wakes an idle main, as completed and failed ones do. Recovery selects an imported result for main only when main's log holds a Mode. Results of continued Subagents do not wake a main that is held, or that is not running in its logged Mode. Opening a root whose only unfinished work is a Subagent's, in a Mode that is gone, ends nothing of main's. A message sent to a continued Subagent while its provider is still being resolved is held until that Assignment ends.
 - **Why:** A result must never be lost, and main must never answer in another Mode than the one it recorded. A message in that short window is handled as for a Subagent that is being restarted.
 - **Source:** `feat/restart-continuation-subagents`, T10
+
+## T11: what the settled design left open
+
+- **Answer:** A message to a Subagent lifts the root's stop as the record of it is folded, as a new User Turn does, rather than by a `lift_stop` event of its own. It lifts a given up root too, as `lift_stop` would, and also when the message then is not delivered. A parked Subagent that is closed while a `!` command runs in it stays open: the command is cancelled and logs nothing, so recovery records it Interrupted.
+- **Why:** One commit cannot leave the message on disk without the lift. The design keeps a parked Subagent open with nothing cancelled or interrupted in its log.
+- **Source:** `feat/restart-continuation-subagents`, T11

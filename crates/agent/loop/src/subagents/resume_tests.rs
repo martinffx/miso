@@ -2,8 +2,12 @@
 //! starts, and gets one result for each Assignment.
 
 use super::*;
+use crate::subagents::{CoordinatorConfig, LaunchContext, SubagentCoordinator};
+use miso_core::definitions::AgentCatalog;
+use miso_core::shell_permissions::ShellPermissions;
 use miso_core::types::DelegationMetadata;
 use miso_session::{LiveSession, StartupSessionMode};
+use miso_tools::SharedAdmission;
 
 const START: &str = r#"{"action":"start","description":"look","prompt":"look around"}"#;
 const RESULT: &str = "Delegated result (input data)";
@@ -472,4 +476,352 @@ async fn a_result_waits_when_mains_mode_is_gone() {
     let (prompt, _) = next_call(&mut second.calls).await;
     assert_eq!(times(&prompt, "next"), 1);
     assert_eq!(times(&prompt, RESULT), 1);
+}
+
+fn log_of(store: &SessionStore, root: uuid::Uuid, child: uuid::Uuid) -> String {
+    std::fs::read_to_string(store.child_log_path(root, child)).unwrap()
+}
+
+const STOPPED: &str = r#""Continuation":"Stopped""#;
+
+/// Writes Subagent `child`'s log as `first` holds it, cut after its saved stop: what a crash in
+/// the middle of that stop leaves.
+fn crash_after_the_stop(restart: &Restart, first: &LoopHarness, child: uuid::Uuid) {
+    let log = log_of(&first.store, first.root, child);
+    let stop = log
+        .lines()
+        .position(|line| line.contains(STOPPED))
+        .unwrap_or_else(|| panic!("the Subagent logged no stop: {log}"));
+    let kept: String = log
+        .lines()
+        .take(stop + 1)
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    std::fs::write(restart.store.child_log_path(restart.id, child), kept).unwrap();
+}
+
+#[tokio::test]
+async fn a_crash_while_a_subagent_with_no_turns_stops_does_not_continue_it() {
+    let mut delegated = delegated(Vec::new(), 1).await;
+    let id = delegated.children[0];
+    let restart = Restart::of(&delegated.first).await;
+    delegated.first.send_to(
+        id,
+        Action::Cancel {
+            turn_id: uuid::Uuid::nil(),
+        },
+    );
+    delegated
+        .first
+        .session_until(|session| results(session) == [ResultDeliveryState::Pending])
+        .await;
+    crash_after_the_stop(&restart, &delegated.first, id);
+
+    let mut second = run(&restart, Vec::new(), RootOptions::default());
+    second
+        .harness
+        .session_until(|session| results(session) == [ResultDeliveryState::Pending])
+        .await;
+
+    assert!(matches!(
+        delegation(&stored(&second.harness, id)).outcome(),
+        Some(RunOutcome::Cancelled { .. })
+    ));
+    assert!(second.child_calls.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_crash_while_a_cancel_ends_continues_neither_the_idle_root_nor_its_subagent() {
+    let read = Arc::new(HoldTool::new("read"));
+    let (main, calls) = provider();
+    let (child, child_calls) = provider();
+    let first = LoopHarness::root(main, Arc::new(child), tools(&[&read]));
+    let delegated = delegate(first, calls, child_calls, 1, |call| {
+        call_tools(call, &[("read", "{}")]);
+    })
+    .await;
+    let id = delegated.children[0];
+    soon(read.entered.notified()).await;
+    delegated.first.send(delegated.first.cancel_action());
+    soon(read.signalled.notified()).await;
+    let restart = Restart::of(&delegated.first).await;
+    read.release.notify_one();
+
+    let mut second = run(&restart, Vec::new(), RootOptions::default());
+    second
+        .harness
+        .session_until(|session| results(session) == [ResultDeliveryState::Pending])
+        .await;
+
+    assert!(matches!(
+        delegation(&stored(&second.harness, id)).outcome(),
+        Some(RunOutcome::Cancelled { .. })
+    ));
+    assert!(second.child_calls.try_recv().is_err());
+    assert!(second.calls.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_subagent_messaged_after_a_cancel_continues_after_a_crash() {
+    let mut delegated = delegated(Vec::new(), 1).await;
+    let id = delegated.children[0];
+    delegated.first.send(delegated.first.cancel_action());
+    delegated
+        .first
+        .session_until(|session| results(session) == [ResultDeliveryState::Pending])
+        .await;
+    assert_eq!(
+        delegated.first.session().continuation(),
+        Continuation::Stopped
+    );
+    delegated.first.send_to(
+        id,
+        Action::SubmitComposer {
+            submission_id: uuid::Uuid::new_v4(),
+            text: "look again".into(),
+        },
+    );
+    delegated
+        .first
+        .session_until(|session| session.continuation() == Continuation::default())
+        .await;
+    let _call = next_call(&mut delegated._calls.1).await;
+    let restart = Restart::of(&delegated.first).await;
+
+    let mut second = run(&restart, Vec::new(), RootOptions::default());
+    let (prompt, call) = next_call(&mut second.child_calls).await;
+    assert_eq!(times(&prompt, "look again"), 1);
+    answer(&call, "found");
+    // Main gets the new Assignment's result, with the cancelled one it had not yet read.
+    answer(&next_call(&mut second.calls).await.1, "noted");
+    second
+        .harness
+        .session_until(|session| results(session) == [ResultDeliveryState::Accepted; 2])
+        .await;
+}
+
+#[tokio::test]
+async fn the_users_stop_of_a_subagent_does_not_lift_the_roots() {
+    let shell = shell_tool();
+    let (main, mut calls) = provider();
+    let (child, mut child_calls) = provider();
+    let mut first = LoopHarness::root(main, Arc::new(child), tools(&[&shell]));
+    submit(&first, "go");
+    call_tools(&next_call(&mut calls).await.1, &[("subagent", START)]);
+    // Parked, so no stop of Miso counts against it.
+    call_tools(&next_call(&mut child_calls).await.1, &[("shell", "{}")]);
+    let id = first.child_started(1).await;
+    first
+        .child_until(id, |child| {
+            statuses(child) == [ToolItemStatus::AwaitingApproval]
+        })
+        .await;
+    let _streaming = next_call(&mut calls).await;
+    let restart = Restart::of(&first).await;
+    // A given up root is the one held root whose Subagents still run.
+    for _ in 0..4 {
+        recover_and(&restart, None);
+    }
+    let shell = shell_tool();
+    let mut second = run(&restart, tools(&[&shell]), RootOptions::default());
+    second
+        .harness
+        .child_until(id, |child| {
+            statuses(child) == [ToolItemStatus::AwaitingApproval]
+        })
+        .await;
+
+    second.harness.send_to(
+        id,
+        Action::Cancel {
+            turn_id: uuid::Uuid::nil(),
+        },
+    );
+    let session = second
+        .harness
+        .session_until(|session| results(session) == [ResultDeliveryState::Pending])
+        .await;
+
+    assert!(
+        session
+            .turns()
+            .iter()
+            .any(|turn| matches!(&**turn, Turn::DelegatedMessage(_)))
+    );
+    assert_eq!(session.continuation(), Continuation::GivenUp);
+}
+
+#[tokio::test]
+async fn a_subagent_parked_on_an_approval_survives_an_unattended_close() {
+    let shell = shell_tool();
+    let (main, calls) = provider();
+    let (child, child_calls) = provider();
+    let (seats, held) = tokio::sync::watch::channel(1);
+    let first = LoopHarness::root_with_options(
+        main,
+        Arc::new(child),
+        tools(&[&shell]),
+        RootOptions {
+            close: Some(crate::agent_loop::RootClose::new(held, Box::new(|| true))),
+            ..RootOptions::default()
+        },
+    );
+    let mut delegated = delegate(first, calls, child_calls, 1, |call| {
+        call_tools(call, &[("shell", "{}")]);
+    })
+    .await;
+    let id = delegated.children[0];
+    delegated
+        .first
+        .child_until(id, |child| {
+            statuses(child) == [ToolItemStatus::AwaitingApproval]
+        })
+        .await;
+    seats.send(0).unwrap();
+    let closed = soon(delegated.first.run_ended()).await.unwrap();
+
+    assert_eq!(results(&closed), []);
+    assert!(closed.live().error().is_none());
+    let child = stored(&delegated.first, id);
+    assert!(!delegation(&child).is_settled());
+    assert_eq!(statuses(&child), [ToolItemStatus::AwaitingApproval]);
+    assert_eq!(last_answer(&child), Some(TurnStatus::AwaitingToolResponse));
+    assert!(!log_of(&delegated.first.store, delegated.first.root, id).contains(STOPPED));
+
+    let restart = Restart::of(&delegated.first).await;
+    let shell = shell_tool();
+    let mut second = run(&restart, tools(&[&shell]), RootOptions::default());
+    approve_child(&mut second.harness, id).await;
+    soon(shell.entered.notified()).await;
+    shell.release.notify_one();
+    answer(&next_call(&mut second.child_calls).await.1, "found");
+
+    let prompt = second.answer_result().await;
+    assert_eq!(times(&prompt, RESULT), 1);
+    assert_eq!(shell.executions(), 1);
+}
+
+#[tokio::test]
+async fn a_running_subagent_that_is_closed_settles_cancelled() {
+    let read = Arc::new(HoldTool::new("read"));
+    let (main, calls) = provider();
+    let (child, child_calls) = provider();
+    let first = LoopHarness::root(main, Arc::new(child), tools(&[&read]));
+    let mut delegated = delegate(first, calls, child_calls, 1, |call| {
+        call_tools(call, &[("read", "{}")]);
+    })
+    .await;
+    let id = delegated.children[0];
+    soon(read.entered.notified()).await;
+
+    delegated.first.send_command(Command::Shutdown);
+    soon(read.signalled.notified()).await;
+    read.release.notify_one();
+    soon(delegated.first.run_ended()).await.unwrap();
+
+    assert!(matches!(
+        delegation(&stored(&delegated.first, id)).outcome(),
+        Some(RunOutcome::Cancelled { .. })
+    ));
+    assert!(!log_of(&delegated.first.store, delegated.first.root, id).contains(STOPPED));
+}
+
+/// A coordinator starting the Subagent of `restart` again with a provider that never resolves,
+/// returned once it is waiting for that provider.
+async fn starting_again(restart: &Restart) -> (SubagentCoordinator, ChildEvents) {
+    let child = restart
+        .store
+        .children(restart.id)
+        .unwrap()
+        .remove(0)
+        .session;
+    let (resolving, mut entered) = mpsc::unbounded_channel();
+    let (coordinator, events) = SubagentCoordinator::start_with(
+        CoordinatorConfig {
+            delegating_session_id: restart.id,
+            env: miso_core::project::ClientEnv::default(),
+            store: restart.store.clone(),
+            catalog: Arc::new(AgentCatalog::default()),
+            limits: ToolLimits::default(),
+            admission: SharedAdmission::new(NonZeroUsize::MIN),
+            max_concurrent: 1,
+            shell_rules: ShellPermissions::prompt_always(),
+            models: miso_core::model_catalog::ModelCatalog::empty(),
+            auto_approval: None,
+        },
+        move |_| {
+            resolving.send(()).unwrap();
+            std::future::pending::<Result<Arc<PromptProvider>, AgentError>>()
+        },
+        miso_session::ChildFeeds::default(),
+    );
+    coordinator.handle().resume(
+        child,
+        Some(LaunchContext {
+            settings: miso_core::types::CallSettings::on_openai(),
+            mode: miso_core::prompt::PromptModeRegistry::built_in()
+                .get("code")
+                .unwrap()
+                .clone(),
+            instructions: Default::default(),
+            tools: Arc::default(),
+        }),
+    );
+    soon(entered.recv()).await.unwrap();
+    (coordinator, events)
+}
+
+type ChildEvents = mpsc::UnboundedReceiver<crate::subagents::ChildEvent>;
+
+#[tokio::test]
+async fn a_subagent_still_starting_when_its_root_closes_is_continued_by_the_next_open() {
+    let delegated = delegated(Vec::new(), 1).await;
+    let id = delegated.children[0];
+    let restart = Restart::of(&delegated.first).await;
+    let before = log_of(&restart.store, restart.id, id);
+    let (coordinator, _events) = starting_again(&restart).await;
+
+    soon(coordinator.shutdown()).await.unwrap();
+
+    assert_eq!(log_of(&restart.store, restart.id, id), before);
+    let mut second = run(&restart, Vec::new(), RootOptions::default());
+    answer(&next_call(&mut second.child_calls).await.1, "found");
+    second.answer_result().await;
+}
+
+#[tokio::test]
+async fn a_subagent_stopped_while_still_starting_logs_the_stop_and_settles_cancelled() {
+    let delegated = delegated(Vec::new(), 1).await;
+    let id = delegated.children[0];
+    let restart = Restart::of(&delegated.first).await;
+    let (coordinator, _events) = starting_again(&restart).await;
+
+    soon(coordinator.cancel_all()).await.unwrap();
+
+    let log = log_of(&restart.store, restart.id, id);
+    assert!(log.contains(STOPPED), "{log}");
+    let child = restart.store.read_child(restart.id, id).unwrap().session;
+    assert!(matches!(
+        delegation(&child).outcome(),
+        Some(RunOutcome::Cancelled { .. })
+    ));
+}
+
+#[tokio::test]
+async fn a_subagent_whose_coordinator_is_gone_settles_nothing() {
+    let read = Arc::new(HoldTool::new("read"));
+    let (child, mut calls) = provider();
+    let mut harness = LoopHarness::child("look", child, tools(&[&read]), ToolLimits::default());
+    call_tools(&next_call(&mut calls).await.1, &[("read", "{}")]);
+    soon(read.entered.notified()).await;
+
+    harness.close_commands();
+    soon(read.signalled.notified()).await;
+    read.release.notify_one();
+    soon(harness.run_ended()).await.unwrap();
+
+    let child = stored(&harness, harness.id);
+    assert!(!delegation(&child).is_settled());
+    assert_eq!(statuses(&child), [ToolItemStatus::Running]);
+    assert_eq!(last_answer(&child), Some(TurnStatus::AwaitingToolResponse));
 }

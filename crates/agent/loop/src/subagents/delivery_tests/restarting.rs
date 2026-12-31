@@ -416,7 +416,9 @@ async fn a_drain_requested_during_a_store_lookup_refuses_the_message_and_makes_n
     // Nothing is awaited between the two, so the drain reaches the coordinator while the store
     // is still being read for the message.
     let answer = rig.handle.begin_delivery(id, message("MSG-STOPPED"));
-    rig.owner.request_cancel_all().unwrap();
+    rig.owner
+        .request_end_all(crate::subagents::ChildEnd::Stop)
+        .unwrap();
     let delivery = crate::subagents::delivery::answered(answer).await;
 
     assert_eq!(delivery, Delivery::Refused(Rejection::ChildNotWaiting));

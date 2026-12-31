@@ -4,8 +4,8 @@ use super::work::log_stop;
 use super::{LoopEnv, LoopRole, SessionRuleChange, apply_session_rule_change, send_error};
 use crate::command::Command;
 use crate::subagents::{
-    ChildCommand, ChildEvent, ChildHandoff, Confirmation, CoordinatorUpdate, LaunchContext,
-    SubagentCoordinator,
+    ChildCommand, ChildEnd, ChildEvent, ChildHandoff, Confirmation, CoordinatorUpdate,
+    LaunchContext, SubagentCoordinator,
 };
 use crate::tools::subagent::{SharedSpawnBinding, SpawnBinding};
 use miso_core::config::ModelId;
@@ -208,12 +208,12 @@ impl RootSubagents {
         });
     }
 
-    pub(super) async fn drain(&mut self) -> Result<(), AgentError> {
+    pub(super) async fn drain(&mut self, end: ChildEnd) -> Result<(), AgentError> {
         *self
             .binding
             .write()
             .unwrap_or_else(|poison| poison.into_inner()) = None;
-        self.owner.cancel_all().await?;
+        self.owner.drain(end, false).await?;
         self.signal.clear_cancel();
         Ok(())
     }
@@ -245,6 +245,7 @@ pub(super) async fn drain_children(
     subagents: Option<&mut RootSubagents>,
     live: &mut LiveSession,
     rules: &LoopRules,
+    end: ChildEnd,
 ) -> Result<(), AgentError> {
     let Some(children) = subagents else {
         return Ok(());
@@ -253,7 +254,7 @@ pub(super) async fn drain_children(
     // start a Subagent after. What it already has is answered by the drain; what is still flushing
     // is refused when its task finds the gate shut. Nothing before the drain request waits.
     children.sending.shut();
-    let drained = children.drain().await;
+    let drained = children.drain(end).await;
     children.clear_wake();
     // Every task is now over: the coordinator answered each message it had, so a message is settled
     // by an event that is already in the channel.
@@ -362,7 +363,7 @@ pub(super) async fn route_command(
             action,
         } => (request_id, session_id, reply, action),
         Command::Shutdown => {
-            cancel_children(subagents, live);
+            end_children(subagents, live, ChildEnd::Close);
             return Some(Routed::Shutdown);
         }
         Command::Clear => {
@@ -542,7 +543,7 @@ pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Opti
     reply.send(refusal);
 }
 
-/// `cancel_children` for the user's stop, which is saved first: the Subagents are cancelled before
+/// `end_children` for the user's stop, which is saved first: the Subagents are cancelled before
 /// the loop takes the command. A Subagent's own loop has none, and saves its stop as it takes it.
 async fn stop_children(mut subagents: Option<&mut RootSubagents>, live: &mut LiveSession) {
     if let Some(children) = subagents.as_deref_mut()
@@ -552,16 +553,16 @@ async fn stop_children(mut subagents: Option<&mut RootSubagents>, live: &mut Liv
         children.sending.shut();
         log_stop(live).await;
     }
-    cancel_children(subagents, live);
+    end_children(subagents, live, ChildEnd::Stop);
 }
 
-/// Asks every running child to stop; a failure is recorded as the Session's error.
-fn cancel_children(subagents: Option<&mut RootSubagents>, live: &mut LiveSession) {
+/// Tells every running child to end; a failure is recorded as the Session's error.
+fn end_children(subagents: Option<&mut RootSubagents>, live: &mut LiveSession, end: ChildEnd) {
     if let Some(children) = subagents {
         children.signal.raise_cancel();
         // Before the coordinator is asked to drain, so no message reaches it after.
         children.sending.shut();
-        if let Err(error) = children.owner.request_cancel_all() {
+        if let Err(error) = children.owner.request_end_all(end) {
             send_error(live, error);
         }
     }
@@ -590,8 +591,8 @@ fn announce_child(draft: &mut SessionDraft, child: &Session) {
     }
 }
 
-/// How a finished child ended, if its delegation settled. A child loop settles it before it
-/// returns a Session, so a missing outcome is a bug the root tolerates: it imports nothing.
+/// How a finished child ended, if its delegation settled. A child closed on a turn waiting for
+/// the user leaves it open: nothing is imported, and the next open of the root continues it.
 fn child_outcome(child: &Session) -> Option<RunOutcome> {
     child
         .delegation()
@@ -668,9 +669,6 @@ pub(super) fn forward_child_event(
             match result {
                 Ok(child) => {
                     let ended = child_outcome(&child);
-                    if ended.is_none() {
-                        tracing::warn!(child = %child.id(), "child finished without an outcome");
-                    }
                     let imported = live.change(|draft| {
                         announce_child(draft, &child);
                         draft.live_mut().put_child(child.clone());
