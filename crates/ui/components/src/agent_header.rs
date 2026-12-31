@@ -3,7 +3,7 @@
 
 use crate::Memo;
 use crate::projection::{Content, Fill, LogicalLine, RenderedSession, truncate_to_display_width};
-use crate::text::one_line;
+use crate::text::{one_line, width as cells};
 use crate::theme::UiTheme;
 use miso_core::turn::{SessionTurns, turns_need_tick_reprojection};
 use miso_core::types::{AgentColor, RunOutcome, Session};
@@ -141,7 +141,7 @@ impl OutcomeKind {
         if let Self::Failed(reason) = self
             && !reason.is_empty()
         {
-            let room = room.saturating_sub(Span::raw(format!("{label} · ")).width());
+            let room = room.saturating_sub(cells(&format!("{label} · ")));
             let cut = truncate_to_display_width(reason, room);
             if room >= REASON_MIN || cut == **reason {
                 return format!("{label} · {}", cut.trim_end());
@@ -188,7 +188,7 @@ fn header_parts(
         usize::from(width)
     };
     let truncate = truncate_to_display_width;
-    let suffix_width = Span::raw(status.as_str()).width();
+    let suffix_width = cells(&status);
     // Prefer the outcome over the badge and assignment when the terminal is narrow.
     if width < 2 + suffix_width + 3 {
         let outcome = outcome.label();
@@ -206,12 +206,11 @@ fn header_parts(
     let name = one_line(name);
     let name_width = width.saturating_sub(4 + suffix_width);
     name_badge.content = format!(" {} ", truncate(&name, name_width)).into();
-    let label_width = width.saturating_sub(2 + name_badge.width() + suffix_width);
+    let label_width = width.saturating_sub(2 + cells(&name_badge.content) + suffix_width);
     let label = format!(" {}", one_line(label));
     let label = truncate(&label, label_width);
     // The reason takes only what the badge and assignment leave.
-    let used =
-        2 + name_badge.width() + Span::raw(label.as_str()).width() + Span::raw(" · ").width();
+    let used = 2 + cells(&name_badge.content) + cells(&label) + cells(" · ");
     let ended = outcome.ended(width.saturating_sub(used));
     (
         vec![Span::styled("⏺ ", dot)],

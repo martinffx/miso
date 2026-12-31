@@ -7,6 +7,7 @@
 use crate::agent_header::OutcomeKind;
 use crate::footer::format_tokens;
 use crate::projection::truncate_to_display_width;
+use crate::text::width as width_of;
 use crate::theme::UiTheme;
 use crate::thinking_indicator::{TurnProgress, format_duration};
 use ratatui::{
@@ -65,10 +66,6 @@ pub(super) struct Entry {
     /// An outcome is kept over the name when the row is narrow.
     pub activity: Activity,
     pub progress: Option<TurnProgress>,
-}
-
-fn width_of(text: &str) -> usize {
-    Span::raw(text).width()
 }
 
 /// `text` cut to `width` cells and padded with spaces to exactly that many.
@@ -231,6 +228,34 @@ mod tests {
             ),
             entry("検証", "short", Some((3_700, 3))),
         ]
+    }
+
+    #[test]
+    fn a_name_with_sound_marks_keeps_the_time_in_its_column() {
+        use ratatui::buffer::Buffer;
+        use ratatui::layout::Rect;
+        use ratatui::widgets::Widget;
+
+        let entries = [
+            entry("\u{ff76}\u{ff9e}\u{ff8a}\u{ff9f}", "", Some((5, 0))),
+            entry("main", "", Some((5, 0))),
+        ];
+        let area = Rect::new(0, 0, 40, 1);
+        let columns: Vec<_> = fit(&entries, 40, &UiTheme::default())
+            .into_iter()
+            .map(|line| {
+                let mut buffer = Buffer::empty(area);
+                ratatui::widgets::Paragraph::new(line).render(area, &mut buffer);
+                buffer
+                    .content()
+                    .iter()
+                    .position(|cell| cell.symbol() == "5")
+            })
+            .collect();
+        assert!(
+            columns[0].is_some() && columns[0] == columns[1],
+            "{columns:?}"
+        );
     }
 
     #[test]

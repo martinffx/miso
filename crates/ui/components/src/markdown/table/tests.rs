@@ -7,10 +7,12 @@ use super::super::table_width::{Cell, column_widths, metrics};
 use crate::markdown::{HighlightCache, render};
 use crate::projection::LogicalLine;
 use crate::theme::default_theme;
+use ratatui::buffer::{Buffer, CellWidth};
+use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::Span;
+use ratatui::widgets::{Paragraph, Widget};
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
 fn lines(source: &str, width: u16) -> Vec<LogicalLine> {
     render(
@@ -32,7 +34,9 @@ fn drawn(source: &str, width: u16) -> Vec<String> {
 
 /// The cells `text` takes as it is drawn.
 fn cells(text: &str) -> usize {
-    text.graphemes(true).map(UnicodeWidthStr::width).sum()
+    text.graphemes(true)
+        .map(|g| usize::from(g.cell_width()))
+        .sum()
 }
 
 /// The cell where `text` starts on `row`.
@@ -237,6 +241,49 @@ fn halfwidth_sound_marks_stay_aligned() {
         assert_eq!(column_of(row, text), notes, "{rows:?}");
     }
     assert_fits(source, 6..=40);
+}
+
+/// Each drawn row of `source`, as the symbols of the terminal cells it lands in.
+fn screen(source: &str, width: u16) -> Vec<Vec<String>> {
+    let area = Rect::new(0, 0, width, 1);
+    lines(source, width)
+        .iter()
+        .flat_map(|line| line.rows(width))
+        .map(|row| {
+            let mut buffer = Buffer::empty(area);
+            Paragraph::new(row).render(area, &mut buffer);
+            let symbols = buffer.content().iter();
+            symbols.map(|cell| cell.symbol().to_string()).collect()
+        })
+        .collect()
+}
+
+#[test]
+fn sound_marks_leave_later_columns_in_place_and_a_full_row_whole() {
+    let marks = "\u{ff76}\u{ff9e}\u{ff8a}\u{ff9f}";
+    let source = format!(
+        "| a | b | c |\n|---|---|---|\n| x | {marks} | {}Z |\n| y | plain | short Q |\n",
+        marks.repeat(8)
+    );
+    for width in [30, 40] {
+        let rows = screen(&source, width);
+        let column = |symbol: &str| {
+            rows.iter()
+                .find_map(|row| row.iter().position(|cell| cell == symbol))
+                .unwrap_or_else(|| panic!("{symbol} at {width}: {rows:?}"))
+        };
+        let last = column("c");
+        assert_eq!(column("s"), last, "{rows:?}");
+        // The full row ends the last column: nothing of it is cut off.
+        let drawn: String = rows.iter().flat_map(|row| &row[last..]).cloned().collect();
+        let kept: String = drawn.chars().filter(|c| !c.is_whitespace()).collect();
+        let cell = format!("c{}ZshortQ", marks.repeat(8));
+        let kept: String = kept
+            .chars()
+            .filter(|c| !matches!(c, '\u{2501}' | '\u{2500}'))
+            .collect();
+        assert_eq!(kept, cell, "{width}: {rows:?}");
+    }
 }
 
 #[test]

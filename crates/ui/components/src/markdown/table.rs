@@ -7,10 +7,11 @@
 //! prefixes, each saying where its cells' text is. Links and right-to-left layout are left out.
 
 use super::table_width::{
-    Cell, Metrics, column_widths, metrics, should_draw_records, spans_width, width, wrap,
+    Cell, Metrics, column_widths, metrics, should_draw_records, spans_width, wrap,
 };
 use crate::markdown::copy::{CellText, Fragment, Marks, delimiter_row, push_run};
 use crate::projection::{joined, push_merged};
+use crate::text::width;
 use crate::theme::UiTheme;
 use pulldown_cmark::Alignment;
 use ratatui::style::Style;

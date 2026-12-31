@@ -1,7 +1,7 @@
 //! The Usage tab's scrollable body. The View supplies the root totals, including running Subagents.
 
 use crate::footer::{format_cost, format_tokens};
-use crate::text::{one_line, wrap_words};
+use crate::text::{one_line, width as cells, wrap_words};
 use crate::theme::UiTheme;
 use miso_core::provider::types::{MicroUsd, TokenCounts};
 use miso_core::types::SessionUsage;
@@ -82,11 +82,11 @@ pub fn lines(usage: &SessionUsage, theme: &UiTheme, width: u16) -> Vec<Line<'sta
             theme.primary
         };
         let mut line = Line::default();
-        if name.width() > room {
+        if cells(&name) > room {
             wrap(&mut lines, &name, style, width);
             line.push_span(" ".repeat(room));
         } else {
-            line.push_span(format!("{name}{}", " ".repeat(room - name.width())));
+            line.push_span(format!("{name}{}", " ".repeat(room - cells(&name))));
         }
         for (value, size) in values.iter().zip(widths) {
             line.push_span(format!("{value:>size$}"));

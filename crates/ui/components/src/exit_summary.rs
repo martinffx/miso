@@ -4,9 +4,10 @@
 use uuid::Uuid;
 
 use crate::footer::{SEPARATOR, format_cached, format_cost, format_totals};
+use crate::text::width as cells;
 use miso_core::provider::types::{MicroUsd, TokenCounts};
 use miso_core::types::{Session, SessionUsage};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 
 /// A root Session `miso --resume` can reopen, with its usage, Subagents included.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,11 +40,11 @@ pub fn lines(header: Vec<Line<'static>>, session: &ResumableSession) -> Vec<Line
         lines.push(Line::from("Usage"));
         let width = rows
             .iter()
-            .map(|(label, _)| Span::raw(label.as_str()).width())
+            .map(|(label, _)| cells(label))
             .max()
             .unwrap_or_default();
         lines.extend(rows.into_iter().map(|(label, amounts)| {
-            let pad = width - Span::raw(label.as_str()).width() + 2;
+            let pad = width - cells(&label) + 2;
             Line::from(format!("  {label}{}{amounts}", " ".repeat(pad)))
         }));
     }

@@ -1,13 +1,12 @@
 //! Context body. A wrapped row keeps one identity for keyboard focus and mouse hits.
 use crate::footer::format_tokens;
-use crate::text::{one_line, wrap_words};
+use crate::text::{one_line, width as cells, wrap_words};
 use crate::theme::UiTheme;
 use miso_core::skills::SkillSource;
 use miso_core::types::{ContextBreakdown, ContextItem, ContextKind, MessageKind, SessionUsage};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::collections::{BTreeMap, BTreeSet};
-use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Group {
@@ -238,7 +237,7 @@ impl Body<'_> {
 
     fn pair(&mut self, label: String, value: String, style: Style, id: Option<RowId>) {
         let first = self.rows.len();
-        let gap = self.width.saturating_sub(label.width() + value.width());
+        let gap = self.width.saturating_sub(cells(&label) + cells(&value));
         if gap > 0 {
             self.rows.push(Row {
                 line: Line::from(Span::styled(

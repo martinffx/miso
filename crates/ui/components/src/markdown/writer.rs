@@ -19,7 +19,7 @@ use super::{
     HighlightCache, OPTIONS, highlight, is_table_fence, show_unused_definitions, without_comments,
 };
 use crate::projection::{LogicalLine, Wrap};
-use crate::text::{draws_nothing, sanitize_terminal_text};
+use crate::text::{draws_nothing, sanitize_terminal_text, width as cells};
 use crate::theme::UiTheme;
 use emphasis::kept_mark;
 use lines::{Container, OpenLine};
@@ -288,11 +288,9 @@ impl<'t> Writer<'t> {
         width > 0
             && self.lines[from..].iter().any(|line| {
                 line.rows(self.width).iter().any(|row| {
-                    // A sound mark is drawn in a cell the row's width leaves out.
-                    let marks = row.spans.iter().flat_map(|span| span.content.chars());
-                    let marks = marks.filter(|c| matches!(c, '\u{ff9e}' | '\u{ff9f}'));
+                    let drawn: usize = row.spans.iter().map(|span| cells(&span.content)).sum();
                     let unseen = |span: &Span<'_>| span.content.graphemes(true).any(draws_nothing);
-                    row.width() + marks.count() > width || row.spans.iter().any(unseen)
+                    drawn > width || row.spans.iter().any(unseen)
                 })
             })
     }

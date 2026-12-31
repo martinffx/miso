@@ -6,14 +6,13 @@
 
 use crate::Memo;
 use crate::projection::split_and_wrap_lines;
-use crate::text::SafeText;
+use crate::text::{SafeText, width as cells};
 use crate::theme::UiTheme;
 use miso_core::identity::{Same, same_vec};
 use miso_core::todo::{TodoItem, TodoStatus};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use std::sync::Arc;
-use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Clone)]
 pub struct ChecklistProps {
@@ -153,7 +152,7 @@ fn header_and_rows(
 }
 
 fn ellipsize(text: &str, width: usize) -> String {
-    if text.width() <= width {
+    if cells(text) <= width {
         return text.into();
     }
     if width == 0 {
@@ -163,7 +162,7 @@ fn ellipsize(text: &str, width: usize) -> String {
     let mut used = 0;
     let span = Span::raw(text);
     for grapheme in span.styled_graphemes(Style::default()) {
-        let next = grapheme.symbol.width();
+        let next = cells(grapheme.symbol);
         if used + next > width - 1 {
             break;
         }
@@ -286,6 +285,16 @@ mod tests {
     }
 
     #[test]
+    fn ellipsis_counts_the_cells_of_sound_marks() {
+        let marks = "\u{ff76}\u{ff9e}".repeat(3);
+        assert_eq!(ellipsize(&marks, 6), marks);
+        assert_eq!(
+            ellipsize(&marks, 5),
+            "\u{ff76}\u{ff9e}\u{ff76}\u{ff9e}\u{2026}"
+        );
+    }
+
+    #[test]
     fn ellipsis_preserves_whole_graphemes_within_terminal_width() {
         for (text, width, expected) in [
             ("👍🏽abc", 3, "👍🏽…"),
@@ -303,7 +312,7 @@ mod tests {
         ] {
             let rendered = ellipsize(text, width);
             assert_eq!(rendered, expected, "text={text:?}, width={width}");
-            assert!(rendered.width() <= width);
+            assert!(cells(&rendered) <= width);
         }
     }
 

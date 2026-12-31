@@ -1,6 +1,6 @@
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 pub use miso_core::text::one_line;
 pub use miso_core::text::sanitize_terminal_text;
@@ -137,6 +137,15 @@ pub(crate) fn cells(ch: char) -> usize {
         '\u{ff9e}' | '\u{ff9f}' => 1,
         _ => ch.width().unwrap_or(0),
     }
+}
+
+/// The terminal cells `text` is drawn in: each grapheme's, as ratatui draws them in a
+/// `Paragraph`. `Span::width` and `Line::width` leave the sound marks out.
+pub(crate) fn width(text: &str) -> usize {
+    let marks = |grapheme: &str| grapheme.matches(['\u{ff9e}', '\u{ff9f}']).count();
+    text.graphemes(true)
+        .map(|grapheme| grapheme.width() + marks(grapheme))
+        .sum()
 }
 
 /// A row of wrapped text, with the part of its line it shows.
