@@ -1396,8 +1396,9 @@ and clear context** and **Revise**.
 | --- | --- |
 | Up / Down | Move between the choices; in typed text, through its rows first |
 | Enter | Take the highlighted choice |
-| `1` / `2` | Approve / Approve and clear context, while no text is typed (otherwise digits are text) |
-| `3` | Highlight Revise, while no text is typed (while it is highlighted, digits are text) |
+| `1` / `2` | Approve / Approve and clear context, while Revise isn't highlighted and no text is typed |
+| `3` | Highlight Revise, under the same condition |
+| Any other text, a paste, Backspace and the other editing keys | Go into your text and highlight Revise |
 | Shift+Tab | Approve, keeping the context, with the text you typed; does nothing without text |
 | Ctrl+Up / Ctrl+Down, wheel | Scroll the plan by three rows |
 | PageUp / PageDown | Scroll the plan by a page |
@@ -1405,11 +1406,13 @@ and clear context** and **Revise**.
 | Ctrl+G | Open the plan in your editor |
 | Esc, Ctrl+C | Dismiss the review |
 
-Enter, the digits and Shift+Tab do nothing until the review has been on screen for
-a second, and an earlier press starts that second again, so a held key or the end of
-a message you were typing can't approve it. Moving up out of typed text starts it
-again too. These keys are fixed, and Ctrl+G belongs to the review even if you
-bound it to something else.
+Enter, `1`, `2` and Shift+Tab work only after a second without a key. Until then
+every key except those that scroll starts the second again, so a held key or the
+end of a message you were typing can't approve: the text lands on Revise, and
+Enter sends it once you have paused for a second. After that you can type and
+press Enter without waiting, but moving up out of typed text starts the second
+again. These keys are fixed, and Ctrl+G belongs to the review even if you bound
+it to something else.
 
 - **Approve** continues in Code Mode with the conversation.
 - **Approve and clear context** moves only your terminal to a new Code Session in
@@ -1418,18 +1421,22 @@ bound it to something else.
   if Auto Approval can't run there, it stays off and the Session says why. The
   conversation, checklist and Session permission rules don't carry over. Other
   terminals stay in the original Session. If the new Session can't start, you stay
-  in the review and can try again. If you stop the build before the model starts,
-  the plan stays and goes with your next message.
+  in the review and can try again. If the plan doesn't reach the model, because you
+  stopped the build, its first call failed or Miso restarted, it waits under
+  **Plan approved** and goes with your next message; nothing else sends it. It goes
+  in the Mode the Session is in then, and a resumed Session opens in your default
+  Mode.
 - **Revise** sends what you type back to the model, which stays in Plan Mode with
-  the same draft. Highlight it and type; Shift+Enter starts a new line, and empty
-  text isn't sent.
+  the same draft. Just type, or highlight it first; Shift+Enter starts a new line,
+  and empty text isn't sent.
 - **Esc** ends the turn and drops any text you typed. The draft stays active and
   the Mode stays Plan.
 
 **A note with your approval.** Type on the Revise row, move to an Approve choice
 and press Enter, or press Shift+Tab from any row. The model reads the note after
 the plan; the file doesn't change. Both Approve rows end in `· with this feedback`
-while there is text. Typing on an Approve choice goes back to the text. Notes and revisions can be up to 32,000 characters.
+while there is text. Typing or pasting on an Approve choice goes into the text
+too. Notes and revisions can be up to 32,000 characters.
 
 Once approved, the transcript keeps the whole plan under **Plan approved**, with
 your note.
@@ -1438,9 +1445,10 @@ your note.
 `vi`, as set when Miso started. When the editor closes, the review shows the file
 as it is now. An editor that returns at once must be told to wait, for example
 `export VISUAL="code --wait"`. An editor started through an interactive zsh
-(`zsh -ic '...'`) keeps the terminal, which stops or ends Miso; add `; true` after
-the command, or use a script. If the editor can't start or exits with an error,
-the review stays open and says why.
+(`zsh -ic '...'`) keeps the terminal, which stops or ends Miso; put `; true` inside
+the command zsh runs, as in `zsh -ic 'nvim "$@"; true' zsh`, or use a script. If
+the editor can't start or exits with an error, the review stays open and says
+why.
 
 **What changed.** When a later review shows a different version of a plan this
 terminal has already shown, a coloured bar marks the lines that are new or changed,

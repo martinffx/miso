@@ -55,7 +55,7 @@
 
 ## T10: a digit could approve with unfinished feedback
 
-- **Answer:** digits decide only while no text is typed and after the one-second wait; before it they only restart the wait. While text is typed, a character or paste on an Approve choice goes into the text and highlights Revise. Up and Down move through the text's rows first; Up leaves only from the first row, and leaving typed text starts the wait again. This supersedes the digit part of T10.
+- **Answer:** digits decide only while no text is typed and after the one-second wait; before it they only restart the wait (an early `3`: superseded below). While text is typed, a character or paste on an Approve choice goes into the text and highlights Revise (the condition that text is typed: superseded below). Up and Down move through the text's rows first; Up leaves only from the first row, and leaving typed text starts the wait again. This supersedes the digit part of T10.
 - **Why:** with text typed, Up then a digit built at once with a half-written note. Letters return to the text so that fixing a word and pressing Enter can only send a Revise. The cost: a deliberate type, Up, Enter needs a one-second pause.
 - **Source:** Resolver, whole-branch review round 1
 
@@ -79,8 +79,8 @@
 
 ## T6: a cancelled build could be sent without the person
 
-- **Answer:** only a Cancel records a plan turn, and it goes only with a call that also takes a Ready User Turn, so a `!` command, its follow-up calls and a restart never send it. It ends no Assistant Turn. A plan turn a crash or a failed call left unsent returns to Ready, like a typed prompt, so a resumed Session starts the build.
-- **Why:** the person stopped that build. One they didn't stop was approved, and the Daemon resumes running work without asking (ADR-0015).
+- **Answer:** only a Cancel records a plan turn (superseded below), and it goes only with a call that also takes a Ready User Turn, so a `!` command, its follow-up calls and a restart never send it. It ends no Assistant Turn. A plan turn a crash or a failed call left unsent returns to Ready, like a typed prompt, so a resumed Session starts the build (superseded below).
+- **Why:** the person stopped that build. One they didn't stop was approved, and the Daemon resumes running work without asking (ADR-0015) (superseded below).
 - **Source:** Resolver, whole-branch review round 1
 
 ## T10: long typed text pushed the plan off the screen
@@ -91,9 +91,23 @@
 
 ## T7: emphasis marks inside names, globs and paths were dropped
 
-- **Answer:** ordinary `**bold**` is drawn without its marks. Every other emphasis mark (`*`, `_`, `__`, `~`, `~~`) stays as typed, `~~` text struck through and a single `~` unstyled. `**` marks stay where a letter or digit touches them from outside, or the text ends in `/` or starts with a quote, a comma or closing punctuation. No block falls back to source because of emphasis. This adds to the other T7 entries and covers strikethrough.
+- **Answer:** ordinary `**bold**` is drawn without its marks. Every other emphasis mark (`*`, `_`, `__`, `~`, `~~`) stays as typed, `~~` text struck through and a single `~` unstyled. `**` marks stay where an ASCII letter or digit touches them from outside, or the text ends in `/` or starts with a quote, a comma or closing punctuation, or where both marks stand before a slash, as in `**/*.ts,**/*.tsx`. No block falls back to source because of emphasis. This adds to the other T7 entries and covers strikethrough.
 - **Why:** no text the model receives may go unseen, and visible `**` would mark nearly every list item while single marks rarely appear. A visible `~~` shows a struck step even where the terminal can't strike text.
 - **Source:** Resolver, whole-branch review round 1
+
+## T10: typing with an Approve choice highlighted was lost, and a later Enter approved
+
+- **Answer:** on an Approve choice with no text typed, `1` and `2` decide and `3` highlights Revise. Every other editing key and every paste go into the text and highlight Revise, on any choice, before or after the wait. ↑/↓ and Home/End keep their own meaning. Until the one-second wait is over, every key except those that scroll starts it again, and Enter needs it over on Revise too. This supersedes, in "T10: a digit could approve with unfinished feedback", the early `3` and the condition that text is typed. Its rules for an early `1` or `2`, for ↑/↓ and for leaving typed text stay.
+- **Why:** ignored keys left Approve highlighted under someone who was writing. "step 2 is wrong" approved at the `2`, an early `3` and the words after it vanished, and Backspace didn't change a note that Enter then sent. The mock-up ignores letters on an Approve choice; US-3 doesn't mention them.
+- **Cost:** someone who types without a pause from the moment the review opens has to pause for a second before Enter counts. `1` or `2` as the first key after the wait still decides.
+- **Source:** Resolver, whole-branch review round 2
+
+## T6: a plan that didn't reach the model was sent without the person
+
+- **Answer:** a plan turn that didn't reach the model waits as Recorded, whether the user cancelled the build, its first call failed or Miso stopped. Only the user's next message sends it, in the Session's Mode at that moment. This supersedes, in "T6: a cancelled build could be sent without the person", the rules that only a Cancel records a plan turn and that a crash or failed call returns it to Ready. The rest stands.
+- **Why:** a resumed Session opens in the Saved Default Mode, so with Plan saved the build went out in Plan Mode with nobody asking. After a failed call, Esc on a `!` command started the build, and a message with a File Reference went after the plan instead of with it. A turn cut off after its first event also waits after a restart: continuing one was never built.
+- **Cost:** after a restart before the model's first event, the Session is idle under "Plan approved" until the user writes. usage.md says so.
+- **Source:** Resolver, whole-branch review round 2
 
 ## Review findings left as they are
 
@@ -104,3 +118,24 @@
 - **C5** (two failed plan edits fold into one card): the existing rule for every tool.
 - **G8** (the Shift+Tab hint shows with no text): the design and mock-up show the hint always.
 - **Source:** Resolver, whole-branch review round 1
+
+## Review findings left as they are, round 2
+
+- **L3** (the note of an approval that keeps the conversation can leave Auto Approval's view late in a build): the same window as every other approval note; ADR-0016 says so.
+- **M1** (overlapping hand-over tests can leave the test binary ignoring Ctrl-C): tests only, until the process ends.
+- **L4** (elapsed time counts from the approval of a plan that waited): any unsent message does the same.
+- **Source:** Resolver, whole-branch review round 2
+
+## Follow-up pass: leftovers
+
+- **Fixed:** a missing `$EDITOR` says "could not start NAME (code 127): check $VISUAL and $EDITOR" (US-4 asks the review to say why).
+- **Tracker issues, both older than this branch:** ACP thread titles of a clean-context build show the plan's path (`miso-s1t9`); table widths ignore halfwidth katakana sound marks (`miso-ihv2`).
+- **Left as it is, the highlight cache searches linearly:** it takes about 40,000 distinct fences before it shows.
+- **Left as it is, tuirealm's `stop()` doesn't join the old listener:** at most one key is lost in the first moments after the editor, and it is never acted on.
+- **Left as it is, `/yolo` in a root with no turns restarts its followers:** the terminal reattaches at once, and a pending review needs a turn.
+- **Left as it is, `build::start` doesn't check for a refused Yolo or Auto Approval change:** the setting can only stay off, and the Session says why for Auto Approval.
+- **Left as it is, a rejected File Reference restores a `/plan` task without `/plan`:** the Mode is already Plan.
+- **Left as it is, an `$EDITOR` with shell operators may outlive a killed Miso:** its text is kept.
+- **Left as it is, `log.rs` has 982 lines:** it is under the 1000-line limit.
+- **Left as it is, the storybook proposal says "feedback":** it is the user's own design record.
+- **Source:** Resolver, follow-up pass
