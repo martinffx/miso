@@ -7,6 +7,7 @@ use crate::text::SafeText;
 use crate::thinking_indicator::{Working, live_activity_status};
 use miso_core::identity::same_by_eq;
 use miso_core::turn::TurnSummary;
+use miso_core::types::MAX_CUT_OFFS;
 
 /// What the UI is busy with, derived from the turn and any pending submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +42,8 @@ pub struct ActivityProps {
     /// What the Provider Pause reads. It takes the row over everything but an interruption or a
     /// failure.
     pub wait: Option<String>,
+    /// Miso gave the interrupted turn up, so the row says why in place of "interrupted".
+    given_up: bool,
 }
 
 impl ActivityProps {
@@ -63,6 +66,7 @@ impl ActivityProps {
             phase: 0,
             working: None,
             wait: None,
+            given_up: false,
         };
         if props.spinner_shows() {
             props.phase = phase;
@@ -75,6 +79,13 @@ impl ActivityProps {
         if self.spinner_shows() {
             self.working = Some(working);
         }
+        self
+    }
+
+    /// These props saying that Miso gave the turn up.
+    pub fn with_given_up(mut self) -> Self {
+        // An error or a notice wins, and only an interrupted turn can have been given up.
+        self.given_up = self.turn == TurnSummary::Interrupted;
         self
     }
 
@@ -146,6 +157,9 @@ impl ActivityProps {
 
     fn exception_text(&self) -> String {
         match (self.activity(), &self.turn) {
+            (Activity::Interrupted, _) if self.given_up => {
+                format!("Stopped after {MAX_CUT_OFFS} restarts without progress.")
+            }
             (Activity::Interrupted, _) => "interrupted".to_string(),
             (Activity::Error, TurnSummary::Error(err)) => {
                 format!("error: {}", SafeText::from_raw(err).as_str())
@@ -315,6 +329,7 @@ mod tests {
                 elapsed_secs,
                 output_tokens,
             }),
+            continued: false,
         }
     }
 
@@ -359,6 +374,55 @@ mod tests {
         for (working, text) in cases {
             let props = streaming(0).with_working(working);
             assert_eq!(row(props.clone()), text, "{props:?}");
+        }
+    }
+
+    #[test]
+    fn a_continued_turn_says_so_after_its_figures() {
+        let continued = |verb, progress| Working {
+            continued: true,
+            ..working(verb, progress)
+        };
+        let cases = [
+            (
+                continued(None, None),
+                "⠋ working... · Continued after a restart",
+            ),
+            (
+                continued(Some("Fermenting"), Some((16, 886))),
+                "⠋ Fermenting… (16s · ↓ 886 tokens) · Continued after a restart",
+            ),
+        ];
+        for (working, text) in cases {
+            assert_eq!(row(streaming(0).with_working(working)), text);
+        }
+        let plain = streaming(0).with_working(working(None, None));
+        assert!(
+            !streaming(0)
+                .with_working(continued(None, None))
+                .same(&plain)
+        );
+        let idle = props(TurnSummary::Idle).with_working(continued(None, None));
+        assert_eq!(row(idle), "");
+    }
+
+    #[test]
+    fn a_given_up_turn_says_why_it_stopped() {
+        let given_up = props(TurnSummary::Interrupted).with_given_up();
+        assert_eq!(
+            row(given_up.clone()),
+            "Stopped after 5 restarts without progress."
+        );
+        assert_eq!(given_up.stop_icon(), Some("■"));
+        assert!(given_up.visible());
+        assert!(!given_up.same(&props(TurnSummary::Interrupted)));
+        // Only an interrupted turn can have been given up: an error, a notice or work wins.
+        for turn in [
+            TurnSummary::Error("boom".into()),
+            TurnSummary::Notice("done".into()),
+            TurnSummary::Streaming,
+        ] {
+            assert!(props(turn.clone()).with_given_up().same(&props(turn)));
         }
     }
 

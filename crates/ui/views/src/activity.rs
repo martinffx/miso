@@ -4,7 +4,7 @@ use crate::layout::{ACTIVITY_HEIGHT, Measure};
 use crate::theme;
 use crate::types::UiMsg;
 use chrono::{DateTime, Utc};
-use miso_core::types::Session;
+use miso_core::types::{Continuation, Session};
 use miso_ui_components::ActivityProps;
 use miso_ui_components::Memo;
 use miso_ui_components::projection::truncate_to_display_width;
@@ -46,6 +46,8 @@ pub fn activity_props(
     let awaiting = awaiting(agent.borrow().state()).is_some();
     let prompting = waits_on_user(agent.borrow().state());
     let wait = wait_text(agent.borrow().root(), ui.borrow().select(|state| state.now));
+    // An interruption the user just asked for is theirs, not a turn given up.
+    let given_up = !hold && gave_up(agent.borrow().root(), &shown.own);
     // The Agent being gone is shown over the turn as a failure, unless the turn already failed.
     let gone = agent_gone(agent.borrow().state());
     let turn = match (agent_error(agent.borrow().state()), shown.summary) {
@@ -62,7 +64,7 @@ pub fn activity_props(
     };
     // A failure is shown over an interruption.
     let interrupted = hold && !matches!(turn, TurnSummary::Error(_) | TurnSummary::Notice(_));
-    ActivityProps::new(
+    let props = ActivityProps::new(
         turn,
         interrupted,
         gone,
@@ -72,7 +74,12 @@ pub fn activity_props(
         tick,
     )
     .with_working(working(ui, agent.borrow().root(), shown.current))
-    .with_wait(wait)
+    .with_wait(wait);
+    if given_up {
+        props.with_given_up()
+    } else {
+        props
+    }
 }
 
 /// Selector: the Activity Row's props for the Viewed Agent `id`: the working line of its own
@@ -95,6 +102,7 @@ fn viewed_activity_props(
     let session = view.session();
     let own = memo.of(session);
     let notice = ui.borrow().select(|state| state.turn.notice());
+    let given_up = gave_up(Some(session), &own.summary);
     let turn = match (notice, agent_error(state), own.summary) {
         (Some(notice), _, _) => notice,
         (None, Some(error), summary) if !matches!(summary, TurnSummary::Error(_)) => {
@@ -102,7 +110,7 @@ fn viewed_activity_props(
         }
         (None, _, summary) => summary,
     };
-    ActivityProps::new(
+    let props = ActivityProps::new(
         turn,
         false,
         agent_gone(state),
@@ -115,7 +123,18 @@ fn viewed_activity_props(
     .with_wait(wait_text(
         Some(session),
         ui.borrow().select(|state| state.now),
-    ))
+    ));
+    if given_up {
+        props.with_given_up()
+    } else {
+        props
+    }
+}
+
+/// Whether restarts ended the last turn of `session`, which `own` sums up.
+fn gave_up(session: Option<&Session>, own: &TurnSummary) -> bool {
+    *own == TurnSummary::Interrupted
+        && session.map(Session::continuation) == Some(Continuation::GivenUp)
 }
 
 /// What the Provider Pause holding the call of `session` reads at `now`, if one does.
@@ -124,8 +143,8 @@ pub(crate) fn wait_text(session: Option<&Session>, now: DateTime<Utc>) -> Option
 }
 
 /// The working row's figures for the Current Run of `session`: its Spinner Verb, and how long it
-/// has run and how many output tokens it has produced. `None` before the Agent has a turn for a
-/// submission.
+/// has run and how many output tokens it has produced, `None` before the Agent has a turn for a
+/// submission; and whether a restart cut the work off with no progress since.
 fn working(
     ui: &Shared<UiStore>,
     session: Option<&Session>,
@@ -139,7 +158,14 @@ fn working(
     let progress = current
         .zip(session)
         .map(|(run, session)| TurnProgress::of(now, session, run));
-    Working { verb, progress }
+    Working {
+        verb,
+        progress,
+        continued: matches!(
+            session.map(Session::continuation),
+            Some(Continuation::Allowed { cut_offs: 1.. })
+        ),
+    }
 }
 
 /// The Activity Row: selects its props from the stores in its draw and keeps its text in a
@@ -299,6 +325,8 @@ impl AppComponent<UiMsg, NoUserEvent> for ActivityRow {
 
 #[cfg(test)]
 mod tests {
+    mod restart;
+
     use super::*;
     use miso_core::provider::types::{PauseReason, ProviderPause};
     use miso_core::types::{

@@ -20,7 +20,7 @@ use super::{
 };
 
 /// The cut-off in a row that ends the work instead of continuing it.
-const MAX_CUT_OFFS: u32 = 5;
+pub const MAX_CUT_OFFS: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Continuation {

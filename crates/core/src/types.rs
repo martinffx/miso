@@ -39,7 +39,7 @@ mod user_turn;
 
 pub use active_plan::ActivePlan;
 pub use context_breakdown::{ContextBreakdown, ContextItem, ContextKind, MessageKind};
-pub use continuation::Continuation;
+pub use continuation::{Continuation, MAX_CUT_OFFS};
 pub use delegated_message::{DelegatedMessageStatus, DelegatedMessageTurn, MessageContent};
 pub use delegation::SessionKind;
 pub use delegation::{
