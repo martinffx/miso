@@ -11,6 +11,7 @@ mod delegation_transitions;
 mod mcp_rules;
 mod piped_text;
 mod reasoning_settling;
+mod restart_calls;
 mod result_steering;
 mod session_basics;
 mod session_deciders;

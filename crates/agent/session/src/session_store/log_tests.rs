@@ -1,6 +1,7 @@
 use super::*;
 use crate::session_store::{StoredSession, test_origin};
 use miso_core::project::SessionOrigin;
+use miso_core::tool::ToolResult;
 use miso_core::types::{
     AssistantTurn, Continuation, ResponseItem, SummaryTurn, ToolItem, ToolItemOrigin,
     ToolItemStatus, Turn, TurnHeader, fixture_tool_result,
@@ -821,4 +822,44 @@ fn a_logged_mode_replays_and_a_log_without_one_holds_none() {
 
     let (_log, session) = open(&f.path);
     assert_eq!(session.unwrap().logged_mode(), Some("plan"));
+}
+
+#[test]
+fn a_call_a_restart_interrupted_replays_as_such() {
+    let f = fixture();
+    let call = ToolItem::fixture(
+        "shell",
+        "{}",
+        ToolItemStatus::Interrupted,
+        Some(ToolResult::InterruptedByRestart),
+    )
+    .with_origin(ToolItemOrigin::provider("fc_1", "call_1"));
+    let turn = Turn::Assistant(AssistantTurn::for_test(
+        TurnStatus::AwaitingToolResponse,
+        Utc::now(),
+        Vec::new(),
+    ));
+    let item = SessionEvent::ItemUpserted {
+        turn_id: turn.id(),
+        after: None,
+        item: Box::new(Item::Tool(call)),
+    };
+    let (mut log, _) = open(&f.path);
+    log.append(None, vec![created(&seed()), upsert(turn), item])
+        .unwrap();
+    log.flush().unwrap();
+    drop(log);
+
+    let session = open(&f.path).1.unwrap();
+
+    let result = session
+        .turns()
+        .iter()
+        .filter_map(|turn| turn.as_assistant())
+        .flat_map(|turn| turn.items().iter())
+        .find_map(|item| match &**item {
+            Item::Tool(tool) => tool.result(),
+            _ => None,
+        });
+    assert_eq!(result, Some(&ToolResult::InterruptedByRestart));
 }

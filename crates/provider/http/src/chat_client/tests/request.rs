@@ -730,10 +730,7 @@ fn a_call_interrupted_by_a_restart_is_sent_with_its_output() {
             "shell",
             "{}",
             ToolItemStatus::Interrupted,
-            Some(fixture_tool_result(
-                ToolItemStatus::Interrupted,
-                String::new(),
-            )),
+            Some(miso_core::tool::ToolResult::InterruptedByRestart),
         )
         .with_origin(ToolItemOrigin::provider("fc_1", "call_1")),
     );

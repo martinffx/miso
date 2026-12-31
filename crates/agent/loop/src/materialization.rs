@@ -231,7 +231,9 @@ impl MaterializationCoordinator {
             ToolResult::Completed { output } => {
                 self.settled.push(SettledLoad { pending, output });
             }
-            ToolResult::Cancelled { .. } | ToolResult::Interrupted { .. } => {
+            ToolResult::Cancelled { .. }
+            | ToolResult::Interrupted { .. }
+            | ToolResult::InterruptedByRestart => {
                 self.cancelled = true;
             }
             ToolResult::Failed { code, .. } => self.failures.push(OrderedFailure {

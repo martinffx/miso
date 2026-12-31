@@ -1,3 +1,4 @@
+use super::super::submission::record_queued_mode;
 use super::super::{Change, LoopEnv, LoopState, Outcome};
 use miso_core::protocol::{AgentError, Reply, ReplySender};
 use miso_core::types::{PlanReview, UserMessage, event::Rejection};
@@ -74,7 +75,10 @@ pub(in crate::agent_loop) fn start<P>(
         return Ok(());
     }
     let turn = live.change(|draft| {
-        draft.apply_decider(|s| s.create_pending_user_turn(UserMessage::new(instruction)))
+        let turn =
+            draft.apply_decider(|s| s.create_pending_user_turn(UserMessage::new(instruction)))?;
+        record_queued_mode(draft);
+        Ok::<_, AgentError>(turn)
     })?;
     state
         .work

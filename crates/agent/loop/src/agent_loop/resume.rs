@@ -6,6 +6,7 @@ use super::tool_call_assembly::ToolCallAssembly;
 use super::{LoopRole, LoopState, plan, send_error};
 use miso_core::prompt::PromptModeRegistry;
 use miso_core::protocol::AgentError;
+use miso_core::tool::ToolResult;
 use miso_core::types::{
     Item, ResultDeliveryState, Session, ToolItem, ToolItemStatus, Turn, TurnStatus,
 };
@@ -65,7 +66,15 @@ pub(super) fn continue_cut_off_turn<P>(
         .cloned()
         .collect();
     if pending.is_empty() {
-        state.work.continue_turn(live.session());
+        let cut_off = turn_calls(live.session())
+            .any(|call| matches!(call.result(), Some(ToolResult::InterruptedByRestart)));
+        if cut_off {
+            // The restart ended a call, so this is a tool boundary: what waits goes with the call
+            // that tells the model.
+            state.work.after_tool_response(live);
+        } else {
+            state.work.continue_turn(live.session());
+        }
         return Ok(());
     }
     let registry = state.mcp.registry();

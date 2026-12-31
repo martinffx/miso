@@ -602,7 +602,6 @@ fn a_call_interrupted_by_a_restart_is_sent_with_its_output() {
     use miso_core::projection::prompt_turns_for_pending_call;
     use miso_core::types::{
         AssistantTurn, Item, Session, ToolItem, ToolItemOrigin, ToolItemStatus, Turn, TurnStatus,
-        fixture_tool_result,
     };
 
     let interrupted = Item::Tool(
@@ -610,10 +609,7 @@ fn a_call_interrupted_by_a_restart_is_sent_with_its_output() {
             "shell",
             "{}",
             ToolItemStatus::Interrupted,
-            Some(fixture_tool_result(
-                ToolItemStatus::Interrupted,
-                String::new(),
-            )),
+            Some(miso_core::tool::ToolResult::InterruptedByRestart),
         )
         .with_origin(ToolItemOrigin::provider("fc_1", "call_1")),
     );

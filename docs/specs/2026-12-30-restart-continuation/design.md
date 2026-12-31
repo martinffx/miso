@@ -153,7 +153,7 @@ Subagents. `/clear` still stops the old Session's work for good when no other Cl
 
 - No new requests. Clients reconnect and attach as today. The `MIN_SUPPORTED` note in
   `crates/daemon/client/src/protocol.rs` lists `SessionField::Continuation` (see `miso-f39`).
-- The model reads, for an interrupted call in a continuing turn: "Interrupted by a restart of Miso.
+- The model reads, for a call that a restart interrupted, however its turn ends later: "Interrupted by a restart of Miso.
   It may have partially run. Check the current state before repeating it."
 - Turns the user stopped are projected as today.
 - Login shell: `$SHELL -l -i -c`, then `-l -c` if that fails, within 5 seconds in total. It has no

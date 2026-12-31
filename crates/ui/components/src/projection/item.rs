@@ -453,7 +453,8 @@ fn tool_card_block(
                         miso_core::tool::ToolResult::Cancelled { .. } => {
                             "Checklist update cancelled.".into()
                         }
-                        miso_core::tool::ToolResult::Interrupted { .. } => {
+                        miso_core::tool::ToolResult::Interrupted { .. }
+                        | miso_core::tool::ToolResult::InterruptedByRestart => {
                             "Checklist update interrupted.".into()
                         }
                     }),

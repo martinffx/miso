@@ -4,15 +4,11 @@ use std::collections::{HashMap, HashSet};
 use crate::file_path::normalize_path;
 use crate::instructions::InstructionSet;
 use crate::prompt::{PromptMode, SystemContext};
-use crate::tool::{ReadArguments, ToolDefinition};
+use crate::tool::{ReadArguments, ToolDefinition, ToolResult};
 use crate::types::{
     AssistantTurn, InterruptCause, Item, ResultDeliveryState, Session, ToolItem, ToolItemStatus,
     ToolKind, Turn, TurnStatus, UserTurnStatus,
 };
-
-/// The output of a call that a stop of Miso interrupted, in a turn that goes on.
-const INTERRUPTED_BY_RESTART: &str = "Interrupted by a restart of Miso. It may have partially run. \
-    Check the current state before repeating it.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptTurn {
@@ -365,9 +361,6 @@ fn prompt_assistant_turns(
     let mut turns = Vec::new();
     let mut blocks = Vec::new();
     let mut response = String::new();
-    // An ended turn lists its unfinished calls in its Stopped turn instead.
-    let continues = assistant.status() != TurnStatus::Interrupted;
-
     let flush_text =
         |turns: &mut Vec<PromptTurn>, blocks: &mut Vec<String>, response: &mut String| {
             if !response.is_empty() {
@@ -401,9 +394,7 @@ fn prompt_assistant_turns(
                 }
             }
             Item::Tool(tool) => {
-                if let Some((call, result)) =
-                    prompt_tool_item_call_and_result(tool, continues, skill_bodies)
-                {
+                if let Some((call, result)) = prompt_tool_item_call_and_result(tool, skill_bodies) {
                     flush_text(&mut turns, &mut blocks, &mut response);
                     turns.push(call);
                     turns.push(result);
@@ -440,7 +431,7 @@ fn stopped_calls(assistant: &AssistantTurn) -> Vec<StoppedCall> {
                 if matches!(
                     tool.status(),
                     ToolItemStatus::Cancelled | ToolItemStatus::Interrupted
-                ) =>
+                ) && !interrupted_by_restart(tool) =>
             {
                 Some(StoppedCall {
                     name: tool.name.clone(),
@@ -453,16 +444,20 @@ fn stopped_calls(assistant: &AssistantTurn) -> Vec<StoppedCall> {
         .collect()
 }
 
+/// Such a call projects with its output, since the model has to be told it may have run.
+fn interrupted_by_restart(tool: &ToolItem) -> bool {
+    matches!(tool.result(), Some(ToolResult::InterruptedByRestart))
+}
+
 fn prompt_tool_item_call_and_result(
     tool: &ToolItem,
-    continues: bool,
     skill_bodies: &mut HashMap<(String, String), String>,
 ) -> Option<(PromptTurn, PromptTurn)> {
     let output = match tool.status() {
         ToolItemStatus::Completed | ToolItemStatus::Denied | ToolItemStatus::Failed => {
             projected_skill_output(tool, tool.model_output()?, skill_bodies)
         }
-        ToolItemStatus::Interrupted if continues => INTERRUPTED_BY_RESTART.to_string(),
+        ToolItemStatus::Interrupted if interrupted_by_restart(tool) => tool.model_output()?,
         ToolItemStatus::Pending
         | ToolItemStatus::AwaitingApproval
         | ToolItemStatus::Approved
@@ -506,7 +501,7 @@ fn projected_skill_output(
     if tool.kind() != ToolKind::Skill || tool.status() != ToolItemStatus::Completed {
         return original;
     }
-    let Some(crate::tool::ToolResult::Completed { output }) = tool.result() else {
+    let Some(ToolResult::Completed { output }) = tool.result() else {
         return original;
     };
     let Some(data) = output.data.as_ref() else {
@@ -529,7 +524,7 @@ fn projected_skill_output(
     let mut reference_output = output.clone();
     reference_output.text =
         "Use the previously loaded instructions for this skill; the body is unchanged.".into();
-    crate::tool::ToolResult::Completed {
+    ToolResult::Completed {
         output: reference_output,
     }
     .model_content()

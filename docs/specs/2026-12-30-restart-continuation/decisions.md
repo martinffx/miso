@@ -92,3 +92,16 @@ Answers settled during the unattended run, for review. Where one differs from `p
 - **Answer:** T16 also amends ADR-0016 ("crash recovery cancels every waiting call") and ADR-0017 decision 3 (in-flight calls need a new Provider Call).
 - **Why:** Both became untrue when roots started continuing cut-off calls through the gate.
 - **Source:** `feat/restart-continuation`, batch 2 review. Carried by T16.
+
+## T3/T6: a message is queued when a running call is cut off
+
+- **Answer:** The call records that a restart interrupted it (`ToolResult::InterruptedByRestart`), and projects with the design's text however its turn ends. A tool boundary then follows, so the queued message or result goes with the first Provider Call. This replaces T3's "in a turn that is not Interrupted".
+- **Why:** Ending the turn for the queued message made it Interrupted, and most Providers then told the model nothing about the call (US-3). Send Now also interrupts calls without a restart, so the turn cannot carry the fact.
+- **Accepted limit:** When the fifth cut-off or a removed Mode ends the turn, the model is not told about the last running call. The design promises the text only for a turn that continues.
+- **Source:** `feat/restart-continuation`, batch 2 review.
+
+## T7: the Mode of a message that is not Ready yet
+
+- **Answer:** The Mode is logged with the batch that first holds the message, and a message that was only `Pending` counts as work to continue and to wake.
+- **Why:** Such a message is sent by itself after a restart, and went out in the default Mode with `write` offered. One whose files were still loading returns to the Composer, so it needs nothing.
+- **Source:** `feat/restart-continuation`, batch 2 review.

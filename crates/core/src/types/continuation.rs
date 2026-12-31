@@ -7,6 +7,8 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::tool::ToolResult;
+
 use super::assistant_deciders::leaving;
 use super::decider::Decided;
 use super::event::{SessionEvent, SessionField};
@@ -147,9 +149,14 @@ impl Session {
     pub fn mode_to_continue(&self) -> Option<&str> {
         let continues = !self.continuation.holds()
             && (self.has_active_assistant_turn()
-                || self.has_ready_user_turn()
+                || self.has_queued_message()
                 || self.has_submitting_child_results());
         self.logged_mode().filter(|_| continues)
+    }
+
+    /// Whether a message waits to be sent, one not yet Ready included.
+    fn has_queued_message(&self) -> bool {
+        self.turns.iter().any(|turn| is_queued(turn))
     }
 
     /// Ends recovered work that cannot continue, so that nothing sends it again. It is held as
@@ -233,7 +240,7 @@ impl Session {
         let own = if open {
             !self.is_parked()
         } else {
-            self.has_ready_user_turn()
+            self.has_queued_message()
                 || self.is_unanswered_first_assignment()
                 || !self.unanswered_sends().is_empty()
         };
@@ -363,14 +370,17 @@ impl Session {
                 Item::Tool(tool) if tool.lifecycle.is_open() && !tool.lifecycle.is_asked() => tool,
                 Item::Tool(_) | Item::Response(_) => continue,
             };
-            // A running call that may have had an effect is not repeated, and a call that a cut-off
-            // answer had not started may be half of what it meant to ask for.
-            let ends = if tool.status() == ToolItemStatus::Running {
-                !tool.kind().reruns()
-            } else {
-                streaming
-            };
-            if ends {
+            let running = tool.status() == ToolItemStatus::Running;
+            if running && !tool.kind().reruns() {
+                // It may have had an effect, so it is not repeated. A running call can always
+                // settle so.
+                let mut cut_off = tool.clone();
+                if let Ok(lifecycle) = tool.lifecycle.settled(ToolResult::InterruptedByRestart) {
+                    cut_off.lifecycle = lifecycle;
+                    after.items.set(index, Arc::new(Item::Tool(cut_off)));
+                }
+            } else if !running && streaming {
+                // It may be half of what the cut-off answer meant to ask for.
                 after.items.set(index, ended.items[index].clone());
             } else if !tool.lifecycle.is_unprepared() {
                 let mut reopened = tool.clone();
@@ -441,7 +451,7 @@ fn is_being_sent(turn: &Turn) -> bool {
 
 fn is_queued(turn: &Turn) -> bool {
     turn.as_user()
-        .is_some_and(|user| user.status == UserTurnStatus::Ready)
+        .is_some_and(|user| matches!(user.status, UserTurnStatus::Pending | UserTurnStatus::Ready))
 }
 
 /// An Assistant Turn that ended before saying anything, which records that what it follows is

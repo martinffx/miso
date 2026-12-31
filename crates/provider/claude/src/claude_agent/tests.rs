@@ -14,7 +14,7 @@ use miso_core::provider::types::{ProviderError, StopReason};
 use miso_core::tool::{ToolDefinition, ToolEligibility, ToolScope};
 use miso_core::types::{
     AssistantTurn, Effort, Item, Session, ToolItem, ToolItemOrigin, ToolItemStatus, Turn,
-    TurnStatus, fixture_tool_result,
+    TurnStatus,
 };
 use serde_json::json;
 use std::rc::Rc;
@@ -651,25 +651,25 @@ async fn a_call_interrupted_by_a_restart_is_replayed_and_then_matches() {
             "read",
             PATH,
             ToolItemStatus::Interrupted,
-            Some(fixture_tool_result(
-                ToolItemStatus::Interrupted,
-                String::new(),
-            )),
+            Some(miso_core::tool::ToolResult::InterruptedByRestart),
         )
         .with_origin(ToolItemOrigin::provider("toolu_1", "toolu_1")),
     );
-    let session = Session::with_turns_for_test(vec![Turn::Assistant(AssistantTurn::for_test(
-        TurnStatus::AwaitingToolResponse,
-        std::time::SystemTime::UNIX_EPOCH.into(),
-        vec![interrupted],
-    ))]);
+    let projected = |status| {
+        let turn = AssistantTurn::for_test(
+            status,
+            std::time::SystemTime::UNIX_EPOCH.into(),
+            vec![interrupted.clone()],
+        );
+        prompt_turns_for_pending_call(&Session::with_turns_for_test(vec![Turn::Assistant(turn)]))
+    };
     let mut chat = Chat::new();
-    chat.turns = prompt_turns_for_pending_call(&session);
+    chat.turns = projected(TurnStatus::AwaitingToolResponse);
     chat.claude.reply(says("checking"));
     assert_eq!(chat.call().await, said("checking"));
 
-    // The next call projects the Session again, so the process still matches.
-    chat.turns = prompt_turns_for_pending_call(&session);
+    // A later steer ends the turn. The call still projects the same, so the process matches.
+    chat.turns = projected(TurnStatus::Interrupted);
     chat.assistant("checking");
     chat.exchange("more", "sure").await;
 
