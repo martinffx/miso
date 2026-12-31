@@ -332,8 +332,8 @@ fn installed_shells() -> impl Iterator<Item = &'static str> {
     .filter(|shell| Path::new(shell).exists())
 }
 
-/// Fish does not read these startup files. `set -C` refuses `>` to what already exists, and a
-/// user can have a `test` of their own.
+/// Fish does not read these startup files. With `set -C`, macOS's bash refuses `>` to the pipe. A
+/// user can have a `test` of their own, or a `cd` that reports failure.
 #[tokio::test]
 async fn each_shell_answers_as_an_interactive_one() {
     for shell in installed_shells().filter(|shell| !shell.ends_with("fish")) {
@@ -341,7 +341,8 @@ async fn each_shell_answers_as_an_interactive_one() {
         for file in [".profile", ".zprofile"] {
             std::fs::write(
                 home.path().join(file),
-                "case $- in *i*) export INTERACTIVE=yes;; esac\nset -C\ntest() { return 1; }\n",
+                "case $- in *i*) export INTERACTIVE=yes;; esac\nset -C\ntest() { return 1; }\n\
+                 cd() { return 1; }\n",
             )
             .unwrap();
         }
