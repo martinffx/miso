@@ -532,9 +532,11 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         if matches!(self.arming, Arming::Disarmed) {
             return None;
         }
-        if (1..=count).contains(&digit)
-            && let Some(draft) = self.draft_mut()
-        {
+        if !(1..=count).contains(&digit) {
+            self.restart_wait();
+            return None;
+        }
+        if let Some(draft) = self.draft_mut() {
             draft.highlight = digit - 1;
             self.option_list.invalidate();
             self.option_list.follow_selection();
@@ -547,10 +549,17 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
     }
 
     /// A key that moves the choice or needs an armed tab arrived too soon. Starting the wait over means a burst of
-    /// keys, a held Enter included, has to pause before anything commits. A key that means nothing
-    /// here does the same, as it may be the end of a message being typed.
+    /// keys, a held Enter included, has to pause before anything commits.
     fn restart_dwell_if_early(&mut self) {
-        if !self.is_armed() && matches!(self.arming, Arming::ShownAt(_)) {
+        if !self.is_armed() {
+            self.restart_wait();
+        }
+    }
+
+    /// Starts the wait of a drawn tab over, even one already over. A key that means nothing here
+    /// may begin a Key Sequence, such as `<leader>1`, or end a message being typed.
+    fn restart_wait(&mut self) {
+        if matches!(self.arming, Arming::ShownAt(_)) {
             self.arming = Arming::ShownAt((self.clock)());
         }
     }
@@ -680,15 +689,9 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
                 self.move_highlight(1);
                 None
             }
-            Key::Char(ch @ '1'..='9') => {
-                if plain {
-                    self.digit(usize::from(ch as u8 - b'0'))
-                } else {
-                    None
-                }
-            }
+            Key::Char(ch @ '1'..='9') if plain => self.digit(usize::from(ch as u8 - b'0')),
             _ => {
-                self.restart_dwell_if_early();
+                self.restart_wait();
                 None
             }
         }

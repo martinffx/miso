@@ -417,3 +417,37 @@ fn pausing_does_not_wait_for_an_input_thread_that_died_reading() {
 
     gate.pause().unwrap();
 }
+
+/// The terminal library drops these modifiers in converting a key, which would leave a plain one.
+#[test]
+fn a_press_with_super_hyper_or_meta_is_ignored() {
+    use crossterm::{KeyCode, KeyModifiers};
+    let (fake, mut clock) = clock();
+    for modifiers in [
+        KeyModifiers::SUPER,
+        KeyModifiers::HYPER,
+        KeyModifiers::META,
+        KeyModifiers::SUPER | KeyModifiers::SHIFT,
+    ] {
+        for code in [KeyCode::Enter, KeyCode::Char('1'), KeyCode::Up] {
+            let event = crossterm::KeyEvent::new(code, modifiers);
+            fake.arrives(1, Ok(crossterm::Event::Key(event)));
+        }
+    }
+    let kept = KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT;
+    let event = crossterm::KeyEvent::new(KeyCode::Enter, kept);
+    fake.arrives(2, Ok(crossterm::Event::Key(event)));
+    assert_eq!(next(&mut clock), Event::Tick);
+
+    let first = std::iter::repeat_with(|| clock.poll().unwrap())
+        .flatten()
+        .find(|event| *event != Event::Tick);
+
+    assert_eq!(
+        first,
+        Some(Event::Keyboard(KeyEvent::new(
+            Key::Enter,
+            tuirealm::event::KeyModifiers::from(kept),
+        )))
+    );
+}

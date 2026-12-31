@@ -529,3 +529,27 @@ fn a_resize_after_the_dwell_leaves_the_panel_armed() {
     screen(&mut panel, 80, 12);
     assert_eq!(tap(&mut panel, Key::Enter), commit("a", 0));
 }
+
+/// Such a key may begin a Key Sequence, such as `<leader>1`, or end a message being typed, so the
+/// digit after it answers nothing, however long the tab has been up.
+#[test]
+fn a_key_that_does_nothing_restarts_a_wait_already_over() {
+    for (code, modifiers) in [
+        (Key::Char('x'), KeyModifiers::CONTROL),
+        (Key::Char('y'), KeyModifiers::NONE),
+        (Key::Function(5), KeyModifiers::NONE),
+        (Key::Char('1'), KeyModifiers::ALT),
+        (Key::Char('9'), KeyModifiers::NONE),
+    ] {
+        let (clock, now) = test_clock();
+        let mut panel = PromptPanel::new(ThemeName::default(), clock);
+        panel.set_tabs("chip", open(&["a"]));
+        screen(&mut panel, 80, 24);
+        advance(&now, DWELL);
+
+        assert_eq!(press(&mut panel, code, modifiers), None);
+        assert_eq!(tap(&mut panel, Key::Char('2')), None, "{code:?}");
+        advance(&now, DWELL);
+        assert_eq!(tap(&mut panel, Key::Enter), commit("a", 1), "{code:?}");
+    }
+}
