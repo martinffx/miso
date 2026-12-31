@@ -34,8 +34,10 @@ fn provider() -> (PromptProvider, Calls) {
     (PromptProvider(calls_tx), calls)
 }
 
-async fn next_call(calls: &mut Calls) -> Call {
-    soon(calls.recv()).await.unwrap()
+#[track_caller]
+fn next_call(calls: &mut Calls) -> impl Future<Output = Call> {
+    let call = soon(calls.recv());
+    async move { call.await.unwrap() }
 }
 
 fn shell_tool() -> Arc<HoldTool> {
@@ -155,6 +157,7 @@ impl Restart {
         std::fs::copy(first.store.log_path(id), log).unwrap();
         for child in first.store.children(id).unwrap() {
             let child = child.session.id();
+            first.flush_child(child).await;
             let log = store.child_log_path(id, child);
             std::fs::create_dir_all(log.parent().unwrap()).unwrap();
             std::fs::copy(first.store.child_log_path(id, child), log).unwrap();

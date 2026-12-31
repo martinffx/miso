@@ -135,6 +135,15 @@ impl Follower {
         Self::attach(feed)
     }
 
+    /// The last line child `id` has committed, while it runs. It may not be in its log yet.
+    pub fn child_seq(&self, id: Uuid) -> Option<u64> {
+        let (updates, _) = start(&self.feed.children().get(id)?);
+        match updates.start {
+            Start::Snapshot { seq, .. } => Some(seq),
+            _ => None,
+        }
+    }
+
     /// Waits until child `id`'s own Feed shows a Session that satisfies `pred` and returns it.
     pub async fn child_until(&mut self, id: Uuid, pred: impl FnMut(&Session) -> bool) -> Session {
         self.attach_child(id).await.session_until(pred).await

@@ -884,6 +884,24 @@ impl LoopHarness {
         self.flush.flush().await.unwrap();
     }
 
+    /// Waits until the log of child `id` holds all that the child has committed so far.
+    pub(super) async fn flush_child(&self, id: uuid::Uuid) {
+        let Some(seq) = self.follower.lock().unwrap().child_seq(id) else {
+            return;
+        };
+        let path = self.store.child_log_path(self.root, id);
+        let written = format!("{{\"seq\":{seq},");
+        tokio::time::timeout(TIMEOUT, async {
+            while !std::fs::read_to_string(&path).is_ok_and(|log| {
+                log.ends_with('\n') && log.lines().any(|line| line.starts_with(&written))
+            }) {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("the child's log was written");
+    }
+
     /// The durable record for `id`: the root's own record for a root harness,
     /// or a child record (looked up under `root`, the synthetic parent) otherwise.
     /// Flushes first.
