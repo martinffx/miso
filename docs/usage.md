@@ -53,7 +53,7 @@ with it, then the rest.
 | `/help` | Show available commands (`?` in an empty Composer does the same) |
 | `/clear` | Start a fresh Session |
 | `/quit` | Exit Miso |
-| `/exit` | Exit Miso and stop the daemon (daemon build; `/quit` alias otherwise). Unfinished work [continues later](#after-a-restart-or-crash) |
+| `/exit` | Exit Miso and stop the daemon (daemon build; `/quit` alias otherwise). Unfinished work [continues](#after-a-restart-or-crash) when the daemon next starts |
 | `/restart` | Restart the daemon on this build (daemon build only) |
 | `/model` | Choose the active model, from any provider |
 | `/theme` | Choose the theme for this run |
@@ -370,41 +370,46 @@ not rewritten or deleted.
 
 `/restart`, `/exit`, `miso auth`, a signal to the daemon and a crash all stop it
 in the middle of whatever it is doing. The next daemon carries that work on, for
-main and Subagents, even with no terminal attached, so **it can spend tokens
-while nobody is watching**.
+main and Subagents, even with no terminal attached, so **it can spend tokens and
+change files while nobody is watching**.
 
 - A reply that was being written is asked for again. The part already written may
   be lost.
 - Finished tool results are kept. A `read` or `skill` call that was running runs
-  again. Other running calls, and `!` commands, do not: the model is told a call
-  of its own may have partly run.
+  again. Other calls that were running, and `!` commands, do not run again. The
+  model is told that a call may have partly run.
 - A call that had not started goes through approval again. One from a reply that
   was still arriving is cancelled.
-- Queued messages are sent. One still loading its files returns to the Composer.
+- Queued messages are sent. A message to main that was still loading its files
+  returns to the Composer.
 
 Miso does not continue:
 
 - work you cancelled;
 - a turn waiting for your approval, answer or plan review. It asks again when you
   open the Session;
-- work cut off five times in a row without progress;
-- work cut off by Miso 0.1.0, or in a Mode that no longer exists. It ends with an
+- work cut off five times before its answer finished. Finished tool calls do not
+  count;
+- work that Miso 0.1.0 was doing, or work in a Mode that no longer exists. It ends with an
   error when the Session opens, and you can send a new message.
 
-To stop work for good, cancel it before you stop Miso. After a crash, nothing runs
-until something starts the daemon: an open terminal does when it reconnects,
-otherwise the next `miso` you start. `miso -p` does not. A shell command running
-at the time of a crash may still be running when the work continues.
+To stop work for good, cancel it before you stop Miso.
 
-A Session that the daemon picks up before any terminal opens it takes its
-environment from your login shell (`$SHELL`), run in the directory the Session was
-started from. Variables you set by hand in a terminal are missing, and bash does
-not load direnv there. The Session keeps this environment until it closes, even once
-you open it. If the shell fails or takes more than 5 seconds, the Session
-waits for you to open it and uses your terminal's environment.
+Nothing runs until something starts the daemon again: an open terminal does when it
+reconnects, otherwise the next `miso` you start. `miso -p` does not start it. A
+shell command that was running when Miso crashed may still be running when the work
+continues.
 
-The line above the Composer reads `Continued after a restart` until the work makes
-progress. After the fifth cut-off it reads
+A Session that continues before any terminal opens it uses the environment of your
+login shell (`$SHELL`), run in the directory the Session was started from. Variables
+set by hand in a terminal, or by your desktop (such as `SSH_AUTH_SOCK`), are missing
+unless a startup file sets them. Bash does not load direnv there. The Session keeps
+this environment until it closes, even if you open it meanwhile. If the shell fails
+or takes more than 5 seconds, the Session waits for you to open it and uses your
+terminal's environment.
+
+The line above the Composer reads `Continued after a restart` until the answer
+finishes. After five cut-offs it reads
 `Stopped after 5 restarts without progress.`
 
 ## One prompt from the shell
@@ -979,7 +984,7 @@ arrived, and the root's later work appears below it.
 (`stopping`, or `idle` when the child was not running); cleanup may still be
 running, and file changes are not undone. Cancelling the root stops all children
 and suppresses automatic continuation. `/clear` also stops them, unless another
-terminal still has the Session open. `/quit` leaves them working.
+terminal or editor still has the Session open. `/quit` leaves them working.
 
 Child transcripts stay inspectable after completion or restart. A child cut off
 by a restart or crash [continues](#after-a-restart-or-crash) its assignment. One
@@ -1992,8 +1997,9 @@ running.
   so, when its schema is not for an object, is only a choice or a reference at its root, or is larger
   than 64 KiB.
 - A server can list a small schema whose nested references take very long to check. The check runs
-  on the Session's loop before approval, so Cancel cannot stop it; `/restart` does. Configure only
-  servers you trust.
+  on the Session's loop before approval, so Cancel cannot stop it. `/restart` does, but the turn
+  then continues and the model may call the tool again: remove the server from `miso.toml` or
+  `.mcp.json` first. Configure only servers you trust.
 - Approving an `.mcp.json` does not cover what it runs: if it starts `node ./server.js`, the model
   can still edit `server.js`. The answer belongs to one folder, so each clone or linked worktree
   asks again. The model can write an `.mcp.json` and so cause the question.
