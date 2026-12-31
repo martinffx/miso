@@ -3,55 +3,46 @@
 //! approval given before the restart.
 
 use super::tool_call_assembly::ToolCallAssembly;
-use super::{LoopRole, LoopState, plan, send_error};
+use super::{LoopRole, LoopState, send_error};
 use miso_core::prompt::PromptModeRegistry;
 use miso_core::protocol::AgentError;
 use miso_core::tool::ToolResult;
-use miso_core::types::{
-    Item, ResultDeliveryState, Session, ToolItem, ToolItemStatus, Turn, TurnStatus,
-};
+use miso_core::types::{Item, ResultDeliveryState, Session, ToolItem, ToolItemStatus, Turn};
 use miso_session::LiveSession;
 use std::sync::Arc;
 
 /// The Mode a root starts in: the logged one while cut-off work or a question waits on it, else
-/// `saved`, the Saved Default. Work whose logged Mode no longer exists is ended, since another
-/// Mode may offer it tools it was not to have.
+/// `saved`, the Saved Default. Work whose Mode no longer exists, or was never logged (v0.1.0), is
+/// ended, since another Mode may offer it tools it was not to have.
 pub(super) fn opening_mode(
     live: &mut LiveSession,
     modes: &PromptModeRegistry,
     saved: String,
 ) -> String {
-    let Some(logged) = live.session().mode_to_continue().map(str::to_owned) else {
+    if !live.session().has_work_to_continue() {
         return saved;
-    };
-    if modes.get(&logged).is_some() {
-        return logged;
     }
+    let why = match live.session().logged_mode() {
+        Some(logged) if modes.get(logged).is_some() => return logged.to_owned(),
+        Some(logged) => format!("Mode '{logged}' no longer exists"),
+        None => "An older Miso did not record this Session's Mode".to_owned(),
+    };
     live.change(|draft| draft.apply_certain_decider(Session::abandon_cut_off_work));
     send_error(
         live,
-        AgentError::Config(format!(
-            "Mode '{logged}' no longer exists, so the work a restart cut off was ended"
-        )),
+        AgentError::Config(format!("{why}, so the work a restart cut off was ended")),
     );
     saved
 }
 
-/// Runs once, when the loop starts. Without a turn awaiting its tools it does nothing.
+/// Runs once, when the loop starts. Without an open turn it does nothing.
 pub(super) fn continue_cut_off_turn<P>(
     role: &mut LoopRole,
     live: &mut LiveSession,
     state: &mut LoopState<P>,
-) -> Result<(), AgentError> {
-    let awaiting = live
-        .session()
-        .turns()
-        .iter()
-        .rev()
-        .find_map(|turn| turn.as_assistant())
-        .is_some_and(|turn| turn.status() == TurnStatus::AwaitingToolResponse);
-    if !awaiting {
-        return Ok(());
+) {
+    if !live.session().has_active_assistant_turn() {
+        return;
     }
     // A result still waiting arrived during this turn. Its wake signal was only in memory.
     if let Some(children) = role.root_subagents_mut()
@@ -73,7 +64,7 @@ pub(super) fn continue_cut_off_turn<P>(
         } else {
             state.work.continue_turn(live.session());
         }
-        return Ok(());
+        return;
     }
     let registry = state.mcp.registry();
     let allowed = registry
@@ -86,26 +77,22 @@ pub(super) fn continue_cut_off_turn<P>(
         state.env.tool_limits.clone(),
         turn_calls(live.session()).count(),
     );
-    let refused = live.change(|draft| {
-        Ok::<_, AgentError>(
-            pending
-                .iter()
-                .filter_map(|call| calls.readmit(draft, call).err())
-                .collect::<Vec<_>>(),
-        )
-    })?;
+    let refused: Vec<String> = live.change(|draft| {
+        pending
+            .iter()
+            .filter_map(|call| calls.readmit(draft, call).err())
+            .collect()
+    });
     for error in refused {
         send_error(live, AgentError::Other(error));
     }
-    plan::drain(live, &mut state.choice, &mut calls, &state.scope.env)?;
     for invocation in calls.take_admissible() {
         state.work.admit(invocation);
     }
     // The call keeps them, as after a stream: a `subagent start` reads its call id from there.
-    state.call.resume(calls);
+    state.call.hold_readmitted(calls);
     // Calls that all settled at once leave no scheduler event to move the turn on.
     state.work.after_tool_response(live);
-    Ok(())
 }
 
 /// Whether a restart ended a call made since the model's last text. An earlier one has already

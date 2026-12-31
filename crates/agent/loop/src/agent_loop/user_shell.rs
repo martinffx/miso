@@ -6,7 +6,6 @@
 use super::send_error;
 use crate::command::submission::check_input;
 use miso_core::protocol::{AgentError, Outcome};
-use miso_core::tool::ToolStatus;
 use miso_core::types::{ItemId, TurnId};
 use miso_session::LiveSession;
 use miso_tools::{Scheduler, SchedulerEvent, ToolInvocation, ToolRegistry};
@@ -99,8 +98,7 @@ impl UserShells {
                 let Some(turn_id) = self.running.remove(&item_id) else {
                     return Ok(false);
                 };
-                let ran_to_its_end =
-                    matches!(result.status(), ToolStatus::Completed | ToolStatus::Failed);
+                let ran_to_its_end = result.status().ran_to_its_end();
                 live.change(|draft| {
                     draft.apply_decider(|s| s.settle_user_shell_call(turn_id, result))?;
                     draft.live_mut().prune_tool_progress(item_id);

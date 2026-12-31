@@ -3,8 +3,7 @@
 use super::work::log_stop;
 use super::*;
 use miso_core::protocol::McpServerChange;
-use miso_core::types::event::{SessionEvent, SessionField};
-use miso_core::types::{Continuation, UserTurnStatus};
+use miso_core::types::UserTurnStatus;
 use std::collections::VecDeque;
 
 /// What a Model change needs to resolve a provider switch: only an idle stage with no active
@@ -325,11 +324,7 @@ pub(super) async fn exit_plan(
     }
     log_stop(live).await;
     let ended = end_work(live, work, call, stage).await;
-    live.change(|draft| {
-        let lifted = SessionField::Continuation(Continuation::default());
-        draft.apply([SessionEvent::SessionSet(lifted)])
-    })
-    .expect("lifting a stop folds into any Session");
+    live.change(|draft| draft.apply_certain_decider(Session::lift_stop));
     ended
 }
 

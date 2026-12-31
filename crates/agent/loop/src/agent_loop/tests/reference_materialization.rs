@@ -4,6 +4,7 @@ use miso_core::types::ToolItemStatus;
 use miso_core::types::Turn;
 use miso_core::types::UserMessage;
 use miso_core::types::UserTurnStatus;
+use miso_core::types::apply_certain_decider;
 use miso_core::types::apply_decider;
 
 /// A store+session pre-persisted at `workspace` (so files placed there before
@@ -243,6 +244,7 @@ async fn activated_pending_references_keep_accumulating_while_reads_are_running(
         s.create_pending_user_turn(UserMessage::new("@first.txt"))
     })
     .unwrap();
+    apply_certain_decider(&mut session, |s| s.record_mode("code"));
     let session_id = session.id();
     seed(&store, &session);
 

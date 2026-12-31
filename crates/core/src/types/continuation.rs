@@ -144,14 +144,29 @@ impl Session {
         Decided::new((), events)
     }
 
-    /// The Mode this recovered Session continues its work in: the logged one while a turn is
-    /// open or something is still to be sent. Idle or held work needs none.
-    pub fn mode_to_continue(&self) -> Option<&str> {
-        let continues = !self.continuation.holds()
+    /// Records that the user stopped the work.
+    pub fn record_stop(&self) -> Decided<()> {
+        Decided::new((), vec![continuation_set(Continuation::Stopped)])
+    }
+
+    /// Lifts a stop, so that later work may continue.
+    pub fn lift_stop(&self) -> Decided<()> {
+        let lifted = self.continuation.lifted();
+        let events = if lifted == self.continuation {
+            Vec::new()
+        } else {
+            vec![continuation_set(lifted)]
+        };
+        Decided::new((), events)
+    }
+
+    /// Whether this recovered Session has work to continue: a turn is open or something is still
+    /// to be sent. It continues in `logged_mode`; idle or held work needs no Mode.
+    pub fn has_work_to_continue(&self) -> bool {
+        !self.continuation.holds()
             && (self.has_active_assistant_turn()
                 || self.has_queued_message()
-                || self.has_submitting_child_results());
-        self.logged_mode().filter(|_| continues)
+                || self.has_submitting_child_results())
     }
 
     /// Whether a message waits to be sent, one not yet Ready included.
@@ -341,10 +356,8 @@ impl Session {
                 turn.as_user().is_some_and(|user| {
                     user.status == UserTurnStatus::Recorded
                         && user.shell_item().is_some_and(|tool| {
-                            matches!(
-                                tool.status(),
-                                ToolItemStatus::Completed | ToolItemStatus::Failed
-                            )
+                            tool.result()
+                                .is_some_and(|result| result.status().ran_to_its_end())
                         })
                 })
             })

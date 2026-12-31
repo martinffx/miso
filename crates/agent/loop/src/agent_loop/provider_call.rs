@@ -173,7 +173,7 @@ impl ProviderCall {
     }
 
     /// Holds calls readmitted after a restart, as if the stream that asked for them had ended.
-    pub(super) fn resume(&mut self, tools: ToolCallAssembly) {
+    pub(super) fn hold_readmitted(&mut self, tools: ToolCallAssembly) {
         self.phase = CallPhase::DrainingTools { tools };
     }
 

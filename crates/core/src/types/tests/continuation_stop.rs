@@ -133,7 +133,7 @@ fn a_stopped_subagent_returns_what_was_being_sent_to_its_earlier_status() {
     let mut run = Run::new(child_of(&Session::new()));
     run.start_answer();
     run.finalize();
-    let command = run.shell_call();
+    let command = run.shell_call(ToolItemStatus::Completed);
     let message = run.send();
     run.set(Continuation::Stopped);
 
@@ -324,26 +324,37 @@ fn a_message_queued_before_the_first_event_is_sent_again_when_its_answer_is_cut_
 
 #[test]
 fn a_command_that_ended_a_turn_is_sent_again_when_no_call_took_it() {
-    for stopped in [false, true] {
+    for (ended, stopped) in [
+        (ToolItemStatus::Completed, false),
+        (ToolItemStatus::Completed, true),
+        (ToolItemStatus::Failed, false),
+        (ToolItemStatus::Cancelled, false),
+    ] {
+        let sent = !stopped && ended != ToolItemStatus::Cancelled;
         let mut run = Run::new(Session::new());
         run.answering();
         let call = run.running("shell");
         run.await_tools();
-        let command = run.shell_call();
+        let command = run.shell_call(ended);
         run.finish(call);
         run.step(|s| Ok::<_, ()>(s.interrupt_assistant_turn(InterruptCause::Steering)));
         if stopped {
             run.set(Continuation::Stopped);
         }
         run.restart();
-        assert_eq!(run.wakes(), !stopped);
+        assert_eq!(run.wakes(), sent, "{ended:?}");
 
         run.recover();
 
-        let (status, continuation) = if stopped {
-            (UserTurnStatus::Recorded, Continuation::Stopped)
+        let status = if sent {
+            UserTurnStatus::Ready
         } else {
-            (UserTurnStatus::Ready, FRESH)
+            UserTurnStatus::Recorded
+        };
+        let continuation = if stopped {
+            Continuation::Stopped
+        } else {
+            FRESH
         };
         assert_eq!(run.user_status(command), status);
         assert_eq!(run.live.continuation(), continuation);

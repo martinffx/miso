@@ -56,7 +56,7 @@
 - Approval authority is never restored (ADR-0011).
 - Environment values are never written to disk or logged.
 - 1000 lines per file (ADR-0003). `sessions.rs` has 920, `work.rs` 900, `event.rs` 877.
-- No published release exists (v1.0.0 is a draft), so no released log format or peer is affected.
+- v0.1.0 is published. Its logs hold no `Continuation` or `Mode`: they load, but their cut-off work is not continued (decisions.md, F22).
 
 ## Context
 
@@ -128,6 +128,7 @@ Daemon writes nothing about it, so a crash, an update and `/restart` look the sa
 | Crash, update, `/restart`, `miso auth`, or a signal to the Daemon | Turn open, not `Stopped` | Continues |
 | Unattended close while waiting on an approval or question | Turn open, not `Stopped`, no marker | Not woken; asked again when opened |
 | Quitting the TUI | Nothing; the Daemon keeps working | Not a stop |
+| Any of these, in a log with no Mode (v0.1.0) | Turn open or message unsent, no Mode | Ended with an error; a new message goes on |
 
 `Stopped` is written before any tool is ended. A stop of main covers its running Subagents, each in its
 own log. An unattended close leaves its parked Subagents' turns open too. Turns that earlier versions closed as Interrupted (`Restart`) are closed, so they never continue.
@@ -186,8 +187,8 @@ Subagents. `/clear` still stops the old Session's work for good when no other Cl
   - `GivenUp`: written by recovery on the fifth cut-off. It holds and lifts as `Stopped` does.
 - On the fifth cut-off in a row, recovery ends the turn Interrupted (`Restart`) and does not continue.
   If no answer had begun, it logs an empty Assistant Turn ended that way, so the prompt is not sent again.
-- No migration. Logs of old Sessions have no marker, so they are never woken; opening one by hand
-  continues its cut-off work.
+- No migration. Logs of old Sessions have no marker, so they are never woken. Opening one by hand
+  ends its cut-off work, because its log does not say which Mode the work ran in.
 
 ## Trade-offs
 

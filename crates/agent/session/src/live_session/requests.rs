@@ -4,8 +4,8 @@
 use super::{LiveSession, Written, lock};
 use crate::session_store::log::{LogError, RequestId};
 use miso_core::protocol::{Outcome, Reply, ReplySender};
-use miso_core::types::event::{Rejection, SessionEvent, SessionField};
-use miso_core::types::{Continuation, Session};
+use miso_core::types::Session;
+use miso_core::types::event::{Rejection, SessionEvent};
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex};
@@ -113,11 +113,7 @@ impl LiveSession {
     /// stop: no request may queue a message, send one or a result, and then stop.
     pub fn commit_stop(&mut self) -> Result<(), LogError> {
         let mut draft = self.draft();
-        draft
-            .apply([SessionEvent::SessionSet(SessionField::Continuation(
-                Continuation::Stopped,
-            ))])
-            .expect("a stop folds into any Session");
+        draft.apply_certain_decider(Session::record_stop);
         let (after, events, deltas) = draft.into_parts();
         let before = std::mem::replace(&mut self.session, after);
         // A log this opens starts from the Session as it was before the held events.

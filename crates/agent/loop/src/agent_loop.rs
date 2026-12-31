@@ -513,7 +513,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         &mut state.work,
     )
     .await?;
-    resume::continue_cut_off_turn(role, live, state)?;
+    resume::continue_cut_off_turn(role, live, state);
 
     let mut last_review_session: Option<Session> = None;
     let mut rule_watch = RuleWatch::new(state.env.rules.reader());

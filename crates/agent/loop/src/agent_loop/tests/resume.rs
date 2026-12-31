@@ -627,38 +627,14 @@ async fn a_stopped_root_holds_a_queued_message_until_a_new_one() {
         .await;
 }
 
-/// A tool that only modes other than Plan Mode are offered, as the file-changing tools are.
-struct NotInPlan {
-    definition: miso_core::tool::ToolDefinition,
-    held: Arc<HoldTool>,
-}
-
-#[async_trait::async_trait]
-impl Tool for NotInPlan {
-    fn definition(&self) -> &miso_core::tool::ToolDefinition {
-        &self.definition
-    }
-
-    async fn execute(
-        &self,
-        arguments: serde_json::Value,
-        context: miso_core::tool::ToolContext,
-    ) -> Result<miso_core::tool::ToolOutput, miso_core::tool::ToolError> {
-        self.held.execute(arguments, context).await
-    }
-}
-
 fn write_tool() -> (Arc<HoldTool>, Arc<dyn Tool>) {
-    let held = Arc::new(HoldTool::new("write").approval(shell_approval()));
-    let definition = miso_core::tool::ToolDefinition {
-        eligibility: miso_core::tool::ToolEligibility::NonPlanModes,
-        ..held.definition().clone()
-    };
-    let tool = NotInPlan {
-        definition,
-        held: held.clone(),
-    };
-    (held, Arc::new(tool))
+    // Offered outside Plan Mode only, as the file-changing tools are.
+    let held = Arc::new(
+        HoldTool::new("write")
+            .approval(shell_approval())
+            .eligibility(miso_core::tool::ToolEligibility::NonPlanModes),
+    );
+    (held.clone(), held)
 }
 
 async fn enter_plan_mode(harness: &mut LoopHarness) {
@@ -683,6 +659,9 @@ async fn cut_off_in_plan_mode() -> Restart {
     call.send(ProviderEvent::TextDelta("half".into())).unwrap();
     Restart::of(&first).await
 }
+
+/// A field that changes nothing, to put where the log holds the Mode.
+const NO_MODE: &str = r#""Continuation":{"Allowed":{"cut_offs":0}}"#;
 
 /// Rewrites the Mode the log of `restart` holds, keeping its lines.
 fn replace_logged_mode(restart: &Restart, field: &str) {
@@ -787,44 +766,36 @@ async fn an_idle_resume_uses_the_saved_default_mode() {
 }
 
 #[tokio::test]
-async fn a_log_without_a_mode_continues_in_the_saved_default() {
-    let restart = cut_off_in_plan_mode().await;
-    replace_logged_mode(&restart, r#""Continuation":{"Allowed":{"cut_offs":0}}"#);
+async fn work_whose_mode_is_gone_or_unknown_ends_interrupted_and_stays_ended() {
+    // A Mode that was removed, and a log that holds none, as v0.1.0 wrote it.
+    for (logged, reported) in [(r#""Mode":"review""#, "review"), (NO_MODE, "older Miso")] {
+        let restart = cut_off_in_plan_mode().await;
+        replace_logged_mode(&restart, logged);
 
-    let (second_provider, mut calls) = provider();
-    let _second = restart.start(second_provider, vec![write_tool().1]);
-    let (prompt, _) = next_call(&mut calls).await;
+        let (second_provider, mut calls) = provider();
+        let mut second = restart.start(second_provider, Vec::new());
+        let opened = second
+            .session_until(|session| session.live().mode() == "code")
+            .await;
+        assert!(matches!(
+            last_answer(&opened),
+            Some(TurnStatus::Interrupted)
+        ));
+        assert_eq!(opened.continuation(), Continuation::Stopped);
+        let error = opened.live().error().expect("an error is shown");
+        assert!(error.to_string().contains(reported), "{error}");
+        assert!(calls.try_recv().is_err());
 
-    assert!(offers_write(&prompt));
-}
-
-#[tokio::test]
-async fn work_whose_mode_was_removed_ends_interrupted_and_stays_ended() {
-    let restart = cut_off_in_plan_mode().await;
-    replace_logged_mode(&restart, r#""Mode":"review""#);
-
-    let (second_provider, mut calls) = provider();
-    let mut second = restart.start(second_provider, Vec::new());
-    let opened = second
-        .session_until(|session| session.live().mode() == "code")
-        .await;
-    assert!(matches!(
-        last_answer(&opened),
-        Some(TurnStatus::Interrupted)
-    ));
-    assert_eq!(opened.continuation(), Continuation::Stopped);
-    let error = opened.live().error().expect("an error is shown");
-    assert!(error.to_string().contains("review"), "{error}");
-    assert!(calls.try_recv().is_err());
-
-    let again = Restart::of(&second).await;
-    let (third_provider, mut calls) = provider();
-    let third = again.start(third_provider, Vec::new());
-    submit(&third, "next");
-    // The first call the loop makes is for the new message, so nothing was sent again before it.
-    let (prompt, _) = next_call(&mut calls).await;
-    assert_eq!(times(&prompt, "next"), 1);
-    assert!(third.session().live().error().is_none());
+        let again = Restart::of(&second).await;
+        let (third_provider, mut calls) = provider();
+        let third = again.start(third_provider, Vec::new());
+        submit(&third, "next");
+        // The first call the loop makes is for the new message, so nothing was sent again
+        // before it.
+        let (prompt, _) = next_call(&mut calls).await;
+        assert_eq!(times(&prompt, "next"), 1);
+        assert!(third.session().live().error().is_none());
+    }
 }
 
 #[tokio::test]

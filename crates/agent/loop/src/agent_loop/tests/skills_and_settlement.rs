@@ -266,6 +266,7 @@ async fn skill_preparation_checkpoints_success_rejection_and_cancellation() {
         );
         // Activation of a never-submitted request follows the same preparation path.
         apply_decider(&mut session, |s| s.create_pending_user_turn(message)).unwrap();
+        miso_core::types::apply_certain_decider(&mut session, |s| s.record_mode("code"));
         let session_id = session.id();
         seed(&store, &session);
 

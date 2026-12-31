@@ -203,3 +203,38 @@ async fn a_command_that_ends_the_loop_ends_a_parked_turn() {
         assert_eq!(statuses(&ended), [ToolItemStatus::Cancelled]);
     }
 }
+
+#[tokio::test]
+async fn an_approval_and_a_queued_message_in_a_log_without_a_mode_do_not_go_on() {
+    let (first_provider, mut calls) = provider();
+    let mut first = root(
+        first_provider,
+        tools(&[&shell_tool()]),
+        RootOptions::default(),
+    );
+    enter_plan_mode(&mut first).await;
+    submit(&first, "go");
+    call_tools(&next_call(&mut calls).await.1, &[("shell", "{}")]);
+    first
+        .session_until(|session| statuses(session) == [ToolItemStatus::AwaitingApproval])
+        .await;
+    submit(&first, "queued");
+    first.session_until(Session::has_ready_user_turn).await;
+    let restart = Restart::of(&first).await;
+    replace_logged_mode(&restart, NO_MODE);
+
+    let shell = shell_tool();
+    let (second_provider, mut calls) = provider();
+    let mut second = restart.start(second_provider, tools(&[&shell]));
+    let opened = second
+        .session_until(|session| statuses(session) == [ToolItemStatus::Cancelled])
+        .await;
+    assert_eq!(opened.continuation(), Continuation::Stopped);
+    assert!(calls.try_recv().is_err());
+
+    submit(&second, "next");
+    let (prompt, _) = next_call(&mut calls).await;
+    assert_eq!(times(&prompt, "queued"), 1);
+    assert_eq!(times(&prompt, "next"), 1);
+    assert_eq!(shell.executions(), 0);
+}
