@@ -24,7 +24,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use super::host::{Host, HostInputs};
 use super::server::Server;
-use super::sessions::SessionRegistry;
+use super::sessions::{Serving, SessionRegistry};
 use crate::factory::ProviderPool;
 use miso_core::config::{Config, ConfigState, ModelNames};
 use miso_core::fs_private::{
@@ -38,8 +38,13 @@ use miso_core::prompt::PromptModeRegistry;
 /// How long the Daemon stays up with no Client and no executing work.
 pub(crate) const IDLE_GRACE: Duration = Duration::from_secs(5 * 60);
 
-/// How long `acquire_lock` waits for a held lock, and how often it tries meanwhile.
-const LOCK_PATIENCE: Duration = Duration::from_secs(1);
+/// How long an ended runtime gets to drop its tasks, which kills the processes they hold. Only a
+/// stuck blocking task uses all of it.
+pub const DROP_GRACE: Duration = Duration::from_secs(1);
+
+/// How long `acquire_lock` waits for a held lock, and how often it tries meanwhile. A signalled
+/// Daemon holds the lock for up to `DROP_GRACE`, then sweeps and flushes its log.
+const LOCK_PATIENCE: Duration = DROP_GRACE.saturating_add(Duration::from_secs(1));
 const LOCK_RETRY: Duration = Duration::from_millis(20);
 
 /// The instance lock's file name in the runtime directory; the running Daemon holds it, so a second one cannot start.
@@ -147,12 +152,12 @@ pub fn end_runtime_within(runtime: Runtime, grace: Duration) {
 /// Runs the Daemon in the foreground, in the user's runtime directory, until `Stop`.
 pub async fn run_foreground(lock: &InstanceLock, inputs: DaemonInputs) -> io::Result<Stop> {
     let version = inputs.version.clone();
-    let registry = registry(inputs)?;
+    let registry = registry(inputs, Serving::Daemon)?;
     run(lock, &runtime_dir(), IDLE_GRACE, registry, version).await
 }
 
 /// The registry over a new Host, the same for the Daemon and for `Hosted`.
-pub(crate) fn registry(inputs: DaemonInputs) -> io::Result<SessionRegistry> {
+pub(crate) fn registry(inputs: DaemonInputs, serving: Serving) -> io::Result<SessionRegistry> {
     let DaemonInputs {
         config,
         prompt_modes,
@@ -183,7 +188,7 @@ pub(crate) fn registry(inputs: DaemonInputs) -> io::Result<SessionRegistry> {
         config_path,
         home: std::env::home_dir(),
     };
-    Ok(SessionRegistry::new(host, store_root, user))
+    Ok(SessionRegistry::new(serving, host, store_root, user))
 }
 
 /// Replaces a stale socket in `dir` and serves Clients on it, one task per connection, until a

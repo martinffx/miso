@@ -137,10 +137,7 @@ impl<E: Write> Run<E> {
             return Err(STOPPED.into());
         }
         if self.follow.is_busy() {
-            return Err(format!(
-                "the session is still working or has a prompt waiting; finish that first with\n{}",
-                self.resume_command()
-            ));
+            return Err(miso_client::busy_session(self.root().id()));
         }
         inbox
             .read(receiving)

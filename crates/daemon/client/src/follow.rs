@@ -23,6 +23,15 @@ pub use waiting::Waiting;
 #[cfg(test)]
 mod tests;
 
+/// Why a prompt is refused for Session `id` while it has work: the command that finishes it is
+/// last.
+pub fn busy_session(id: Uuid) -> String {
+    format!(
+        "the session is still working or has a prompt waiting; finish that first with\n\
+         miso --resume {id}"
+    )
+}
+
 /// One Client's following of a Session: the Sessions it folds, and the prompts it sent.
 ///
 /// The two are one thing because the order they are given to each other is what settles a prompt

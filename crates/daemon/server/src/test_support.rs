@@ -11,7 +11,7 @@ use serde_json::json;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
 use super::host::{Host, HostInputs};
-use super::sessions::{Attached, SessionRegistry};
+use super::sessions::{Attached, Serving, SessionRegistry};
 use crate::factory::{ActiveProvider, ProviderPool};
 use miso_core::config::{Config, ConfigState, EnvLock, SettingKey};
 use miso_core::model_catalog::ModelCatalog;
@@ -536,6 +536,7 @@ impl Fixture {
         })
         .keeping(&tmp);
         let registry = SessionRegistry::new(
+            Serving::Daemon,
             host,
             tmp.path().join("state"),
             UserPaths {

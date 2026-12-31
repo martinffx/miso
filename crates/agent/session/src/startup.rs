@@ -4,6 +4,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use uuid::Uuid;
 
 use crate::live_session::{
     LiveSession, LiveSessionError, StartupSession, StartupSessionMode, StartupTarget,
@@ -60,6 +61,14 @@ impl Startup {
     /// The Model ID the Session was last saved with, if any.
     pub fn model(&self) -> Option<&ModelId> {
         self.target.model.as_ref()
+    }
+
+    /// The stored Session, when opening it would set its work going.
+    pub fn continuing(&self) -> Option<Uuid> {
+        match self.target.session {
+            StartupSession::Stored(id) if self.target.continues => Some(id),
+            StartupSession::Stored(_) | StartupSession::New => None,
+        }
     }
 
     pub fn context(&self) -> &Arc<ProjectContext> {
@@ -121,7 +130,6 @@ mod tests {
     use crate::live_session::add_turn;
     use miso_core::project::test_git::{git, repo_with_worktree};
     use std::fs;
-    use uuid::Uuid;
 
     struct Fixture {
         tmp: tempfile::TempDir,

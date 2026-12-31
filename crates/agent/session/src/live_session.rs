@@ -161,13 +161,14 @@ impl From<LogError> for LiveSessionError {
     }
 }
 
-/// What a startup resolved to, read from the record once: the Session to open and the Model ID
-/// the Session was last saved with.
+/// What a startup resolved to, read from the record once: the Session to open, the Model ID
+/// the Session was last saved with and whether opening it sets work going.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartupTarget {
     /// `None` for a new Session or a record saved before Model IDs were stored.
     pub model: Option<ModelId>,
     pub session: StartupSession,
+    pub continues: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +193,7 @@ impl LiveSession {
                     StartupTarget {
                         model: None,
                         session: StartupSession::New,
+                        continues: false,
                     },
                 ));
             }
@@ -208,6 +210,8 @@ impl LiveSession {
             StartupTarget {
                 model: stored_model(&record.session).cloned(),
                 session: StartupSession::Stored(record.id()),
+                // A root's Subagents are not reopened with it.
+                continues: record.session.would_continue([]),
             },
         ))
     }

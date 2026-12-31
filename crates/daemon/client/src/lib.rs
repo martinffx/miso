@@ -15,7 +15,7 @@ pub use client::{
 };
 pub use follow::{
     Answer, Follow, Gap, PromptCalls, REASON_GRACE, Replicas, Subagent, UserKey, Waiting, Work,
-    running,
+    busy_session, running,
 };
 pub use protocol::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, Fault, FilesParams,

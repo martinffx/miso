@@ -452,10 +452,6 @@ fn run_acp(
         .inspect_err(|e| tracing::error!(error = %e, "acp exited with error"))
 }
 
-/// How long a signalled Daemon's runtime gets to drop its tasks, which kills the processes they
-/// hold. Only a stuck blocking task uses all of it.
-const SIGNAL_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
-
 /// Runs `miso daemon`: the Agent daemon in the foreground, until it idles out or is signalled.
 fn run_daemon(
     lock: miso_daemon::InstanceLock,
@@ -475,7 +471,7 @@ fn run_daemon(
     // each process group and does not wait for it.
     if let Ok(miso_daemon::Stop::Signal(signal)) = stopped {
         // A crash-only stop: no drain. `lock` stays held until the process is gone.
-        miso_daemon::end_runtime_within(runtime, SIGNAL_GRACE);
+        miso_daemon::end_runtime_within(runtime, miso_daemon::DROP_GRACE);
         miso_tools::stop_all_process_groups();
         flush_tracing();
         std::process::exit(128 + signal);
