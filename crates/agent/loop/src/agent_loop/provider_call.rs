@@ -238,7 +238,7 @@ impl ProviderCall {
         live: &mut LiveSession,
         event: Option<ProviderEvent>,
     ) -> Result<CallOutcome, AgentError> {
-        self.apply_with_plan(live, event, |_, _| Ok(()))
+        self.apply_with_plan(live, event, |_, _, _| Ok(()))
     }
 
     /// Apply one event (`None` is the stream ending) to the Session. A
@@ -248,7 +248,11 @@ impl ProviderCall {
         &mut self,
         live: &mut LiveSession,
         event: Option<ProviderEvent>,
-        handle_plan: impl FnOnce(&mut LiveSession, &mut ToolCallAssembly) -> Result<(), AgentError>,
+        handle_plan: impl FnOnce(
+            &mut LiveSession,
+            &mut ToolCallAssembly,
+            bool,
+        ) -> Result<(), AgentError>,
     ) -> Result<CallOutcome, AgentError> {
         let CallPhase::Streaming { tools, context, .. } = &mut self.phase else {
             return Ok(CallOutcome::default());
@@ -284,7 +288,7 @@ fn apply_event(
     tool_calls: &mut ToolCallAssembly,
     models: &ModelCatalog,
     context: &CallContext,
-    drain_plans: impl FnOnce(&mut LiveSession, &mut ToolCallAssembly) -> Result<(), AgentError>,
+    drain_plans: impl FnOnce(&mut LiveSession, &mut ToolCallAssembly, bool) -> Result<(), AgentError>,
 ) -> Result<(CallOutcome, bool), AgentError> {
     // Any event but another pause, and the stream ending, means the wait is over.
     let pause = match &maybe_event {
@@ -362,7 +366,7 @@ fn apply_event(
             if let Err(error) = assembled {
                 send_error(live, AgentError::Other(error));
             }
-            drain_plans(live, tool_calls)?;
+            drain_plans(live, tool_calls, false)?;
             outcome.admit = tool_calls.take_admissible();
             false
         }
@@ -374,7 +378,7 @@ fn apply_event(
             if let Err(error) = assembled {
                 send_error(live, AgentError::Other(error));
             }
-            drain_plans(live, tool_calls)?;
+            drain_plans(live, tool_calls, false)?;
             outcome.admit = tool_calls.take_admissible();
             false
         }
@@ -397,7 +401,8 @@ fn apply_event(
                 tool_calls.fail_incomplete(draft);
                 Ok::<(), AgentError>(())
             })?;
-            drain_plans(live, tool_calls)?;
+            // The response is whole, unless it was cut off at the tool call limit.
+            drain_plans(live, tool_calls, !overflowed)?;
 
             outcome.admit = tool_calls.take_admissible();
             outcome.after = if overflowed {
@@ -428,14 +433,14 @@ fn apply_event(
         Some(ProviderEvent::Error(err)) => {
             outcome.failure = Some(err.to_string());
             live.change(|draft| tool_calls.fail_incomplete(draft));
-            drain_plans(live, tool_calls)?;
+            drain_plans(live, tool_calls, false)?;
             outcome.after = stream_failed(live, rejected_children, Some(err))?;
             true
         }
         None => {
             outcome.failure = Some("provider stream ended without a terminal event".into());
             live.change(|draft| tool_calls.fail_incomplete(draft));
-            drain_plans(live, tool_calls)?;
+            drain_plans(live, tool_calls, false)?;
             outcome.after = stream_failed(live, rejected_children, None)?;
             true
         }

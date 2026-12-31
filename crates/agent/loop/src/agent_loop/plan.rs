@@ -12,11 +12,27 @@ use std::io;
 pub(super) mod build;
 pub(super) mod review;
 
-/// The result of a `request_approval` made while the user's messages wait.
+/// The result of a `request_approval` whose response ends while the user's messages wait.
 const MESSAGES_FIRST: &str = "The user sent a message, which comes next. No review was shown. \
 Answer it, update the draft if needed, then call request_approval again.";
 
-/// A message the user sent that has not gone to the model.
+/// At the end of a response, the point where its review is presented: a message waiting then
+/// goes to the model first, and no review opens.
+pub(super) fn messages_go_first(live: &mut LiveSession, work: &mut Work) -> Result<(), AgentError> {
+    let session = live.session();
+    if let Some(review) = session.pending_plan_review()
+        && message_waits(session)
+    {
+        let id = review.tool_item_id;
+        let result = ToolResult::from_execution(Ok(MESSAGES_FIRST.into()), false);
+        live.change(|draft| draft.apply_decider(|s| s.settle_provider_tool(id, result)))?;
+        work.answer_messages_first();
+    }
+    Ok(())
+}
+
+/// A message the user sent that has not gone to the model. A running `!` command's turn is
+/// Materializing too, but holds no message.
 fn message_waits(session: &Session) -> bool {
     session
         .turns()
@@ -25,8 +41,8 @@ fn message_waits(session: &Session) -> bool {
         .any(|user| {
             matches!(
                 user.status(),
-                UserTurnStatus::Pending | UserTurnStatus::Materializing | UserTurnStatus::Ready
-            )
+                UserTurnStatus::Pending | UserTurnStatus::Ready
+            ) || user.is_reading_files()
         })
 }
 
@@ -36,7 +52,6 @@ pub(super) fn drain<P>(
     choice: &mut ActiveChoice<P>,
     calls: &mut super::tool_call_assembly::ToolCallAssembly,
     env: &ClientEnv,
-    work: &mut Work,
 ) -> Result<(), AgentError> {
     while let Some(id) = calls.next_plan(live.session()) {
         let item = live
@@ -44,7 +59,7 @@ pub(super) fn drain<P>(
             .provider_tool_item(id)
             .expect("pending plan item");
         let action = PlanAction::parse(item.input());
-        handle(live, choice, id, action, env, work)?;
+        handle(live, choice, id, action, env)?;
     }
     Ok(())
 }
@@ -55,7 +70,6 @@ fn handle<P>(
     id: ItemId,
     action: Result<PlanAction, ToolError>,
     env: &ClientEnv,
-    work: &mut Work,
 ) -> Result<(), AgentError> {
     let action = if choice.mode().id() == "plan" && live.session().pending_plan_review().is_some() {
         Err(ToolError::failure(
@@ -67,8 +81,6 @@ fn handle<P>(
     };
     if choice.mode().id() == "plan" && matches!(action, Ok(PlanAction::RequestApproval {})) {
         match review::snapshot(live, id, env, choice.supports_review(), draft_error) {
-            // No review opens: the call settles below and the messages go first.
-            Ok(_) if message_waits(live.session()) => work.answer_messages_first(),
             Ok(review) => {
                 live.change(|draft| draft.apply_decider(|s| s.request_plan_review(review)))?;
                 return Ok(());
@@ -136,8 +148,10 @@ fn handle<P>(
             let path = draft_path(&files, name)?;
             Ok(format!("{path}\n{text}").into())
         }
-        // Only a request that opens no review comes this far.
-        ("plan", PlanAction::RequestApproval {}) => Ok(MESSAGES_FIRST.into()),
+        ("plan", _) => Err(ToolError::failure(
+            "unavailable",
+            "This plan action is unavailable. Use write, edit, read or request_approval.",
+        )),
         _ => Err(ToolError::failure(
             "wrong_mode",
             "Only enter is available in Code Mode. Other actions require Plan Mode.",
