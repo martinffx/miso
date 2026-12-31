@@ -139,3 +139,12 @@
 - **Left as it is, `log.rs` has 982 lines:** it is under the 1000-line limit.
 - **Left as it is, the storybook proposal says "feedback":** it is the user's own design record.
 - **Source:** Resolver, follow-up pass
+
+## Review round 3
+
+- **Fixed, a prompt from an editor was never answered:** a plan or `!` command turn that goes back to Recorded now ends the prompts Ready behind it, as one that goes back to the queue does.
+- **Reworded, "never sends it":** a `!` command, a Subagent result or a restart does not send a waiting plan on its own; a message already queued behind the build takes it along.
+- **Amended, ADR-0015:** a turn cut off after its first event is not continued, and an Approved Plan that did not reach the model waits for the user's next message.
+- **Source:** Coordinator, review round 3
+- **Fixed, `<leader>1` approved:** a key that does nothing in the review restarts the wait, even one already over. Key Sequences work only in the Composer, so the leader did nothing and the `1` approved. Cost: after such a key, Ctrl+Enter included, Enter needs a one-second pause. Source: Resolver, review round 3.
+- **Tracked, older gaps:** Super, Hyper and Meta presses act as plain keys (`miso-50cz`), and a leader sequence can answer the shared prompt panel (`miso-tj8x`).

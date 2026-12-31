@@ -1411,8 +1411,9 @@ every key except those that scroll starts the second again, so a held key or the
 end of a message you were typing can't approve: the text lands on Revise, and
 Enter sends it once you have paused for a second. After that you can type and
 press Enter without waiting, but moving up out of typed text starts the second
-again. These keys are fixed, and Ctrl+G belongs to the review even if you bound
-it to something else.
+again, and so does a key that does nothing here, such as the leader key. The
+editing keys follow your `editor.*` and composer bindings; the others are fixed,
+and Ctrl+G belongs to the review even if you bound it to something else.
 
 - **Approve** continues in Code Mode with the conversation.
 - **Approve and clear context** moves only your terminal to a new Code Session in
@@ -1423,9 +1424,9 @@ it to something else.
   terminals stay in the original Session. If the new Session can't start, you stay
   in the review and can try again. If the plan doesn't reach the model, because you
   stopped the build, its first call failed or Miso restarted, it waits under
-  **Plan approved** and goes with your next message; nothing else sends it. It goes
-  in the Mode the Session is in then, and a resumed Session opens in your default
-  Mode.
+  **Plan approved** and goes with your next message, or one already queued;
+  nothing else sends it. It goes in the Mode the Session is in then, and a resumed
+  Session opens in your default Mode.
 - **Revise** sends what you type back to the model, which stays in Plan Mode with
   the same draft. Just type, or highlight it first; Shift+Enter starts a new line,
   and empty text isn't sent.
