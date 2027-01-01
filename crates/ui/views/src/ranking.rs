@@ -100,6 +100,8 @@ pub(crate) fn marker(query: &str) -> impl FnMut(&str) -> Vec<Range<usize>> {
 
 /// `name` as the matcher reads it. `Utf32Str::new` takes a name whose letters all start in ASCII
 /// for ASCII, accents and all, and a typed accent then never matches it.
+// shortcut: a composed accent does not find a name stored with separate marks, match both
+// spellings once a dependency that can compose them is allowed.
 fn letters<'a>(name: &'a str, buf: &'a mut Vec<char>) -> Utf32Str<'a> {
     if name.is_ascii() {
         return Utf32Str::Ascii(name.as_bytes());
