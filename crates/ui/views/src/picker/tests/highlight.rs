@@ -3,7 +3,7 @@
 use super::commands::types;
 use super::ranking::with_skills;
 use super::*;
-use crate::ranking::matched;
+use crate::ranking::marker;
 use ratatui::buffer::Buffer;
 use ratatui::style::Modifier;
 use unicode_width::UnicodeWidthStr;
@@ -93,7 +93,7 @@ fn the_occurrence_that_earned_the_group_is_marked() {
     ];
 
     for &(query, name, expected) in cases {
-        let found: Vec<&str> = matched(query, name)
+        let found: Vec<&str> = marker(query)(name)
             .into_iter()
             .map(|range| &name[range])
             .collect();

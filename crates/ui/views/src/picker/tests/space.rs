@@ -80,6 +80,22 @@ fn a_space_over_a_preview_keeps_the_text_after_the_cursor_behind_one_space() {
 }
 
 #[test]
+fn a_space_after_a_typed_name_leaves_one_space_before_the_draft() {
+    for opened_on in ["/foo", "/ foo"] {
+        for name in ["plan", "review"] {
+            let mut fixture = fixture();
+            fixture.opens_after(opened_on);
+
+            types(&mut fixture, &format!("{name} "));
+
+            assert!(!fixture.is_open(), "{opened_on} {name}");
+            assert_eq!(fixture.draft(), format!("/{name} foo"), "{opened_on}");
+            assert_eq!(fixture.cursor(), name.len() + 2, "{opened_on} {name}");
+        }
+    }
+}
+
+#[test]
 fn a_space_over_another_previewed_built_in_edits_the_query() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = remembering(dir.path());

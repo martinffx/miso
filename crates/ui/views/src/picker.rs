@@ -21,7 +21,7 @@ use crate::slash::{PickerState, render_list, render_modal};
 use crate::theme;
 use crate::types::UiMsg;
 use composer_picker::{CommandPicker, Preview};
-use file_picker::FilePicker;
+use file_picker::{FilePicker, is_loading};
 use miso_core::definitions::AgentCatalog;
 use miso_core::skills::SkillCatalog;
 use miso_ui_store::agent::{awaiting, composer_free};
@@ -246,7 +246,7 @@ impl Picker {
         match open {
             Open::Commands(picker) => self.select_command(picker),
             Open::Files(mut picker) => {
-                let item = picker.state.selected_item().filter(|i| !i.value.is_empty());
+                let item = picker.state.selected_item().filter(|row| !is_loading(row));
                 if let Some(item) = item.cloned()
                     && picker.insert(&mut self.composer.borrow_mut(), &item.value)
                 {
