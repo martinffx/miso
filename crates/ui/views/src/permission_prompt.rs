@@ -23,9 +23,6 @@ use miso_ui_store::agent::{ApprovalCall, ItemState, Owner};
 use miso_ui_store::agent::{prompt_head, session_label, sessions_waiting};
 use miso_ui_store::ui::{active_theme, keymap};
 use miso_ui_store::{AgentStore, Shared, UiStore};
-use ratatui::buffer::CellWidth;
-use ratatui::style::Style;
-use ratatui::text::Span;
 use ratatui::{Frame, layout::Rect};
 use tuirealm::command::{Cmd, CmdResult};
 use tuirealm::component::{AppComponent, Component};
@@ -212,31 +209,19 @@ impl PermissionPrompt {
     /// calls apart; any other call keeps its title.
     fn label(call: &ApprovalCall) -> String {
         if let ApprovalSubject::Mcp(mcp) = &call.request.subject {
-            return Self::cut_label(&escaped_line(&format!("{}/{}", mcp.server, mcp.tool)));
+            return text::ellipsize(
+                &escaped_line(&format!("{}/{}", mcp.server, mcp.tool)),
+                TAB_LABEL_CELLS,
+            );
         }
         let Some(command) = command(call) else {
             return approval_text(&call.request.title);
         };
         let sanitized = approval_text(command);
-        Self::cut_label(sanitized.split('\n').next().unwrap_or_default())
-    }
-
-    fn cut_label(first: &str) -> String {
-        if text::width(first) <= TAB_LABEL_CELLS {
-            return first.to_owned();
-        }
-        let mut label = String::new();
-        let mut cells = 0;
-        // By grapheme, so a kana keeps its sound mark.
-        for grapheme in Span::raw(first).styled_graphemes(Style::default()) {
-            cells += usize::from(grapheme.symbol.cell_width());
-            if cells > TAB_LABEL_CELLS - 1 {
-                break;
-            }
-            label.push_str(grapheme.symbol);
-        }
-        label.push('…');
-        label
+        text::ellipsize(
+            sanitized.split('\n').next().unwrap_or_default(),
+            TAB_LABEL_CELLS,
+        )
     }
 
     fn tab(&self, call: &ApprovalCall, state: ItemState) -> PromptTab<ItemId> {
