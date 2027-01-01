@@ -23,6 +23,7 @@ use std::time::Duration;
 pub struct AcpClient {
     process: Process,
     conversation: Conversation,
+    command: String,
 }
 
 impl AcpClient {
@@ -41,6 +42,7 @@ impl AcpClient {
             Ok(conversation) => Ok(Self {
                 process,
                 conversation,
+                command: profile.command().to_owned(),
             }),
             Err(error) => {
                 process.close().await;
@@ -78,6 +80,7 @@ impl miso_core::acp::AcpClient for AcpClient {
                 .begin(self.conversation.session_id.as_str().to_owned(), updates)
                 .await;
             let (done, response) = tokio::sync::oneshot::channel();
+            let prompt_error = |error| format!("{}: {}", self.command, failure(error));
             // The dispatch barrier drains preceding notifications and detaches the
             // prompt before the next notification can reach a Client.
             self.process
@@ -88,11 +91,11 @@ impl miso_core::acp::AcpClient for AcpClient {
                     let _ = done.send(reply);
                     Ok(())
                 })
-                .map_err(failure)?;
+                .map_err(prompt_error)?;
             let response = response
                 .await
                 .map_err(|_| "ACP agent disconnected")?
-                .map_err(failure)?;
+                .map_err(prompt_error)?;
             match response.stop_reason {
                 StopReason::EndTurn => Ok(()),
                 StopReason::Cancelled => Err("ACP agent cancelled the prompt".into()),

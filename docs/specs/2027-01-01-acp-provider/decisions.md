@@ -43,3 +43,9 @@
 - **Clients** The Transcript delegates Item rendering to `crates/ui/components/src/projection/item.rs`. Its frame test is in `tests/streaming_stability_and_card_rendering.rs` under that directory. The Client's `crates/daemon/client/src/follow/replicas.rs` excludes these reports from child announcements. `crates/daemon/client/src/protocol.rs` documents the new wire shapes. `crates/daemon/acp/src/sent.rs` and `crates/daemon/print/src/{answer,activity}.rs` need the new exhaustive arms to display activity separately from answers.
 - **Fixtures** Exhaustive Item matches also occur in Core `types/test_support.rs` and `types/tests/reasoning_settling.rs`, Session Store `golden_tests.rs`, Agent Loop `chat_reasoning_tests.rs` and `tests/integration/{common/turn_views,steering/reasoning_items}.rs`, and editor ACP `sent/tests.rs` and `tests/real_loop.rs`. They continue to select the same kinds of Items and enforce their existing assertions.
 - **Source** Batch 1, T5 compiler errors E0004 and E0050, Session Log and Client contract checks.
+
+## Batch 1 build space
+
+- **Answer** Clear this worktree's generated Cargo output and run the same checks with Kache, incremental compilation and debug symbols disabled for each build.
+- **Why** The volume dropped to about 400 MiB free. Cleaning this worktree's target directory removed 11.2 GiB of generated files.
+- **Source** Batch 1 validation and the disk space Resolver.

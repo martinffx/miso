@@ -59,7 +59,7 @@ impl Process {
         let incoming = updates.clone();
         // Dropping the owner, including a cancelled startup, also releases this task.
         let task = tokio::spawn(async move {
-            let _ = Client
+            let connection = Client
                 .v1()
                 .on_receive_notification(
                     async move |notification: SessionNotification, _cx| {
@@ -75,8 +75,18 @@ impl Process {
                         _ = cx.incoming_closed() => {},
                     }
                     Ok(())
-                })
-                .await;
+                });
+            tokio::pin!(connection);
+            tokio::select! {
+                _ = &mut connection => {},
+                _ = child.wait() => {
+                    // A helper can inherit stdout. Stop the process group and let the
+                    // SDK dispatch any final reply already written by the agent.
+                    let _ = child.start_kill();
+                    let _ = tokio::time::timeout(Duration::from_secs(1), connection).await;
+                    return;
+                }
+            }
             // EOF lets the agent save its conversation. Bound the wait for an unresponsive CLI.
             if tokio::time::timeout(Duration::from_secs(1), child.wait())
                 .await
