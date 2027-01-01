@@ -71,6 +71,8 @@ pub struct DaemonInputs {
     pub models: ModelCatalog,
     /// This build's id, which `hello` answers with.
     pub version: Version,
+    /// The `miso` recorded at startup, which ACP agents run to reach the `subagent` tool.
+    pub exe: PathBuf,
     /// Replaces the process's tracing filter after `/reload`.
     pub reload_log_filter: fn(&str),
 }
@@ -215,6 +217,7 @@ pub(crate) fn registry(inputs: DaemonInputs, serving: Serving) -> io::Result<Ses
         model_names,
         models,
         version: _,
+        exe,
         reload_log_filter,
     } = inputs;
     let store_root = config_path
@@ -226,7 +229,7 @@ pub(crate) fn registry(inputs: DaemonInputs, serving: Serving) -> io::Result<Ses
         config: &config,
         prompt_modes,
         // Nothing is resolved here: a Session whose provider has no credential still opens.
-        providers: ProviderPool::from_config(auth_path.clone(), &config),
+        providers: ProviderPool::from_config(auth_path.clone(), exe, &config),
         auth_path,
         config_state,
         model_names,

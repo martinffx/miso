@@ -47,10 +47,12 @@ async fn delegation_relay_maps_stdio_and_exits_on_revocation_even_with_stdin_ope
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::process::Command;
-    let (relay, mut feed) =
-        miso_tools::listen_for_delegation(miso_agent::delegation_definition(&Default::default()))
-            .unwrap();
-    let mut launch = Command::new(env!("CARGO_BIN_EXE_miso"));
+    let (relay, mut feed) = miso_tools::listen_for_delegation(
+        env!("CARGO_BIN_EXE_miso").into(),
+        miso_agent::delegation_definition(&Default::default()),
+    )
+    .unwrap();
+    let mut launch = Command::new(&relay.executable);
     launch
         .arg(Relay::COMMAND)
         .arg(&relay.socket)

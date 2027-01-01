@@ -218,6 +218,7 @@ fn start_on(model_id: &str, root: &Path, model: &Model, more: &str) -> (UnixStre
         models: ModelCatalog::with_providers(loaded.config.providers.clone()),
         config: loaded.config,
         version: test_build_id(),
+        exe: "miso".into(),
         reload_log_filter: |_| {},
     })
     .unwrap()

@@ -6,13 +6,16 @@ use std::os::unix::fs::PermissionsExt;
 use tokio::io::AsyncWriteExt;
 
 fn launch() -> (Relay, Delegation) {
-    listen(ToolDefinition {
-        name: "subagent".into(),
-        description: "Delegate a task".into(),
-        parameters: json!({"type": "object"}),
-        scope: ToolScope::RootOnly,
-        eligibility: ToolEligibility::AllModes,
-    })
+    listen(
+        "miso".into(),
+        ToolDefinition {
+            name: "subagent".into(),
+            description: "Delegate a task".into(),
+            parameters: json!({"type": "object"}),
+            scope: ToolScope::RootOnly,
+            eligibility: ToolEligibility::AllModes,
+        },
+    )
     .unwrap()
 }
 

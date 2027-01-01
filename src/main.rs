@@ -447,6 +447,7 @@ fn run() -> std::io::Result<()> {
                 config_state,
                 model_names,
                 version,
+                exe.clone(),
             )?;
             return run_print(options, inputs, exe);
         }
@@ -459,6 +460,7 @@ fn run() -> std::io::Result<()> {
         config_state,
         model_names,
         version,
+        exe,
     )?;
     run_daemon(lock, inputs, &build)
 }
@@ -657,6 +659,7 @@ fn daemon_inputs(
     config_state: miso_core::config::ConfigState,
     model_names: miso_core::config::ModelNames,
     version: semver::Version,
+    exe: std::path::PathBuf,
 ) -> std::io::Result<miso_daemon::DaemonInputs> {
     Ok(miso_daemon::DaemonInputs {
         auth_path: resolve_auth_path()?,
@@ -668,6 +671,7 @@ fn daemon_inputs(
         config_state,
         model_names,
         version,
+        exe,
         reload_log_filter: miso::logging::reload_filter,
     })
 }
