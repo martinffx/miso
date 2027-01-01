@@ -17,7 +17,7 @@ use crate::theme::UiTheme;
 use crate::thinking_indicator::TurnProgress;
 use columns::{Activity, Entry, Mark, fit};
 use miso_core::identity::{Same, same_vec_by};
-use miso_core::types::Session;
+use miso_core::types::{AgentColor, Session};
 use miso_core::view_state::ListCursor;
 use ratatui::{
     Frame,
@@ -34,7 +34,11 @@ use uuid::Uuid;
 #[derive(Debug, Clone)]
 pub struct AgentRow {
     pub id: Uuid,
-    pub session: Session,
+    pub definition: String,
+    pub label: String,
+    pub color: Option<AgentColor>,
+    /// The child's Session, once loaded.
+    pub session: Option<Session>,
     pub outcome: Option<OutcomeKind>,
     /// How long its Current Run has gone on and what it has written, whole seconds, if it has one.
     pub progress: Option<TurnProgress>,
@@ -87,7 +91,14 @@ impl Same for AgentRowsProps {
                 && a.outcome == b.outcome
                 && a.progress == b.progress
                 && a.wait == b.wait
-                && a.session.same(&b.session)
+                && a.definition == b.definition
+                && a.label == b.label
+                && a.color == b.color
+                && match (&a.session, &b.session) {
+                    (Some(a), Some(b)) => a.same(b),
+                    (None, None) => true,
+                    _ => false,
+                }
         }) && self.viewed == other.viewed
             && self.cursor == other.cursor
             && self.main == other.main
@@ -235,22 +246,18 @@ impl AgentRowsView {
         let shown = props.cursor.unwrap_or(ListCursor::on(props.viewed));
         let mut shown_at = None;
         for row in &props.rows {
-            let Some(delegation) = row.session.delegation() else {
-                continue;
-            };
-            let name = one_line(&delegation.definition);
-            let identity = Style::default().fg(identity_color(
-                &delegation.definition,
-                delegation.color,
-                &props.theme,
-            ));
+            let name = one_line(&row.definition);
+            let identity =
+                Style::default().fg(identity_color(&row.definition, row.color, &props.theme));
             let (marker_style, activity) = match &row.outcome {
                 None if let Some(wait) = &row.wait => (identity, Activity::Latest(wait.clone())),
                 None => {
-                    let latest = self.activity(row.id, &row.session, props.width.max(1));
+                    let latest = row.session.as_ref().map_or_else(String::new, |session| {
+                        self.activity(row.id, session, props.width.max(1))
+                    });
                     // Until it has said anything, the row says what it was asked.
                     let latest = if latest.is_empty() {
-                        delegation.label.clone()
+                        row.label.clone()
                     } else {
                         latest
                     };
@@ -339,7 +346,10 @@ mod tests {
                 .iter()
                 .map(|s| AgentRow {
                     id: s.id(),
-                    session: s.clone(),
+                    definition: s.delegation().unwrap().definition.clone(),
+                    label: s.delegation().unwrap().label.clone(),
+                    color: s.delegation().unwrap().color,
+                    session: Some(s.clone()),
                     outcome: s
                         .delegation()
                         .and_then(|d| d.outcome())

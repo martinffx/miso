@@ -3,7 +3,7 @@
 use chrono::Utc;
 use uuid::Uuid;
 
-use miso_client::{ChildSnapshot, Gap, Replicas, Snapshot, Update};
+use miso_client::{ChildSnapshot, Gap, ListedSubagent, Replicas, Snapshot, Update, load_subagents};
 use miso_core::session_log::LogLine;
 use miso_core::types::event::{LiveDelta, SessionEvent};
 use miso_core::types::{
@@ -28,18 +28,29 @@ pub(super) fn subagent(root: &Session) -> Session {
     )
 }
 
+/// An attach Snapshot of `root` that lists `children` without their Sessions.
 pub(super) fn snapshot(root: Session, children: Vec<ChildSnapshot>) -> Snapshot {
     Snapshot {
         seq: 0,
         session: root,
         live: Vec::new(),
         context_breakdown: None,
-        children,
+        subagents: children
+            .iter()
+            .map(|child| ListedSubagent::of(&child.session).expect("a Subagent"))
+            .collect(),
         mcp: None,
         project_servers: None,
         sandbox: None,
         provider_pause: None,
     }
+}
+
+/// The Replicas of `snapshot` with each Subagent's Session loaded.
+pub(super) fn replicas_with(root: Session, children: Vec<ChildSnapshot>) -> Replicas {
+    let mut replicas = Replicas::new(snapshot(root, children.clone()));
+    load_subagents(&mut replicas, children);
+    replicas
 }
 
 pub(super) fn started(child: &Session) -> Update {
@@ -117,7 +128,7 @@ fn a_subagents_feed_that_does_not_fold_is_a_gap_and_cannot_end_the_thread() {
         provider_pause: None,
         context_breakdown: None,
     };
-    let mut replicas = Replicas::new(snapshot(root.clone(), vec![listed]));
+    let mut replicas = replicas_with(root.clone(), vec![listed]);
     let before = replicas.root().clone();
     assert!(replicas.subagents_unfinished());
 

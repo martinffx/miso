@@ -15,7 +15,7 @@ use super::harness::{
     Conn, Editor, Prompted, Script, Seen, Stored, chunk_text, take_up, with_subagents, with_toggles,
 };
 use super::open::{Open, start_reply};
-use miso_client::{ChildSnapshot, Snapshot, Update};
+use miso_client::{ChildSnapshot, ListedSubagent, Snapshot, Update};
 use miso_core::protocol::Reply;
 use miso_core::session_log::LogLine;
 use miso_core::types::event::{SessionDraft, SessionEvent};
@@ -41,7 +41,7 @@ pub(super) fn snapshot(script: &Script) -> Snapshot {
         session: script.session().clone(),
         live: Vec::new(),
         context_breakdown: None,
-        children: Vec::new(),
+        subagents: Vec::new(),
         mcp: None,
         project_servers: None,
         sandbox: None,
@@ -349,10 +349,13 @@ async fn a_lag_leaves_what_each_subagent_sent_sent_once() {
         provider_pause: None,
         context_breakdown: None,
     };
-    open.conn.serve_attach(Snapshot {
-        children: vec![listed],
-        ..snapshot(&open.script)
-    });
+    open.conn.serve_attach_loaded(
+        Snapshot {
+            subagents: vec![ListedSubagent::of(&listed.session).expect("a Subagent")],
+            ..snapshot(&open.script)
+        },
+        vec![listed],
+    );
     let more = child.commit(None, |draft| stream(draft, "!"));
     for update in more {
         open.conn.update_of(session.id(), update);
@@ -420,10 +423,13 @@ async fn a_subagent_that_lags_is_rebuilt_and_its_approval_is_asked_on_it() {
         provider_pause: None,
         context_breakdown: None,
     };
-    open.conn.serve_attach(Snapshot {
-        children: vec![listed],
-        ..snapshot(&open.script)
-    });
+    open.conn.serve_attach_loaded(
+        Snapshot {
+            subagents: vec![ListedSubagent::of(&listed.session).expect("a Subagent")],
+            ..snapshot(&open.script)
+        },
+        vec![listed],
+    );
 
     let (updates, asked) = open.editor.asked().await;
     assert_eq!(

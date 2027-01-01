@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use miso_client::{RpcError, ServerError, ServerMessage};
 use miso_core::protocol::{Action, Outcome, Reply};
+use miso_core::types::{LiveChange, RunOutcome};
 
 use super::answered;
 use super::harness::{Daemon, Launch, Running, launch};
@@ -302,4 +303,27 @@ fn a_daemon_stopped_while_the_run_reconnects_is_not_started_again() {
     assert!(stderr.contains("the daemon was stopped"), "{stderr}");
     assert!(stderr.ends_with(&resume), "{stderr}");
     assert!(!daemon.was_connected_to_again());
+}
+
+/// The new Snapshot only lists a running Subagent, so the run asks for its Session again.
+#[test]
+fn a_running_subagent_listed_after_a_drop_is_asked_for() {
+    let (mut daemon, running) = begin();
+    daemon.take_up_prompt();
+    let child = daemon.spawn();
+    daemon.drop_connection();
+    daemon.accept_again();
+    let (id, _) = daemon.next_open();
+    daemon.opened(id);
+    // Checks that the `subagent` call comes, and answers it.
+    daemon.serve_attach(vec![child.snapshot()]);
+    daemon.live(LiveChange::ChildEnded {
+        session_id: child.session.id(),
+        context_breakdown: None,
+        outcome: RunOutcome::Completed {
+            response: "done".into(),
+        },
+    });
+    daemon.conclude("done");
+    finished(daemon, running);
 }

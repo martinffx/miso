@@ -93,6 +93,8 @@ fn a_child_whose_result_the_root_imported_is_not() {
             chrono::Utc::now(),
             result,
         )));
+    // The Daemon lists it from the Session that holds the result, so as ended.
+    let child = settled(&child, completed());
 
     let replicas = Replicas::new(snapshot(root, vec![listed(&child)]));
 

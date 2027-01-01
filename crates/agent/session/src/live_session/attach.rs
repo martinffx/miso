@@ -174,7 +174,7 @@ impl FeedHandle {
     /// last written seq (a client of an older log), else the lines after `since`, read off the
     /// runtime's threads. Lines the receiver also carries are dropped by `Attachment::recv`.
     pub async fn attach(&self, since: Option<Seq>) -> Result<Attachment, LogError> {
-        let (updates, current, session, path, provider_pause) = {
+        let (updates, current, session, path, provider_pause, assignment_number) = {
             let state = lock(&self.state);
             (
                 state.followers.subscribe(),
@@ -182,6 +182,10 @@ impl FeedHandle {
                 state.session.clone(),
                 state.path.clone(),
                 state.session.live().provider_pause(),
+                state
+                    .session
+                    .delegation()
+                    .map(|delegation| delegation.assignment_number()),
             )
         };
         let session_id = session.id();
@@ -207,10 +211,17 @@ impl FeedHandle {
             updates,
             provider_pause,
             context_breakdown,
+            assignment_number,
             runtime_capabilities,
             external_permissions,
             seen,
         })
+    }
+
+    /// The root's latest copy of child `id`, which holds what only the root knows of it (its
+    /// error, and its last Context Breakdown). `None` when the root lists no such child.
+    pub fn child_copy(&self, id: Uuid) -> Option<Session> {
+        lock(&self.state).session.live().child(id).cloned()
     }
 
     /// The written lines after `since`, which is at most the last written seq `current`.
@@ -267,6 +278,9 @@ pub struct Attachment {
     pub provider_pause: Option<ProviderPause>,
     /// The Context Breakdown at the subscription point, before any queued updates.
     pub context_breakdown: Option<Arc<ContextBreakdown>>,
+    /// The Assignment `session_id` was on at the subscription point, `None` for a root: the number
+    /// its `ChildEnded` names, which an end of an older Assignment is not.
+    pub assignment_number: Option<u32>,
     /// A follower joining a running Subagent needs the CLI's choices at the same sequence.
     pub runtime_capabilities: Option<Arc<miso_core::types::RuntimeCapabilities>>,
     pub external_permissions: Arc<Vec<miso_core::types::ExternalPermission>>,
@@ -441,6 +455,7 @@ mod tests {
             updates,
             provider_pause: None,
             context_breakdown: None,
+            assignment_number: None,
             runtime_capabilities: None,
             external_permissions: Arc::default(),
             seen: 2,

@@ -8,7 +8,8 @@ use uuid::Uuid;
 
 use super::*;
 use crate::feed_commit;
-use crate::protocol::{ChildSnapshot, Snapshot};
+use crate::protocol::{ChildSnapshot, ListedSubagent, Snapshot};
+use crate::test_support::load_subagents;
 use miso_core::protocol::{AgentError, RequestId};
 use miso_core::provider::types::{PauseReason, ProviderPause};
 use miso_core::session_log::Seq;
@@ -380,9 +381,10 @@ fn a_client_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
         ),
     );
     let snapshot = |root: &Session, child: &Session| {
-        let listed = ChildSnapshot::of(child.id(), 1, child.clone(), child.live());
+        let listed = ListedSubagent::of(child).expect("a Subagent");
         received(&Snapshot::of(0, root.clone(), vec![listed]))
     };
+    let loaded = |child: &Session| ChildSnapshot::of(child.id(), 1, child.clone(), child.live());
     let waits = |replicas: &Replicas| {
         let child = replicas.subagents().next().expect("the Subagent");
         (
@@ -395,8 +397,10 @@ fn a_client_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
         &root.apply_live(&waiting),
         &child.apply_live(&waiting),
     ));
+    load_subagents(&mut replicas, [loaded(&child.apply_live(&waiting))]);
     assert_eq!(waits(&replicas), (Some(pause), Some(pause)));
 
     replicas.reattach(snapshot(&root, &child));
+    load_subagents(&mut replicas, [loaded(&child)]);
     assert_eq!(waits(&replicas), (None, None));
 }

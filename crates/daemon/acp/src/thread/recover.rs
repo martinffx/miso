@@ -213,6 +213,16 @@ impl Owner {
         }
     }
 
+    /// Sends the editor what the Sessions it now follows hold for it: the updates, the
+    /// acknowledgements, the prompts and the provider read.
+    pub(super) fn settle_updates(&mut self) -> Result<(), Stop> {
+        self.send_updates()?;
+        self.acknowledge();
+        self.sync_requests();
+        self.read_providers();
+        Ok(())
+    }
+
     fn attach(&mut self, root_loop: RootLoop) {
         let id = RequestId::new_v4();
         let call = ClientCall::Attach(AttachParams {
@@ -297,6 +307,11 @@ impl Owner {
         self.stopped.heard();
         self.recovery = Recovery::Following;
         self.restore.remember(self.follow.replicas().root());
+        // A thread still loading has Subagents on the way that will not come, so the call that
+        // opened it fails too: the editor can make it again.
+        if let Some(answering) = self.answering.take() {
+            let _ = answering(Err(internal(reason)));
+        }
         self.fail_running(reason);
         fail_inputs(self.take_held(), reason);
         self.requests.withdraw_all();
@@ -584,16 +599,14 @@ impl Owner {
         self.away.take().map(|away| away.held).unwrap_or_default()
     }
 
-    /// Follows `snapshot` instead, and sends the editor what it lacks.
+    /// Follows `snapshot` instead, asks for the Subagents it lists, and sends the editor what it
+    /// lacks.
     fn resnapshot(&mut self, snapshot: Snapshot, root_loop: RootLoop) -> Result<(), Stop> {
         self.follow.resnapshot_of(snapshot, root_loop);
         self.recovery = Recovery::Following;
         self.restore.shown.shown_by(self.follow.replicas().root());
-        self.send_updates()?;
-        self.acknowledge();
-        self.sync_requests();
-        self.read_providers();
-        Ok(())
+        self.load_listed();
+        self.settle_updates()
     }
 }
 

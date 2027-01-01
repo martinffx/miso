@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use miso_client::{Replicas, Work};
+use miso_client::Replicas;
 use miso_core::types::{ResultDeliveryState, Session, Turn, TurnId, UserTurnStatus};
 
 /// `miso-core` names no type for a Session's id, which is a UUID like a turn's.
@@ -73,11 +73,7 @@ impl Ownership {
         } else {
             root.has_active_assistant_turn()
         };
-        let running = replicas
-            .subagents()
-            .filter(|child| matches!(child.work, Work::Running))
-            .map(|child| child.id)
-            .collect();
+        let running = replicas.unfinished().clone();
         // At take-up only those seen before it are older: a fresh Snapshot can show the prompt taken
         // up together with the Subagents it started. One that ended and runs again has a new
         // Assignment, which came after the prompt.

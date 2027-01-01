@@ -13,6 +13,7 @@ use self::find::Find;
 pub(super) use self::find::FindKey;
 use self::mouse_selection::{ActiveSelection, Click};
 pub(super) use self::select_mode::SelectKey;
+use crate::agents::pending_text;
 use crate::clipboard::SharedClipboard;
 use crate::prompt::{Clock, system_clock};
 use crate::theme;
@@ -45,7 +46,7 @@ use tuirealm::event::{Event, Key, NoUserEvent};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::ratatui::layout::Rect;
-use tuirealm::ratatui::widgets::Paragraph;
+use tuirealm::ratatui::widgets::{Paragraph, Wrap};
 use tuirealm::state::State;
 use uuid::Uuid;
 
@@ -295,7 +296,7 @@ fn transcript_props(
         Some(id) => {
             let view = child(agent.state(), id)?;
             // A Subagent's running shell shows no timer.
-            (view.session(), view.outcome().is_some(), None)
+            (view.session()?, view.outcome().is_some(), None)
         }
         None => {
             let root = agent.root()?;
@@ -354,6 +355,17 @@ impl Component for Transcript {
         let mode = self.ui.borrow().select(transcript_mode);
         let pane = self.panes.of(viewed);
         let Some(live) = transcript_props(&self.agent, &self.ui, viewed, pane) else {
+            if let Some(text) = viewed.and_then(|id| {
+                child(self.agent.borrow().state(), id).and_then(|view| pending_text(view.history()))
+            }) {
+                self.doing = Doing::Reading;
+                frame.render_widget(
+                    Paragraph::new(text)
+                        .style(theme.muted)
+                        .wrap(Wrap { trim: true }),
+                    area,
+                );
+            }
             return;
         };
         // A resize can put another header under a stationary pointer between press and release.

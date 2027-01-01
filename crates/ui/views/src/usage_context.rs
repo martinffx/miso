@@ -1,10 +1,13 @@
 //! One visit to /usage or /context. Inspecting a call here never changes the Viewed Agent.
+//! Choosing a Subagent that is not loaded asks for its Session.
+use crate::agents::pending_text;
 use crate::types::UiMsg;
 use miso_core::identity::Same;
 use miso_core::keymap::{Chord, EditCommand, KeyAction, Resolution};
 use miso_core::types::{ContextBreakdown, SessionUsage};
 use miso_ui_components::context::{self, Group, RowId};
-use miso_ui_components::{Memo, text::one_line, theme::UiTheme, usage};
+use miso_ui_components::text::{one_line, wrap_words};
+use miso_ui_components::{Memo, theme::UiTheme, usage};
 use miso_ui_store::agent::{ChildrenSlice, child, children_in_launch_order, children_slice};
 use miso_ui_store::ui::{UiAction, UsageTab, usage_context};
 use miso_ui_store::{AgentStore, Shared, UiStore};
@@ -62,6 +65,8 @@ impl Same for SelectorProps {
 
 struct Props {
     tab: UsageTab,
+    /// What the Context tab says in place of a chosen Subagent that is not loaded.
+    pending: Option<String>,
     usage: SessionUsage,
     breakdown: Option<Arc<ContextBreakdown>>,
     expanded: BTreeSet<Group>,
@@ -72,6 +77,7 @@ struct Props {
 impl Same for Props {
     fn same(&self, other: &Self) -> bool {
         self.tab == other.tab
+            && self.pending == other.pending
             && self.width == other.width
             && self.theme == other.theme
             && self.breakdown.same(&other.breakdown)
@@ -87,6 +93,12 @@ impl Props {
                 .into_iter()
                 .map(Row::plain)
                 .collect(),
+            UsageTab::Context if let Some(pending) = &self.pending => {
+                wrap_words(pending, self.width.into())
+                    .into_iter()
+                    .map(|row| Row::plain(Line::styled(row.text, self.theme.muted)))
+                    .collect()
+            }
             UsageTab::Context => context::lines(
                 &self.usage,
                 self.breakdown.as_deref(),
@@ -212,7 +224,6 @@ pub struct UsageContext {
     visit: Visit,
     rows: Memo<Props, Vec<Row>>,
     selector: Memo<SelectorProps, Vec<Row>>,
-    totals: Memo<miso_core::types::Session, SessionUsage>,
     area: Rect,
     body: Rect,
 }
@@ -225,7 +236,6 @@ impl UsageContext {
             visit: Visit::new(Arc::new(UsageTab::Usage)),
             rows: Memo::new(),
             selector: Memo::new(),
-            totals: Memo::new(),
             area: Rect::default(),
             body: Rect::default(),
         }
@@ -245,24 +255,22 @@ impl UsageContext {
         let state = agent.state();
         let mut usage = SessionUsage::default();
         let mut breakdown = None;
+        let mut pending = None;
         match self.visit.tab {
             UsageTab::Usage => {
                 self.selector = Memo::new();
-                if let Some(root) = agent.root() {
-                    usage = self
-                        .totals
-                        .get(root.clone(), |root| root.usage_with_running_subagents())
-                        .clone();
-                }
+                usage = agent.usage_with_running_subagents();
             }
             UsageTab::Context => {
                 let selected = self.visit.session.and_then(|id| child(state, id));
                 if self.visit.session.is_some() && selected.is_none() {
                     self.visit.choose(None);
                 }
-                let session = selected
-                    .map(|entry| entry.session())
-                    .or_else(|| agent.root());
+                pending = selected.and_then(|entry| pending_text(entry.history()));
+                let session = match selected {
+                    Some(entry) => entry.session(),
+                    None => agent.root(),
+                };
                 if let Some(session) = session {
                     usage = session.usage().clone();
                     breakdown = session.live().context_breakdown().cloned();
@@ -274,9 +282,8 @@ impl UsageContext {
                     theme: theme.clone(),
                 };
                 self.selector.get(props, |props| {
-                    let label = selected
-                        .and_then(|entry| entry.session().delegation())
-                        .map_or_else(|| "main".to_owned(), |meta| one_line(&meta.label));
+                    let label =
+                        selected.map_or_else(|| "main".to_owned(), |entry| one_line(entry.label()));
                     let marker = if props.open { "▾" } else { "▸" };
                     let mut rows = vec![Row {
                         line: Line::styled(format!("{marker} {label}"), props.theme.primary_bold),
@@ -295,9 +302,7 @@ impl UsageContext {
                         };
                         option(None, "main");
                         for entry in children_in_launch_order(state) {
-                            if let Some(meta) = entry.session().delegation() {
-                                option(Some(entry.session().id()), &meta.label);
-                            }
+                            option(Some(entry.id()), entry.label());
                         }
                     }
                     rows
@@ -309,6 +314,7 @@ impl UsageContext {
             .is_some_and(|b| Some(b.fill) == usage.last_call);
         let props = Props {
             tab: self.visit.tab,
+            pending,
             usage,
             breakdown,
             expanded: self.visit.expanded.clone(),
@@ -392,6 +398,13 @@ impl UsageContext {
         self.visit.tab = tab;
     }
 
+    fn activate(&mut self, target: Target) {
+        if let Target::Session(id) = target {
+            self.agent.borrow_mut().choose_subagent(id);
+        }
+        self.visit.activate(target);
+    }
+
     /// Several keys can arrive before the next frame. Navigation and drawing use the same rows.
     fn prepare(&mut self, area: Rect, theme: &UiTheme) -> usize {
         let height = area.height.saturating_sub(2);
@@ -423,7 +436,6 @@ impl UsageContext {
             Key::Esc => {
                 self.ui.borrow_mut().dispatch(UiAction::CloseUsageContext);
                 // Drop references to the closed Session and its last report.
-                self.totals = Memo::new();
                 self.rows = Memo::new();
                 self.selector = Memo::new();
             }
@@ -432,7 +444,7 @@ impl UsageContext {
                 UsageTab::Context => UsageTab::Usage,
             }),
             Key::Enter if self.visit.tab == UsageTab::Context => {
-                self.visit.activate(self.visit.focus.clone())
+                self.activate(self.visit.focus.clone())
             }
             Key::Up => self.navigate(false),
             Key::Down => self.navigate(true),
@@ -482,7 +494,7 @@ impl UsageContext {
                 let idx = self.visit.context_offset.min(self.max_offset())
                     + usize::from(mouse.row - self.body.y);
                 if let Some(target) = self.page().target(idx).cloned() {
-                    self.visit.activate(target);
+                    self.activate(target);
                 }
             }
             _ => {}

@@ -303,6 +303,22 @@ impl Editor {
         self.start(LoadSessionRequest::new(id.clone(), cwd), move |_| asked)
     }
 
+    /// `session/load`, sent without waiting; the config options its answer carries come on the
+    /// receiver.
+    pub(crate) fn start_load_options(
+        &self,
+        id: &SessionId,
+        cwd: &Path,
+    ) -> oneshot::Receiver<Vec<SessionConfigOption>> {
+        let (answer, answered) = oneshot::channel();
+        let asked = id.clone();
+        self.start(LoadSessionRequest::new(id.clone(), cwd), move |response| {
+            let _ = answer.send(response.config_options.unwrap_or_default());
+            asked
+        });
+        answered
+    }
+
     /// `session/resume`, sent without waiting for its answer.
     pub(crate) fn start_resume(&self, id: &SessionId, cwd: &Path) -> Opening {
         let asked = id.clone();

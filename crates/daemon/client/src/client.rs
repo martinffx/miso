@@ -31,9 +31,9 @@ use uuid::Uuid;
 
 use self::hello::{Standing, Started, StopOutcome, Target};
 use crate::protocol::{
-    ClientCall, ClientMessage, Fault, HelloResult, Incoming, MAX_LINE_BYTES, OpenParams, OpenStart,
-    Opened, RpcError, ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams,
-    ShutdownParams, Snapshot,
+    AttachParams, ClientCall, ClientMessage, Fault, HelloResult, Incoming, MAX_LINE_BYTES,
+    OpenParams, OpenStart, Opened, RpcError, ServerError, ServerMessage, ServerResult,
+    SessionEntry, SessionsParams, ShutdownParams, Snapshot,
 };
 use miso_core::fs_private::runtime_dir;
 use semver::Version;
@@ -507,6 +507,16 @@ impl Client {
                 }
                 Ok(_) => {}
             }
+        }
+    }
+
+    /// Attaches to `params.session_id`. The Snapshot lists its Subagents without their Sessions.
+    pub fn attach(&mut self, params: AttachParams) -> Result<Box<Snapshot>, ConnectError> {
+        match self.call(ClientCall::Attach(params))? {
+            ServerResult::Snapshot(snapshot) => Ok(snapshot),
+            _ => Err(ConnectError::Open(
+                "the daemon answered attach with something else".into(),
+            )),
         }
     }
 }

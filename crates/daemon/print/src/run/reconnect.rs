@@ -37,6 +37,7 @@ impl<E: Write> Run<E> {
         {
             self.ownership.ambiguous_prompt();
         }
+        self.load_running()?;
         let shown = self
             .follow
             .ours()

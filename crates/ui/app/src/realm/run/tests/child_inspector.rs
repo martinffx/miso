@@ -103,6 +103,8 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
     harness.key(Key::Down);
     harness.key(Key::Enter);
 
+    // A finished Subagent's Session is asked for when it is viewed.
+    assert!(harness.frame().contains("Loading…"));
     // The view opens at the latest output; PgUp holds it, here at the top.
     let opened = harness.frame();
     assert!(

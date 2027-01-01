@@ -427,6 +427,13 @@ impl LiveState {
         }
     }
 
+    /// Forgets the copy of child `id`, which nothing follows any more.
+    pub fn remove_child(&mut self, id: Uuid) {
+        if let Some(index) = self.children.iter().position(|(known, _)| *known == id) {
+            self.children.remove(index);
+        }
+    }
+
     /// Records an error against a child the root knows and settles the listed copy's delegation
     /// as Failed with it, so an unsettled child no longer holds the root live; an unknown child
     /// has nowhere to show it. A copy that already settled keeps its outcome.

@@ -48,7 +48,7 @@ impl Rig {
     /// Delivers `inbound` and runs the frame's drain and pin.
     pub(super) fn receive(&mut self, inbound: Inbound) {
         self.wire.arrive(inbound);
-        self.store.drain_inbound();
+        crate::test_support::drain_load(&mut self.store);
         self.store.pin_root();
     }
 
@@ -89,7 +89,7 @@ pub(super) fn snapshot(session: Session) -> Snapshot {
         session,
         live: Vec::new(),
         context_breakdown: None,
-        children: Vec::new(),
+        subagents: Vec::new(),
         mcp: None,
         project_servers: None,
         sandbox: None,
@@ -227,7 +227,7 @@ fn the_snapshot_the_store_starts_from_is_its_root() {
         session,
         live: vec![LiveChange::Mode("plan".into())],
         context_breakdown: None,
-        children: Vec::new(),
+        subagents: Vec::new(),
         mcp: None,
         project_servers: None,
         sandbox: None,
@@ -345,7 +345,7 @@ fn lagged_attaches_again_and_the_snapshot_replaces_the_copy() {
             session: fresh,
             live: vec![LiveChange::Mode("plan".into())],
             context_breakdown: None,
-            children: Vec::new(),
+            subagents: Vec::new(),
             mcp: None,
             project_servers: None,
             sandbox: None,
@@ -968,6 +968,8 @@ mod additive;
 mod children;
 mod files;
 mod git;
+mod on_demand;
 mod reload;
 mod restorations;
 mod stop;
+mod stop_subagents;

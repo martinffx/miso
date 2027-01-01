@@ -5,7 +5,8 @@ use crate::agent::children_slice;
 use crate::agent::remote::fake::FakeConnection;
 use miso_client::Inbound;
 use miso_client::{
-    ChildSnapshot, ClientCall, OpenParams, OpenStart, ServerMessage, ServerResult, Snapshot, Update,
+    ChildSnapshot, ClientCall, ListedSubagent, OpenParams, OpenStart, ServerMessage, ServerResult,
+    Snapshot, Update,
 };
 use miso_core::identity::Same;
 use miso_core::session_log::Seq;
@@ -100,9 +101,18 @@ impl LiveFixture {
         }
     }
 
-    /// A store over the fake connection, attached to the Session as it is now.
+    /// A store over the fake connection, attached to the Session as it is now, with each running
+    /// Subagent the root lists already loaded.
     pub fn store(&self) -> AgentStore {
-        AgentStore::remote(Box::new(self.wire.clone()), open_params(), self.snapshot())
+        self.hold_subagents();
+        let mut store =
+            AgentStore::remote(Box::new(self.wire.clone()), open_params(), self.snapshot());
+        // Folds the answers for the running Subagents. With none listed, what the test queued
+        // before this store stays queued.
+        if !self.live.session().live().children().is_empty() {
+            store.drain_inbound();
+        }
+        store
     }
 
     /// What the store sent, and a way to answer it.
@@ -230,19 +240,28 @@ impl LiveFixture {
         self.queue_progress();
     }
 
-    /// The Session as a Snapshot, as a Client receives it: its live state as Live Changes and a
-    /// snapshot per child listed, sent as JSON so what the wire drops (the live state a Snapshot
-    /// does not carry, a child that is not delegated) never reaches the store.
+    /// The Session as a Snapshot, as a Client receives it: its live state as Live Changes and the
+    /// list of its Subagents, sent as JSON so what the wire drops (the live state a Snapshot does
+    /// not carry, a child that is not delegated) never reaches the store.
     fn snapshot(&self) -> Snapshot {
         let session = self.live.session().clone();
-        let children = session
+        let listed = session
             .live()
             .children()
             .iter()
-            .map(|(id, child)| ChildSnapshot::of(*id, 0, child.clone(), child.live()))
+            .filter_map(|(_, child)| ListedSubagent::of(child))
             .collect();
-        let snapshot = Snapshot::of(self.seq, session, children);
+        let snapshot = Snapshot::of(self.seq, session, listed);
         serde_json::from_value(serde_json::to_value(&snapshot).unwrap()).unwrap()
+    }
+
+    /// Has the fake connection answer a `subagent` call for each Subagent the root lists.
+    fn hold_subagents(&self) {
+        let session = self.live.session();
+        for (id, child) in session.live().children() {
+            self.wire
+                .holding_subagent(ChildSnapshot::of(*id, 0, child.clone(), child.live()));
+        }
     }
 
     /// Queues the tool progress the Daemon sends right after a Snapshot, which is the only way
@@ -267,8 +286,11 @@ impl LiveFixture {
     }
 
     /// Queues the current Session to arrive at the store's next drain, as the answer to an attach.
+    /// Each Subagent it lists is held by the fake connection, so the `subagent` calls the store
+    /// then sends are answered.
     fn send_snapshot(&mut self) {
         self.seq += 1;
+        self.hold_subagents();
         let snapshot = self.snapshot();
         self.wire.arrive(answered(
             uuid::Uuid::new_v4(),
@@ -276,6 +298,13 @@ impl LiveFixture {
         ));
         self.queue_progress();
     }
+}
+
+/// Drains twice, for two frames: the first folds an attach and asks for its Subagents, which the
+/// fake Daemon answers at once, and the second folds the answers.
+pub fn drain_load(store: &mut AgentStore) {
+    store.drain_inbound();
+    store.drain_inbound();
 }
 
 /// A clone of `session` with its delegation outcome replaced, keeping the same session id: the
@@ -293,7 +322,7 @@ pub fn with_outcome(session: &Session, outcome: Option<RunOutcome>) -> Session {
 /// the root and read its children. Reports whether the children slice moved, read through `children_slice`.
 pub fn publish_child(fixture: &mut LiveFixture, store: &mut AgentStore, child: Session) -> bool {
     fixture.edit(|root| root.live_mut().put_child(child));
-    store.drain_inbound();
+    drain_load(store);
     store.pin_root();
     let before = children_slice(store.state());
     store.observe_children();
@@ -304,7 +333,7 @@ pub fn publish_child(fixture: &mut LiveFixture, store: &mut AgentStore, child: S
 /// root and reconciles its children. Reports whether the children slice moved, read through `children_slice`.
 pub fn deliver(fixture: &mut LiveFixture, store: &mut AgentStore, settled: &Session) -> bool {
     assert!(fixture.edit(|root| apply_certain_decider(root, |s| s.import_child_result(settled))));
-    store.drain_inbound();
+    drain_load(store);
     store.pin_root();
     let before = children_slice(store.state());
     store.record_delivered_results();

@@ -23,7 +23,7 @@ Other agents keep their own protocol inside and add ACP at the edge. OpenCode us
   - User-level settings apply to the whole daemon. Theme belongs to the client.
 - **Miso's own protocol, shaped like ACP v2:**
   - Requests get typed replies.
-  - Each Session publishes upserts keyed by id, with a sequence number. A client gets a snapshot when it attaches, and attaches again if it detects a gap.
+  - Each Session publishes upserts keyed by id, with a sequence number. A client gets a snapshot when it attaches, and attaches again if it detects a gap. The snapshot lists the root's Subagents without their Sessions; a client asks for each one's snapshot by itself, so no one message holds them all.
   - The protocol carries no terminal concepts.
 - **Clients don't stomp on each other.**
   - One writer per Session applies requests in arrival order.

@@ -16,6 +16,10 @@ use crate::answer::answer_items;
 /// printed.
 pub(crate) struct Printed {
     earlier: HashSet<TurnId>,
+    /// The Subagents listed but not loaded at the prompt, whose earlier turns `earlier` cannot
+    /// name: theirs from before `since` are left out.
+    unloaded: HashSet<u128>,
+    since: SystemTime,
     items: HashSet<ItemId>,
     /// The last wait printed for each Session, by its id.
     waits: HashMap<u128, ProviderPause>,
@@ -29,6 +33,8 @@ impl Printed {
                 .flat_map(Session::turns)
                 .map(|turn| turn.id())
                 .collect(),
+            unloaded: replicas.listed_only().map(|(id, _)| id.as_u128()).collect(),
+            since: SystemTime::now(),
             items: HashSet::new(),
             waits: HashMap::new(),
         }
@@ -79,11 +85,13 @@ fn new_lines(
 ) -> Vec<String> {
     let mut lines = Vec::new();
     for session in sessions(replicas) {
+        let unloaded = printed.unloaded.contains(&session.id().as_u128());
         let items: Vec<&Item> = session
             .turns()
             .iter()
             .filter(|turn| !printed.earlier.contains(&turn.id()))
             .filter_map(|turn| turn.as_assistant())
+            .filter(|turn| !unloaded || SystemTime::from(turn.started_at()) >= printed.since)
             .flat_map(|turn| turn.items().iter().map(|item| &**item))
             .collect();
         for item in &items[..shown(&items)] {

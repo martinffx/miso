@@ -15,8 +15,9 @@
 //! pending when it attached first (crash recovery, which any Client may take). Another Client's
 //! restoration is hidden from `pin_root`, so the restoration step never offers it.
 //!
-//! A child's Session feed arrives as updates for another Session id and folds into a copy of its
-//! own (`children.rs`), listed in the root copy's live state, so the
+//! A Snapshot lists the root's Subagents without their Sessions, and the store asks for the ones
+//! it needs (`subagents.rs`). A child's Session feed arrives as updates for another Session id and
+//! folds into a copy of its own (`children.rs`), listed in the root copy's live state, so the
 //! children slice, the Agent Rows and the Transcript read it.
 
 use super::{AgentState, AgentStore};
@@ -40,6 +41,7 @@ use miso_core::session_log::stored_model;
 use miso_core::types::event::{Rejection, SessionDraft, SessionEvent, SessionField};
 use miso_core::types::{CallSettings, LiveChange, RestoredUserTurn, Session, TurnId};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use uuid::Uuid;
 
 mod children;
@@ -57,8 +59,10 @@ pub use self_update::{Heard, SelfUpdate};
 pub mod fake;
 #[cfg(test)]
 mod mcp_tests;
+mod subagents;
 #[cfg(test)]
 mod tests;
+pub(crate) use subagents::{Fetch, Subagent};
 
 /// Why a write to the Daemon did not go out.
 #[derive(Debug, PartialEq, Eq)]
@@ -89,9 +93,9 @@ pub trait DaemonConnection: Send {
     fn send(&self, message: &ClientMessage) -> Result<(), Unwritten>;
     /// What arrived since the last call, without waiting.
     fn drain(&self) -> Vec<Inbound>;
-    /// Connects as on startup (starting a Daemon if none is listening), opens `open` and attaches.
-    /// Once attached, the connection is the new one from then on. A failure is the end of the
-    /// Client, unless it relaunches.
+    /// Connects as on startup (starting a Daemon if none is listening), opens `open` and attaches,
+    /// which answers the root with its Subagents listed. Once attached, the connection is the new
+    /// one from then on. A failure is the end of the Client, unless it relaunches.
     fn reconnect(&self, open: &OpenParams) -> Reconnected;
     /// As `reconnect`, for a Daemon the user stopped: a failure ends nothing, and the Client is
     /// free to try again.
@@ -157,6 +161,11 @@ pub(super) struct Remote {
     root: Uuid,
     /// The children followed, each with the last log line folded into its copy.
     children: children::Followed,
+    /// The Subagents the root lists, and where the ask for each one's Session has got to.
+    subagents: Arc<Vec<Subagent>>,
+    /// The Viewed Agent and the Subagent chosen in the Context tab, which a re-attach asks for.
+    viewed: Option<Uuid>,
+    chosen: Option<Uuid>,
     /// The root as the Daemon's updates leave it, with the children's copies in its live state,
     /// and the last log line folded into it.
     replica: Replica,
@@ -211,11 +220,15 @@ impl std::fmt::Debug for Remote {
 
 impl Remote {
     fn new(daemon: Box<dyn DaemonConnection>, open: OpenParams, snapshot: Snapshot) -> Self {
+        let root = snapshot.session.id();
         let mut remote = Self {
             daemon,
             open,
-            root: snapshot.session.id(),
+            root,
             children: children::Followed::new(),
+            subagents: Arc::default(),
+            viewed: None,
+            chosen: None,
             replica: Replica::new(0, Session::default()),
             published: Session::default(),
             replies: HashMap::new(),
@@ -503,6 +516,7 @@ impl Remote {
             ServerResult::Snapshot(snapshot) if snapshot.session.id() == self.root => {
                 self.fold_snapshot(*snapshot);
             }
+            ServerResult::Subagent(snapshot) => self.subagent_answered(id, *snapshot),
             ServerResult::Opened(_) if self.recovery == Recovery::Opening(id) => self.attach(),
             ServerResult::Files(files) if self.files == Files::Asked(id) => {
                 self.files = Files::Found(files);
@@ -582,6 +596,9 @@ impl Remote {
     /// The Daemon refused call `id`. A request changed nothing; a refused reopen is the end of
     /// the Session for this Client.
     fn refused(&mut self, id: RequestId, error: &RpcError) {
+        if self.subagent_refused(id, &error.to_string()) {
+            return;
+        }
         if self
             .reloading
             .as_ref()
@@ -657,13 +674,14 @@ impl Remote {
         };
     }
 
-    /// Replaces the copy with `snapshot`: its Session with its Live Changes applied.
+    /// Replaces the copy with `snapshot`, its Session with its Live Changes applied, and asks for
+    /// the Session of each Subagent that is running or looked at (`subagents.rs`).
     fn fold_snapshot(&mut self, snapshot: Snapshot) {
         let Snapshot {
             seq,
             mut session,
             live,
-            children,
+            subagents: listed,
             context_breakdown,
             mcp,
             project_servers,
@@ -684,12 +702,21 @@ impl Remote {
         if let Some(summary) = project_servers {
             session = session.apply_live(&LiveChange::ProjectServers(Some(summary)));
         }
-        // The children it lists replace the copies held.
-        self.children = children::install(&mut session, children);
+        let held: Vec<Session> = self
+            .session()
+            .live()
+            .children()
+            .iter()
+            .map(|(_, copy)| copy.clone())
+            .collect();
+        let wanted = self.list_subagents(&mut session, held, listed);
         self.root = session.id();
         self.appeared.clear();
         self.replica = Replica::new(seq, with_stored_settings(session));
         self.recovery = Recovery::Following;
+        for id in wanted {
+            self.ask(id);
+        }
     }
 
     /// Folds `update` into the copy, and notes the restorations committed lines added: a later
@@ -746,8 +773,11 @@ impl Remote {
     /// The connection is gone for good: nothing more is sent or answered.
     fn lose(&mut self, message: &str) {
         self.connection = ConnectionState::Lost;
+        // Nothing is re-attaching now: a Subagent viewed later says why it cannot load.
+        self.recovery = Recovery::Following;
         self.abandon_git();
         self.abandon_files();
+        self.abandon_subagents("the daemon connection was lost");
         // Dropping the senders settles every pending request as failed.
         self.replies.clear();
         self.show_error(message);
@@ -810,7 +840,8 @@ fn with_stored_settings(session: Session) -> Session {
 
 impl AgentStore {
     /// A store whose Agent is the Daemon behind `connection`. `open` is the open the Client made
-    /// (its directory and environment), and `snapshot` the root attached.
+    /// (its directory and environment), and `snapshot` what the Client's attach answered: the root,
+    /// which lists its Subagents.
     pub fn remote(
         connection: Box<dyn DaemonConnection>,
         open: OpenParams,
@@ -818,9 +849,11 @@ impl AgentStore {
     ) -> Self {
         let remote = Remote::new(connection, open, snapshot);
         let root = Some(remote.published().clone());
+        let subagents = Arc::clone(remote.subagents());
         Self {
             state: AgentState {
                 root,
+                subagents,
                 ..AgentState::default()
             },
             remote,

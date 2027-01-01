@@ -10,6 +10,7 @@ mod failure;
 mod fall_back;
 mod follow;
 mod harness;
+mod loading;
 mod new_session;
 mod open;
 mod options;

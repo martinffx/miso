@@ -100,7 +100,7 @@ impl Remote {
     /// Whether the root still lists `session` as a Subagent, so a draft written in its view has
     /// somewhere to go.
     pub(crate) fn lists_child(&self, session: Uuid) -> bool {
-        self.session().live().child(session).is_some()
+        self.lists(session)
     }
 
     /// Records why the last thing that needed a Daemon did not happen, for the Activity Row.
@@ -164,6 +164,7 @@ impl Remote {
         for id in failed {
             self.yolo_refused(id);
         }
+        self.abandon_subagents(DAEMON_STOPPED_REFUSAL);
     }
 
     /// Wakes a stopped Daemon for a user submission, before the request that needs it goes out.
@@ -292,6 +293,16 @@ impl Remote {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// Writes a call the store makes by itself, such as `subagent`. It is not what the user
+    /// sends, so it settles no wake: the submission's own write does.
+    pub(super) fn write_unasked(&mut self, id: RequestId, call: ClientCall) -> bool {
+        self.connection.reaches_daemon()
+            && self
+                .daemon
+                .send(&miso_client::ClientMessage { id, call })
+                .is_ok()
     }
 
     /// Asks the Daemon to shut down and remembers that a restart is on its way, so the reconnect

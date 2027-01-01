@@ -6,7 +6,7 @@ use super::*;
 use crate::Shared;
 use crate::agent::{child, children_in_launch_order, children_slice};
 use crate::test_support::child_with_outcome;
-use miso_client::ChildSnapshot;
+use miso_client::{ChildSnapshot, ListedSubagent};
 use miso_core::provider::types::{PauseReason, ProviderPause};
 use miso_core::types::RunOutcome;
 
@@ -24,21 +24,25 @@ impl World {
 
     fn over(root: Session, children: Vec<ChildSnapshot>) -> Self {
         let wire = FakeConnection::default();
-        let store = AgentStore::remote(
-            Box::new(wire.clone()),
-            open(),
-            Snapshot {
-                seq: 0,
-                session: root.clone(),
-                live: Vec::new(),
-                context_breakdown: None,
-                children,
-                mcp: None,
-                project_servers: None,
-                sandbox: None,
-                provider_pause: None,
-            },
-        );
+        let listed = children
+            .iter()
+            .map(|child| ListedSubagent::of(&child.session).expect("a Subagent"))
+            .collect();
+        let snapshot = Snapshot {
+            seq: 0,
+            session: root.clone(),
+            live: Vec::new(),
+            context_breakdown: None,
+            subagents: listed,
+            mcp: None,
+            project_servers: None,
+            sandbox: None,
+            provider_pause: None,
+        };
+        for child in children {
+            wire.holding_subagent(child);
+        }
+        let store = AgentStore::remote(Box::new(wire.clone()), open(), snapshot);
         let world = Self {
             store: Shared::new(store),
             wire,
@@ -51,7 +55,7 @@ impl World {
     /// The frame: drain, pin, and read the children the root lists.
     fn frame(&self) {
         let mut store = self.store.borrow_mut();
-        store.drain_inbound();
+        crate::test_support::drain_load(&mut store);
         store.pin_root();
         store.observe_children();
         store.record_delivered_results();
@@ -118,7 +122,7 @@ impl World {
         let store = self.store.borrow();
         children_in_launch_order(store.state())
             .iter()
-            .map(|view| view.session().id())
+            .map(|view| view.id())
             .collect()
     }
 }
@@ -204,7 +208,10 @@ fn a_childs_feed_folds_into_its_own_copy() {
 
     assert_eq!(world.listed(), [child.id()]);
     let store = world.store.borrow();
-    let copy = self::child(store.state(), child.id()).unwrap().session();
+    let copy = self::child(store.state(), child.id())
+        .unwrap()
+        .session()
+        .expect("loaded");
     assert_eq!(copy.delegation().unwrap().label, "general label");
     assert_eq!(streamed_text(copy), "combing the repository");
     assert_eq!(
@@ -250,7 +257,10 @@ fn a_child_finished_before_join_keeps_its_last_breakdown_even_if_the_log_already
     world.start(&child);
     world.end(&finished, completed());
     let store = world.store.borrow();
-    let copy = self::child(store.state(), child.id()).unwrap().session();
+    let copy = self::child(store.state(), child.id())
+        .unwrap()
+        .session()
+        .expect("loaded");
     assert_eq!(
         copy.live().context_breakdown(),
         finished.live().context_breakdown()
@@ -354,6 +364,143 @@ fn a_child_update_leaves_the_roots_own_state_as_it_was() {
 }
 
 #[test]
+fn a_subagent_the_attach_listed_without_its_session_is_asked_for_and_its_reply_folded() {
+    let root = Session::default();
+    let child = child_with_outcome(&root, "general", None);
+    // The attach lists the Subagent and carries no Session for it: the store must ask.
+    let world = World::over(root.clone(), Vec::new());
+    world.receive(
+        root.id(),
+        Update::Live {
+            after_seq: 0,
+            change: LiveChange::ChildStarted {
+                session_id: child.id(),
+                delegation: child.delegation().expect("a child").clone(),
+            },
+        },
+    );
+    let listed_attach = Snapshot {
+        seq: 0,
+        session: root.clone(),
+        live: Vec::new(),
+        context_breakdown: None,
+        subagents: vec![ListedSubagent::of(&child).expect("a Subagent")],
+        mcp: None,
+        project_servers: None,
+        sandbox: None,
+        provider_pause: None,
+    };
+    world.root_update(Update::Lagged);
+    let attach = world
+        .wire
+        .sent()
+        .into_iter()
+        .rfind(|message| matches!(message.call, ClientCall::Attach(_)))
+        .expect("an attach")
+        .id;
+    // This fake Daemon holds the Subagent's Session before the ask is answered.
+    world.wire.holding_subagent(snapshot_of(&child, Vec::new()));
+    world.wire.arrive(answer(
+        attach,
+        ServerResult::Snapshot(Box::new(listed_attach)),
+    ));
+    world.frame();
+    world.frame();
+
+    let asked = world.wire.sent();
+    assert!(
+        asked.iter().any(|message| matches!(
+            &message.call,
+            ClientCall::Subagent(params) if params.subagent_id == child.id()
+        )),
+        "the store asks for the Subagent it was listed: {asked:?}"
+    );
+    let store = world.store.borrow();
+    let folded = self::child(store.state(), child.id()).expect("the loaded Subagent is listed");
+    assert_eq!(folded.id(), child.id());
+    assert_eq!(
+        folded
+            .session()
+            .and_then(Session::delegation)
+            .map(|d| d.label.clone()),
+        Some("general label".into())
+    );
+}
+
+/// A store attached to a root that lists `listed` as running, with no Session for it: it has
+/// asked for it, and the fake Daemon answers with `answer`. `first` arrives ahead of that answer.
+fn asking(root: &Session, listed: &Session, answer: &Session, first: Vec<Inbound>) -> World {
+    let wire = FakeConnection::default();
+    wire.holding_subagent(snapshot_of(answer, Vec::new()));
+    for inbound in first {
+        wire.arrive(inbound);
+    }
+    let attach = Snapshot {
+        subagents: vec![ListedSubagent::of(listed).expect("a Subagent")],
+        ..snapshot(root.clone())
+    };
+    let store = AgentStore::remote(Box::new(wire.clone()), open(), attach);
+    let world = World {
+        store: Shared::new(store),
+        wire,
+        root: root.clone(),
+    };
+    world.frame();
+    world
+}
+
+/// The outcome of the copy the store holds of `id`.
+fn held_outcome(world: &World, id: Uuid) -> Option<RunOutcome> {
+    let store = world.store.borrow();
+    let held = self::child(store.state(), id).expect("the Subagent is listed");
+    held.session()
+        .expect("loaded")
+        .delegation()
+        .expect("a child")
+        .outcome()
+        .cloned()
+}
+
+#[test]
+fn an_end_that_arrives_before_the_subagents_reply_settles_its_unsettled_copy() {
+    let root = Session::default();
+    let child = child_with_outcome(&root, "general", None);
+    let ended = updated(
+        root.id(),
+        Update::Live {
+            after_seq: 0,
+            change: LiveChange::ChildEnded {
+                session_id: child.id(),
+                context_breakdown: None,
+                outcome: completed(),
+            },
+        },
+    );
+
+    let world = asking(&root, &child, &child, vec![ended]);
+
+    assert_eq!(held_outcome(&world, child.id()), Some(completed()));
+}
+
+#[test]
+fn an_end_older_than_the_copys_assignment_leaves_it_running() {
+    let root = Session::default();
+    let first = child_with_outcome(&root, "general", None);
+    let mut draft = SessionDraft::new(child_with_outcome(&root, "general", Some(completed())));
+    draft
+        .apply_decider(|session| session.open_assignment())
+        .expect("the next Assignment opens");
+    let mut next = draft.into_parts().0;
+    next.set_id_for_test(first.id());
+    // The list names Assignment 0, and the reply is already on Assignment 1.
+    let world = asking(&root, &first, &next, Vec::new());
+
+    world.end(&first, completed());
+
+    assert_eq!(held_outcome(&world, first.id()), None);
+}
+
+#[test]
 fn a_feed_the_root_never_announced_is_not_listed() {
     let world = World::new();
     let stranger = world.child("general");
@@ -424,30 +571,46 @@ fn a_reconnect_snapshot_restores_main_and_settled_child_context_then_clears_old_
             }],
         })))
     };
+    // A finished Subagent is asked for again only while it is viewed.
+    world.store.borrow_mut().view_subagent(Some(child.id()));
     let main = world.root.apply_live(&report(31));
     let finished = child.apply_live(&report(19));
     for (root, copy) in [(&main, &finished), (&world.root, &child)] {
         world.root_update(Update::Lagged);
         let attach = world.wire.sent().last().unwrap().id;
         let listed = ChildSnapshot::of(child.id(), 3, over_the_wire(&child), copy.live());
-        let snapshot = Snapshot::of(5, root.clone(), vec![listed]);
+        let snapshot = Snapshot::of(
+            5,
+            root.clone(),
+            vec![ListedSubagent::of(copy).expect("a Subagent")],
+        );
         let wire = serde_json::to_value(snapshot).unwrap();
+        world.wire.holding_subagent(listed_json(&listed));
         world.wire.arrive(answer(
             attach,
             ServerResult::Snapshot(serde_json::from_value(wire).unwrap()),
         ));
+        world.frame();
         world.frame();
         assert_eq!(
             world.root_copy().live().context_breakdown(),
             root.live().context_breakdown()
         );
         let store = world.store.borrow();
-        let restored = self::child(store.state(), child.id()).unwrap().session();
+        let restored = self::child(store.state(), child.id())
+            .unwrap()
+            .session()
+            .expect("loaded");
         assert_eq!(
             restored.live().context_breakdown(),
             copy.live().context_breakdown()
         );
     }
+}
+
+/// `snapshot` as it crosses the wire.
+fn listed_json(snapshot: &ChildSnapshot) -> ChildSnapshot {
+    serde_json::from_value(serde_json::to_value(snapshot).unwrap()).unwrap()
 }
 
 #[test]
@@ -463,6 +626,15 @@ fn a_snapshot_with_children_replaces_the_copies() {
     );
     world.receive(root.id(), Update::Lagged);
     let attach = world.wire.sent()[0].id;
+    let (kept_copy, added_copy) = (
+        snapshot_of(
+            &kept,
+            vec![LiveChange::Error(Some(AgentError::Other("broken".into())))],
+        ),
+        snapshot_of(&added, Vec::new()),
+    );
+    world.wire.holding_subagent(kept_copy.clone());
+    world.wire.holding_subagent(added_copy.clone());
     world.wire.arrive(answer(
         attach,
         ServerResult::Snapshot(Box::new(Snapshot {
@@ -470,12 +642,9 @@ fn a_snapshot_with_children_replaces_the_copies() {
             session: root.clone(),
             live: Vec::new(),
             context_breakdown: None,
-            children: vec![
-                snapshot_of(
-                    &kept,
-                    vec![LiveChange::Error(Some(AgentError::Other("broken".into())))],
-                ),
-                snapshot_of(&added, Vec::new()),
+            subagents: vec![
+                ListedSubagent::of(&kept).expect("a Subagent"),
+                ListedSubagent::of(&added).expect("a Subagent"),
             ],
             mcp: None,
             project_servers: None,
@@ -484,11 +653,15 @@ fn a_snapshot_with_children_replaces_the_copies() {
         })),
     ));
     world.frame();
+    world.frame();
 
     assert_eq!(world.held(), [kept.id(), added.id()]);
     {
         let store = world.store.borrow();
-        let copy = self::child(store.state(), kept.id()).unwrap().session();
+        let copy = self::child(store.state(), kept.id())
+            .unwrap()
+            .session()
+            .expect("loaded");
         assert_eq!(
             copy.live().error().map(|error| error.to_string()),
             Some("broken".into())
@@ -504,7 +677,7 @@ fn a_snapshot_with_children_replaces_the_copies() {
     {
         let store = world.store.borrow();
         let view = self::child(store.state(), added.id()).expect("listed");
-        assert_eq!(todo_texts(view.session()), ["more"]);
+        assert_eq!(todo_texts(view.session().expect("loaded")), ["more"]);
     }
     // What the replaced copy sent is no longer followed.
     world.receive(
@@ -534,25 +707,27 @@ fn a_store_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
         let child = self::child(store.state(), child.id()).expect("listed");
         (
             store.root().expect("pinned").live().provider_pause(),
-            child.session().live().provider_pause(),
+            child.session().expect("loaded").live().provider_pause(),
         )
     };
-    let attach_to = |children, provider_pause| {
+    let attach_to = |loaded: ChildSnapshot, provider_pause| {
         world.receive(world.root.id(), Update::Lagged);
         let attach = world.wire.sent().last().expect("an attach").id;
+        world.wire.holding_subagent(loaded.clone());
         let result = ServerResult::Snapshot(Box::new(Snapshot {
             provider_pause,
-            children,
+            subagents: vec![ListedSubagent::of(&child).expect("a Subagent")],
             ..snapshot(world.root.clone())
         }));
         world.wire.arrive(answer(attach, result));
         world.frame();
+        world.frame();
     };
 
-    attach_to(vec![waiting], Some(pause));
+    attach_to(waiting, Some(pause));
     assert_eq!(waits(), (Some(pause), Some(pause)));
 
-    attach_to(vec![snapshot_of(&child, Vec::new())], None);
+    attach_to(snapshot_of(&child, Vec::new()), None);
     assert_eq!(waits(), (None, None));
 }
 

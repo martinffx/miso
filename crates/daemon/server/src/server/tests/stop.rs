@@ -286,3 +286,45 @@ async fn a_client_that_does_not_read_cannot_hold_the_stop_up() {
         "the stop was held up: {waited:?}"
     );
 }
+
+/// Reading a Subagent's log can take longer than the notices are given, so a stop does not wait
+/// for it: a Client that missed the notice would take the EOF for a lost Daemon and start one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_still_being_read_does_not_hold_the_notice_up() {
+    let f = Fixture::new(instant("answer")).await;
+    let server = Server::new(f.registry.clone(), test_build_id());
+    let mut client = f.greeted(&server, 1 << 20).await;
+    let id = client.open(OpenStart::New).await;
+    client.attach_snapshot(id).await;
+    // A log that is a pipe nobody writes to: reading it does not end.
+    let child = Uuid::new_v4();
+    let log = f.probe(id).await.store().child_log_path(id, child);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&log).status();
+    assert!(made.unwrap().success());
+    let call = ClientCall::Subagent(miso_client::SubagentParams {
+        session_id: id,
+        subagent_id: child,
+    });
+    client.send(Uuid::new_v4(), call).await;
+    // Opening it to write succeeds once the Server is reading it.
+    let reading = tokio::task::spawn_blocking(move || {
+        std::fs::OpenOptions::new().write(true).open(log).unwrap()
+    })
+    .await
+    .unwrap();
+
+    server.announce_stop();
+
+    // The updates the attach owes may have gone out before the request was taken.
+    loop {
+        match notice(&mut client).await {
+            ServerMessage::DaemonStopped => break,
+            ServerMessage::SessionUpdate { .. } => {}
+            other => panic!("expected the notice, got {other:?}"),
+        }
+    }
+    server.notices_written().await;
+    // The read ends, so the runtime can.
+    drop(reading);
+}

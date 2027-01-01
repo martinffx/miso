@@ -26,6 +26,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+mod listing;
 mod reconnect;
 mod stop;
 mod takeover;
@@ -95,7 +96,7 @@ impl Conn {
                 session: self.session.clone(),
                 live: Vec::new(),
                 context_breakdown: None,
-                children: Vec::new(),
+                subagents: Vec::new(),
                 mcp: None,
                 project_servers: None,
                 sandbox: None,

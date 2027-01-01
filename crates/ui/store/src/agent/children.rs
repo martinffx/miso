@@ -1,46 +1,131 @@
-//! The Agent Store's children slice: the child (delegated) sessions the root lists, with the
-//! history the Session no longer states: the order they launched in and the results the root
-//! delivered. A gated step updates it when the children or the root's turns moved; the new-Session
-//! step clears it.
+//! The Agent Store's children slice: the child (delegated) sessions the root lists, loaded or
+//! not, with the history the Session no longer states: the order they launched in and the results
+//! the root delivered. A gated step updates it when the children, their listing or the root's
+//! turns moved; the new-Session step clears it.
 
+use super::remote::{Fetch, Subagent};
 use super::{AgentState, AgentStore};
+use miso_client::{ListedState, ListedSubagent};
 use miso_core::identity::Same;
-use miso_core::types::{RunOutcome, Session, Turn};
+use miso_core::types::{AgentColor, RunOutcome, Session, SessionUsage, Turn};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
+/// How much of a child's Session the store holds.
+#[derive(Debug, Clone)]
+pub enum History {
+    /// Only listed: nothing has asked for it.
+    Listed,
+    /// Asked for, or joined when it started, and not here yet.
+    Loading,
+    /// The child's latest Session. Its live state carries the tool progress and the error shown
+    /// for the child.
+    Loaded(Box<Session>),
+    /// The Daemon would not load it, with its reason. Viewing it again asks again.
+    Failed(Arc<str>),
+}
+
+impl Same for History {
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Listed, Self::Listed) | (Self::Loading, Self::Loading) => true,
+            (Self::Loaded(a), Self::Loaded(b)) => a.same(b),
+            (Self::Failed(a), Self::Failed(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// What is known of a child with or without its Session: its name, and where its latest
+/// Assignment stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct About {
+    definition: String,
+    label: String,
+    color: Option<AgentColor>,
+    assignment_number: u32,
+    outcome: Option<RunOutcome>,
+}
+
+impl About {
+    fn of_listed(listed: &ListedSubagent) -> Self {
+        Self {
+            definition: listed.definition.clone(),
+            label: listed.label.clone(),
+            color: listed.color,
+            assignment_number: listed.assignment_number,
+            outcome: match &listed.state {
+                ListedState::Running { .. } => None,
+                ListedState::Ended { outcome } => Some(outcome.clone()),
+            },
+        }
+    }
+
+    fn of_session(session: &Session) -> Option<Self> {
+        let delegation = session.delegation()?;
+        Some(Self {
+            definition: delegation.definition.clone(),
+            label: delegation.label.clone(),
+            color: delegation.color,
+            assignment_number: delegation.assignment_number(),
+            outcome: delegation.outcome().cloned(),
+        })
+    }
+}
+
 /// One child (delegated) session, as the UI has seen it.
 #[derive(Debug, Clone)]
 pub struct ChildView {
-    /// The child's latest Session as the root lists it. Its live state carries the tool progress
-    /// and the error shown for the child.
-    session: Session,
+    id: Uuid,
+    about: About,
+    history: History,
     /// Assigned once, the first time this child is seen, so agents display in launch order
     /// rather than by their (effectively random) UUID.
     launch_seq: u64,
     /// The latest outcome the root recorded in a `DelegatedResult` attribution for this child,
-    /// with the number of the Assignment it ends. It takes precedence over the outcome in the
-    /// child's own Session for that Assignment, so a later root compaction that removes the turn
-    /// does not lose it. A newer Assignment of the child takes precedence over it.
+    /// with the number of the Assignment it ends. It takes precedence over the outcome known of
+    /// the child for that Assignment, so a later root compaction that removes the turn does not
+    /// lose it. A newer Assignment of the child takes precedence over it.
     delivered: Option<(u32, RunOutcome)>,
 }
 
 impl ChildView {
-    pub fn session(&self) -> &Session {
-        &self.session
+    pub fn id(&self) -> Uuid {
+        self.id
+    }
+
+    pub fn definition(&self) -> &str {
+        &self.about.definition
+    }
+
+    pub fn label(&self) -> &str {
+        &self.about.label
+    }
+
+    pub fn color(&self) -> Option<AgentColor> {
+        self.about.color
+    }
+
+    pub fn history(&self) -> &History {
+        &self.history
+    }
+
+    /// The child's Session, once loaded.
+    pub fn session(&self) -> Option<&Session> {
+        match &self.history {
+            History::Loaded(session) => Some(session),
+            History::Listed | History::Loading | History::Failed(_) => None,
+        }
     }
 
     /// The outcome to display: the root's delivered attribution if recorded for the child's
-    /// current Assignment, otherwise whatever the child's own latest Session shows. An open
-    /// newer Assignment therefore shows none, whatever was delivered for an earlier one.
+    /// current Assignment, otherwise what its Session or its listing shows. An open newer
+    /// Assignment therefore shows none, whatever was delivered for an earlier one.
     pub fn outcome(&self) -> Option<&RunOutcome> {
-        let own = self.session.delegation();
         match &self.delivered {
-            Some((number, outcome)) if own.is_none_or(|own| own.assignment_number() <= *number) => {
-                Some(outcome)
-            }
-            _ => own.and_then(|own| own.outcome()),
+            Some((number, outcome)) if self.about.assignment_number <= *number => Some(outcome),
+            _ => self.about.outcome.as_ref(),
         }
     }
 }
@@ -50,6 +135,8 @@ impl ChildView {
 #[derive(Debug, Clone, Default)]
 pub(super) struct Children {
     data: Arc<ChildrenSlice>,
+    /// The listing last read, to tell when it moved.
+    listing: Arc<Vec<Subagent>>,
 }
 
 /// What the children slice holds; `children_slice` hands it out for change detection.
@@ -70,14 +157,48 @@ impl std::ops::Deref for Children {
 }
 
 impl Children {
-    /// Reads the children nested in the root Session. A known child whose Session is unchanged
-    /// keeps its place, and one the root no longer lists is dropped: nothing could update it.
-    fn sync(&mut self, listed: &imbl::Vector<(Uuid, Session)>) {
+    /// Reads the children the root lists: every Subagent of `listing`, then any other copy
+    /// nested in the root Session. A known child that is unchanged keeps its place, and one the
+    /// root no longer lists is dropped: nothing could update it.
+    fn sync(&mut self, listing: &Arc<Vec<Subagent>>, copies: &imbl::Vector<(Uuid, Session)>) {
+        self.listing = Arc::clone(listing);
+        // Only a delegated session is a child's: one without delegation metadata, or listed
+        // under another id, is dropped here rather than trusted by every reader.
+        let mut copies_by_id: HashMap<Uuid, &Session> = copies
+            .iter()
+            .filter(|(owner, session)| session.delegation().is_some() && session.id() == *owner)
+            .map(|(owner, session)| (*owner, session))
+            .collect();
+        let mut found: Vec<(Uuid, About, History)> = Vec::new();
+        for entry in listing.iter() {
+            let id = entry.listed.session_id;
+            let listed = About::of_listed(&entry.listed);
+            let copy = copies_by_id.remove(&id);
+            // A copy behind the listing has not yet had the lines of the next Assignment.
+            let about = copy
+                .and_then(About::of_session)
+                .filter(|about| about.assignment_number >= listed.assignment_number)
+                .unwrap_or(listed);
+            let history = match (copy, &entry.fetch) {
+                (_, Fetch::Failed(reason)) => History::Failed(Arc::clone(reason)),
+                (Some(session), _) => History::Loaded(Box::new(session.clone())),
+                (None, Fetch::Asking(_) | Fetch::Joining) => History::Loading,
+                (None, Fetch::Idle) => History::Listed,
+            };
+            found.push((id, about, history));
+        }
+        for (owner, _) in copies {
+            if let Some(session) = copies_by_id.remove(owner)
+                && let Some(about) = About::of_session(session)
+            {
+                found.push((*owner, about, History::Loaded(Box::new(session.clone()))));
+            }
+        }
         let unlisted: Vec<Uuid> = self
             .data
             .views
             .keys()
-            .filter(|id| listed.iter().all(|(owner, _)| owner != *id))
+            .filter(|id| found.iter().all(|(known, ..)| known != *id))
             .copied()
             .collect();
         // Copy-on-write only when one goes, so an unchanged listing keeps the `Arc`.
@@ -85,14 +206,9 @@ impl Children {
             let data = Arc::make_mut(&mut self.data);
             data.views.retain(|id, _| !unlisted.contains(id));
         }
-        for (owner, session) in listed {
-            // Only a delegated session is a child's: one without delegation metadata, or listed
-            // under another id, is dropped here rather than trusted by every reader.
-            if session.delegation().is_none() || session.id() != *owner {
-                continue;
-            }
-            let existing = self.data.views.get(owner);
-            if existing.is_some_and(|view| view.session.same(session)) {
+        for (id, about, history) in found {
+            let existing = self.data.views.get(&id);
+            if existing.is_some_and(|view| view.about == about && view.history.same(&history)) {
                 continue;
             }
             let known = existing.map(|view| (view.launch_seq, view.delivered.clone()));
@@ -103,9 +219,11 @@ impl Children {
                 (sequence, None)
             });
             data.views.insert(
-                *owner,
+                id,
                 ChildView {
-                    session: session.clone(),
+                    id,
+                    about,
+                    history,
                     launch_seq,
                     delivered,
                 },
@@ -169,25 +287,64 @@ pub fn child(state: &AgentState, id: Uuid) -> Option<&ChildView> {
 /// Selector: the children ordered by launch, with the session id breaking ties.
 pub fn children_in_launch_order(state: &AgentState) -> Vec<&ChildView> {
     let mut views: Vec<&ChildView> = state.children.views.values().collect();
-    views.sort_by_key(|view| (view.launch_seq, view.session.id()));
+    views.sort_by_key(|view| (view.launch_seq, view.id));
     views
 }
 
 /// Selector: the label of child `id`'s delegation, which names the Waiting Session on the prompt
 /// chip.
 pub fn session_label(state: &AgentState, id: Uuid) -> Option<&str> {
-    child(state, id)
-        .and_then(|view| view.session.delegation())
-        .map(|metadata| metadata.label.as_str())
+    child(state, id).map(ChildView::label)
 }
 
 impl AgentStore {
     /// Reads the children the pinned root lists.
     pub fn observe_children(&mut self) {
-        let AgentState { root, children, .. } = &mut self.state;
+        let AgentState {
+            root,
+            children,
+            subagents,
+            ..
+        } = &mut self.state;
         if let Some(root) = root {
-            children.sync(root.live().children());
+            children.sync(subagents, root.live().children());
         }
+    }
+
+    /// Reads the children again when the listing moved, which no root slice shows: a Subagent
+    /// with no copy started, ended, or its load got further.
+    pub fn observe_listing(&mut self) {
+        if !Arc::ptr_eq(&self.state.subagents, &self.state.children.listing) {
+            self.observe_children();
+            self.record_delivered_results();
+        }
+    }
+
+    /// `id` is the Viewed Agent: its Session is asked for if the store does not hold it.
+    pub fn view_subagent(&mut self, id: Option<Uuid>) {
+        self.remote.view_subagent(id);
+    }
+
+    /// `id` is the Subagent chosen in the Context tab: its Session is asked for the same way.
+    pub fn choose_subagent(&mut self, id: Option<Uuid>) {
+        self.remote.choose_subagent(id);
+    }
+
+    /// The root's Session Usage plus what each running Subagent has spent: from its copy, or
+    /// from the listing until its Session loads.
+    pub fn usage_with_running_subagents(&self) -> SessionUsage {
+        let Some(root) = &self.state.root else {
+            return SessionUsage::default();
+        };
+        let mut total = root.usage_with_running_subagents();
+        for entry in self.state.subagents.iter() {
+            if let ListedState::Running { usage } = &entry.listed.state
+                && root.live().child(entry.listed.session_id).is_none()
+            {
+                total.absorb(usage.clone());
+            }
+        }
+        total
     }
 
     /// Reconciles the children against the `DelegatedResult` turns of the pinned root.
@@ -230,7 +387,7 @@ mod tests {
     fn launched(store: &AgentStore) -> Vec<Uuid> {
         children_in_launch_order(store.state())
             .iter()
-            .map(|view| view.session().id())
+            .map(|view| view.id())
             .collect()
     }
 
@@ -275,8 +432,8 @@ mod tests {
         let mut children = Children::default();
         let child = child_with_outcome(fixture.live.session(), "general", None);
         let listed: imbl::Vector<_> = [(Uuid::new_v4(), child)].into_iter().collect();
-        children.sync(&listed);
-        children.sync(&imbl::Vector::new());
+        children.sync(&Arc::default(), &listed);
+        children.sync(&Arc::default(), &imbl::Vector::new());
         assert!(children.views.is_empty());
     }
 
@@ -320,7 +477,7 @@ mod tests {
 
         let view = self::child(store.state(), id).unwrap();
         assert!(view.outcome().is_none(), "an error does not settle a child");
-        assert!(view.session().live().error().is_some());
+        assert!(view.session().unwrap().live().error().is_some());
     }
 
     #[test]
@@ -337,6 +494,7 @@ mod tests {
             self::child(store.state(), id)
                 .unwrap()
                 .session()
+                .unwrap()
                 .live()
                 .error()
                 .is_some()
@@ -348,6 +506,7 @@ mod tests {
             self::child(store.state(), id)
                 .unwrap()
                 .session()
+                .unwrap()
                 .live()
                 .error()
                 .is_none()
@@ -368,6 +527,8 @@ mod tests {
         assert!(deliver(&mut fixture, &mut store, &settled));
         assert!(self::child(store.state(), id).unwrap().outcome().is_some());
 
+        // A finished Subagent's Session is only sent again while it is viewed.
+        store.view_subagent(Some(id));
         let mut resent = settled;
         resent
             .live_mut()
@@ -443,14 +604,14 @@ mod tests {
         let first = child_with_outcome(&parent, "general", completed());
         let second = reopened(&first);
         let mut children = Children::default();
-        children.sync(&listing(&[&first]));
+        children.sync(&Arc::default(), &listing(&[&first]));
         children.record_delivered_results(&root_delivering(&[&first]));
         assert!(matches!(
             children.views[&first.id()].outcome(),
             Some(RunOutcome::Completed { .. })
         ));
 
-        children.sync(&listing(&[&second]));
+        children.sync(&Arc::default(), &listing(&[&second]));
         children.record_delivered_results(&root_delivering(&[&first]));
 
         assert!(
@@ -472,10 +633,10 @@ mod tests {
         })
         .unwrap();
         let mut children = Children::default();
-        children.sync(&listing(&[&first]));
+        children.sync(&Arc::default(), &listing(&[&first]));
         children.record_delivered_results(&root_delivering(&[&first]));
 
-        children.sync(&listing(&[&second]));
+        children.sync(&Arc::default(), &listing(&[&second]));
         assert!(
             matches!(
                 children.views[&first.id()].outcome(),
@@ -505,9 +666,9 @@ mod tests {
         let [first, second, third] = ["first-agent", "second-agent", "third-agent"]
             .map(|name| child_with_outcome(&parent, name, None));
         let mut children = Children::default();
-        children.sync(&listing(&[&first, &second, &third]));
+        children.sync(&Arc::default(), &listing(&[&first, &second, &third]));
 
-        children.sync(&listing(&[&third, &first]));
+        children.sync(&Arc::default(), &listing(&[&third, &first]));
 
         let state = AgentState {
             children: children.clone(),
@@ -515,11 +676,11 @@ mod tests {
         };
         let ids: Vec<Uuid> = children_in_launch_order(&state)
             .iter()
-            .map(|view| view.session().id())
+            .map(|view| view.id())
             .collect();
         assert_eq!(ids, [first.id(), third.id()]);
         let before = Arc::clone(&children.data);
-        children.sync(&listing(&[&third, &first]));
+        children.sync(&Arc::default(), &listing(&[&third, &first]));
         assert!(Arc::ptr_eq(&before, &children.data));
     }
 
@@ -531,11 +692,11 @@ mod tests {
         let settled = with_outcome(&running, completed());
         miso_core::types::apply_certain_decider(&mut root, |s| s.import_child_result(&settled));
         let mut children = Children::default();
-        children.sync(&listing(&[&running]));
+        children.sync(&Arc::default(), &listing(&[&running]));
         children.record_delivered_results(&root);
-        children.sync(&imbl::Vector::new());
+        children.sync(&Arc::default(), &imbl::Vector::new());
 
-        children.sync(&listing(&[&running]));
+        children.sync(&Arc::default(), &listing(&[&running]));
         children.record_delivered_results(&root);
 
         assert!(matches!(

@@ -21,6 +21,8 @@ pub use replicas::{Gap, Replicas, Subagent, Work};
 pub use waiting::Waiting;
 
 #[cfg(test)]
+mod loading_tests;
+#[cfg(test)]
 mod tests;
 
 /// Why a prompt is refused for Session `id` while it has work: the command that finishes it is
@@ -100,6 +102,12 @@ impl Follow {
             self.replicas.seq(),
             root_loop,
         )
+    }
+
+    /// The Sessions followed, to ask for a Subagent's or drop it. Loading one touches nothing the
+    /// prompts read; the root's updates go through `apply`.
+    pub fn replicas_mut(&mut self) -> &mut Replicas {
+        &mut self.replicas
     }
 
     /// The Sessions followed: the root and its Subagents, as the updates left them.

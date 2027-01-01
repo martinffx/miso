@@ -474,7 +474,9 @@ impl<T: MisoTerminal> Runtime<T> {
     pub(crate) fn resumable_session(&mut self) -> Option<ResumableSession> {
         let mut agent = self.agent.borrow_mut();
         agent.pin_root();
-        agent.root().and_then(ResumableSession::of)
+        // A running Subagent that has not loaded counts what the root lists for it.
+        let usage = agent.usage_with_running_subagents();
+        ResumableSession::of(agent.root()?, usage)
     }
 
     /// The banner's header with the selection in force at quit, for the exit summary, fitted to the

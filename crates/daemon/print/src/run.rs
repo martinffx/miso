@@ -8,7 +8,8 @@ use std::time::Instant;
 
 use miso_client::{
     Answer, AttachParams, ClientCall, ClientMessage, Follow, Gap, Inbound, REASON_GRACE, Receiving,
-    Replicas, RequestParams, RpcError, Seated, Sending, ServerMessage, ServerResult,
+    Replicas, RequestParams, RpcError, Seated, Sending, ServerMessage, ServerResult, Snapshot,
+    SubagentParams,
 };
 use miso_core::protocol::{Action, Reply, RequestId, SubmissionId};
 use miso_core::session_log::Seq;
@@ -65,6 +66,7 @@ pub fn run(
         stderr,
     } = output;
     let (sending, receiving) = seated.client.split();
+    // A run refuses a Session with a running Subagent, so none is asked for yet.
     let replicas = Replicas::new(*seated.snapshot);
     let mut run = Run {
         printed: Printed::before_prompt(&replicas),
@@ -276,10 +278,16 @@ impl<E: Write> Run<E> {
                     return Err("the daemon answered attach with something else".into());
                 };
                 self.attaching = None;
-                if self.follow.resnapshot(*snapshot) {
-                    self.ownership.ambiguous_prompt();
+                self.attached(*snapshot)?;
+            }
+            Inbound::Message(ServerMessage::Result {
+                id,
+                result: ServerResult::Subagent(child),
+            }) => {
+                // One that answers before the Snapshot does is older than it.
+                if self.attaching.is_none() && self.follow.replicas_mut().answered(id, *child) {
+                    self.changed()?;
                 }
-                self.changed()?;
             }
             Inbound::Message(ServerMessage::Result {
                 id,
@@ -325,12 +333,54 @@ impl<E: Write> Run<E> {
         Ok(())
     }
 
+    /// The Daemon answered a re-attach: the Snapshot replaces the Sessions, and each running
+    /// Subagent it lists is asked for.
+    fn attached(&mut self, snapshot: Snapshot) -> Result<(), String> {
+        if self.follow.resnapshot(snapshot) {
+            self.ownership.ambiguous_prompt();
+        }
+        self.load_running()?;
+        self.changed()
+    }
+
+    /// Asks for each running Subagent the latest Snapshot listed.
+    fn load_running(&mut self) -> Result<(), String> {
+        let session_id = self.root().id();
+        for (id, subagent_id) in self.follow.replicas_mut().ask_running() {
+            let call = ClientCall::Subagent(SubagentParams {
+                session_id,
+                subagent_id,
+            });
+            let sent = self.sending.send(&ClientMessage { id, call });
+            self.unless_reachable(sent).map_err(|_| LOST.to_string())?;
+        }
+        Ok(())
+    }
+
     /// The Daemon could not take call `id`, which the run cannot go on without when it is an attach
     /// or a Cancel.
     fn refused(&mut self, id: RequestId, reason: String) -> Result<(), String> {
         let cancel = self.cancel.as_ref().map(Cancel::id);
         if self.attaching == Some(id) || cancel == Some(id) {
             return Err(reason);
+        }
+        if self.attaching.is_none()
+            && let Some(subagent_id) = self.follow.replicas_mut().refused(id)
+        {
+            // With no copy of it, what waits on the user in a running one is never seen. A Cancel
+            // on its way stops it.
+            if self.follow.replicas().unfinished().contains(&subagent_id)
+                && !self.ownership.older_subagents().contains(&subagent_id)
+                && !self.interrupted
+            {
+                return Err(format!(
+                    "could not load a running Subagent: {reason}\n\
+                     the prompt is still running; resume it with\n{}",
+                    self.resume_command()
+                ));
+            }
+            tracing::warn!(%subagent_id, reason, "leaving out a Subagent that did not load");
+            return Ok(());
         }
         self.follow.prompts().refused(id, reason);
         Ok(())

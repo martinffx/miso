@@ -291,15 +291,11 @@ impl Client {
                 "the daemon answered open with something else".into(),
             ));
         };
-        let attach = ClientCall::Attach(AttachParams {
+        let attach = AttachParams {
             plan_reviews,
             session_id: opened.session_id,
-        });
-        let ServerResult::Snapshot(snapshot) = client.call(attach)? else {
-            return Err(ConnectError::Open(
-                "the daemon answered attach with something else".into(),
-            ));
         };
+        let snapshot = client.attach(attach)?;
         Ok(Seated {
             client,
             standing,

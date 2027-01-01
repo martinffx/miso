@@ -181,7 +181,10 @@ mod tests {
         let props = AgentRowsProps::new(
             std::iter::once(AgentRow {
                 id: child.id(),
-                session: child.clone(),
+                definition: child.delegation().unwrap().definition.clone(),
+                label: child.delegation().unwrap().label.clone(),
+                color: child.delegation().unwrap().color,
+                session: Some(child.clone()),
                 outcome: None,
                 progress: None,
                 wait: None,

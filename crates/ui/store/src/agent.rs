@@ -23,7 +23,7 @@ mod replies;
 mod restorations;
 mod submission;
 pub use children::{
-    ChildView, ChildrenSlice, any_child, child, children_in_launch_order, children_slice,
+    ChildView, ChildrenSlice, History, any_child, child, children_in_launch_order, children_slice,
     session_label,
 };
 pub use prompt_queue::{ApprovalCall, ItemState, Owner, PromptHead, WaitingKind, WaitingQuestion};
@@ -63,6 +63,8 @@ pub struct AgentState {
     pending_model: Option<ModelId>,
     /// The child agents, with their launch order and delivered results.
     children: children::Children,
+    /// The Subagent listing pinned with the root.
+    subagents: Arc<Vec<remote::Subagent>>,
     /// What waits on the user: the Waiting Sessions in order, the sent set and the dismissals.
     prompts: prompts::Prompts,
     /// Restored user turns on their way back to the Composer.
@@ -157,6 +159,7 @@ impl AgentStore {
     /// the next pin sees the same Session. The Runtime pins once per frame, so the pinned root is the Session the frame's `observe_session` compares and applies.
     pub fn pin_root(&mut self) {
         self.state.root = Some(self.remote.published().clone());
+        self.state.subagents = Arc::clone(self.remote.subagents());
         // The prompts a stop hides come back with the Snapshot a wake opens, which is the copy
         // this pins.
         self.state.stopped = self.remote.is_stopped();

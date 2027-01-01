@@ -3,15 +3,19 @@
 //! A Client says `hello`, `open`s a root through the Session Registry, then sends `request`s. Each
 //! `request` goes to the root's command channel with its JSON-RPC id as the Request Id, and the
 //! reply is written when the Agent settles it, so a request the Agent is slow to settle does not
-//! hold up the requests after it. `open`, `attach`, Build Fresh and `/clear` are answered inline: the Server
-//! dispatches no further message until each is done. A retry with the same id is answered by the
+//! hold up the requests after it. `open`, `attach`, `subagent`, Build Fresh and `/clear` are
+//! answered inline: the Server dispatches no further message until each is done. A retry with the same id is answered by the
 //! root's own index, so it never acts twice; `/clear` and Build Fresh move a Client and are
 //! deduplicated per stream.
 //!
-//! `attach` starts the Client on a snapshot of its root and the children the root lists, and then
-//! streams that root's updates and its children's as `session/update` notifications, in the order
-//! each Session produced them. It always answers with a snapshot, because Live Changes are never
-//! logged and a Client that missed some could not be brought up to date by lines alone.
+//! `attach` starts the Client on a snapshot of its root, which lists the root's Subagents without
+//! their Sessions, and then streams the root's updates and those of the Subagents it follows as
+//! `session/update` notifications, in the order each Session produced them. It always answers with
+//! a snapshot, because Live Changes are never logged and a Client that missed some could not be
+//! brought up to date by lines alone.
+//!
+//! `subagent` answers one Subagent's Session. One that is running is followed from then on, as is
+//! one the root starts after the `attach`; one that has finished is read from its log.
 //!
 //! `files` scans the root's Workspace Root and answers every file it found, unranked: ranking
 //! stays in the Client. The answer is owed like a request's reply, so a slow scan holds up nothing.
@@ -35,7 +39,8 @@
 //!
 //! A message over the line limit is not sent: an answer is replaced by an error for the same
 //! request, and an update by `Lagged` for the root, ending the follow. A Snapshot that is too big
-//! ends the follow as well, for the Client never got what the updates would apply to.
+//! ends the follow as well, for the Client never got what the updates would apply to; a
+//! `subagent` answer that is too big ends only that Subagent's follow.
 //!
 //! `/clear` and Build Fresh move only the caller: the root is shared, so resetting it in
 //! place would detach every Client. The caller moves to a fresh root instead (US-5a).
@@ -64,7 +69,7 @@ use miso_agent::{ResolvedSubmission, resolve_submission};
 use miso_client::{
     AttachParams, ClientCall, ClientMessage, HelloResult, MAX_LINE_BYTES, OpenParams, Opened,
     Reader, ReloadParams, RequestParams, RpcError, SendError, ServerError, ServerMessage,
-    ServerResult, SessionsParams, ShutdownParams, Update, Writer,
+    ServerResult, SessionsParams, ShutdownParams, SubagentParams, Update, Writer,
 };
 use miso_core::config::Setting;
 use miso_core::file_search::{FileReferenceSearchOptions, discover_file_references};
@@ -204,6 +209,15 @@ impl Server {
                     None => reader.next().await,
                 } }, if accepting => match incoming? {
                     None => return Ok(()),
+                    // Reading a Subagent's log can outlast the notices' deadline, and it
+                    // changes nothing: the stop takes it over.
+                    Some(Ok(message)) if matches!(message.call, ClientCall::Subagent(_)) => {
+                        tokio::select! {
+                            biased;
+                            () = notice.stopped() => break,
+                            response = serving.handle(message).boxed() => response,
+                        }
+                    }
                     Some(Ok(message)) if opens_runtime(&message.call, &serving.stage) => {
                         let available = MAX_IN_FLIGHT - serving.pending.len();
                         let mut open = serving.handle(message).boxed();
@@ -314,16 +328,24 @@ impl<'a> Serving<'a> {
             Err(SendError::Io(error)) => return Err(error),
             Err(SendError::TooLong) => {}
         }
-        // Updates, and the Snapshot that starts them, are only of the open root.
-        if matches!(
-            message,
+        match &message {
+            // Updates, and the Snapshot that starts them, are only of the open root.
             ServerMessage::SessionUpdate { .. }
-                | ServerMessage::Result {
-                    result: ServerResult::Snapshot(_),
-                    ..
+            | ServerMessage::Result {
+                result: ServerResult::Snapshot(_),
+                ..
+            } => self.follow = None,
+            // A Subagent whose answer cannot be sent is no longer followed; the root's follow
+            // goes on.
+            ServerMessage::Result {
+                result: ServerResult::Subagent(snapshot),
+                ..
+            } => {
+                if let Some(follow) = self.follow.as_mut() {
+                    follow.child_done(snapshot.session_id);
                 }
-        ) {
-            self.follow = None;
+            }
+            _ => {}
         }
         let root = match &self.stage {
             Stage::Open(attached) => Some(attached.session_id()),
@@ -342,6 +364,7 @@ impl<'a> Serving<'a> {
             ClientCall::Open(params) => self.open(params).await,
             ClientCall::Request(params) => return self.request(id, params).boxed().await,
             ClientCall::Attach(params) => self.attach(params).await,
+            ClientCall::Subagent(params) => self.subagent(params).await,
             ClientCall::Files(params) => return self.files(id, params.session_id),
             ClientCall::Git(params) => return self.git(id, params.session_id),
             ClientCall::Sessions(params) => return self.sessions(id, params),
@@ -447,6 +470,24 @@ impl<'a> Serving<'a> {
         self.follow = Some(follow);
         self.follow_status();
         Ok(result)
+    }
+
+    /// Answers `subagent`: one Subagent of the open root, in a message of its own. A Subagent
+    /// listed as running is followed from now on; one that has finished is read from its log.
+    /// Handled inline with the follow, so nothing more of that Subagent goes out before the
+    /// answer: its updates still queued are dropped, as the answer is newer than they are.
+    async fn subagent(&mut self, params: SubagentParams) -> Result<ServerResult, RpcError> {
+        let attached = match &self.stage {
+            Stage::Open(attached) if attached.session_id() == params.session_id => attached,
+            Stage::Fresh => return Err(hello_first()),
+            Stage::Greeted | Stage::Open(_) => return Err(RpcError::Server(ServerError::NotLive)),
+        };
+        let Some(follow) = self.follow.as_mut().filter(|follow| !follow.stopped()) else {
+            return Err(RpcError::Server(ServerError::NotLive));
+        };
+        let copy = attached.feed().child_copy(params.subagent_id);
+        let snapshot = follow.subagent(params.subagent_id, copy.as_ref()).await?;
+        Ok(ServerResult::Subagent(Box::new(snapshot)))
     }
 
     /// The Workspace Root `files` and `git` read: the open root's, not the Client's directory,

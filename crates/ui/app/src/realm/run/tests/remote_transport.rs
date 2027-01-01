@@ -3,8 +3,8 @@
 use super::*;
 use miso_client::Inbound;
 use miso_client::{
-    OpenParams, OpenStart, SandboxBackend, SandboxStatus, ServerMessage, ServerResult, Snapshot,
-    Update,
+    ChildSnapshot, ClientCall, ListedSubagent, OpenParams, OpenStart, SandboxBackend,
+    SandboxStatus, ServerMessage, ServerResult, Snapshot, Update,
 };
 use miso_core::git_snapshot::GitSnapshot;
 use miso_core::project::SessionOrigin;
@@ -17,6 +17,7 @@ use miso_ui_store::agent::{AgentStore, mode};
 use miso_ui_store::screen::PromptKind;
 use miso_ui_store::test_support::{accepted, child_with_outcome};
 use miso_ui_store::ui::UiAction;
+use tuirealm::event::Key;
 
 #[test]
 fn a_frame_folds_what_the_daemon_sent_into_the_session_it_shows() {
@@ -33,7 +34,7 @@ fn a_frame_folds_what_the_daemon_sent_into_the_session_it_shows() {
         session,
         live: Vec::new(),
         context_breakdown: None,
-        children: Vec::new(),
+        subagents: Vec::new(),
         mcp: None,
         project_servers: None,
         sandbox: None,
@@ -64,7 +65,15 @@ fn a_frame_folds_what_the_daemon_sent_into_the_session_it_shows() {
 
 /// A Runtime over a fake Daemon, attached to `root`.
 fn runtime_over(root: Session) -> (Runtime<FakeTerminal>, FakeConnection) {
-    let wire = FakeConnection::default();
+    runtime_listing(root, Vec::new(), FakeConnection::default())
+}
+
+/// A Runtime over `wire`, attached to `root`, which lists `subagents`.
+pub(super) fn runtime_listing(
+    root: Session,
+    subagents: Vec<ListedSubagent>,
+    wire: FakeConnection,
+) -> (Runtime<FakeTerminal>, FakeConnection) {
     let open = OpenParams {
         start: OpenStart::New,
         cwd: PathBuf::from("/work"),
@@ -75,7 +84,7 @@ fn runtime_over(root: Session) -> (Runtime<FakeTerminal>, FakeConnection) {
         session: root,
         live: Vec::new(),
         context_breakdown: None,
-        children: Vec::new(),
+        subagents,
         mcp: None,
         project_servers: None,
         sandbox: None,
@@ -304,7 +313,7 @@ fn clear_to_a_fresh_root(runtime: &mut Runtime<FakeTerminal>, wire: &FakeConnect
             session: fresh.clone(),
             live: Vec::new(),
             context_breakdown: None,
-            children: Vec::new(),
+            subagents: Vec::new(),
             mcp: None,
             project_servers: None,
             sandbox: None,
@@ -381,7 +390,7 @@ fn reconnects_to(wire: &FakeConnection, root: &Session) {
         session: root.clone(),
         live: Vec::new(),
         context_breakdown: None,
-        children: Vec::new(),
+        subagents: Vec::new(),
         mcp: None,
         project_servers: None,
         sandbox: None,
@@ -496,4 +505,149 @@ fn a_clear_that_turns_the_sandbox_active_asks_about_an_undecided_folder_once() {
     let text = screen(&runtime);
     assert!(text.contains("Trust this folder?"), "{text}");
     assert!(!text.contains("No sandbox is active"), "{text}");
+}
+
+/// A finished Subagent of a root, with one turn of its own.
+fn finished_subagent(root: &Session) -> Session {
+    let mut child = child_with_outcome(
+        root,
+        "general",
+        Some(RunOutcome::Completed {
+            response: "done".into(),
+        }),
+    );
+    child.turns_mut_for_test().push(assistant_turn(
+        "combed the repository",
+        TurnStatus::Finalized,
+    ));
+    child
+}
+
+fn subagent_calls(wire: &FakeConnection) -> usize {
+    wire.sent()
+        .iter()
+        .filter(|message| matches!(message.call, ClientCall::Subagent(_)))
+        .count()
+}
+
+/// A key to whichever component has focus, and the frame after it.
+fn press(runtime: &mut Runtime<FakeTerminal>, code: Key) {
+    let id = *runtime.app.focus().unwrap();
+    let event = tuirealm::event::Event::Keyboard(tuirealm::event::KeyEvent {
+        code,
+        modifiers: tuirealm::event::KeyModifiers::NONE,
+    });
+    let msg = runtime.app.get_component_mut(&id).unwrap().on(&event);
+    runtime.handle_event(msg.into_iter().collect());
+    runtime.draw();
+}
+
+fn view(runtime: &Runtime<FakeTerminal>, id: Option<uuid::Uuid>) {
+    runtime.ui.borrow_mut().dispatch(UiAction::Inspect(id));
+}
+
+#[test]
+fn viewing_a_finished_subagent_asks_once_shows_loading_then_its_transcript() {
+    let root = Session::default();
+    let child = finished_subagent(&root);
+    let wire = FakeConnection::default();
+    wire.holding_subagent(ChildSnapshot::of(
+        child.id(),
+        1,
+        child.clone(),
+        child.live(),
+    ));
+    let listed = ListedSubagent::of(&child).expect("a Subagent");
+    let (mut runtime, wire) = runtime_listing(root, vec![listed], wire);
+    runtime.draw();
+    assert_eq!(subagent_calls(&wire), 0);
+
+    view(&runtime, Some(child.id()));
+    runtime.draw();
+    let loading = screen(&runtime);
+    assert!(loading.contains("Loading"), "{loading}");
+    assert!(loading.contains("general label"), "{loading}");
+
+    runtime.draw();
+    runtime.draw();
+    let loaded = screen(&runtime);
+    assert!(loaded.contains("combed the repository"), "{loaded}");
+    assert!(!loaded.contains("Loading"), "{loaded}");
+    assert_eq!(subagent_calls(&wire), 1);
+}
+
+#[test]
+fn a_subagent_that_cannot_be_loaded_says_why_and_leaves_the_root_usable() {
+    let root = Session::default();
+    let child = finished_subagent(&root);
+    let listed = ListedSubagent::of(&child).expect("a Subagent");
+    let (mut runtime, wire) = runtime_listing(root, vec![listed], FakeConnection::default());
+    runtime.draw();
+
+    view(&runtime, Some(child.id()));
+    runtime.draw();
+    runtime.draw();
+
+    let failed = screen(&runtime);
+    assert!(failed.contains("Could not load this Subagent"), "{failed}");
+    assert!(failed.contains("no such Subagent"), "{failed}");
+
+    view(&runtime, None);
+    runtime.draw();
+    let main = screen(&runtime);
+    assert!(!main.contains("Could not load"), "{main}");
+    view(&runtime, Some(child.id()));
+    runtime.draw();
+    assert_eq!(subagent_calls(&wire), 2, "viewing again retries");
+}
+
+#[test]
+fn choosing_a_finished_subagent_in_the_context_tab_asks_for_it() {
+    let root = Session::default();
+    let child = finished_subagent(&root);
+    let wire = FakeConnection::default();
+    wire.holding_subagent(ChildSnapshot::of(
+        child.id(),
+        1,
+        child.clone(),
+        child.live(),
+    ));
+    // The answer stays on its way, so the tab keeps saying so.
+    wire.withholding_subagents();
+    let listed = ListedSubagent::of(&child).expect("a Subagent");
+    let (mut runtime, wire) = runtime_listing(root, vec![listed], wire);
+    runtime.draw();
+    runtime.submit_composer("/context".into());
+    runtime.draw();
+    assert_eq!(subagent_calls(&wire), 0, "listing it is not choosing it");
+
+    // Open the agent selector, move to the Subagent and choose it.
+    for key in [Key::Enter, Key::Down, Key::Enter] {
+        press(&mut runtime, key);
+    }
+
+    let shown = screen(&runtime);
+    assert!(shown.contains("▸ general label"), "{shown}");
+    assert!(shown.contains("Loading…"), "{shown}");
+    assert_eq!(subagent_calls(&wire), 1);
+}
+
+#[test]
+fn a_subagent_chosen_in_the_context_tab_that_cannot_be_loaded_says_why_there() {
+    let root = Session::default();
+    let listed = ListedSubagent::of(&finished_subagent(&root)).expect("a Subagent");
+    let (mut runtime, _wire) = runtime_listing(root, vec![listed], FakeConnection::default());
+    runtime.draw();
+    runtime.submit_composer("/context".into());
+    runtime.draw();
+
+    for key in [Key::Enter, Key::Down, Key::Enter] {
+        press(&mut runtime, key);
+    }
+    runtime.draw();
+
+    let failed = screen(&runtime);
+    assert!(failed.contains("▸ general label"), "{failed}");
+    assert!(failed.contains("Could not load this Subagent"), "{failed}");
+    assert!(failed.contains("no such Subagent"), "{failed}");
 }

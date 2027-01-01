@@ -417,7 +417,7 @@ fn carrying_out_a_child_approval_denies_its_open_calls_only_and_never_cancels() 
     let child = Session::delegated_from(waiting, metadata);
     let child_id = child.id();
     scene._live.edit(|root| root.live_mut().put_child(child));
-    scene.agent.borrow_mut().drain_inbound();
+    miso_ui_store::test_support::drain_load(&mut scene.agent.borrow_mut());
     scene.agent.borrow_mut().pin_root();
     scene.agent.borrow_mut().observe_children();
     scene.agent.borrow_mut().observe_prompts();

@@ -62,7 +62,19 @@ impl Fixture {
             .await
             .unwrap()
     }
+
+    /// A Client of a Server that writes no line over `LIMIT`, with `id` open.
+    async fn open_limited(&self, start: OpenStart) -> (Client, Uuid) {
+        let server = Server::with_max_line(self.registry.clone(), LIMIT, test_build_id());
+        let mut client = self.connect_to(server, 1 << 20);
+        client.hello().await;
+        let id = client.open(start).await;
+        (client, id)
+    }
 }
+
+/// Room for every answer here but the ones made to be too big.
+const LIMIT: usize = 64 * 1024;
 
 struct Client {
     writer: Writer<WriteHalf<tokio::io::DuplexStream>>,
@@ -187,6 +199,41 @@ impl Client {
             assert_eq!(error.kind(), io::ErrorKind::BrokenPipe, "{error}");
         }
     }
+
+    /// Attaches to `session_id`, answering with the Snapshot the attach lists.
+    async fn attach_snapshot(&mut self, session_id: Uuid) -> miso_client::Snapshot {
+        match self
+            .call(ClientCall::Attach(miso_client::AttachParams {
+                plan_reviews: false,
+                session_id,
+            }))
+            .await
+        {
+            Ok(ServerResult::Snapshot(snapshot)) => *snapshot,
+            other => panic!("expected a snapshot, got {other:?}"),
+        }
+    }
+
+    /// The `subagent` answer for `subagent_id` of the root `session_id`, or its refusal.
+    async fn subagent(&mut self, session_id: Uuid, subagent_id: Uuid) -> Response {
+        self.call(ClientCall::Subagent(miso_client::SubagentParams {
+            session_id,
+            subagent_id,
+        }))
+        .await
+    }
+
+    /// As `subagent`, unwrapping the loaded Session.
+    async fn subagent_snapshot(
+        &mut self,
+        session_id: Uuid,
+        subagent_id: Uuid,
+    ) -> miso_client::ChildSnapshot {
+        match self.subagent(session_id, subagent_id).await {
+            Ok(ServerResult::Subagent(snapshot)) => *snapshot,
+            other => panic!("expected a Subagent, got {other:?}"),
+        }
+    }
 }
 
 fn submission(text: &str) -> Action {
@@ -207,6 +254,8 @@ fn outcome(reply: &Reply) -> Option<&Outcome> {
 mod acp;
 mod catalogs;
 mod following;
+mod large_sessions;
+mod large_sessions_bench;
 mod limits;
 mod plan_handoff;
 mod sessions;

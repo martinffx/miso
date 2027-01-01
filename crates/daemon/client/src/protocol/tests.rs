@@ -18,6 +18,7 @@ use tokio::io::{AsyncWriteExt, DuplexStream, duplex};
 use uuid::Uuid;
 
 mod acp;
+mod catalogs;
 mod plan;
 mod self_update;
 mod shutdown;
@@ -101,6 +102,10 @@ async fn every_client_message_round_trips_through_the_codec() {
             session_id,
             action: Action::SetMode("plan".into()),
         })),
+        message(ClientCall::Subagent(SubagentParams {
+            session_id,
+            subagent_id: Uuid::new_v4(),
+        })),
         message(ClientCall::Files(FilesParams { session_id })),
         message(ClientCall::Git(GitParams { session_id })),
         message(ClientCall::Shutdown(ShutdownParams::default())),
@@ -149,7 +154,14 @@ fn statuses() -> [SelfUpdateStatus; 5] {
 fn server_messages() -> Vec<ServerMessage> {
     let id = Uuid::new_v4();
     let session_id = Uuid::new_v4();
-    let child = Session::default();
+    let root = Session::default();
+    let child = miso_core::test_support::child_with_outcome(
+        &root,
+        "general",
+        Some(miso_core::types::RunOutcome::Completed {
+            response: "done".into(),
+        }),
+    );
     let results = vec![
         ServerResult::Hello(HelloResult::ours(test_build_id())),
         ServerResult::Opened(Opened {
@@ -162,18 +174,19 @@ fn server_messages() -> Vec<ServerMessage> {
             session: Session::default(),
             live: live_changes(),
             context_breakdown: None,
-            children: vec![ChildSnapshot {
-                session_id: child.id(),
-                seq: 2,
-                session: child,
-                live: Vec::new(),
-                provider_pause: None,
-                context_breakdown: None,
-            }],
+            subagents: vec![ListedSubagent::of(&child).expect("a Subagent")],
             mcp: None,
             project_servers: None,
             sandbox: None,
             provider_pause: None,
+        })),
+        ServerResult::Subagent(Box::new(ChildSnapshot {
+            session_id: child.id(),
+            seq: 2,
+            session: child,
+            live: Vec::new(),
+            provider_pause: None,
+            context_breakdown: None,
         })),
         ServerResult::Snapshot(Box::new(Snapshot {
             sandbox: Some(SandboxStatus::On(SandboxBackend::Seatbelt)),
@@ -610,6 +623,40 @@ fn messages_use_the_documented_json_rpc_shapes() {
     );
 }
 
+/// A Daemon from before `subagents` sends `children`: read as a root with no Subagents, its
+/// running ones would be invisible.
+#[test]
+fn a_snapshot_that_lacks_a_subagent_field_is_a_fault_that_names_it() {
+    let root = Session::default();
+    let child = miso_core::test_support::child_with_outcome(&root, "general", None);
+    let listed = ListedSubagent::of(&child).expect("a Subagent");
+    let snapshot = Snapshot::of(0, root, vec![listed]);
+    let result = ServerResult::Snapshot(Box::new(snapshot));
+    let sent = wire(&ServerMessage::ok(RequestId::nil(), result));
+    let fault = |edit: fn(&mut serde_json::Map<String, Value>)| {
+        let mut line = sent.clone();
+        edit(line["result"]["Snapshot"].as_object_mut().unwrap());
+        ServerMessage::parse(&line.to_string())
+            .expect_err("not read")
+            .to_string()
+    };
+
+    let renamed = fault(|snapshot| {
+        let subagents = snapshot.remove("subagents").unwrap();
+        snapshot.insert("children".into(), subagents);
+    });
+    let unnumbered = fault(|snapshot| {
+        let listed = snapshot["subagents"][0].as_object_mut().unwrap();
+        listed.remove("assignment_number").unwrap();
+    });
+
+    assert!(renamed.contains("missing field `subagents`"), "{renamed}");
+    assert!(
+        unnumbered.contains("missing field `assignment_number`"),
+        "{unnumbered}"
+    );
+}
+
 #[test]
 fn the_method_list_matches_the_calls() {
     let id = Uuid::nil();
@@ -627,6 +674,10 @@ fn the_method_list_matches_the_calls() {
         ClientCall::Request(RequestParams {
             session_id: id,
             action: Action::SetMode(String::new()),
+        }),
+        ClientCall::Subagent(SubagentParams {
+            session_id: id,
+            subagent_id: id,
         }),
         ClientCall::Files(FilesParams { session_id: id }),
         ClientCall::Git(GitParams { session_id: id }),
@@ -758,137 +809,6 @@ fn a_hello_without_a_minimum_supports_everything() {
         panic!("expected a hello");
     };
     assert_eq!(params.min_supported, version("0.0.0"));
-}
-
-#[test]
-fn opened_catalogs_with_skills_agents_and_rules_round_trip() {
-    let root = tempfile::tempdir().unwrap();
-    let skill = root.path().join(".agents/skills/review");
-    std::fs::create_dir_all(&skill).unwrap();
-    std::fs::write(
-        skill.join("SKILL.md"),
-        "---\nname: review\ndescription: Review code\nargument-hint: <path>\nuser-invocable: false\n---\nBody",
-    )
-    .unwrap();
-    let agents = root.path().join(".miso/agents");
-    std::fs::create_dir_all(&agents).unwrap();
-    std::fs::write(
-        agents.join("auditor.md"),
-        "---\ndescription: Audits\ncolor: red\nmodel: openrouter/some/model\ntools: [read]\n---\nAudit it.",
-    )
-    .unwrap();
-    let catalogs = Catalogs {
-        skills: miso_core::skills::SkillCatalog::discover(
-            None,
-            root.path(),
-            None,
-            &miso_core::config::ToolLimits::default(),
-        ),
-        agents: miso_core::definitions::AgentCatalog::load(
-            &root.path().join("miso.toml"),
-            root.path(),
-            &miso_core::config::ProviderTable::built_in(),
-        ),
-        permissions: miso_core::shell_permissions::PermissionsOverview::new(
-            &["cargo test *".to_owned()],
-            "/home/me/miso.toml".into(),
-            vec!["/data".into()],
-        )
-        .with_config_mcp(&McpRules::lenient(vec![
-            "docs/*".to_owned(),
-            "not a rule".to_owned(),
-        ])),
-        ..Catalogs::default()
-    };
-    assert_eq!(
-        catalogs.permissions.config_mcp.len(),
-        1,
-        "an invalid Config MCP Rule is skipped, as the Agent skips it"
-    );
-    assert!(catalogs.skills.get("review").is_some());
-    assert!(catalogs.agents.get("auditor").is_some());
-    let opened = Opened {
-        session_id: Uuid::new_v4(),
-        origin: test_origin(),
-        catalogs: Box::new(catalogs),
-    };
-
-    let wire = serde_json::to_string(&opened).unwrap();
-
-    assert_eq!(serde_json::from_str::<Opened>(&wire).unwrap(), opened);
-
-    let mut previous = serde_json::to_value(&opened).unwrap();
-    assert!(
-        previous["catalogs"]["skills"]["skills"]["review"]
-            .as_object_mut()
-            .unwrap()
-            .remove("source")
-            .is_some()
-    );
-    let old: Opened = serde_json::from_value(previous).unwrap();
-    assert_eq!(
-        old.catalogs.skills.get("review").unwrap().source(),
-        &miso_core::skills::SkillSource::User(None)
-    );
-}
-
-#[test]
-fn an_overview_without_mcp_rules_still_decodes() {
-    let overview = miso_core::shell_permissions::PermissionsOverview::new(
-        &["cargo test *".to_owned()],
-        "/home/me/miso.toml".into(),
-        vec!["/data".into()],
-    );
-    let mut wire = serde_json::to_value(&overview).unwrap();
-    // What a build that predates MCP sends: the same object without the field.
-    assert!(wire.as_object_mut().unwrap().remove("config_mcp").is_some());
-
-    let decoded: miso_core::shell_permissions::PermissionsOverview =
-        serde_json::from_value(wire).unwrap();
-
-    assert_eq!(decoded, overview);
-    assert!(decoded.config_mcp.is_empty());
-}
-
-#[test]
-fn catalogs_carry_the_sandbox_status_over_the_wire() {
-    for sandbox in [
-        SandboxStatus::On(SandboxBackend::Seatbelt),
-        SandboxStatus::On(SandboxBackend::Bubblewrap),
-        SandboxStatus::Unavailable("bwrap was not found on PATH".into()),
-        SandboxStatus::Off,
-    ] {
-        let catalogs = Catalogs {
-            sandbox,
-            ..Catalogs::default()
-        };
-
-        let wire = serde_json::to_string(&catalogs).unwrap();
-
-        assert_eq!(serde_json::from_str::<Catalogs>(&wire).unwrap(), catalogs);
-    }
-}
-
-#[test]
-fn an_older_daemons_prompt_status_reads_as_on() {
-    let status: SandboxStatus =
-        serde_json::from_value(serde_json::json!({"Prompt": "Seatbelt"})).unwrap();
-
-    assert_eq!(status, SandboxStatus::On(SandboxBackend::Seatbelt));
-}
-
-#[test]
-fn catalogs_from_an_older_daemon_without_a_sandbox_status_read_as_off() {
-    let mut wire = serde_json::to_value(Catalogs {
-        sandbox: SandboxStatus::On(SandboxBackend::Seatbelt),
-        ..Catalogs::default()
-    })
-    .unwrap();
-    wire.as_object_mut().unwrap().remove("sandbox").unwrap();
-
-    let catalogs: Catalogs = serde_json::from_value(wire).unwrap();
-
-    assert_eq!(catalogs.sandbox, SandboxStatus::Off);
 }
 
 #[test]

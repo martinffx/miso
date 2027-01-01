@@ -36,12 +36,16 @@ fn restarted_child_is_running_with_every_line_folded_once(world: &World, child: 
     let store = world.store.borrow();
     let view = self::child(store.state(), child.id()).expect("listed");
     assert_eq!(
-        view.session().delegation().unwrap().assignment_number(),
+        view.session()
+            .expect("loaded")
+            .delegation()
+            .unwrap()
+            .assignment_number(),
         1,
         "the Subagent shows its second Assignment"
     );
     assert!(view.outcome().is_none(), "and shows it running");
-    assert_eq!(view.session().usage().tokens.output, 17);
+    assert_eq!(view.session().expect("loaded").usage().tokens.output, 17);
 }
 
 fn report(model: &str) -> LiveChange {

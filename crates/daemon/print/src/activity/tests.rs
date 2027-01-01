@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use chrono::{TimeDelta, Utc};
-use miso_client::{ChildSnapshot, Replicas, Snapshot};
+use miso_client::{ChildSnapshot, ListedSubagent, Replicas, Snapshot, load_subagents};
 use miso_core::provider::types::{PauseReason, ProviderPause};
 use miso_core::tool::{ApprovalRequest, ApprovalSubject, ToolError, ToolOutput, ToolResult};
 use miso_core::types::{
@@ -71,29 +71,41 @@ fn child_of(root: &Session, turns: Vec<Turn>) -> Session {
 }
 
 fn replicas(root: &Session, children: &[&Session]) -> Replicas {
-    Replicas::new(snapshot(root, children))
+    let (snapshot, loaded) = snapshot(root, children);
+    let mut replicas = Replicas::new(snapshot);
+    load_subagents(&mut replicas, loaded);
+    replicas
 }
 
-fn snapshot(root: &Session, children: &[&Session]) -> Snapshot {
-    let children = children.iter().map(|child| ChildSnapshot {
-        session_id: child.id(),
-        seq: 1,
-        session: (*child).clone(),
-        live: Vec::new(),
-        provider_pause: None,
-        context_breakdown: None,
-    });
-    Snapshot {
+/// An attach Snapshot of `root` and the Subagent Sessions it lists.
+fn snapshot(root: &Session, children: &[&Session]) -> (Snapshot, Vec<ChildSnapshot>) {
+    let listed = children
+        .iter()
+        .map(|child| ListedSubagent::of(child).expect("a Subagent"))
+        .collect();
+    let loaded = children
+        .iter()
+        .map(|child| ChildSnapshot {
+            session_id: child.id(),
+            seq: 1,
+            session: (*child).clone(),
+            live: Vec::new(),
+            provider_pause: None,
+            context_breakdown: None,
+        })
+        .collect();
+    let snapshot = Snapshot {
         seq: 1,
         session: root.clone(),
         live: Vec::new(),
         context_breakdown: None,
-        children: children.collect(),
+        subagents: listed,
         mcp: None,
         project_servers: None,
         sandbox: None,
         provider_pause: None,
-    }
+    };
+    (snapshot, loaded)
 }
 
 /// A wait that ends `seconds` from now, or ended that long ago.
@@ -109,10 +121,12 @@ fn waiting(
     root_pause: Option<ProviderPause>,
     child_pause: Option<ProviderPause>,
 ) -> Replicas {
-    let mut snapshot = snapshot(root, &[child]);
+    let (mut snapshot, mut loaded) = snapshot(root, &[child]);
     snapshot.provider_pause = root_pause;
-    snapshot.children[0].provider_pause = child_pause;
-    Replicas::new(snapshot)
+    loaded[0].provider_pause = child_pause;
+    let mut replicas = Replicas::new(snapshot);
+    load_subagents(&mut replicas, loaded);
+    replicas
 }
 
 /// The lines without their countdown, which reads the real clock.
@@ -213,6 +227,27 @@ fn turns_from_before_this_prompt_are_never_printed() {
     let after = root(vec![old, new]);
     assert_eq!(
         activity(&replicas(&after, &[&child]), &mut printed),
+        ["> shell(new)"]
+    );
+}
+
+#[test]
+fn a_subagent_joined_after_the_prompt_prints_only_what_it_did_since() {
+    let root = root(Vec::new());
+    let old = Turn::Assistant(AssistantTurn::for_test(
+        TurnStatus::Finalized,
+        Utc::now() - TimeDelta::hours(1),
+        vec![shell("old", ToolItemStatus::Completed)],
+    ));
+    let mut child = child_of(&root, vec![old]);
+    let (at_prompt, _) = snapshot(&root, &[&child]);
+    let mut printed = Printed::before_prompt(&Replicas::new(at_prompt));
+
+    let new = turn(vec![shell("new", ToolItemStatus::Completed)]);
+    child.turns_mut_for_test().push(new);
+
+    assert_eq!(
+        activity(&replicas(&root, &[&child]), &mut printed),
         ["> shell(new)"]
     );
 }

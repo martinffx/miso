@@ -92,15 +92,11 @@ pub(crate) struct ViewedAgent {
 impl ViewedAgent {
     /// The Subagent `id` as the root lists it, or `None` for main and a Subagent it does not list.
     pub(crate) fn of(agent: &AgentState, id: Option<Uuid>, theme: &UiTheme) -> Option<Self> {
-        let delegation = child(agent, id?)?.session().delegation()?;
+        let view = child(agent, id?)?;
         Some(Self {
-            name: one_line(&delegation.definition),
-            label: one_line(&delegation.label),
-            style: Style::default().fg(identity_color(
-                &delegation.definition,
-                delegation.color,
-                theme,
-            )),
+            name: one_line(view.definition()),
+            label: one_line(view.label()),
+            style: Style::default().fg(identity_color(view.definition(), view.color(), theme)),
         })
     }
 

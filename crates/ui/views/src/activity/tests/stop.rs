@@ -144,3 +144,33 @@ fn a_viewed_subagents_row_says_the_daemon_is_stopped_too() {
 
     assert_eq!(rows(&mut row, 40), [DAEMON_STOPPED.to_string()]);
 }
+
+/// A Subagent whose Session was never loaded says so as well: nothing else on its row would.
+#[test]
+fn a_viewed_subagent_that_never_loaded_says_the_daemon_is_stopped() {
+    let root = Session::default();
+    let child = child_with_outcome(&root, "general", None);
+    let snapshot = miso_client::Snapshot::of(
+        0,
+        root,
+        vec![miso_client::ListedSubagent::of(&child).expect("a Subagent")],
+    );
+    let open = miso_client::OpenParams {
+        start: miso_client::OpenStart::New,
+        cwd: "/work".into(),
+        env: Default::default(),
+    };
+    let wire = miso_ui_store::agent::remote::fake::FakeConnection::default();
+    wire.withholding_subagents();
+    let mut store = AgentStore::remote(Box::new(wire.clone()), open, snapshot);
+    wire.arrive(Inbound::Message(ServerMessage::DaemonStopped));
+    store.drain_inbound();
+    store.pin_root();
+    store.observe_children();
+    let ui = Shared::new(UiStore::default());
+    ui.borrow_mut()
+        .dispatch(UiAction::Inspect(Some(child.id())));
+    let mut row = ActivityRow::new(Shared::new(store), ui, Shared::default());
+
+    assert_eq!(rows(&mut row, 40), [DAEMON_STOPPED.to_string()]);
+}

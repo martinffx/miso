@@ -1,8 +1,9 @@
 //! The scripted Daemon. Each Client that connects is greeted and asked what it wants: `sessions`
 //! is answered with what the test listed, an `open` with the Session the test stored or queued
-//! (an unknown stored one is refused), and an `attach` with its Snapshot, Subagents included. A
-//! Client that attached is then the test's, as a `Conn`. The test can have it turn Clients away, as
-//! while it restarts, or refuse the starts an older Daemon does not know.
+//! (an unknown stored one is refused), and an `attach` with its Snapshot, then each `subagent` call
+//! with that Subagent's Session. A Client that attached is then the test's, as a `Conn`. The test can
+//! have it turn Clients away, as while it restarts, or refuse the starts an older Daemon does not
+//! know.
 
 use miso_client::test_build_id;
 use std::collections::VecDeque;
@@ -12,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
+use std::time::Duration;
 
 use uuid::Uuid;
 
@@ -20,8 +22,8 @@ use miso_client::Launcher;
 use miso_client::Target;
 use miso_client::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, HelloResult, Incoming,
-    OpenParams, OpenStart, Opened, RpcError, ServerError, ServerMessage, ServerResult,
-    SessionEntry, Snapshot, Update,
+    ListedSubagent, OpenParams, OpenStart, Opened, RpcError, ServerError, ServerMessage,
+    ServerResult, SessionEntry, Snapshot, Update,
 };
 use miso_core::config::ProviderId;
 use miso_core::credentials::CredentialStatus;
@@ -68,6 +70,8 @@ struct State {
     asked: Mutex<Vec<ClientCall>>,
     /// The live state every Snapshot carries, which a Session's own serde skips.
     live: Mutex<Vec<LiveChange>>,
+    /// Whether the test answers the `subagent` calls itself.
+    holding_subagents: AtomicBool,
     /// Whether a Client that connects is dropped at once, as while the Daemon restarts.
     away: AtomicBool,
     /// How many Clients were dropped so.
@@ -108,6 +112,7 @@ impl Daemon {
             sessions: Mutex::new(Ok(Vec::new())),
             asked: Mutex::default(),
             live: Mutex::default(),
+            holding_subagents: AtomicBool::new(false),
             away: AtomicBool::new(false),
             turned_away: AtomicUsize::new(0),
             stops: AtomicBool::new(false),
@@ -149,6 +154,12 @@ impl Daemon {
         let daemon = Self::start();
         *held(&daemon.state.stored) = stored;
         daemon
+    }
+
+    /// This Daemon, which leaves each `subagent` call for the test to answer.
+    pub(crate) fn holding_subagents(self) -> Self {
+        self.state.holding_subagents.store(true, Ordering::SeqCst);
+        self
     }
 
     /// Stores `stored` from now on, as what a later `resume` opens.
@@ -269,6 +280,8 @@ pub(crate) struct Conn {
     /// What the Client asked to open.
     pub(crate) opened_with: OpenParams,
     lines: BufReader<UnixStream>,
+    /// Calls read while the Subagents were served, which the test has not read.
+    unread: VecDeque<String>,
     stream: UnixStream,
     /// What a `/config` is answered with.
     statuses: Vec<ProviderStatus>,
@@ -310,6 +323,7 @@ impl Conn {
                 env: Default::default(),
             },
             lines: BufReader::new(stream.try_clone().unwrap()),
+            unread: VecDeque::new(),
             stream,
             statuses: vec![ProviderStatus {
                 kind: state.catalogs.model.provider(),
@@ -360,12 +374,16 @@ impl Conn {
                     })),
                 },
                 ClientCall::Attach(_) => {
+                    let listed = children
+                        .iter()
+                        .map(|child| ListedSubagent::of(&child.session).expect("a Subagent"))
+                        .collect();
                     let snapshot = Snapshot {
                         seq: 0,
                         session: conn.session.clone(),
                         live: held(&state.live).clone(),
                         context_breakdown: None,
-                        children,
+                        subagents: listed,
                         mcp: None,
                         project_servers: None,
                         sandbox: None,
@@ -375,6 +393,9 @@ impl Conn {
                         id,
                         ServerResult::Snapshot(Box::new(snapshot)),
                     ));
+                    if !state.holding_subagents.load(Ordering::SeqCst) {
+                        conn.serve_subagents(state, std::mem::take(&mut children))?;
+                    }
                     return Some(conn);
                 }
                 _ => Err(RpcError::MethodNotFound("not scripted".into())),
@@ -384,6 +405,35 @@ impl Conn {
                 Err(error) => ServerMessage::error(Some(id), error),
             });
         }
+    }
+
+    /// Answers the `subagent` call for each of `children`, in whatever order the Client asks. Any
+    /// other call that comes meanwhile is kept for the test to read. `None` if the Client leaves.
+    fn serve_subagents(&mut self, state: &State, mut children: Vec<ChildSnapshot>) -> Option<()> {
+        while !children.is_empty() {
+            let mut line = String::new();
+            if self.lines.read_line(&mut line).unwrap_or(0) == 0 {
+                return None;
+            }
+            let ClientMessage { id, call } =
+                ClientMessage::parse(&line).unwrap_or_else(|fault| panic!("{fault}: {line}"));
+            let ClientCall::Subagent(params) = &call else {
+                self.unread.push_back(line);
+                continue;
+            };
+            held(&state.asked).push(call.clone());
+            assert_eq!(params.session_id, self.session.id());
+            let index = children
+                .iter()
+                .position(|child| child.session_id == params.subagent_id)
+                .expect("the Client asks for a Subagent it was listed");
+            let child = children.remove(index);
+            self.send(&ServerMessage::ok(
+                id,
+                ServerResult::Subagent(Box::new(child)),
+            ));
+        }
+        Some(())
     }
 
     /// The Session the Client was given, for building what comes next.
@@ -427,9 +477,11 @@ impl Conn {
     }
 
     fn next_raw(&mut self) -> ClientMessage {
-        let mut line = String::new();
-        tokio::task::block_in_place(|| self.lines.read_line(&mut line))
-            .expect("the Client sent a call");
+        let mut line = self.unread.pop_front().unwrap_or_default();
+        if line.is_empty() {
+            tokio::task::block_in_place(|| self.lines.read_line(&mut line))
+                .expect("the Client sent a call");
+        }
         ClientMessage::parse(&line).unwrap_or_else(|fault| panic!("{fault}: {line}"))
     }
 
@@ -473,6 +525,59 @@ impl Conn {
     /// How many `/config` reads were answered while the test read other calls.
     pub(crate) fn config_reads(&self) -> usize {
         self.config_reads.load(Ordering::SeqCst)
+    }
+
+    /// Reads the next call, which must be an `attach` of the root, and answers it with `snapshot`,
+    /// then each `subagent` call the Client sends for a Subagent the Snapshot listed, with its
+    /// Session from `loaded`. A listed Subagent with no Session in `loaded` is refused `NotFound`.
+    pub(crate) fn serve_attach_loaded(&mut self, snapshot: Snapshot, loaded: Vec<ChildSnapshot>) {
+        let listed: Vec<Uuid> = snapshot
+            .subagents
+            .iter()
+            .map(|listed| listed.session_id)
+            .collect();
+        self.serve_attach(snapshot);
+        for _ in &listed {
+            let (id, subagent_id) = self.next_subagent();
+            assert!(listed.contains(&subagent_id));
+            match loaded.iter().find(|child| child.session_id == subagent_id) {
+                Some(child) => self.answer_subagent(id, child.clone()),
+                None => self.refuse(
+                    id,
+                    RpcError::Server(ServerError::NotFound {
+                        message: "no log for the Subagent".into(),
+                    }),
+                ),
+            }
+        }
+    }
+
+    /// Fails if the Client sends a call within a moment.
+    pub(crate) fn nothing_sent(&mut self) {
+        assert!(self.unread.is_empty(), "the Client sent {:?}", self.unread);
+        let moment = Duration::from_millis(100);
+        self.stream.set_read_timeout(Some(moment)).unwrap();
+        let mut line = String::new();
+        let read = tokio::task::block_in_place(|| self.lines.read_line(&mut line));
+        self.stream.set_read_timeout(Some(WAIT)).unwrap();
+        assert!(read.is_err() && line.is_empty(), "the Client sent {line}");
+    }
+
+    /// The next call, which must ask for a Subagent, as its Request Id and the Subagent's id.
+    pub(crate) fn next_subagent(&mut self) -> (RequestId, Uuid) {
+        let ClientMessage { id, call } = self.next_call();
+        let ClientCall::Subagent(params) = call else {
+            panic!("the Client asks for a Subagent: {call:?}");
+        };
+        assert_eq!(params.session_id, self.session.id());
+        (id, params.subagent_id)
+    }
+
+    pub(crate) fn answer_subagent(&mut self, id: RequestId, child: ChildSnapshot) {
+        self.send(&ServerMessage::ok(
+            id,
+            ServerResult::Subagent(Box::new(child)),
+        ));
     }
 
     /// Reads the next call, which must be an `attach` of the root, and answers it with `snapshot`.
@@ -531,7 +636,7 @@ impl Conn {
             session: self.session.clone(),
             live: self.live.clone(),
             context_breakdown: None,
-            children: Vec::new(),
+            subagents: Vec::new(),
             mcp: None,
             project_servers: None,
             sandbox: None,
@@ -545,6 +650,7 @@ impl Conn {
     /// its own, so that a test that has to answer as the Daemon would can take them as they come
     /// and never waits on the socket. The thread ends when the Client closes the connection.
     pub(crate) fn calls(&mut self) -> mpsc::Receiver<ClientMessage> {
+        assert!(self.unread.is_empty(), "read the calls already sent first");
         let spare = BufReader::new(self.stream.try_clone().unwrap());
         let mut lines = std::mem::replace(&mut self.lines, spare);
         let (mut stream, statuses) = (self.stream.try_clone().unwrap(), self.statuses.clone());

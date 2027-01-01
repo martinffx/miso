@@ -6,7 +6,7 @@ use miso_core::session_log::{LogLine, Seq, SessionUpdate};
 use miso_core::types::Session;
 use miso_core::types::event::SessionDraft;
 
-use crate::Update;
+use crate::{ChildSnapshot, Replicas, Update};
 
 /// Runs `steps` on a draft of `session`, whose last line is `seq`, moves both past the commit, and
 /// returns what the Daemon's Feed sends for it: the lines, carrying `request`, in pieces around the
@@ -55,4 +55,17 @@ pub fn feed_commit(
     }
     *seq += lines.len() as Seq;
     out
+}
+
+/// Loads `children`, which `replicas` lists, as a Client does: asks for each and takes the answer.
+pub fn load_subagents(replicas: &mut Replicas, children: impl IntoIterator<Item = ChildSnapshot>) {
+    let running = replicas.ask_running();
+    for child in children {
+        let asked = running.iter().find(|(_, id)| *id == child.session_id);
+        let ask = asked
+            .map(|(ask, _)| *ask)
+            .or_else(|| replicas.ask_finished(child.session_id))
+            .expect("a listed Subagent");
+        assert!(replicas.answered(ask, child), "the answer is waited for");
+    }
 }

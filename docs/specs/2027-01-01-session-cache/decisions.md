@@ -1,0 +1,65 @@
+# Decisions
+
+Decisions made while the plan was carried out. A resumed run reads this file before it selects tasks.
+
+## Run policy: cap on retries and review rounds
+
+- **Answer:** At most 2 review rounds per PR, counting rounds after the follow-up pass, and at most 2 retries of the same task, test or operation. Blocking findings from round 2 are fixed and tested without a third review. The PR body says so and lists anything still open. Work that is out of retries is marked blocked, and independent work continues.
+- **Why:** The user set the cap of 2 after approving the run. It replaces the uncapped policy in the authorization.
+- **Source:** The user, during batch 1 on `fix/resume-large-sessions`.
+
+## Run policy: watch subagents for loops
+
+- **Answer:** While a subagent runs, the coordinator checks the worktree about every 5 minutes: which files changed, when, and whether the diff moves forward. Two checks in a row with no change, or the same lines changed back and forth, count as a possible loop, unless a build or test run explains it. The coordinator then sends one message that names what is stuck and the next concrete step. If the next two checks show no progress, it stops the subagent, keeps the partial work and starts a fresh one with what was learned. That counts as a retry under the cap above. Read-only subagents leave no trace in the worktree, so they are asked for a status instead.
+- **Why:** The user asked for it. The coordinator cannot see a subagent's reasoning, so file progress is the available signal.
+- **Source:** The user, during batch 1 on `fix/resume-large-sessions`.
+
+## T1: its file list covers the client protocol and the Server, but every Client reads `Snapshot.children`
+
+- **Answer:** Keep the order T1, T2, T3, and widen T1's files. T1 replaces `Snapshot.children` with `subagents: Vec<ListedSubagent>` (a new wire name) and keeps `ChildSnapshot` as the `subagent` reply. A pure loader in `crates/daemon/client/src/follow/load.rs`, driven by a new `Client::attach`, requests every listed Subagent, so the UI, `miso acp` and `miso -p` still start with all readable Subagents loaded. It holds other messages in order until each request is answered, drops held updates of a Subagent once its reply arrives, and logs and skips a refused load. T2 takes the UI off the loader, then T3 deletes it.
+- **Why:** The workspace must compile and pass at each commit. `Client::call` drops unrelated messages (`client.rs:363`), so it cannot load during an attach. Loading late would make `miso -p` treat old items as new (`activity.rs:26`).
+- **Source:** `fix/resume-large-sessions`, batch 1, before T1.
+
+## T1: what the `subagent` request does around a Subagent's end and next Assignment
+
+- **Answer:** `subagent { session_id: <root>, subagent_id }` answers with one `ChildSnapshot`. Errors reuse existing variants: `InvalidRequest` before `hello`; `NotLive` when the root is not the followed one or its follow has sent `Lagged` or `Closed`; `NotFound`; `Corrupt`; and `Io`, also for a reply over the line limit.
+  - A Subagent listed as running sends nothing until it is requested. One announced by `ChildStarted` after the attach is still joined automatically. This also meets T2's "when it is announced": the Client marks it loading and the join fills it.
+  - The Server handles the request inline with the follow. It takes the Snapshot and the subscription under one lock, or reads the log when no feed exists. A new follow replaces any earlier one for that Subagent, steps and queued messages of the old one are dropped, and the reply is written before later updates. A failed request leaves the existing follow as it was. A reply over the limit ends that Subagent's follow only.
+  - `ChildEnded(n)` is held only while the follow is on Assignment n or earlier. Otherwise it is sent at once. Today it waits for Assignment n+1 to end, which parks the root's updates.
+  - The UI ignores an end that is older than its copy's Assignment, and settles a copy whose log is unsettled when the root has ended it.
+- **Why:** `FeedHandle::attach` subscribes and copies under one lock (`live_session/attach.rs:157`). The unconditional hold is at `follow.rs:194`. Deltas share a line's sequence, so only a takeover prevents duplicates.
+- **Source:** `fix/resume-large-sessions`, batch 1, before T1.
+
+## T1: fields of a listed Subagent
+
+- **Answer:** `ListedSubagent { session_id, definition, label, color, assignment_number, state }`, where `state` is `Running { usage }` (the open Assignment only) or `Ended { outcome }`. `assignment_number` is an addition that the `ChildEnded` rule needs. The list comes from the same root Snapshot as the reply: live copies first, then Subagents known only from the root's `DelegatedResult`s, such as one whose log is unreadable. A Subagent that is both unreadable and unrecorded is left out with a warning, as today.
+- **Why:** `ResultAttribution` holds every field of an ended Subagent (`delegation.rs:407`), and `usage_with_running_subagents` already uses this usage rule (`session_deciders.rs:96`).
+- **Source:** `fix/resume-large-sessions`, batch 1, before T1.
+
+## Merge of main into PR 1: viewing a Subagent while the Daemon is stopped
+
+- **Answer:** Viewing or choosing a Subagent does not wake a Daemon the user stopped. It shows "the daemon is stopped: send a message to start it", and is asked for again once a message wakes the Daemon. The automatic `subagent` requests never count as something the user sent. A stop interrupts a `subagent` read on the Server, so the stop notice still reaches the Client in time.
+- **Why:** `crates/ui/CONTEXT.md` says only a submission wakes a stopped Daemon. US-2 does not cover a stopped Daemon, which landed on main after the design.
+- **Source:** `fix/resume-large-sessions`, merge of `7ab7a160`.
+
+## PR 1, review round 1: findings left as they are
+
+Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a later entry says otherwise. The follow-up pass was folded into the same fixes, so that round 2, the last one allowed, reviews all of them. These five are left:
+
+- **Editor prompt stays open when a running Subagent cannot be loaded** (`replicas.rs`, `miso acp`). It needs a running Subagent whose Session alone is over 64 MiB. The editor can still cancel, and T15 removes this reply. Ending the thread instead would stop such a root from opening.
+- **Agent List row of a Subagent that failed to load** has no failure text. The same rare trigger applies, and opening the Subagent shows the reason.
+- **`Children::sync` copies each listed Subagent's outcome when a child changes.** The cost is small and unmeasured, and T8 and T18 replace this code.
+- **`subagent_error` and the unlisted-copy fallback in `Children::sync`** repeat or outlive their need. T15 deletes the first and T8 the second.
+- **Source:** `fix/resume-large-sessions`, review round 1.
+
+## PR 1, review round 2: fixed without a third review
+
+- **Answer:** Round 2 found one blocking issue: the exit summary test no longer proved that running Subagents are counted. It is fixed and tested, with the small findings beside it, and under the cap on rounds not reviewed again. One finding is left: if the Daemon refuses a load in the moment before that Subagent's end arrives, `miso -p` fails a run that would have finished.
+- **Why:** That needs a refused answer (over 64 MiB or a failed read) within milliseconds of the end, and T15 removes the reply.
+- **Source:** `fix/resume-large-sessions`, review round 2.
+
+## PR 1: the secret scan matched a line of code
+
+- **Answer:** Published. The scan before publication matched one line of `server/follow.rs` in two commits: the follow counter, a `u64` then named "token", which a later commit renames to `generation`. An earlier wording of this entry quoted that line and matched too. A hit blocks publication; this one was shown not to be a secret, and history could not be rewritten to remove it.
+- **Why:** A scan of every unpublished commit, message, tree and blob, and of the merge against both parents, found no other match.
+- **Source:** `fix/resume-large-sessions`, before the first push.

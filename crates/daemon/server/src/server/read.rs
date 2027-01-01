@@ -4,6 +4,7 @@
 
 use uuid::Uuid;
 
+use miso_client::{RpcError, ServerError};
 use miso_core::session_log::{LogLine, Seq};
 use miso_core::types::Session;
 use miso_session::{Attachment, Start};
@@ -40,4 +41,19 @@ pub(super) async fn finished_session(
         .await
         .map_err(|error| SessionStoreError::Io(std::io::Error::other(error)))?
         .map(|(seq, stored)| (seq, stored.session))
+}
+
+/// What the Server refuses a `subagent` request with, from the failure to read its log: a
+/// Subagent there is no log for is `NotFound`, one whose log cannot be parsed or validated is
+/// `Corrupt`, and any other read failure is `Io`.
+pub(super) fn subagent_error(error: SessionStoreError) -> RpcError {
+    let message = error.to_string();
+    RpcError::Server(match error {
+        SessionStoreError::NotFound { .. } => ServerError::NotFound { message },
+        SessionStoreError::Parse(_)
+        | SessionStoreError::Validation(_)
+        | SessionStoreError::UnsupportedFormat { .. }
+        | SessionStoreError::OnlyUnsupportedSessions { .. } => ServerError::Corrupt { message },
+        SessionStoreError::Io(_) => ServerError::Io { message },
+    })
 }

@@ -82,7 +82,7 @@ fn on(options: &[SessionConfigOption], id: &str) -> bool {
     }
 }
 
-fn chosen(options: &[SessionConfigOption], id: &str) -> String {
+pub(super) fn chosen(options: &[SessionConfigOption], id: &str) -> String {
     match &option(options, id).kind {
         SessionConfigKind::Select(select) => select.current_value.to_string(),
         _ => panic!("{id} is not a choice"),

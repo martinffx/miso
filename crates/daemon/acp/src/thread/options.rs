@@ -27,6 +27,10 @@ impl Owner {
     /// failure: a submission clears them for every Client, and an error not shown is one that no
     /// one reads. The Agent answers it mid-turn and changes nothing else.
     pub(super) fn read_providers(&mut self) {
+        // Nothing is asked before the call that opened the thread is answered.
+        if self.answering.is_some() {
+            return;
+        }
         let live = self.follow.replicas().root().live();
         if !matches!(self.providers, Read::Wanted)
             || live.error().is_some()

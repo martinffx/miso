@@ -28,11 +28,11 @@ _Avoid_: Model, global state.
 Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or the connection to the Daemon was lost and could not be made again. It never returns to connected.
 
 **Stopped Daemon**:
-The Daemon the user asked to stop (`miso stop`). The UI stays disconnected: it keeps its Session and its drafts and shows that the Daemon is stopped, but it is not the gone Agent. A submission wakes a Daemon and goes out once, in the Mode and on the Model that were showing; if the Session now has others, it stays a draft. Every other action the Agent answers is refused, wakes nothing, and leaves the draft. What waits on the user is hidden until a Snapshot shows it again.
+The Daemon the user asked to stop (`miso stop`). The UI stays disconnected: it keeps its Session and its drafts and shows that the Daemon is stopped, but it is not the gone Agent. A submission wakes a Daemon and goes out once, in the Mode and on the Model that were showing; if the Session now has others, it stays a draft. Every other action the Agent answers is refused, wakes nothing, and leaves the draft. What waits on the user is hidden until a Snapshot shows it again. Viewing a Subagent is not a submission: one whose Session is not held says why it could not load, and is asked for again once a Daemon answers.
 _Avoid_: gone Agent, Agent Link.
 
 **Agent Store**:
-The UI's agent client: what the UI knows about the Agent. It holds the Replica of the Session the Daemon serves and the Agent Link, sends the Agent every Command, and keeps what the Session does not state: the submission awaiting the Agent's answer, the replies pending to its requests, the Model ID picked, the child agents' launch order and delivered results, the Waiting Sessions with what the user already answered, and the restored text on its way back to the Composer. Behind the Daemon it offers the Composer only the restored text its own requests name (its Cancel, its rejected File References) or that was pending when it first attached.
+The UI's agent client: what the UI knows about the Agent. It holds the Replica of the Session the Daemon serves and the Agent Link, sends the Agent every Command, and keeps what the Session does not state: the submission awaiting the Agent's answer, the replies pending to its requests, the Model ID picked, the child agents' launch order and delivered results, the Waiting Sessions with what the user already answered, and the restored text on its way back to the Composer. A running Subagent's Session is held from the start, and one that finishes while the UI is attached keeps the Session already held. One that had already finished when the UI attached is loaded only once it is the Viewed Agent or is chosen in the Usage and Context Panel, and until then is known by its name, label, colour and outcome. Behind the Daemon it offers the Composer only the restored text its own requests name (its Cancel, its rejected File References) or that was pending when it first attached.
 _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Agent handle.
 
 **Composer Store**:
@@ -141,7 +141,7 @@ The live terminal region Miso redraws while it is running.
 _Avoid_: Scrollback.
 
 **Usage and Context Panel**:
-A fullscreen view of Session Usage including Subagents on the Usage Tab and of a single Session's latest Context Fill and Context Breakdown on the Context Tab. Selecting a Subagent here keeps the Viewed Agent in place.
+A fullscreen view of Session Usage including Subagents on the Usage Tab and of a single Session's latest Context Fill and Context Breakdown on the Context Tab. Selecting a Subagent here keeps the Viewed Agent in place. A Subagent whose Session is not held yet shows a loading line, or why it could not be loaded.
 
 **Panel**:
 The bordered interface drawn inside the Viewport.

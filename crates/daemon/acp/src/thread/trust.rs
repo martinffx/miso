@@ -222,15 +222,11 @@ fn reopen(mut seated: Seated, open: OpenParams) -> Result<Seated, ConnectError> 
             "the daemon answered open with something else".into(),
         ));
     };
-    let attach = ClientCall::Attach(AttachParams {
+    let attach = AttachParams {
         plan_reviews: false,
         session_id: opened.session_id,
-    });
-    let ServerResult::Snapshot(snapshot) = call(&mut seated.client, attach)? else {
-        return Err(ConnectError::Open(
-            "the daemon answered attach with something else".into(),
-        ));
     };
+    let snapshot = seated.client.attach(attach)?;
     Ok(Seated {
         opened,
         snapshot,

@@ -16,7 +16,7 @@ use std::thread;
 
 use miso_client::{
     AttachParams, Client, ClientCall, DetachedDaemon, Follow, OpenParams, Patience, Replicas,
-    RequestParams, Seated, ServerResult, Target,
+    RequestParams, Seated, Target,
 };
 use miso_core::command::registry::{RecognizedSlash, recognize};
 use miso_core::input_limits::{MAX_PIPED_TEXT_BYTES, input_fits};
@@ -251,15 +251,15 @@ fn turn_yolo_on(seated: &mut Seated) -> Result<(), Box<dyn Error>> {
     seated
         .client
         .call(ClientCall::Request(RequestParams { session_id, action }))?;
-    let attach = ClientCall::Attach(AttachParams {
+    let attach = AttachParams {
         plan_reviews: false,
         session_id,
-    });
-    match seated.client.call(attach)? {
-        ServerResult::Snapshot(snapshot) if snapshot.session.yolo() => {
-            seated.snapshot = snapshot;
-            Ok(())
-        }
-        _ => Err("could not turn yolo on for the session".into()),
+    };
+    let snapshot = seated.client.attach(attach)?;
+    if snapshot.session.yolo() {
+        seated.snapshot = snapshot;
+        Ok(())
+    } else {
+        Err("could not turn yolo on for the session".into())
     }
 }

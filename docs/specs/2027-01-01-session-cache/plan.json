@@ -1,0 +1,1040 @@
+{
+  "feature": "session-cache",
+  "spec": "docs/specs/2027-01-01-session-cache/design.md",
+  "goal": "Open any Session whatever its size, load history only when it is needed, and drop it when idle",
+  "preserved_behavior": [
+    "The Session Log format and the 64 MiB line limit do not change",
+    "Work cut off by a restart continues, and work the user stopped does not (this replaces the design's line that recovery settles an open Assignment)",
+    "Approvals, questions and Plan Reviews can be answered, including those of a Subagent the user has not viewed",
+    "Usage totals count each running and settled Subagent once",
+    "miso -p and editor prompts end when they end today; both keep a full root Session in memory instead of a Window (approved deviation from the design)",
+    "A Subagent's last updates arrive before the root's ChildEnded",
+    "The UI's live end starts at the earliest unsettled turn, or the last turn when none is unsettled (approved deviation from the design)",
+    "Each release that breaks the Protocol raises the package version and MIN_SUPPORTED together; no task in this plan raises either alone",
+    "Every PR passes make lint and make test, and no source file exceeds 1000 lines"
+  ],
+  "delivery": [
+    { "branch": "fix/resume-large-sessions", "base": "main", "tasks": ["T1", "T2", "T3", "T4"] },
+    { "branch": "refactor/subagents-out-of-root", "base": "fix/resume-large-sessions", "tasks": ["T5", "T6", "T7", "T8"] },
+    { "branch": "refactor/transcript-by-id", "base": "refactor/subagents-out-of-root", "tasks": ["T9", "T10", "T11"] },
+    { "branch": "feat/turns-request", "base": "refactor/transcript-by-id", "tasks": ["T12", "T13", "T14", "T15"] },
+    { "branch": "feat/find-in-daemon", "base": "feat/turns-request", "tasks": ["T16", "T17"] },
+    { "branch": "feat/transcript-windows", "base": "feat/find-in-daemon", "tasks": ["T18", "T19", "T20", "T21"] },
+    { "branch": "feat/unload-idle-history", "base": "feat/transcript-windows", "tasks": ["T22", "T23", "T24", "T25"] }
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Resume large Sessions",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Attach with a Subagent list and fetch one Subagent at a time",
+          "depends_on": [],
+          "inputs": [
+            "design.md: US-1 and the attach reply",
+            "attach.rs builds one Snapshot holding every ChildSnapshot; server.rs stand_in replaces it when it is over the limit",
+            "follow.rs already joins a Subagent on ChildStarted, catches it up from its first line and holds ChildEnded until its feed closes",
+            "Server::with_max_line injects a small limit"
+          ],
+          "description": "First reproduce the failure: a root and Subagents that only together exceed a small line limit. Then make the attach reply carry the whole root and a list of its Subagents (ID, name, label, colour, running or outcome, and a running one's open-Assignment usage), with no Subagent Session. Add an interim `subagent` request that returns one ChildSnapshot in its own message; T15 deletes it. The Server is the only owner of a Subagent's updates: the snapshot and the start of its updates are taken in one step, and the automatic join on ChildStarted must not run a second follow beside it. Define what the Client gets when the Subagent ends, or starts its next Assignment, before, during or after the request. An unreadable log is an error for that Subagent only. Extend the MIN_SUPPORTED comment with what the next release must cover; do not change the constant.",
+          "files": {
+            "reuse": ["crates/daemon/server/src/server/read.rs", "crates/agent/session/src/live_session/attach.rs"],
+            "create": ["crates/daemon/server/src/server/tests/large_sessions.rs"],
+            "modify": [
+              "crates/daemon/client/src/protocol.rs",
+              "crates/daemon/client/src/protocol/message.rs",
+              "crates/daemon/client/src/protocol/encode.rs",
+              "crates/daemon/client/src/client.rs",
+              "crates/daemon/server/src/server.rs",
+              "crates/daemon/server/src/server/attach.rs",
+              "crates/daemon/server/src/server/follow.rs",
+              "crates/daemon/server/src/server/tests.rs",
+              "crates/daemon/server/src/server/tests/following.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Listed Subagent (protocol type)",
+              "requirement": "US-1: every readable Subagent is listed without sending its Session",
+              "consumers": ["UI Remote", "miso-client Replicas (miso acp and miso -p)"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/daemon/server/src/server.rs",
+              "gains": "Dispatch of one more request",
+              "why_here": "It is the single dispatcher of Client calls; the work stays in attach.rs and follow.rs"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Continue and explicit resume open a root whose Subagents together exceed the limit, list every Subagent, and then receive live updates",
+              "Lagged recovery of that root attaches again without a loop and loses no update",
+              "A Subagent that ends before, during or after its request is delivered once, with its last updates before ChildEnded",
+              "A Subagent that starts its next Assignment while it is being loaded is followed once",
+              "An unreadable Subagent log does not stop the root from opening"
+            ],
+            "acceptance": [
+              "The regression test fails on main with the over the line limit error",
+              "No attach reply holds a Subagent Session"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Load Subagents on demand in the UI",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md: US-2",
+            "remote/children.rs installs every ChildSnapshot; screen.rs, agent_rows.rs, usage_context.rs and prompts.rs read the copies",
+            "Updates for a Subagent with no copy are dropped today"
+          ],
+          "description": "Hold each Subagent as listed, loading or loaded, as an enum. Request every running Subagent after attach and when it is announced, so its Agent Row, approvals and questions work unopened. Request a finished one when the user views it or chooses it in the Context tab, and show a loading line until it arrives. Count a running Subagent's listed usage until its Session loads. A failed load is shown in that Subagent's view and can be retried by viewing it again.",
+          "files": {
+            "reuse": ["crates/ui/store/src/agent/prompts.rs", "crates/ui/store/src/agent/prompt_queue.rs"],
+            "create": [],
+            "modify": [
+              "crates/ui/store/src/agent/remote.rs",
+              "crates/ui/store/src/agent/remote/children.rs",
+              "crates/ui/store/src/agent/remote/tests/children.rs",
+              "crates/ui/store/src/agent/children.rs",
+              "crates/ui/store/src/screen.rs",
+              "crates/ui/views/src/transcript.rs",
+              "crates/ui/views/src/agent_rows.rs",
+              "crates/ui/views/src/usage_context.rs",
+              "crates/ui/views/src/status_bar.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Subagent load state",
+              "requirement": "US-2: a finished Subagent loads only when viewed",
+              "consumers": ["Transcript", "Agent List", "Context tab"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "After attach only running Subagents are requested",
+              "An approval and a question of an unopened running Subagent can be answered",
+              "Viewing a finished Subagent requests it once, shows loading, then its Transcript",
+              "Usage totals are the same before and after a running Subagent loads",
+              "A failed load shows its reason and leaves the root usable"
+            ],
+            "acceptance": ["No finished Subagent is requested until it is viewed or chosen in the Context tab"]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "Load Subagents on demand in miso acp and miso -p",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md: US-6 and Other Clients",
+            "replicas.rs feeds both Clients; print/activity.rs prints every Subagent's items; acp/thread/children.rs compares every Subagent's Session with what the editor was sent"
+          ],
+          "description": "Replicas holds Subagents in the same three states. miso -p requests running Subagents only, and still tells earlier items from new ones. miso acp requests running ones at once and finished ones one after another, and drops each finished Session once the editor has been sent it. Subagents the Client has not loaded still count as running or ended when deciding whether the run is over.",
+          "files": {
+            "reuse": ["crates/daemon/client/src/follow/waiting.rs"],
+            "create": [],
+            "modify": [
+              "crates/daemon/client/src/follow.rs",
+              "crates/daemon/client/src/follow/replicas.rs",
+              "crates/daemon/client/src/follow/tests.rs",
+              "crates/daemon/print/src/activity.rs",
+              "crates/daemon/print/src/run.rs",
+              "crates/daemon/acp/src/thread.rs",
+              "crates/daemon/acp/src/thread/children.rs",
+              "crates/daemon/acp/src/thread/recover.rs",
+              "crates/daemon/acp/src/tests/subagents.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/daemon/client/src/follow/replicas.rs",
+              "gains": "Which Subagents are listed, loading or loaded",
+              "why_here": "It already owns which Subagents a Client follows, for both Clients"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "An editor that loads a thread gets every finished Subagent's full Transcript, with at most one finished Session held at a time",
+              "miso -p prints a running Subagent's activity and never requests a finished one",
+              "miso -p and an editor prompt do not end while a running Subagent is still loading"
+            ],
+            "acceptance": ["Existing miso acp and miso -p tests pass without weakened assertions"]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "Measure encoded size and replay time",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md: open questions 1 and 2",
+            "baseline_tests.rs shows the form of an ignored benchmark"
+          ],
+          "description": "Add an ignored benchmark over synthetic logs the size of the ticket's: an 8 MiB root, 43 Subagents, about 115 MiB in total, and one 25 MB log. Report size on disk, encoded Snapshot size and replay time. Use no real Session data.",
+          "files": {
+            "reuse": ["crates/agent/session/src/session_store/baseline_tests.rs"],
+            "create": ["crates/daemon/server/src/server/tests/large_sessions_bench.rs"],
+            "modify": ["crates/daemon/server/src/server/tests.rs"],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": ["The benchmark runs with --ignored --nocapture and prints the three figures"],
+            "acceptance": ["The figures are recorded in the PR; a noticeable replay time is raised before T24 fixes the TTL"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Keep Subagent Sessions out of the root",
+      "tasks": [
+        {
+          "id": "T5",
+          "name": "Scan Subagent logs instead of replaying them",
+          "depends_on": ["T1"],
+          "inputs": [
+            "design.md: Recovery",
+            "store.children() replays every log in full at three places: LiveSession::validate_startup, recover_children_in and the wake pass",
+            "store.children() also covers v4/v5 .json records and torn imports"
+          ],
+          "description": "Add one streaming scan per Subagent log that reads only what opens or settles an Assignment. From it and the results the root holds, pick the Subagents to replay: those whose last Assignment is open and those whose last result the root lacks. Use it at all three places. Unimported .json records and torn logs fall back to a replay. An unreadable log is skipped with a warning. Nothing from the scan is stored.",
+          "files": {
+            "reuse": ["crates/agent/session/src/session_store/log/probe.rs", "crates/core/src/types/continuation.rs"],
+            "create": ["crates/agent/session/src/session_store/log/assignments.rs"],
+            "modify": [
+              "crates/agent/session/src/session_store/log.rs",
+              "crates/agent/session/src/session_store/lookup.rs",
+              "crates/agent/session/src/live_session.rs",
+              "crates/agent/session/src/live_session/children.rs",
+              "crates/daemon/server/src/sessions/wake.rs",
+              "crates/daemon/server/src/sessions/wake_tests.rs",
+              "crates/agent/session/src/live_session/tests/child_recovery.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Assignment scan",
+              "requirement": "US-1 and US-5: opening a root must not replay and hold every Subagent",
+              "consumers": ["validate_startup", "recover_children_in", "the wake pass"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "A settled Subagent whose result the root holds is not replayed by any of the three callers",
+              "Recovered: a crash during a launch, after a follow-up message opened an Assignment, and after a Subagent settled but before the root imported its result",
+              "A Subagent stored only as a v5 .json record, or whose import was torn, is still found",
+              "A corrupt log is skipped and the root opens"
+            ],
+            "acceptance": ["No path that opens a root calls a function that replays every Subagent log"]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "Hand only still-open Subagents to the loop",
+          "depends_on": ["T5"],
+          "inputs": [
+            "recover_children_in passes on a root's stop, recovers cut-off work, may end the Assignment, imports results and settles Delegated Messages",
+            "resume.rs continue_subagents finds its work through live().children()"
+          ],
+          "description": "Recovery runs first, one Subagent at a time, and returns the Sessions whose Assignment is still open afterwards. They travel with the started Live Session to continue_subagents, which takes them instead of reading the root's copies. An open log is a candidate, not proof that work continues. Settlement lines are still written to the Subagent's log before the root's import, and Delegated Messages are still settled.",
+          "files": {
+            "reuse": ["crates/core/src/types/continuation.rs"],
+            "create": [],
+            "modify": [
+              "crates/agent/session/src/live_session.rs",
+              "crates/agent/session/src/live_session/children.rs",
+              "crates/agent/loop/src/root.rs",
+              "crates/agent/loop/src/agent_loop.rs",
+              "crates/agent/loop/src/agent_loop/resume.rs",
+              "crates/agent/loop/src/agent_loop/tests/resume/subagents.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "A Subagent cut off mid-work continues, and one the user stopped does not",
+              "A result the root already imported is not imported twice and its usage is not counted twice",
+              "A Subagent parked on an approval asks again",
+              "A Subagent whose Mode is gone, or that was cut off too often, settles as today"
+            ],
+            "acceptance": ["The handed-over Sessions are dropped once their loops start"]
+          }
+        },
+        {
+          "id": "T7",
+          "name": "Stop reading the root's Subagent copies in the Agent",
+          "depends_on": ["T6"],
+          "inputs": [
+            "Readers: is_executing, has_work_to_stop, has_work_to_continue, usage_with_running_subagents, would_settle_listed, fail_child, ChildEnded, record_stop, stopped_child and the attach list",
+            "The coordinator holds Running, Ending or Idle for each Subagent it ran"
+          ],
+          "description": "Move each reader to the coordinator's records, the running Subagent's loop or the root's own turns. Session methods that included Subagents take what they need as an argument or leave that part to the loop. A stop is checked against the running Subagent's own state, since a record does not hold its turns. Build the attach list from the root's turns and the coordinator's running Subagents.",
+          "files": {
+            "reuse": ["crates/agent/loop/src/subagents/state.rs"],
+            "create": [],
+            "modify": [
+              "crates/core/src/types/executing.rs",
+              "crates/core/src/types/continuation.rs",
+              "crates/core/src/types/session_deciders.rs",
+              "crates/agent/loop/src/subagents.rs",
+              "crates/agent/loop/src/agent_loop/root_subagents.rs",
+              "crates/agent/loop/src/agent_loop/delegated_messages.rs",
+              "crates/agent/loop/src/agent_loop/root_close.rs",
+              "crates/agent/loop/src/agent_loop/resume.rs",
+              "crates/daemon/server/src/server/attach.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/agent/loop/src/subagents.rs",
+              "gains": "Answers which Subagents have open work",
+              "why_here": "The coordinator is already the owner of each Subagent's state"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "A root with no Client stays open while only a Subagent is executing, and closes when none is",
+              "A root whose only open work is a Subagent reopens in its logged Mode",
+              "Stopping the root stops its running Subagents, and a stop naming an old turn of a Subagent is refused",
+              "A Subagent that fails to start or dies is reported with its error",
+              "The attach list names every Subagent once, with the outcome of its latest Assignment"
+            ],
+            "acceptance": ["No Agent or Daemon code reads LiveState.children"]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Move Subagent copies to the UI's store and delete them from the Session",
+          "depends_on": ["T2", "T3", "T7"],
+          "inputs": [
+            "remote/children.rs lists copies in the root copy's live state; the children slice, steps and Views read them there",
+            "ADR-0013: selectors stay O(1)"
+          ],
+          "description": "Keep the UI's Subagent copies in the Agent Store beside the root instead of inside it, and move each reader there. Then delete LiveState.children with its methods and its part of Same. The Status Bar, exit summary and Usage tab add running Subagents' usage from the store.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "crates/core/src/types/live.rs",
+              "crates/core/src/types/session_deciders.rs",
+              "crates/ui/store/src/agent.rs",
+              "crates/ui/store/src/agent/children.rs",
+              "crates/ui/store/src/agent/prompts.rs",
+              "crates/ui/store/src/agent/remote/children.rs",
+              "crates/ui/store/src/screen.rs",
+              "crates/ui/app/src/realm/steps.rs",
+              "crates/ui/views/src/status_bar.rs",
+              "crates/ui/views/src/usage_context.rs",
+              "crates/ui/components/src/exit_summary.rs",
+              "crates/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Agent Rows, prompts, totals and Subagent views draw as before",
+              "An update to one Subagent does not change the root's identity"
+            ],
+            "acceptance": ["LiveState has no children field", "The Daemon holds no finished Subagent's Session while the root is open"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Name Transcript places by ID",
+      "tasks": [
+        {
+          "id": "T9",
+          "name": "Anchor the scroll position to an item",
+          "depends_on": ["T8"],
+          "inputs": [
+            "design.md: UI Transcript",
+            "view_state.rs Anchor holds a turn index, used as a fallback in position.rs; EntryKey::Error holds the number of turns"
+          ],
+          "description": "Drop the turn index from the Anchor and the error entry. An anchor whose item is gone falls back to its stored neighbour, then to the live end. Nothing changes for the user.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "crates/core/src/view_state.rs",
+              "crates/ui/components/src/transcript/position.rs",
+              "crates/ui/components/src/transcript/cache.rs",
+              "crates/ui/store/src/ui/transcript.rs",
+              "crates/ui/components/src/transcript/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "A held view draws the same rows after output arrives, a resize and a Verbosity change",
+              "A held view whose item was removed moves to its neighbour"
+            ],
+            "acceptance": ["No scroll state holds a turn index"]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Name selection and Find places by item",
+          "depends_on": ["T9"],
+          "inputs": ["selection.rs End, select_mode.rs and search.rs index the layout's entries by position"],
+          "description": "Name the ends of a selection, the Select Mode cursor and Find's entries by EntryKey, and look up their place when drawing. Nothing changes for the user.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "crates/ui/components/src/transcript/selection.rs",
+              "crates/ui/components/src/transcript/select_mode.rs",
+              "crates/ui/components/src/transcript/search.rs",
+              "crates/ui/views/src/transcript/mouse_selection.rs",
+              "crates/ui/views/src/transcript/select_mode.rs",
+              "crates/ui/views/src/transcript/find.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "A selection copies the same text after entries are added above and below it",
+              "Find's count, highlight and navigation are unchanged"
+            ],
+            "acceptance": ["No selection or Find state holds an entry index across frames"]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Stop using turn positions and whole-list checks elsewhere",
+          "depends_on": ["T9"],
+          "inputs": [
+            "store/turn.rs holds the Interrupted marker as an ordinal among Assistant Turns",
+            "The new-output check and frame steps compare the whole turn list"
+          ],
+          "description": "Hold the Interrupted marker by turn ID. Limit the new-output check, turn inputs and running-tool lookups to the live end, which starts at the earliest unsettled turn, or the last turn when none is unsettled. Define the live end once, in miso-core.",
+          "files": {
+            "reuse": ["crates/core/src/turn/current_run.rs"],
+            "create": [],
+            "modify": [
+              "crates/core/src/turn.rs",
+              "crates/ui/store/src/turn.rs",
+              "crates/ui/views/src/interrupt.rs",
+              "crates/ui/views/src/transcript.rs",
+              "crates/ui/app/src/realm/steps.rs",
+              "crates/ui/components/src/tool_progress.rs",
+              "crates/ui/components/src/agent_header.rs",
+              "crates/ui/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Live end",
+              "requirement": "US-3: streaming text, prompts and the prompt being answered are always held",
+              "consumers": ["The new-output check", "Turn inputs", "Running-tool progress"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "The live end includes the prompt being answered, queued messages and every open tool",
+              "The Interrupted marker stays on its turn when turns are added before it",
+              "Only new activity shows New activity"
+            ],
+            "acceptance": ["No UI state counts turns from the start of the Session"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Request turns",
+      "tasks": [
+        {
+          "id": "T12",
+          "name": "Cache finished Subagents in the root's loop",
+          "depends_on": ["T8"],
+          "inputs": [
+            "design.md: Session Cache and Daemon: Subagents",
+            "LiveSession::reopen_child takes over when a Subagent is messaged again"
+          ],
+          "description": "Add the Session Cache to miso-core: it holds loaded turns, says what is missing, drops what is unused for the TTL, does no IO and takes the time as an argument. The root's loop uses it for finished Subagents: a miss replays the log on a blocking thread and returns as a loop event, requests for one Subagent share one load, and loads of different Subagents are independent. Messaging a Subagent drops its cached copy. Keep this state in its own loop module.",
+          "files": {
+            "reuse": ["crates/agent/session/src/session_store/lookup.rs"],
+            "create": ["crates/core/src/session_cache.rs", "crates/agent/loop/src/agent_loop/history.rs"],
+            "modify": [
+              "crates/core/src/lib.rs",
+              "crates/agent/loop/src/agent_loop.rs",
+              "crates/agent/loop/src/agent_loop/root_subagents.rs",
+              "CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Session Cache",
+              "requirement": "US-2 and US-5, and the user's decision to share one cache between the Daemon and the UI",
+              "consumers": ["Finished Subagents in the root's loop", "The Window (T18)", "A loop's own history (T23)"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/agent/loop/src/agent_loop.rs",
+              "gains": "One select arm for load results and expiry",
+              "why_here": "Only the loop can wait on its events; the state and rules stay in history.rs, and the file stays under 1000 lines"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Access resets the TTL and an unused entry is dropped",
+              "Several requests for one finished Subagent replay its log once",
+              "The loop answers a cancel while a Subagent's log is loading",
+              "A failed load is reported to every waiting request, and the next request tries again",
+              "A Subagent messaged while cached is answered by its own loop afterwards"
+            ],
+            "acceptance": ["The cache imports nothing that does IO or reads a clock"]
+          }
+        },
+        {
+          "id": "T13",
+          "name": "Answer turns from the owning loop",
+          "depends_on": ["T12"],
+          "inputs": [
+            "design.md: turns",
+            "Live Deltas share the sequence of the last written line, so a log position cannot order them",
+            "The Feed broadcasts under the same lock it is read under"
+          ],
+          "description": "Add the `turns` request for first n, last n, before, after and around a turn. The Server sends it to the root's loop, which passes it to a running Subagent's loop or answers for a finished one. The reply holds the turns in order, whether more exist on each side, the log position and the Session's state without turns. `last n` also starts updates: the loop takes the reply and the start of updates in one step, and the Server sends the reply before any later update. That order, not the log position, decides which unlogged updates a reply holds. Attach goes through the loop on the same terms. Replies show the Session as of its last written line while a request holds commits, as the Feed does today.",
+          "files": {
+            "reuse": ["crates/agent/session/src/live_session/requests.rs"],
+            "create": ["crates/daemon/client/src/protocol/turns.rs"],
+            "modify": [
+              "crates/agent/loop/src/command.rs",
+              "crates/agent/loop/src/agent_loop/command.rs",
+              "crates/agent/loop/src/agent_loop/history.rs",
+              "crates/agent/session/src/live_session/attach.rs",
+              "crates/daemon/client/src/protocol.rs",
+              "crates/daemon/client/src/protocol/message.rs",
+              "crates/daemon/client/src/client.rs",
+              "crates/daemon/server/src/server.rs",
+              "crates/daemon/server/src/server/attach.rs",
+              "crates/daemon/server/src/server/follow.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "turns request and reply",
+              "requirement": "US-2 and US-3: a Client reads part of a Session",
+              "consumers": ["UI Remote", "miso acp", "miso -p"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/daemon/client/src/protocol/message.rs",
+              "gains": "The new call and result variants",
+              "why_here": "The enums are closed and live here; the types are in turns.rs"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "Each form returns the right turns in order and says whether more exist",
+              "Several streamed pieces at one log position, before and after the reply, arrive exactly once",
+              "Overlapping requests for one Session lose and repeat nothing",
+              "A running and a finished Subagent answer the same request",
+              "Attach and turns are answered while a tool runs and while a call streams"
+            ],
+            "acceptance": ["The Server no longer reads Subagent logs"]
+          }
+        },
+        {
+          "id": "T14",
+          "name": "Keep every turns reply under the line limit",
+          "depends_on": ["T13"],
+          "inputs": ["design.md: size, oversized turn and errors under turns"],
+          "description": "Stop adding turns at about 1 MiB of encoded size but always send one, dropping those furthest from the requested place. Send a marker with its ID for a turn that cannot fit in one line. Cap n, refuse zero, and give an unknown Session, an unknown turn and an unreadable log separate errors. Measure size without encoding each turn twice where it can be avoided.",
+          "files": {
+            "reuse": ["crates/daemon/client/src/protocol/codec.rs"],
+            "create": [],
+            "modify": [
+              "crates/daemon/client/src/protocol/turns.rs",
+              "crates/daemon/client/src/protocol/error.rs",
+              "crates/daemon/server/src/server.rs",
+              "crates/daemon/server/src/server/tests/large_sessions.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "A reply stops near the cap and keeps the turns nearest the requested place",
+              "One turn between the soft cap and the line limit is sent whole",
+              "A turn over the line limit is a marker, and its neighbours can be read",
+              "Each error is distinct and leaves the connection usable"
+            ],
+            "acceptance": ["No turns reply is replaced by stand_in"]
+          }
+        },
+        {
+          "id": "T15",
+          "name": "Build Client Sessions from turns",
+          "depends_on": ["T11", "T14"],
+          "inputs": [
+            "PromptCalls and Ownership decide when a prompt ends by reading the root's turns; an absent turn reads as one taken back",
+            "The approved decision that miso acp and miso -p keep a full root"
+          ],
+          "description": "Every Client assembles complete Sessions by asking for turns until none are missing, holding updates until the Session is complete. Specify how replies read at different log positions combine with the updates between them. Attach stops sending the root's turns, and the interim `subagent` request is deleted. PromptCalls and Ownership stay as they are and are not asked anything until the root is complete. An oversized turn stands in the Session as a marker that later updates to it do not break. Amend ADR-0015 on what attach returns, and extend the MIN_SUPPORTED comment.",
+          "files": {
+            "reuse": ["crates/daemon/client/src/follow/prompt.rs", "crates/daemon/print/src/ownership.rs"],
+            "create": ["crates/daemon/client/src/follow/assemble.rs"],
+            "modify": [
+              "crates/core/src/replica.rs",
+              "crates/daemon/client/src/follow.rs",
+              "crates/daemon/client/src/follow/replicas.rs",
+              "crates/daemon/client/src/protocol.rs",
+              "crates/daemon/client/src/protocol/message.rs",
+              "crates/daemon/client/src/protocol/encode.rs",
+              "crates/daemon/server/src/server/attach.rs",
+              "crates/ui/store/src/agent/remote.rs",
+              "crates/ui/store/src/agent/remote/children.rs",
+              "crates/daemon/acp/src/thread/recover.rs",
+              "crates/daemon/print/src/run.rs",
+              "docs/adr/0015-agent-daemon-and-client-protocol.md",
+              "crates/agent/CONTEXT.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Session assembly from turns",
+              "requirement": "US-1 and US-6: a root over the line limit opens, and prompts are judged on the full root",
+              "consumers": ["UI Remote until T19", "miso acp", "miso -p"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "A root over the line limit opens in all three Clients",
+              "A Client that lags mid-prompt, with a turn over 1 MiB, keeps its editor prompt or miso -p run open to its real end",
+              "A turn changed or removed between two replies ends up as the Daemon has it",
+              "A restored draft is still offered once"
+            ],
+            "acceptance": ["The subagent request and ChildSnapshot are gone", "No message carries a whole Session"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Find in the Daemon",
+      "tasks": [
+        {
+          "id": "T16",
+          "name": "Search a Session Log",
+          "depends_on": ["T15"],
+          "inputs": [
+            "design.md: find",
+            "A tool call is logged about four times; turns can be replaced or removed",
+            "search.rs folds case with fold_char"
+          ],
+          "description": "Stream through the log once on a blocking thread after a flush, keep the latest version of each turn and item, and leave out removed turns. Match prompts, answers, reasoning, tool calls, tool output, Delegated Results and Delegated Messages, ignoring case as the UI does. Keep text only as long as its match needs it. Return the exact total and the newest 1,000 matches. A new `find` from the same Client cancels the running one, which is answered as cancelled. Refuse an empty query and one over 1,024 bytes. The loop is not involved.",
+          "files": {
+            "reuse": ["crates/agent/session/src/session_store/log.rs"],
+            "create": [
+              "crates/agent/session/src/session_store/log/find.rs",
+              "crates/daemon/server/src/server/find.rs",
+              "crates/daemon/client/src/protocol/find.rs"
+            ],
+            "modify": [
+              "crates/daemon/client/src/protocol.rs",
+              "crates/daemon/client/src/protocol/message.rs",
+              "crates/daemon/client/src/client.rs",
+              "crates/daemon/server/src/server.rs",
+              "crates/ui/components/src/transcript/search.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "find request and log search",
+              "requirement": "US-4: Find covers history the UI does not hold",
+              "consumers": ["UI Find"]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/daemon/server/src/server.rs",
+              "gains": "Dispatch of find and its cancellation",
+              "why_here": "It owns the Client's calls; the scan is in server/find.rs"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "An item logged several times matches once, in its latest version",
+              "A removed turn does not match",
+              "More than 1,000 matches return the exact total and the newest 1,000, in order",
+              "A new query ends the running scan, and other requests are answered meanwhile",
+              "A root, a running Subagent and a finished one can be searched"
+            ],
+            "acceptance": ["A search does not load the Session into the cache"]
+          }
+        },
+        {
+          "id": "T17",
+          "name": "Use the Daemon's Find in the UI",
+          "depends_on": ["T10", "T16"],
+          "inputs": ["design.md: US-4 and UI Find", "Find's keys: Ctrl+N, Ctrl+P, Enter, Esc, PgUp and PgDn"],
+          "description": "Send the query 150 ms after the last keystroke. Show matches in loaded turns at once, then the full count. Search streaming text in the UI and add it. Jumping opens whatever hides the match and highlights the query in the drawn item, or shows the top of the item when formatting splits it. Keys and Esc's return to the starting place do not change. Ignore an answer to an older query. Past the 1,000th match, navigation stops and the footer still shows the total.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "crates/ui/components/src/transcript/search.rs",
+              "crates/ui/views/src/transcript/find.rs",
+              "crates/ui/store/src/agent/remote.rs",
+              "crates/ui/store/src/ui/transcript.rs",
+              "crates/ui/CONTEXT.md",
+              "docs/usage.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Typing sends one request after the pause, and an older answer is ignored",
+              "A match in collapsed tool output opens and shows",
+              "A match in streaming text is counted once, before and after it is logged",
+              "Find works on loaded turns when the Daemon cannot be reached, and says the count is partial"
+            ],
+            "acceptance": ["Find's footer, keys and return behaviour match today's"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P6",
+      "name": "Window the Transcript",
+      "tasks": [
+        {
+          "id": "T18",
+          "name": "Hold part of a Session in a Window",
+          "depends_on": ["T15"],
+          "inputs": ["design.md: Client: Window", "T13's order of replies and updates", "T11's live end"],
+          "description": "A Window holds the live end, other loaded turns and the Session's state without turns, and uses the Session Cache to decide what to drop. It is not a Session. Updates to loaded turns apply, updates to others are ignored, and new turns join the live end. Updates that arrive while a request is in flight are applied to its turns when they are newer than the reply. Gaps between loaded ranges are explicit. It does no IO.",
+          "files": {
+            "reuse": ["crates/core/src/session_cache.rs", "crates/core/src/types/event.rs", "crates/core/src/turn.rs"],
+            "create": ["crates/daemon/client/src/window.rs", "crates/daemon/client/src/window/tests.rs"],
+            "modify": ["crates/daemon/client/src/lib.rs", "crates/ui/CONTEXT.md"],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Window",
+              "requirement": "US-3: the UI does not hold the whole Transcript, and code that needs full history cannot use a part by mistake",
+              "consumers": ["The root in the UI", "Each Subagent in the UI"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Updates before, during and after a request leave the same turns the Daemon has",
+              "An update to a turn that is not loaded is ignored and asks for no attach",
+              "The live end is never dropped",
+              "A turn removed while its neighbours load leaves no gap or duplicate"
+            ],
+            "acceptance": ["No conversion from Window to Session exists"]
+          }
+        },
+        {
+          "id": "T19",
+          "name": "Draw the UI from Windows",
+          "depends_on": ["T17", "T18"],
+          "inputs": [
+            "ADR-0013 and ADR-0014: typed Props, O(1) selectors, Memo",
+            "cache.rs pairs laid-out turns with session.turns() by position; commit.rs keys a cache by turn index"
+          ],
+          "description": "Replace the UI's assembled Sessions with Windows for the root and every Subagent. Opening one asks for its last 30 turns. Views take the turns and state they read instead of a Session. Layout and highlighting are kept by turn ID and only for loaded turns. Subagent outcomes come from the attach list and ChildEnded, not from old result turns. After Lagged, attach again and ask for the turns around the view.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "crates/ui/store/src/agent.rs",
+              "crates/ui/store/src/agent/remote.rs",
+              "crates/ui/store/src/agent/remote/children.rs",
+              "crates/ui/store/src/agent/children.rs",
+              "crates/ui/store/src/agent/prompt_queue.rs",
+              "crates/ui/store/src/turn.rs",
+              "crates/ui/app/src/realm/steps.rs",
+              "crates/ui/views/src/transcript.rs",
+              "crates/ui/views/src/agent_rows.rs",
+              "crates/ui/components/src/agent_rows.rs",
+              "crates/ui/components/src/transcript/cache.rs",
+              "crates/ui/components/src/projection/commit.rs",
+              "docs/ui-architecture.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Opening a long Session asks for 30 turns and draws its end",
+              "Approvals, questions, the Plan Review, queued messages and restored drafts show as before",
+              "Agent Rows show activity, elapsed time and tokens for unopened running Subagents",
+              "Lagged while scrolled back keeps the same rows on screen",
+              "An oversized turn draws as too large to display"
+            ],
+            "acceptance": ["The UI store holds no Session with turns", "Existing Transcript frames are unchanged for short Sessions"]
+          }
+        },
+        {
+          "id": "T20",
+          "name": "Load at the edges and drop distant turns",
+          "depends_on": ["T19"],
+          "inputs": ["design.md: US-3", "position.rs clamps to the total height of the layout"],
+          "description": "Ask for 10 turns when the view nears an edge of what is loaded, one request per edge at a time, and mark the edge while they load. A failed request shows at the edge and is tried again on the next scroll. Drop turns far from the view after the TTL, with their layout. The drawn rows stay put when turns load or drop above them. Back to bottom returns to the live end across a gap.",
+          "files": {
+            "reuse": ["crates/core/src/session_cache.rs"],
+            "create": [],
+            "modify": [
+              "crates/ui/components/src/transcript/position.rs",
+              "crates/ui/components/src/transcript/cache.rs",
+              "crates/ui/components/src/transcript/follow_control.rs",
+              "crates/ui/views/src/transcript.rs",
+              "crates/ui/store/src/ui/transcript.rs",
+              "crates/ui/app/src/realm/steps.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "PgUp reaches the first turn of a long Session and PgDn returns to its end",
+              "Drawn rows do not move when turns load or drop, on a resize or on a Verbosity change",
+              "Loading older turns does not show New activity",
+              "Turns on screen, selected or in the live end are not dropped"
+            ],
+            "acceptance": ["Laid-out turns stay bounded while scrolling through a long Session"]
+          }
+        },
+        {
+          "id": "T21",
+          "name": "Copy, jump and print across unloaded turns",
+          "depends_on": ["T20"],
+          "inputs": [
+            "design.md: US-3, US-4 and US-6",
+            "A selection pins a whole Session today; exit printing lays out every turn"
+          ],
+          "description": "A selection keeps its ends and asks for missing turns when copied; a failed load says so and copies nothing. A Find jump loads the turns around its match. flush_on_exit asks for turns from the start, prints each reply and drops it, and when the Daemon cannot be reached prints the loaded part with a line saying earlier history is missing. Record the Window in a new ADR that amends ADR-0011, ADR-0013 and ADR-0015, and add it to the Documentation Map.",
+          "files": {
+            "reuse": [],
+            "create": ["docs/adr/0027-clients-hold-a-window.md"],
+            "modify": [
+              "crates/ui/components/src/transcript/selection.rs",
+              "crates/ui/components/src/transcript/cache.rs",
+              "crates/ui/views/src/transcript.rs",
+              "crates/ui/views/src/transcript/mouse_selection.rs",
+              "crates/ui/views/src/transcript/select_mode.rs",
+              "crates/ui/views/src/transcript/find.rs",
+              "crates/ui/app/src/realm/run.rs",
+              "docs/adr/0011-session-as-persistent-shared-state.md",
+              "docs/adr/0013-lazy-typed-views-over-the-published-session.md",
+              "docs/adr/0015-agent-daemon-and-client-protocol.md",
+              "AGENTS.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "A selection over dropped turns copies the same text as when all were loaded",
+              "A Find match in an unloaded turn loads, opens and shows, and Esc returns to the starting place",
+              "flush_on_exit prints a long Session in full and in order, without holding all of it",
+              "flush_on_exit without a Daemon prints the loaded part and the missing-history line"
+            ],
+            "acceptance": ["No selection holds a whole Session"]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P7",
+      "name": "Unload idle history",
+      "tasks": [
+        {
+          "id": "T22",
+          "name": "Let an idle loop run without history",
+          "depends_on": ["T15"],
+          "inputs": [
+            "Each loop pass calls sync_top and may_start on the Session",
+            "last_review_session keeps a full copy",
+            "A config save wakes every root, and publish commits through a full draft"
+          ],
+          "description": "Separate the Session's resident state from its turns, and route idle passes, config, MCP, settings and other live-only changes through the resident state. Skip the idle checks that read turns when nothing has changed since the last pass. Replace last_review_session with what its comparison needs. Behaviour does not change.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "crates/core/src/types.rs",
+              "crates/agent/session/src/live_session.rs",
+              "crates/agent/loop/src/agent_loop.rs",
+              "crates/agent/loop/src/agent_loop/config_saves.rs",
+              "crates/agent/loop/src/agent_loop/mcp_servers.rs",
+              "crates/agent/loop/src/agent_loop/review_outcomes.rs",
+              "crates/agent/loop/src/agent_loop/work.rs",
+              "crates/agent/loop/src/agent_loop/root_close.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Resident state",
+              "requirement": "US-5: a Session whose history is dropped still shows its state and its prompts",
+              "consumers": ["The loop's idle passes", "Attach", "The turns reply"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Existing config, MCP, review and close tests pass unchanged",
+              "A config change reaches the Clients of an idle root"
+            ],
+            "acceptance": ["An idle loop pass reads no turns", "Only the Live Session and the Feed hold a loop's whole Session while it is idle"]
+          }
+        },
+        {
+          "id": "T23",
+          "name": "Make history loaded, loading or unloaded",
+          "depends_on": ["T12", "T22"],
+          "inputs": [
+            "design.md: Daemon: a loop's history",
+            "A root with no turns has its log deleted",
+            "Drop compares a replay with the Session in debug builds"
+          ],
+          "description": "Hold a loop's history as one enum in its own module, using the Session Cache. Only the loaded state gives a complete Session, so reading unloaded history does not compile. Resident state keeps usage, todos, plan, settings, restorations, continuation, unlogged live state, open approvals, questions and the Plan Review, the log position, request replies and whether the Session has turns. Unload is allowed only when no work runs and last_saved succeeds. The replay check runs at unload as well as at close. A load restores exactly the Session that was dropped, live state included.",
+          "files": {
+            "reuse": ["crates/core/src/session_cache.rs", "crates/agent/session/src/session_store/log.rs"],
+            "create": ["crates/agent/session/src/live_session/history.rs", "crates/agent/session/src/live_session/tests/history.rs"],
+            "modify": [
+              "crates/agent/session/src/live_session.rs",
+              "crates/agent/session/src/live_session/requests.rs",
+              "crates/agent/session/src/live_session/tests.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "History state",
+              "requirement": "US-5: unused history leaves memory and nothing reads it by mistake",
+              "consumers": ["Root loops", "Subagent loops parked on the user"]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "Unload then load gives the same Session, including live state and request replies",
+              "A failed or unflushed write refuses the unload",
+              "Closing an unloaded root does not delete its log",
+              "Open approvals, questions and a Plan Review can be read while unloaded"
+            ],
+            "acceptance": ["live_session.rs does not grow past its size before this task by more than its delegation"]
+          }
+        },
+        {
+          "id": "T24",
+          "name": "Unload after the TTL and reload on access",
+          "depends_on": ["T19", "T23"],
+          "inputs": [
+            "design.md: US-5 and what counts as access",
+            "FeedState.session is a second holder of the history",
+            "T4's replay times"
+          ],
+          "description": "Unload a loop's history after 60 seconds without access. A model call, a running tool, a Session write, a turns request and a message to the agent are access; an attached Client, a config save and an MCP update are not. The next access replays on a blocking thread, and requests that need history wait for that one load in order while cancels and the rest are served. A failed load refuses the waiting requests with the log's error and is tried again on the next access. Delete FeedState.session, so followers start from the loop's reply. Plan handoff and Delegated Messages load history like any other request.",
+          "files": {
+            "reuse": ["crates/agent/session/src/live_session/history.rs"],
+            "create": ["crates/agent/loop/src/agent_loop/tests/idle_history.rs"],
+            "modify": [
+              "crates/agent/loop/src/agent_loop.rs",
+              "crates/agent/loop/src/agent_loop/history.rs",
+              "crates/agent/loop/src/agent_loop/command.rs",
+              "crates/agent/loop/src/agent_loop/prompt_decisions.rs",
+              "crates/agent/loop/src/agent_loop/plan/review.rs",
+              "crates/agent/loop/src/agent_loop/tests.rs",
+              "crates/agent/session/src/live_session/attach.rs",
+              "crates/agent/loop/src/agent_loop/harness.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/agent/loop/src/agent_loop.rs",
+              "gains": "The idle timer, on the select arm T12 added",
+              "why_here": "Only the loop knows that nothing is running; the rules stay in history.rs"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "With a fake clock, a weak reference to a turn is dead after the TTL while a Client stays attached",
+              "The next message sends the model the full history",
+              "An approval, a question and a Plan Review answered after the unload take effect once",
+              "A cancel is answered while a load runs, and two waiting requests are served in order",
+              "A config save leaves idle roots unloaded",
+              "A running tool, an open stream and a failed log write each prevent the unload"
+            ],
+            "acceptance": ["MCP connections and the log lock survive an unload", "agent_loop.rs stays under 1000 lines"]
+          }
+        },
+        {
+          "id": "T25",
+          "name": "Measure Daemon memory and record the decision",
+          "depends_on": ["T24"],
+          "inputs": [
+            "design.md: open question 3",
+            "The Claude process keeps its own text copy until it closes after 5 idle minutes"
+          ],
+          "description": "Add an ignored measurement of the Daemon's memory with a root and Subagents the size of the ticket's: at open, after the TTL, and after the Claude process's idle close. Record in an ADR that a loop may drop its history and reads it back from the log, amending ADR-0011. Update the Agent reference in the miso-development skill and the Documentation Map.",
+          "files": {
+            "reuse": ["crates/daemon/server/src/server/tests/large_sessions_bench.rs"],
+            "create": ["docs/adr/0028-loops-drop-idle-history.md"],
+            "modify": [
+              "crates/daemon/server/src/server/tests/large_sessions_bench.rs",
+              "docs/adr/0011-session-as-persistent-shared-state.md",
+              ".agents/skills/miso-development/references/agent.md",
+              "AGENTS.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": ["The measurement runs with --ignored --nocapture and prints memory at each point"],
+            "acceptance": ["The figures are recorded in the PR", "Memory after the TTL is measurably lower than at open; if not, the remaining holder is found before the PR is done"]
+          }
+        }
+      ]
+    }
+  ]
+}

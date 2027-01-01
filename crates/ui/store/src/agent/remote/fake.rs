@@ -2,10 +2,14 @@
 
 use super::{DaemonConnection, Reconnected, Unwritten};
 use miso_client::Inbound;
-use miso_client::{ClientMessage, OpenParams, Snapshot};
+use miso_client::{
+    ChildSnapshot, ClientCall, ClientMessage, OpenParams, RpcError, ServerError, ServerMessage,
+    ServerResult, Snapshot,
+};
 use std::collections::VecDeque;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use uuid::Uuid;
 
 #[derive(Default)]
 struct Wire {
@@ -15,6 +19,11 @@ struct Wire {
     /// What the next reconnects answer, and the opens they were asked for.
     reconnecting: VecDeque<Reconnected>,
     reopened: Vec<OpenParams>,
+    /// Each Subagent this fake Daemon holds, by id: a `subagent` call for one is answered at
+    /// once, so a store that asks for the Subagents an attach listed never waits.
+    subagents: std::collections::HashMap<Uuid, ChildSnapshot>,
+    /// Whether `subagent` calls are left unanswered.
+    withholding: bool,
     /// What the next wakes answer, and the opens they were asked for.
     waking: VecDeque<Reconnected>,
     woken: Vec<OpenParams>,
@@ -22,6 +31,8 @@ struct Wire {
     refusing: bool,
     /// How many more writes go out before every one is refused locally.
     refuse_after: Option<usize>,
+    /// How many more writes go out before the connection drops.
+    drop_after: Option<usize>,
 }
 
 /// A handle the test keeps while the store owns a clone.
@@ -43,7 +54,8 @@ impl FakeConnection {
         self.wire().sent.clone()
     }
 
-    /// Makes the next reconnect answer `answer`, on a Daemon of no particular build.
+    /// Makes the next reconnect answer `answer`: the root, which lists its Subagents, on a Daemon
+    /// of no particular build.
     pub fn reconnects_with(&self, answer: Result<Snapshot, String>) {
         self.reconnects_with_version(answer, semver::Version::new(0, 0, 0));
     }
@@ -75,6 +87,16 @@ impl FakeConnection {
     /// The connection has dropped: every send fails.
     pub fn stop(&self) {
         self.wire().stopped = true;
+    }
+
+    /// Has this fake Daemon answer a `subagent` call for `child` with its Session.
+    pub fn holding_subagent(&self, child: ChildSnapshot) {
+        self.wire().subagents.insert(child.session_id, child);
+    }
+
+    /// Leaves every later `subagent` call unanswered, as while its answer is on the way.
+    pub fn withholding_subagents(&self) {
+        self.wire().withholding = true;
     }
 
     /// Makes the next wake answer `answer`, on a Daemon of no particular build.
@@ -114,6 +136,11 @@ impl FakeConnection {
         self.wire().refuse_after = Some(writes);
     }
 
+    /// The next `writes` go out, and then the connection has dropped.
+    pub fn drops_writes_after(&self, writes: usize) {
+        self.wire().drop_after = Some(writes);
+    }
+
     /// Writes go out again after a refusal.
     pub fn allows_writes(&self) {
         self.wire().refuse_after = None;
@@ -124,6 +151,14 @@ impl FakeConnection {
 impl DaemonConnection for FakeConnection {
     fn send(&self, message: &ClientMessage) -> Result<(), Unwritten> {
         let mut wire = self.wire();
+        match wire.drop_after.as_mut() {
+            Some(0) => {
+                wire.drop_after = None;
+                wire.stopped = true;
+            }
+            Some(remaining) => *remaining -= 1,
+            None => {}
+        }
         if wire.stopped {
             return Err(Unwritten::Dropped);
         }
@@ -142,6 +177,23 @@ impl DaemonConnection for FakeConnection {
             None => {}
         }
         wire.sent.push(message.clone());
+        // A `subagent` call is answered at once, from what this fake Daemon holds.
+        if let ClientCall::Subagent(params) = &message.call
+            && !wire.withholding
+        {
+            let answer = match wire.subagents.get(&params.subagent_id).cloned() {
+                Some(child) => {
+                    ServerMessage::ok(message.id, ServerResult::Subagent(Box::new(child)))
+                }
+                None => ServerMessage::error(
+                    Some(message.id),
+                    RpcError::Server(ServerError::NotFound {
+                        message: "no such Subagent".into(),
+                    }),
+                ),
+            };
+            wire.arriving.push_back(Inbound::Message(answer));
+        }
         Ok(())
     }
 
