@@ -170,12 +170,12 @@ impl PickerState {
 }
 
 /// How well `query` (lowercase) names `item`: 0 exact, 1 prefix, 2 anything else. The name is the
-/// value or the label without its leading `/`.
+/// value or the label.
 fn name_rank(item: &PickerItem, query: &str) -> u8 {
     [item.value.as_str(), item.label.as_str()]
         .into_iter()
         .map(|name| {
-            let name = name.trim().trim_start_matches('/').to_ascii_lowercase();
+            let name = name.trim().to_ascii_lowercase();
             if name == query {
                 0
             } else if name.starts_with(query) {

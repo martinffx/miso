@@ -756,7 +756,8 @@ impl AppComponent<UiMsg, NoUserEvent> for Composer {
             self.clear_pending();
             // The Command Picker reads its query from one typed token and a Modal hides the
             // Composer, so a paste there would be misread or land unseen. The File Reference
-            // picker reads whatever was typed after its `@`, so a paste is its query.
+            // picker reads whatever was typed after its `@`, so a paste is its query, or closes it
+            // over a previewed row.
             if modal || self.composer_picker() == Some(PickerKind::Commands) {
                 return None;
             }

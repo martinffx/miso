@@ -4,31 +4,17 @@
 use super::commands::types;
 use super::ranking::{offered, with_skills};
 use super::*;
-use crate::PickStores;
 use chrono::DateTime;
-use miso_core::frecency::Frecency;
-use std::path::Path;
-
-fn command_picks(dir: &Path) -> Frecency {
-    Frecency::at(dir.join("command-picks.json"))
-}
 
 fn score(dir: &Path, name: &str) -> f64 {
-    command_picks(dir).scores(DateTime::UNIX_EPOCH).of(name)
+    let scores = picks_in(dir).commands.scores(DateTime::UNIX_EPOCH);
+    scores.of(name)
 }
 
 /// The fixture's Picker, remembering its Picks in `dir`.
 fn remembering(dir: &Path) -> Fixture {
     let mut fixture = fixture();
-    let skills = fixture.picker.skills.clone();
-    let startup = StartupSelectionMetadata {
-        picks: Some(PickStores {
-            commands: command_picks(dir),
-            files: Frecency::at(dir.join("file-picks.json")),
-        }),
-        ..StartupSelectionMetadata::default()
-    };
-    fixture.picker.reload(skills, startup, Arc::default());
+    fixture.reloads_with_picks_in(dir);
     fixture
 }
 
@@ -111,12 +97,12 @@ fn a_space_over_another_previewed_built_in_edits_the_query() {
 }
 
 #[test]
-fn a_space_typed_after_an_exact_name_records_the_row_of_that_name() {
-    for (typed, row) in [
-        ("review ", "review"),
-        ("skill:review ", "review"),
-        ("skill:help ", "skill:help"),
-        ("plan ", "plan"),
+fn a_space_typed_after_an_exact_name_shows_its_hint_and_records_its_row() {
+    for (typed, row, hint) in [
+        ("review ", "review", "<path>"),
+        ("skill:review ", "review", "<path>"),
+        ("skill:help ", "skill:help", ""),
+        ("plan ", "plan", ""),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut fixture = remembering(dir.path());
@@ -125,6 +111,7 @@ fn a_space_typed_after_an_exact_name_records_the_row_of_that_name() {
         types(&mut fixture, typed);
 
         assert!(!fixture.is_open(), "{typed}");
+        assert_eq!(fixture.composer.borrow().argument_hint(), hint, "{typed}");
         assert!(score(dir.path(), row) > 0.0, "{typed}");
     }
 }

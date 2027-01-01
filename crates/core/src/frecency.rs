@@ -1,7 +1,7 @@
 //! What was picked in a Composer Picker, how often and how recently, kept in the state directory
 //! so it outlives a run and is shared by every Miso process. The scoring is zoxide's.
 
-use crate::fs_private::{read_private_file, replace_private_file, state_dir_from};
+use crate::fs_private::{read_private_file, replace_private_file, state_dir};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -19,7 +19,7 @@ const WEEK: i64 = 7 * DAY;
 /// The Picks stored at one path. Nothing is held in memory, so each read sees what other
 /// processes recorded.
 #[derive(Debug, Clone)]
-pub struct Frecency {
+pub struct Picks {
     path: PathBuf,
 }
 
@@ -43,23 +43,14 @@ struct Stored {
     last_used: i64,
 }
 
-struct Tally {
-    score: f64,
-    last_used: i64,
-}
-
-impl Frecency {
+impl Picks {
     pub fn at(path: PathBuf) -> Self {
         Self { path }
     }
 
     /// `file_name` in the state directory.
     pub fn in_state_dir(file_name: &str) -> Self {
-        let dir = state_dir_from(
-            std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
-            std::env::var_os("HOME").map(PathBuf::from),
-        );
-        Self::at(dir.join(file_name))
+        Self::at(state_dir().join(file_name))
     }
 
     /// Each score multiplied by a factor for its age. A missing or invalid file has none.
@@ -68,15 +59,15 @@ impl Frecency {
         Scores(
             self.load()
                 .into_iter()
-                .map(|(name, tally)| {
+                .map(|(name, pick)| {
                     // A last use in the future has a negative age, so it counts as now.
-                    let factor = match now.saturating_sub(tally.last_used) {
+                    let factor = match now.saturating_sub(pick.last_used) {
                         age if age < HOUR => 4.0,
                         age if age < DAY => 2.0,
                         age if age < WEEK => 0.5,
                         _ => 0.25,
                     };
-                    (name, tally.score * factor)
+                    (name, pick.score * factor)
                 })
                 .collect(),
         )
@@ -84,30 +75,24 @@ impl Frecency {
 
     /// Adds a Pick of `name`. A failed write is logged.
     pub fn record(&self, name: &str, now: DateTime<Utc>) {
-        let mut tallies = self.load();
-        let total: f64 = tallies.values().map(|tally| tally.score).sum();
+        let mut picks = self.load();
+        let total: f64 = picks.values().map(|pick| pick.score).sum();
         if total + 1.0 > MAX_TOTAL {
             let scale = SCALED_TOTAL / total;
-            tallies.retain(|_, tally| {
-                tally.score *= scale;
-                tally.score >= 1.0
+            picks.retain(|_, pick| {
+                pick.score *= scale;
+                pick.score >= 1.0
             });
         }
-        let tally = tallies.entry(name.to_owned()).or_insert(Tally {
+        let pick = picks.entry(name.to_owned()).or_insert_with(|| Stored {
+            name: name.to_owned(),
             score: 0.0,
             last_used: 0,
         });
-        tally.score += 1.0;
-        tally.last_used = now.timestamp();
+        pick.score += 1.0;
+        pick.last_used = now.timestamp();
 
-        let stored: Vec<Stored> = tallies
-            .into_iter()
-            .map(|(name, tally)| Stored {
-                name,
-                score: tally.score,
-                last_used: tally.last_used,
-            })
-            .collect();
+        let stored: Vec<Stored> = picks.into_values().collect();
         let written = serde_json::to_vec(&stored)
             .map_err(std::io::Error::from)
             .and_then(|bytes| replace_private_file(&self.path, &bytes));
@@ -118,7 +103,7 @@ impl Frecency {
 
     /// The file by name. A score that is not positive is dropped and one over the cap is held to
     /// it, so a hand-edited file cannot overflow the total; a repeated name keeps its last entry.
-    fn load(&self) -> HashMap<String, Tally> {
+    fn load(&self) -> HashMap<String, Stored> {
         let stored: Vec<Stored> = read_private_file(&self.path)
             .ok()
             .and_then(|contents| serde_json::from_str(&contents).ok())
@@ -126,12 +111,9 @@ impl Frecency {
         stored
             .into_iter()
             .filter(|pick| pick.score > 0.0)
-            .map(|pick| {
-                let tally = Tally {
-                    score: pick.score.min(MAX_TOTAL),
-                    last_used: pick.last_used,
-                };
-                (pick.name, tally)
+            .map(|mut pick| {
+                pick.score = pick.score.min(MAX_TOTAL);
+                (pick.name.clone(), pick)
             })
             .collect()
     }
@@ -153,18 +135,18 @@ mod tests {
         at(NOW)
     }
 
-    fn store() -> (tempfile::TempDir, Frecency) {
+    fn store() -> (tempfile::TempDir, Picks) {
         let dir = tempfile::tempdir().unwrap();
-        let store = Frecency::at(dir.path().join("state").join("command-picks.json"));
+        let store = Picks::at(dir.path().join("state").join("command-picks.json"));
         (dir, store)
     }
 
-    fn write(store: &Frecency, contents: &str) {
+    fn write(store: &Picks, contents: &str) {
         std::fs::create_dir_all(store.path.parent().unwrap()).unwrap();
         std::fs::write(&store.path, contents).unwrap();
     }
 
-    fn write_picks(store: &Frecency, picks: &[(&str, f64)]) {
+    fn write_picks(store: &Picks, picks: &[(&str, f64)]) {
         let picks: Vec<Value> = picks
             .iter()
             .map(|(name, score)| json!({"name": name, "score": score, "last_used": NOW}))
@@ -173,7 +155,7 @@ mod tests {
     }
 
     /// The stored scores by name, sorted.
-    fn stored(store: &Frecency) -> Vec<(String, f64)> {
+    fn stored(store: &Picks) -> Vec<(String, f64)> {
         let contents = std::fs::read_to_string(&store.path).unwrap();
         let mut picks: Vec<(String, f64)> = serde_json::from_str::<Vec<Stored>>(&contents)
             .unwrap()
@@ -333,7 +315,7 @@ mod tests {
     #[test]
     fn two_handles_on_one_path_see_each_others_picks() {
         let (_dir, store) = store();
-        let other = Frecency::at(store.path.clone());
+        let other = Picks::at(store.path.clone());
         store.record("a", now());
         other.record("a", now());
         other.record("b", now());
@@ -346,7 +328,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("file");
         std::fs::write(&file, "").unwrap();
-        let store = Frecency::at(file.join("command-picks.json"));
+        let store = Picks::at(file.join("command-picks.json"));
         store.record("a", now());
         assert_eq!(store.scores(now()).of("a"), 0.0);
     }

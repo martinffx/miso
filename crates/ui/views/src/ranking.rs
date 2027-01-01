@@ -122,14 +122,8 @@ fn byte_ranges(name: &str, mut positions: Vec<u32>) -> Vec<Range<usize>> {
     };
     let mut ranges: Vec<Range<usize>> = Vec::new();
     for at in positions.into_iter().map(|at| at as usize) {
-        let cluster = if clusters.is_empty() {
-            Some(at..at + 1)
-        } else {
-            clusters.get(at).cloned()
-        };
-        let Some(range) = cluster else {
-            continue;
-        };
+        // An ASCII name has no clusters: each letter is a byte.
+        let range = clusters.get(at).cloned().unwrap_or(at..at + 1);
         match ranges.last_mut() {
             Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
             _ => ranges.push(range),

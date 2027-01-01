@@ -160,12 +160,13 @@ impl FilePicker {
     }
 
     /// Writes `with` over what the Picker owns, the cursor after its first `cursor` characters,
-    /// which are the token from now on. The caller sets `shown` to match.
-    fn write(&mut self, composer: &mut ComposerStore, with: &str, cursor: usize) {
+    /// which are the token from now on and hold `shown`.
+    fn write(&mut self, composer: &mut ComposerStore, with: &str, cursor: usize, shown: Shown) {
         let text = splice(&self.synced, self.owned(), with);
         composer.edit(&text, self.at + cursor);
         self.synced = composer.draft().clone();
         self.end = self.at + cursor;
+        self.shown = shown;
     }
 
     /// Shows the highlighted row in the draft, unless that would pass the input limit.
@@ -184,13 +185,12 @@ impl FilePicker {
         if !self.fits(&with) {
             return;
         }
-        let typed = self.typed();
-        self.write(composer, &with, reference.chars().count());
-        self.shown = Shown::Row {
+        let shown = Shown::Row {
             row,
-            typed,
+            typed: self.typed(),
             gap: !gap.is_empty(),
         };
+        self.write(composer, &with, reference.chars().count(), shown);
     }
 
     /// Writes `typed` as the token, the cursor after it, and ranks for it.
@@ -200,8 +200,7 @@ impl FilePicker {
         typed: &str,
         catalog: Option<&AgentCatalog>,
     ) {
-        self.write(composer, typed, typed.chars().count());
-        self.shown = Shown::Query;
+        self.write(composer, typed, typed.chars().count(), Shown::Query);
         self.rebuild(&query_of(typed), catalog);
     }
 
@@ -209,20 +208,19 @@ impl FilePicker {
     pub(super) fn restore(&mut self, composer: &mut ComposerStore) {
         if matches!(self.shown, Shown::Row { .. }) && **composer.draft() == *self.synced {
             let typed = self.typed();
-            self.write(composer, &typed, typed.chars().count());
-            self.shown = Shown::Query;
+            self.write(composer, &typed, typed.chars().count(), Shown::Query);
         }
     }
 
     /// Writes a reference to `path` and a space over the token, and says whether it did: an
-    /// insert that would pass the input limit shows no limit line, and the draft stays.
+    /// insert that would pass the input limit shows no limit line, and leaves what was typed.
     pub(super) fn insert(&mut self, composer: &mut ComposerStore, path: &str) -> bool {
         let with = format!("{} ", reference_token(path));
         if !self.fits(&with) {
+            self.restore(composer);
             return false;
         }
-        self.write(composer, &with, with.chars().count());
-        self.shown = Shown::Query;
+        self.write(composer, &with, with.chars().count(), Shown::Query);
         true
     }
 
@@ -260,8 +258,7 @@ impl FilePicker {
         }
         if typed.is_empty() {
             // The `@` itself was deleted.
-            self.write(composer, "", 0);
-            self.shown = Shown::Query;
+            self.write(composer, "", 0, Shown::Query);
             return Edited::Closes(None);
         }
         self.show_query(composer, &typed, catalog);
@@ -304,7 +301,7 @@ impl FilePicker {
         }
     }
 
-    /// Accepts the previewed row as a space does, which leaves the draft as Enter would.
+    /// Accepts the previewed row as a space does.
     fn accept_previewed(&mut self, composer: &mut ComposerStore) -> Edited {
         let row = self.previewed();
         let token = self.token();
@@ -313,8 +310,7 @@ impl FilePicker {
         let next = self.synced.chars().nth(self.owned().end);
         let spaced = next.is_some_and(|ch| ch.is_whitespace() && !matches!(ch, '\n' | '\r'));
         let with = if spaced { token } else { format!("{token} ") };
-        self.write(composer, &with, cursor);
-        self.shown = Shown::Query;
+        self.write(composer, &with, cursor, Shown::Query);
         Edited::Closes(row)
     }
 
