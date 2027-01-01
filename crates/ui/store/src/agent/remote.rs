@@ -58,11 +58,33 @@ pub use connection::{
     ConnectionState, DAEMON_STOPPED, DAEMON_STOPPED_REFUSAL, DAEMON_STOPPED_TAKING, SUBAGENT_GONE,
 };
 
+/// Why a write to the Daemon did not go out.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unwritten {
+    /// The Daemon cannot be reached: the connection is stopped or lost.
+    Unreachable,
+    /// Nothing was written and the connection is still up — the message is over the line limit,
+    /// say — so no reply can come.
+    Refused(String),
+    /// The connection dropped while writing: its drop is on the way, and settles the request.
+    Dropped,
+}
+
+/// Why a request was not written to the Daemon, and so will never be answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unanswered {
+    /// The Daemon cannot be reached: the connection is stopped or lost.
+    Unreachable,
+    /// Nothing was written and the connection is still up: no reply can come. Says why.
+    Refused(String),
+}
+
 /// What the store needs of the Client: write a call, take what has arrived, and connect again
 /// once. Replaced in tests by a fake source of `Inbound` and a sink of what was sent.
 pub trait DaemonConnection: Send {
-    /// Sends `message`; fails once the connection has dropped.
-    fn send(&self, message: &ClientMessage) -> io::Result<()>;
+    /// Writes `message`, or says why it did not go out: a message refused before it reached the
+    /// connection is not written at all, while a dropped connection is on its way.
+    fn send(&self, message: &ClientMessage) -> Result<(), Unwritten>;
     /// What arrived since the last call, without waiting.
     fn drain(&self) -> Vec<Inbound>;
     /// Connects as on startup (starting a Daemon if none is listening), opens `open` and attaches,
@@ -146,12 +168,9 @@ pub(super) struct Remote {
     /// Where the connection to the Daemon stands.
     connection: ConnectionState,
     /// Why the store refused what the user last asked for, or why a wake or a woken write failed:
-    /// the Activity Row shows it where the Daemon's errors show. Cleared when a Daemon is reached
-    /// or something goes out.
+    /// the Activity Row shows it where the Daemon's errors show, and nothing else reads it. Cleared
+    /// when a Daemon is reached or a request goes out.
     refusal: Option<std::sync::Arc<str>>,
-    /// A wake opened this connection for one submission, whose write has not landed yet. A write
-    /// that lands spends it; a write that fails returns the store to `Stopped`.
-    woken: bool,
     /// A UI notice received from the Daemon, waiting for the next frame to take it.
     notice: Option<TurnSummary>,
     /// A `/reload` sent and awaiting its answer, with the Client config to apply on success.
@@ -190,7 +209,6 @@ impl Remote {
             submissions: HashSet::new(),
             connection: ConnectionState::Connected,
             refusal: None,
-            woken: false,
             notice: None,
             reloading: None,
             reloaded: None,
@@ -225,16 +243,19 @@ impl Remote {
 
     /// Sends `action` as a protocol request and keeps its reply sender until the answer comes.
     /// Nothing goes out once the Agent is lost, nor while the Daemon is stopped: a submission
-    /// wakes it first (`wake_for_submission`).
+    /// wakes it first (`wake_for_submission`). Returns `None` when the request will never be
+    /// answered — nothing was written, or the Daemon cannot be reached — so no reply and no
+    /// submission is left outstanding. A connection that merely dropped keeps its sender: the
+    /// drop is drained next and its reconnect fails the request like any other unanswered one.
     pub(super) fn send(
         &mut self,
         request_id: RequestId,
         session_id: Uuid,
         reply: ReplySender,
         action: Action,
-    ) -> bool {
+    ) -> Option<Unanswered> {
         if !self.connection.reaches_daemon() {
-            return false;
+            return Some(Unanswered::Unreachable);
         }
         if let Action::SubmitComposer { submission_id, .. }
         | Action::SubmitPiped { submission_id, .. }
@@ -246,22 +267,19 @@ impl Remote {
             self.yolo_asked = Some(request_id);
         }
         let call = ClientCall::Request(RequestParams { session_id, action });
-        if self.send_call(request_id, call) {
-            // A connection a wake just opened is the one the store uses from here on.
-            self.woken = false;
-            self.replies.insert(request_id, reply);
-            return true;
+        match self.write(request_id, call) {
+            Ok(()) => {
+                self.refusal = None;
+                self.replies.insert(request_id, reply);
+                None
+            }
+            Err(Unwritten::Unreachable) => Some(Unanswered::Unreachable),
+            Err(Unwritten::Refused(reason)) => Some(Unanswered::Refused(reason)),
+            Err(Unwritten::Dropped) => {
+                self.replies.insert(request_id, reply);
+                None
+            }
         }
-        if self.woken {
-            // The Daemon a submission just woke went away before taking it: the store is stopped
-            // again, so the same message can be sent once more, and nothing awaits it.
-            self.wake_write_failed();
-            return false;
-        }
-        // A write that fails keeps its sender: the drop is drained next and its reconnect fails
-        // this request like any other unanswered one.
-        self.replies.insert(request_id, reply);
-        true
     }
 
     /// Asks the Daemon for the files of the root, in place of any search before it. The Daemon
@@ -271,7 +289,7 @@ impl Remote {
         let call = ClientCall::Files(FilesParams {
             session_id: self.root,
         });
-        self.files = if self.send_call(id, call) {
+        self.files = if self.write(id, call).is_ok() {
             Files::Asked(id)
         } else {
             Files::Found(Vec::new())
@@ -296,7 +314,7 @@ impl Remote {
         let call = ClientCall::Git(GitParams {
             session_id: self.root,
         });
-        self.git = if self.send_call(id, call) {
+        self.git = if self.write(id, call).is_ok() {
             Git::Asked(id)
         } else {
             Git::Answered(None)
@@ -362,7 +380,7 @@ impl Remote {
         let call = ClientCall::Reload(ReloadParams {
             session_id: self.root,
         });
-        if self.send_call(id, call) {
+        if self.write(id, call).is_ok() {
             self.reloading = Some((id, config, model_names));
             true
         } else {
@@ -381,16 +399,6 @@ impl Remote {
     /// Takes the Sandbox a Snapshot told of since the last call.
     pub(super) fn take_sandbox(&mut self) -> Option<SandboxStatus> {
         self.sandbox.take()
-    }
-
-    /// Writes one call to the Daemon. Nothing is written while it cannot be reached: a probe, a
-    /// search or a shutdown asked for on a stopped or lost connection fails at once instead of
-    /// sitting on a dead one.
-    fn send_call(&self, id: RequestId, call: ClientCall) -> bool {
-        if !self.connection.reaches_daemon() {
-            return false;
-        }
-        self.daemon.send(&ClientMessage { id, call }).is_ok()
     }
 
     /// Folds everything that arrived into the copy and republishes it. A stop or a lost
@@ -597,7 +605,7 @@ impl Remote {
             start: OpenStart::Resume { id: self.root },
             ..self.open.clone()
         };
-        self.recovery = if self.send_call(id, ClientCall::Open(open)) {
+        self.recovery = if self.write(id, ClientCall::Open(open)).is_ok() {
             Recovery::Opening(id)
         } else {
             // The connection dropped: the reconnect that follows brings a Snapshot.
@@ -611,7 +619,7 @@ impl Remote {
             plan_reviews: true,
             session_id: self.root,
         });
-        self.recovery = if self.send_call(id, attach) {
+        self.recovery = if self.write(id, attach).is_ok() {
             Recovery::Attaching(id)
         } else {
             Recovery::Following

@@ -1,6 +1,6 @@
 //! A fake Daemon connection: a queue of what "arrives" and a record of what was sent.
 
-use super::DaemonConnection;
+use super::{DaemonConnection, Unwritten};
 use miso_client::Inbound;
 use miso_client::{ClientMessage, OpenParams, Snapshot};
 use std::collections::VecDeque;
@@ -18,6 +18,10 @@ struct Wire {
     /// What the next wakes answer, and the opens they were asked for.
     waking: VecDeque<Result<Snapshot, String>>,
     woken: Vec<OpenParams>,
+    /// Every write is refused locally, as one over the line limit is.
+    refusing: bool,
+    /// How many more writes go out before every one is refused locally.
+    refuse_after: Option<usize>,
 }
 
 /// A handle the test keeps while the store owns a clone.
@@ -76,13 +80,45 @@ impl FakeConnection {
     pub fn woken(&self) -> Vec<OpenParams> {
         self.wire().woken.clone()
     }
+
+    /// Every write is refused locally, as one over the line limit is: the socket stays up, so
+    /// neither a drop nor a reconnect settles what was refused.
+    pub fn refuses_writes(&self) {
+        self.wire().refusing = true;
+    }
+
+    /// The next `writes` go out, and every one after them is refused locally. Lets a test let the
+    /// request a wake opens respond and then refuse the one that matters.
+    pub fn refuses_writes_after(&self, writes: usize) {
+        self.wire().refuse_after = Some(writes);
+    }
+
+    /// Writes go out again after a refusal.
+    pub fn allows_writes(&self) {
+        self.wire().refuse_after = None;
+        self.wire().refusing = false;
+    }
 }
 
 impl DaemonConnection for FakeConnection {
-    fn send(&self, message: &ClientMessage) -> io::Result<()> {
+    fn send(&self, message: &ClientMessage) -> Result<(), Unwritten> {
         let mut wire = self.wire();
         if wire.stopped {
-            return Err(io::ErrorKind::NotConnected.into());
+            return Err(Unwritten::Dropped);
+        }
+        if wire.refusing {
+            return Err(Unwritten::Refused(
+                "the message is over the line limit".into(),
+            ));
+        }
+        match wire.refuse_after.as_mut() {
+            Some(remaining) if *remaining == 0 => {
+                return Err(Unwritten::Refused(
+                    "the message is over the line limit".into(),
+                ));
+            }
+            Some(remaining) => *remaining -= 1,
+            None => {}
         }
         wire.sent.push(message.clone());
         Ok(())

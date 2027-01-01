@@ -32,7 +32,7 @@ use miso_session::StartupSessionMode;
 use miso_ui::exit_summary::{self, ResumableSession};
 use miso_ui::{CrashReports, LoadWarning};
 use miso_ui_store::AgentStore;
-use miso_ui_store::agent::remote::DaemonConnection;
+use miso_ui_store::agent::remote::{DaemonConnection, Unwritten};
 use ratatui::text::Line;
 
 /// What the daemon-build startup is given.
@@ -302,8 +302,17 @@ impl Link {
 }
 
 impl DaemonConnection for Link {
-    fn send(&self, message: &ClientMessage) -> io::Result<()> {
-        self.client().send(message)
+    /// Writes `message`, saying why it did not go out. A message the Client refuses before writing
+    /// it — over the line limit, say — is `Refused`: the connection is still up, so no answer can
+    /// come. Anything else is a broken connection, whose drop is on its way.
+    fn send(&self, message: &ClientMessage) -> Result<(), Unwritten> {
+        match self.client().send(message) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+                Err(Unwritten::Refused(error.to_string()))
+            }
+            Err(_) => Err(Unwritten::Dropped),
+        }
     }
 
     fn drain(&self) -> Vec<Inbound> {

@@ -5,9 +5,7 @@ use crate::activity::activity_props;
 use miso_core::command::registry::{RecognizedSlash, SlashCommandId, recognize};
 use miso_core::prompt::PLAN_MODE_ID;
 use miso_ui_components::Activity;
-use miso_ui_store::agent::{
-    SubmissionSource, agent_gone, auto_approval, composer_free, stopped, yolo,
-};
+use miso_ui_store::agent::{SubmissionSource, agent_gone, auto_approval, composer_free, yolo};
 use miso_ui_store::composer::DraftKind;
 use miso_ui_store::turn::{SessionTurnMemo, TurnAction, TurnSummary, write_notice, write_turn};
 use miso_ui_store::ui::{ConfigTab, PickerRequest, UiAction, UsageTab, permissions_open};
@@ -176,12 +174,12 @@ pub fn send_submission(
     let is_quit = miso_core::command::registry::is_quit(&text);
     // The settings `/model` and `/config` change are the Daemon's: a stopped Daemon takes none of
     // them, and only a submission wakes it. The draft stays, so the command is there to run again.
-    if is_daemon_setting(&text) && stopped(&agent.borrow()).is_some() {
+    if is_daemon_setting(&text) && agent.borrow().is_stopped() {
         agent.borrow_mut().refuse_while_stopped();
         return false;
     }
     // `/quit` needs no Daemon, so it does not wake a stopped one.
-    let unreachable = agent_gone(agent.borrow().state()) || stopped(&agent.borrow()).is_some();
+    let unreachable = agent_gone(agent.borrow().state()) || agent.borrow().is_stopped();
     let sent = !(unreachable && is_quit) && {
         let mut agent = agent.borrow_mut();
         match task {
@@ -216,7 +214,7 @@ fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuil
     // `/exit` quits locally whatever the Daemon is doing, and opens nothing.
     if matches!(local, LocalBuiltin::Exit) {
         // A stopped Daemon has nothing to stop: quitting asks no one, and starts no Daemon.
-        if stopped(&agent.borrow()).is_none() {
+        if !agent.borrow().is_stopped() {
             let _ = agent.borrow_mut().restart();
         }
         ui.borrow_mut().dispatch(UiAction::Quit(true));
@@ -233,7 +231,7 @@ fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuil
             | LocalBuiltin::Yolo
             | LocalBuiltin::Auto
     );
-    if needs_the_daemon && stopped(&agent.borrow()).is_some() {
+    if needs_the_daemon && agent.borrow().is_stopped() {
         // No optimistic success: the refusal shows and the draft stays.
         agent.borrow_mut().refuse_while_stopped();
         return false;

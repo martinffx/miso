@@ -317,7 +317,9 @@ pub(super) fn shown_prompt(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) -> 
 
 /// The Trust Prompt step: once the published config shows the answer awaited, closes the prompt
 /// and starts the fresh Session, so the new root reads the decision. Gated on its own state, since
-/// the save publishes with no other change; idempotent, because closing clears the wait.
+/// the save publishes with no other change; idempotent, because closing clears the wait. The
+/// `/clear` is an effect, not a submission the user made: a stopped Daemon takes none of it and
+/// is never woken for it.
 pub(super) fn trust_answered(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
     let Some((key, trust)) = ui.borrow().select(trust_awaited) else {
         return;
@@ -337,7 +339,7 @@ pub(super) fn trust_answered(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
         ui.borrow_mut().dispatch(UiAction::CloseProjectServers);
         agent
             .borrow_mut()
-            .submit("/clear".to_owned(), SubmissionSource::Picker);
+            .submit_effect("/clear".to_owned(), SubmissionSource::Picker);
     }
 }
 

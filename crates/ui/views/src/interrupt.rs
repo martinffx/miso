@@ -4,8 +4,7 @@ use crate::prompt::Clock;
 use miso_core::protocol::Decision;
 use miso_core::types::ItemId;
 use miso_ui_store::agent::{
-    ItemState, Owner, PromptHead, agent_error, agent_gone, awaiting, prompt_head, stopped,
-    waiting_kind,
+    ItemState, Owner, PromptHead, agent_error, agent_gone, awaiting, prompt_head, waiting_kind,
 };
 use miso_ui_store::composer::DraftKind;
 use miso_ui_store::screen;
@@ -145,7 +144,7 @@ pub(crate) fn interrupt_action(
     }
     // A stopped Daemon runs nothing: the work left on the Session is stale, so neither key tries
     // to cancel it. Ctrl-C clears the draft or reaches the Exit Confirmation; Esc does nothing.
-    let halted = stopped(agent).is_some();
+    let halted = agent.is_stopped();
     if let Some(viewed) = ui.select(|state| screen::current(agent, state).viewed()) {
         return match press.source {
             // A Subagent of a stopped Daemon cannot be stopped: nothing of it runs.
