@@ -10,6 +10,8 @@ use miso_client::{ClientCall, OpenParams, OpenStart, ServerResult};
 use miso_core::project::ClientEnv;
 use uuid::Uuid;
 
+mod stop;
+
 /// The Idle Grace the Daemon used to exit after, long since gone: a Daemon alive that long after
 /// its last Client left is one nothing ends but a `shutdown`, a signal or a crash.
 const FORMER_IDLE_GRACE: Duration = Duration::from_secs(5 * 60);

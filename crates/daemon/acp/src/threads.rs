@@ -2,6 +2,7 @@
 //! own. The task that runs a thread is `Owner`, in the parent module.
 
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread;
@@ -21,12 +22,13 @@ use super::convert::{self, Models, Offer, Toggles};
 use super::error::invalid_params;
 use super::sent::Sent;
 use super::thread::{
-    Children, Editor, Forms, Link, Owner, Reach, Settled, Subagents, Thread, Workspace, settle,
+    Children, Editor, Forms, Link, Owner, Reach, STOPPED_HINT, Settled, Stopped, Subagents, Thread,
+    Workspace, settle,
 };
 use miso_client::Replicas;
 use miso_client::{ConnectError, Seated};
+use miso_client::{Launcher, Standing, Target};
 use miso_client::{MAX_TITLE_CHARS, OpenParams, OpenStart, SessionEntry};
-use miso_client::{Standing, Target};
 use miso_core::config::home_of;
 use miso_core::project::ClientEnv;
 
@@ -42,6 +44,8 @@ pub(super) struct Threads {
     env: Arc<ClientEnv>,
     /// The profiles and models the editor can pick from.
     models: Models,
+    /// What the threads last heard of the Daemon: that it is stopping.
+    stopped: Stopped,
 }
 
 /// What the editor shows: forms, on/off options and child threads.
@@ -60,6 +64,7 @@ impl Threads {
             support: Arc::default(),
             env: Arc::new(ClientEnv::capture()),
             models: Models::default(),
+            stopped: Stopped::default(),
         }
     }
 
@@ -206,16 +211,29 @@ impl Threads {
 
     /// `session/list`: the stored root Sessions of `cwd`, or of every Project, in the Daemon's
     /// order. The question opens no Session.
+    ///
+    /// Once a thread of this editor connection has heard the Daemon say it is stopping, a list
+    /// asks a Daemon that is already running and starts none: an editor refreshing its list is
+    /// not the user asking for a Daemon. With none running, the answer says the Daemon stopped.
     pub(super) async fn list_sessions(
         self,
         request: ListSessionsRequest,
         responder: Responder<ListSessionsResponse>,
     ) -> Result<(), Error> {
         let cwd = request.cwd;
-        let target = self.target.clone();
+        // Read once: the launcher the target carries and the error a refusal becomes name the
+        // same state.
+        let stopped = self.stopped.held();
+        let target = self.listing_target(stopped);
         let listed = off_thread(move || {
             let cwd = cwd.as_deref().map(folder).transpose()?;
-            miso_client::Client::list_sessions(&target, cwd).map_err(|error| refused(&error))
+            miso_client::Client::list_sessions(&target, cwd).map_err(|error| match error {
+                // Only the launcher `listing_target` gave can fail here, and it refuses.
+                ConnectError::Launch(_) if stopped => {
+                    Error::new(ErrorCode::INTERNAL_ERROR, STOPPED_HINT)
+                }
+                other => refused(&other),
+            })
         })
         .await
         .and_then(|listed| listed);
@@ -224,6 +242,23 @@ impl Threads {
                 entries.into_iter().map(info).collect(),
             )),
             Err(error) => responder.respond_with_error(error),
+        }
+    }
+
+    /// Where a list connects: to the Daemon at the target, and once a thread heard it say it is
+    /// stopping, with a launcher that refuses to start one.
+    fn listing_target(&self, stopped: bool) -> Target {
+        let target = &self.target;
+        let launcher: Arc<dyn Launcher + Send + Sync> = if stopped {
+            Arc::new(NoLaunch)
+        } else {
+            target.launcher.clone()
+        };
+        Target {
+            socket: target.socket.clone(),
+            launcher,
+            patience: target.patience,
+            version: target.version.clone(),
         }
     }
 
@@ -270,10 +305,19 @@ impl Threads {
             }),
             Err(error) => Err(error),
         };
-        let mut owner = match settled
-            .and_then(|settled| seat(cx, settled, &opening, support, self.models.clone()))
-        {
+        let mut owner = match settled.and_then(|settled| {
+            seat(
+                cx,
+                settled,
+                &opening,
+                support,
+                self.models.clone(),
+                self.stopped.clone(),
+            )
+        }) {
             Ok((thread, owner)) => {
+                // A Daemon answered, so it is no longer known to be stopped.
+                self.stopped.ended();
                 let replaced = self.open().insert(owner.session(), thread);
                 if let Some(replaced) = replaced {
                     replaced.replaced();
@@ -291,6 +335,15 @@ impl Threads {
         }
         responder.respond(answer(&owner.id, options))?;
         owner.start()
+    }
+}
+
+/// Starts nothing: a list asks a Daemon that is running and never starts one.
+struct NoLaunch;
+
+impl Launcher for NoLaunch {
+    fn launch(&self) -> io::Result<()> {
+        Err(io::Error::other(STOPPED_HINT))
     }
 }
 
@@ -423,6 +476,7 @@ fn seat(
     opening: &Opening,
     support: Support,
     models: Models,
+    stopped: Stopped,
 ) -> Result<(Thread, Owner), Error> {
     let Settled {
         seated,
@@ -495,7 +549,11 @@ fn seat(
     Owner::new(
         id,
         cx,
-        Link { client, reach },
+        Link {
+            client,
+            reach,
+            stopped,
+        },
         replicas,
         sent.offering(offer),
         workspace,

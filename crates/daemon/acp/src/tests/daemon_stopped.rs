@@ -2,9 +2,14 @@
 //! sends its next prompt. What it was running ends with the reason, and a cancel, a change of an
 //! option or a late answer starts nothing.
 
+use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use agent_client_protocol::v1::schema::{SessionId, StopReason};
+use agent_client_protocol::v1::schema::{
+    SessionConfigKind, SessionConfigSelectOptions, SessionId, SessionUpdate, StopReason,
+};
 
 use super::approvals::shell_approval;
 use super::harness::{
@@ -12,7 +17,7 @@ use super::harness::{
 };
 use super::open::{Open, start_reply};
 use crate::threads::Threads;
-use miso_client::{ClientCall, ClientMessage, OpenStart, ServerMessage};
+use miso_client::{ClientCall, ClientMessage, Launcher, OpenStart, ServerMessage};
 use miso_core::protocol::{Action, Outcome, Reply, RequestId};
 use miso_core::types::{Session, UserMessage};
 
@@ -497,4 +502,216 @@ async fn a_connection_that_drops_with_no_notice_is_reconnected_as_before() {
     open.say(" and more");
     open.finish();
     assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
+}
+
+// ---- A list is not the editor asking for a Daemon to be started
+
+/// Counts the times a Client asked it to start a Daemon, and starts none.
+struct Counting(Arc<AtomicUsize>);
+
+impl Launcher for Counting {
+    fn launch(&self) -> io::Result<()> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err(io::Error::other("the scripted daemon is always listening"))
+    }
+}
+
+/// An editor whose Daemon a test can take away, and how often a Daemon was asked for.
+struct Listing {
+    daemon: Option<Daemon>,
+    /// The Daemon's end of the one open thread's connection.
+    conn: Conn,
+    editor: Editor,
+    id: SessionId,
+    launches: Arc<AtomicUsize>,
+}
+
+impl Listing {
+    /// An editor with one thread open on a scripted Daemon.
+    async fn new() -> Self {
+        let daemon = Daemon::start();
+        let mut target = daemon.target();
+        let launches = Arc::new(AtomicUsize::new(0));
+        target.launcher = Arc::new(Counting(launches.clone()));
+        let editor = Editor::connect(&Threads::new(target)).await;
+        let id = editor
+            .new_session(tempfile::tempdir().unwrap().path())
+            .await;
+        let conn = daemon.seated();
+        Self {
+            daemon: Some(daemon),
+            conn,
+            editor,
+            id,
+            launches,
+        }
+    }
+
+    /// The Daemon says it is stopping and exits. A prompt the editor sends meanwhile is left
+    /// unanswered by it, and the notice ends that prompt: its answer says the thread took the
+    /// notice.
+    async fn stopped(&mut self) {
+        let dead = self.editor.prompt(&self.id, "dead");
+        let _ = self.conn.next_prompt();
+        self.conn.send(&ServerMessage::DaemonStopped);
+        let error = dead.answer().await.unwrap_err();
+        assert!(error.message.contains("daemon stopped"), "{error:?}");
+        self.conn.hang_up();
+    }
+
+    /// Throws the Daemon away: nothing listens where a Client would connect any more.
+    fn gone(&mut self) {
+        self.daemon = None;
+    }
+
+    /// How often a Client asked for a Daemon to be started.
+    fn launches(&self) -> usize {
+        self.launches.load(Ordering::SeqCst)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_after_the_notice_asks_a_running_daemon_and_starts_none() {
+    let mut listing = Listing::new().await;
+    listing.stopped().await;
+
+    // The Daemon is still running: the list is answered by it.
+    let listed = listing.editor.list(None).await;
+    assert!(listed.is_ok(), "{listed:?}");
+    assert_eq!(listing.launches(), 0, "the running Daemon was asked");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_after_the_notice_with_no_daemon_answers_that_it_stopped_and_starts_none() {
+    let mut listing = Listing::new().await;
+    listing.stopped().await;
+    listing.gone();
+
+    let listed = listing.editor.list(None).await;
+
+    let error = listed.expect_err("no Daemon is running to list from");
+    assert!(error.message.contains("stopped"), "{error:?}");
+    assert_eq!(listing.launches(), 0, "no Daemon was started");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_before_any_notice_starts_a_daemon_as_before() {
+    let mut listing = Listing::new().await;
+    listing.gone();
+
+    let listed = listing.editor.list(None).await;
+
+    assert!(listed.is_err(), "the scripted launcher starts nothing");
+    assert_eq!(listing.launches(), 1, "the list asked for a Daemon");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wake_lets_a_list_start_a_daemon_again() {
+    let mut listing = Listing::new().await;
+    listing.stopped().await;
+
+    // The editor's next prompt wakes the thread, which connects again.
+    let next = listing.editor.prompt(&listing.id, "again");
+    let mut conn = listing.daemon.as_ref().unwrap().seated();
+    assert_eq!(conn.opened_with.start, OpenStart::New, "no log to reopen");
+    let _ = conn.next_prompt();
+    listing.gone();
+
+    let listed = listing.editor.list(None).await;
+
+    assert!(listed.is_err(), "the scripted launcher starts nothing");
+    assert_eq!(listing.launches(), 1, "a list may start one again");
+    drop(next);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_opened_session_may_still_start_a_daemon() {
+    let mut listing = Listing::new().await;
+    listing.stopped().await;
+    listing.gone();
+
+    // Opening a Session is the user asking for one, so it still asks for a Daemon to be started:
+    // the scripted launcher refuses, and the open fails with what the launcher said.
+    let opened = listing
+        .editor
+        .try_new_session(agent_client_protocol::v1::schema::NewSessionRequest::new(
+            tempfile::tempdir().unwrap().path(),
+        ))
+        .await;
+
+    let error = opened.unwrap_err();
+    assert!(
+        error.message.contains("always listening"),
+        "{error:?} came from the launcher, not from a refusal"
+    );
+    assert_eq!(listing.launches(), 1, "the open asked for a Daemon");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_opened_after_the_notice_lets_a_list_start_a_daemon_again() {
+    let mut listing = Listing::new().await;
+    listing.stopped().await;
+
+    // A Session opens on the Daemon that runs, which is a Daemon this process has reached.
+    listing
+        .editor
+        .new_session(tempfile::tempdir().unwrap().path())
+        .await;
+    let _ = listing.daemon.as_ref().unwrap().seated();
+    listing.gone();
+
+    let listed = listing.editor.list(None).await;
+
+    assert!(listed.is_err(), "the scripted launcher starts nothing");
+    assert_eq!(listing.launches(), 1, "a list may start one again");
+}
+
+// ---- The providers are read again after a wake
+
+/// The model groups of the next `config_option_update` the editor is sent.
+async fn next_model_groups(editor: &mut Editor) -> Vec<String> {
+    loop {
+        if let Seen::Update(update) = editor.next().await
+            && let SessionUpdate::ConfigOptionUpdate(update) = update.update
+            && let Some(model) = update
+                .config_options
+                .iter()
+                .find(|option| &*option.id.0 == "model")
+            && let SessionConfigKind::Select(select) = &model.kind
+            && let SessionConfigSelectOptions::Grouped(groups) = &select.options
+        {
+            return groups.iter().map(|group| group.group.to_string()).collect();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_of_the_providers_the_notice_interrupted_is_asked_again_after_a_wake() {
+    let mut open = Open::with_capabilities(with_toggles()).await;
+    // The thread asks which providers are signed in as it opens, and the Daemon never answers.
+    open.conn.unanswered_config_read();
+    let dead = open.editor.prompt(&open.id, "dead");
+    let _ = open.conn.next_prompt();
+    open.conn.send(&ServerMessage::DaemonStopped);
+    let error = dead.answer().await.unwrap_err();
+    assert!(error.message.contains("daemon stopped"), "{error:?}");
+    open.conn.hang_up();
+
+    let next = open.editor.prompt(&open.id, "again");
+    let mut conn = open._daemon.seated();
+    conn.sign_in(&["openai", "openrouter"]);
+    // The first call on the new connection is the read again; a thread that forgot it would send
+    // the prompt instead and this would see it.
+    conn.serve_config_read();
+    let calls = conn.calls();
+    let first = calls.recv_timeout(WAIT).expect("the prompt is submitted");
+    let (_request, text) = submission(&first);
+    assert_eq!(text, "again");
+
+    let groups = next_model_groups(&mut open.editor).await;
+    assert!(
+        groups.contains(&"openai".to_owned()) && groups.contains(&"openrouter".to_owned()),
+        "{groups:?}"
+    );
+    drop(next);
 }
