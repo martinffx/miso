@@ -8,6 +8,7 @@ pub(crate) enum StreamScript {
     Finite(Vec<ProviderEvent>),
     Hanging(Vec<ProviderEvent>),
     Gated(Vec<ProviderEvent>, Arc<Notify>, ProviderEvent),
+    GatedEof(Vec<ProviderEvent>, Arc<Notify>),
     /// Yields the first events, waits for the release, yields the rest, then never ends.
     Staged(Vec<ProviderEvent>, Arc<Notify>, Vec<ProviderEvent>),
 }
@@ -306,6 +307,11 @@ impl Provider for ScriptedProvider {
                     for event in events { yield event; }
                     release.notified().await;
                     yield last;
+                })
+                    as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
+                StreamScript::GatedEof(events, release) => Box::pin(async_stream! {
+                    for event in events { yield event; }
+                    release.notified().await;
                 })
                     as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
                 StreamScript::Staged(first, release, rest) => Box::pin(async_stream! {

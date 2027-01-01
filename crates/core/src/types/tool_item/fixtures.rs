@@ -2,18 +2,6 @@ use super::*;
 
 /// Test-only fixture construction, mirroring `ToolItem::fixture` below.
 impl ToolItemLifecycle {
-    #[cfg(test)]
-    /// A `Denied` settlement whose clearance is not a denial, for tests that need a value the
-    /// transitions refuse to build.
-    pub(in crate::types) fn ungated_denial_for_test() -> Self {
-        Self::Settled(Settlement {
-            result: crate::tool::ToolResult::Denied {
-                message: "no".into(),
-            },
-            clearance: Clearance::Ungated(ToolPreparation::Unprepared),
-        })
-    }
-
     /// Builds a lifecycle value directly from a `(status, output)` pair,
     /// panicking if the pairing isn't valid.
     pub(in crate::types) fn fixture_lifecycle(

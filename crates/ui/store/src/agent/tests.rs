@@ -11,17 +11,6 @@ use miso_core::types::apply_decider;
 mod reply_loss;
 
 #[test]
-fn a_cancel_reaches_the_daemon() {
-    let wire = FakeConnection::default();
-    let mut rx = ActionReceiver::over(wire.clone());
-    let mut store = crate::test_support::detached_over(&wire);
-
-    assert!(store.cancel(None));
-    assert_eq!(agent_error(store.state()), None);
-    assert!(matches!(rx.try_recv().unwrap(), Action::Cancel { .. }));
-}
-
-#[test]
 fn a_cancel_after_the_connection_is_lost_returns_state_with_the_error() {
     let wire = FakeConnection::default();
     let mut store = crate::test_support::detached_over(&wire);

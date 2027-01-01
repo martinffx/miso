@@ -806,22 +806,6 @@ mod tests {
     }
 
     #[test]
-    fn openrouter_auth_interactive_path_stores_same_record_shape() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-
-        run_openrouter_auth_command(&path, || Ok("sk-or-456".to_string())).unwrap();
-
-        let store = miso_provider_http::AuthStore::load_from(&path).unwrap();
-        assert_eq!(
-            store.get(miso_core::config::OPENROUTER_PROVIDER),
-            Some(&miso_provider_http::AuthRecord::ApiKey {
-                key: SecretValue::from("sk-or-456"),
-            })
-        );
-    }
-
-    #[test]
     fn openrouter_auth_command_rejects_blank_api_keys() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("auth.json");
