@@ -7,6 +7,19 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+/// A native provider may be shared. An external conversation has one owner.
+/// A stored transcript whose runtime cannot start remains open for inspection.
+pub enum SessionDriver<P> {
+    Native(P),
+    Acp(Result<Box<dyn crate::acp::AcpClient>, String>),
+}
+
+impl<P> From<P> for SessionDriver<P> {
+    fn from(provider: P) -> Self {
+        Self::Native(provider)
+    }
+}
+
 /// The providers a loop can call. `get` returns a boxed future, so a caller holds one as
 /// [`SharedProviders`] and stays generic only over the provider it streams from.
 pub trait Providers: Send + Sync {

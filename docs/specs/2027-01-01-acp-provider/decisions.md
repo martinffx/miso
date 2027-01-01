@@ -23,3 +23,15 @@
 - **Answer:** Include the Protocol encoder and both exhaustive child announcement matches in the Client and UI Store. T9 must also update `crates/agent/session/src/live_session/attach.rs` and `crates/daemon/server/src/server/follow.rs` and test late child attachment.
 - **Why:** Snapshots reconstruct live values through the encoder. Child feeds attached with `Some(0)` also need the negotiated capabilities after log catch-up.
 - **Source:** `feat/acp-provider`, batch 1, T2 Feed inspection.
+
+## T4–T14 scope for required contract changes
+
+- **Answer** Extend a task only to the exact callers, implementations, module declarations, exhaustive matches, serialized representations, test fixtures and generated dependency entries required by its contract. Record the paths and evidence at each task. Send new behaviour outside the planned contract to another Resolver.
+- **Why** The Agent needs an SDK-free prompt operation. T3 provided startup and close, while T4 owns the first prompt. The Daemon also needs a dependency on the adapter it constructs.
+- **Source** Batch 1 Resolver, runtime seam review against the design and T4–T6 file lists.
+
+## T4 prompt dispatch and startup
+
+- **Answer** Extend `crates/core/src/acp.rs` and `crates/provider/acp/src/lib.rs` with the prompt operation. Update `Cargo.lock` with the Daemon's dependency on the ACP adapter. Add `crates/daemon/server/src/sessions/tests/acp.rs` for the registry's scripted transport tests. The parent test module already has 870 lines.
+- **Why** The SDK stays in the adapter. The prompt test reads the Session Log when the external process receives its first request, checks a second Client's input and exercises a failed first write. The startup path holds a stored ACP Session for inspection until T8 can reopen its recorded conversation.
+- **Source** Batch 1, T4 implementation and daemon Session tests.

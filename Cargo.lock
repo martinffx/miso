@@ -2595,6 +2595,7 @@ dependencies = [
  "miso-agent",
  "miso-client",
  "miso-core",
+ "miso-provider-acp",
  "miso-provider-claude",
  "miso-provider-http",
  "miso-session",

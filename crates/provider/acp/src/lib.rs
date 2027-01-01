@@ -5,8 +5,9 @@ mod process;
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
 use agent_client_protocol::v1::schema::{
-    InitializeRequest, NewSessionRequest, SessionConfigKind, SessionConfigOption,
+    InitializeRequest, NewSessionRequest, PromptRequest, SessionConfigKind, SessionConfigOption,
     SessionConfigOptionCategory, SessionConfigSelectOptions, SetSessionConfigOptionRequest,
+    StopReason,
 };
 use agent_client_protocol::{Agent, ErrorCode};
 use miso_core::acp::Conversation;
@@ -59,6 +60,30 @@ impl AcpClient {
 impl miso_core::acp::AcpClient for AcpClient {
     fn conversation(&self) -> &Conversation {
         self.conversation()
+    }
+
+    fn prompt(
+        &mut self,
+        text: String,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+        Box::pin(async move {
+            let request = PromptRequest::new(
+                self.conversation.session_id.as_str().to_owned(),
+                vec![text.into()],
+            );
+            let response = self
+                .process
+                .connection
+                .send_request(request)
+                .block_task()
+                .await
+                .map_err(failure)?;
+            match response.stop_reason {
+                StopReason::EndTurn => Ok(()),
+                StopReason::Cancelled => Err("ACP agent cancelled the prompt".into()),
+                _ => Err("ACP agent stopped before completing the prompt".into()),
+            }
+        })
     }
 
     fn close(self: Box<Self>) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {

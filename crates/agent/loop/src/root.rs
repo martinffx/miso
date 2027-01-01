@@ -4,7 +4,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use miso_core::providers::SharedProviders;
+use miso_core::providers::{SessionDriver, SharedProviders};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -37,7 +37,7 @@ pub struct RootSpec<'a, P> {
     /// The Workspace Root, Instruction Set, Skill Catalog and Agent Catalog the Session runs in.
     pub context: Arc<ProjectContext>,
     pub settings: CallSettings,
-    pub provider: P,
+    pub driver: SessionDriver<P>,
     /// The Providers the root and its Subagents resolve theirs from.
     pub providers: SharedProviders<P>,
     /// The config owner the root saves through and follows.
@@ -62,7 +62,7 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
         session,
         context,
         settings,
-        provider,
+        driver,
         providers,
         config,
         config_mcp_rules,
@@ -77,7 +77,12 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
     // The Session the loop starts from: its settings (the model is set before the log's
     // `Created`) and the shared config, committed once before the first Client can attach.
     let mut initial = live_session.draft();
-    initial.replace_settings(settings.clone());
+    if matches!(driver, SessionDriver::Acp(Err(_))) {
+        // Preserve the stored Model ID while showing the transcript.
+        *initial.settings_mut() = settings.clone();
+    } else {
+        initial.replace_settings(settings.clone());
+    }
     let config_state = config.current();
     let saved = &config_state.saved;
     let workspace_root = context.origin.workspace_root();
@@ -92,17 +97,34 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
             .live_mut()
             .set_project_servers(Arc::new(summary.clone()));
     }
-    if session == StartupSession::New {
+    if session == StartupSession::New && matches!(driver, SessionDriver::Native(_)) {
         let (auto_approval, error) = initial_auto_approval(&config_state.saved, &*providers);
         if let Some(error) = error {
             initial.emit(LiveChange::Error(Some(error)));
         }
         let _ = initial.apply_decider(|s| s.set_auto_approval(auto_approval));
     }
-    // A missing credential opens the Session and shows why.
-    if let Some(reason) = provider.unavailable() {
-        let reason = ProviderError::Credential(reason.into());
-        initial.emit(LiveChange::Error(Some(reason.into())));
+    match &driver {
+        SessionDriver::Native(provider) => {
+            if let Some(reason) = provider.unavailable() {
+                let reason = ProviderError::Credential(reason.into());
+                initial.emit(LiveChange::Error(Some(reason.into())));
+            }
+        }
+        SessionDriver::Acp(Ok(client)) => {
+            let conversation = client.conversation();
+            initial
+                .apply_decider(|s| {
+                    s.bind_acp(settings.model.provider(), conversation.session_id.clone())
+                })
+                .map_err(io::Error::other)?;
+            initial.emit(LiveChange::RuntimeCapabilities(Some(Arc::new(
+                conversation.capabilities.clone(),
+            ))));
+        }
+        SessionDriver::Acp(Err(error)) => {
+            initial.emit(LiveChange::Error(Some(AgentError::Other(error.clone()))));
+        }
     }
     initial.emit(LiveChange::Config(config_state.clone()));
     live_session
@@ -125,7 +147,7 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
         trust,
     )?);
     Ok(Root {
-        provider,
+        driver,
         providers,
         initial_settings: settings,
         live_session,
@@ -147,7 +169,7 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
 
 /// One started root: its Live Session and everything its Agent loop needs, ready to `spawn`.
 pub struct Root<P> {
-    provider: P,
+    driver: SessionDriver<P>,
     providers: SharedProviders<P>,
     initial_settings: CallSettings,
     pub live_session: LiveSession,
@@ -204,6 +226,18 @@ impl<P: Provider + Send + Sync + 'static> Root<P> {
         command_rx: mpsc::UnboundedReceiver<Command>,
     ) -> JoinHandle<Result<(), AgentError>> {
         let registry = self.registry();
+        let provider = match self.driver {
+            SessionDriver::Native(provider) => provider,
+            SessionDriver::Acp(client) => {
+                return tokio::spawn(crate::agent_loop::acp::run(
+                    self.live_session,
+                    client,
+                    self.context.skills.clone(),
+                    command_rx,
+                    self.close,
+                ));
+            }
+        };
         tokio::spawn(async move {
             let mut wiring = LoopWiring::default();
             wiring.config = Some(self.config);
@@ -221,12 +255,7 @@ impl<P: Provider + Send + Sync + 'static> Root<P> {
                 limits: self.tool_limits,
                 skills: self.context.skills.clone(),
                 wiring,
-                ..LoopConfig::new(
-                    command_rx,
-                    self.provider,
-                    self.live_session,
-                    Arc::new(registry?),
-                )
+                ..LoopConfig::new(command_rx, provider, self.live_session, Arc::new(registry?))
             };
             agent_task_with_subagents(
                 config,

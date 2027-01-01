@@ -4,9 +4,7 @@
 //! loop's private start latch or its command queue, so it could close a root between a turn
 //! ending and the next call starting. The registry only confirms the decision, under its own
 //! lock.
-use super::provider_call::{CallStage, ProviderCall};
 use crate::command::Command;
-use miso_session::LiveSession;
 use tokio::sync::{mpsc, watch};
 
 /// The registry's side of a close. It takes the roots lock; if this root's slot is still the live
@@ -57,15 +55,10 @@ impl RootClose {
     /// registry has marked the root Closing, so the loop must now end.
     pub(super) fn ready(
         &mut self,
-        live: &LiveSession,
-        call: &ProviderCall,
+        idle: bool,
         commands: &mpsc::UnboundedReceiver<Command>,
     ) -> bool {
-        *self.seats.borrow() == 0
-            && call.stage() == CallStage::Idle
-            && commands.is_empty()
-            && !live.session().is_executing()
-            && (self.handshake)()
+        *self.seats.borrow() == 0 && idle && commands.is_empty() && (self.handshake)()
     }
 
     /// Resolves when a Client takes or gives up a seat, so the loop checks again; never resolves

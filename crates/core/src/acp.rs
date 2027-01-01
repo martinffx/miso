@@ -14,5 +14,10 @@ pub struct Conversation {
 /// The Agent owns one client for the lifetime of an external Session.
 pub trait AcpClient: Send {
     fn conversation(&self) -> &Conversation;
+    /// Send only this turn's input on the bound conversation.
+    fn prompt(
+        &mut self,
+        text: String,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>>;
     fn close(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 }

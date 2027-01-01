@@ -2,6 +2,7 @@ use crate::command::Command;
 use miso_core::definitions::AgentCatalog;
 use miso_core::projection::prompt_projection_with_limits;
 use miso_core::protocol::{Action, AgentError, Outcome};
+pub(crate) mod acp;
 mod active_choice;
 mod assistant_turns;
 mod child_progress;
@@ -615,7 +616,10 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             }
             if let Some(close) = &mut state.close
                 && !held
-                && close.ready(live, &state.call, command_rx)
+                && close.ready(
+                    state.call.stage() == CallStage::Idle && !live.session().is_executing(),
+                    command_rx,
+                )
             {
                 // Not a stop: nothing is executing, so all that can be open is a turn parked on
                 // the user. It stays open, to be asked again when the Session is next opened.

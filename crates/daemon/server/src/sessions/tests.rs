@@ -869,3 +869,5 @@ async fn a_credential_made_after_the_open_is_picked_up_by_the_next_pick() {
     drop(resumed);
     f.settle().await;
 }
+
+mod acp;
