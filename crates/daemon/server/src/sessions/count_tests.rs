@@ -3,7 +3,7 @@
 use super::tests::submit;
 use super::*;
 use crate::test_support::{
-    Fixture, Gate, Script, answered, eventually, instant, snapshot, until_session,
+    Fixture, Gate, Script, answered, child_running, eventually, instant, snapshot, until_session,
 };
 use miso_core::protocol::Reply;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -111,14 +111,7 @@ async fn a_root_with_only_subagent_work_is_counted() {
         "the root's own turn is done: {:?}",
         session.turns()
     );
-    assert!(
-        session
-            .live()
-            .children()
-            .iter()
-            .any(|(_, child)| child.delegation().is_some_and(|run| !run.is_settled())),
-        "the child is still running"
-    );
+    assert!(child_running(&root), "the child is still running");
 
     counted(&f, 1).await;
 

@@ -445,7 +445,7 @@ fn an_unsettled_child_yields_child_settle_events_then_root_import_events() {
 }
 
 #[tokio::test]
-async fn a_resumed_root_lists_its_stored_children_before_its_loop_runs() {
+async fn a_resumed_root_holds_its_stored_childrens_results_before_its_loop_runs() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), project());
     let root = record_for(finalized_session("root"), Utc::now());
@@ -465,10 +465,12 @@ async fn a_resumed_root_lists_its_stored_children_before_its_loop_runs() {
     let mut follower = Follower::attach(&live).await;
     let listed: Vec<Uuid> = follower
         .session()
-        .live()
-        .children()
+        .turns()
         .iter()
-        .map(|(id, _)| *id)
+        .filter_map(|turn| match &**turn {
+            Turn::DelegatedResult(result) => Some(result.attribution().child_session_id),
+            _ => None,
+        })
         .collect();
     assert_eq!(listed, vec![child.id()]);
 }

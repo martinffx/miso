@@ -170,7 +170,7 @@ fn a_ctrl_c_on_a_drawn_child_approval_never_arms_the_exit() {
         .unwrap()
         .clone();
     let child = Session::delegated_from(waiting, metadata);
-    scene._live.edit(|root| root.live_mut().put_child(child));
+    scene._live.put_child(child);
     miso_ui_store::test_support::drain_load(&mut scene.agent.borrow_mut());
     scene.agent.borrow_mut().pin_root();
     scene.agent.borrow_mut().observe_children();

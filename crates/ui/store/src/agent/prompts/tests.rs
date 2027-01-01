@@ -47,12 +47,8 @@ fn publish(
     // The store follows the root it attached to: a Snapshot of another Session is not its root's.
     let mut root = root.clone();
     root.set_id_for_test(fixture.live.session().id());
-    fixture.edit(|live| {
-        *live = root;
-        for child in children {
-            live.live_mut().put_child((*child).clone());
-        }
-    });
+    fixture.edit(|live| *live = root);
+    fixture.set_children(children.iter().map(|child| (*child).clone()));
     crate::test_support::drain_load(store);
     store.pin_root();
     store.observe_prompts();

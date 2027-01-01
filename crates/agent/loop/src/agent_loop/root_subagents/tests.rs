@@ -201,14 +201,6 @@ async fn a_new_child_emits_started_once_and_a_finishing_child_emits_ended_not_cl
         &mut live,
         &rules,
     );
-    forward_child_event(
-        ChildEvent::Session {
-            delegating_session_id: root,
-            session: child.clone(),
-        },
-        &mut live,
-        &rules,
-    );
     miso_core::types::apply_decider(&mut child, |s| {
         s.settle_delegation(miso_core::types::RunOutcome::Completed {
             response: "done".into(),
@@ -242,25 +234,23 @@ async fn a_new_child_emits_started_once_and_a_finishing_child_emits_ended_not_cl
         changes.iter().all(Option::is_some),
         "the root's feed did not close with its child"
     );
-    assert_eq!(
-        live.session().live().children().len(),
-        1,
-        "the child stays listed"
+    assert!(
+        matches!(
+            live.session().turns().back().map(|turn| &**turn),
+            Some(Turn::DelegatedResult(_))
+        ),
+        "the root keeps the result"
     );
 }
 
 #[tokio::test]
-async fn a_restarted_child_is_announced_again_once_and_listed_running() {
+async fn a_restarted_child_is_announced_again_once_and_as_running() {
     use miso_core::types::{LiveChange, RunOutcome, apply_decider};
     let (_dir, mut live) = live();
     let root = live.session().id();
     let mut attached = live.attach(None).await.unwrap();
     let rules = LoopRules::None;
     let mut child = child_of(root);
-    let session = |child: &Session| ChildEvent::Session {
-        delegating_session_id: root,
-        session: child.clone(),
-    };
     let started = |child: &Session| ChildEvent::Started {
         delegating_session_id: root,
         session: child.clone(),
@@ -274,10 +264,9 @@ async fn a_restarted_child_is_announced_again_once_and_listed_running() {
     .unwrap();
     forward_child_event(finished(root, &child, Ok(child.clone())), &mut live, &rules);
 
-    // The Subagent is messaged: its next Assignment opens and its Sessions are published again.
+    // The Subagent is messaged: its next Assignment opens and it is announced again.
     apply_decider(&mut child, |s| s.open_assignment()).unwrap();
     forward_child_event(started(&child), &mut live, &rules);
-    forward_child_event(session(&child), &mut live, &rules);
 
     let changes = live_changes(&mut attached).await;
     let [
@@ -294,30 +283,17 @@ async fn a_restarted_child_is_announced_again_once_and_listed_running() {
     };
     assert_eq!(first.assignment_number(), 0);
     assert_eq!(second.assignment_number(), 1);
-    assert!(
-        !listed_child_settled(&live, child.id()),
-        "the restarted Subagent shows running"
-    );
-}
-
-fn listed_child_settled(live: &LiveSession, id: uuid::Uuid) -> bool {
-    live.session()
-        .live()
-        .children()
-        .iter()
-        .find(|(known, _)| *known == id)
-        .and_then(|(_, child)| child.delegation())
-        .is_some_and(|run| run.is_settled())
+    assert!(!second.is_settled(), "the restarted Subagent shows running");
 }
 
 #[tokio::test]
-async fn a_feed_announced_for_a_listed_assignment_starts_the_child_again() {
+async fn a_feed_announced_for_a_held_assignment_starts_the_child_again() {
     use miso_core::types::LiveChange;
     let (_dir, mut live) = live();
     let root = live.session().id();
     let child = child_of(root);
-    // Recovery lists a continued Subagent before its Feed exists.
-    live.change(|draft| draft.live_mut().put_child(child.clone()));
+    // Recovery holds a continued Subagent before its Feed exists.
+    live.feed_handle().children().hold(child.clone());
     let mut attached = live.attach(None).await.unwrap();
 
     forward_child_event(
@@ -338,7 +314,7 @@ async fn a_feed_announced_for_a_listed_assignment_starts_the_child_again() {
 }
 
 #[tokio::test]
-async fn only_a_finished_event_settles_a_listed_child() {
+async fn only_a_finished_event_imports_a_settled_childs_result() {
     use miso_core::types::{ResultDeliveryState, RunOutcome};
     let (_dir, mut live) = live();
     let root = live.session().id();
@@ -358,14 +334,6 @@ async fn only_a_finished_event_settles_a_listed_child() {
     let child = running.session().clone();
 
     // The child's own loop has settled and published; its final Session is still on its way.
-    forward_child_event(
-        ChildEvent::Session {
-            delegating_session_id: root,
-            session: child.clone(),
-        },
-        &mut live,
-        &rules,
-    );
 
     assert!(
         children.any_executing(),
@@ -376,7 +344,7 @@ async fn only_a_finished_event_settles_a_listed_child() {
     let wake = forward_child_event(finished(root, &child, Ok(child.clone())), &mut live, &rules);
 
     assert!(wake, "the result is waiting for the root");
-    assert!(listed_child_settled(&live, child.id()));
+    assert!(children.session(child.id()).is_none(), "and retires it");
     assert!(!children.any_executing());
     let delivery = live
         .session()
@@ -398,14 +366,6 @@ async fn a_child_that_finishes_with_an_error_settles_failed_and_stops_holding_th
     let child = child_of(root);
     let children = live.feed_handle().children();
     children.hold(child.clone());
-    forward_child_event(
-        ChildEvent::Session {
-            delegating_session_id: root,
-            session: child.clone(),
-        },
-        &mut live,
-        &rules,
-    );
     assert!(
         children.any_executing(),
         "the unsettled child holds the root"

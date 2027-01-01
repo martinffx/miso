@@ -3,7 +3,7 @@
 
 use super::*;
 
-/// A Cancel naming the latest turn of Subagent `child`, once the root's copy of it has that turn.
+/// A Cancel naming the latest turn of Subagent `child`, once its feed has that turn.
 async fn stop_of(rig: &mut Rig, child: Uuid) -> Action {
     let named = cancel_latest(&rig.follower.child_until(child, |_| true).await);
     tokio::time::sleep(SETTLE).await;

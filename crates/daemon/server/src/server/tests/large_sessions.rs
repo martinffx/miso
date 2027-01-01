@@ -400,15 +400,8 @@ async fn a_subagents_unreadable_log_leaves_the_root_open_and_the_subagent_listed
     let (mut first, id) = f.open(OpenStart::New).await;
     first.submit(id, "delegate").await;
     let probe = f.probe(id).await;
-    let session = until_session(&probe, |session| {
-        session
-            .live()
-            .children()
-            .iter()
-            .any(|(_, child)| child.delegation().is_some_and(|d| d.is_settled()))
-    })
-    .await;
-    let child = session.live().children()[0].0;
+    let session = until_session(&probe, |session| !delivered(session).is_empty()).await;
+    let child = delivered(&session)[0];
     eventually("the Subagent's feed is gone", || {
         probe.feed().children().get(child).is_none()
     })

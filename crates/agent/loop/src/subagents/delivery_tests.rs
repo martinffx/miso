@@ -782,18 +782,11 @@ async fn turning_yolo_mode_on_or_off_while_a_subagent_is_idle_applies_to_its_nex
         deliver(&rig.handle, id, message("MSG-OFF")).await,
         Delivery::Started
     );
-    let waiting = rig
-        .event(|event| match event {
-            ChildEvent::Session { session, .. }
-                if shell_status(&session, OFF) == Some(ToolItemStatus::AwaitingApproval) =>
-            {
-                Some(session)
-            }
-            _ => None,
-        })
-        .await;
+    crate::subagents::child_shows(&rig.feeds, id, |session| {
+        shell_status(session, OFF) == Some(ToolItemStatus::AwaitingApproval)
+    })
+    .await;
     assert!(!workspace.path().join("off.txt").exists());
-    drop(waiting);
     rig.finish().await;
 }
 

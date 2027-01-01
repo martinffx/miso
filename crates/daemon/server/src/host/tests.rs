@@ -540,17 +540,12 @@ async fn a_root_handles_a_question_and_delivers_two_children_and_delivers_two_ch
             delivered && question_completed
         }).await;
     }).await.expect("the root must finish both delegated assignments");
-    // A Client that joins now is served both children, settled, nested in the root's live state.
+    // A Client that joins now is served both children's results in the root's turns.
     let late = Follower::attach_feed(&feed).await;
-    assert_eq!(
-        late.session()
-            .live()
-            .children()
-            .iter()
-            .filter(|(_, child)| child.delegation().is_some_and(|d| d.is_settled()))
-            .count(),
-        2
-    );
+    let children: std::collections::HashSet<_> = crate::test_support::delivered(late.session())
+        .into_iter()
+        .collect();
+    assert_eq!(children.len(), 2);
     let mut child_requests = 0;
     while let Ok(request) = requests_rx.try_recv() {
         let names = request["tools"]

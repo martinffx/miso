@@ -1,8 +1,8 @@
 //! A Replica: a copy of a followed Session, folded from the Session Updates of its Feed. It is
-//! the one fold of a Feed's updates, shared by every follower (a Client's store, a subagent's
-//! parent), and does no IO: what to do when it cannot follow is the caller's. A follower may
-//! overlay its own state on its Replica (a Remote adds stored settings, child copies and local
-//! errors); the Replica itself tracks only the followed Session.
+//! the one fold of a Feed's updates, shared by every follower, and does no IO: what to do when
+//! it cannot follow is the caller's. A follower may overlay its own state on its Replica (a
+//! Remote adds stored settings and local errors); the Replica itself tracks only the followed
+//! Session.
 
 use crate::session_log::Seq;
 use crate::session_log::SessionUpdate;

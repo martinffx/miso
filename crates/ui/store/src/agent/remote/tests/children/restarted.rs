@@ -77,16 +77,7 @@ fn a_queued_end_cannot_settle_the_newer_assignment_in_a_child_snapshot() {
     );
     world.end(&first.apply_live(&report("openai/first")), completed());
     restarted_child_is_running_with_every_line_folded_once(&world, &first);
-    assert!(
-        world
-            .root_copy()
-            .live()
-            .child(first.id())
-            .unwrap()
-            .live()
-            .context_breakdown()
-            .is_none()
-    );
+    assert!(world.copy(first.id()).live().context_breakdown().is_none());
     world.root_update(Update::Live {
         after_seq: 0,
         change: LiveChange::ChildStarted {
@@ -101,8 +92,7 @@ fn a_queued_end_cannot_settle_the_newer_assignment_in_a_child_snapshot() {
     world.receive(first.id(), Update::Committed { lines });
     let final_copy = running.apply_live(&report("openai/last"));
     world.end(&final_copy, completed());
-    let root = world.root_copy();
-    let listed = root.live().child(first.id()).unwrap();
+    let listed = world.copy(first.id());
     assert_eq!(
         listed.live().context_breakdown(),
         final_copy.live().context_breakdown()
@@ -131,7 +121,7 @@ fn a_failed_restart_stops_following_the_earlier_log_without_replacing_its_detail
             lines: lines[..3].to_vec(),
         },
     );
-    let earlier = world.root_copy().live().child(child.id()).unwrap().clone();
+    let earlier = world.copy(child.id());
     let reported = restarted.apply_live(&report("openai/next"));
     world.end(
         &reported,
@@ -142,8 +132,7 @@ fn a_failed_restart_stops_following_the_earlier_log_without_replacing_its_detail
     );
     // Once the follow retires, only a new start can bring the next lines into the copy.
     world.receive(child.id(), Update::Committed { lines });
-    let root = world.root_copy();
-    let listed = root.live().child(child.id()).unwrap();
+    let listed = world.copy(child.id());
     assert_eq!(listed.delegation(), earlier.delegation());
     assert_eq!(listed.usage(), earlier.usage());
     assert!(listed.live().context_breakdown().is_none());
@@ -169,14 +158,8 @@ fn replay_after_a_failed_restart_keeps_the_earlier_live_breakdown() {
         },
     );
     world.end(&child, completed());
-    let prior = world.root_copy();
-    let first = prior
-        .live()
-        .child(child.id())
-        .unwrap()
-        .live()
-        .context_breakdown()
-        .unwrap();
+    let prior = world.copy(child.id());
+    let first = prior.live().context_breakdown().unwrap();
     assert_eq!(first.model.to_string(), "openai/first");
 
     let restarted = lines
@@ -195,7 +178,7 @@ fn replay_after_a_failed_restart_keeps_the_earlier_live_breakdown() {
             lines: lines[..3].to_vec(),
         },
     );
-    let earlier = world.root_copy().live().child(child.id()).unwrap().clone();
+    let earlier = world.copy(child.id());
     let reported = restarted.apply_live(&report("openai/next"));
     world.end(
         &reported,
@@ -206,8 +189,7 @@ fn replay_after_a_failed_restart_keeps_the_earlier_live_breakdown() {
     );
     // Once the follow retires, only a new start can bring the next lines into the copy.
     world.receive(child.id(), Update::Committed { lines });
-    let root = world.root_copy();
-    let listed = root.live().child(child.id()).unwrap();
+    let listed = world.copy(child.id());
     assert_eq!(listed.delegation(), earlier.delegation());
     assert_eq!(listed.usage(), earlier.usage());
     let retained = listed.live().context_breakdown().unwrap();

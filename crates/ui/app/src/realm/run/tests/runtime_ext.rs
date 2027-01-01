@@ -302,9 +302,11 @@ impl<T: MisoTerminal> Runtime<T> {
         );
     }
 
-    /// The root lists a new version of a child's Session in its published live state.
+    /// The root lists a new version of a child's Session.
     pub(super) fn publish_child(&mut self, child: Session) {
-        self.update_published(|root| root.live_mut().put_child(child));
+        let publisher = self.publisher.as_mut().expect("test model has a publisher");
+        publisher.put_child(child);
+        self.observe_sent();
     }
 
     /// Runs the whole frame (`begin_frame`, `prepare_frame`, `view`): the test stand-in for one frame Tick.

@@ -403,7 +403,6 @@ impl Follow {
         for update in progress(&session, seq) {
             self.send(child, update);
         }
-        // A running Subagent's live state is its own: the root's copy is older.
         let live = session.live().clone();
         let snapshot = ChildSnapshot::of(child, seq, *session, &live);
         self.follow(generation, attachment);

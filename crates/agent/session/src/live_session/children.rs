@@ -120,9 +120,8 @@ impl LiveSession {
 }
 
 /// Recovers each unsettled child of the root `draft`, leaving its Assignment open unless it cannot
-/// be continued, lists each child it replayed in the draft's live state (a settled one whose
-/// result the root holds is not replayed, and so not listed), imports each settled result and
-/// settles each Delegated Message still sending. A root that may answer an imported result selects
+/// be continued, imports each settled result (a settled one whose result the root holds is not
+/// replayed) and settles each Delegated Message still sending. A root that may answer an imported result selects
 /// it for its next call.
 pub(super) fn recover_children_in(
     store: &SessionStore,
@@ -156,7 +155,6 @@ pub(super) fn recover_children_in(
     }
     let mut answer = false;
     for record in &records {
-        draft.live_mut().put_child(record.session.clone());
         let imported = draft.apply_certain_decider(|s| s.import_child_result(&record.session));
         answer |= imported
             && record

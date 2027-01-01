@@ -41,10 +41,6 @@ impl Client {
     }
 }
 
-fn spawned_child(session: &Session) -> Option<Uuid> {
-    session.live().children().iter().map(|(id, _)| *id).next()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_follower_sees_a_turn_to_finalized() {
     let f = Fixture::new(instant("hi there")).await;
@@ -101,15 +97,8 @@ async fn reconnecting_after_a_child_finished_still_lists_it() {
     let (mut first, id) = f.open(OpenStart::New).await;
     first.submit(id, "delegate").await;
     let probe = f.probe(id).await;
-    let session = until_session(&probe, |session| {
-        session
-            .live()
-            .children()
-            .iter()
-            .any(|(_, child)| settled(child))
-    })
-    .await;
-    let child = spawned_child(&session).unwrap();
+    let session = until_session(&probe, |session| !delivered(session).is_empty()).await;
+    let child = delivered(&session)[0];
     eventually("the child's feed is gone", || {
         probe.feed().children().get(child).is_none()
     })
@@ -196,15 +185,8 @@ async fn a_running_child_in_a_snapshot_is_followed_to_its_end() {
     let (mut driver, id) = f.open(OpenStart::New).await;
     driver.submit(id, "delegate").await;
     let probe = f.probe(id).await;
-    let session = until_session(&probe, |session| {
-        session
-            .live()
-            .children()
-            .iter()
-            .any(|(child, _)| probe.feed().children().get(*child).is_some())
-    })
-    .await;
-    let child = spawned_child(&session).unwrap();
+    until_session(&probe, |_| !probe.feed().children().sessions().is_empty()).await;
+    let child = probe.feed().children().sessions()[0].session.id();
 
     let (mut follower, _) = f.open(OpenStart::Resume { id }).await;
     let snapshot = follower.attach_snapshot(id).await;
@@ -462,15 +444,8 @@ async fn attach_skips_a_finished_child_whose_log_is_unreadable(spoil: impl Fn(&s
     let (mut first, id) = f.open(OpenStart::New).await;
     first.submit(id, "delegate").await;
     let probe = f.probe(id).await;
-    let session = until_session(&probe, |session| {
-        session
-            .live()
-            .children()
-            .iter()
-            .any(|(_, child)| settled(child))
-    })
-    .await;
-    let child = spawned_child(&session).unwrap();
+    let session = until_session(&probe, |session| !delivered(session).is_empty()).await;
+    let child = delivered(&session)[0];
     // The coordinator removes a child's feed only after the child's task ended, and that task
     // closes (drops) its Live Session first, so the log is released before it is spoiled.
     eventually("the child's feed is gone", || {

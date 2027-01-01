@@ -4,12 +4,12 @@
 use super::*;
 use miso_core::types::RunOutcome;
 
-/// What the root lists for Subagent `child`, as `attach` does: the outcome of the copy it holds,
-/// else of its latest Delegated Result.
+/// What the root lists for Subagent `child`, as `attach` does: the outcome of its Session while
+/// the root follows or holds it, else of its latest Delegated Result.
 fn listed_outcome(rig: &mut Rig, child: Uuid) -> Option<RunOutcome> {
     let session = rig.follower.session();
-    if let Some(copy) = session.live().child(child) {
-        return copy.delegation()?.outcome().cloned();
+    if let Some(held) = rig.follower.child_feeds().session(child) {
+        return held.session.delegation()?.outcome().cloned();
     }
     session.turns().iter().rev().find_map(|turn| {
         let Turn::DelegatedResult(result) = &**turn else {

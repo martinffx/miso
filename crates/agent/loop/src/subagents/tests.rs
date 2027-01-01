@@ -216,10 +216,6 @@ async fn stopping_every_child_drains_and_allows_new_work_with_original_attributi
                 delegating_session_id,
                 ..
             }
-            | ChildEvent::Session {
-                delegating_session_id,
-                ..
-            }
             | ChildEvent::Finished {
                 delegating_session_id,
                 ..
@@ -518,10 +514,9 @@ async fn model_execution_observes_durable_startup_and_completion_releases_capaci
     owner.shutdown().await.unwrap();
 }
 #[tokio::test]
-async fn rapid_child_deltas_reach_the_root_as_fewer_versions_but_deliver_the_final_state() {
+async fn rapid_child_deltas_are_seen_on_its_feed_and_deliver_the_final_state() {
     const DELTAS: usize = 200;
-    // A real (short) pause partway through lets the root look in the middle of the burst, not
-    // only before and after it.
+    // A real (short) pause partway through holds the Subagent in the middle of the burst.
     struct Bursty;
     impl Provider for Bursty {
         async fn stream(
@@ -550,54 +545,48 @@ async fn rapid_child_deltas_reach_the_root_as_fewer_versions_but_deliver_the_fin
         }
     }
     let dir = tempfile::tempdir().unwrap();
+    let feeds = miso_session::ChildFeeds::default();
     let (owner, mut events) = SubagentCoordinator::start_with(
         config(&dir),
         |_| async { Ok(Arc::new(Bursty)) },
-        miso_session::ChildFeeds::default(),
+        feeds.clone(),
     );
     let receipt = owner.handle().spawn(request(), context()).await.unwrap();
+    let mut updates = feeds
+        .get(receipt.child_session_id)
+        .expect("the Subagent has a feed")
+        .attach(None)
+        .await
+        .unwrap();
+    let wait = std::time::Duration::from_secs(5);
+    while !matches!(
+        tokio::time::timeout(wait, updates.recv())
+            .await
+            .expect("the Subagent streams")
+            .unwrap()
+            .expect("its feed is open while it works"),
+        miso_core::session_log::SessionUpdate::Delta { .. }
+    ) {}
 
-    let mut snapshot_count = 0usize;
     let mut last_response = String::new();
     loop {
-        match tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+        if let ChildEvent::Finished {
+            child_session_id,
+            result,
+            ..
+        } = tokio::time::timeout(wait, events.recv())
             .await
             .expect("child must settle within the timeout")
             .unwrap()
         {
-            ChildEvent::Session { session, .. } => {
-                snapshot_count += 1;
-                if let Some(miso_core::types::Turn::Assistant(turn)) =
-                    session.turns().back().map(|turn| &**turn)
-                {
-                    last_response = turn.response_text();
-                }
+            assert_eq!(child_session_id, receipt.child_session_id);
+            let outcome = result.unwrap().delegation().unwrap().outcome().cloned();
+            if let Some(RunOutcome::Completed { response }) = outcome {
+                last_response = response;
             }
-            ChildEvent::Finished {
-                child_session_id,
-                result,
-                ..
-            } => {
-                assert_eq!(child_session_id, receipt.child_session_id);
-                let outcome = result.unwrap().delegation().unwrap().outcome().cloned();
-                if let Some(RunOutcome::Completed { response }) = outcome {
-                    last_response = response;
-                }
-                break;
-            }
-            _ => {}
+            break;
         }
     }
-    assert!(
-        snapshot_count > 0,
-        "the root must see the child's Session while the child is still working"
-    );
-    // ChildFollower folds the updates queued since its last look into one version, so a burst of
-    // deltas reaches the root as fewer versions than deltas.
-    assert!(
-        snapshot_count < DELTAS,
-        "expected {DELTAS} deltas to reach the root as fewer versions, got {snapshot_count}"
-    );
     let expected_final: String = (0..DELTAS).map(|i| format!("{i} ")).collect();
     assert_eq!(last_response, expected_final);
     owner.shutdown().await.unwrap();
@@ -718,9 +707,9 @@ async fn a_cancelled_launch_is_on_disk_before_the_root_imports_the_result() {
     ));
     owner.shutdown().await.unwrap();
 }
-/// The root sees a child as soon as it exists, and is told again only when the child changes.
+/// The root is told of a child as soon as it exists.
 #[tokio::test]
-async fn the_forwarder_sends_the_first_session_at_once_and_never_repeats_an_unchanged_one() {
+async fn the_root_is_told_of_a_child_at_once_and_of_nothing_while_it_idles() {
     let dir = tempfile::tempdir().unwrap();
     let (owner, mut events) = SubagentCoordinator::start_with(
         config(&dir),
@@ -731,24 +720,16 @@ async fn the_forwarder_sends_the_first_session_at_once_and_never_repeats_an_unch
 
     let first = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
         .await
-        .expect("the child's first Session is forwarded immediately")
+        .expect("the child is announced immediately")
         .unwrap();
     let ChildEvent::Started { session: first, .. } = first else {
         panic!("expected the child announced first");
     };
     assert_eq!(first.id(), receipt.child_session_id);
 
-    // The child is idle (its provider never answers), so nothing further changes: whatever
-    // follows must differ from what was already forwarded, and then the stream goes quiet.
-    let mut previous = first;
-    while let Ok(Some(event)) =
-        tokio::time::timeout(std::time::Duration::from_millis(200), events.recv()).await
-    {
-        if let ChildEvent::Session { session, .. } = event {
-            assert!(!session.same(&previous), "an unchanged child was forwarded");
-            previous = session;
-        }
-    }
+    // The child is idle (its provider never answers), so the stream stays quiet.
+    let next = tokio::time::timeout(std::time::Duration::from_millis(200), events.recv()).await;
+    assert!(next.is_err(), "nothing more to tell: {next:?}");
     owner.shutdown().await.unwrap();
 }
 

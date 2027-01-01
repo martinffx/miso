@@ -884,7 +884,7 @@ fn refuse(live: &mut LiveSession, rejection: Rejection) {
     live.record_rejection(rejection);
 }
 
-/// Records an error in the Session's live state, where the UI (root) or the root (child) reads it.
+/// Records an error in the Session's live state, where a Client reads it.
 fn send_error(live: &mut LiveSession, err: AgentError) {
     live.change(|draft| draft.emit(LiveChange::Error(Some(err))));
 }

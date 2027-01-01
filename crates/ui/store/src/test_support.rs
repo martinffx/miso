@@ -1,8 +1,8 @@
 //! Test fixture: a real `LiveSession` over a throwaway store, standing in for the Agent.
 
 use crate::AgentStore;
-use crate::agent::children_slice;
 use crate::agent::remote::fake::FakeConnection;
+use crate::agent::{Copies, children_slice};
 use miso_client::Inbound;
 use miso_client::{
     ChildSnapshot, ClientCall, ListedSubagent, OpenParams, OpenStart, ServerMessage, ServerResult,
@@ -72,6 +72,8 @@ pub struct LiveFixture {
     pub live: LiveSession,
     pub wire: FakeConnection,
     seq: Seq,
+    /// The Subagents the root lists, each with its Session.
+    children: Copies,
     _dir: tempfile::TempDir,
 }
 
@@ -97,6 +99,7 @@ impl LiveFixture {
             live,
             wire: FakeConnection::default(),
             seq: 0,
+            children: Copies::default(),
             _dir: dir,
         }
     }
@@ -109,7 +112,7 @@ impl LiveFixture {
             AgentStore::remote(Box::new(self.wire.clone()), open_params(), self.snapshot());
         // Folds the answers for the running Subagents. With none listed, what the test queued
         // before this store stays queued.
-        if !self.live.session().live().children().is_empty() {
+        if self.children.iter().next().is_some() {
             store.drain_inbound();
         }
         store
@@ -129,6 +132,28 @@ impl LiveFixture {
             self.send_snapshot();
         }
         result
+    }
+
+    /// Plays the Agent: the root lists `child`, or a new version of it, and sends the Snapshot.
+    /// A version that changes nothing publishes nothing.
+    pub fn put_child(&mut self, child: Session) {
+        let before = self.children.clone();
+        self.children.put(child);
+        if !before.same(&self.children) {
+            self.send_snapshot();
+        }
+    }
+
+    /// Plays the Agent: the root now lists `children` and no others, and sends the Snapshot when
+    /// that changes anything.
+    pub fn set_children(&mut self, children: impl IntoIterator<Item = Session>) {
+        let before = std::mem::take(&mut self.children);
+        for child in children {
+            self.children.put(child);
+        }
+        if !before.same(&self.children) {
+            self.send_snapshot();
+        }
     }
 
     /// Plays the Agent: publishes `session` (keeping the live state) and sends the Snapshot.
@@ -180,16 +205,11 @@ impl LiveFixture {
     /// their identity.
     pub fn child_live_change(&mut self, child: uuid::Uuid, change: miso_core::types::LiveChange) {
         let updated = self
-            .live
-            .session()
-            .live()
-            .children()
-            .iter()
-            .find(|(id, _)| *id == child)
-            .map(|(_, listed)| listed.apply_live(&change))
+            .children
+            .get(child)
+            .map(|listed| listed.apply_live(&change))
             .expect("the root lists the child");
-        self.live
-            .edit_for_test(|root| root.live_mut().put_child(updated));
+        self.children.put(updated);
         self.wire
             .arrive(Inbound::Message(ServerMessage::SessionUpdate {
                 session_id: child,
@@ -205,16 +225,11 @@ impl LiveFixture {
     /// their identity.
     pub fn child_stream(&mut self, child: uuid::Uuid, delta: miso_core::types::event::LiveDelta) {
         let updated = self
-            .live
-            .session()
-            .live()
-            .children()
-            .iter()
-            .find(|(id, _)| *id == child)
-            .map(|(_, listed)| listed.stream(&delta).expect("a delta the child takes"))
+            .children
+            .get(child)
+            .map(|listed| listed.stream(&delta).expect("a delta the child takes"))
             .expect("the root lists the child");
-        self.live
-            .edit_for_test(|root| root.live_mut().put_child(updated));
+        self.children.put(updated);
         self.wire
             .arrive(Inbound::Message(ServerMessage::SessionUpdate {
                 session_id: child,
@@ -233,6 +248,7 @@ impl LiveFixture {
     pub fn seat_on(&mut self, session: &Session) {
         self.live
             .edit_for_test(|current| *current.live_mut() = Default::default());
+        self.children = Copies::default();
         self.live.publish_for_test(session);
         self.seq += 1;
         self.wire.reconnects_with(Ok(self.snapshot()));
@@ -245,11 +261,10 @@ impl LiveFixture {
     /// not carry, a child that is not delegated) never reaches the store.
     fn snapshot(&self) -> Snapshot {
         let session = self.live.session().clone();
-        let listed = session
-            .live()
-            .children()
+        let listed = self
+            .children
             .iter()
-            .filter_map(|(_, child)| ListedSubagent::of(child))
+            .filter_map(ListedSubagent::of)
             .collect();
         let snapshot = Snapshot::of(self.seq, session, listed);
         serde_json::from_value(serde_json::to_value(&snapshot).unwrap()).unwrap()
@@ -257,10 +272,13 @@ impl LiveFixture {
 
     /// Has the fake connection answer a `subagent` call for each Subagent the root lists.
     fn hold_subagents(&self) {
-        let session = self.live.session();
-        for (id, child) in session.live().children() {
-            self.wire
-                .holding_subagent(ChildSnapshot::of(*id, 0, child.clone(), child.live()));
+        for child in self.children.iter() {
+            self.wire.holding_subagent(ChildSnapshot::of(
+                child.id(),
+                0,
+                child.clone(),
+                child.live(),
+            ));
         }
     }
 
@@ -269,11 +287,10 @@ impl LiveFixture {
     fn queue_progress(&self) {
         let session = self.live.session();
         let root = (session.id(), miso_client::progress(session, self.seq));
-        let children = session
-            .live()
-            .children()
+        let children = self
+            .children
             .iter()
-            .map(|(id, child)| (*id, miso_client::progress(child, 0)));
+            .map(|child| (child.id(), miso_client::progress(child, 0)));
         for (session_id, updates) in std::iter::once(root).chain(children) {
             for update in updates {
                 self.wire
@@ -318,10 +335,10 @@ pub fn with_outcome(session: &Session, outcome: Option<RunOutcome>) -> Session {
     Session::delegated_from(session.clone(), metadata)
 }
 
-/// Plays the Agent: lists `child` in the root's live state and publishes, then has `store` pin
+/// Plays the Agent: the root lists `child` and publishes, then has `store` pin
 /// the root and read its children. Reports whether the children slice moved, read through `children_slice`.
 pub fn publish_child(fixture: &mut LiveFixture, store: &mut AgentStore, child: Session) -> bool {
-    fixture.edit(|root| root.live_mut().put_child(child));
+    fixture.put_child(child);
     drain_load(store);
     store.pin_root();
     let before = children_slice(store.state());

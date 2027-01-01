@@ -2,9 +2,9 @@
 //! the Agent publishes turns. Asserted through the shown turn, never private fields.
 
 use super::apply_tests::{Rig, batch};
-use super::*;
 use miso_core::protocol::AgentError;
 use miso_core::types::{AssistantTurn, Turn, TurnStatus, UserTurn, UserTurnStatus};
+use miso_ui_store::test_support::child_with_outcome;
 use miso_ui_store::turn::{SessionTurnMemo, TurnSummary, shown_turn};
 use miso_ui_views::{InterruptSource, Interrupter};
 
@@ -209,12 +209,10 @@ fn a_live_error_wins_over_a_preparation_failure_from_the_same_publish_or_from_a_
             .live_mut()
             .set_error(AgentError::Other("boom".into()))
     });
-    rig.publish(|session| {
-        let mut child = Session::default();
-        child
-            .live_mut()
-            .set_preparation_failures(uuid::Uuid::new_v4(), batch("@child"));
-        session.live_mut().put_child(child);
-    });
+    let mut child = child_with_outcome(rig.fixture.live.session(), "general", None);
+    child
+        .live_mut()
+        .set_preparation_failures(uuid::Uuid::new_v4(), batch("@child"));
+    rig.publish_child(child);
     assert_eq!(rig.shown(), boom);
 }

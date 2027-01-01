@@ -2,7 +2,7 @@
 
 use crate::config::mcp::ServerSource;
 use crate::config::{ConfigState, McpProblem, ProjectServerSummary, ProjectServersSummary};
-use crate::identity::{Same, same_map, same_vec, same_vec_by};
+use crate::identity::{Same, same_map, same_vec};
 use crate::mcp_permissions::ServerName;
 use crate::protocol::{AgentError, PreparationFailure, SubmissionId};
 use crate::provider::types::ProviderPause;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 /// A change to a Session's live state: emitted on a draft, applied by `Session::apply_live`,
-/// never logged. Children join as their writer converts.
+/// never logged.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum LiveChange {
     /// The loop's active mode id.
@@ -46,8 +46,7 @@ pub enum LiveChange {
     ProjectServers(Option<Arc<ProjectServersSummary>>),
     /// A child started: its own feed follows. Sent again for each later Assignment of a Subagent,
     /// and can repeat for one already announced.
-    /// Root only. A follower learns of the child from this; the Live Session lists it through the
-    /// root's `children`, so applying it changes nothing.
+    /// Root only. A follower learns of the child from this; applying it changes nothing.
     ChildStarted {
         session_id: Uuid,
         delegation: DelegationMetadata,
@@ -148,7 +147,7 @@ impl LiveState {
             LiveChange::ContextBreakdown(details) => self.set_context_breakdown(details.clone()),
             LiveChange::Mcp(state) => self.set_mcp(state.clone()),
             LiveChange::ProjectServers(summary) => self.set_project_servers(summary.clone()),
-            // The child's own feed and the root's `children` carry these; see the variants.
+            // The child's own feed carries these; see the variants.
             LiveChange::ChildStarted { .. } | LiveChange::ChildEnded { .. } => {}
         }
     }
@@ -168,9 +167,6 @@ pub struct LiveState {
     tool_progress: imbl::HashMap<ItemId, Arc<ToolProgress>>,
     /// The saved config and its overrides, root only; the loop sets it and a new Session keeps it.
     config: Option<Arc<ConfigState>>,
-    /// The latest Session of each child, root only, in launch order (a map keyed by the random
-    /// session id would sort them arbitrarily).
-    children: imbl::Vector<(Uuid, Session)>,
     /// The streaming turn's output tally, folded from deltas and usage events on every Replica.
     turn_output: TurnOutput,
     /// The wait of the call in progress, if a Provider Pause holds it.
@@ -193,7 +189,6 @@ impl Same for LiveState {
             preparation,
             tool_progress,
             config,
-            children,
             turn_output,
             provider_pause,
             context_breakdown,
@@ -206,7 +201,6 @@ impl Same for LiveState {
             preparation: other_preparation,
             tool_progress: other_tool_progress,
             config: other_config,
-            children: other_children,
             turn_output: other_turn_output,
             provider_pause: other_provider_pause,
             context_breakdown: other_context_breakdown,
@@ -229,9 +223,6 @@ impl Same for LiveState {
             && turn_output == other_turn_output
             && provider_pause == other_provider_pause
             && context_breakdown.same(other_context_breakdown)
-            && same_vec_by(children, other_children, |(id, a), (other_id, b)| {
-                id == other_id && a.same(b)
-            })
     }
 }
 
@@ -263,16 +254,6 @@ impl LiveState {
 
     pub fn config(&self) -> Option<&Arc<ConfigState>> {
         self.config.as_ref()
-    }
-
-    pub fn children(&self) -> &imbl::Vector<(Uuid, Session)> {
-        &self.children
-    }
-
-    pub fn child(&self, id: Uuid) -> Option<&Session> {
-        self.children
-            .iter()
-            .find_map(|(child, session)| (*child == id).then_some(session))
     }
 
     pub fn mcp(&self) -> Option<&Arc<McpState>> {
@@ -376,54 +357,6 @@ impl LiveState {
         if !self.tool_progress.is_empty() {
             self.tool_progress.clear();
         }
-    }
-
-    /// Records the latest Session of a child: appended on first sight, so the order is the launch
-    /// order, and replaced after that. An Assignment never goes back to running once settled, so a
-    /// late running version of that Assignment, or of an earlier one, is dropped. The Subagent's
-    /// next Assignment is not: it replaces the settled copy.
-    pub fn put_child(&mut self, child: Session) {
-        let id = child.id();
-        let settled = |session: &Session| session.delegation().is_some_and(|d| d.is_settled());
-        let number = |session: &Session| session.delegation().map_or(0, |d| d.assignment_number());
-        match self.children.iter().position(|(known, _)| *known == id) {
-            Some(index) => {
-                let listed = &self.children[index].1;
-                if settled(listed) && !settled(&child) && number(&child) <= number(listed) {
-                    return;
-                }
-                // A child that is the same as the stored one keeps the stored pointer.
-                if !self.children[index].1.same(&child) {
-                    self.children[index].1 = child;
-                }
-            }
-            None => self.children.push_back((id, child)),
-        }
-    }
-
-    /// Forgets the copy of child `id`, which nothing follows any more.
-    pub fn remove_child(&mut self, id: Uuid) {
-        if let Some(index) = self.children.iter().position(|(known, _)| *known == id) {
-            self.children.remove(index);
-        }
-    }
-
-    /// Records an error against a child the root knows and settles the listed copy's delegation
-    /// as Failed with it, so an unsettled child no longer holds the root live; an unknown child
-    /// has nowhere to show it. A copy that already settled keeps its outcome.
-    pub fn fail_child(&mut self, id: Uuid, error: AgentError) {
-        let Some(index) = self.children.iter().position(|(known, _)| *known == id) else {
-            return;
-        };
-        let child = &mut self.children[index].1;
-        let outcome = RunOutcome::Failed {
-            error: error.to_string(),
-            incomplete_response: String::new(),
-        };
-        // A refusal means the copy is already settled, which is the state wanted.
-        let _ = crate::types::apply_decider(child, |s| s.settle_delegation(outcome));
-        child.live_mut().provider_pause = None;
-        child.live_mut().set_error(error);
     }
 
     /// Installs a fresh error pointer every time, because the UI detects a new error by pointer
@@ -845,98 +778,6 @@ mod tests {
                 "label".into(),
             ),
         )
-    }
-
-    #[test]
-    fn children_are_listed_in_launch_order_and_replaced_in_place() {
-        let parent = Session::default();
-        let mut live = LiveState::default();
-        let [mut first, second, third] = std::array::from_fn(|_| child_session(&parent));
-        live.put_child(first.clone());
-        live.put_child(second.clone());
-        live.put_child(third.clone());
-
-        first.live_mut().set_error(AgentError::Other("boom".into()));
-        live.put_child(first.clone());
-
-        let order: Vec<Uuid> = live.children().iter().map(|(id, _)| *id).collect();
-        assert_eq!(order, [first.id(), second.id(), third.id()]);
-        assert!(live.children()[0].1.live().error().is_some());
-    }
-
-    #[test]
-    fn a_settled_child_is_never_replaced_by_an_unsettled_version_of_itself() {
-        use crate::types::RunOutcome;
-        let parent = Session::default();
-        let running = child_session(&parent);
-        let mut settled = running.clone();
-        apply_decider(&mut settled, |s| {
-            s.settle_delegation(RunOutcome::Completed {
-                response: "done".into(),
-            })
-        })
-        .unwrap();
-        let mut live = LiveState::default();
-        live.put_child(running.clone());
-        live.put_child(settled.clone());
-
-        live.put_child(running);
-
-        assert_eq!(live.children()[0].1, settled);
-    }
-
-    #[test]
-    fn a_settled_child_is_replaced_by_its_next_assignment_but_not_by_a_late_copy_of_its_last() {
-        use crate::types::RunOutcome;
-        let parent = Session::default();
-        let running_first = child_session(&parent);
-        let mut first = running_first.clone();
-        apply_decider(&mut first, |s| {
-            s.settle_delegation(RunOutcome::Completed {
-                response: "done".into(),
-            })
-        })
-        .unwrap();
-        let mut second = first.clone();
-        apply_decider(&mut second, |s| s.open_assignment()).unwrap();
-        let mut live = LiveState::default();
-        live.put_child(first.clone());
-
-        live.put_child(running_first);
-        assert_eq!(
-            live.children()[0].1,
-            first,
-            "a late Assignment 0 is dropped"
-        );
-
-        live.put_child(second.clone());
-        assert_eq!(
-            live.children()[0].1,
-            second,
-            "Assignment 1 is listed running"
-        );
-    }
-
-    #[test]
-    fn an_error_for_an_unknown_child_is_dropped_and_for_a_known_one_is_recorded() {
-        let parent = Session::default();
-        let child = child_session(&parent);
-        let mut live = LiveState::default();
-
-        live.fail_child(child.id(), AgentError::Other("early".into()));
-        assert!(live.children().is_empty());
-
-        let mut waiting = child.clone();
-        waiting.live_mut().provider_pause = Some(ProviderPause {
-            reason: crate::provider::types::PauseReason::RateLimited,
-            retry_at: chrono::Utc::now(),
-        });
-        live.put_child(waiting);
-        live.fail_child(child.id(), AgentError::Other("boom".into()));
-        let (_, listed) = &live.children()[0];
-        assert_eq!(listed.live().provider_pause(), None);
-        assert_eq!(listed.live().error().unwrap().to_string(), "boom");
-        assert!(!listed.same(&child));
     }
 }
 

@@ -434,8 +434,7 @@ fn esc_in_a_held_child_view_follows_before_the_agent_list_and_main() {
 /// A re-attach answers with a Snapshot without the viewed child, as the Daemon sends for a
 /// finished child whose Session Log it cannot read.
 fn lose_the_child(harness: &mut UiHarness) {
-    let root = harness.sessions[&harness.root.unwrap()].clone();
-    harness.model.publisher.as_mut().unwrap().replace(&root);
+    harness.model.publisher.as_mut().unwrap().set_children([]);
 }
 
 #[test]

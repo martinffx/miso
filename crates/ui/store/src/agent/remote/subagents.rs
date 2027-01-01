@@ -1,12 +1,12 @@
 //! Which Subagents the root has, and which of their Sessions the store asks for. The root's
 //! Snapshot only lists them: a running one is asked for at once, and a finished one when it is
-//! viewed or chosen in the Context tab. A Session that arrived is the Subagent's copy in the root
-//! copy's live state (`children.rs`); what is held here is everything else about it.
+//! viewed or chosen in the Context tab. A Session that arrived is the Subagent's copy
+//! (`children.rs`); what is held here is everything else about it.
 //!
 //! Looking at a Subagent is not something the user sends, so it wakes no stopped Daemon: it says
 //! why it could not load, and the Snapshot a wake opens asks for it.
 
-use super::{DAEMON_STOPPED_REFUSAL, Recovery, Remote, children};
+use super::{Copies, DAEMON_STOPPED_REFUSAL, Recovery, Remote, children};
 use miso_client::{ChildSnapshot, ClientCall, ListedState, ListedSubagent, SubagentParams};
 use miso_core::protocol::RequestId;
 use miso_core::types::Session;
@@ -160,17 +160,12 @@ impl Remote {
         }
     }
 
-    /// Takes the Subagents an attach listed, and puts into `session`, the new root, the copies
-    /// among `held` that still stand. A running, viewed or chosen Subagent keeps its copy until
+    /// Takes the Subagents an attach listed, and keeps the copies held that still stand. A running, viewed or chosen Subagent keeps its copy until
     /// the answer replaces it, settled if the list says it ended, since the root's total then
     /// counts it; a finished one keeps a copy of the Assignment that ended, which cannot have
     /// changed. Returns the ids still to ask for: the running, viewed and chosen.
-    pub(super) fn list_subagents(
-        &mut self,
-        session: &mut Session,
-        held: Vec<Session>,
-        listed: Vec<ListedSubagent>,
-    ) -> Vec<Uuid> {
+    pub(super) fn list_subagents(&mut self, listed: Vec<ListedSubagent>) -> Vec<Uuid> {
+        let held = std::mem::take(&mut self.copies);
         self.subagents = Arc::new(
             listed
                 .into_iter()
@@ -186,7 +181,8 @@ impl Remote {
             entry.is_running() || viewed == id || chosen == id
         };
         let mut followed = children::Followed::new();
-        for copy in held {
+        let mut copies = Copies::default();
+        for copy in held.iter() {
             let id = copy.id();
             let Some(entry) = self.subagent(id) else {
                 continue;
@@ -194,17 +190,16 @@ impl Remote {
             let seq = self.children.get(&id).map_or(0, children::Cursor::seq);
             let cursor = if wanted(entry) {
                 children::Cursor::Following(seq)
-            } else if entry.ended_as(&copy) {
+            } else if entry.ended_as(copy) {
                 children::Cursor::Retired(seq)
             } else {
                 continue;
             };
-            session
-                .live_mut()
-                .put_child(children::settled_by_root(copy, &entry.listed));
+            copies.put(children::settled_by_root(copy.clone(), &entry.listed));
             followed.insert(id, cursor);
         }
         self.children = followed;
+        self.copies = copies;
         self.subagents
             .iter()
             .filter(|entry| wanted(entry))
@@ -223,14 +218,12 @@ impl Remote {
             return;
         };
         let (subagent_id, listed) = (entry.listed.session_id, entry.listed.clone());
-        let mut next = self.session().clone();
         let installed = (child.session_id == subagent_id)
-            .then(|| children::install_one(&mut next, &listed, child))
+            .then(|| children::install_one(&mut self.copies, &listed, child))
             .flatten();
         match installed {
             Some(cursor) => {
                 self.children.insert(subagent_id, cursor);
-                self.set_session(next);
                 self.update_subagent(subagent_id, |entry| entry.fetch = Fetch::Idle);
             }
             None => self.load_failed(subagent_id, "the daemon sent another Session"),
@@ -255,11 +248,7 @@ impl Remote {
     /// Drops any copy of `id`, which nothing follows now, and keeps why it could not be loaded.
     fn load_failed(&mut self, id: Uuid, reason: &str) {
         self.children.remove(&id);
-        if self.child(id).is_some() {
-            let mut next = self.session().clone();
-            next.live_mut().remove_child(id);
-            self.set_session(next);
-        }
+        self.copies.remove(id);
         self.update_subagent(id, |entry| entry.fetch = Fetch::Failed(reason.into()));
     }
 }

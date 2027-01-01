@@ -4,6 +4,7 @@
 //! Events, what the model was asked, and the Subagent's log.
 
 use super::*;
+use crate::agent_loop::harness::follower::Follower;
 use crate::subagents::delivery::{Delivery, answered};
 use crate::subagents::{
     ChildEvent, Confirmation, CoordinatorConfig, LaunchContext, SpawnRequest, SubagentCoordinator,
@@ -20,7 +21,6 @@ use miso_core::tool::{
 };
 use miso_core::types::event::SessionEvent;
 use miso_core::types::{RunOutcome, SkillRequest, UserTurn, UserTurnStatus};
-use miso_session::ChildFeeds;
 use miso_session::read_log;
 use miso_session::{LiveSession, StartupSessionMode};
 use miso_tools::SharedAdmission;
@@ -169,8 +169,10 @@ struct Rig {
     child: Option<Uuid>,
     /// Whether main would wake for each `Finished` event, in order.
     woke: Vec<bool>,
-    /// The latest preparation failures on the root's listed copy of the Subagent.
+    /// The latest preparation failures the Subagent's feed has shown.
     failures: Vec<PreparationFailure>,
+    /// The running Subagent's own feed.
+    follower: Option<Follower>,
     /// Last, so the directory outlives the logs the Live Sessions replay when they drop.
     _dir: tempfile::TempDir,
 }
@@ -220,7 +222,7 @@ fn rig(calls: Vec<Call>, setup: Setup) -> Rig {
             let script = script.clone();
             async move { Ok(script) }
         },
-        ChildFeeds::default(),
+        root.feed_handle().children(),
     );
     let handle = owner.handle();
     Rig {
@@ -235,6 +237,7 @@ fn rig(calls: Vec<Call>, setup: Setup) -> Rig {
         child: None,
         woke: Vec::new(),
         failures: Vec::new(),
+        follower: None,
         _dir: dir,
     }
 }
@@ -271,27 +274,44 @@ impl Rig {
     }
 
     /// The next event `pick` takes, skipping the rest. Every event reaches the root first, as
-    /// main's loop does, and what the root's listed copy of the Subagent shows is kept.
+    /// main's loop does, and what the Subagent's feed shows of a failed load is kept.
     async fn event<T>(&mut self, mut pick: impl FnMut(&ChildEvent) -> Option<T>) -> T {
         tokio::time::timeout(WAIT, async {
             loop {
                 let event = self.events.recv().await.expect("the coordinator is alive");
                 let found = pick(&event);
                 let finished = matches!(event, ChildEvent::Finished { .. });
+                let started = matches!(event, ChildEvent::Started { .. });
                 let woke = forward_child_event(event, &mut self.root, &LoopRules::None);
                 if finished {
                     self.woke.push(woke);
                 }
-                let listed = self
-                    .root
-                    .session()
-                    .live()
-                    .children()
-                    .iter()
-                    .find(|(id, _)| Some(*id) == self.child)
-                    .map(|(_, copy)| copy.live().preparation_failures());
-                if let Some(failures) = listed.filter(|failures| !failures.is_empty()) {
-                    self.failures = failures.into_iter().collect();
+                let failures = &mut self.failures;
+                let mut keep = |session: &Session| {
+                    let shown = session.live().preparation_failures();
+                    if !shown.is_empty() {
+                        *failures = shown.into_iter().collect();
+                    }
+                };
+                if started
+                    && let Some(id) = self.child
+                    && let Some(feed) = self.root.feed_handle().children().get(id)
+                {
+                    self.follower = Some(Follower::attach(feed));
+                }
+                if let Some(follower) = &mut self.follower {
+                    if finished {
+                        // Every version up to the one that settled it.
+                        follower
+                            .session_until(|session| {
+                                keep(session);
+                                session.delegation().is_some_and(|run| run.is_settled())
+                            })
+                            .await;
+                        self.follower = None;
+                    } else {
+                        keep(&follower.session());
+                    }
                 }
                 if let Some(found) = found {
                     return found;
@@ -576,7 +596,7 @@ async fn a_failed_load_leaves_mains_text_in_the_prompt_in_either_order() {
                     token: "@notes.txt".into(),
                     reason: PreparationFailureReason::ReadFailed,
                 }],
-                "{case}: the root's copy of the Subagent shows it"
+                "{case}: the Subagent's feed shows it"
             );
         }
     }

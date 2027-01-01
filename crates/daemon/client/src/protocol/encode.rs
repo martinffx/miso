@@ -62,8 +62,8 @@ impl Snapshot {
 }
 
 impl ChildSnapshot {
-    /// A child `session` as of `seq`, with the Live Changes of `live`: its own, or for a finished
-    /// child the root copy's. Config is the root's alone, so none is carried.
+    /// A child `session` as of `seq`, with the Live Changes of `live`. Config is the root's
+    /// alone, so none is carried.
     pub fn of(session_id: Uuid, seq: Seq, session: Session, live: &LiveState) -> Self {
         Self {
             session_id,
@@ -236,7 +236,7 @@ mod tests {
             }),
         )
         .apply_live(&report(17));
-        // A settled child's durable Session comes from the log. Only the root's copy has details.
+        // A settled child's durable Session comes from the log. Its log holds no details.
         let stored: miso_core::types::RawSession =
             serde_json::from_value(serde_json::to_value(&settled).unwrap()).unwrap();
         let replayed = Session::try_from(stored).unwrap();

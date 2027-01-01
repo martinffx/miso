@@ -571,8 +571,8 @@ pub(super) fn forward_child_event(
     rules: &LoopRules,
 ) -> bool {
     match event {
-        // Announced even when listed: recovery lists a continued Subagent before its Feed
-        // exists, and followers join on the announcement.
+        // Followers join on the announcement, which a Subagent recovery held before its Feed
+        // existed gets too.
         ChildEvent::Started {
             delegating_session_id,
             session,
@@ -585,19 +585,7 @@ pub(super) fn forward_child_event(
                         session_id: session.id(),
                         delegation,
                     });
-                    draft.live_mut().put_child(session);
                 });
-            }
-            false
-        }
-        // A child's latest Session replaces its entry in the root's live state. A child of a
-        // Session the root has left is dropped.
-        ChildEvent::Session {
-            delegating_session_id,
-            session,
-        } => {
-            if delegating_session_id == live.session().id() {
-                live.change(|draft| draft.live_mut().put_child(session));
             }
             false
         }
@@ -635,7 +623,6 @@ pub(super) fn forward_child_event(
                 Ok(child) => {
                     let ended = child_outcome(&child);
                     let imported = live.change(|draft| {
-                        draft.live_mut().put_child(child.clone());
                         let imported =
                             draft.apply_certain_decider(|s| s.import_child_result(&child));
                         if let Some(outcome) = ended {
@@ -665,7 +652,6 @@ pub(super) fn forward_child_event(
                     let children = live.feed_handle().children();
                     // A child the root never had has no delegation to announce, and one that
                     // already failed keeps that outcome: followers see no end for either.
-                    // review-decision: the child is looked up before fail_child changes the list — a second scan of a short list. Reconsider if the children list can grow large or another caller needs to know.
                     let ends = children.session(child_session_id).is_some_and(|listed| {
                         listed.followed
                             || listed
@@ -675,7 +661,6 @@ pub(super) fn forward_child_event(
                     });
                     let failed = children.fail(child_session_id, error.clone());
                     live.change(|draft| {
-                        draft.live_mut().fail_child(child_session_id, error);
                         if ends {
                             let context_breakdown =
                                 failed.as_ref().and_then(Session::assignment_breakdown);

@@ -91,18 +91,6 @@ fn row_since(total: &ModelUsage, baseline: &imbl::Vector<ModelUsage>) -> Option<
 }
 
 impl Session {
-    /// Session Usage plus what each running Subagent has spent in its open Assignment so far. A
-    /// settled Assignment is already absorbed, so it adds nothing here.
-    pub fn usage_with_running_subagents(&self) -> SessionUsage {
-        let mut total = self.usage.clone();
-        for (_, child) in self.live().children() {
-            if let Some(usage) = child.open_assignment_usage() {
-                total.absorb(usage);
-            }
-        }
-        total
-    }
-
     /// What this Session's open Assignment has spent: its usage less what it was when the
     /// Assignment began, which is the part its Delegating Session has not absorbed yet. `None`
     /// for a root, and for a settled Assignment, whose usage the Delegating Session already holds.

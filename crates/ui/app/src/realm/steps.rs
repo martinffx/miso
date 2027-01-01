@@ -1,5 +1,6 @@
-//! When each named step of `observe_session` runs. A step reads a slice of the Session; it runs
-//! when that slice moved between the root the Runtime last observed (`previous`) and the new one,
+//! When each named step of `observe_session` runs. A step reads a slice of the Session, or the
+//! Subagents' copies; it runs when that moved between what the Runtime last observed
+//! (`previous`) and the new root,
 //! so a publish that moves one slice repeats none of the others. A first root has no previous and
 //! moves every slice.
 //!
@@ -17,11 +18,11 @@ use miso_core::protocol::{
 };
 use miso_core::types::Session;
 use miso_core::types::event::Rejection;
-use miso_ui_store::agent::SubmissionSource;
 use miso_ui_store::agent::{
     AGENT_COMMAND_CHANNEL_CLOSED_ERROR, PromptFailure, Settled, WaitingKind, is_awaiting,
     prompt_head, waiting_kind,
 };
+use miso_ui_store::agent::{Copies, SubmissionSource};
 use miso_ui_store::turn::{
     SessionTurn, SessionTurnMemo, TurnAction, TurnInputs, TurnState, TurnSummary, selected_turn,
     write_turn,
@@ -33,10 +34,13 @@ use miso_ui_store::{AgentStore, ComposerStore, Shared, UiStore};
 use std::sync::Arc;
 use uuid::Uuid;
 
-type Children = imbl::Vector<(Uuid, Session)>;
+/// What the Runtime observed last: the root, and the Subagents' copies held with it.
+pub(super) type Seen = (Session, Copies);
 
-fn children_same(a: &Children, b: &Children) -> bool {
-    same_vec_by(a, b, |(id, x), (other, y)| id == other && x.same(y))
+/// Whether the copies are not those last observed: another Session, no previous root, or a
+/// Subagent that changed.
+fn copies_moved(previous: Option<&Seen>, now: &Session, copies: &Copies) -> bool {
+    !previous.is_some_and(|(root, held)| root.id() == now.id() && held.same(copies))
 }
 
 /// Whether `slice` of `now` is not that of `previous`: another Session, or no previous root.
@@ -111,13 +115,7 @@ fn project_servers_moved(previous: Option<&Session>, now: &Session) -> bool {
 }
 
 /// Agents step: launch order and delivery.
-fn agents(previous: Option<&Session>, now: &Session) -> AgentsMoved {
-    let children = moved(
-        previous,
-        now,
-        |s| s.live().children().clone(),
-        children_same,
-    );
+fn agents(previous: Option<&Session>, now: &Session, children: bool) -> AgentsMoved {
     let turns = moved(
         previous,
         now,
@@ -148,21 +146,17 @@ fn restore(previous: Option<&Session>, now: &Session, settled: bool) -> bool {
 
 /// Error step, first half: the preparation batch (the root's epoch and failures, or a child)
 /// moved.
-fn preparation(previous: Option<&Session>, now: &Session) -> bool {
-    moved(
-        previous,
-        now,
-        |s| {
-            let live = s.live();
-            (live.preparation_submission(), live.preparation_failures())
-        },
-        |(id, failures), (other, others)| id == other && same_vec(failures, others),
-    ) || moved(
-        previous,
-        now,
-        |s| s.live().children().clone(),
-        children_same,
-    )
+fn preparation(previous: Option<&Session>, now: &Session, children: bool) -> bool {
+    children
+        || moved(
+            previous,
+            now,
+            |s| {
+                let live = s.live();
+                (live.preparation_submission(), live.preparation_failures())
+            },
+            |(id, failures), (other, others)| id == other && same_vec(failures, others),
+        )
 }
 
 /// Error and hold release steps: the turn summary's inputs moved. A child's progress is none of
@@ -181,15 +175,15 @@ pub(super) struct Observed {
 }
 
 /// One frame's look at the Agent: drains the replies that settled, pins its root and, when that
-/// is not the Session `observed` holds, applies it and remembers it. An unchanged Session is
-/// ignored, except that a settled reply can still release the Interrupted hold or settle the
+/// or the Subagents' copies are not what `observed` holds, applies them and remembers them. When
+/// neither changed they are ignored, except that a settled reply can still release the Interrupted hold or settle the
 /// submission.
 ///
 /// The drain comes before the pin_root: a reply sent after its publish is never seen before that
 /// publish. Pinned first, a frame could pin a Session older than a reply it then drains, and
 /// release a hold on a reply whose publish it has not applied.
 pub(super) fn observe(
-    observed: &mut Option<Session>,
+    observed: &mut Option<Seen>,
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
     composer: &Shared<ComposerStore>,
@@ -216,7 +210,11 @@ pub(super) fn observe(
             ..Observed::default()
         };
     };
-    if observed.as_ref().is_some_and(|seen| seen.same(&session)) {
+    let copies = agent.borrow().copies().clone();
+    if observed
+        .as_ref()
+        .is_some_and(|(root, held)| root.same(&session) && held.same(&copies))
+    {
         let mut refocus = false;
         if settle_submission(settled.submission, agent, ui, composer, &mut refocus) {
             restore_step(&session, agent, composer);
@@ -229,8 +227,9 @@ pub(super) fn observe(
             ..Observed::default()
         };
     }
-    let previous = observed.replace(session.clone());
-    apply(previous.as_ref(), &session, settled, agent, ui, composer)
+    let previous = observed.replace((session.clone(), copies.clone()));
+    let now = (&session, &copies);
+    apply(previous.as_ref(), now, settled, agent, ui, composer)
 }
 
 /// Subagent step: asks for the Session of the Viewed Agent, if the store does not hold it, and
@@ -252,14 +251,16 @@ fn request_subagents(agent: &Shared<AgentStore>, ui: &Shared<UiStore>) {
 /// Session, and whether the keyboard is to be given again to whoever has it (a new Session, a
 /// settled draft, a panel opened).
 fn apply(
-    previous: Option<&Session>,
-    session: &Session,
+    previous: Option<&Seen>,
+    (session, copies): (&Session, &Copies),
     settled: Settled,
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
     composer: &Shared<ComposerStore>,
 ) -> Observed {
     let mut refocus = false;
+    let children_moved = copies_moved(previous, session, copies);
+    let previous = previous.map(|(root, _)| root);
     let new_session = new_session(previous, session);
     if new_session {
         reset_for_new_session(agent, ui, composer);
@@ -277,7 +278,7 @@ fn apply(
             ui.borrow_mut().dispatch(UiAction::OpenProjectServers);
         }
     }
-    let moved = agents(previous, session);
+    let moved = agents(previous, session, children_moved);
     if moved.children {
         agent.borrow_mut().observe_children();
     }
@@ -295,7 +296,8 @@ fn apply(
     apply_prompt_failures(&settled.prompt_failures, agent, ui);
     apply_auto_approval_failures(&settled.auto_approval_unavailable, agent, ui);
     let inputs_moved = turn_inputs(previous, session);
-    apply_error(previous, session, inputs_moved, agent, ui);
+    let preparation_moved = preparation(previous, session, children_moved);
+    apply_error(preparation_moved, session, inputs_moved, agent, ui);
     release_hold(reply_settled || inputs_moved, session, ui);
     Observed {
         refocus,
@@ -637,13 +639,12 @@ fn rejection_wording(reason: &Rejection) -> String {
 /// error: a rejected model switch leaves the old model in force. The error itself is shown by the
 /// derived turn summary; `handled_error` is the cursor.
 fn apply_error(
-    previous: Option<&Session>,
+    preparation_moved: bool,
     session: &Session,
     inputs_moved: bool,
     agent: &Shared<AgentStore>,
     ui: &Shared<UiStore>,
 ) {
-    let preparation_moved = preparation(previous, session);
     // A deliberate level-triggered reconcile: it is cheap, and it also settles a switch to the
     // model already in force, which changes no Session slice.
     agent.borrow_mut().settle_pending_model();
@@ -676,7 +677,8 @@ fn report_preparation_failures(
     ui: &Shared<UiStore>,
 ) -> bool {
     let mut reported = false;
-    for owner in std::iter::once(session).chain(session.live().children().iter().map(|(_, c)| c)) {
+    let copies = agent.borrow().copies().clone();
+    for owner in std::iter::once(session).chain(copies.iter()) {
         let live = owner.live();
         let Some(submission_id) = live.preparation_submission() else {
             continue;

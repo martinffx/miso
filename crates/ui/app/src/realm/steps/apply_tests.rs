@@ -19,11 +19,11 @@ use miso_ui_views::send_submission;
 mod plan_retry;
 
 pub(super) struct Rig {
-    fixture: LiveFixture,
+    pub(super) fixture: LiveFixture,
     pub(super) agent: Shared<AgentStore>,
     pub(super) ui: Shared<UiStore>,
     composer: Shared<ComposerStore>,
-    observed: Option<Session>,
+    observed: Option<Seen>,
     sent: miso_ui_store::test_support::ActionReceiver,
 }
 
@@ -46,6 +46,12 @@ impl Rig {
     /// the keyboard is to be given again.
     pub(super) fn publish(&mut self, change: impl FnOnce(&mut Session)) -> bool {
         self.fixture.edit(change);
+        self.observe()
+    }
+
+    /// The root lists a new version of a Subagent.
+    pub(super) fn publish_child(&mut self, child: Session) -> bool {
+        self.fixture.put_child(child);
         self.observe()
     }
 
@@ -634,21 +640,17 @@ fn the_root_and_each_child_report_their_own_preparation_batch_once() {
     assert_eq!(rig.notice().as_deref(), Some("@root: file not found"));
 
     rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
-    rig.publish(|session| {
-        let mut child = child_with_outcome(session, "general", None);
-        child
-            .live_mut()
-            .set_preparation_failures(uuid::Uuid::new_v4(), batch("@child"));
-        session.live_mut().put_child(child);
-    });
+    let mut child = child_with_outcome(rig.fixture.live.session(), "general", None);
+    child
+        .live_mut()
+        .set_preparation_failures(uuid::Uuid::new_v4(), batch("@child"));
+    rig.publish_child(child);
     // Only the child's batch is new: the root's is not shown over it again.
     assert_eq!(rig.notice().as_deref(), Some("@child: file not found"));
 
     rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
-    rig.publish(|session| {
-        let child = child_with_outcome(session, "general", None);
-        session.live_mut().put_child(child)
-    });
+    let child = child_with_outcome(rig.fixture.live.session(), "general", None);
+    rig.publish_child(child);
     assert_eq!(rig.notice(), None, "neither batch is reported again");
 }
 
@@ -665,10 +667,8 @@ fn a_child_publish_with_no_failures_does_not_report_the_root_batch_again() {
 
     rig.dispatch(UiAction::Turn(TurnAction::Notice(None)));
     // The children moved, so the preparation step runs; the root's batch is already reported.
-    rig.publish(|session| {
-        let child = child_with_outcome(session, "general", None);
-        session.live_mut().put_child(child)
-    });
+    let child = child_with_outcome(rig.fixture.live.session(), "general", None);
+    rig.publish_child(child);
 
     assert_eq!(rig.notice(), None);
 }

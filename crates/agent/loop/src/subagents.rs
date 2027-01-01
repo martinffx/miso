@@ -12,8 +12,6 @@ use launch::{LaunchWiring, launch};
 use miso_core::config::ProviderId;
 use miso_core::config::ToolLimits;
 use miso_core::definitions::AgentCatalog;
-#[cfg(test)]
-use miso_core::identity::Same;
 use miso_core::instructions::InstructionSet;
 use miso_core::prompt::PromptMode;
 use miso_core::protocol::{Action, AgentError, Message, ReplySender, RequestId};
@@ -133,14 +131,8 @@ pub(crate) enum ChildCommand {
 /// Root identity is immutable even when these messages are consumed after navigation.
 #[derive(Debug)]
 pub(crate) enum ChildEvent {
-    /// A child's Feed is registered, so a follower can join it. The root lists the child and
-    /// announces it, also when it lists this Assignment already.
+    /// A child's Feed is registered, so a follower can join it. The root announces it.
     Started {
-        delegating_session_id: Uuid,
-        session: Session,
-    },
-    /// A child published a new version of its Session. The root swaps it into its live state.
-    Session {
         delegating_session_id: Uuid,
         session: Session,
     },
@@ -755,6 +747,22 @@ async fn coordinate<P: Provider + Send + Sync + 'static>(
             });
         }
     }
+}
+
+/// Waits until Subagent `id`'s own feed shows a Session that satisfies `pred`.
+#[cfg(test)]
+pub(crate) async fn child_shows(
+    feeds: &miso_session::ChildFeeds,
+    id: Uuid,
+    pred: impl Fn(&Session) -> bool,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !feeds.session(id).is_some_and(|child| pred(&child.session)) {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the Subagent's feed shows it");
 }
 
 #[cfg(test)]

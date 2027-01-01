@@ -82,30 +82,34 @@ async fn root_cancel_reaches_children_before_root_committing_tool_finishes() {
     );
 }
 #[tokio::test]
-async fn a_child_version_naming_another_root_is_not_listed() {
+async fn a_finished_child_of_another_root_is_not_imported() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
     let mut live = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
-    let version = |root| ChildEvent::Session {
-        delegating_session_id: root,
-        session: terminal_child(
+    let finished = |root| {
+        let child = terminal_child(
             root,
             RunOutcome::Completed {
                 response: "r".into(),
             },
-        ),
+        );
+        ChildEvent::Finished {
+            delegating_session_id: root,
+            child_session_id: child.id(),
+            result: Ok(child),
+        }
     };
 
-    forward_child_event(version(uuid::Uuid::new_v4()), &mut live, &LoopRules::None);
-    assert!(live.session().live().children().is_empty());
+    forward_child_event(finished(uuid::Uuid::new_v4()), &mut live, &LoopRules::None);
+    assert!(live.session().turns().is_empty());
 
     let root = live.session().id();
-    forward_child_event(version(root), &mut live, &LoopRules::None);
-    assert_eq!(live.session().live().children().len(), 1);
+    forward_child_event(finished(root), &mut live, &LoopRules::None);
+    assert_eq!(live.session().turns().len(), 1);
 }
 
 #[tokio::test]
-async fn a_finished_child_is_listed_and_its_result_imported_exactly_once() {
+async fn a_finished_childs_result_is_imported_exactly_once() {
     let dir = tempfile::tempdir().unwrap();
     let store = SessionStore::for_test(dir.path().into(), Project::from_cwd(dir.path()).unwrap());
     let mut live = LiveSession::start_mode(store, StartupSessionMode::New).unwrap();
@@ -134,7 +138,6 @@ async fn a_finished_child_is_listed_and_its_result_imported_exactly_once() {
         .filter(|turn| matches!(&***turn, Turn::DelegatedResult(_)))
         .count();
     assert_eq!(delivered, 1);
-    assert_eq!(live.session().live().children().len(), 1);
 }
 
 /// A root that delegates on its first message to a child that never finishes by itself. The test

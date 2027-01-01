@@ -23,13 +23,11 @@ fn stored_root() -> (tempfile::TempDir, SessionStore, Session) {
     (dir, store, root)
 }
 
-/// Opens the root `id`, and returns the Subagents it replayed, which it lists, and each result it
-/// holds as Assignment number and response.
-fn open(store: &SessionStore, id: Uuid) -> (Vec<Uuid>, Vec<(u32, String)>) {
+/// Opens the root `id`, and returns each result it holds as Assignment number and response.
+fn open(store: &SessionStore, id: Uuid) -> Vec<(u32, String)> {
     let live = LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(id)).unwrap();
     let session = live.session();
-    let listed = session.live().children().iter().map(|(id, _)| *id);
-    let results = session
+    session
         .turns()
         .iter()
         .filter_map(|turn| match &**turn {
@@ -39,8 +37,7 @@ fn open(store: &SessionStore, id: Uuid) -> (Vec<Uuid>, Vec<(u32, String)>) {
             }
             _ => None,
         })
-        .collect();
-    (listed.collect(), results)
+        .collect()
 }
 
 fn to_recover(store: &SessionStore, root: Uuid) -> Vec<Uuid> {
@@ -58,14 +55,10 @@ fn a_settled_subagent_whose_result_the_root_holds_is_not_replayed() {
 
     // A Subagent that settled before the root imported its result.
     assert_eq!(to_recover(&store, root.id()), [child.id()]);
-    let (listed, results) = open(&store, root.id());
-    assert_eq!(listed, [child.id()]);
-    assert_eq!(results, [(0, "done".into())]);
+    assert_eq!(open(&store, root.id()), [(0, "done".into())]);
 
     assert_eq!(to_recover(&store, root.id()), Vec::<Uuid>::new());
-    let (listed, results) = open(&store, root.id());
-    assert_eq!(listed, Vec::<Uuid>::new(), "its Session is not held again");
-    assert_eq!(results, [(0, "done".into())]);
+    assert_eq!(open(&store, root.id()), [(0, "done".into())]);
 }
 
 #[test]
@@ -96,13 +89,12 @@ fn a_follow_up_assignment_is_recovered_by_its_number() {
         [child.id()],
         "the root holds only the result of Assignment 0"
     );
-    let (_, results) = open(&store, root.id());
+    let results = open(&store, root.id());
     assert_eq!(results, [(0, "first".into()), (1, "second".into())]);
 
     follow_up(&|s| s.open_assignment().unwrap().events().to_vec());
     assert_eq!(to_recover(&store, root.id()), [child.id()]);
-    let (listed, results) = open(&store, root.id());
-    assert_eq!(listed, [child.id()]);
+    let results = open(&store, root.id());
     assert_eq!(results.len(), 3, "and settled as a cut-off Assignment is");
 }
 
@@ -146,7 +138,7 @@ fn a_corrupt_subagent_log_is_skipped_and_the_root_opens() {
     ));
 
     assert_eq!(to_recover(&store, root.id()), Vec::<Uuid>::new());
-    assert_eq!(open(&store, root.id()), (vec![], vec![]));
+    assert_eq!(open(&store, root.id()), vec![]);
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "and left alone");
 }
 
