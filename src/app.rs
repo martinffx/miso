@@ -8,7 +8,7 @@ use miso_client::SandboxStatus;
 use miso_core::config::ThemeName;
 use miso_core::config::{Config, ModelNames};
 use miso_core::definitions::AgentCatalog;
-use miso_core::frecency::Frecency;
+use miso_core::frecency::Picks;
 use miso_core::prompt::ModeCatalogEntry;
 use miso_core::recent_models::RecentModels;
 use miso_core::shell_permissions::PermissionsOverview;
@@ -84,8 +84,8 @@ impl MisoUi {
         let mut selection_metadata = self.selection_metadata;
         selection_metadata.recent_models = Some(RecentModels::in_state_dir());
         selection_metadata.picks = Some(PickStores {
-            commands: Frecency::in_state_dir("command-picks.json"),
-            files: Frecency::in_state_dir("file-picks.json"),
+            commands: Picks::in_state_dir("command-picks.json"),
+            files: Picks::in_state_dir("file-picks.json"),
         });
         let catalog = self.catalog;
         let options = Options {

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use miso_client::SandboxStatus;
 use miso_core::config::{ModelNames, ProviderTable};
-use miso_core::frecency::Frecency;
+use miso_core::frecency::Picks;
 use miso_core::prompt::ModeCatalogEntry;
 use miso_core::recent_models::RecentModels;
 pub use miso_core::shell_permissions::PermissionsOverview;
@@ -14,8 +14,8 @@ use miso_core::view_state::Verbosity;
 /// Where the Picks of each Composer Picker are remembered.
 #[derive(Debug, Clone)]
 pub struct PickStores {
-    pub commands: Frecency,
-    pub files: Frecency,
+    pub commands: Picks,
+    pub files: Picks,
 }
 
 #[derive(Debug, Clone)]

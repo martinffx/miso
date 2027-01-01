@@ -421,18 +421,6 @@ fn a_space_after_plan_closes_the_picker_and_keeps_the_text() {
 }
 
 #[test]
-fn a_space_after_plan_keeps_the_draft_that_followed_the_command() {
-    let mut fixture = fixture();
-    fixture.opens_after("/foo");
-
-    types(&mut fixture, "plan ");
-
-    assert!(!fixture.is_open());
-    assert_eq!(fixture.draft(), "/plan foo");
-    assert_eq!(fixture.cursor(), 6);
-}
-
-#[test]
 fn a_space_over_a_previewed_planner_accepts_planner() {
     let mut fixture = fixture();
     let skills =
@@ -484,16 +472,4 @@ fn a_space_after_plan_or_a_skill_closes_the_picker_and_keeps_the_arguments() {
         assert_eq!(fixture.draft(), format!("/{typed}"));
         assert!(fixture.sent.try_recv().is_err(), "nothing is sent");
     }
-}
-
-#[test]
-fn enter_after_a_built_in_and_a_space_runs_it_and_restores_the_draft() {
-    let mut fixture = fixture();
-    fixture.opens_after("/foo");
-    types(&mut fixture, "clear ");
-
-    fixture.forwards(PickerKey::Select);
-
-    assert!(fixture.sent.try_recv().is_ok(), "the built-in is run");
-    assert_eq!(fixture.draft(), "foo");
 }

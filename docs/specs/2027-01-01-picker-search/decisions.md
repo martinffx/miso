@@ -55,3 +55,27 @@ What changed from the approved design and plan, and why.
 - **Answer:** All 15 were checked against the code. One is fixed above. Seven go into the pass for small findings. Seven are left as they are: three were wrong or describe behaviour the design asks for, and four are true but not worth a change. In particular, Ctrl+U, Ctrl+W and Delete do nothing while `@` is open, so the "Any other edit" rule never sees a deletion.
 - **Why:** The entry for review round 2 promised this check.
 - **Source:** Resolver, in bounds.
+
+## Follow-up pass: two behaviours that were wrong
+
+- **Answer:** In `@`, an Enter refused by the input limit now puts back what was typed, as Esc does. Before, the draft could keep an earlier row's preview, and the next Enter would send that file. In `/`, a Skill name typed in full and a space now shows its argument hint, as Enter on the row does.
+- **Why:** The design does not say what a refused Enter leaves, and the user never accepted the file it left. `docs/usage.md` and `crates/ui/CONTEXT.md` say the hint shows while a Skill has no arguments. The missing hint is older than this branch.
+- **Source:** Resolver, in bounds: follow-up pass.
+
+## Follow-up pass: Enter leaves two spaces before text that starts with one
+
+- **Answer:** Left as it is, in both pickers. A space leaves one, as the design asks.
+- **Why:** `main` does the same, a test there pins it for `@`, and the design says Enter "does what it does now". The cursor lands between the two spaces.
+- **Source:** Resolver, in bounds: follow-up pass.
+
+## Follow-up pass: the Mode Line says "shift+tab to cycle" while a Composer Picker is open
+
+- **Answer:** Left, and filed as an issue.
+- **Why:** It was already wrong on `main`, where Shift+Tab did nothing in these pickers. The fix gives the Mode Line the picker's state, which is outside this feature.
+- **Source:** Resolver, in bounds: follow-up pass.
+
+## Follow-up pass: small findings left as they are
+
+- **Answer:** No change for these. Restored text that begins like the draft up to the `@` reads as typing. A Skill's argument hint is not searched, and `^ $ ! '` are literal in `@`. Enter on a built-in is a Pick even if its submission then fails. `ranking.rs`, `composer.rs` and `tests/file_preview.rs` stay over 500 lines. `log_path` keeps its own lookup of the state directory. The test that draws a highlighted list twice stays.
+- **Why:** The first has a `shortcut:` comment that says when to revisit it. The design asks for the next three. The files are under the 1,000 limit, and length alone is no reason to split one. The log path tests call `log_path_from` directly. The project's testing checklist asks each draw for a "draw twice gives the same buffer" check.
+- **Source:** Resolver, in bounds: follow-up pass.

@@ -9,19 +9,8 @@ use miso_core::frecency::Scores;
 use crate::ranking::{Row, marker, rank};
 use crate::slash::PickerItem;
 
+/// The most files listed.
 const MAX_RANKED_MATCHES: usize = 50;
-
-/// The best files for `query`, best first: as many as are listed.
-fn rank_file_references(
-    files: &[FileReference],
-    query: &str,
-    scores: &Scores,
-) -> Vec<FileReference> {
-    matching_file_references(files, query, scores)
-        .take(MAX_RANKED_MATCHES)
-        .cloned()
-        .collect()
-}
 
 /// Every file that matches `query`, best first.
 pub(crate) fn matching_file_references<'a>(
@@ -38,7 +27,7 @@ pub(crate) fn matching_file_references<'a>(
             name: &file.path,
             frecency,
             // A hidden file that has been picked is not held back.
-            last: hidden_rank(file, hide_hidden_paths) > 0 && frecency == 0.0,
+            last: hide_hidden_paths && file.hidden() && frecency == 0.0,
         }
     });
     rank(
@@ -58,10 +47,6 @@ fn compare_file_reference_metadata(left: &FileReference, right: &FileReference) 
         .then_with(|| right.modified.cmp(&left.modified))
         .then_with(|| left.depth().cmp(&right.depth()))
         .then_with(|| left.path.cmp(&right.path))
-}
-
-fn hidden_rank(file: &FileReference, hide_hidden_paths: bool) -> usize {
-    usize::from(hide_hidden_paths && file.hidden())
 }
 
 /// How much a match in the file name itself adds. `query` is lowercase.
@@ -120,15 +105,15 @@ pub(crate) fn file_items(
     let path_query = query.strip_prefix("./").unwrap_or(query);
     let mut marks = marker(path_query);
     ranked.extend(
-        rank_file_references(references, path_query, scores)
-            .into_iter()
+        matching_file_references(references, path_query, scores)
+            .take(MAX_RANKED_MATCHES)
             .map(|file| {
                 let value = if is_agent_reference(&file.path, catalog) {
                     format!("./{}", file.path)
                 } else {
                     file.path.clone()
                 };
-                let mut item = PickerItem::new(value, file.path, "file");
+                let mut item = PickerItem::new(value, &file.path, "file");
                 item.marks = marks(&item.label);
                 item
             }),
@@ -169,6 +154,13 @@ mod tests {
         file
     }
 
+    /// The paths that match `query`, best first.
+    fn ranked<'a>(files: &'a [FileReference], query: &str) -> Vec<&'a str> {
+        matching_file_references(files, query, &Scores::default())
+            .map(|file| file.path.as_str())
+            .collect()
+    }
+
     #[test]
     fn bare_ranking_prefers_visible_changed_recent_shallow_files() {
         let epoch = SystemTime::UNIX_EPOCH;
@@ -191,22 +183,17 @@ mod tests {
             ),
         ];
 
-        let ranked = rank_file_references(&files, "", &Scores::default());
-
         assert_eq!(
-            ranked.into_iter().map(|file| file.path).collect::<Vec<_>>(),
+            ranked(&files, ""),
             ["src/new.rs", "src/deep/old.rs", "README.md", ".env"]
         );
     }
 
     #[test]
     fn dot_prefixed_query_does_not_demote_hidden_paths() {
-        let files = vec![file(".env"), file("src/env.rs")];
+        let files = vec![file("b.env"), file(".env")];
 
-        let ranked = rank_file_references(&files, ".env", &Scores::default());
-
-        assert_eq!(hidden_rank(&files[0], false), 0);
-        assert_eq!(ranked[0].path, ".env");
+        assert_eq!(ranked(&files, ".en"), [".env", "b.env"]);
     }
 
     #[test]
@@ -218,36 +205,25 @@ mod tests {
             file("src/test.rs"),
         ];
 
-        let ranked = rank_file_references(&files, "test", &Scores::default());
-
         assert_eq!(
-            ranked.into_iter().map(|file| file.path).collect::<Vec<_>>(),
+            ranked(&files, "test"),
             ["src/test.rs", ".hidden/test.rs", "atest.rs", "t-e-s-t.rs"]
         );
     }
 
     #[test]
-    fn empty_query_returns_capped_ranked_results() {
+    fn the_best_50_files_are_listed() {
         let files = (0..60)
             .map(|index| file(&format!("file-{index:02}.rs")))
             .collect::<Vec<_>>();
 
-        let ranked = rank_file_references(&files, "", &Scores::default());
+        for query in ["", "file"] {
+            let items = file_items(&files, None, query, &Scores::default());
 
-        assert_eq!(ranked.len(), 50);
-        assert_eq!(ranked[0].path, "file-00.rs");
-        assert_eq!(ranked[49].path, "file-49.rs");
-    }
-
-    #[test]
-    fn fuzzy_query_returns_capped_ranked_results() {
-        let files = (0..60)
-            .map(|index| file(&format!("file-{index:02}.rs")))
-            .collect::<Vec<_>>();
-
-        let ranked = rank_file_references(&files, "file", &Scores::default());
-
-        assert_eq!(ranked.len(), 50);
+            assert_eq!(items.len(), 50, "{query:?}");
+            assert_eq!(items[0].label, "file-00.rs", "{query:?}");
+            assert_eq!(items[49].label, "file-49.rs", "{query:?}");
+        }
     }
 
     #[test]
@@ -258,18 +234,14 @@ mod tests {
             file("docs/another-query-note.md"),
         ];
 
-        let ranked = rank_file_references(&files, "query", &Scores::default());
-
-        assert_eq!(ranked[0].path, "src/query.rs");
+        assert_eq!(ranked(&files, "query")[0], "src/query.rs");
     }
 
     #[test]
     fn unicode_basename_hits_outrank_weaker_directory_hits() {
         let files = vec![file("src/Über.rs"), file("über/deep/unrelated.rs")];
 
-        let ranked = rank_file_references(&files, "über", &Scores::default());
-
-        assert_eq!(ranked[0].path, "src/Über.rs");
+        assert_eq!(ranked(&files, "über")[0], "src/Über.rs");
     }
 
     #[test]
@@ -283,29 +255,20 @@ mod tests {
         let mut files = expected.map(file);
         files.reverse();
 
-        let ranked = rank_file_references(&files, "readme", &Scores::default());
-
-        assert_eq!(
-            ranked.into_iter().map(|file| file.path).collect::<Vec<_>>(),
-            expected
-        );
+        assert_eq!(ranked(&files, "readme"), expected);
     }
 
     #[test]
     fn path_queries_can_disambiguate_duplicate_basenames() {
         let files = vec![file("src/main.rs"), file("tests/main.rs")];
 
-        let ranked = rank_file_references(&files, "tests main", &Scores::default());
-
-        assert_eq!(ranked[0].path, "tests/main.rs");
+        assert_eq!(ranked(&files, "tests main")[0], "tests/main.rs");
     }
 
     #[test]
     fn fuzzy_query_matches_non_contiguous_path_characters() {
         let files = vec![file("src/file_reference.rs"), file("README.md")];
 
-        let ranked = rank_file_references(&files, "frf", &Scores::default());
-
-        assert_eq!(ranked, [file("src/file_reference.rs")]);
+        assert_eq!(ranked(&files, "frf"), ["src/file_reference.rs"]);
     }
 }

@@ -2,7 +2,7 @@
 //! run and are shared by every Miso process.
 
 use crate::config::ModelId;
-use crate::fs_private::{read_private_file, replace_private_file, state_dir_from};
+use crate::fs_private::{read_private_file, replace_private_file, state_dir};
 use std::path::PathBuf;
 
 /// The most picks that are kept.
@@ -22,11 +22,7 @@ impl RecentModels {
 
     /// `recent-models.json` in the state directory.
     pub fn in_state_dir() -> Self {
-        let dir = state_dir_from(
-            std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
-            std::env::var_os("HOME").map(PathBuf::from),
-        );
-        Self::at(dir.join("recent-models.json"))
+        Self::at(state_dir().join("recent-models.json"))
     }
 
     /// The picks, newest first. A missing or invalid file is an empty list.

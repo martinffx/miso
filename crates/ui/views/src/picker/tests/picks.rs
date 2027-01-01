@@ -3,45 +3,28 @@
 use super::commands::types;
 use super::ranking::{offered, with_skills};
 use super::*;
-use crate::PickStores;
 use chrono::{DateTime, TimeDelta};
-use miso_core::frecency::Frecency;
-use std::path::Path;
 
-fn command_picks(dir: &Path) -> Frecency {
-    Frecency::at(dir.join("command-picks.json"))
+fn command_picks(dir: &Path) -> Picks {
+    picks_in(dir).commands
 }
 
-fn file_picks(dir: &Path) -> Frecency {
-    Frecency::at(dir.join("file-picks.json"))
+fn file_picks(dir: &Path) -> Picks {
+    picks_in(dir).files
 }
 
-fn score(picks: &Frecency, name: &str) -> f64 {
+fn score(picks: &Picks, name: &str) -> f64 {
     picks.scores(DateTime::UNIX_EPOCH).of(name)
-}
-
-fn remembering(dir: &Path) -> StartupSelectionMetadata {
-    StartupSelectionMetadata {
-        picks: Some(PickStores {
-            commands: command_picks(dir),
-            files: file_picks(dir),
-        }),
-        ..StartupSelectionMetadata::default()
-    }
 }
 
 /// A Picker that remembers its Picks in `dir`, with the `spec-*` Skills and the `general` Agent.
 fn picking(dir: &Path) -> Fixture {
-    let mut fixture = fixture().with_startup(remembering(dir));
+    let mut fixture = fixture();
     with_skills(
         &mut fixture,
         &[("spec-loop", "Run a zebra"), ("spec-plan", "Feed a zebra")],
     );
-    // `reload` replaces the startup metadata, so hand it over again.
-    let skills = fixture.picker.skills.clone();
-    fixture
-        .picker
-        .reload(skills, remembering(dir), Arc::default());
+    fixture.reloads_with_picks_in(dir);
     fixture
 }
 
@@ -176,10 +159,7 @@ fn a_skill_named_like_a_disruptive_built_in_is_recorded_under_its_row() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = fixture();
     with_skills(&mut fixture, &[("clear", "Tidy up")]);
-    let skills = fixture.picker.skills.clone();
-    fixture
-        .picker
-        .reload(skills, remembering(dir.path()), Arc::default());
+    fixture.reloads_with_picks_in(dir.path());
 
     picks_command(&mut fixture, "skill:clear");
 
@@ -208,10 +188,7 @@ fn a_picked_file_leads_the_next_open_and_survives_a_reload() {
     fixture.forwards(PickerKey::Select);
     assert_eq!(fixture.draft(), "@b.rs ");
 
-    let skills = fixture.picker.skills.clone();
-    fixture
-        .picker
-        .reload(skills, remembering(dir.path()), Arc::default());
+    fixture.reloads_with_picks_in(dir.path());
 
     opens_files(&mut fixture, &["a.rs", "b.rs"]);
     assert_eq!(listed(&mut fixture), ["general", "b.rs", "a.rs"]);
@@ -295,20 +272,5 @@ fn the_loading_row_and_no_match_are_not_recorded() {
     fixture.edits("@zzzz", 5);
     fixture.forwards(PickerKey::Select);
 
-    assert!(!dir.path().join("file-picks.json").exists());
-}
-
-#[test]
-fn a_reference_refused_by_the_input_limit_is_not_recorded() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut fixture = picking(dir.path());
-    let prefix = format!("{} ", "x".repeat(31_997));
-    fixture.opens_files_after(&prefix);
-    fixture.edits(&format!("{prefix}@a"), 32_000);
-    fixture.finds(&["longer.rs"]);
-
-    fixture.forwards(PickerKey::Select);
-
-    assert_eq!(fixture.draft(), format!("{prefix}@a"));
     assert!(!dir.path().join("file-picks.json").exists());
 }

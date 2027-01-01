@@ -318,20 +318,15 @@ impl Picker {
             SkillLookup::Invocable { name, .. } => Some(skill_command_name(name)),
             _ => plan.map(str::to_owned),
         };
-        if space_typed
-            && let Some(row) = picker
-                .catalog
-                .iter()
-                .find(|row| Some(&row.value) == name.as_ref())
-        {
-            self.record_command_pick(row);
+        if space_typed && let Some(name) = name {
+            self.record_command_pick(&name);
         }
         // The typed space and the one that starts the draft behind it are one too many.
-        if let Some(token) = typed.strip_suffix(' ')
-            && picker.rest.starts_with(char::is_whitespace)
-        {
-            self.insert_command(token, &picker.rest);
-        }
+        let token = match typed.strip_suffix(' ') {
+            Some(token) if picker.rest.starts_with(char::is_whitespace) => token,
+            _ => &typed,
+        };
+        self.insert_command(token, &picker.rest);
     }
 
     /// Accepts the previewed row as a space does: the name, one space, then what followed the
@@ -342,7 +337,7 @@ impl Picker {
         };
         self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
         if let Some(row) = picker.state.selected_item() {
-            self.record_command_pick(row);
+            self.record_command_pick(&row.value);
             // Ahead of other text the insert puts the space in itself.
             let space = if picker.rest.is_empty() { " " } else { "" };
             self.insert_command(&format!("/{}{space}", row.value), &picker.rest);
@@ -387,22 +382,23 @@ impl Picker {
         }
     }
 
-    /// Remembers that `row` was accepted. The built-ins that end or replace what is running, or
-    /// drop its prompts, never gain frecency. A Skill of one of their names has its own row name.
-    fn record_command_pick(&self, row: &PickerItem) {
+    /// Remembers that the row of `name` was accepted. The built-ins that end or replace what is
+    /// running, or drop its prompts, never gain frecency. A Skill of one of their names has its
+    /// own row name.
+    fn record_command_pick(&self, name: &str) {
         use SlashCommandId::{Clear, Exit, Quit, Restart, Yolo};
-        let disruptive = lookup(&row.value)
+        let disruptive = lookup(name)
             .is_some_and(|command| matches!(command.id, Clear | Quit | Exit | Restart | Yolo));
         if let Some(picks) = &self.startup.picks
             && !disruptive
         {
-            picks.commands.record(&row.value, self.now());
+            picks.commands.record(name, self.now());
         }
     }
 
     pub(super) fn select_command(&mut self, picker: CommandPicker) {
         if let Some(row) = picker.state.selected_item() {
-            self.record_command_pick(row);
+            self.record_command_pick(&row.value);
         }
         match picker.choice() {
             Choice::Insert(token) => self.insert_command(&token, &picker.rest),

@@ -2,20 +2,9 @@
 //! each key and edit then does to the draft.
 
 use super::*;
-use crate::PickStores;
 use chrono::DateTime;
-use miso_core::definitions::AgentCatalog;
-use miso_core::frecency::Frecency;
-use std::path::Path;
 
 const LIMIT: usize = miso_core::input_limits::MAX_USER_INPUT_CHARS;
-
-fn picks_in(dir: &Path) -> PickStores {
-    PickStores {
-        commands: Frecency::at(dir.join("command-picks.json")),
-        files: Frecency::at(dir.join("file-picks.json")),
-    }
-}
 
 /// A Picker that remembers its Picks in `dir`, with the `general` Agent when `agents`.
 pub(super) fn previewing(dir: &Path, agents: bool) -> Fixture {
@@ -439,7 +428,7 @@ fn over_a_row_that_did_not_fit_enter_refuses_and_esc_and_tab_carry_on() {
     fixture.down();
     fixture.forwards(PickerKey::Select);
 
-    assert_eq!(fixture.draft(), format!("{before}@a.rs"));
+    assert_eq!(fixture.draft(), format!("{before}@"));
     assert!(!fixture.is_open());
     assert!(!dir.path().join("file-picks.json").exists());
 }

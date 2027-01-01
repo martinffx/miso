@@ -3,9 +3,7 @@
 use super::commands::types;
 use super::ranking::{offered, with_skills};
 use super::*;
-use crate::PickStores;
 use chrono::DateTime;
-use miso_core::frecency::Frecency;
 
 const SPEC: &[(&str, &str)] = &[
     ("spec-brainstorm", "Design first"),
@@ -129,17 +127,9 @@ fn the_rows_are_previewed_in_the_order_the_picks_give() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = fixture();
     with_skills(&mut fixture, SPEC);
-    let picks = PickStores {
-        commands: Frecency::at(dir.path().join("command-picks.json")),
-        files: Frecency::at(dir.path().join("file-picks.json")),
-    };
+    let picks = picks_in(dir.path());
     picks.commands.record("spec-plan", DateTime::UNIX_EPOCH);
-    let skills = fixture.picker.skills.clone();
-    let startup = StartupSelectionMetadata {
-        picks: Some(picks),
-        ..StartupSelectionMetadata::default()
-    };
-    fixture.picker.reload(skills, startup, Arc::default());
+    fixture.reloads_with_picks_in(dir.path());
     fixture.opens_after("/");
     types(&mut fixture, "spl");
 
@@ -150,17 +140,8 @@ fn the_rows_are_previewed_in_the_order_the_picks_give() {
 #[test]
 fn the_only_skill_is_accepted_and_recorded() {
     let dir = tempfile::tempdir().unwrap();
-    let picks = PickStores {
-        commands: Frecency::at(dir.path().join("command-picks.json")),
-        files: Frecency::at(dir.path().join("file-picks.json")),
-    };
     let mut fixture = fixture();
-    let skills = fixture.picker.skills.clone();
-    let startup = StartupSelectionMetadata {
-        picks: Some(picks.clone()),
-        ..StartupSelectionMetadata::default()
-    };
-    fixture.picker.reload(skills, startup, Arc::default());
+    fixture.reloads_with_picks_in(dir.path());
     fixture.opens_after("/foo");
     types(&mut fixture, "rev");
 
@@ -169,7 +150,8 @@ fn the_only_skill_is_accepted_and_recorded() {
     assert_eq!(fixture.cursor(), 8);
     assert!(!fixture.is_open());
     assert!(fixture.sent.try_recv().is_err(), "nothing is sent");
-    assert!(picks.commands.scores(DateTime::UNIX_EPOCH).of("review") > 0.0);
+    let scores = picks_in(dir.path()).commands.scores(DateTime::UNIX_EPOCH);
+    assert!(scores.of("review") > 0.0);
 }
 
 #[test]
