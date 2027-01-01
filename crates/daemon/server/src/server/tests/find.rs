@@ -74,6 +74,8 @@ async fn a_new_find_cancels_the_running_one_and_others_are_answered_meanwhile() 
     client.submit(id, "hello").await;
     let probe = f.probe(id).await;
     until_session(&probe, |session| answered(session, "hi there")).await;
+    // The writer is idle first: a pause does not hold a write already under way.
+    probe.feed().flush_blocking().unwrap();
     let paused = writer.pause();
     let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
 
