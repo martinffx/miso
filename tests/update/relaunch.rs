@@ -20,7 +20,7 @@ impl Install {
             home.workspace.display()
         ));
         let path = home.scratch().join("miso");
-        copy(&home, &path);
+        super::install(&home, &path);
         Self { home, path }
     }
 

@@ -101,14 +101,17 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// Installs a copy of `miso` at `to`, with `cp`, so that no test thread ever holds it open for
+/// Installs `miso` at `to` as a hard link: a system that checks a new executable before its first
+/// run has checked this one. An install renames over the link and never writes to the file. On
+/// another filesystem it is a copy, made with `cp`, so that no test thread ever holds it open for
 /// writing: a process another test forks meanwhile would inherit that and make running the copy
-/// fail (`ETXTBSY`). A system may check a new executable before its first run, for longer than a
-/// test waits for a Daemon, so the copy is run once here.
-fn copy(home: &Home, to: &Path) {
+/// fail (`ETXTBSY`).
+fn install(home: &Home, to: &Path) {
     let miso = env!("CARGO_BIN_EXE_miso");
-    let copied = Command::new("cp").arg(miso).arg(to).status().expect("cp");
-    assert!(copied.success());
+    if std::fs::hard_link(miso, to).is_err() {
+        let copied = Command::new("cp").arg(miso).arg(to).status().expect("cp");
+        assert!(copied.success());
+    }
     let first = home.command_for(to).arg("--version").output();
     assert!(first.expect("run it").status.success());
 }
@@ -120,7 +123,7 @@ fn the_launcher_starts_a_daemon_after_its_file_was_replaced() {
     let home = Home::new();
     let _stop = StopDaemon(&home);
     let installed = home.scratch().join("miso");
-    copy(&home, &installed);
+    install(&home, &installed);
     let mut acp = KillOnDrop(
         home.command_for(&installed)
             .arg("acp")
