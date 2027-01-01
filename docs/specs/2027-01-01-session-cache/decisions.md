@@ -140,3 +140,8 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 
 - **Answer:** The plan says 0027, which `main` has since used for the ACP Session runtime.
 - **Copying:** Turns still held are copied as drawn. Turns read again for the copy are the Session's current ones.
+
+## PRs 1 to 5 are landed during the run
+
+- **Answer:** #230, #233, #236, #238 and #239 were marked ready and merged into `main` with merge commits, in order, each with green CI. PR 6 therefore has `main` as its base. PRs 6 and 7 stay drafts.
+- **Source:** The user, before T22.
