@@ -321,8 +321,8 @@ for line in sys.stdin:
         continue
     op = frame["method"]
     if op == "initialize":
-        result = dict(protocolVersion=1,agentCapabilities={})
-    elif op == "session/new":
+        result = dict(protocolVersion=1,agentCapabilities=dict(loadSession=True))
+    elif op in ("session/new", "session/load"):
         servers = frame["params"]["mcpServers"]
         if servers:
             relay = servers[0]
@@ -345,6 +345,8 @@ for line in sys.stdin:
             while not Path("release-child").exists():
                 time.sleep(.01)
             print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId="conversation",update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text",text="external report"))))))
+        elif text == "seed":
+            Path("delivery").touch()
         elif text in ("busy", "idle", "stop", "close", "cancel"):
             Path("delivery").touch()
             Path(text).touch()
@@ -386,6 +388,61 @@ for line in sys.stdin:
     print(json.dumps(dict(jsonrpc="2.0", id=frame["id"], result=result)))
 "#).unwrap();
     f
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_main_continues_a_native_child_and_accepts_a_direct_followup_after_reopening() {
+    use miso_core::types::{ResultDeliveryState, Turn};
+
+    let received = |session: &miso_core::types::Session, count: usize| {
+        let accepted = session.turns().iter().filter_map(|t| match &**t {
+            Turn::DelegatedResult(r)
+                if r.attribution().delivery == ResultDeliveryState::Accepted =>
+            {
+                Some(r)
+            }
+            _ => None,
+        });
+        accepted.count() == count && !session.has_work_to_stop()
+    };
+    let f = delegating_main().await;
+    let (mut client, id) = f.open(OpenStart::New).await;
+    let main = f.probe(id).await;
+    client.submit(id, "seed").await;
+    until_session(&main, |s| s.turns().len() == 2 && !s.has_work_to_stop()).await;
+    let child =
+        following::seed_open_child(&main, miso_core::types::CallSettings::on_openai().model);
+    drop(main);
+    client.leave().await;
+    eventually("Main closes", || f.roots().is_empty()).await;
+
+    let (client, _) = f.open(OpenStart::Resume { id }).await;
+    let main = f.probe(id).await;
+    until_session(&main, |s| received(s, 1)).await;
+    let deliveries = f.launch().join("deliveries");
+    let first = std::fs::read_to_string(&deliveries).unwrap();
+    assert_eq!(first.lines().count(), 1);
+    assert!(
+        first.contains("local answer") && first.contains("assignment 0"),
+        "{first}"
+    );
+    drop(main);
+    client.leave().await;
+    eventually("Main closes", || f.roots().is_empty()).await;
+
+    let (mut client, _) = f.open(OpenStart::Resume { id }).await;
+    let main = f.probe(id).await;
+    let reply = client.submit(child, "inspect again").await;
+    assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+    until_session(&main, |s| received(s, 2)).await;
+    let text = std::fs::read_to_string(deliveries).unwrap();
+    assert_eq!(text.lines().count(), 2);
+    assert_eq!(text.matches("assignment 0").count(), 1);
+    assert_eq!(text.matches("assignment 1").count(), 1);
+    assert_eq!(text.matches(&child.to_string()).count(), 2);
+    drop(main);
+    client.leave().await;
+    f.settle().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

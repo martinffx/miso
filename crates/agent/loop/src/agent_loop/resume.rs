@@ -3,9 +3,9 @@
 //! on an approval given before the restart. A root also starts its Subagents whose Assignment is
 //! still open.
 
-use super::root_subagents::launch_context;
 use super::tool_call_assembly::ToolCallAssembly;
 use super::{LoopRole, LoopState, send_error};
+use crate::subagents::LaunchContext;
 use miso_core::prompt::PromptModeRegistry;
 use miso_core::protocol::AgentError;
 use miso_core::tool::ToolResult;
@@ -41,7 +41,11 @@ pub(super) fn opening_mode(
 
 /// Runs once, when a root's loop starts: each Subagent whose Assignment is still open is started
 /// on it again, in its own logged Mode. One whose Mode is gone settles Interrupted.
-pub(super) fn continue_subagents<P>(role: &mut LoopRole, live: &LiveSession, state: &LoopState<P>) {
+pub(super) fn continue_subagents(
+    role: &mut LoopRole,
+    live: &LiveSession,
+    context_for: impl Fn(&str) -> Option<LaunchContext>,
+) {
     let Some(children) = role.root_subagents_mut() else {
         return;
     };
@@ -53,17 +57,7 @@ pub(super) fn continue_subagents<P>(role: &mut LoopRole, live: &LiveSession, sta
         .map(|(_, child)| child)
         .filter(|child| child.delegation().is_some_and(|run| !run.is_settled()));
     for child in open {
-        let context = child
-            .logged_mode()
-            .and_then(|mode| state.choice.mode_named(mode))
-            .map(|mode| {
-                launch_context(
-                    state.choice.settings(),
-                    mode,
-                    &state.env,
-                    state.mcp.registry(),
-                )
-            });
+        let context = child.logged_mode().and_then(&context_for);
         children.continue_assignment(child.clone(), context);
     }
 }

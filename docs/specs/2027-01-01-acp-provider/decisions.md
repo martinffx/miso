@@ -113,3 +113,9 @@
 - **Shutdown** A deliberate stop takes precedence while the Server waits for an ACP launch, including when a Client has pipelined more calls. Abandoning the launch cancels the unbound process. The Server sends the stop notice and keeps the connection open until exit. A scripted CLI that stalls during initialization reproduced the missing notice.
 - **Scope** The merged Session Registry reached 1,021 lines. Its stored model fallback tests now live in `sessions/stored_model_fallback_tests.rs` alongside the other Registry test modules. The CLI keeps both the private delegation relay and the upstream Daemon and Session commands. The usage guide limits built-in Subagent guidance and progress nudges to native children.
 - **Source** Integration Resolver for the upstream Daemon controls and the 1,000-line limit.
+
+## Batch 3 Subagent recovery under ACP Main
+
+- **Recovery** Both Agent loops now use `agent_loop/resume.rs` to continue open Assignments in the child's recorded Mode. The native caller in `crates/agent/loop/src/agent_loop.rs` supplies its existing launch settings. The ACP caller in `agent_loop/acp/delegation.rs` also seeds the Coordinator's launch context at startup and updates it when Main changes model. Uncertain ACP Assignments still settle Interrupted.
+- **Evidence** Under `crates/daemon/server/src/server/tests/`, `acp.rs` reuses `following.rs`'s open child fixture. The reopened Main timed out waiting for the native child. After fixing recovery, a direct follow-up after the next restart failed because the Coordinator still lacked a launch context. The scripted CLI now receives one result for each Assignment.
+- **Source** Batch 3 recovery review and T4–T14 scope ruling.

@@ -565,7 +565,16 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
     )
     .await?;
     resume::continue_cut_off_turn(role, live, state);
-    resume::continue_subagents(role, live, state);
+    resume::continue_subagents(role, live, |id| {
+        state.choice.mode_named(id).map(|mode| {
+            root_subagents::launch_context(
+                state.choice.settings(),
+                mode,
+                &state.env,
+                state.mcp.registry(),
+            )
+        })
+    });
 
     let mut last_review_session: Option<Session> = None;
     let mut rule_watch = RuleWatch::new(state.env.rules.reader());

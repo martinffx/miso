@@ -171,6 +171,7 @@ async fn drive<P>(
                             caps.delegation = main.available();
                             draft.emit(LiveChange::RuntimeCapabilities(Some(Arc::new(caps))));
                         });
+                        main.refresh(live);
                     }
                     if let Some(request) = request {
                         saves.commit(request);
