@@ -92,3 +92,10 @@
 - **Schema and role** An MCP client can list tools during negotiation. Export the existing definition through `crates/agent/loop/src/tools/subagent.rs` and `crates/agent/loop/src/lib.rs` before the Agent loop starts. The shared prompt now takes Main's optional delegation channel. `crates/agent/loop/src/agent_loop/child_run.rs` passes none and the Session's binding identifies a child.
 - **Verification** `tests/daemon.rs` launches the actual hidden command with the schema from the binary's test dependency on the Agent. It checks refusal without a key, stdio listing and exit when the server closes with stdin still open.
 - **Source** T11 relay Resolver and T4–T14 scope ruling.
+
+## T12 Main delegation through Miso's Execution Gate
+
+- **Answer** Use the native `subagent` tool. Its Gate Request has no additional user approval. The scheduler waits for admission and the saved start before execution. The scripted MCP test exercises refusal with a pinned ACP definition whose explicit tool list Miso cannot enforce, then starts an unrestricted child. Invalid arguments and requests targeting a different Main's child fail separately.
+- **Root** `crates/agent/loop/src/root.rs` selected the ACP driver before native root setup. `crates/agent/loop/src/agent_loop.rs` now wires both drivers to the same Coordinator, registered tool and shared admission. Under `agent_loop/`, `tool_call_assembly.rs` exposes the assembled Item ID for response routing and `child_run.rs` passes no Main to a Subagent prompt. The registered tool still resolves every target through its own Coordinator.
+- **Cancellation** The server in `crates/agent/tools/src/mcp/delegation.rs` already drops its reply receiver on MCP cancellation. `crates/agent/loop/src/agent_loop/work.rs` and `crates/agent/tools/src/tool/scheduler.rs` let the Agent withdraw that Item alone. The fixture in `crates/agent/tools/src/tool/scheduler/registered_tests/user_reads_and_cancellation.rs` exercises revocation before the start checkpoint alongside another invocation.
+- **Source** T12 Resolver, T4–T14 scope ruling and the scripted Daemon test over the authenticated MCP socket.
