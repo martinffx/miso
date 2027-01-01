@@ -21,6 +21,11 @@ mod plan_review;
 mod project_servers_prompt;
 mod prompt;
 mod question_prompt;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the Composer Pickers do not rank with it yet")
+)]
+mod ranking;
 mod slash;
 mod startup;
 mod status_bar;
