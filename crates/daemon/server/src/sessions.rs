@@ -35,7 +35,7 @@ use miso_core::shell_permissions::ShellRules;
 use miso_core::types::CallSettings;
 use miso_core::workspace_scope::ReadRoot;
 use miso_session::FeedHandle;
-use miso_session::{LiveSessionError, StartupSessionMode, resolve_stored_model};
+use miso_session::{LiveSessionError, StartupSessionMode};
 use miso_session::{SessionStore, SessionStoreError};
 use miso_session::{Startup, StartupError, resolve_startup};
 use miso_tools::ShellSandbox;
@@ -377,21 +377,11 @@ impl SessionRegistry {
         {
             return Err(OpenError::Io(miso_client::busy_session(id)));
         }
-        let model = match startup.model() {
-            Some(stored) => resolve_stored_model(
-                stored,
-                defaults.effective_model(),
-                &host.providers().table(),
-            ),
-            None => defaults.effective_model(),
-        };
-        // A missing credential must not keep the Session closed: it opens, shows why, and
-        // `/model` can switch away.
-        let provider = host
+        let (model, driver) = host
             .providers()
-            .get_or_unavailable(&model.provider())
+            .runtime(&startup, defaults.effective_model())
             .await
-            .map_err(|error| OpenError::Io(error.to_string()))?;
+            .map_err(OpenError::Io)?;
         let settings = CallSettings {
             model,
             reasoning_effort: defaults.effective_reasoning_effort(),
@@ -399,7 +389,7 @@ impl SessionRegistry {
         let blocking_host = host.clone();
         let mut root = joined(
             tokio::task::spawn_blocking(move || {
-                blocking_host.start_root(startup, settings, provider)
+                blocking_host.start_root(startup, settings, driver)
             })
             .await,
         )??;

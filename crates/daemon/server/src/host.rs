@@ -244,7 +244,7 @@ impl Host {
         &self,
         startup: Startup,
         settings: CallSettings,
-        provider: Arc<ActiveProvider>,
+        provider: impl Into<miso_core::providers::SessionDriver<Arc<ActiveProvider>>>,
     ) -> io::Result<Root> {
         let (session_store, target, context) = startup.into_parts();
         #[cfg(test)]
@@ -257,7 +257,7 @@ impl Host {
             session: target.session,
             context,
             settings,
-            provider,
+            driver: provider.into(),
             providers: Arc::new(self.providers.clone()),
             config: &self.config_owner,
             config_mcp_rules: self.config_mcp_rules.clone(),
