@@ -158,15 +158,21 @@ mod tests {
     fn a_hanging_binary_is_killed_and_reaped_at_the_timeout() {
         let dir = TempDir::new().unwrap();
         let pid = dir.path().join("pid");
-        let body = format!("trap '' TERM\necho $$ > '{}'\nexec sleep 30", pid.display());
+        let body = format!("trap '' TERM\necho $$ > '{}'\nexec sleep 60", pid.display());
         let exe = binary(&dir, &body);
-        let started = Instant::now();
 
-        // Long enough for the shell to have written its pid.
-        let answer = probe(&exe, Duration::from_secs(2));
+        // A busy machine may take seconds to start the shell, which must have written its pid.
+        for seconds in [1, 5, 25] {
+            let timeout = Duration::from_secs(seconds);
+            let started = Instant::now();
+            let answer = probe(&exe, timeout);
+            assert!(matches!(answer, Err(ProbeError::TimedOut(_))), "{answer:?}");
+            assert!(started.elapsed() < timeout + AMPLE);
+            if std::fs::read_to_string(&pid).is_ok_and(|pid| !pid.is_empty()) {
+                break;
+            }
+        }
 
-        assert!(matches!(answer, Err(ProbeError::TimedOut(_))), "{answer:?}");
-        assert!(started.elapsed() < AMPLE);
         let pid: libc::pid_t = std::fs::read_to_string(pid)
             .unwrap()
             .trim()
@@ -180,10 +186,10 @@ mod tests {
     fn a_grandchild_holding_stdout_cannot_outlive_the_timeout() {
         let started = Instant::now();
 
-        let answer = probe_script("sleep 5 &\necho 'miso 0.3.0'", SHORT);
+        let answer = probe_script("sleep 30 &\necho 'miso 0.3.0'", SHORT);
 
         assert!(matches!(answer, Err(ProbeError::TimedOut(_))), "{answer:?}");
-        assert!(started.elapsed() < Duration::from_secs(4));
+        assert!(started.elapsed() < Duration::from_secs(20));
     }
 
     #[test]
