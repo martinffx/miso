@@ -19,7 +19,8 @@ use crate::layout::Measure;
 use crate::slash::{PickerState, render_list, render_modal};
 use crate::theme;
 use crate::types::UiMsg;
-use composer_picker::{CommandPicker, FilePicker, Preview};
+use composer_picker::{CommandPicker, Preview};
+use file_picker::FilePicker;
 use miso_core::definitions::AgentCatalog;
 use miso_core::skills::SkillCatalog;
 use miso_ui_store::agent::{awaiting, composer_free};
@@ -328,6 +329,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Picker {
 }
 
 mod composer_picker;
+mod file_picker;
 mod modal;
 #[cfg(test)]
 mod tests;
