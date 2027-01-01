@@ -155,7 +155,9 @@ pub(super) fn settled(
                     {
                         return false;
                     }
-                    ResultDeliveryState::Pending | ResultDeliveryState::Accepted => {}
+                    ResultDeliveryState::Pending
+                    | ResultDeliveryState::Accepted
+                    | ResultDeliveryState::Interrupted => {}
                 }
             }
             Turn::DelegatedMessage(_) | Turn::Summary(_) => {}

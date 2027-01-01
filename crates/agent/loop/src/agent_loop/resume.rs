@@ -159,7 +159,7 @@ pub(super) fn turn_calls(session: &Session) -> impl Iterator<Item = &ToolItem> {
 }
 
 /// Whether a Delegated Result that starts a call by itself is waiting for one.
-fn has_waking_result(session: &Session) -> bool {
+pub(super) fn has_waking_result(session: &Session) -> bool {
     session.turns().iter().any(|turn| match &**turn {
         Turn::DelegatedResult(result) => {
             let attribution = result.attribution();

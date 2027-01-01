@@ -629,7 +629,12 @@ impl Session {
                     events.push(user_header(self, user.with_status(UserTurnStatus::Done)));
                 }
                 Turn::DelegatedResult(result) => {
-                    events.push(self.delivery_set(result, ResultDeliveryState::Accepted));
+                    let state = if self.runtime().is_native() {
+                        ResultDeliveryState::Accepted
+                    } else {
+                        ResultDeliveryState::Interrupted
+                    };
+                    events.push(self.delivery_set(result, state));
                 }
                 Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {}
             }

@@ -15,6 +15,55 @@ fn external_session() -> Session {
 }
 
 #[test]
+fn either_child_runtime_leaves_one_safe_result_after_a_crash_before_submission() {
+    use miso_core::types::{ResultDeliveryState, RunOutcome};
+    for mut parent in [Session::new(), external_session()] {
+        let native = matches!(parent.runtime(), miso_core::types::SessionRuntime::Native);
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::for_test(dir.path().into(), project());
+        let mut draft = SessionDraft::new(parent);
+        crate::live_session::add_turn(&mut draft, "delegate");
+        draft.start_assistant_turn().unwrap();
+        draft
+            .apply_decider(Session::finalize_assistant_turn)
+            .unwrap();
+        draft.apply_certain_decider(|s| s.record_mode("code"));
+        parent = draft.into_parts().0;
+        seed(&store, &parent);
+        for session in [Session::new(), external_session()] {
+            let mut child = delegated(session, parent.id());
+            apply_decider(&mut child, |s| {
+                s.settle_delegation(RunOutcome::Completed {
+                    response: "done".into(),
+                })
+            })
+            .unwrap();
+            seed(&store, &child);
+        }
+        for _ in 0..2 {
+            let live =
+                LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(parent.id()))
+                    .unwrap();
+            let deliveries: Vec<_> = live
+                .session()
+                .turns()
+                .iter()
+                .filter_map(|turn| match &**turn {
+                    Turn::DelegatedResult(turn) => Some(turn.attribution().delivery),
+                    _ => None,
+                })
+                .collect();
+            let expected = if native {
+                ResultDeliveryState::Submitting
+            } else {
+                ResultDeliveryState::Pending
+            };
+            assert_eq!(deliveries, [expected; 2]);
+        }
+    }
+}
+
+#[test]
 fn acp_restart_does_not_repeat_an_assignment_or_its_submitting_result() {
     use miso_core::types::{ResultDeliveryState, RunOutcome};
     let dir = tempfile::tempdir().unwrap();
@@ -51,7 +100,15 @@ fn acp_restart_does_not_repeat_an_assignment_or_its_submitting_result() {
         let Turn::DelegatedResult(result) = &*session.turns()[2] else {
             panic!("missing result")
         };
-        assert_eq!(result.attribution().delivery, ResultDeliveryState::Accepted);
+        assert_eq!(
+            result.attribution().delivery,
+            ResultDeliveryState::Interrupted
+        );
+        assert!(!session.has_pending_child_results());
+        assert!(!session.has_submitting_child_results());
+        let mut retry = SessionDraft::new(session.clone());
+        retry.apply_certain_decider(Session::select_child_results);
+        assert!(!retry.session().has_submitting_child_results());
     }
 }
 

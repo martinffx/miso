@@ -401,6 +401,9 @@ pub enum ResultDeliveryState {
     Pending,
     Submitting,
     Accepted,
+    /// An external prompt may have arrived. Keep the result for inspection and
+    /// exclude it from automatic delivery, even after another restart.
+    Interrupted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

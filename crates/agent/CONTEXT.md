@@ -39,7 +39,7 @@ A message waiting for a Subagent's next Assignment, because the Subagent is endi
 Main's word that a finished Subagent's result is in its own log, imported and flushed, or that main could not record it. Until it comes the Subagent is ending and still holds a slot of the limit, and it opens no further Assignment.
 
 **Delegated Result**:
-The outcome of one Assignment delivered to its Delegating Session: completed, failed, cancelled or interrupted, with any response text. It steers an Assistant Turn that is at work when it arrives, and keeps its place in the transcript. A Subagent returns one per Assignment, so it can return many, and each adds only its own Assignment's usage to the Delegating Session's.
+The outcome of one Assignment delivered to its Delegating Session: completed, failed, cancelled or interrupted, with any response text. It steers a Native Main at a tool boundary. An ACP Main takes waiting results together after the current prompt ends. A Subagent returns one per Assignment, so it can return many, and each adds only its own Assignment's usage to the Delegating Session's. Delivery to an ACP Main is Interrupted when the CLI might have received the result and Miso cannot tell. The result remains in the transcript and Miso never sends it again automatically.
 _Avoid_: Child output, subagent reply.
 
 **Delegated Message**:
