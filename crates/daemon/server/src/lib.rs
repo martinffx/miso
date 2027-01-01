@@ -36,8 +36,8 @@ pub fn shutdown_if_running(version: semver::Version) -> std::io::Result<bool> {
 }
 
 /// Whether a Daemon holds the Instance Lock of the Runtime Directory. It never connects, so it is
-/// not a Client and does not restart the Idle Grace, and it never starts a Daemon. The lock is
-/// taken only to test it and let go at once.
+/// not a Client, and it never starts a Daemon. The lock is taken only to test it and let go at
+/// once.
 fn is_running() -> std::io::Result<bool> {
     use std::io::ErrorKind;
     let lock = miso_core::fs_private::runtime_dir().join(LOCK_FILE);

@@ -1,14 +1,14 @@
 //! The Client's `hello` and what the versions in it mean (US-4a).
 //!
 //! `hello` carries this build's version and the oldest it supports, and the Daemon answers with
-//! its own and its pid; it never refuses. Only the package version is compared (the commit after
-//! the `+` is for information): a Daemon older than this build's minimum is
+//! its own and the oldest it supports; it never refuses. Only the package version is compared (the
+//! commit after the `+` is for information): a Daemon older than this build's minimum is
 //! `ConnectError::DaemonTooOld`, a build older than the Daemon's minimum is
 //! `ConnectError::ClientTooOld`, and any other different version is `Standing::Other`, which the
 //! caller shows as a notice. The one stop here is `stop_if_too_old`, which the caller asks for;
 //! nothing stops or replaces a Daemon on its own. `shutdown_daemon` greets one without judging
 //! its versions, so it can stop any. A Daemon that closes the
-//! connection before it answers is one that was idling out as we connected, so the connect treats
+//! connection before it answers is one that was stopping as we connected, so the connect treats
 //! it as not running and starts over.
 //!
 //! The two ways to open a Session without launching a Daemon live here too, beside the connect
@@ -129,8 +129,8 @@ impl Client {
     }
 
     /// As `open_session`, on a Daemon already running: `Ok(None)` when none is, starting nothing.
-    /// One that closes before it answers `hello` was idling out, so this looks again: another may
-    /// have taken its place.
+    /// One that closes before it answers `hello` was stopping as we connected, so this looks
+    /// again: another may have taken its place.
     pub fn open_session_if_running(
         target: &Target,
         open: &OpenParams,

@@ -452,7 +452,7 @@ fn run_acp(
         .inspect_err(|e| tracing::error!(error = %e, "acp exited with error"))
 }
 
-/// Runs `miso daemon`: the Agent daemon in the foreground, until it idles out or is signalled.
+/// Runs `miso daemon`: the Agent daemon in the foreground, until a Client or a signal stops it.
 fn run_daemon(
     lock: miso_daemon::InstanceLock,
     inputs: miso_daemon::DaemonInputs,
@@ -472,8 +472,8 @@ fn run_daemon(
         std::process::exit(128 + signal);
     }
     let stopped = stopped.inspect_err(|e| tracing::error!(error = %e, "daemon failed"));
-    // Idle exit or failure: the Daemon no longer serves, so free the lock now for the next one
-    // rather than after the runtime ends. The sweep goes last, when no task can start a process.
+    // A failure: the Daemon no longer serves, so free the lock now for the next one rather than
+    // after the runtime ends. The sweep goes last, when no task can start a process.
     drop(lock);
     miso_daemon::end_runtime(runtime);
     miso_tools::stop_all_process_groups();
