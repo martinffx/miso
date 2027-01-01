@@ -227,8 +227,24 @@ impl SelfUpdate {
     /// The timer. Never returns.
     pub(crate) async fn run(self) {
         loop {
+            let setting = (self.0.setting)();
             self.tick().await;
-            tokio::time::sleep(TICK).await;
+            tokio::select! {
+                () = tokio::time::sleep(TICK) => {}
+                () = self.turned_to_auto(setting) => self.install_offered().await,
+            }
+        }
+    }
+
+    /// Completes once the setting, last seen as `before`, has been changed to `auto`.
+    async fn turned_to_auto(&self, mut before: SelfUpdateSetting) {
+        loop {
+            let now = (self.0.setting)();
+            if now == SelfUpdateSetting::Auto && before != now {
+                return;
+            }
+            before = now;
+            tokio::time::sleep(LOOK).await;
         }
     }
 
@@ -242,13 +258,15 @@ impl SelfUpdate {
             return;
         }
         let _work = self.0.work.lock().await;
-        if self.is_due() {
-            if let Err(error) = self.look(release, false).await {
-                tracing::warn!(%error, "the check for an update failed");
-            }
-        } else if *self.0.state.borrow() == SelfUpdateState::Current {
-            // What the last Daemon found.
+        if *self.0.state.borrow() == SelfUpdateState::Current {
+            // What the last Daemon found, which a TUI that starts now asks about: before the
+            // check, as that can take a while.
             self.announce(&self.memory(), release, false);
+        }
+        if self.is_due()
+            && let Err(error) = self.look(release, false).await
+        {
+            tracing::warn!(%error, "the check for an update failed");
         }
         if setting == SelfUpdateSetting::Auto {
             let available = match &*self.0.state.borrow() {
@@ -282,19 +300,22 @@ impl SelfUpdate {
     pub(crate) fn install(&self) -> Result<(), SelfUpdateError> {
         self.release()?;
         let this = self.clone();
-        tokio::spawn(async move {
-            let _work = this.0.work.lock().await;
-            let wanted = match &*this.0.state.borrow() {
-                SelfUpdateState::Available(version) | SelfUpdateState::Failed(version, _) => {
-                    Some(version.clone())
-                }
-                _ => None,
-            };
-            if let (Ok(release), Some(version)) = (this.release(), wanted) {
-                this.apply(release, version).await;
-            }
-        });
+        tokio::spawn(async move { this.install_offered().await });
         Ok(())
+    }
+
+    /// Installs the release that is announced, also one skipped earlier.
+    async fn install_offered(&self) {
+        let _work = self.0.work.lock().await;
+        let wanted = match &*self.0.state.borrow() {
+            SelfUpdateState::Available(version) | SelfUpdateState::Failed(version, _) => {
+                Some(version.clone())
+            }
+            _ => None,
+        };
+        if let (Ok(release), Some(version)) = (self.release(), wanted) {
+            self.apply(release, version).await;
+        }
     }
 
     /// Stops announcing `version`.

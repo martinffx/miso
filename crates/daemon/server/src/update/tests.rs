@@ -186,6 +186,38 @@ async fn a_check_is_due_after_24_hours() {
 }
 
 #[tokio::test]
+async fn a_known_release_is_announced_also_when_the_check_that_is_due_fails() {
+    let rig = Rig::new(SelfUpdateSetting::Ask);
+    rig.daemon().tick().await;
+    rig.pass(25 * HOUR);
+    rig.world().offline = true;
+
+    let update = rig.daemon();
+    update.tick().await;
+
+    assert_eq!(rig.world().checks, 2);
+    assert_eq!(state(&update), SelfUpdateState::Available(version(3)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn turning_auto_on_installs_the_release_on_offer_within_seconds() {
+    let rig = Rig::new(SelfUpdateSetting::Ask);
+    let update = rig.daemon();
+    // Skipped once, then asked about again.
+    update.tick().await;
+    update.skip(version(3)).unwrap();
+    tokio::spawn(update.clone().run());
+    update.check().await.unwrap();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(rig.world().installs.is_empty());
+
+    rig.set(SelfUpdateSetting::Auto);
+
+    let installed = tokio::time::timeout(Duration::from_secs(5), settled(&update)).await;
+    assert_eq!(installed, Ok(SelfUpdateState::Installed(version(3))));
+}
+
+#[tokio::test]
 async fn a_check_is_due_when_the_clock_went_back() {
     let rig = Rig::new(SelfUpdateSetting::Ask);
     let update = rig.daemon();
