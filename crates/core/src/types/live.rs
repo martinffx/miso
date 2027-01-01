@@ -17,6 +17,8 @@ use uuid::Uuid;
 /// never logged. Children join as their writer converts.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum LiveChange {
+    /// Negotiated on connection, cleared on disconnect.
+    RuntimeCapabilities(Option<Arc<super::RuntimeCapabilities>>),
     /// The loop's active mode id.
     Mode(String),
     /// The saved config and its overrides.
@@ -136,6 +138,11 @@ pub enum McpStatus {
 impl LiveState {
     pub(crate) fn apply(&mut self, change: &LiveChange) {
         match change {
+            LiveChange::RuntimeCapabilities(caps) => {
+                if self.runtime_capabilities != *caps {
+                    self.runtime_capabilities = caps.clone();
+                }
+            }
             LiveChange::Mode(mode) => self.set_mode(mode),
             LiveChange::Config(config) => self.set_config(config.clone()),
             LiveChange::Error(error) => self.apply_error(error.as_ref()),
@@ -157,6 +164,7 @@ impl LiveState {
 /// Live-only state carried by a Session in a `#[serde(skip)]` field.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveState {
+    runtime_capabilities: Option<Arc<super::RuntimeCapabilities>>,
     /// A copy of the loop's active mode id, set by the loop. Empty until the loop first publishes.
     mode: Arc<str>,
     /// The last error, replaced whole and cleared on the next submit.
@@ -188,6 +196,7 @@ pub struct LiveState {
 impl Same for LiveState {
     fn same(&self, other: &Self) -> bool {
         let LiveState {
+            runtime_capabilities,
             mode,
             error,
             preparation,
@@ -201,6 +210,7 @@ impl Same for LiveState {
             project_servers,
         } = self;
         let LiveState {
+            runtime_capabilities: other_runtime_capabilities,
             mode: other_mode,
             error: other_error,
             preparation: other_preparation,
@@ -214,6 +224,7 @@ impl Same for LiveState {
             project_servers: other_project_servers,
         } = other;
         mode.same(other_mode)
+            && runtime_capabilities.same(other_runtime_capabilities)
             && error.same(other_error)
             && match (preparation, other_preparation) {
                 (None, None) => true,
@@ -236,6 +247,10 @@ impl Same for LiveState {
 }
 
 impl LiveState {
+    pub fn runtime_capabilities(&self) -> Option<&Arc<super::RuntimeCapabilities>> {
+        self.runtime_capabilities.as_ref()
+    }
+
     pub fn mode(&self) -> &str {
         &self.mode
     }
@@ -456,6 +471,22 @@ mod tests {
     use super::*;
     use crate::types::Session;
     use crate::types::{apply_certain_decider, apply_decider};
+
+    #[test]
+    fn equal_runtime_capabilities_leave_the_session_and_feed_untouched() {
+        let change = || {
+            LiveChange::RuntimeCapabilities(Some(Arc::new(super::super::RuntimeCapabilities {
+                models: vec!["agent/model".into()],
+                ..Default::default()
+            })))
+        };
+        let session = Session::default().apply_live(&change());
+        let mut draft = crate::types::event::SessionDraft::new(session.clone());
+        draft.emit(change());
+        assert!(session.same(draft.session()));
+        let (_, events, updates) = draft.into_parts();
+        assert!(events.is_empty() && updates.is_empty());
+    }
 
     #[test]
     fn setting_a_same_config_changes_nothing() {

@@ -5,6 +5,65 @@ use crate::project::SessionOrigin;
 #[path = "event_tests/upserts.rs"]
 mod upserts;
 
+#[test]
+fn acp_runtime_is_fixed_before_the_first_turn_and_survives_a_snapshot() {
+    let provider = crate::config::ProviderId::new("cursor").unwrap();
+    let session_id = AcpSessionId::try_from("opaque / x:y".to_owned()).unwrap();
+    let mut session = Session::default();
+    let decision = session
+        .bind_acp(provider.clone(), session_id.clone())
+        .unwrap();
+    let event = decision.events()[0].clone();
+    session = session.update(&event).unwrap();
+    assert_eq!(
+        session.runtime(),
+        &SessionRuntime::Acp {
+            provider,
+            session_id
+        }
+    );
+    assert!(session.update(&event).is_err());
+    assert!(
+        session
+            .update(&SessionEvent::SessionSet(SessionField::Runtime(
+                SessionRuntime::Native
+            )))
+            .is_err()
+    );
+    let established = session_of(vec![Turn::Summary(SummaryTurn::for_test(
+        Utc::now(),
+        "saved",
+    ))]);
+    assert!(established.update(&event).is_err());
+    let value = session.durable_value().unwrap();
+    assert_eq!(
+        Session::from_value_for_test(value.clone())
+            .unwrap()
+            .runtime(),
+        session.runtime()
+    );
+    let other = "another/default".parse::<ModelId>().unwrap();
+    assert!(
+        session
+            .update(&SessionEvent::SessionSet(SessionField::Model(Some(other))))
+            .is_err()
+    );
+    let mut mismatch = value.clone();
+    mismatch["kind"]["Root"]["model"] = "another/default".into();
+    assert!(Session::from_value_for_test(mismatch).is_err());
+    for (key, bad) in [
+        ("provider", ""),
+        ("provider", "bad/id"),
+        ("session_id", ""),
+        ("session_id", "  "),
+        ("command", "sh"),
+    ] {
+        let mut invalid = value.clone();
+        invalid["runtime"]["Acp"][key] = bad.into();
+        assert!(Session::from_value_for_test(invalid).is_err(), "{key}");
+    }
+}
+
 fn arcs<T: Clone>(values: Vec<T>) -> imbl::Vector<Arc<T>> {
     values.into_iter().map(Arc::new).collect()
 }

@@ -27,6 +27,7 @@ mod note;
 mod piped_text;
 mod recovery_deciders;
 mod rejection;
+mod runtime;
 mod session_deciders;
 mod settings;
 mod text;
@@ -53,6 +54,7 @@ pub use error::SessionValidationError;
 pub use note::normalize_note;
 pub use note::{ApprovalNote, NoteError};
 pub use piped_text::{PipedText, PipedTextError};
+pub use runtime::{AcpSessionId, RuntimeCapabilities, SessionRuntime};
 
 pub use decider::apply_decider;
 #[cfg(any(test, feature = "test-support"))]
@@ -100,6 +102,8 @@ pub type ItemId = Uuid;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Session {
     kind: SessionKind,
+    #[serde(skip_serializing_if = "SessionRuntime::is_native")]
+    runtime: Arc<SessionRuntime>,
     id: Uuid,
     #[serde(skip_serializing_if = "Option::is_none")]
     active_plan: Option<ActivePlan>,
@@ -125,6 +129,7 @@ impl Same for Session {
     fn same(&self, other: &Self) -> bool {
         let Session {
             kind,
+            runtime,
             id,
             active_plan,
             todos,
@@ -142,6 +147,7 @@ impl Same for Session {
         } = self;
         let Session {
             kind: other_kind,
+            runtime: other_runtime,
             id: other_id,
             active_plan: other_active_plan,
             todos: other_todos,
@@ -158,6 +164,7 @@ impl Same for Session {
             live: other_live,
         } = other;
         id == other_id
+            && runtime.same(other_runtime)
             && reasoning_effort == other_reasoning_effort
             && model == other_model
             && kind.same(other_kind)
@@ -256,6 +263,7 @@ impl Default for Session {
     fn default() -> Self {
         Self {
             kind: SessionKind::root(),
+            runtime: Arc::default(),
             id: Uuid::new_v4(),
             turns: imbl::Vector::new(),
             active_plan: None,
