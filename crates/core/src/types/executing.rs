@@ -26,6 +26,8 @@ impl Session {
             .map(|(id, _)| id)
             .chain(self.plan_review().map(|r| r.tool_item_id))
             .collect();
+        // The CLI stops at an approval. Children can still be working independently.
+        let parked = !self.live.external_permissions().is_empty();
         self.turns.iter().any(|turn| match &**turn {
             Turn::User(user) => matches!(
                 user.status(),
@@ -33,10 +35,10 @@ impl Session {
                     | UserTurnStatus::Materializing
                     | UserTurnStatus::Submitting
             ),
-            Turn::Assistant(assistant) => Self::assistant_executing(assistant, &asked),
+            Turn::Assistant(assistant) => !parked && Self::assistant_executing(assistant, &asked),
             Turn::DelegatedMessage(message) => !message.is_settled(),
             Turn::DelegatedResult(_) | Turn::Summary(_) => false,
-        }) || self.has_submitting_child_results()
+        }) || (!parked && self.has_submitting_child_results())
             || self.live.children().iter().any(|(_, child)| {
                 child.delegation().is_some_and(|run| !run.is_settled())
                     && (!child.has_active_assistant_turn() || child.is_executing())

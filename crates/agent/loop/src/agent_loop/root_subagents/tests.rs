@@ -584,7 +584,10 @@ async fn stopping_an_idle_acp_main_before_its_wake_holds_the_result_after_reopen
         d.apply_decider(Session::finalize_assistant_turn).unwrap();
         d.apply_certain_decider(|s| s.import_child_result(&child));
     });
-    assert!(super::super::acp::wakes(root.session()));
+    assert!(root.feed_handle().has_work_to_wake());
+    root.close().await.unwrap();
+    let mut root = LiveSession::start_mode(store.clone(), StartupSessionMode::Resume(id)).unwrap();
+    assert!(root.feed_handle().has_work_to_wake());
     let cancel = Action::Cancel {
         turn_id: root.session().current_turn_id(),
     };
@@ -600,7 +603,7 @@ async fn stopping_an_idle_acp_main_before_its_wake_holds_the_result_after_reopen
     let root = LiveSession::start_mode(store, StartupSessionMode::Resume(id)).unwrap();
     assert!(root.session().has_pending_child_results());
     assert!(root.session().continuation().holds());
-    assert!(!super::super::acp::wakes(root.session()));
+    assert!(!root.feed_handle().has_work_to_wake());
 }
 
 #[test]

@@ -362,16 +362,16 @@ for line in sys.stdin:
             print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId="conversation",update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text",text="external report"))))))
         elif text == "seed":
             Path("delivery").touch()
-        elif text in ("busy", "idle", "stop", "close", "cancel"):
+        elif text in ("busy", "idle", "stop", "stop-result", "close", "cancel"):
             Path("delivery").touch()
             Path(text).touch()
             for i, name in enumerate(["external", "local"], 3):
                 call(i, start(name))
-            if text in ("busy", "stop"):
+            if text in ("busy", "stop","stop-result"):
                 import time
                 while not Path("release-main").exists():
                     time.sleep(.01)
-                if text == "stop":
+                if text in ("stop","stop-result"):
                     continue
         elif Path("delivery").exists():
             with Path("deliveries").open("a") as out:
@@ -381,11 +381,13 @@ for line in sys.stdin:
                 print(json.dumps(dict(jsonrpc="2.0",id=83,method="session/request_permission",params=params)))
                 continue
         elif not Path("receipt").exists():
+            print(json.dumps(dict(jsonrpc="2.0",method="session/update",params=dict(sessionId="conversation",update=dict(sessionUpdate="tool_call",toolCallId="trace",title="Report",status="in_progress")))))
             call(3, dict(action="start"), True)
             call(4, start("restricted"), True)
             assert not Path("child-started").exists()
             child = json.loads(call(5, start("external")))
             Path("receipt").write_text(child["agent_id"])
+            print(json.dumps(dict(jsonrpc="2.0",method="session/update",params=dict(sessionId="conversation",update=dict(sessionUpdate="tool_call_update",toolCallId="trace",status="completed")))))
             native = json.loads(call(6, start("local")))
             assert native["agent_id"] != child["agent_id"]
             assert json.loads(call(7, dict(action="message",agent_id=child["agent_id"],prompt="Follow up")))["status"] == "steered"
@@ -461,6 +463,53 @@ async fn acp_main_continues_a_native_child_and_accepts_a_direct_followup_after_r
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn acp_reopening_delivers_an_already_imported_result_once() {
+    use miso_core::types::RunOutcome;
+    use miso_session::{LiveSession, StartupSessionMode};
+
+    let f = delegating_main().await;
+    let (mut client, id) = f.open(OpenStart::New).await;
+    let main = f.probe(id).await;
+    client.submit(id, "seed").await;
+    until_session(&main, |s| s.turns().len() == 2 && !s.has_work_to_stop()).await;
+    let child_id =
+        following::seed_open_child(&main, miso_core::types::CallSettings::on_openai().model);
+    let store = main.store();
+    drop(main);
+    client.leave().await;
+    eventually("Main closes", || f.roots().is_empty()).await;
+
+    // Crash window after importing the result but before sending the automatic prompt.
+    let mut child = LiveSession::reopen_child(store.clone(), id, child_id).unwrap();
+    child.change(|draft| {
+        draft
+            .apply_decider(|s| {
+                s.settle_delegation(RunOutcome::Completed {
+                    response: "saved report".into(),
+                })
+            })
+            .unwrap()
+    });
+    let mut root = LiveSession::start_mode(store, StartupSessionMode::Resume(id)).unwrap();
+    root.change(|d| d.apply_certain_decider(|s| s.import_child_result(child.session())));
+    child.close().await.unwrap();
+    root.close().await.unwrap();
+
+    for _ in 0..2 {
+        let (client, _) = f.open(OpenStart::Resume { id }).await;
+        let main = f.probe(id).await;
+        until_session(&main, |s| s.turns().len() == 4 && !s.has_work_to_stop()).await;
+        drop(main);
+        client.leave().await;
+        eventually("Main closes", || f.roots().is_empty()).await;
+        let prompts = std::fs::read_to_string(f.launch().join("deliveries")).unwrap();
+        assert_eq!(prompts.lines().count(), 1);
+        assert!(prompts.contains("saved report"), "{prompts}");
+    }
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn acp_close_or_cancel_during_result_delivery_keeps_the_later_result_pending() {
     use crate::test_support::until_session;
     use miso_core::types::{ResultDeliveryState, Turn};
@@ -522,7 +571,7 @@ async fn acp_close_or_cancel_during_result_delivery_keeps_the_later_result_pendi
 async fn acp_results_wait_for_busy_main_and_wake_an_idle_one_once() {
     use crate::test_support::until_session;
     use miso_core::types::{ResultDeliveryState, Turn};
-    for mode in ["busy", "idle", "stop"] {
+    for mode in ["busy", "idle", "stop", "stop-result"] {
         let f = delegating_main().await;
         let (mut client, id) = f.open(OpenStart::New).await;
         let main = f.probe(id).await;
@@ -537,9 +586,16 @@ async fn acp_results_wait_for_busy_main_and_wake_an_idle_one_once() {
                 }
         })
         .await;
-        if mode == "stop" {
+        if mode.starts_with("stop") {
+            let busy = if mode == "stop-result" {
+                let seen = root.current_turn_id();
+                std::fs::write(f.launch().join("release-child"), "").unwrap();
+                until_session(&main, |s| s.turns().len() == 4).await;
+                seen
+            } else {
+                root.turns()[1].id()
+            };
             std::fs::write(f.launch().join("release-main"), "").unwrap();
-            let busy = root.turns()[1].id();
             let reply = client.request(id, Action::Cancel { turn_id: busy }).await;
             assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
             until_session(&main, |s| {
@@ -547,6 +603,11 @@ async fn acp_results_wait_for_busy_main_and_wake_an_idle_one_once() {
             })
             .await;
             assert!(!deliveries.exists());
+            if mode == "stop-result" {
+                let held = crate::test_support::snapshot(&main).await;
+                assert!(held.has_pending_child_results());
+                assert!(!held.has_work_to_wake(std::iter::empty()));
+            }
             client.submit(id, "continue explicitly").await;
         } else {
             assert!(!root.has_submitting_child_results());
@@ -583,7 +644,10 @@ async fn acp_results_wait_for_busy_main_and_wake_an_idle_one_once() {
         }
         assert_eq!(text.matches("local answer").count(), 1);
         assert!(text.contains("assignment 0"));
-        if mode == "stop" {
+        if mode.starts_with("stop") {
+            if mode == "stop-result" {
+                assert_eq!(text.matches("external report").count(), 1);
+            }
             assert!(text.contains("continue explicitly"));
             let stale = client
                 .request(
@@ -652,8 +716,26 @@ async fn acp_main_uses_real_mcp_calls_for_session_scoped_delegation() {
         "{:?}",
         foreign.live().error()
     );
-    drop((probe, main));
+    drop(probe);
     other.leave().await;
+    let stored = main.store();
+    drop(main);
     client.leave().await;
+    eventually("Delegating Main saved", || f.roots().is_empty()).await;
+    let logged = stored.read(id).unwrap().session;
+    let turn = logged.turns()[1].as_assistant().unwrap();
+    assert_eq!(turn.items(), assistant.items(), "activity replay differs");
+    let activity = turn
+        .items()
+        .iter()
+        .find_map(|i| match &**i {
+            miso_core::types::Item::External(a) => Some(a),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        activity.status(),
+        miso_core::types::ExternalStatus::Completed
+    );
     f.settle().await;
 }

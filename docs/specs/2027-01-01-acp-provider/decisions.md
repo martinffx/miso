@@ -132,3 +132,12 @@
 - **Evidence** The review scanner flagged two fixed test values in `crates/provider/acp/tests/client.rs`. Both came from scripted fixtures.
 - **Decision** Each scripted launch uses its temporary directory’s random name as the relay credential. The Main test checks that the relay receives that exact value. The exit test still checks revocation while the Client remains open.
 - **Source** Finish review and the credential scan Resolver.
+
+## Finish review repairs
+
+- **Session ownership (A4)** The Resolver approved taking the existing Session writer once after OneRun admission and before any stored CLI load or model selection. The Daemon opens the LiveSession on the blocking pool. The factory reads its locked binding and model, and the Agent takes that same LiveSession. A competing Host gets a busy error before sending CLI traffic. Fresh logs stay lazy.
+- **Process lifetime (P1–P4)** The process owner bounds SDK shutdown and cleans up the process group even on a clean leader exit. CLI withdrawal removes a pending permission. A timed-out model pick retires the uncertain connection until the user reopens the Session.
+- **Work and replay (L1, L2, L4, L5, A5, A6)** Tree execution accounts for parked external permissions. Transcript replay keeps the final activity state across delegation. A stop can name an earlier result of the same active prompt and takes precedence over queued child input. Startup and the Agent share the durable result wake rule. Main refuses relay calls left at a prompt boundary.
+- **Configuration and Clients (A1, D3, D4, D6, D7, U1, U3)** CLI commands accept a bare name or absolute path. A live permission carries its CLI tool call ID for editor correlation and a separate one-use request ID. Editor dismissal leaves the request open. Native recovery retains native model switching and plan handoff rejects an external default before launch. The TUI clears stale MCP arguments and interrupts the viewed child.
+- **Coverage and errors (C1–C3)** Scripted launches check the actual Assignment input. Recovery checks use the Session Feed and recorded prompts. Launch, routing and transport errors propagate through the existing error paths.
+- **Scope** The Resolver approved all 21 fixes, including the Session writer change and direct consumers of the live permission and root interfaces. The checks use scripted agents. Live account checks remain unverified.

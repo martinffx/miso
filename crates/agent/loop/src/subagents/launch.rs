@@ -74,7 +74,9 @@ impl<P> LaunchWiring<P> {
                 "A native Subagent cannot switch to ACP".into(),
             ));
         }
-        let child = session.delegation().expect("launching a delegated Session");
+        let child = session
+            .delegation()
+            .ok_or_else(|| AgentError::Config("Missing Subagent Assignment".into()))?;
         let definition = config
             .catalog
             .get(&child.definition)

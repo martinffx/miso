@@ -59,6 +59,12 @@ fn either_child_runtime_leaves_one_safe_result_after_a_crash_before_submission()
                 ResultDeliveryState::Pending
             };
             assert_eq!(deliveries, [expected; 2]);
+            if !native {
+                assert!(
+                    live.feed_handle().has_work_to_wake(),
+                    "the durable ACP result must wake Main even with both children already imported"
+                );
+            }
         }
     }
 }

@@ -229,7 +229,8 @@ pub(super) fn header(session: &Session, turn: &AssistantTurn) -> SessionEvent {
 /// The events for a turn leaving Streaming: its header, then each item that is not yet logged,
 /// in order, each after its predecessor. A tool call's decider logs the call together with every
 /// earlier item of the turn, so what is unlogged is the tail after the last tool, plus any item
-/// that settling changed (a tool cancelled, a reasoning completed).
+/// that settling changed (a tool cancelled, a reasoning completed). A CLI may revise an
+/// earlier activity while a later tool runs. Persist its final version as well.
 pub(super) fn leaving<T>(
     session: &Session,
     before: &AssistantTurn,
@@ -246,7 +247,12 @@ pub(super) fn leaving<T>(
             .items
             .get(index)
             .is_some_and(|held| Arc::ptr_eq(held, item));
-        let unlogged = settled || (index >= tail_starts && !matches!(&**item, Item::Tool(_)));
+        let unlogged = settled
+            || match &**item {
+                Item::Tool(_) => false,
+                Item::External(_) => true,
+                Item::Reasoning(_) | Item::Response(_) => index >= tail_starts,
+            };
         if unlogged {
             events.push(SessionEvent::ItemUpserted {
                 turn_id: after.id,

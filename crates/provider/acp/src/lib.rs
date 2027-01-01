@@ -145,18 +145,14 @@ impl miso_core::acp::AcpClient for AcpClient {
                 model
             };
             let mut capabilities = self.conversation.capabilities.clone();
-            tokio::time::timeout(
-                Duration::from_secs(30),
-                select_model(
-                    &self.process.connection,
-                    self.conversation.session_id.as_str(),
-                    self.selector.as_deref(),
-                    model,
-                    &mut capabilities,
-                ),
+            select_model(
+                &self.process.connection,
+                self.conversation.session_id.as_str(),
+                self.selector.as_deref(),
+                model,
+                &mut capabilities,
             )
             .await
-            .unwrap_or(Err("model selection timed out"))
             .map_err(|why| format!("{}: {why}", self.command))?;
             self.conversation.capabilities = capabilities;
             Ok(())

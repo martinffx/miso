@@ -96,6 +96,7 @@ while IFS= read -r line; do
         result="{\"configOptions\":$models}" ;;
       *'"session/new"'*)
         case "$SCENARIO" in
+          blocked) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"sessionId\":\"external\"}}"; exec sleep 15 ;;
           login) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"private message\"}}"; continue ;;
           blank) result='{"sessionId":" "}' ;;
           plain) result='{"sessionId":"external"}' ;;
@@ -108,11 +109,18 @@ while IFS= read -r line; do
         result="{\"configOptions\":$models}" ;;
       *'"session/prompt"'*)
         case "$SCENARIO" in
-          permission)
+          permission|withdraw)
             ask() {
                 echo "{\"jsonrpc\":\"2.0\",\"id\":$1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"$2\",\"toolCall\":{\"toolCallId\":\"same\",\"title\":\"Try\"},\"options\":$3}}"
             }
             once='{"optionId":"run","kind":"allow_once","name":"Run"}'
+            if [ "$SCENARIO" = withdraw ]; then
+                ask 73 external "[$once]"
+                echo '{"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":73}}'
+                read -r answer
+                echo "$answer" >> requests
+                result='{"stopReason":"end_turn"}'
+            else
             ask 70 unexpected "[$once]"
             ask 71 external "[$once,$once]"
             ask 72 external "[$once]"
@@ -122,7 +130,8 @@ while IFS= read -r line; do
                     *'"selected"'*) break ;;
                 esac
             done
-            result='{"stopReason":"end_turn"}' ;;
+            result='{"stopReason":"end_turn"}'
+            fi ;;
           prompt-login) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"private message\"}}"; continue ;;
           inherited-pipe) sleep 5 & exit 7 ;;
           final-reply) sleep 5 & echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"; exit 0 ;;
@@ -140,6 +149,9 @@ while IFS= read -r line; do
     esac
     echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
 done
+if [ "$SCENARIO" = helper ]; then
+    (sleep 3; touch escaped) </dev/null >/dev/null 2>&1 &
+fi
 if [ "$SCENARIO" = stuck ]; then
     exec sleep 60
 fi

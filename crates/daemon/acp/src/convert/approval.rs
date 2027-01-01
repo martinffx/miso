@@ -42,7 +42,23 @@ pub(crate) fn external_request(
         escaped(&request.title)
     );
     let fields = ToolCallUpdateFields::new().title(title);
-    let call = ToolCallUpdate::new(request.id.to_string(), fields);
+    let activity = owner
+        .turns()
+        .iter()
+        .rev()
+        .find_map(|turn| turn.as_assistant())
+        .filter(|turn| turn.ended_at().is_none())
+        .and_then(|turn| {
+            turn.items().iter().find_map(|item| match &**item {
+                miso_core::types::Item::External(activity)
+                    if activity.call_id() == request.call_id =>
+                {
+                    Some(activity.id())
+                }
+                _ => None,
+            })
+        });
+    let call = ToolCallUpdate::new(activity.unwrap_or(request.id).to_string(), fields);
     RequestPermissionRequest::new(session.clone(), call, options)
 }
 

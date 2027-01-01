@@ -323,8 +323,11 @@ pub(super) fn names_active_work(session: &Session, turn_id: TurnId) -> bool {
         miso_core::types::SessionRuntime::Acp { .. }
     ) && session.delegation().is_none()
         && !turn_id.is_nil()
-        && turns[after - 1]
-            .as_assistant()
+        && turns
+            .iter()
+            .take(after)
+            .rev()
+            .find_map(|turn| turn.as_assistant())
             .is_some_and(|t| t.ended_at().is_none());
     turns.iter().skip(after).all(|turn| match &**turn {
         Turn::User(_) | Turn::DelegatedMessage(_) => true,
@@ -546,7 +549,7 @@ async fn stop_children(mut subagents: Option<&mut RootSubagents>, live: &mut Liv
     // A settled child can already have released its slot while its result
     // waits for the automatic prompt. Keep this stop across a daemon restart.
     if (subagents.is_some() && live.session().has_work_to_stop())
-        || super::acp::wakes(live.session())
+        || live.session().wakes_for_external_result()
     {
         // Shut first: a message waiting on main's log must not be handed over during the save.
         if let Some(children) = subagents.as_deref_mut() {

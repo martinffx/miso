@@ -141,6 +141,11 @@ fn acp_rejects_bad_commands_arguments_and_http_fields() {
     for fields in [
         "",
         "command = '  '",
+        "command = './bin/agent'",
+        "command = 'tools/agent'",
+        "command = '../agent'",
+        "command = '.'",
+        "command = '..'",
         "command = 1",
         "command = 'a'\nargs = [1]",
         "command = 'a'\nargs = 'acp'",

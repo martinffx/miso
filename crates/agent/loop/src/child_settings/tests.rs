@@ -2,32 +2,11 @@ use super::resolve_definition;
 use miso_core::config::{ModelId, ProviderId};
 use miso_core::definitions::{AgentCatalog, AgentDefinition};
 use miso_core::instructions::InstructionSet;
-use miso_core::prompt::{PromptMode, PromptModeRegistry};
+use miso_core::prompt::PromptMode;
 use miso_core::types::{CallSettings, Effort};
 use miso_tools::ToolRegistry;
 
 const YAML: &str = "---\ndescription: Reviews code\nprovider: openrouter\nmodel: some/model\nreasoning_effort: high\ntools: [read_file]\n---\nReview carefully.\n";
-
-#[test]
-fn an_external_child_cannot_enforce_a_tool_list_or_a_restricted_mode() {
-    let restricted = AgentDefinition::parse("review", YAML).unwrap();
-    let general = AgentCatalog::default();
-    let general = general.get("general").unwrap();
-    let resolve = |mode: &str, definition: &AgentDefinition| {
-        let mode = PromptModeRegistry::built_in().get(mode).unwrap().clone();
-        resolve_definition(
-            definition,
-            &CallSettings::default(),
-            &mode,
-            &InstructionSet::default(),
-            &ToolRegistry::default(),
-        )
-        .external_prompt(definition, "Inspect")
-    };
-    assert!(resolve("code", &restricted).is_err());
-    assert!(resolve("plan", general).is_err());
-    assert_eq!(resolve("code", general).unwrap(), "Inspect");
-}
 
 #[test]
 fn child_settings_inherit_and_snapshot_without_parent_history() {

@@ -18,7 +18,6 @@ use delegation::Main;
 use miso_core::config::Setting;
 use miso_core::protocol::ProviderStatus;
 use miso_core::providers::SharedProviders;
-pub(super) use results::wakes;
 
 pub(crate) async fn run<P: Send + Sync + 'static>(
     mut config: super::LoopConfig<P, Result<Box<dyn AcpClient>, String>>,
@@ -31,7 +30,9 @@ pub(crate) async fn run<P: Send + Sync + 'static>(
         wiring,
         ..
     } = config;
-    let providers = wiring.provider_switch.expect("wired root");
+    let providers = wiring
+        .provider_switch
+        .ok_or_else(|| AgentError::Config("Missing provider switch for ACP Main".into()))?;
     let mut close = wiring.close;
     let mut saves = SaveQueue::new(wiring.config);
     let result = drive(
@@ -73,7 +74,7 @@ async fn drive<P>(
     main: &mut Main,
 ) -> Result<(), AgentError> {
     // A crash can lose the coordinator's signal before a safe result was selected.
-    if wakes(live.session())
+    if live.session().wakes_for_external_result()
         && let Some(children) = main.role.root_subagents_mut()
     {
         children.raise_wake();
@@ -84,7 +85,7 @@ async fn drive<P>(
                 .role
                 .root_subagents()
                 .is_some_and(|children| children.signal() == super::ChildSignal::Wake)
-            && wakes(live.session());
+            && live.session().wakes_for_external_result();
         if close
             .as_mut()
             .is_some_and(|c| c.ready(!wake && !live.session().is_executing(), commands))
@@ -161,9 +162,26 @@ async fn drive<P>(
                         continue;
                     }
                     if live.session().settings().model != model {
-                        if let Err(message) = agent.select_model(model.model()).await {
-                            live.fail_request(message);
-                            continue;
+                        match tokio::time::timeout(
+                            std::time::Duration::from_secs(30),
+                            agent.select_model(model.model()),
+                        )
+                        .await
+                        {
+                            Ok(Ok(())) => {}
+                            Ok(Err(message)) => {
+                                live.fail_request(message);
+                                continue;
+                            }
+                            Err(_) => {
+                                let reason = "ACP model selection timed out. Reopen this Session.";
+                                live.fail_request(reason);
+                                live.change(|d| d.emit(LiveChange::RuntimeCapabilities(None)));
+                                if let Ok(stale) = std::mem::replace(client, Err(reason.into())) {
+                                    stale.close().await;
+                                }
+                                continue;
+                            }
                         }
                         live.change(|draft| {
                             draft.set_model(model);
@@ -280,12 +298,19 @@ pub(super) async fn prompt(
     close: &mut Option<RootClose>,
     mut main: Option<&mut Main>,
 ) -> Result<End, String> {
+    if let Some(main) = main.as_deref_mut() {
+        main.reject_waiting_calls();
+    }
     let (tx, mut rx) = mpsc::channel(32);
     let response = agent.prompt(text, tx);
     tokio::pin!(response);
     let result = loop {
         let parked = !live.session().live().external_permissions().is_empty();
-        let shutdown = if parked && close.as_mut().is_some_and(|c| c.ready(true, commands)) {
+        let shutdown = if parked
+            && close
+                .as_mut()
+                .is_some_and(|c| c.ready(!live.session().is_executing(), commands))
+        {
             true
         } else {
             tokio::select! {
@@ -409,17 +434,25 @@ fn publish(live: &mut LiveSession, update: Update) -> Result<(), String> {
     let last = live
         .session()
         .turns()
-        .back()
-        .and_then(|turn| turn.as_assistant())
+        .iter()
+        .rev()
+        .find_map(|turn| turn.as_assistant())
+        .filter(|turn| turn.ended_at().is_none())
         .and_then(|turn| turn.items().back())
         .map(AsRef::as_ref);
-    if !matches!(update, Update::Thought(_))
+    if !matches!(update, Update::Thought(_) | Update::Withdraw(_))
         && matches!(last,Some(Item::Reasoning(r)) if r.status()==ReasoningItemStatus::Running)
     {
         assistant_turns::complete_reasoning(live, None, vec![], vec![], None)
             .map_err(|error| error.to_string())?;
     }
     let delta = match update {
+        Update::Withdraw(id) => {
+            let mut pending = live.session().live().external_permissions().clone();
+            Arc::make_mut(&mut pending).retain(|request| request.id != id);
+            live.change(|draft| draft.emit(LiveChange::ExternalPermissions(pending)));
+            return Ok(());
+        }
         Update::Permission(request) => {
             let mut pending = live.session().live().external_permissions().clone();
             Arc::make_mut(&mut pending).push(request);

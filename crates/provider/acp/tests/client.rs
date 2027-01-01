@@ -366,3 +366,65 @@ async fn a_failed_prompt_closes_its_stream() {
         client.close().await;
     }
 }
+
+#[tokio::test]
+async fn closing_a_client_bounds_blocked_writes_and_stops_helpers() {
+    use miso_core::acp::AcpClient as _;
+    use std::time::Duration;
+    let agent = Agent::new();
+    let client = agent.start("blocked", "default").await.unwrap();
+    let (tx, _) = tokio::sync::mpsc::channel(8);
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            client.prompt("x".repeat(2_000_000), tx)
+        )
+        .await
+        .is_err()
+    );
+    tokio::time::timeout(Duration::from_secs(4), client.close())
+        .await
+        .unwrap();
+    agent.reaped();
+
+    let helper = Agent::new();
+    helper
+        .start("helper", "default")
+        .await
+        .unwrap()
+        .close()
+        .await;
+    helper.reaped();
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(!helper.cwd().join("escaped").exists());
+}
+
+#[tokio::test]
+async fn a_withdrawn_permission_cannot_be_granted() {
+    use miso_core::acp::{AcpClient as _, Update};
+    let agent = Agent::new();
+    let client = agent.start("withdraw", "default").await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let response = client.prompt("task".into(), tx);
+    let answer = async {
+        let Some(Update::Permission(request)) = rx.recv().await else {
+            panic!("missing permission")
+        };
+        let removed = rx.recv().await;
+        assert_eq!(removed, Some(Update::Withdraw(request.id)));
+        assert!(!client.answer(request.id, Some("run".into())).await);
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(response, answer)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    client.close().await;
+    assert!(
+        agent
+            .requests()
+            .iter()
+            .all(|r| r["result"]["outcome"]["outcome"] != "selected")
+    );
+}

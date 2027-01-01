@@ -50,6 +50,7 @@ impl AcpClient for Script {
                 .unwrap();
             updates
                 .send(Update::Permission(ExternalPermission {
+                    call_id: "same".into(),
                     id: Uuid::new_v4(),
                     title: "Inspect?".into(),
                     options: vec![ExternalOption {
@@ -243,6 +244,26 @@ fn rig(hang: bool) -> Rig {
 }
 
 #[tokio::test]
+async fn plain_external_assignment_only_receives_its_task() {
+    let mut r = rig(false);
+    let (mut req, mut context) = launch();
+    req.definition = "general".into();
+    context.settings.model = "review/default".parse().unwrap();
+    let task = req.assignment.clone();
+    let id = r
+        .owner
+        .handle()
+        .spawn(req, context)
+        .await
+        .unwrap()
+        .child_session_id;
+    assert_eq!(r.next_prompt().await, task);
+    r.approve(id).await;
+    r.finished().await;
+    r.owner.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn restrictions_refuse_a_pinned_agent_before_the_cli_starts() {
     let r = rig(false);
     let (mut req, context) = launch();
@@ -250,6 +271,12 @@ async fn restrictions_refuse_a_pinned_agent_before_the_cli_starts() {
     let error = r.owner.handle().spawn(req, context).await.unwrap_err();
     assert!(error.to_string().contains("cannot enforce"), "{error}");
     let (req, mut context) = launch();
+    context.mode = PromptModeRegistry::built_in().get("plan").unwrap().clone();
+    let error = r.owner.handle().spawn(req, context).await.unwrap_err();
+    assert!(error.to_string().contains("cannot enforce"), "{error}");
+    let (mut req, mut context) = launch();
+    req.definition = "general".into();
+    context.settings.model = "review/default".parse().unwrap();
     context.mode = PromptModeRegistry::built_in().get("plan").unwrap().clone();
     let error = r.owner.handle().spawn(req, context).await.unwrap_err();
     assert!(error.to_string().contains("cannot enforce"), "{error}");
@@ -283,6 +310,8 @@ async fn the_receipt_names_a_saved_child_with_its_own_stream_and_permission() {
         .session_until(|s| !s.live().external_permissions().is_empty())
         .await;
     assert_eq!(child.partial_response(), "Inspecting ");
+    assert!(!child.is_executing());
+    assert!(child.is_parked());
     let permission = &child.live().external_permissions()[0];
     let (tx, rx) = ReplySender::channel();
     r.owner

@@ -22,14 +22,13 @@ use miso_core::provider::types::ProviderError;
 use miso_core::shell_permissions::{SessionRuleWriter, ShellPermissions, ShellRules};
 use miso_core::types::{CallSettings, LiveChange};
 use miso_core::workspace_scope::{ReadRoot, WorkspaceScope};
-use miso_session::SessionStore;
 use miso_session::{LiveSession, StartupSession, map_live_session_error};
 use miso_tools::ShellSandbox;
 
 /// What a root is started from: the Session to open, the Project Context it runs in, and what
 /// the process shares with every root.
 pub struct RootSpec<'a, P> {
-    pub session_store: SessionStore,
+    pub live_session: LiveSession,
     pub session: StartupSession,
     /// The Workspace Root, Instruction Set, Skill Catalog and Agent Catalog the Session runs in.
     pub context: Arc<ProjectContext>,
@@ -55,7 +54,7 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
     spec: RootSpec<'_, P>,
 ) -> io::Result<Root<P>> {
     let RootSpec {
-        session_store,
+        mut live_session,
         session,
         context,
         settings,
@@ -68,8 +67,7 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
         models,
         auth_path,
     } = spec;
-    let mut live_session =
-        LiveSession::start(session_store, session).map_err(map_live_session_error)?;
+
     let mut config = config.follow();
     // The Session the loop starts from: its settings (the model is set before the log's
     // `Created`) and the shared config, committed once before the first Client can attach.
