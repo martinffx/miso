@@ -177,6 +177,12 @@ impl<T: MisoTerminal> Runtime<T> {
         Self::app_with_composer(Composer::detached(), EventListenerCfg::default())
     }
 
+    /// The whole root Session the Agent holds, which the store holds a Window of.
+    pub(super) fn published_session(&self) -> Session {
+        let publisher = self.publisher.as_ref().expect("test model has a publisher");
+        publisher.live.session().clone()
+    }
+
     /// Publishes `session` as the Agent would, without letting the UI observe it yet.
     pub(super) fn publish_unsynced(&mut self, session: Session) {
         let publisher = self.publisher.as_mut().expect("test model has a publisher");
@@ -306,6 +312,19 @@ impl<T: MisoTerminal> Runtime<T> {
     pub(super) fn publish_child(&mut self, child: Session) {
         let publisher = self.publisher.as_mut().expect("test model has a publisher");
         publisher.put_child(child);
+        self.observe_sent();
+    }
+
+    /// The Daemon ends Subagent `child`, which settled: the root's `ChildEnded`, applied.
+    pub(super) fn child_ended(&mut self, child: &Session) {
+        let delegation = child.delegation().expect("a Subagent");
+        let outcome = delegation.outcome().expect("settled").clone();
+        let publisher = self.publisher.as_mut().expect("test model has a publisher");
+        publisher.live_change(miso_core::types::LiveChange::ChildEnded {
+            session_id: child.id(),
+            context_breakdown: child.assignment_breakdown(),
+            outcome,
+        });
         self.observe_sent();
     }
 

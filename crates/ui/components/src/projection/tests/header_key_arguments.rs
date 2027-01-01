@@ -11,7 +11,9 @@ fn header_lines(name: &str, input: &str) -> Vec<String> {
             None,
         ))],
     ));
-    trimmed_line_texts(&render_session_lines_with_style(&session, &default_theme(), 120).to_vec())
+    trimmed_line_texts(
+        &render_session_lines_with_style(&(&session).into(), &default_theme(), 120).to_vec(),
+    )
 }
 
 fn header(name: &str, input: serde_json::Value) -> String {
@@ -149,7 +151,7 @@ fn answered_question_header_shows_the_first_question() {
         )],
     ));
     let lines = trimmed_line_texts(
-        &render_session_lines_with_style(&session, &default_theme(), 80).to_vec(),
+        &render_session_lines_with_style(&(&session).into(), &default_theme(), 80).to_vec(),
     );
     assert_eq!(lines[0], "⏺ question(Which language?)");
 }

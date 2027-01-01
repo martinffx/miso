@@ -451,7 +451,7 @@ fn a_restart_on_a_root_without_turns_reconnects_to_a_new_root_and_the_tui_stays(
     assert_eq!(wire.reopened()[0].start, OpenStart::New);
     assert!(!runtime.quit());
     assert_eq!(
-        runtime.agent.borrow().select(Session::id),
+        runtime.agent.borrow().select(miso_core::types::Excerpt::id),
         Some(fresh.id()),
         "the store follows the new root"
     );

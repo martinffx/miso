@@ -282,7 +282,10 @@ fn each_start_opens_with_its_open_start_the_clients_directory_and_environment() 
             serde_json::json!(daemon.session.id())
         );
         // The store follows the Session the Snapshot carries.
-        assert_eq!(app.store.select(Session::id), Some(daemon.session.id()));
+        assert_eq!(
+            app.store.select(miso_core::types::Excerpt::id),
+            Some(daemon.session.id())
+        );
     }
 }
 

@@ -2,7 +2,7 @@
 //!
 //! `miso`, `miso --continue` and `miso --resume <id>` connect to the Daemon (starting it when it is
 //! not running), `open` a root Session from the Client's directory and environment, `attach` for
-//! its Snapshot, and run the UI over an Agent Store that follows the
+//! its Snapshot and last turns, and run the UI over an Agent Store that follows the
 //! Daemon (`MisoUi`). The Daemon keeps the turn running when this process ends.
 //!
 //! The banner and panels are built from what `open` answered: the Daemon's catalogs for the
@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{MisoUi, exit_flush, hard_exit, selection_metadata, shutdown_on_signals};
 use crate::cli::LaunchOptions;
-use miso_client::{Catalogs, ClientMessage, OpenParams, OpenStart, Snapshot};
+use miso_client::{Attached, Catalogs, ClientMessage, OpenParams, OpenStart};
 use miso_client::{Client, ConnectError, DetachedDaemon, Inbound, Seated};
 use miso_client::{Standing, Target};
 use miso_core::config::ThemeName;
@@ -67,8 +67,8 @@ fn open_asking(
     target: &Target,
     open: &OpenParams,
     agree: impl Fn() -> bool,
-) -> Result<Seated, ConnectError> {
-    let attempt = || Client::open_with_plan_reviews(target, open, true);
+) -> Result<Seated<Attached>, ConnectError> {
+    let attempt = || Client::open_window(target, open);
     match attempt() {
         Err(ConnectError::DaemonTooOld) if agree() => {
             Client::stop_if_too_old(target)?;
@@ -141,6 +141,8 @@ impl ClientApp {
                 ""
             };
             snapshot
+                .turns
+                .state
                 .live
                 .push(LiveChange::Error(Some(AgentError::Other(format!(
                     "the daemon is from another miso ({version}); /restart to update{off}"
@@ -159,7 +161,9 @@ impl ClientApp {
         } = *opened.catalogs;
         // The Daemon already resolved the stored model against its own Provider Table.
         let config = Config {
-            model: stored_model(&snapshot.session).cloned().unwrap_or(model),
+            model: stored_model(&snapshot.turns.state.session)
+                .cloned()
+                .unwrap_or(model),
             verbosity: verbosity.unwrap_or(config.verbosity),
             ..config.clone()
         };
@@ -181,7 +185,7 @@ impl ClientApp {
             target,
             ended: ended.clone(),
         };
-        let mut store = AgentStore::remote(Box::new(link), open, *snapshot);
+        let mut store = AgentStore::remote(Box::new(link), open, snapshot);
         if yolo {
             // A refusal shows as an error line in the store, as the Daemon's reply arrives.
             store.set_yolo(true);
@@ -285,11 +289,11 @@ impl Link {
         &self,
         open: &OpenParams,
         ending: bool,
-    ) -> io::Result<(Snapshot, Option<semver::Version>)> {
-        match Client::open_with_plan_reviews(&self.target, open, true) {
+    ) -> io::Result<(Attached, Option<semver::Version>)> {
+        match Client::open_window(&self.target, open) {
             Ok(seated) => {
                 *self.client() = seated.client;
-                Ok((*seated.snapshot, Some(seated.daemon_version)))
+                Ok((seated.snapshot, Some(seated.daemon_version)))
             }
             Err(error) => {
                 if ending {
@@ -321,13 +325,13 @@ impl DaemonConnection for Link {
 
     /// Blocks the frame while it connects, starting a Daemon if none is listening. A failure is
     /// the end of the Client: nothing can be sent again, and `ClientApp::run` says why.
-    fn reconnect(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
+    fn reconnect(&self, open: &OpenParams) -> io::Result<(Attached, Option<semver::Version>)> {
         self.connect(open, true)
     }
 
     /// A wake for the submission that follows it. A failure ends nothing: the store is stopped
     /// again and the user can send, which wakes a Daemon once more.
-    fn wake(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
+    fn wake(&self, open: &OpenParams) -> io::Result<(Attached, Option<semver::Version>)> {
         self.connect(open, false)
     }
 }

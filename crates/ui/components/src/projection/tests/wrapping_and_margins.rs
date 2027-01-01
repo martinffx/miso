@@ -90,7 +90,7 @@ fn a_streaming_answer_wraps_under_its_gutter() {
         &["123456789\npartial"],
     ));
 
-    let rendered = render_session_lines_with_style(&session, &default_theme(), 10);
+    let rendered = render_session_lines_with_style(&(&session).into(), &default_theme(), 10);
 
     assert_eq!(
         line_texts(&rendered.to_vec()),
@@ -111,7 +111,7 @@ fn a_running_tool_card_draws_in_a_streaming_turn() {
         ))],
     ));
 
-    let lines = line_texts(&render_session_lines(&session).to_vec());
+    let lines = line_texts(&render_session_lines(&(&session).into()).to_vec());
 
     assert!(
         lines.iter().any(|line| line.contains("shell(ls)")),
@@ -135,7 +135,7 @@ fn queued_user_turns_are_dimmed_and_other_turns_keep_the_user_text_style() {
         session
             .turns_mut_for_test()
             .push(user_turn_with_items(Uuid::new_v4(), &["ship"], status));
-        let rendered = render_session_lines_with_style(&session, &theme, 20);
+        let rendered = render_session_lines_with_style(&(&session).into(), &theme, 20);
         let line = &rendered.to_vec()[0];
         let expected = if queued {
             theme.muted

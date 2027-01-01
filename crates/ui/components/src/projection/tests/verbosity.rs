@@ -21,7 +21,8 @@ fn session_with(items: Vec<Item>) -> Session {
 
 fn texts(session: &Session, verbosity: Verbosity) -> Vec<String> {
     line_texts(
-        &render_session_lines_with_verbosity(session, &default_theme(), 80, verbosity).to_vec(),
+        &render_session_lines_with_verbosity(&session.into(), &default_theme(), 80, verbosity)
+            .to_vec(),
     )
 }
 
@@ -191,8 +192,10 @@ fn the_two_modes_differ_only_in_line_counts() {
         ],
     ));
     let theme = default_theme();
-    let normal = render_session_lines_with_verbosity(&session, &theme, 60, Verbosity::Normal);
-    let verbose = render_session_lines_with_verbosity(&session, &theme, 60, Verbosity::Verbose);
+    let normal =
+        render_session_lines_with_verbosity(&(&session).into(), &theme, 60, Verbosity::Normal);
+    let verbose =
+        render_session_lines_with_verbosity(&(&session).into(), &theme, 60, Verbosity::Verbose);
     assert!(normal.len() < verbose.len());
 }
 
@@ -208,7 +211,7 @@ fn the_turn_cache_resets_when_verbosity_changes() {
     let mut cache = TurnRenderCache::default();
     let mut render = |verbosity| {
         render_session_cached(
-            &session,
+            &(&session).into(),
             RenderContext {
                 theme: &theme,
                 width: 60,

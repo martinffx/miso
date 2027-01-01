@@ -11,7 +11,7 @@ fn a_streaming_thinking_card_draws_its_title() {
         )],
     ));
 
-    let lines = line_texts(&render_session_lines(&session).to_vec());
+    let lines = line_texts(&render_session_lines(&(&session).into()).to_vec());
 
     assert!(
         lines.iter().any(|line| line.contains("done thinking")),
@@ -30,7 +30,7 @@ fn a_running_thought_draws_its_title() {
         )],
     ));
 
-    let lines = line_texts(&render_session_lines(&session).to_vec());
+    let lines = line_texts(&render_session_lines(&(&session).into()).to_vec());
 
     assert!(
         lines
@@ -59,7 +59,7 @@ fn an_empty_response_placeholder_still_draws_the_cards_after_it() {
         ],
     ));
 
-    let lines = line_texts(&render_session_lines(&session).to_vec());
+    let lines = line_texts(&render_session_lines(&(&session).into()).to_vec());
 
     assert!(
         lines.iter().any(|line| line.contains("shell(ls)")),
@@ -426,7 +426,7 @@ fn representative_session_renders_user_cards_and_answer_in_order() {
     ));
 
     let theme = default_theme();
-    let rendered = render_session_lines_with_style(&session, &theme, 60);
+    let rendered = render_session_lines_with_style(&(&session).into(), &theme, 60);
     let texts = trimmed_line_texts(&rendered.to_vec());
 
     assert!(texts[0].starts_with("> Fix the failing auth tests and explain what changed."));

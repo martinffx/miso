@@ -21,6 +21,8 @@ mod draft_turns;
 mod durable;
 mod error;
 pub mod event;
+mod excerpt;
+pub use excerpt::Excerpt;
 mod executing;
 mod live;
 mod note;

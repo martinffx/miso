@@ -493,8 +493,10 @@ fn a_streaming_answer_and_the_finished_one_agree_on_the_complete_lines() {
     let finished = answer(TurnStatus::Finalized, complete);
 
     for width in 0..=80 {
-        let streaming = render_session_lines_with_style(&streaming, &theme(), width).to_vec();
-        let finished = render_session_lines_with_style(&finished, &theme(), width).to_vec();
+        let streaming =
+            render_session_lines_with_style(&(&streaming).into(), &theme(), width).to_vec();
+        let finished =
+            render_session_lines_with_style(&(&finished).into(), &theme(), width).to_vec();
         assert!(
             finished.len() <= streaming.len(),
             "width {width}: {finished:?} {streaming:?}"

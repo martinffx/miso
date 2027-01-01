@@ -3,6 +3,7 @@
 
 use super::*;
 use miso_client::{Inbound, ServerMessage};
+use miso_core::types::Session;
 use miso_core::types::apply_start_assistant_turn;
 use miso_ui_store::agent::DAEMON_STOPPED;
 

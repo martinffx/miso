@@ -17,6 +17,7 @@
 //! `open_session_on_stream`. `start_daemon` is the other way: it launches one when none is
 //! listening, without opening a Session.
 
+use crate::Opened;
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::io;
@@ -274,6 +275,16 @@ impl Client {
         Self::seat(client, standing, daemon.version, open, false)
     }
 
+    /// Opens the Session `open` names.
+    pub(super) fn opened(&mut self, open: &OpenParams) -> Result<Opened, ConnectError> {
+        let ServerResult::Opened(opened) = self.call(ClientCall::Open(open.clone()))? else {
+            return Err(ConnectError::Open(
+                "the daemon answered open with something else".into(),
+            ));
+        };
+        Ok(opened)
+    }
+
     /// Opens the Session `open` names on a greeted `client` and attaches to it.
     pub(super) fn seat(
         mut client: Self,
@@ -282,11 +293,7 @@ impl Client {
         open: &OpenParams,
         plan_reviews: bool,
     ) -> Result<Seated, ConnectError> {
-        let ServerResult::Opened(opened) = client.call(ClientCall::Open(open.clone()))? else {
-            return Err(ConnectError::Open(
-                "the daemon answered open with something else".into(),
-            ));
-        };
+        let opened = client.opened(open)?;
         let attach = AttachParams {
             plan_reviews,
             session_id: opened.session_id,

@@ -20,19 +20,47 @@ use miso_core::mcp_permissions::McpRules;
 use miso_core::question::ValidatedQuestionRequest;
 use miso_core::replica::NeedsAttach;
 use miso_core::session_cache::SessionCache;
-use miso_core::session_log::{Seq, SessionUpdate};
+use miso_core::session_log::{LogLine, Seq, SessionUpdate};
 use miso_core::shell_permissions::ShellRules;
 use miso_core::turn::live_end_start;
 use miso_core::types::event::{
     ApplyError, LiveDelta, SessionDraft, SessionEvent, SessionField, is_logged,
 };
 use miso_core::types::{
-    CallSettings, DelegationMetadata, ItemId, LiveChange, LiveState, PageTurn, PlanReview,
-    Restorations, Session, SessionKind, SessionUsage, Todos, ToolItem, TurnId, Turns,
+    CallSettings, DelegationMetadata, Excerpt, ItemId, LiveChange, LiveState, PageTurn, PlanReview,
+    Restorations, RunOutcome, Session, SessionKind, SessionUsage, Todos, ToolItem, TurnId, Turns,
 };
 use uuid::Uuid;
 
-use crate::protocol::{TurnRange, TurnsReply};
+use crate::protocol::{Snapshot, TurnRange, TurnsReply};
+
+/// How many turns a Client asks for when it opens a Session.
+pub const OPENING_TURNS: NonZeroUsize = NonZeroUsize::new(30).unwrap();
+
+/// What a Client that holds Windows attaches with.
+#[derive(Debug)]
+pub struct Attached {
+    /// The `attach` answer: the root's state, which lists its Subagents.
+    pub snapshot: Box<Snapshot>,
+    /// The answer to the request for the root's last turns.
+    pub turns: TurnsReply,
+}
+
+/// A test stands in for both answers with the whole root.
+#[cfg(any(test, feature = "test-support"))]
+impl From<Snapshot> for Attached {
+    fn from(snapshot: Snapshot) -> Self {
+        let id = uuid::Uuid::new_v4();
+        let range = TurnRange::Last { n: OPENING_TURNS };
+        let session = snapshot.clone().into_session();
+        let turns = TurnsReply::of(id, snapshot.seq, &session, range, crate::MAX_LINE_BYTES)
+            .expect("a Session has its last turns");
+        Self {
+            snapshot: Box::new(crate::without_turns(snapshot)),
+            turns,
+        }
+    }
+}
 
 /// A version of a Window: cheap to clone, and compared with `Same`.
 #[derive(Clone)]
@@ -78,6 +106,46 @@ impl Window {
         };
         window.loaded(last, reply, now);
         window
+    }
+
+    /// The Window of a Session that started while it was followed, from the first lines of its
+    /// log, `Created` first: it misses nothing. `None` for lines that do not start a log.
+    pub fn from_created(lines: &[LogLine], now: Instant) -> Result<Option<Self>, NeedsAttach> {
+        let Some((first, rest)) = lines.split_first() else {
+            return Ok(None);
+        };
+        if !matches!(first.event, SessionEvent::Created { .. }) {
+            return Ok(None);
+        }
+        let mut window = Self {
+            held: Session::default().fold(&first.event)?,
+            gaps: Arc::default(),
+            end_gap: false,
+            seq: first.seq,
+            used: Arc::default(),
+        };
+        window.apply(&SessionUpdate::Committed(rest.to_vec()), now)?;
+        Ok(Some(window))
+    }
+
+    /// What is read of it.
+    pub fn excerpt(&self) -> Excerpt {
+        let first = self.turns().front();
+        let missing_before = first.is_some_and(|turn| self.gap_before(turn.id()));
+        Excerpt::new(self.held.clone(), missing_before)
+    }
+
+    /// Settles an open Assignment with `outcome`, which the Delegating Session ended it with.
+    /// False when none is open.
+    pub fn settle(&mut self, outcome: RunOutcome) -> bool {
+        let mut draft = SessionDraft::new(self.held.clone());
+        let settled = draft
+            .apply_decider(|session| session.settle_delegation(outcome))
+            .is_ok();
+        if settled {
+            self.held = draft.into_parts().0;
+        }
+        settled
     }
 
     /// Takes the answer to a request for `range`: its state, and its turns. False when there is

@@ -108,7 +108,11 @@ fn child_inspector_navigation_preserves_root_and_commits_once() {
     let inspecting = harness.frame();
     assert!(inspecting.contains("Child only"));
     assert_eq!(
-        harness.model.agent.borrow().select(Session::id),
+        harness
+            .model
+            .agent
+            .borrow()
+            .select(miso_core::types::Excerpt::id),
         Some(root_id)
     );
     assert!(harness.commands().is_empty());

@@ -17,7 +17,7 @@ use crate::theme::UiTheme;
 use crate::thinking_indicator::TurnProgress;
 use columns::{Activity, Entry, Mark, fit};
 use miso_core::identity::{Same, same_vec_by};
-use miso_core::types::{AgentColor, Session};
+use miso_core::types::{AgentColor, Excerpt};
 use miso_core::view_state::ListCursor;
 use ratatui::{
     Frame,
@@ -38,7 +38,7 @@ pub struct AgentRow {
     pub label: String,
     pub color: Option<AgentColor>,
     /// The child's Session, once loaded.
-    pub session: Option<Session>,
+    pub session: Option<Excerpt>,
     pub outcome: Option<OutcomeKind>,
     /// How long its Current Run has gone on and what it has written, whole seconds, if it has one.
     pub progress: Option<TurnProgress>,
@@ -109,7 +109,7 @@ impl Same for AgentRowsProps {
 
 /// One child's projection, reused while its Session is the same one.
 struct ChildCache {
-    session: Session,
+    session: Excerpt,
     turns: TurnRenderCache,
     rendered: Option<(u16, Arc<RenderedSession>)>,
 }
@@ -151,7 +151,7 @@ impl AgentRowsView {
 
     /// The last non-blank line of the child's transcript at `width`, projected only when the
     /// child or the width changed.
-    fn activity(&mut self, id: Uuid, session: &Session, width: u16) -> String {
+    fn activity(&mut self, id: Uuid, session: &Excerpt, width: u16) -> String {
         let cache = self.caches.entry(id).or_insert_with(|| ChildCache {
             session: session.clone(),
             turns: TurnRenderCache::default(),
@@ -305,6 +305,7 @@ impl AgentRowsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use miso_core::types::Session;
     use miso_core::types::{
         AssignmentProvenance, AssistantTurn, DelegatedAssignment, DelegationMetadata, Item,
         ResponseItem, RunOutcome, Turn, TurnStatus,
@@ -349,7 +350,7 @@ mod tests {
                     definition: s.delegation().unwrap().definition.clone(),
                     label: s.delegation().unwrap().label.clone(),
                     color: s.delegation().unwrap().color,
-                    session: Some(s.clone()),
+                    session: Some(s.clone().into()),
                     outcome: s
                         .delegation()
                         .and_then(|d| d.outcome())

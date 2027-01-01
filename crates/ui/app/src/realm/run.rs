@@ -20,7 +20,7 @@ use crate::realm::herdr_status::{self, ProgramStatus};
 use crate::realm::terminal::{MisoTerminal, RealmTerminal};
 use miso_client::{SandboxBackend, SandboxStatus};
 use miso_core::config::ThemeName;
-use miso_core::types::Session;
+use miso_core::types::Excerpt;
 #[cfg(test)]
 use miso_ui_components::ActivityProps;
 use miso_ui_components::banner::{self, BannerWarning, SandboxNotice};
@@ -156,7 +156,7 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// The root Session the Agent Store pinned this frame.
-    fn root(&self) -> Option<Session> {
+    fn root(&self) -> Option<Excerpt> {
         self.agent.borrow().root().cloned()
     }
 

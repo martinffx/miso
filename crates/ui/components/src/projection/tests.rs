@@ -135,7 +135,7 @@ const VERBOSITIES: [Verbosity; 3] = [Verbosity::Quiet, Verbosity::Normal, Verbos
 /// The Transcript over `session` with nothing opened.
 fn props(session: &Session, width: u16, verbosity: Verbosity) -> TranscriptProps {
     TranscriptProps {
-        session: session.clone(),
+        session: session.clone().into(),
         theme: default_theme(),
         width,
         thinking_tick: 0,

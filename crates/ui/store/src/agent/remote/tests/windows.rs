@@ -1,0 +1,139 @@
+//! What the store holds of a long Session: its last turns, and all that decides work, asks or
+//! settles.
+
+use super::*;
+use crate::agent::WaitingKind;
+use crate::test_support::{ask, ask_plan_review, gate_request};
+use miso_client::{OPENING_TURNS, TurnRange};
+use miso_core::types::{
+    SummaryTurn, Turn, UserMessage, apply_certain_decider, apply_decider,
+    apply_start_assistant_turn,
+};
+
+/// Two lines that give one turn two kinds, which no Session takes.
+pub(super) fn unfoldable(from: Seq) -> Vec<LogLine> {
+    use miso_core::types::{SummaryTurn, TurnHeader, UserTurn, UserTurnStatus};
+    let summary = SummaryTurn::for_test(Utc::now(), "summary");
+    let id = miso_core::types::Turn::Summary(summary.clone()).id();
+    let user = UserTurn::for_test(id, Utc::now(), &["user"], UserTurnStatus::Ready);
+    [TurnHeader::Summary(summary), TurnHeader::from(&user)]
+        .into_iter()
+        .zip(from..)
+        .map(|(turn, seq)| line(seq, SessionEvent::TurnUpserted { turn, after: None }))
+        .collect()
+}
+
+/// A Session with `count` finished turns.
+pub(super) fn long_session(count: usize) -> Session {
+    let turns = (0..count)
+        .map(|n| Turn::Summary(SummaryTurn::for_test(Utc::now(), &format!("turn {n}"))))
+        .collect();
+    Session::with_turns_for_test(turns)
+}
+
+fn over(session: Session) -> Rig {
+    let wire = FakeConnection::default();
+    let root = session.id();
+    wire.holding_root(0, session.clone());
+    let store = AgentStore::remote(Box::new(wire.clone()), open(), snapshot(session));
+    let mut rig = Rig { store, wire, root };
+    rig.store.pin_root();
+    rig
+}
+
+#[test]
+fn opening_a_long_session_asks_for_its_last_30_turns() {
+    let session = long_session(40);
+    let mut rig = Rig::new();
+    let mut root = session.clone();
+    root.set_id_for_test(rig.root);
+    rig.wire.holding_root(0, root.clone());
+
+    rig.update(Update::Lagged);
+    let attach = rig.calls().last().expect("an attach").id;
+    rig.receive(answer(
+        attach,
+        ServerResult::Snapshot(Box::new(snapshot(root))),
+    ));
+
+    let ranges: Vec<_> = rig
+        .calls()
+        .iter()
+        .filter_map(|message| match &message.call {
+            ClientCall::Turns(params) => Some(params.range),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ranges, [TurnRange::Last { n: OPENING_TURNS }]);
+}
+
+#[test]
+fn a_long_session_is_held_as_its_last_30_turns() {
+    let session = long_session(40);
+
+    let rig = over(session.clone());
+
+    let held = rig.session();
+    let ids: Vec<_> = held.turns().iter().map(|turn| turn.id()).collect();
+    let last: Vec<_> = session.turns().iter().skip(10).map(|t| t.id()).collect();
+    assert_eq!(ids, last);
+    assert!(held.missing_before());
+}
+
+#[test]
+fn approvals_questions_queued_messages_and_restorations_of_a_long_session_show() {
+    let mut session = long_session(40);
+    apply_start_assistant_turn(&mut session).unwrap();
+    let call = apply_decider(&mut session, |s| {
+        s.append_provider_tool_call("fc", "call", "shell", r#"{"command":"pwd"}"#)
+    })
+    .unwrap();
+    apply_decider(&mut session, |s| {
+        s.prepare_provider_tool(call, gate_request())
+    })
+    .unwrap();
+    let question = ask(&mut session, 0);
+    assert!(apply_certain_decider(&mut session, |s| s.await_tool_response()));
+    let queued = apply_decider(&mut session, |s| {
+        s.create_pending_user_turn(UserMessage::new("queued message"))
+    })
+    .unwrap();
+
+    let restored = restoration("a draft");
+    let session = session
+        .fold(&restorations(std::slice::from_ref(&restored)))
+        .unwrap();
+
+    let mut rig = over(session);
+    rig.store.observe_prompts();
+
+    let held = rig.session();
+    assert_eq!(held.turns().len(), OPENING_TURNS.get());
+    assert_eq!(held.turns().back().map(|turn| turn.id()), Some(queued));
+    let approvals: Vec<_> = held.awaiting_approvals().iter().map(|t| t.id()).collect();
+    assert_eq!(approvals, [call]);
+    let questions: Vec<_> = held.asked_questions().iter().map(|(id, _)| *id).collect();
+    assert_eq!(questions, [question]);
+    assert_eq!(
+        crate::agent::waiting_kind(rig.store.state()),
+        Some(WaitingKind::Approval)
+    );
+
+    let drafts: Vec<_> = held.pending_restorations().iter().cloned().collect();
+    assert_eq!(drafts, [restored]);
+}
+
+#[test]
+fn the_plan_review_of_a_long_session_shows() {
+    let mut session = long_session(40);
+    ask_plan_review(&mut session, "plan.md", "# Plan");
+
+    let mut rig = over(session);
+    rig.store.observe_prompts();
+
+    assert!(rig.session().plan_review().is_some());
+    assert_eq!(
+        crate::agent::waiting_kind(rig.store.state()),
+        Some(WaitingKind::PlanReview)
+    );
+}

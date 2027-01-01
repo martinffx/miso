@@ -100,7 +100,7 @@ fn both_sources_draw_one_block_with_and_without_a_note_in_every_verbosity() {
             for verbosity in VERBOSITIES {
                 assert_eq!(drawn(&session, 80, verbosity), expected, "{verbosity:?}");
                 let whole = render_session_lines_with_style_and_tick(
-                    &session,
+                    &(&session).into(),
                     &default_theme(),
                     80,
                     0,

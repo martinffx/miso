@@ -1,0 +1,170 @@
+//! What a Client reads of a Session of which it holds a Window: the Session's state and the turns
+//! held. It is not a Session and cannot be made into one, so what needs all the turns cannot take
+//! it. A whole Session reads as a Window that misses nothing.
+
+use uuid::Uuid;
+
+use super::{
+    CallSettings, Continuation, DelegationMetadata, ItemId, LiveState, McpRules, PlanReview,
+    Restorations, Session, SessionKind, SessionUsage, ShellRules, Todos, ToolItem, TurnId, Turns,
+};
+use crate::identity::Same;
+use crate::question::ValidatedQuestionRequest;
+use crate::turn::{SessionTurn, SessionTurns, is_settled_delegation};
+
+#[derive(Debug, Clone, Default)]
+pub struct Excerpt {
+    held: Session,
+    missing_before: bool,
+}
+
+impl From<Session> for Excerpt {
+    fn from(held: Session) -> Self {
+        Self::new(held, false)
+    }
+}
+
+impl From<&Session> for Excerpt {
+    fn from(held: &Session) -> Self {
+        Self::new(held.clone(), false)
+    }
+}
+
+impl Same for Excerpt {
+    fn same(&self, other: &Self) -> bool {
+        self.missing_before == other.missing_before && self.held.same(&other.held)
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Excerpt {
+    /// Stages turns around the held ones, as loading more of the Session would.
+    pub fn edit_for_test(&mut self, edit: impl FnOnce(&mut Session)) {
+        edit(&mut self.held);
+    }
+}
+
+impl Excerpt {
+    /// `held` is the state with the turns held; `missing_before` says the Session has turns
+    /// before the first of them.
+    pub fn new(held: Session, missing_before: bool) -> Self {
+        Self {
+            held,
+            missing_before,
+        }
+    }
+
+    /// The turns held, in order. The Session has more before them when `missing_before` says so.
+    pub fn turns(&self) -> &Turns {
+        self.held.turns()
+    }
+
+    pub fn missing_before(&self) -> bool {
+        self.missing_before
+    }
+
+    pub fn id(&self) -> Uuid {
+        self.held.id()
+    }
+
+    pub fn kind(&self) -> &SessionKind {
+        self.held.kind()
+    }
+
+    pub fn delegation(&self) -> Option<&DelegationMetadata> {
+        self.held.delegation()
+    }
+
+    pub fn settings(&self) -> &CallSettings {
+        self.held.settings()
+    }
+
+    pub fn live(&self) -> &LiveState {
+        self.held.live()
+    }
+
+    pub fn usage(&self) -> &SessionUsage {
+        self.held.usage()
+    }
+
+    pub fn open_assignment_usage(&self) -> Option<SessionUsage> {
+        self.held.open_assignment_usage()
+    }
+
+    pub fn todos(&self) -> &Todos {
+        self.held.todos()
+    }
+
+    pub fn pending_restorations(&self) -> &Restorations {
+        self.held.pending_restorations()
+    }
+
+    pub fn continuation(&self) -> Continuation {
+        self.held.continuation()
+    }
+
+    pub fn auto_approval(&self) -> bool {
+        self.held.auto_approval()
+    }
+
+    pub fn yolo(&self) -> bool {
+        self.held.yolo()
+    }
+
+    pub fn shell_rules(&self) -> &ShellRules {
+        self.held.shell_rules()
+    }
+
+    pub fn mcp_rules(&self) -> &McpRules {
+        self.held.mcp_rules()
+    }
+
+    /// Whether this is a root with no turn at all, which has no Session Log.
+    pub fn is_root_without_turns(&self) -> bool {
+        !self.missing_before && self.held.is_root_without_turns()
+    }
+
+    // What the live end says, which a Window always holds.
+
+    pub fn is_oversized(&self, turn: TurnId) -> bool {
+        self.held.is_oversized(turn)
+    }
+
+    pub fn current_turn_id(&self) -> TurnId {
+        self.held.current_turn_id()
+    }
+
+    pub fn last_taken_turn(&self) -> Option<TurnId> {
+        self.held.last_taken_turn()
+    }
+
+    /// The held turns as a memo key.
+    pub fn session_turns(&self) -> SessionTurns {
+        SessionTurns::of(&self.held)
+    }
+
+    /// What the Session says about its turn on its own.
+    pub fn session_turn(&self) -> SessionTurn {
+        SessionTurn::of(&self.held)
+    }
+
+    pub fn is_settled_delegation(&self) -> bool {
+        is_settled_delegation(&self.held)
+    }
+
+    pub fn has_active_assistant_turn(&self) -> bool {
+        self.held.has_active_assistant_turn()
+    }
+
+    pub fn awaiting_approvals(&self) -> Vec<&ToolItem> {
+        self.held.awaiting_approvals()
+    }
+
+    pub fn asked_questions(&self) -> Vec<(ItemId, ValidatedQuestionRequest)> {
+        self.held.asked_questions()
+    }
+
+    pub fn plan_review(&self) -> Option<&PlanReview> {
+        self.held.plan_review()
+    }
+}

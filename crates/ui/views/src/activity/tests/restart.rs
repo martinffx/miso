@@ -1,6 +1,7 @@
 //! What the Activity Row says about a turn that a restart of Miso cut off.
 
 use super::*;
+use miso_core::types::{Excerpt, Session};
 use miso_core::types::{apply_certain_decider, apply_decider};
 use miso_ui_store::turn::HeldTurn;
 
@@ -155,7 +156,7 @@ fn a_waiting_prompt_keeps_the_continued_text_off_the_row() {
     store.pin_root();
     store.observe_prompts();
     assert!(matches!(
-        store.root().map(Session::continuation),
+        store.root().map(Excerpt::continuation),
         Some(miso_core::types::Continuation::Allowed { cut_offs: 1.. })
     ));
     let mut row = ActivityRow::new(

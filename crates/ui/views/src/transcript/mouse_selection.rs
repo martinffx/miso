@@ -9,7 +9,7 @@
 //! the selection is the component's own state, and links, hover and right-click are left out.
 
 use super::{Doing, Transcript};
-use miso_core::types::Session;
+use miso_core::types::Excerpt;
 use miso_ui_components::banner;
 use miso_ui_components::footer::CopyOutcome;
 use miso_ui_components::transcript::cache::TranscriptCache;
@@ -79,7 +79,7 @@ impl ActiveSelection {
     pub(super) fn outlives(
         &self,
         viewed: Option<Uuid>,
-        live: &Session,
+        live: &Excerpt,
         mode: Option<TranscriptMode>,
     ) -> bool {
         self.viewed == viewed && self.selection.pinned.session.id() == live.id() && self.is_in(mode)
@@ -342,7 +342,7 @@ impl Transcript {
         };
         if drawn.props.verbosity != self.ui.borrow().select(verbosity)
             || drawn.viewed.is_none()
-                && self.agent.borrow().root().map(Session::id) != Some(drawn.props.session.id())
+                && self.agent.borrow().root().map(Excerpt::id) != Some(drawn.props.session.id())
         {
             return;
         }

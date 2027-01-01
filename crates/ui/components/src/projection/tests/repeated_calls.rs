@@ -25,7 +25,7 @@ fn session_of(status: TurnStatus, items: Vec<Item>) -> Session {
 }
 
 fn render(session: &Session, verbosity: Verbosity) -> RenderedSession {
-    render_session_lines_with_verbosity(session, &default_theme(), 80, verbosity)
+    render_session_lines_with_verbosity(&session.into(), &default_theme(), 80, verbosity)
 }
 
 fn normal(items: Vec<Item>) -> Vec<String> {
@@ -167,17 +167,17 @@ fn an_appended_identical_call_does_not_change_the_lines_before_it() {
     );
     for verbosity in [Verbosity::Normal, Verbosity::Verbose] {
         let one = trimmed_line_texts(
-            &render_session_lines_with_verbosity(&before, &theme, 80, verbosity).to_vec(),
+            &render_session_lines_with_verbosity(&(&before).into(), &theme, 80, verbosity).to_vec(),
         );
         let two = trimmed_line_texts(
-            &render_session_lines_with_verbosity(&after, &theme, 80, verbosity).to_vec(),
+            &render_session_lines_with_verbosity(&(&after).into(), &theme, 80, verbosity).to_vec(),
         );
         // In Normal the earlier call folds into the new one; Verbose keeps each card.
         if verbosity == Verbosity::Verbose {
             assert_eq!(two[..one.len()], one, "{verbosity:?}");
         }
     }
-    let live = render_session_lines_with_verbosity(&after, &theme, 80, Verbosity::Normal);
+    let live = render_session_lines_with_verbosity(&(&after).into(), &theme, 80, Verbosity::Normal);
     let lines = trimmed_line_texts(&live.to_vec());
     assert!(lines.iter().any(|l| l == "⏺ edit(b.rs) ×2"), "{lines:?}");
 }

@@ -12,13 +12,12 @@ use crate::{AgentStore, Shared, UiStore};
 use miso_core::identity::{Same, same_vec_by};
 use miso_core::protocol::{AgentError, SubmissionId};
 use miso_core::turn::LiveEnd;
-use miso_core::types::{ItemId, Session, Turn, TurnId, TurnStatus};
+use miso_core::types::{Excerpt, ItemId, Turn, TurnId, TurnStatus};
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
 pub use miso_core::turn::TurnSummary;
-use miso_core::turn::is_settled_delegation;
 pub use miso_core::turn::{CurrentRun, SessionTurn, SessionTurns};
 
 /// The slices of a Session the turn summary is derived from; of its turns, the live end. A child's progress is none of them,
@@ -33,7 +32,7 @@ pub struct TurnInputs {
 }
 
 impl TurnInputs {
-    pub fn of(session: &Session) -> Self {
+    pub fn of(session: &Excerpt) -> Self {
         let live = session.live();
         Self {
             id: session.id(),
@@ -44,7 +43,7 @@ impl TurnInputs {
     }
 
     /// Whether `session` is the inputs captured.
-    pub fn holds_for(&self, session: &Session) -> bool {
+    pub fn holds_for(&self, session: &Excerpt) -> bool {
         let live = session.live();
         self.id == session.id()
             && self.turns.unchanged_in(session.turns())
@@ -65,7 +64,7 @@ pub struct TurnOverride {
 }
 
 impl TurnOverride {
-    fn applies_to(&self, session: Option<&Session>, replies_settled: u64) -> bool {
+    fn applies_to(&self, session: Option<&Excerpt>, replies_settled: u64) -> bool {
         match (&self.inputs, session) {
             (Some(inputs), Some(session)) => {
                 inputs.holds_for(session) && self.replies_settled == replies_settled
@@ -118,13 +117,18 @@ pub enum HeldTurn {
 
 impl HeldTurn {
     /// The turn held for, once `session` has it. Searched from the end, which is always held.
-    fn in_session(self, session: &Session) -> Option<&Arc<Turn>> {
+    fn in_session(self, session: &Excerpt) -> Option<&Arc<Turn>> {
         let turns = session.turns();
         match self {
             Self::Turn(id) => turns.iter().rev().find(|turn| turn.id() == id),
             Self::NextAfter(after) => {
                 let newer = match after {
-                    Some(after) => turns.iter().rev().position(|turn| turn.id() == after)?,
+                    Some(after) => match turns.iter().rev().position(|turn| turn.id() == after) {
+                        Some(newer) => newer,
+                        // Older than every turn held, so all of them are newer.
+                        None if session.missing_before() => turns.len(),
+                        None => return None,
+                    },
                     None => turns.len(),
                 };
                 turns
@@ -199,7 +203,7 @@ pub enum TurnAction {
 
 impl TurnState {
     /// Whether the cancelled turn is still unsettled: absent from the Session or still open.
-    pub fn holds_interrupted(session: &Session, held: HeldTurn) -> bool {
+    pub fn holds_interrupted(session: &Excerpt, held: HeldTurn) -> bool {
         held.in_session(session)
             .and_then(|turn| turn.as_assistant())
             .is_none_or(|turn| Self::is_open(turn.status()))
@@ -212,7 +216,7 @@ impl TurnState {
         )
     }
 
-    fn open_turn(session: &Session) -> Option<TurnId> {
+    fn open_turn(session: &Excerpt) -> Option<TurnId> {
         session.turns().iter().rev().find_map(|turn| {
             turn.as_assistant()
                 .is_some_and(|assistant| Self::is_open(assistant.status()))
@@ -221,16 +225,16 @@ impl TurnState {
     }
 
     /// What a Ctrl-C holds for: the open assistant turn, else the next one to start.
-    pub fn turn_to_hold(session: Option<&Session>) -> HeldTurn {
+    pub fn turn_to_hold(session: Option<&Excerpt>) -> HeldTurn {
         match session.and_then(Self::open_turn) {
             Some(id) => HeldTurn::Turn(id),
-            None => HeldTurn::NextAfter(session.and_then(Session::last_taken_turn)),
+            None => HeldTurn::NextAfter(session.and_then(Excerpt::last_taken_turn)),
         }
     }
 
     /// Whether `held` is still what a Ctrl-C would cancel: its turn is the open one, or it has
     /// not started and none is open.
-    pub fn is_current(session: Option<&Session>, held: HeldTurn) -> bool {
+    pub fn is_current(session: Option<&Excerpt>, held: HeldTurn) -> bool {
         let open = session.and_then(Self::open_turn);
         match session.and_then(|session| held.in_session(session)) {
             Some(turn) => open == Some(turn.id()),
@@ -298,15 +302,15 @@ pub struct SessionTurnMemo {
 }
 
 impl SessionTurnMemo {
-    pub fn of(&mut self, session: &Session) -> SessionTurn {
+    pub fn of(&mut self, session: &Excerpt) -> SessionTurn {
         let fresh = matches!(&self.cached,
-            Some((turns, settled, _)) if *settled == is_settled_delegation(session)
+            Some((turns, settled, _)) if *settled == session.is_settled_delegation()
                 && same_vec_by(turns, session.turns(), Arc::ptr_eq));
         if !fresh {
             self.cached = Some((
                 session.turns().clone(),
-                is_settled_delegation(session),
-                SessionTurn::of(session),
+                session.is_settled_delegation(),
+                session.session_turn(),
             ));
         }
         match &self.cached {
@@ -336,7 +340,7 @@ pub struct ShownTurn {
 /// held while the Session still says work is active, which wins over the Session.
 pub fn shown_turn(agent: &AgentStore, state: &TurnState, memo: &mut SessionTurnMemo) -> ShownTurn {
     let settled = replies_settled(agent.state());
-    let shown = |session: Option<&Session>, from_session: SessionTurn| ShownTurn {
+    let shown = |session: Option<&Excerpt>, from_session: SessionTurn| ShownTurn {
         summary: shown_summary(state, session, settled, from_session.summary.clone()),
         materializing: from_session.materializing,
         delivering_results: from_session.delivering_results,
@@ -360,7 +364,7 @@ pub fn selected_turn(
 
 fn shown_summary(
     state: &TurnState,
-    session: Option<&Session>,
+    session: Option<&Excerpt>,
     replies_settled: u64,
     from_session: TurnSummary,
 ) -> TurnSummary {
@@ -395,10 +399,11 @@ mod tests {
     use miso_core::types::apply_decider;
     use miso_core::types::apply_model;
     use miso_core::types::apply_start_assistant_turn;
+    use miso_core::types::{Excerpt, Session};
 
     use miso_core::protocol::AgentError;
 
-    fn written(summary: TurnSummary, over: &Session) -> TurnState {
+    fn written(summary: TurnSummary, over: &Excerpt) -> TurnState {
         TurnState::default().reduce(TurnAction::Override(TurnOverride {
             summary,
             inputs: Some(TurnInputs::of(over)),
@@ -433,7 +438,7 @@ mod tests {
             self.fixture.edit(change);
             self.store.drain_inbound();
             self.store.pin_root();
-            self.store.root().unwrap().clone()
+            self.fixture.live.session().clone()
         }
 
         fn shown(&mut self, state: &TurnState) -> TurnSummary {
@@ -444,8 +449,8 @@ mod tests {
     #[test]
     fn an_override_wins_over_a_live_error_while_the_inputs_are_unchanged() {
         let mut agent = Rooted::new();
-        let session = agent.publish(|s| s.live_mut().set_error(AgentError::Other("boom".into())));
-        let state = written(TurnSummary::Interrupted, &session);
+        agent.publish(|s| s.live_mut().set_error(AgentError::Other("boom".into())));
+        let state = written(TurnSummary::Interrupted, agent.store.root().unwrap());
 
         assert_eq!(agent.shown(&state), TurnSummary::Interrupted);
     }
@@ -453,8 +458,8 @@ mod tests {
     #[test]
     fn an_override_lapses_when_a_turn_input_changes() {
         let mut agent = Rooted::new();
-        let session = agent.publish(|s| s.live_mut().set_error(AgentError::Other("boom".into())));
-        let state = written(TurnSummary::Interrupted, &session);
+        agent.publish(|s| s.live_mut().set_error(AgentError::Other("boom".into())));
+        let state = written(TurnSummary::Interrupted, agent.store.root().unwrap());
 
         agent.publish(|s| s.live_mut().set_error(AgentError::Other("again".into())));
 
@@ -567,8 +572,8 @@ mod tests {
         use miso_core::protocol::PreparationFailure;
         use miso_core::types::UserMessage;
         let base = Session::default();
-        let inputs = TurnInputs::of(&base);
-        assert!(inputs.holds_for(&base.clone()));
+        let inputs = TurnInputs::of(&(&base).into());
+        assert!(inputs.holds_for(&(&base).into()));
 
         let changes: Vec<(&str, Session)> = vec![
             ("id", Session::default()),
@@ -600,7 +605,7 @@ mod tests {
         ];
         for (slice, changed) in &changes {
             assert!(
-                !inputs.holds_for(changed),
+                !inputs.holds_for(&changed.into()),
                 "{slice} should lapse the override"
             );
         }
@@ -611,21 +616,21 @@ mod tests {
             inputs: Some(inputs.clone()),
             replies_settled: 0,
         };
-        assert!(written.applies_to(Some(&base), 0));
+        assert!(written.applies_to(Some(&(&base).into()), 0));
         assert!(
-            !written.applies_to(Some(&base), 1),
+            !written.applies_to(Some(&(&base).into()), 1),
             "a settled reply should lapse the override"
         );
 
         let unrelated = moved(&base, |s| apply_model(s, "openai/other".parse().unwrap()));
-        assert!(inputs.holds_for(&unrelated));
+        assert!(inputs.holds_for(&(&unrelated).into()));
     }
 
     #[test]
     fn the_interrupted_marker_stays_on_its_turn_when_turns_are_added_before_it() {
         let mut agent = Rooted::new();
         let session = agent.publish(|s| apply_start_assistant_turn(s).unwrap());
-        let cancelled = TurnState::turn_to_hold(Some(&session));
+        let cancelled = TurnState::turn_to_hold(Some(&(&session).into()));
         let after_it = HeldTurn::NextAfter(Some(session.turns()[0].id()));
 
         let mut longer = session.clone();
@@ -638,11 +643,11 @@ mod tests {
             .turns_mut_for_test()
             .insert(0, Turn::Assistant(older));
 
-        assert!(TurnState::holds_interrupted(&longer, cancelled));
-        assert!(TurnState::is_current(Some(&longer), cancelled));
+        assert!(TurnState::holds_interrupted(&(&longer).into(), cancelled));
+        assert!(TurnState::is_current(Some(&(&longer).into()), cancelled));
         // The next turn to start after the one there was is not yet there, whatever came before.
-        assert!(TurnState::holds_interrupted(&longer, after_it));
-        assert!(!TurnState::is_current(Some(&longer), after_it));
+        assert!(TurnState::holds_interrupted(&(&longer).into(), after_it));
+        assert!(!TurnState::is_current(Some(&(&longer).into()), after_it));
     }
 
     #[test]
@@ -659,17 +664,17 @@ mod tests {
             s.turns_mut_for_test().push(turn(TurnStatus::Finalized));
             s.turns_mut_for_test().push(turn(TurnStatus::Finalized));
         });
-        let inputs = TurnInputs::of(&session);
+        let inputs = TurnInputs::of(&(&session).into());
 
         let mut older = session.clone();
         older.turns_mut_for_test()[0] = turn(TurnStatus::Finalized);
         older
             .turns_mut_for_test()
             .insert(0, turn(TurnStatus::Finalized));
-        assert!(inputs.holds_for(&older));
+        assert!(inputs.holds_for(&(&older).into()));
 
         let mut newer = session.clone();
         newer.turns_mut_for_test().push(turn(TurnStatus::Finalized));
-        assert!(!inputs.holds_for(&newer));
+        assert!(!inputs.holds_for(&(&newer).into()));
     }
 }

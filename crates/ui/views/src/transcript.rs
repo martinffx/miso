@@ -20,7 +20,7 @@ use crate::theme;
 use crate::types::UiMsg;
 use miso_core::identity::same_map;
 use miso_core::turn::LiveEnd;
-use miso_core::types::Session;
+use miso_core::types::Excerpt;
 use miso_ui_components::agent_header::{TickReprojectionMemo, session_needs_tick_reprojection};
 use miso_ui_components::banner;
 use miso_ui_components::logo::{self, Pose};
@@ -30,7 +30,6 @@ use miso_ui_components::transcript::follow_control::FollowControl;
 use miso_ui_components::transcript::position::Position;
 use miso_ui_store::agent::child;
 use miso_ui_store::screen::{Keys, Screen, current};
-use miso_ui_store::turn::SessionTurns;
 use miso_ui_store::ui::{
     UiAction, cursor_style, inspected, key_hints, phase, terminal_size, transcript_mode,
     transcript_position, verbosity,
@@ -131,17 +130,20 @@ struct Pane {
     /// Whether a reasoning item is running, scanned once per turns vector.
     needs_tick: TickReprojectionMemo,
     /// What the view showed when it was held, with its live end: more than that is new activity.
-    held_since: Option<(LiveEnd, Session)>,
+    held_since: Option<(LiveEnd, Excerpt)>,
     /// Where Enter in find or a click left the view held, even when the end is visible.
     stayed: Option<Position>,
 }
 
 /// Whether `now` has put out more than `since`, whose live end is `live_end`: a turn or a change
 /// from there on, or the live output of a running tool, which no turn carries.
-fn new_output((live_end, since): &(LiveEnd, Session), now: &Session) -> bool {
+fn new_output((live_end, since): &(LiveEnd, Excerpt), now: &Excerpt) -> bool {
     !live_end.unchanged_in(now.turns())
         || !same_map(since.live().tool_progress(), now.live().tool_progress())
 }
+
+/// What exit printing says above a transcript whose earlier turns are not loaded.
+const EARLIER_HISTORY_MISSING: &str = "Earlier history is missing: it was not loaded.";
 
 #[derive(Clone)]
 struct Drawn {
@@ -201,7 +203,14 @@ impl Transcript {
     pub fn exit_rows(&mut self) -> Vec<Line<'static>> {
         let root = &mut self.panes.root;
         transcript_props(&self.agent, &self.ui, None, root)
-            .map(|props| root.cache.every_row(props))
+            .map(|props| {
+                let missing = props.session.missing_before();
+                let mut rows = root.cache.every_row(props);
+                if missing {
+                    rows.insert(0, Line::from(EARLIER_HISTORY_MISSING));
+                }
+                rows
+            })
             .unwrap_or_default()
     }
 
@@ -313,7 +322,7 @@ fn transcript_props(
         pane.stayed = None;
     }
     let animates = !settled
-        && *pane.needs_tick.get(SessionTurns::of(session), |_| {
+        && *pane.needs_tick.get(session.session_turns(), |_| {
             session_needs_tick_reprojection(session)
         });
     Some(TranscriptProps {

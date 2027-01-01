@@ -34,9 +34,11 @@ use crate::follow::{Assembling, Assembly, Gap};
 use crate::protocol::{
     AttachParams, ClientCall, ClientMessage, Fault, HelloResult, Incoming, MAX_LINE_BYTES,
     OpenParams, Opened, RpcError, ServerError, ServerMessage, ServerResult, SessionEntry,
-    SessionsParams, ShutdownParams, Snapshot,
+    SessionsParams, ShutdownParams, Snapshot, TurnRange, TurnsParams, Update,
 };
+use crate::window::{Attached, OPENING_TURNS};
 use miso_core::fs_private::runtime_dir;
+use miso_core::types::LiveChange;
 use semver::Version;
 
 /// The Daemon's socket, in the runtime directory.
@@ -346,32 +348,117 @@ fn start_daemon_at(target: &Target) -> Result<(Started, HelloResult), ConnectErr
     Client::start_daemon(target)
 }
 
-/// A Client with its Session open and attached.
-pub struct Seated {
+/// A Client with its Session open and attached: `S` is what it attached with, the whole root for
+/// a Client that keeps whole Sessions and `Attached` for one that keeps Windows.
+pub struct Seated<S = Box<Snapshot>> {
     pub client: Client,
     pub standing: Standing,
     /// The Daemon's own build version from its `hello`.
     pub daemon_version: Version,
     pub opened: Opened,
     /// The Session as the Daemon holds it now: what the Client folds updates onto.
-    pub snapshot: Box<Snapshot>,
+    pub snapshot: S,
 }
 
 impl Client {
     /// Connects to the Daemon at `target` as at startup (starting one when none is listening),
     /// greets it, opens the Session `open` names and attaches to it.
     pub fn open_session(target: &Target, open: &OpenParams) -> Result<Seated, ConnectError> {
-        Self::open_with_plan_reviews(target, open, false)
+        let (client, standing, daemon_version) = Self::connect_greeted_with_version(target)?;
+        Self::seat(client, standing, daemon_version, open, false)
     }
 
-    /// Advertise review support only for Clients that render the complete plan.
-    pub fn open_with_plan_reviews(
+    /// `open_session` for a Client that holds a Window of each Session: it asks for the root's
+    /// last turns only. It advertises review support, as it renders the complete plan.
+    pub fn open_window(
         target: &Target,
         open: &OpenParams,
-        plan_reviews: bool,
-    ) -> Result<Seated, ConnectError> {
-        let (client, standing, daemon_version) = Self::connect_greeted_with_version(target)?;
-        Self::seat(client, standing, daemon_version, open, plan_reviews)
+    ) -> Result<Seated<Attached>, ConnectError> {
+        let (mut client, standing, daemon_version) = Self::connect_greeted_with_version(target)?;
+        let opened = client.opened(open)?;
+        let snapshot = client.attach_window(AttachParams {
+            plan_reviews: true,
+            session_id: opened.session_id,
+        })?;
+        Ok(Seated {
+            client,
+            standing,
+            daemon_version,
+            opened,
+            snapshot,
+        })
+    }
+
+    /// Attaches to `params.session_id` and asks for its last turns. Of what arrives meanwhile, the
+    /// root's changes are in the reply; the rest is kept for `drain`.
+    pub fn attach_window(&mut self, params: AttachParams) -> Result<Attached, ConnectError> {
+        'attach: loop {
+            let ServerResult::Snapshot(attached) = self.call(ClientCall::Attach(params.clone()))?
+            else {
+                return Err(ConnectError::Open(
+                    "the daemon answered attach with something else".into(),
+                ));
+            };
+            let root = attached.session.id();
+            let id = Uuid::new_v4();
+            let call = ClientCall::Turns(TurnsParams {
+                session_id: root,
+                range: TurnRange::Last { n: OPENING_TURNS },
+            });
+            self.send(&ClientMessage { id, call })
+                .map_err(|error| ConnectError::Open(error.to_string()))?;
+            let deadline = Instant::now() + CALL_PATIENCE;
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                let arrived = match self.inbox.recv_timeout(left) {
+                    Ok(Inbound::Message(ServerMessage::Result {
+                        id: answered,
+                        result: ServerResult::Turns(turns),
+                    })) if answered == id => {
+                        return Ok(Attached {
+                            snapshot: attached,
+                            turns: *turns,
+                        });
+                    }
+                    Ok(Inbound::Message(ServerMessage::Error {
+                        id: Some(answered),
+                        error,
+                    })) if answered == id => return Err(ConnectError::Open(error.to_string())),
+                    Ok(Inbound::Malformed(fault)) if fault.id == Some(id) => {
+                        return Err(ConnectError::Open(fault.to_string()));
+                    }
+                    Ok(Inbound::Disconnected(_)) | Err(RecvTimeoutError::Disconnected) => {
+                        return Err(ConnectError::Open("lost the daemon".into()));
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        return Err(ConnectError::Open("the daemon did not answer".into()));
+                    }
+                    Ok(arrived) => arrived,
+                };
+                if let Inbound::Message(ServerMessage::SessionUpdate { session_id, update }) =
+                    &arrived
+                    && *session_id == root
+                {
+                    match update {
+                        Update::Lagged => continue 'attach,
+                        Update::Closed => {
+                            return Err(ConnectError::Open(Gap::Closed.to_string()));
+                        }
+                        Update::Live {
+                            change: LiveChange::ChildStarted { .. } | LiveChange::ChildEnded { .. },
+                            ..
+                        } => {}
+                        Update::Committed { .. } | Update::Delta { .. } | Update::Live { .. } => {
+                            continue;
+                        }
+                    }
+                }
+                self.earlier
+                    .get_mut()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push_back(arrived);
+            }
+        }
     }
 
     /// The stored root Sessions of `cwd`, or of every Project without one, newest first: connects

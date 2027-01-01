@@ -185,7 +185,7 @@ impl View {
 
     fn props(&self, session: &Session) -> TranscriptProps {
         TranscriptProps {
-            session: session.clone(),
+            session: session.clone().into(),
             theme: self.theme.clone(),
             width: self.width,
             thinking_tick: self.thinking_tick,
@@ -329,7 +329,7 @@ fn draws_the_rows_the_block_renderer_draws() {
             view.width = width;
             view.verbosity = verbosity;
             let rendered = render_session_cached(
-                &session,
+                &(&session).into(),
                 RenderContext {
                     theme: &view.theme,
                     width,
@@ -337,7 +337,7 @@ fn draws_the_rows_the_block_renderer_draws() {
                     verbosity,
                     last_queued: None,
                 },
-                &tool_progress_output(&session, Some(1_014)),
+                &tool_progress_output(&(&session).into(), Some(1_014)),
                 true,
                 &mut TurnRenderCache::default(),
             );
@@ -947,7 +947,7 @@ fn every_row_is_the_whole_transcript_however_far_past_a_view_it_goes() {
     cache.set_banner(vec![Line::from("banner")]);
 
     let rows = cache.every_row(TranscriptProps {
-        session,
+        session: session.into(),
         theme: default_theme(),
         width: 80,
         thinking_tick: 0,

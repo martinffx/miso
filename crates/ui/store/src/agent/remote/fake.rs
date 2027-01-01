@@ -1,11 +1,11 @@
 //! A fake Daemon connection: a queue of what "arrives" and a record of what was sent.
 
 use super::{DaemonConnection, Unwritten};
-use miso_client::Inbound;
 use miso_client::{
-    ClientCall, ClientMessage, OpenParams, RpcError, ServerError, ServerMessage, ServerResult,
-    Snapshot, Update, turns_reply, without_turns,
+    Attached, ClientCall, ClientMessage, OpenParams, RpcError, ServerError, ServerMessage,
+    ServerResult, Snapshot, TurnsReply, Update, without_turns,
 };
+use miso_client::{Inbound, MAX_LINE_BYTES};
 use miso_core::session_log::Seq;
 use miso_core::types::Session;
 use miso_core::types::event::LiveDelta;
@@ -32,6 +32,8 @@ struct Wire {
     subagents: std::collections::HashMap<Uuid, (Seq, Session)>,
     /// Whether `turns` calls for Subagents are left unanswered.
     withholding: bool,
+    /// The line limit `turns` replies are made for, when not the Protocol's.
+    max_line: Option<usize>,
     /// What the next wakes answer, and the opens they were asked for.
     waking: VecDeque<Result<Snapshot, String>>,
     woken: Vec<OpenParams>,
@@ -41,6 +43,16 @@ struct Wire {
     refuse_after: Option<usize>,
     /// How many more writes go out before the connection drops.
     drop_after: Option<usize>,
+}
+
+impl Wire {
+    /// The `attach` answer a connect comes back with: the whole root given stands for what the
+    /// Daemon holds.
+    fn attach(&mut self, snapshot: Snapshot) -> Attached {
+        self.root = Some((snapshot.seq, snapshot.clone().into_session()));
+        self.progress.clear();
+        snapshot.into()
+    }
 }
 
 /// A handle the test keeps while the store owns a clone.
@@ -139,6 +151,18 @@ impl FakeConnection {
         self.wire().withholding = true;
     }
 
+    /// Has this fake Daemon answer `turns` calls for `root`, as of line `seq`, for a store that
+    /// was given its `attach` answer rather than having it arrive.
+    pub fn holding_root(&self, seq: Seq, root: Session) {
+        self.wire().root = Some((seq, root));
+    }
+
+    /// Makes every later `turns` reply as for a line limit of `max_line` bytes, so that a large
+    /// turn is too large to be sent.
+    pub fn replies_within(&self, max_line: usize) {
+        self.wire().max_line = Some(max_line);
+    }
+
     /// Makes the next wake answer `answer`.
     pub fn wakes_with(&self, answer: Result<Snapshot, String>) {
         self.wire().waking.push_back(answer);
@@ -208,11 +232,22 @@ impl DaemonConnection for FakeConnection {
                 .root
                 .as_ref()
                 .filter(|(_, root)| root.id() == params.session_id);
+            let max_line = wire.max_line.unwrap_or(MAX_LINE_BYTES);
+            let reply = |seq: Seq, session: &Session| match TurnsReply::of(
+                message.id,
+                seq,
+                session,
+                params.range,
+                max_line,
+            ) {
+                Ok(turns) => ServerMessage::ok(message.id, ServerResult::Turns(Box::new(turns))),
+                Err(error) => ServerMessage::error(Some(message.id), error),
+            };
             let answer = match root {
-                Some((seq, root)) => Some(turns_reply(message.id, params, *seq, root)),
+                Some((seq, root)) => Some(reply(*seq, root)),
                 None if wire.withholding => None,
                 None => Some(match wire.subagents.get(&params.session_id) {
-                    Some((seq, child)) => turns_reply(message.id, params, *seq, child),
+                    Some((seq, child)) => reply(*seq, child),
                     None => ServerMessage::error(
                         Some(message.id),
                         RpcError::Server(ServerError::NotFound {
@@ -233,27 +268,27 @@ impl DaemonConnection for FakeConnection {
         self.wire().arriving.drain(..).collect()
     }
 
-    fn reconnect(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
+    fn reconnect(&self, open: &OpenParams) -> io::Result<(Attached, Option<semver::Version>)> {
         let mut wire = self.wire();
         wire.reopened.push(open.clone());
         match wire.reconnecting.pop_front() {
             Some(answer) => {
                 wire.stopped = false;
-                answer.map_err(io::Error::other)
+                let (snapshot, version) = answer.map_err(io::Error::other)?;
+                Ok((wire.attach(snapshot), version))
             }
             None => Err(io::ErrorKind::NotConnected.into()),
         }
     }
 
-    fn wake(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
+    fn wake(&self, open: &OpenParams) -> io::Result<(Attached, Option<semver::Version>)> {
         let mut wire = self.wire();
         wire.woken.push(open.clone());
         match wire.waking.pop_front() {
             Some(answer) => {
                 wire.stopped = false;
-                answer
-                    .map(|snapshot| (snapshot, None))
-                    .map_err(io::Error::other)
+                let snapshot = answer.map_err(io::Error::other)?;
+                Ok((wire.attach(snapshot), None))
             }
             None => Err(io::Error::other("the daemon would not start")),
         }

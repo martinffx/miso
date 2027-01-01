@@ -35,7 +35,10 @@ fn a_new_root_publish_and_its_acceptance_in_one_observation_unlock_the_composer(
     model.observe_session();
 
     assert_eq!(model.composer_text(), "");
-    assert_eq!(model.agent.borrow().select(Session::id), Some(fresh.id()));
+    assert_eq!(
+        model.agent.borrow().select(miso_core::types::Excerpt::id),
+        Some(fresh.id())
+    );
 }
 
 #[test]
@@ -66,7 +69,7 @@ fn ctrl_c_while_awaiting_with_an_idle_root_survives_a_child_publish() {
     ctrl_c(&mut model);
     assert_eq!(activity_text(&model), "interrupted");
 
-    let child = viewport_child(model.root().as_ref().unwrap(), "Reviewer");
+    let child = viewport_child(&model.published_session(), "Reviewer");
     model.publish_child(child);
 
     assert_eq!(activity_text(&model), "interrupted");

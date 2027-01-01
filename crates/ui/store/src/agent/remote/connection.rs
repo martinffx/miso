@@ -8,7 +8,7 @@
 //! outlives the submission that made it. A wake that fails stays `Stopped`, free to be tried again.
 
 use super::{OpenParams, OpenStart, Recovery, Remote, TurnSummary, Unwritten};
-use miso_client::{ClientCall, ShutdownParams, Snapshot};
+use miso_client::{Attached, ClientCall, ShutdownParams, Window};
 use miso_core::protocol::{Reply, RequestId};
 use miso_core::types::event::Rejection;
 use std::sync::Arc;
@@ -110,9 +110,9 @@ impl Remote {
         let restarted = self.connection == ConnectionState::Restarting;
         let open = self.open_params();
         match self.daemon.reconnect(&open) {
-            Ok((snapshot, version)) => {
+            Ok((attached, version)) => {
                 self.connected();
-                self.fold_reconnected(snapshot, failed);
+                self.fold_reconnected(attached, failed);
                 if restarted {
                     let message = version.map_or_else(
                         || "Restarted".to_string(),
@@ -135,6 +135,7 @@ impl Remote {
         self.connection = ConnectionState::Stopped;
         self.refusal = None;
         self.recovery = Recovery::Following;
+        self.attaching = None;
         // The Daemon is going: what the dead connection still holds — an EOF in this batch or a
         // later one included — is its own traffic, so read and drop it.
         let _ = self.daemon.drain();
@@ -157,13 +158,13 @@ impl Remote {
         let failed = self.settle_in_flight();
         let open = self.open_params();
         match self.daemon.wake(&open) {
-            Ok((snapshot, _version)) => {
+            Ok((attached, _version)) => {
                 self.connected();
                 // The submission's own write settles this. A write that lands makes the store
                 // `Connected`, one the connection refuses leaves the Daemon reached, and one that
                 // drops returns it to `Stopped`, so the message can be sent once more.
                 self.connection = ConnectionState::Woken;
-                self.fold_reconnected(snapshot, failed);
+                self.fold_reconnected(attached, failed);
                 // Published at once: the submission is resolved and written before the frame
                 // drains again, so it must see the root the wake opened. The pinned root stays as
                 // the frame pinned it, so no selector reads another Session mid-frame.
@@ -195,9 +196,10 @@ impl Remote {
     /// The open the next connect makes: `New` when a root without turns has no Session Log to
     /// resume, else `Resume` of the root followed.
     pub(super) fn open_params(&self) -> OpenParams {
-        let start = if self.session().id() == self.root
-            && self.session().is_root_without_turns()
-            && self.session().pending_restorations().is_empty()
+        let held = self.window.excerpt();
+        let start = if held.id() == self.root
+            && held.is_root_without_turns()
+            && held.pending_restorations().is_empty()
         {
             OpenStart::New
         } else {
@@ -209,14 +211,15 @@ impl Remote {
         }
     }
 
-    /// Folds a Snapshot that came of connecting again or of a wake: the copy is replaced, the
+    /// Takes what came of connecting again or of a wake: the root is replaced, the
     /// requests that were in flight are answered `failed`, and the yolo request is dropped when
     /// the new copy carries yolo.
-    pub(super) fn fold_reconnected(&mut self, snapshot: Snapshot, failed: Vec<RequestId>) {
-        self.fold_snapshot(snapshot);
+    pub(super) fn fold_reconnected(&mut self, attached: Attached, failed: Vec<RequestId>) {
+        let window = Window::new(attached.turns, std::time::Instant::now());
+        self.install_root(attached.snapshot, window);
         // After the fold, which replaces the copy the error would be shown on. A Session the
         // Daemon reports with yolo on took the request before the drop.
-        if self.session().yolo() {
+        if self.window.yolo() {
             self.yolo_asked = None;
         }
         for id in failed {
@@ -232,6 +235,8 @@ impl Remote {
         self.abandon_git();
         self.abandon_files();
         self.abandon_find();
+        // No answer is coming for the turns asked for either.
+        self.pulls.clear();
         if self.reloading.take().is_some() {
             self.queue_notice(TurnSummary::Error(
                 "the daemon restarted during /reload; run /reload again".into(),

@@ -163,7 +163,7 @@ fn a_hold_left_from_another_turn_does_not_reach_the_exit_from_a_drawn_root_appro
 fn a_ctrl_c_on_a_drawn_child_approval_never_arms_the_exit() {
     use miso_core::types::Session;
     let mut scene = Scene::over(settled());
-    let root = scene.agent.borrow().root().unwrap().clone();
+    let root = scene._live.live.session().clone();
     let (waiting, ids) = test_support::approving(2);
     let metadata = test_support::child_with_outcome(&root, "Reviewer", None)
         .delegation()

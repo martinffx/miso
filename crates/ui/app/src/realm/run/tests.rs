@@ -76,6 +76,7 @@ mod usage_context;
 mod verbose_mode;
 mod view_render;
 mod which_key;
+mod windows;
 
 // Shared test helpers
 mod fixtures;
@@ -127,11 +128,7 @@ fn session_with_tool(base: &Session, name: &str, tool_id: uuid::Uuid, running: b
 /// Shows a question the way the agent does: a root snapshot whose completed response holds a
 /// `question` call waiting for the user.
 fn present_question<T: MisoTerminal>(model: &mut Runtime<T>) -> miso_core::protocol::QuestionId {
-    let base = model
-        .agent
-        .borrow()
-        .select(Session::clone)
-        .unwrap_or_default();
+    let base = model.published_session();
     let tool_item_id = uuid::Uuid::new_v4();
     let session = session_awaiting(base, vec![asked_item(tool_item_id)]);
     let id = miso_core::protocol::QuestionId {

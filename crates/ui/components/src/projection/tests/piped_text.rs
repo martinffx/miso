@@ -22,7 +22,8 @@ fn session_with(content: &str, piped: Option<&str>) -> Session {
 }
 
 fn rows(session: &Session, width: u16, verbosity: Verbosity) -> Vec<Line<'static>> {
-    render_session_lines_with_verbosity(session, &default_theme(), width, verbosity).to_vec()
+    render_session_lines_with_verbosity(&session.into(), &default_theme(), width, verbosity)
+        .to_vec()
 }
 
 #[test]
@@ -96,7 +97,7 @@ fn a_view_held_on_the_note_stays_on_it() {
         .push(assistant_turn(TurnStatus::Finalized, &["a\nb\nc\nd\ne\nf"]));
     let mut cache = TranscriptCache::default();
     let layout = cache.lay_out(TranscriptProps {
-        session,
+        session: session.into(),
         theme: default_theme(),
         width: 40,
         thinking_tick: 0,

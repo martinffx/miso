@@ -453,11 +453,10 @@ fn a_selection_copies_the_same_text_after_entries_are_added_above_and_below_it()
     let selected = view.text(&selection);
 
     let mut selection = selection;
-    surround(
-        &mut selection.pinned.session,
-        user("earlier"),
-        answer("later"),
-    );
+    selection
+        .pinned
+        .session
+        .edit_for_test(|session| surround(session, user("earlier"), answer("later")));
 
     assert_eq!(view.text(&selection), selected);
     let rows = view.pinned_rows(&selection);

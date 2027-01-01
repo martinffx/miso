@@ -9,7 +9,7 @@
 use super::position::EntryKey;
 use miso_core::find::{Found, MAX_MATCHES, Pattern, Query, TurnMatches};
 use miso_core::turn::live_end_start;
-use miso_core::types::{Session, Turn, TurnId};
+use miso_core::types::{Excerpt, Turn, TurnId};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -58,7 +58,7 @@ impl Counted {
 impl Results {
     /// `found` for `query`, asked for when the Session was `asked`. It lists nothing until
     /// [`Self::merge`].
-    pub fn new(query: &Query, found: Found, asked: &Session) -> Self {
+    pub fn new(query: &Query, found: Found, asked: &Excerpt) -> Self {
         let turns = asked.turns();
         let live_end = turns.iter().skip(live_end_start(turns));
         Self {
@@ -79,7 +79,7 @@ impl Results {
     /// Lists the matches of the Session as it is `now`. `outside` are those of the entries that
     /// are no turn's, such as the Assignment, which only the UI has: in drawn order, each entry
     /// with its count.
-    pub fn merge(&mut self, now: &Session, outside: &[(EntryKey, usize)]) {
+    pub fn merge(&mut self, now: &Excerpt, outside: &[(EntryKey, usize)]) {
         let mut listed: HashMap<TurnId, Vec<Hit>> = HashMap::new();
         for found in &self.found.matches {
             let key = EntryKey::Turn {

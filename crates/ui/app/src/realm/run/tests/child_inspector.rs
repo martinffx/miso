@@ -244,7 +244,11 @@ fn child_inspector_terminal_rows_scroll_and_approval_restore_view() {
     assert_eq!(harness.model.composer_text(), "draft stays");
     assert_eq!(harness.focus(), Some(Id::Composer));
     assert_eq!(
-        harness.model.agent.borrow().select(Session::id),
+        harness
+            .model
+            .agent
+            .borrow()
+            .select(miso_core::types::Excerpt::id),
         Some(root_id)
     );
     // Only the `/agents` submission itself reached the Agent.

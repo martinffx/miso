@@ -167,7 +167,7 @@ fn an_open_agents_picker_refreshes_when_the_root_delivers_a_childs_result() {
     open_picker(&mut model, PickerKind::Agents);
     assert!(agents_picker_shows(&mut model, "running · "));
 
-    // The root shows the result before the child's own settled Session arrives.
+    // The root ends the child before the child's own settled Session arrives.
     apply_decider(&mut child, |s| {
         s.settle_delegation(RunOutcome::Completed {
             response: "done".into(),
@@ -177,6 +177,7 @@ fn an_open_agents_picker_refreshes_when_the_root_delivers_a_childs_result() {
     model.update_published(|root| {
         assert!(apply_certain_decider(root, |s| s.import_child_result(&child)));
     });
+    model.child_ended(&child);
     tick_picker(&mut model);
 
     assert!(agents_picker_shows(&mut model, "completed · "));

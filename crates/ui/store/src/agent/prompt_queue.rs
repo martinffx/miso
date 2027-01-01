@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use miso_core::types::{ItemId, Session};
+use miso_core::types::{Excerpt, ItemId};
 
 /// Which session a prompt belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -65,7 +65,7 @@ impl WaitingSession {
     }
 }
 
-fn waiting_session(owner: Owner, session: &Session) -> Option<WaitingSession> {
+fn waiting_session(owner: Owner, session: &Excerpt) -> Option<WaitingSession> {
     let calls: WaitingCalls = session
         .awaiting_approvals()
         .into_iter()
@@ -106,8 +106,8 @@ fn waiting_session(owner: Owner, session: &Session) -> Option<WaitingSession> {
 
 /// The sessions with something waiting: the root first, then each child in the order given.
 pub(crate) fn waiting_sessions<'a>(
-    root: &Session,
-    children: impl IntoIterator<Item = &'a Session>,
+    root: &Excerpt,
+    children: impl IntoIterator<Item = &'a Excerpt>,
 ) -> Vec<WaitingSession> {
     std::iter::once((Owner::Root(root.id()), root))
         .chain(

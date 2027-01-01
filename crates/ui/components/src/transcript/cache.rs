@@ -21,7 +21,7 @@ use crate::tool_progress::tool_progress_output;
 use miso_core::identity::Same;
 use miso_core::protocol::AgentError;
 use miso_core::types::{
-    ApprovedPlan, DelegationMetadata, ItemId, ResultDeliveryState, Session, Turn, TurnId,
+    ApprovedPlan, DelegationMetadata, Excerpt, ItemId, ResultDeliveryState, Turn, TurnId,
 };
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -32,7 +32,7 @@ use two_face::theme::EmbeddedThemeName;
 /// What the transcript's layout depends on.
 #[derive(Clone)]
 pub struct TranscriptProps {
-    pub session: Session,
+    pub session: Excerpt,
     pub theme: UiTheme,
     pub width: u16,
     /// The animation tick, or 0 when nothing on screen animates.
@@ -299,7 +299,7 @@ impl Blocks {
         self.entries(session)
     }
 
-    fn lay_out_assignment(&mut self, session: &Session, ctx: RenderContext<'_>) {
+    fn lay_out_assignment(&mut self, session: &Excerpt, ctx: RenderContext<'_>) {
         let delegation = session.delegation();
         if self.assignment.as_ref().map(|(of, _)| of) == delegation {
             return;
@@ -364,7 +364,7 @@ impl Blocks {
     }
 
     /// Only a Subagent's error is drawn here: the root's shows in the Activity Row.
-    fn lay_out_error(&mut self, session: &Session, width: u16) {
+    fn lay_out_error(&mut self, session: &Excerpt, width: u16) {
         let error = session.delegation().and(session.live().error());
         let kept = match (&self.error, error) {
             (Some((of, _)), Some(error)) => Arc::ptr_eq(of, error),
@@ -390,7 +390,7 @@ impl Blocks {
         });
     }
 
-    fn entries(&self, session: &Session) -> TranscriptLayout {
+    fn entries(&self, session: &Excerpt) -> TranscriptLayout {
         let banner = self
             .banner
             .iter()

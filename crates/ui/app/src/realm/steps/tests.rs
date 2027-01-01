@@ -2,7 +2,8 @@ use super::*;
 use miso_core::protocol::{AgentError, PreparationFailure, PreparationFailureReason};
 use miso_core::todo::TodoItem;
 use miso_core::todo::TodoStatus;
-use miso_core::types::UserMessage;
+use miso_core::types::Session;
+use miso_core::types::{Excerpt, UserMessage};
 use miso_core::types::{apply_decider, apply_model};
 use miso_ui_store::test_support::{LiveFixture, child_with_outcome, drain_load};
 
@@ -79,9 +80,10 @@ fn between(previous: Option<&Session>, now: &Session) -> Moved {
 
 /// `between`, with the Subagents' copies held before and now.
 fn between_holding(previous: Option<(&Session, &Copies)>, now: &Session, copies: &Copies) -> Moved {
-    let seen = previous.map(|(root, held)| (root.clone(), held.clone()));
+    let seen = previous.map(|(root, held)| (Excerpt::from(root), held.clone()));
+    let now = &Excerpt::from(now);
     let children = copies_moved(seen.as_ref(), now, copies);
-    let previous = previous.map(|(root, _)| root);
+    let previous = seen.as_ref().map(|(root, _)| root);
     Moved {
         replaced: new_session(previous, now),
         checklist: checklist_collapses(previous, now),
@@ -134,8 +136,14 @@ fn the_project_servers_step_runs_for_a_new_root_or_a_new_summary_only() {
         s.live_mut().set_project_servers(summary(b"a"))
     });
 
-    assert!(project_servers_moved(None, &asking), "a first root");
-    assert!(project_servers_moved(Some(&Session::default()), &asking));
+    assert!(
+        project_servers_moved(None, &(&asking).into()),
+        "a first root"
+    );
+    assert!(project_servers_moved(
+        Some(&(&Session::default()).into()),
+        &(&asking).into()
+    ));
     let unrelated = moved(&asking, |s| {
         s.live_mut().set_tool_progress(
             uuid::Uuid::new_v4(),
@@ -146,9 +154,15 @@ fn the_project_servers_step_runs_for_a_new_root_or_a_new_summary_only() {
             },
         )
     });
-    assert!(!project_servers_moved(Some(&asking), &unrelated));
+    assert!(!project_servers_moved(
+        Some(&(&asking).into()),
+        &(&unrelated).into()
+    ));
     let changed = moved(&asking, |s| s.live_mut().set_project_servers(summary(b"b")));
-    assert!(project_servers_moved(Some(&asking), &changed));
+    assert!(project_servers_moved(
+        Some(&(&asking).into()),
+        &(&changed).into()
+    ));
     let answered = moved(&asking, |s| {
         s.live_mut()
             .set_project_servers(Arc::new(ProjectServersSummary {
@@ -157,7 +171,7 @@ fn the_project_servers_step_runs_for_a_new_root_or_a_new_summary_only() {
             }))
     });
     assert!(
-        project_servers_moved(Some(&asking), &answered),
+        project_servers_moved(Some(&(&asking).into()), &(&answered).into()),
         "an answer closes the question"
     );
 }
@@ -197,8 +211,8 @@ fn the_session_id_compares_by_value() {
     let session = Session::default();
     // A new version of the same Session, however many times, is no replacement.
     let next = moved(&session, |s| s.live_mut().set_mode("plan"));
-    assert!(!new_session(Some(&session), &next));
-    assert!(!new_session(Some(&next), &session));
+    assert!(!new_session(Some(&(&session).into()), &(&next).into()));
+    assert!(!new_session(Some(&(&next).into()), &(&session).into()));
 }
 
 #[test]
@@ -280,9 +294,9 @@ fn the_restore_step_runs_when_restorations_moved_or_a_submission_settled() {
         let id = apply_decider(s, |s| s.create_pending_user_turn(UserMessage::new("hi"))).unwrap();
         apply_decider(s, |s| s.reject_user_turn(id)).unwrap();
     });
-    assert!(restore(Some(&old), &new, false));
-    assert!(restore(Some(&old), &old, true));
-    assert!(!restore(Some(&old), &old, false));
+    assert!(restore(Some(&(&old).into()), &(&new).into(), false));
+    assert!(restore(Some(&(&old).into()), &(&old).into(), true));
+    assert!(!restore(Some(&(&old).into()), &(&old).into(), false));
 }
 
 #[test]
@@ -296,14 +310,17 @@ fn a_model_change_moves_no_cursor() {
 fn replaced_todos_do_not_collapse_the_checklist_and_neither_do_a_first_session_or_a_model_change() {
     let old = Session::default();
     let new = moved(&old, |s| s.todos_mut_for_test().push_back(todo("write")));
-    assert!(!checklist_collapses(Some(&old), &new));
+    assert!(!checklist_collapses(Some(&(&old).into()), &(&new).into()));
     // The same list again, in a new version of the Session: nothing to reset.
     let other = moved(&new, |s| apply_model(s, "openai/other".parse().unwrap()));
-    assert!(!checklist_collapses(Some(&new), &other));
+    assert!(!checklist_collapses(Some(&(&new).into()), &(&other).into()));
     // A first Session with todos replaces nothing.
-    assert!(!checklist_collapses(None, &new));
+    assert!(!checklist_collapses(None, &(&new).into()));
     // Another Session collapses.
-    assert!(checklist_collapses(Some(&other), &Session::default()));
+    assert!(checklist_collapses(
+        Some(&(&other).into()),
+        &(&Session::default()).into()
+    ));
 }
 
 #[test]
@@ -318,10 +335,19 @@ fn the_todo_list_compares_by_value_not_by_pointer() {
         *s.todos_mut_for_test() = items.into_iter().collect();
     });
     assert!(!rebuilt.todos().ptr_eq(old.todos()));
-    assert!(!checklist_collapses(Some(&old), &rebuilt));
+    assert!(!checklist_collapses(
+        Some(&(&old).into()),
+        &(&rebuilt).into()
+    ));
     // Cleared todos collapse; a different list does not.
     let cleared = moved(&rebuilt, |s| s.todos_mut_for_test().clear());
-    assert!(checklist_collapses(Some(&rebuilt), &cleared));
+    assert!(checklist_collapses(
+        Some(&(&rebuilt).into()),
+        &(&cleared).into()
+    ));
     let again = moved(&cleared, |s| s.todos_mut_for_test().push_back(todo("c")));
-    assert!(!checklist_collapses(Some(&cleared), &again));
+    assert!(!checklist_collapses(
+        Some(&(&cleared).into()),
+        &(&again).into()
+    ));
 }

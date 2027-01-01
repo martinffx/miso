@@ -11,8 +11,9 @@ use crate::text::sanitize_terminal_text;
 use miso_core::shell::{ShellOutputChunk, ShellResult};
 use miso_core::tool::FileDiff;
 use miso_core::types::{
-    ApprovedPlan, DelegatedMessageStatus, DelegatedMessageTurn, Item, ItemId, MessageContent,
-    PlanDecision, ReasoningItemStatus, Session, ToolItemStatus, ToolKind, UserTurn, UserTurnStatus,
+    ApprovedPlan, DelegatedMessageStatus, DelegatedMessageTurn, Excerpt, Item, ItemId,
+    MessageContent, PlanDecision, ReasoningItemStatus, ToolItemStatus, ToolKind, UserTurn,
+    UserTurnStatus,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,7 +21,7 @@ use std::sync::Arc;
 impl LastQueued {
     /// The last queued message of `session`, or none. `send_key` names the key that sends queued
     /// messages now, which only main's offers: stopping a Subagent ends its Assignment.
-    pub fn of(session: &Session, send_key: Option<&Arc<str>>) -> Option<Self> {
+    pub fn of(session: &Excerpt, send_key: Option<&Arc<str>>) -> Option<Self> {
         // Queued turns follow the last one the model took.
         let waiting = || {
             session

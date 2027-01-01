@@ -26,7 +26,7 @@ pub use protocol::{
     SessionEntry, SessionsParams, ShutdownParams, Snapshot, TurnRange, TurnsParams, TurnsReply,
     Unfollowable, Update, Writer, progress,
 };
-pub use window::Window;
+pub use window::{Attached, OPENING_TURNS, Window};
 
 #[cfg(any(test, feature = "test-support"))]
 pub use protocol::test_build_id;

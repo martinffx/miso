@@ -8,7 +8,7 @@
 use super::{AgentState, AgentStore};
 use miso_core::protocol::{Action, QuestionId, Reply, ReplySender, RequestId};
 use miso_core::types::event::Rejection;
-use miso_core::types::{ItemId, Session};
+use miso_core::types::{Excerpt, ItemId};
 use std::collections::HashMap;
 use tokio::sync::oneshot::{self, error::TryRecvError};
 use uuid::Uuid;
@@ -208,7 +208,7 @@ impl AgentStore {
         session_id: Uuid,
         action: Action,
     ) -> Result<(), super::remote::Unanswered> {
-        let to_root = self.select(Session::id).unwrap_or_default() == session_id;
+        let to_root = self.select(Excerpt::id).unwrap_or_default() == session_id;
         let moves_counter = to_root && outcome_bearing(&action);
         let watched = match &action {
             Action::SubmitComposer { submission_id, .. }
@@ -219,7 +219,7 @@ impl AgentStore {
             Action::QuestionResponse(response) => Watched::Answer(response.id),
             Action::PlanDecision { review_id, .. } => self
                 .root()
-                .and_then(Session::plan_review)
+                .and_then(Excerpt::plan_review)
                 .map_or(Watched::Nothing, |plan| Watched::PlanReview {
                     review_id: *review_id,
                     request: plan.tool_item_id,

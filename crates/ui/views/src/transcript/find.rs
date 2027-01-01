@@ -15,7 +15,7 @@ use miso_core::find::Query;
 use miso_core::identity::Same;
 use miso_core::keymap::Keymap;
 use miso_core::protocol::RequestId;
-use miso_core::types::Session;
+use miso_core::types::Excerpt;
 use miso_core::view_state::CursorStyle;
 use miso_ui_components::projection::{Opened, Verbosity};
 use miso_ui_components::theme::UiTheme;
@@ -98,12 +98,12 @@ enum Daemon {
     Asked {
         id: RequestId,
         query: Query,
-        session: Box<Session>,
+        session: Box<Excerpt>,
     },
     /// The answer, merged with the Session as it was then: `session`.
     Answered {
         results: Box<Results>,
-        session: Box<Session>,
+        session: Box<Excerpt>,
     },
     /// No answer will come: only the turns held are searched.
     Unreachable,
@@ -132,7 +132,7 @@ impl Find {
     pub(super) fn outlives(
         &self,
         viewed: Option<Uuid>,
-        live: &Session,
+        live: &Excerpt,
         mode: Option<TranscriptMode>,
     ) -> bool {
         self.viewed == viewed && self.session == live.id() && mode == Some(TranscriptMode::Find)

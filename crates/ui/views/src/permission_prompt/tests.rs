@@ -578,7 +578,7 @@ fn escape_and_ctrl_c_cancel_the_root_turn_of_a_drawn_approval() {
 
     let cancel = (
         root,
-        miso_ui_store::test_support::cancel_of(waiting.agent.borrow().root().unwrap()),
+        miso_ui_store::test_support::cancel_of(waiting.live.live.session()),
     );
     let sent: Vec<_> = std::iter::from_fn(|| waiting.commands.try_recv_to().ok()).collect();
     assert_eq!(sent, vec![cancel.clone(), cancel]);
@@ -596,7 +596,7 @@ fn an_interrupt_before_the_approval_was_drawn_is_the_composers_cancel_of_the_wor
         sent,
         vec![(
             root,
-            miso_ui_store::test_support::cancel_of(waiting.agent.borrow().root().unwrap())
+            miso_ui_store::test_support::cancel_of(waiting.live.live.session())
         )]
     );
 }
