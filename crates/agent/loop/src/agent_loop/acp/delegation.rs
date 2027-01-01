@@ -61,10 +61,12 @@ impl Main {
         super::super::activate_session_rules(&env.rules, config.live.session());
         let assembly = calls(&registry, &env);
         let mut role = LoopRole::Root(config.wiring.subagents.take());
-        super::super::resume::continue_subagents(&mut role, &config.live, |id| {
-            config.prompt_modes.get(id).map(|logged| {
-                launch_context(config.live.session().settings(), logged, &env, &registry)
-            })
+        let settings = config.live.session().settings().clone();
+        super::super::resume::continue_subagents(&mut role, &mut config.live, |id| {
+            config
+                .prompt_modes
+                .get(id)
+                .map(|logged| launch_context(&settings, logged, &env, &registry))
         });
         config
             .live

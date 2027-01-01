@@ -7,7 +7,8 @@ use super::mcp_tests::{
 };
 use crate::sessions::Attached;
 use crate::test_support::{
-    Fixture, McpSetup, Script, answered, eventually, instant, snapshot, until_session,
+    Fixture, McpSetup, Script, answered, eventually, first_subagent, instant, snapshot,
+    until_session,
 };
 use miso_core::mcp_permissions::ServerName;
 use miso_core::protocol::{Action, Decision, McpServerChange, Rejection, Reply};
@@ -477,7 +478,7 @@ async fn a_reconnect_ends_the_call_a_running_subagent_has_in_flight() {
     submit(&rig.root, "delegate").await;
     rig.ctl.until_written("answer.called").await;
     let session = until_session(&rig.root, |session| answered(session, "root answer")).await;
-    let child = session.live().children()[0].0;
+    let child = first_subagent(&rig.root, &session).unwrap().id();
 
     let refused = request(&rig.root, child, reconnect("fake")).await;
     assert_eq!(
@@ -489,12 +490,12 @@ async fn a_reconnect_ends_the_call_a_running_subagent_has_in_flight() {
     rig.reconnect("fake").await;
 
     let session = until_session(&rig.root, |session| {
-        tool_results(&session.live().children()[0].1)
+        tool_results(&first_subagent(&rig.root, session).unwrap())
             .iter()
             .any(|(_, result)| !result.is_empty())
     })
     .await;
-    let results = tool_results(&session.live().children()[0].1);
+    let results = tool_results(&first_subagent(&rig.root, &session).unwrap());
     assert!(results[0].1.contains("mcp_unavailable"), "{results:?}");
     // Lets the old process see that its input ended.
     rig.ctl.set("answer", "");
@@ -514,15 +515,15 @@ async fn a_subagent_started_after_a_reconnect_gets_the_new_tools() {
     submit(&rig.root, "delegate").await;
 
     let session = until_session(&rig.root, |session| {
-        session.live().children().front().is_some_and(|(_, child)| {
-            tool_results(child)
+        first_subagent(&rig.root, session).is_some_and(|child| {
+            tool_results(&child)
                 .iter()
                 .any(|(_, result)| !result.is_empty())
         })
     })
     .await;
     assert_eq!(
-        tool_results(&session.live().children()[0].1),
+        tool_results(&first_subagent(&rig.root, &session).unwrap()),
         [("mcp__fake__b".to_owned(), "echoed by fake".to_owned())]
     );
     rig.end().await;
@@ -533,16 +534,12 @@ async fn an_idle_subagent_that_is_messaged_after_a_reconnect_gets_the_new_tools(
     let rig = rig(Script::McpFromChild(ECHO), ONE).await;
     submit(&rig.root, "delegate").await;
     let session = until_session(&rig.root, |session| {
-        session
-            .live()
-            .children()
-            .front()
-            .is_some_and(|(_, child)| answered(child, "child done"))
+        first_subagent(&rig.root, session).is_some_and(|child| answered(&child, "child done"))
             && !session.is_executing()
             && !session.has_active_assistant_turn()
     })
     .await;
-    let child = session.live().children()[0].0;
+    let child = first_subagent(&rig.root, &session).unwrap().id();
     rig.ctl.set("tools", "b");
     rig.reconnect("fake").await;
     rig.ctl.until_started(2).await;
@@ -557,7 +554,7 @@ async fn an_idle_subagent_that_is_messaged_after_a_reconnect_gets_the_new_tools(
     let reply = request(&rig.root, child, message).await;
     assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
     until_session(&rig.root, |session| {
-        ended_turns(&session.live().children()[0].1) == 2
+        ended_turns(&first_subagent(&rig.root, session).unwrap()) == 2
     })
     .await;
 

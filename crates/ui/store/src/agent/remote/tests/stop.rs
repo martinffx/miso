@@ -448,8 +448,10 @@ fn a_draft_written_for_a_listed_subagent_still_goes_to_it_after_a_wake() {
     rig.receive(Inbound::Message(ServerMessage::DaemonStopped));
     let mut woken = Session::default();
     woken.set_id_for_test(rig.root);
-    woken.live_mut().put_child(child);
-    rig.wire.wakes_with(Ok(snapshot(woken)));
+    rig.wire.wakes_with(Ok(Snapshot {
+        subagents: vec![miso_client::ListedSubagent::of(&child).expect("a Subagent")],
+        ..snapshot(woken)
+    }));
 
     rig.store
         .submit(

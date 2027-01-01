@@ -1,4 +1,4 @@
-//! Launching one Subagent's loop: the child's Live Session, its task, and the root's followed copy.
+//! Launching one Subagent's loop: the child's Live Session and its task.
 
 #[cfg(test)]
 use super::ChildFlushers;
@@ -9,15 +9,13 @@ use crate::child_settings::ChildSettings;
 use crate::command::Command;
 use miso_core::acp::AcpClient;
 use miso_core::definitions::AgentCatalog;
-use miso_core::identity::Same;
 use miso_core::protocol::{AgentError, Message, ReplySender, Sender};
 use miso_core::provider::trait_def::Provider;
 use miso_core::providers::SharedProviders;
-use miso_core::replica::Replica;
 use miso_core::types::event::{Rejection, SessionDraft};
 use miso_core::types::{LiveChange, RunOutcome, Session, SessionRuntime};
+use miso_session::ChildFeeds;
 use miso_session::LiveSession;
-use miso_session::{Attachment, ChildFeeds, FeedHandle, Lagged, Start};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -146,7 +144,7 @@ where
             return End::Gone;
         }
     };
-    let feed = wiring.register(&live);
+    wiring.register(&live);
     if reply.send(Ok(receipt)).is_err() {
         return settle(live, |_| RunOutcome::Cancelled {
             incomplete_response: String::new(),
@@ -154,23 +152,21 @@ where
         .await;
     }
     End::Ended(Box::new(
-        run_loop(live, feed, provider, settings, commands, handoff, &wiring).await,
+        run_loop(live, provider, settings, commands, handoff, &wiring).await,
     ))
 }
 
 impl<P> LaunchWiring<P> {
     /// Makes a child's Feed findable and announces it to the root and, in tests, makes its log
     /// writer flushable.
-    fn register(&self, live: &LiveSession) -> FeedHandle {
-        let feed = live.feed_handle();
-        self.feeds.insert(live.session().id(), feed.clone());
+    fn register(&self, live: &LiveSession) {
+        self.feeds.insert(live.session().id(), live.feed_handle());
         let _ = self.events.send(ChildEvent::Started {
             delegating_session_id: self.config.delegating_session_id,
             session: live.session().clone(),
         });
         #[cfg(test)]
         self.flushers.lock().unwrap().push(live.flush_handle());
-        feed
     }
 }
 
@@ -247,6 +243,8 @@ where
         live.change(|draft| draft.live_mut().set_context_breakdown(breakdown));
     }
     handoff.start = commands_held.into_iter().cloned().collect();
+    // Announced before anything more can fail, so that the root can report it.
+    wiring.register(&live);
     // Each further message is a request of its own, so a crash between two leaves the first
     // delivered and the second not.
     let later = later
@@ -257,11 +255,10 @@ where
         messages.settle(Ok(()));
         return End::Ended(Box::new(Err(error)));
     }
-    let feed = wiring.register(&live);
     handoff.servicing.store(true, Ordering::SeqCst);
     messages.settle(Ok(()));
     End::Ended(Box::new(
-        run_loop(live, feed, provider, settings, commands, handoff, &wiring).await,
+        run_loop(live, provider, settings, commands, handoff, &wiring).await,
     ))
 }
 
@@ -280,7 +277,11 @@ where
 {
     let id = child.id();
     let mut live = match reopen(&wiring, id).await {
-        Ok(live) => live,
+        // The log holds all of it, so the Session handed over is not kept while the loop runs.
+        Ok(live) => {
+            drop(child);
+            live
+        }
         Err(error) => {
             tracing::warn!(child = %id, %error, "a Subagent could not be continued");
             let mut settled = SessionDraft::new(child);
@@ -290,10 +291,10 @@ where
         }
     };
     // Before anything slow or that settles it, so that no update goes unfollowed.
-    let feed = wiring.register(&live);
+    wiring.register(&live);
     // ACP has no receipt for the last prompt. Recovery normally settles this
     // before launch. Never retry an uncertain Assignment through another runtime.
-    if matches!(child.runtime(), SessionRuntime::Acp { .. }) {
+    if matches!(live.session().runtime(), SessionRuntime::Acp { .. }) {
         return settle(live, Session::interrupted_outcome).await;
     }
     let Some(mut settings) = settings else {
@@ -323,7 +324,7 @@ where
         };
     handoff.servicing.store(true, Ordering::SeqCst);
     End::Ended(Box::new(
-        run_loop(live, feed, provider, settings, commands, handoff, &wiring).await,
+        run_loop(live, provider, settings, commands, handoff, &wiring).await,
     ))
 }
 
@@ -417,10 +418,10 @@ fn open_assignment(
     Ok(())
 }
 
-/// Runs a child's loop on `live` and forwards what it publishes, until it ends.
+/// Runs a child's loop on `live` until it ends. Forwards the rules it asks the root to store, and
+/// wakes the root when it stops keeping the root open.
 async fn run_loop<P>(
     live: LiveSession,
-    feed: FeedHandle,
     provider: Driver<P>,
     settings: ChildSettings,
     commands: mpsc::UnboundedReceiver<Command>,
@@ -441,6 +442,10 @@ where
         .auto_approval
         .clone()
         .map(|child| child.into_auto_approval(Arc::clone(&wiring.providers)));
+    // Subscribed before the loop runs, so that no change is missed.
+    let feed = live.feed_handle();
+    let mut updates = feed.attach(None).await.ok();
+    let mut holds = true;
     // Boxed and typed, which keeps the compiler's `Send` proof of the coordinator's tasks within
     // its recursion limit.
     let mut task: Pin<Box<dyn Future<Output = Result<Session, AgentError>> + Send>> = match provider
@@ -464,19 +469,19 @@ where
             Some(Arc::clone(&config.catalog)),
         )),
     };
-    // The root's copy of the child is folded from the child's Feed, as a Client's is. Following
-    // starts before the task is first polled, so the copy begins at the child's first Session.
-    let mut follower = ChildFollower::attach(feed).await;
     let result = loop {
         tokio::select! {
             result = &mut task => break result,
-            moved = async { follower.as_mut().expect("guarded").next().await }, if follower.is_some() => {
-                match moved {
-                    Some(session) => {
-                        let _ = events.send(ChildEvent::Session { delegating_session_id: parent, session });
-                    }
-                    // The Feed ended: the child's Live Session is gone, so its task is finishing.
-                    None => follower = None,
+            update = async { updates.as_mut()?.recv().await.transpose() },
+                if updates.is_some() =>
+            {
+                // A lag only skips updates: the feed still says what holds now.
+                if update.is_none() {
+                    updates = None;
+                }
+                let held = std::mem::replace(&mut holds, feed.holds_root_open());
+                if held && !holds {
+                    let _ = events.send(ChildEvent::Released);
                 }
             }
             Some(rules) = remember_rx.recv() => {
@@ -484,8 +489,7 @@ where
             }
         }
     };
-    // The terminal Finished event carries the final Session, which supersedes any version still
-    // unforwarded here.
+    // Rules sent as the task ended.
     while let Ok(rules) = remember_rx.try_recv() {
         let _ = events.send(ChildEvent::RememberRules {
             delegating_session_id: parent,
@@ -493,85 +497,4 @@ where
         });
     }
     result
-}
-
-/// A child's Feed followed as a Replica. A burst of updates between two looks folds into one
-/// version, so every wake costs the root one `put_child`.
-struct ChildFollower {
-    feed: FeedHandle,
-    updates: Attachment,
-    replica: Replica,
-}
-
-impl ChildFollower {
-    /// Starts from a Snapshot of the child; `None` when the Feed cannot be followed, in which case
-    /// the root hears of the child only through `Finished`.
-    async fn attach(feed: FeedHandle) -> Option<Self> {
-        let (updates, replica) = Self::start(&feed).await?;
-        Some(Self {
-            feed,
-            updates,
-            replica,
-        })
-    }
-
-    /// An attachment and the Replica of its Snapshot. A Feed attached with no seq always starts
-    /// from a Snapshot, so a start from lines is not one this can follow.
-    async fn start(feed: &FeedHandle) -> Option<(Attachment, Replica)> {
-        let updates = match feed.attach(None).await {
-            Ok(updates) => updates,
-            Err(error) => {
-                tracing::warn!(%error, "a child's feed could not be followed");
-                return None;
-            }
-        };
-        let Start::Snapshot { seq, session } = &updates.start else {
-            tracing::error!("a child's feed started from lines, not a Snapshot");
-            return None;
-        };
-        let replica = Replica::new(*seq, (**session).clone());
-        Some((updates, replica))
-    }
-
-    /// Attaches again for a Snapshot; false when the Feed cannot be followed any more.
-    async fn resync(&mut self) -> bool {
-        match Self::start(&self.feed).await {
-            Some((updates, replica)) => {
-                self.updates = updates;
-                self.replica = replica;
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Waits until the Feed changes the copy, folding whatever else is already waiting, and returns
-    /// it. `None` once the Feed has ended (the child's Live Session is gone) or cannot be followed.
-    async fn next(&mut self) -> Option<Session> {
-        use futures::FutureExt;
-        loop {
-            let before = self.replica.session().clone();
-            let mut step = self.updates.recv().await;
-            loop {
-                let folded = match step {
-                    Ok(Some(update)) => self.replica.apply(&update).is_ok() || self.resync().await,
-                    // A gap: only a Snapshot closes it.
-                    Err(Lagged(_)) => self.resync().await,
-                    Ok(None) => {
-                        return Some(self.replica.session().clone()).filter(|s| !s.same(&before));
-                    }
-                };
-                if !folded {
-                    return None;
-                }
-                match tokio::task::coop::unconstrained(self.updates.recv()).now_or_never() {
-                    Some(next) => step = next,
-                    None => break,
-                }
-            }
-            if !self.replica.session().same(&before) {
-                return Some(self.replica.session().clone());
-            }
-        }
-    }
 }

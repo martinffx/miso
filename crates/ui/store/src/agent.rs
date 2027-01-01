@@ -16,6 +16,7 @@ use crate::turn::TurnSummary;
 pub use remote::{DAEMON_STOPPED, DAEMON_STOPPED_REFUSAL};
 
 mod children;
+mod copies;
 mod prompt_queue;
 mod prompts;
 pub mod remote;
@@ -26,6 +27,7 @@ pub use children::{
     ChildView, ChildrenSlice, History, any_child, child, children_in_launch_order, children_slice,
     session_label,
 };
+pub use copies::Copies;
 pub use prompt_queue::{ApprovalCall, ItemState, Owner, PromptHead, WaitingKind, WaitingQuestion};
 pub use prompts::{
     ReplyOutcome, ReviewKey, prompt_head, question_failure, sessions_waiting, waiting_kind,
@@ -61,6 +63,8 @@ pub struct AgentState {
     awaiting: Option<AwaitingSubmission>,
     /// The Model ID picked and sent, shown until the Session carries it.
     pending_model: Option<ModelId>,
+    /// The Subagents' Sessions pinned with the root.
+    copies: Copies,
     /// The child agents, with their launch order and delivered results.
     children: children::Children,
     /// The Subagent listing pinned with the root.
@@ -159,6 +163,7 @@ impl AgentStore {
     /// the next pin sees the same Session. The Runtime pins once per frame, so the pinned root is the Session the frame's `observe_session` compares and applies.
     pub fn pin_root(&mut self) {
         self.state.root = Some(self.remote.published().clone());
+        self.state.copies = self.remote.copies().clone();
         self.state.subagents = Arc::clone(self.remote.subagents());
         // The prompts a stop hides come back with the Snapshot a wake opens, which is the copy
         // this pins.
@@ -169,6 +174,11 @@ impl AgentStore {
     /// it is `Some` for a Remote store.
     pub fn root(&self) -> Option<&Session> {
         self.state.root.as_ref()
+    }
+
+    /// The Subagents' Sessions pinned with the root.
+    pub fn copies(&self) -> &Copies {
+        &self.state.copies
     }
 
     /// Reads the pinned root through `f`; None only when no root is pinned (never, for a Remote store).
@@ -264,18 +274,10 @@ impl AgentStore {
             .or_else(|| self.select(Session::id))
             .unwrap_or_default();
         let turn_id = self
-            .select(|root| {
-                if root.id() == session_id {
-                    Some(root.current_turn_id())
-                } else {
-                    root.live()
-                        .children()
-                        .iter()
-                        .find(|(id, _)| *id == session_id)
-                        .map(|(_, child)| child.current_turn_id())
-                }
-            })
-            .flatten()
+            .root()
+            .filter(|root| root.id() == session_id)
+            .or_else(|| self.state.copies.get(session_id))
+            .map(Session::current_turn_id)
             .unwrap_or_default();
         self.dispatch_to(session_id, Action::Cancel { turn_id })
     }

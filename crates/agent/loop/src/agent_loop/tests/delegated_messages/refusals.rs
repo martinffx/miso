@@ -4,15 +4,20 @@
 use super::*;
 use miso_core::types::RunOutcome;
 
-/// What the root lists for Subagent `child`: its latest outcome.
+/// What the root lists for Subagent `child`, as `attach` does: the outcome of its Session while
+/// the root follows or holds it, else of its latest Delegated Result.
 fn listed_outcome(rig: &mut Rig, child: Uuid) -> Option<RunOutcome> {
-    rig.follower
-        .session()
-        .live()
-        .children()
-        .iter()
-        .find(|(id, _)| *id == child)
-        .and_then(|(_, copy)| copy.delegation()?.outcome().cloned())
+    let session = rig.follower.session();
+    if let Some(held) = rig.follower.child_feeds().session(child) {
+        return held.session.delegation()?.outcome().cloned();
+    }
+    session.turns().iter().rev().find_map(|turn| {
+        let Turn::DelegatedResult(result) = &**turn else {
+            return None;
+        };
+        let result = result.attribution();
+        (result.child_session_id == child).then(|| result.outcome.clone())
+    })
 }
 
 /// A root whose only Subagent is idle, reopened with `setup` after `between` ran on the stopped one.

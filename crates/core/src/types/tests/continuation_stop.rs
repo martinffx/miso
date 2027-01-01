@@ -237,11 +237,6 @@ fn a_stop_has_work_to_end_in_a_parked_turn_and_not_in_a_queued_message() {
     idle.finalize();
     idle.queue_user_turn();
     assert!(!idle.live.has_work_to_stop());
-
-    let child = child_of(&idle.live);
-    idle.live.live_mut().put_child(child);
-    assert!(idle.live.has_work_to_stop());
-    assert!(!idle.live.has_own_work_to_stop());
 }
 
 #[test]

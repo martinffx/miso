@@ -5,21 +5,20 @@ use miso_core::types::{
 };
 
 #[test]
-fn children_wait_in_launch_order_when_read_from_the_roots_live_state() {
+fn children_wait_in_the_order_their_copies_are_held() {
     // Fixed ids that are not in launch order when sorted by value.
     let ids = [0x40_u128, 0x10, 0x30, 0x20].map(uuid::Uuid::from_u128);
-    let mut root = Session::default();
-    for id in ids {
+    let root = Session::default();
+    let children = ids.map(|id| {
         let (mut child, _) = approving(1);
         child.set_id_for_test(id);
-        root.live_mut().put_child(child);
-    }
+        child
+    });
 
-    let owners: Vec<Owner> =
-        waiting_sessions(&root, root.live().children().iter().map(|(_, child)| child))
-            .iter()
-            .map(|waiting| waiting.owner)
-            .collect();
+    let owners: Vec<Owner> = waiting_sessions(&root, &children)
+        .iter()
+        .map(|waiting| waiting.owner)
+        .collect();
 
     assert_eq!(owners, ids.map(Owner::Child));
 }
@@ -27,20 +26,16 @@ fn children_wait_in_launch_order_when_read_from_the_roots_live_state() {
 #[test]
 fn a_child_stops_waiting_once_its_session_no_longer_lists_the_call() {
     let (mut child, ids) = approving(1);
-    let mut root = Session::default();
-    root.live_mut().put_child(child.clone());
-    let waiting = |root: &Session| {
-        waiting_sessions(root, root.live().children().iter().map(|(_, c)| c)).len()
-    };
-    assert_eq!(waiting(&root), 1);
+    let root = Session::default();
+    let waiting = |child: &Session| waiting_sessions(&root, [child]).len();
+    assert_eq!(waiting(&child), 1);
 
     apply_decider(&mut child, |s| {
         s.approve_provider_tool(ids[0], Approver::Auto)
     })
     .unwrap();
-    root.live_mut().put_child(child);
 
-    assert_eq!(waiting(&root), 0);
+    assert_eq!(waiting(&child), 0);
 }
 
 #[test]

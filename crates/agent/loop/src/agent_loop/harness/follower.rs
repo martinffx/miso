@@ -135,6 +135,11 @@ impl Follower {
         Self::attach(feed)
     }
 
+    /// The root's Subagents that its turns hold no result of.
+    pub fn child_feeds(&self) -> miso_session::ChildFeeds {
+        self.feed.children()
+    }
+
     /// The last line child `id` has committed, while it runs. It may not be in its log yet.
     pub fn child_seq(&self, id: Uuid) -> Option<u64> {
         let (updates, _) = start(&self.feed.children().get(id)?);
@@ -191,11 +196,12 @@ impl Follower {
 
     fn resync(&mut self) {
         (self.updates, self.replica) = start(&self.feed);
-        // A Snapshot taken after a child started carries it as a running child, not as the
-        // announcement the Feed sent before the Snapshot, so learn it from there too.
-        for (id, _) in self.replica.session().live().children() {
-            if !self.started.contains(id) {
-                self.started.push(*id);
+        // A child started before the Snapshot was announced before it, so learn it from the
+        // root's Subagents too.
+        for child in self.feed.children().sessions() {
+            let id = child.session.id();
+            if !self.started.contains(&id) {
+                self.started.push(id);
             }
         }
     }

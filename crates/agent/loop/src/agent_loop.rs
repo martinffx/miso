@@ -667,6 +667,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
             if let Some(close) = &mut state.close
                 && !held
                 && close.ready(
+                    live,
                     state.call.stage() == CallStage::Idle && !live.session().is_executing(),
                     command_rx,
                 )
@@ -938,7 +939,7 @@ fn refuse(live: &mut LiveSession, rejection: Rejection) {
     live.record_rejection(rejection);
 }
 
-/// Records an error in the Session's live state, where the UI (root) or the root (child) reads it.
+/// Records an error in the Session's live state, where a Client reads it.
 fn send_error(live: &mut LiveSession, err: AgentError) {
     live.change(|draft| draft.emit(LiveChange::Error(Some(err))));
 }

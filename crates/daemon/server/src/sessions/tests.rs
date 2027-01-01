@@ -1,6 +1,6 @@
 use super::*;
 use crate::test_support::{
-    Fixture, Gate, Script, answered, eventually, instant, snapshot, until_session,
+    Fixture, Gate, Script, answered, child_running, eventually, instant, snapshot, until_session,
 };
 use miso_core::config::{EnvLock, ModelId, OPENROUTER_PROVIDER, SavedDefaults, SettingKey};
 use miso_core::protocol::{Action, AgentError, Decision, Reply, ReplySender};
@@ -226,7 +226,7 @@ async fn clear_by_the_only_client_stops_the_old_roots_turn_and_child() {
     submit(&caller, "delegate").await;
     // The root's own turn is streaming on while its child runs.
     until_session(&caller, |session| {
-        spawned_child(session).is_some() && child_running(session)
+        spawned_child(session).is_some() && child_running(&caller)
     })
     .await;
 
@@ -246,7 +246,7 @@ async fn clear_by_the_only_client_stops_the_old_roots_turn_and_child() {
         session.continuation(),
         miso_core::types::Continuation::Stopped
     );
-    assert!(!child_running(&session), "the child is not left running");
+    assert!(!child_running(&reopened), "the child is not left running");
     drop((reopened, caller));
     f.settle().await;
 }
@@ -469,14 +469,6 @@ fn result_delivered_and_answered(session: &Session) -> bool {
         })
 }
 
-fn child_running(session: &Session) -> bool {
-    session
-        .live()
-        .children()
-        .iter()
-        .any(|(_, child)| child.delegation().is_some_and(|run| !run.is_settled()))
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn the_last_client_leaving_while_a_child_runs_lets_the_root_answer_its_result() {
     let f = Fixture::new(Script::BackgroundChild {
@@ -488,7 +480,7 @@ async fn the_last_client_leaving_while_a_child_runs_lets_the_root_answer_its_res
     submit(&root, "delegate").await;
     // The root has answered and sits idle while its child still runs.
     until_session(&root, |session| {
-        answered(session, "root answer") && child_running(session)
+        answered(session, "root answer") && child_running(&root)
     })
     .await;
 
@@ -512,7 +504,7 @@ async fn a_parked_root_whose_child_finishes_with_no_client_stops() {
     let id = root.session_id();
     submit(&root, "delegate").await;
     until_session(&root, |session| {
-        child_running(session) && !session.awaiting_approvals().is_empty()
+        child_running(&root) && !session.awaiting_approvals().is_empty()
     })
     .await;
 

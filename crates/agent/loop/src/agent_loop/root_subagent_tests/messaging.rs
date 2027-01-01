@@ -333,7 +333,10 @@ async fn a_later_assignments_result_wakes_main_and_adds_only_its_own_usage() {
         42 + 2 * CountingProvider::INPUT,
         "one call's usage from each Assignment"
     );
-    assert_eq!(session.usage_with_running_subagents(), *session.usage());
+    assert!(
+        rig.follower.child_feeds().sessions().is_empty(),
+        "no Subagent is running to be counted again"
+    );
     assert_eq!(
         session.live().context_breakdown(),
         before.live().context_breakdown()

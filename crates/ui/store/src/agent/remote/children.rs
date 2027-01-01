@@ -1,6 +1,5 @@
 //! The remote store's children: each child the root runs is its own Session feed, folded
-//! into a copy of its own, and the copies are listed in the root copy's live state. The children
-//! slice, the Agent Rows and the Transcript then read them there.
+//! into a copy of its own, held beside the root copy (`Copies`).
 //!
 //! Which children there are, and which copies the store asks for, is `subagents.rs`.
 //!
@@ -10,7 +9,7 @@
 //! B15), except its current Provider Pause and Context Breakdown.
 
 use super::subagents::{Fetch, Subagent};
-use super::{Recovery, Remote};
+use super::{Copies, Recovery, Remote};
 use miso_client::{ChildSnapshot, ListedState, ListedSubagent, Update};
 use miso_core::session_log::{LogLine, Seq};
 use miso_core::types::event::{ApplyError, SessionDraft};
@@ -35,12 +34,11 @@ impl Cursor {
     }
 }
 
-/// Lists one Subagent's Session, asked for with `subagent`, in `session` as that Subagent's own
-/// copy, and returns the line it is followed from. A Subagent the root has already ended whose own
+/// Holds one Subagent's Session, asked for with `subagent`, in `copies`, and returns the line it is followed from. A Subagent the root has already ended whose own
 /// log has not settled is settled with the root's outcome, so the copy shows how it ended. A copy
 /// that is not a delegated Session is skipped, as the children slice would drop it.
 pub(super) fn install_one(
-    session: &mut Session,
+    copies: &mut Copies,
     listed: &ListedSubagent,
     child: ChildSnapshot,
 ) -> Option<Cursor> {
@@ -62,7 +60,7 @@ pub(super) fn install_one(
         return None;
     }
     let child = settled_by_root(child, listed);
-    session.live_mut().put_child(child);
+    copies.put(child);
     Some(Cursor::Following(seq))
 }
 
@@ -275,24 +273,16 @@ impl Remote {
         }
     }
 
-    /// The listed copy of child `id`.
+    /// The copy held of child `id`.
     pub(super) fn child(&self, id: Uuid) -> Option<&Session> {
-        self.session()
-            .live()
-            .children()
-            .iter()
-            .find(|(listed, _)| *listed == id)
-            .map(|(_, child)| child)
+        self.copies.get(id)
     }
 
-    /// Lists `child` in the root copy, in place if it is listed. A copy that is not a delegated
-    /// Session (a feed that began with something other than its `Created` line) is not listed.
+    /// Holds `child` as its latest copy. One that is not a delegated Session (a feed that began
+    /// with something other than its `Created` line) is ignored.
     fn list(&mut self, child: Option<Session>) {
-        let Some(child) = child.filter(|child| child.delegation().is_some()) else {
-            return;
-        };
-        let mut next = self.session().clone();
-        next.live_mut().put_child(child);
-        self.set_session(next);
+        if let Some(child) = child {
+            self.copies.put(child);
+        }
     }
 }

@@ -4,7 +4,8 @@
 
 use crate::sessions::Attached;
 use crate::test_support::{
-    Fixture, McpSetup, Script, answered, eventually, instant, snapshot, until_session,
+    Fixture, McpSetup, Script, answered, eventually, first_subagent, instant, snapshot,
+    until_session,
 };
 use miso_agent::Command;
 use miso_agent::{LoopConfig, LoopWiring, McpServers, run_agent_loop};
@@ -416,8 +417,8 @@ async fn a_subagent_started_after_a_reload_uses_the_same_connection() {
     reload(&f).await;
     submit(&root, "delegate").await;
     let session = until_session(&root, |session| {
-        session.live().children().front().is_some_and(|(_, child)| {
-            tool_results(child)
+        first_subagent(&root, session).is_some_and(|child| {
+            tool_results(&child)
                 .iter()
                 .any(|(_, result)| !result.is_empty())
         })
@@ -425,7 +426,7 @@ async fn a_subagent_started_after_a_reload_uses_the_same_connection() {
     .await;
 
     assert_eq!(
-        tool_results(&session.live().children()[0].1),
+        tool_results(&first_subagent(&root, &session).unwrap()),
         [(ECHO.to_owned(), "echoed by fake".to_owned())]
     );
     assert_eq!(starts(&f), 1);
@@ -637,8 +638,8 @@ async fn a_subagent_uses_the_same_connection() {
     submit(&root, "delegate").await;
     // The child runs in the background, so the root can answer before the child's call ends.
     let session = until_session(&root, |session| {
-        session.live().children().front().is_some_and(|(_, child)| {
-            tool_results(child)
+        first_subagent(&root, session).is_some_and(|child| {
+            tool_results(&child)
                 .iter()
                 .any(|(_, result)| !result.is_empty())
         })
@@ -646,7 +647,7 @@ async fn a_subagent_uses_the_same_connection() {
     .await;
 
     assert_eq!(
-        tool_results(&session.live().children()[0].1),
+        tool_results(&first_subagent(&root, &session).unwrap()),
         [(ECHO.to_owned(), "echoed by fake".to_owned())]
     );
     let starts = std::fs::read_to_string(f.tmp.path().join("fake.log")).unwrap();

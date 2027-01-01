@@ -72,9 +72,11 @@ impl ShownSettings {
     }
 
     /// What asks for the Mode again on `root`; one the reload did not lose is forgotten.
-    pub fn ask_mode(&mut self, root: &Session) -> Option<Action> {
-        self.mode
-            .take_if(|mode| !reload_lost_mode(root, &mode.id, mode.logged.as_deref()));
+    /// `open_subagent`: as for `goes_on_in`.
+    pub fn ask_mode(&mut self, root: &Session, open_subagent: bool) -> Option<Action> {
+        self.mode.take_if(|mode| {
+            !reload_lost_mode(root, &mode.id, mode.logged.as_deref(), open_subagent)
+        });
         let mode = self.mode.as_ref()?;
         Some(Action::SetMode(mode.id.clone()))
     }
@@ -87,16 +89,24 @@ impl ShownSettings {
 }
 
 /// Whether `root` goes on in the Mode `shown` with nothing asked. The loop that continues cut-off
-/// work has not said so yet when it shows the root: it runs in the Mode logged.
-pub fn goes_on_in(root: &Session, shown: &str) -> bool {
+/// work has not said so yet when it shows the root: it runs in the Mode logged. `open_subagent`:
+/// whether a Subagent's Assignment is open, which is work to continue too.
+pub fn goes_on_in(root: &Session, shown: &str, open_subagent: bool) -> bool {
     let given = root.live().mode();
     given == shown
-        || (given.is_empty() && root.has_work_to_continue() && root.logged_mode() == Some(shown))
+        || (given.is_empty()
+            && root.has_work_to_continue(open_subagent)
+            && root.logged_mode() == Some(shown))
 }
 
 /// Whether the Mode a Client showed, `shown`, with `logged` the one the Session had logged then,
 /// is to be asked for again on `root`.
-fn reload_lost_mode(root: &Session, shown: &str, logged: Option<&str>) -> bool {
+fn reload_lost_mode(
+    root: &Session,
+    shown: &str,
+    logged: Option<&str>,
+    open_subagent: bool,
+) -> bool {
     let given = root.live().mode();
     // A root whose loop has not yet said its Mode is about to open in the configured one.
     let reloaded = given.is_empty()
@@ -104,7 +114,10 @@ fn reload_lost_mode(root: &Session, shown: &str, logged: Option<&str>) -> bool {
             .live()
             .config()
             .is_none_or(|config| given == config.saved.mode);
-    given != shown && reloaded && root.logged_mode() == logged && !root.has_work_to_continue()
+    given != shown
+        && reloaded
+        && root.logged_mode() == logged
+        && !root.has_work_to_continue(open_subagent)
 }
 
 /// Whether the Model a Client showed for a Session with no turns is to be asked for again. Only
@@ -144,6 +157,39 @@ mod tests {
                 .unwrap();
         }
         draft.session().clone()
+    }
+
+    #[test]
+    fn an_open_subagent_keeps_the_logged_mode_of_a_reloaded_root() {
+        let mut draft = SessionDraft::new(Session::new());
+        draft
+            .apply_decider(|root| {
+                root.create_pending_user_turn(miso_core::types::UserMessage::new("look"))
+            })
+            .unwrap();
+        draft.apply_certain_decider(|root| root.record_mode("plan"));
+        draft.apply_certain_decider(Session::select_ready_user_turns);
+        let turn = draft.session().turns()[0].id();
+        draft
+            .apply_decider(|root| root.mark_user_turn_ready(turn))
+            .unwrap();
+        let ready = draft.apply_certain_decider(Session::select_ready_user_turns);
+        draft
+            .apply_decider(|root| root.mark_submitting_user_turns_done(&ready))
+            .unwrap();
+        let root = draft.session().clone();
+        let shown = || ShownSettings {
+            mode: Some(ShownMode {
+                id: "code".into(),
+                logged: Some("plan".into()),
+            }),
+            ..ShownSettings::default()
+        };
+
+        assert!(goes_on_in(&root, "plan", true));
+        assert_eq!(shown().ask_mode(&root, true), None);
+        assert!(!goes_on_in(&root, "plan", false));
+        assert!(shown().ask_mode(&root, false).is_some());
     }
 
     #[test]

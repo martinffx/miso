@@ -156,13 +156,11 @@ impl Waiting {
             .collect()
     }
 
-    /// The Agent lists `children` in the root's live state; the store reads what waits.
+    /// The root lists `children`; the store reads what waits.
     fn publish_children(&mut self, children: Vec<Session>) {
-        self.live.edit(|root| {
-            for child in children {
-                root.live_mut().put_child(child);
-            }
-        });
+        for child in children {
+            self.live.put_child(child);
+        }
         let mut agent = self.agent.borrow_mut();
         miso_ui_store::test_support::drain_load(&mut agent);
         agent.pin_root();

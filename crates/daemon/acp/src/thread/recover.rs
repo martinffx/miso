@@ -408,11 +408,12 @@ impl Owner {
             self.restore.forget(Part::Mode);
             return self.not_restored(Part::Mode, &shown);
         }
-        let root = self.follow.replicas().root();
-        if goes_on_in(root, &shown) {
+        let replicas = self.follow.replicas();
+        let (root, open) = (replicas.root(), !replicas.unfinished().is_empty());
+        if goes_on_in(root, &shown, open) {
             return Ok(());
         }
-        match self.restore.shown.ask_mode(root) {
+        match self.restore.shown.ask_mode(root, open) {
             Some(action) => self.ask_to_restore(Part::Mode, action),
             None => self.not_restored(Part::Mode, &shown)?,
         }

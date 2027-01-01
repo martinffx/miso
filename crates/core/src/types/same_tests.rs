@@ -75,8 +75,6 @@ fn a_session_and_its_clone_are_same() {
     })
     .unwrap();
     apply_decider(&mut session, |s| s.replace_todos(vec![todo("a")])).unwrap();
-    let child = child(&session);
-    session.live_mut().put_child(child);
     session.live_mut().set_mode("plan");
     session.live_mut().set_error(AgentError::Config("x".into()));
     assert!(session.same(&session.clone()));
@@ -192,13 +190,6 @@ fn changing_any_single_field_makes_the_pair_not_same() {
                 )
             }),
         ),
-        (
-            "live.children",
-            Box::new(|s| {
-                let c = child(s);
-                s.live_mut().put_child(c)
-            }),
-        ),
     ];
     for (field, edit) in cases {
         let (before, after) = changed(edit);
@@ -238,21 +229,6 @@ fn equal_inline_sized_vectors_are_same_and_differing_ones_are_not() {
         .into_iter()
         .collect();
     assert!(!first.same(&rebuilt));
-}
-
-#[test]
-fn children_compare_recursively() {
-    let mut parent = root();
-    let first = child(&parent);
-    parent.live_mut().put_child(first.clone());
-    let unchanged = parent.clone();
-    assert!(parent.same(&unchanged));
-
-    let mut edited = first;
-    edited.live_mut().set_mode("plan");
-    let mut after = parent.clone();
-    after.live_mut().put_child(edited);
-    assert!(!parent.same(&after));
 }
 
 /// A Session streaming one pending provider tool call `fc_1`/`call_1`.
@@ -346,9 +322,7 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
         s.mark_user_turn_ready(queued)
     })
     .unwrap();
-    let mut parent_with_child = root();
     let settled = settled_child();
-    parent_with_child.live_mut().put_child(settled.clone());
     let unrelated = TurnId::new_v4();
     let config = live::test_config_state();
     let mut with_config = stamped_root();
@@ -718,37 +692,6 @@ fn a_mutator_that_rejects_or_ignores_its_input_leaves_the_session_same() {
                     },
                 )
             }),
-        ),
-        (
-            "fail an unknown child",
-            parent_with_child.clone(),
-            Box::new(|s| {
-                s.live_mut()
-                    .fail_child(Uuid::new_v4(), AgentError::Config("x".into()))
-            }),
-        ),
-        (
-            "a late running version of a settled child",
-            parent_with_child.clone(),
-            Box::new(move |s| {
-                let id = s.live().children()[0].1.id();
-                let mut stale = Session::delegated(
-                    Default::default(),
-                    s.live().children()[0]
-                        .1
-                        .delegation()
-                        .unwrap()
-                        .clone()
-                        .with_outcome(None),
-                );
-                stale.set_id_for_test(id);
-                s.live_mut().put_child(stale);
-            }),
-        ),
-        (
-            "put back the same child",
-            parent_with_child,
-            Box::new(move |s| s.live_mut().put_child(settled)),
         ),
     ];
     for (name, before, reject) in cases {

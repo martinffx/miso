@@ -22,7 +22,8 @@ pub(super) fn opening_mode(
     modes: &PromptModeRegistry,
     saved: String,
 ) -> String {
-    if !live.session().has_work_to_continue() {
+    let open_subagent = live.feed_handle().children().any_open();
+    if !live.session().has_work_to_continue(open_subagent) {
         return saved;
     }
     let why = match live.session().logged_mode() {
@@ -43,22 +44,17 @@ pub(super) fn opening_mode(
 /// on it again, in its own logged Mode. One whose Mode is gone settles Interrupted.
 pub(super) fn continue_subagents(
     role: &mut LoopRole,
-    live: &LiveSession,
+    live: &mut LiveSession,
     context_for: impl Fn(&str) -> Option<LaunchContext>,
 ) {
+    // Taken by every loop, so that none holds them for its life.
+    let open = live.take_open_subagents();
     let Some(children) = role.root_subagents_mut() else {
         return;
     };
-    let session = live.session();
-    let open = session
-        .live()
-        .children()
-        .iter()
-        .map(|(_, child)| child)
-        .filter(|child| child.delegation().is_some_and(|run| !run.is_settled()));
     for child in open {
         let context = child.logged_mode().and_then(&context_for);
-        children.continue_assignment(child.clone(), context);
+        children.continue_assignment(child, context);
     }
 }
 

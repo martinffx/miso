@@ -1,5 +1,7 @@
 use super::*;
-use crate::test_support::{Fixture, Gate, Script, answered, eventually, instant, until_session};
+use crate::test_support::{
+    Fixture, Gate, Script, answered, delivered, eventually, instant, until_session,
+};
 use miso_client::FilesParams;
 use miso_client::GitParams;
 use miso_client::OpenParams;

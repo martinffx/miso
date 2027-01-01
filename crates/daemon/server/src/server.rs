@@ -477,16 +477,15 @@ impl<'a> Serving<'a> {
     /// Handled inline with the follow, so nothing more of that Subagent goes out before the
     /// answer: its updates still queued are dropped, as the answer is newer than they are.
     async fn subagent(&mut self, params: SubagentParams) -> Result<ServerResult, RpcError> {
-        let attached = match &self.stage {
-            Stage::Open(attached) if attached.session_id() == params.session_id => attached,
+        match &self.stage {
+            Stage::Open(attached) if attached.session_id() == params.session_id => {}
             Stage::Fresh => return Err(hello_first()),
             Stage::Greeted | Stage::Open(_) => return Err(RpcError::Server(ServerError::NotLive)),
-        };
+        }
         let Some(follow) = self.follow.as_mut().filter(|follow| !follow.stopped()) else {
             return Err(RpcError::Server(ServerError::NotLive));
         };
-        let copy = attached.feed().child_copy(params.subagent_id);
-        let snapshot = follow.subagent(params.subagent_id, copy.as_ref()).await?;
+        let snapshot = follow.subagent(params.subagent_id).await?;
         Ok(ServerResult::Subagent(Box::new(snapshot)))
     }
 

@@ -61,6 +61,27 @@ fn resizing_after_a_server_tab_keeps_the_cli_choice_visible() {
     check_external_choice(&mut w);
 }
 
+#[test]
+fn a_subagents_cli_permission_is_named_from_its_own_session() {
+    use miso_core::types::{ExternalPermission, LiveChange};
+    let mut w = waiting_undrawn(&[]);
+    let root = w.live.live.session().clone();
+    let mut child = waiting_child(&root, "Researcher");
+    let model = "cursor/default".parse().unwrap();
+    miso_core::types::apply_model(&mut child, model);
+    let child = child.apply_live(&LiveChange::ExternalPermissions(std::sync::Arc::new(vec![
+        ExternalPermission {
+            id: uuid::Uuid::new_v4(),
+            call_id: "call".into(),
+            title: "Run cargo test?".into(),
+            options: Vec::new(),
+        },
+    ])));
+    w.publish_children(vec![child]);
+    let shown = draw(&mut w.prompt, 72, 20);
+    assert!(shows(&shown, "Researcher label · cursor CLI"), "{shown:?}");
+}
+
 fn check_external_choice(w: &mut Waiting) {
     use miso_core::types::{ExternalChoice, ExternalOption, ExternalPermission, LiveChange};
     let id = uuid::Uuid::new_v4();

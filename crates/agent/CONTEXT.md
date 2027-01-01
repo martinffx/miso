@@ -391,7 +391,7 @@ A follower's copy of a Session, built from a Snapshot and folded from the Sessio
 _Avoid_: mirror, cache.
 
 **Follower**:
-Whatever attaches to a Feed and folds it into a Replica: a Client, or the root's copy of a child.
+Whatever attaches to a Feed and folds it into a Replica, such as a Client.
 
 **Config Owner**:
 The Host's single holder of the published config, replaced by a save from any root Session.

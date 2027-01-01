@@ -32,9 +32,11 @@ use uuid::Uuid;
 pub(crate) use miso_core::protocol::RequestId;
 pub(crate) use miso_core::session_log::{LogLine, Seq};
 
+mod assignments;
 mod probe;
 mod saving;
 mod writer;
+pub(super) use assignments::{LastAssignment, last_assignment};
 pub(super) use probe::{ListingProbe, probe_log};
 pub use saving::{SAVE_GRACE, stop_saving};
 use writer::Writer;

@@ -577,8 +577,9 @@ async fn acp_results_wait_for_busy_main_and_wake_an_idle_one_once() {
         let main = f.probe(id).await;
         client.submit(id, mode).await;
         let deliveries = f.launch().join("deliveries");
+        let store = main.store();
         let root = until_session(&main, |s| {
-            s.live().children().len() == 2
+            store.children(id).unwrap().len() == 2
                 && if mode == "idle" {
                     s.turns().len() == 4 && !s.has_active_assistant_turn()
                 } else {
@@ -599,7 +600,9 @@ async fn acp_results_wait_for_busy_main_and_wake_an_idle_one_once() {
             let reply = client.request(id, Action::Cancel { turn_id: busy }).await;
             assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
             until_session(&main, |s| {
-                s.last_turn_interrupted() && !s.has_work_to_stop()
+                s.last_turn_interrupted()
+                    && !s.has_work_to_stop()
+                    && !main.feed().children().any_open()
             })
             .await;
             assert!(!deliveries.exists());
@@ -622,6 +625,7 @@ async fn acp_results_wait_for_busy_main_and_wake_an_idle_one_once() {
             !s.has_pending_child_results()
                 && !s.has_submitting_child_results()
                 && !s.has_work_to_stop()
+                && !main.feed().children().any_open()
         })
         .await;
         let text = std::fs::read_to_string(deliveries).unwrap();
@@ -680,13 +684,17 @@ async fn acp_main_uses_real_mcp_calls_for_session_scoped_delegation() {
     let (mut client, id) = f.open(OpenStart::New).await;
     let main = f.probe(id).await;
     client.submit(id, "delegate").await;
-    let root = until_session(&main, |s| s.turns().len() >= 2 && !s.has_work_to_stop()).await;
-    assert_eq!(root.live().children().len(), 2, "{:?}", root.live().error());
+    let root = until_session(&main, |s| {
+        s.turns().len() >= 2 && !s.has_work_to_stop() && !main.feed().children().any_open()
+    })
+    .await;
+    let children = main.store().children(id).unwrap();
+    assert_eq!(children.len(), 2, "{:?}", root.live().error());
     let receipt: Uuid = std::fs::read_to_string(f.launch().join("receipt"))
         .unwrap()
         .parse()
         .unwrap();
-    let child = root.live().child(receipt).unwrap();
+    let child = main.store().read_child(id, receipt).unwrap().session;
     let assistant = root.turns()[1].as_assistant().unwrap();
     let calls: Vec<_> = assistant
         .items()
@@ -709,7 +717,7 @@ async fn acp_main_uses_real_mcp_calls_for_session_scoped_delegation() {
     let probe = f.probe(second).await;
     other.submit(second, "foreign target").await;
     let foreign = until_session(&probe, |s| s.turns().len() == 2 && !s.has_work_to_stop()).await;
-    assert!(foreign.live().children().is_empty());
+    assert!(probe.store().children(second).unwrap().is_empty());
     assert!(f.launch().join("foreign-refused").exists());
     assert!(
         foreign.live().error().is_none(),

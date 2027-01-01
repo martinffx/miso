@@ -30,12 +30,14 @@ use uuid::Uuid;
 use super::attach::attach_snapshot;
 use super::read::{finished_lines, finished_session, take_start};
 use miso_client::{ChildSnapshot, RpcError, ServerMessage, Update, progress};
+use miso_core::protocol::AgentError;
 use miso_core::session_log::LogLine;
 use miso_core::session_log::Seq;
 use miso_core::session_log::SessionUpdate;
-use miso_core::types::{LiveChange, Session};
+use miso_core::types::{ContextBreakdown, LiveChange, RunOutcome, Session};
 use miso_session::SessionStore;
 use miso_session::{Attachment, ChildFeeds, FeedHandle, Lagged, Start};
+use std::sync::Arc;
 
 type Pending = Pin<Box<dyn Future<Output = Step> + Send>>;
 
@@ -385,23 +387,21 @@ impl Follow {
         self.send(self.root, update);
     }
 
-    /// Answers a Client's request for one Subagent `child` of the root, whose Session is `copy` as
-    /// the root last held it; that is read only for a finished one. Takes the follow of that Subagent over: a fresh generation, the
+    /// Answers a Client's request for one Subagent `child` of the root. Takes the follow of that Subagent over: a fresh generation, the
     /// messages already queued for it dropped, its tool progress queued, and its feed read on from
     /// the snapshot. A finished Subagent's Session is read from its log, and any `ChildEnded` the
     /// root's feed was holding for it is sent.
     ///
     /// A failed read leaves the follow of `child` as it was.
-    pub(super) async fn subagent(
-        &mut self,
-        child: Uuid,
-        copy: Option<&Session>,
-    ) -> Result<ChildSnapshot, RpcError> {
+    pub(super) async fn subagent(&mut self, child: Uuid) -> Result<ChildSnapshot, RpcError> {
         let Some(feed) = self.children.get(child) else {
             let (seq, session) = finished_session(&self.store, self.root, child)
                 .await
                 .map_err(super::read::subagent_error)?;
-            let snapshot = snapshot_of(child, seq, session, copy);
+            let snapshot = match self.children.unfollowed(child) {
+                Some(held) => snapshot_of(child, seq, session, &held),
+                None => finished_snapshot(child, seq, session, self.children.report(child)),
+            };
             // The answer is newer than what is queued, and nothing is followed any more: a held
             // end for it has nothing left to wait for.
             self.take_over(child);
@@ -413,7 +413,6 @@ impl Follow {
         for update in progress(&session, seq) {
             self.send(child, update);
         }
-        // A running Subagent's live state is its own: the root's copy is older.
         let live = session.live().clone();
         let snapshot = ChildSnapshot::of(child, seq, *session, &live);
         self.follow(generation, attachment);
@@ -441,22 +440,39 @@ impl Follow {
     }
 }
 
-/// A finished Subagent's Session as the Client is told it: the one its log holds, with the live
-/// state of the root's copy (its error, and its Context Breakdown when the two agree on the
-/// Assignment).
-fn snapshot_of(child: Uuid, seq: Seq, session: Session, copy: Option<&Session>) -> ChildSnapshot {
-    let Some(copy) = copy else {
-        let live = session.live().clone();
-        return ChildSnapshot::of(child, seq, session, &live);
-    };
-    // The Subagent's log can advance between the root's copy and its own read.
-    let matching = copy
+/// A finished Subagent's Session as the Client is told it: the one its log holds, with the error
+/// of its outcome and the report its loop left, when that is of the same Assignment.
+fn finished_snapshot(
+    child: Uuid,
+    seq: Seq,
+    session: Session,
+    report: Option<(u32, Arc<ContextBreakdown>)>,
+) -> ChildSnapshot {
+    let mut live = session.live().clone();
+    if let Some(run) = session.delegation() {
+        if let Some(RunOutcome::Failed { error, .. }) = run.outcome() {
+            live.set_error(AgentError::Other(error.clone()));
+        }
+        if let Some((number, breakdown)) = report
+            && number == run.assignment_number()
+        {
+            live.set_context_breakdown(breakdown);
+        }
+    }
+    ChildSnapshot::of(child, seq, session, &live)
+}
+
+/// A Subagent with no feed that the root still holds: one not started yet, or one that died. Its
+/// log may be behind, so the live state is the held one.
+fn snapshot_of(child: Uuid, seq: Seq, session: Session, held: &Session) -> ChildSnapshot {
+    // The Subagent's log can advance between the held Session and its own read.
+    let matching = held
         .delegation()
         .zip(session.delegation())
         .is_some_and(|(previous, latest)| {
             previous.is_settled() && previous.assignment_number() == latest.assignment_number()
         });
-    let mut snapshot = ChildSnapshot::of(child, seq, session, copy.live());
+    let mut snapshot = ChildSnapshot::of(child, seq, session, held.live());
     if !matching {
         snapshot.context_breakdown = None;
     }
@@ -655,7 +671,7 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
 
         let snapshot = Follow::new(root, ChildFeeds::default(), store)
-            .subagent(child.id(), Some(&child))
+            .subagent(child.id())
             .await
             .unwrap();
 

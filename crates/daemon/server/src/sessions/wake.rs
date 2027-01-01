@@ -187,7 +187,7 @@ impl Markers {
             }
             Err(error) => return Found::Unreadable(error.to_string()),
         };
-        match store.children(id) {
+        match store.children_to_recover(&session) {
             Ok(children)
                 if session.has_work_to_wake(children.iter().map(|child| &child.session)) =>
             {

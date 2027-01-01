@@ -63,7 +63,7 @@ async fn a_root_does_not_close_while_a_childs_request_holds_commits() {
                 auto_approval: None,
             },
             |_| async { Ok(Arc::new(CommittingChild(AtomicUsize::new(0)))) },
-            miso_session::ChildFeeds::default(),
+            runtime.feed_handle().children(),
         );
         *factory_slot.lock().unwrap() = Some(owner.handle());
         (owner, events)

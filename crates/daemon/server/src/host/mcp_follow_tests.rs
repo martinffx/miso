@@ -10,7 +10,7 @@ use super::mcp_tests::{
 };
 use crate::sessions::Attached;
 use crate::test_support::{
-    McpSetup, Script, answered, eventually, instant, snapshot, until_session,
+    McpSetup, Script, answered, eventually, first_subagent, instant, snapshot, until_session,
 };
 use miso_core::config::mcp::ServerSource;
 use miso_core::config::{
@@ -273,12 +273,12 @@ async fn a_disable_ends_the_call_a_running_subagent_has_in_flight_and_the_proces
     set(&rig.root, enabled("fake", false)).await;
 
     let session = until_session(&rig.root, |session| {
-        tool_results(&session.live().children()[0].1)
+        tool_results(&first_subagent(&rig.root, session).unwrap())
             .iter()
             .any(|(_, result)| !result.is_empty())
     })
     .await;
-    let results = tool_results(&session.live().children()[0].1);
+    let results = tool_results(&first_subagent(&rig.root, &session).unwrap());
     assert!(results[0].1.contains("mcp_unavailable"), "{results:?}");
     gone("the disabled server", rig.ctl.started()[0]).await;
     rig.end().await;

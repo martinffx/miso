@@ -416,7 +416,7 @@ fn carrying_out_a_child_approval_denies_its_open_calls_only_and_never_cancels() 
     let (waiting, ids) = test_support::approving(3);
     let child = Session::delegated_from(waiting, metadata);
     let child_id = child.id();
-    scene._live.edit(|root| root.live_mut().put_child(child));
+    scene._live.put_child(child);
     miso_ui_store::test_support::drain_load(&mut scene.agent.borrow_mut());
     scene.agent.borrow_mut().pin_root();
     scene.agent.borrow_mut().observe_children();
@@ -686,7 +686,7 @@ fn viewing_a_subagent(mut scene: Scene) -> (Scene, uuid::Uuid) {
     let child =
         test_support::child_with_outcome(scene.agent.borrow().root().unwrap(), "general", None);
     let id = child.id();
-    scene._live.edit(|root| root.live_mut().put_child(child));
+    scene._live.put_child(child);
     scene.agent.borrow_mut().drain_inbound();
     scene.agent.borrow_mut().pin_root();
     scene.agent.borrow_mut().observe_children();
@@ -877,7 +877,7 @@ fn while_the_daemon_is_stopped_ctrl_c_in_a_subagents_view_cancels_nothing() {
     let root = scene.agent.borrow().root().unwrap().clone();
     let child = test_support::child_with_outcome(&root, "general", None);
     let child_id = child.id();
-    scene._live.edit(|root| root.live_mut().put_child(child));
+    scene._live.put_child(child);
     scene.agent.borrow_mut().drain_inbound();
     scene.agent.borrow_mut().pin_root();
     scene = scene.stopped();

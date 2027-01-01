@@ -66,9 +66,9 @@ pub(crate) struct Runtime<T: MisoTerminal = RealmTerminal> {
     pub(super) ui: Shared<UiStore>,
     #[cfg(test)]
     publisher: Option<miso_ui_store::test_support::LiveFixture>,
-    /// The root the last `observe_session` applied: what each named step compares the new root
-    /// with (`steps`). It is the only step memory the Runtime keeps; the rest is in the UI Store.
-    observed: Option<Session>,
+    /// What the last `observe_session` applied: what each named step compares the new root and
+    /// Subagent copies with (`steps`). It is the only step memory the Runtime keeps; the rest is in the UI Store.
+    observed: Option<steps::Seen>,
     /// The last Program Status sent to the terminal, so only a change is reported.
     reported: Option<ProgramStatus>,
     /// The draft, its cursor and Composer History; the Composer edits it and the frame steps write

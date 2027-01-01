@@ -826,7 +826,7 @@ fn reverted(before: &Session, after: &Session) -> bool {
 /// Whether the root has work a Cancel would stop. What a stop of the Daemon cut off counts: the
 /// next one shows it before it goes on with it.
 pub fn running(root: &Session) -> bool {
-    root.is_executing() || root.has_active_assistant_turn() || root.has_work_to_continue()
+    root.is_executing() || root.has_active_assistant_turn() || root.has_work_to_continue(false)
 }
 
 /// Whether the root has any turn left to run or result being sent, or a Cancel would stop

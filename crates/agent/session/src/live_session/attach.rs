@@ -2,6 +2,7 @@
 //! line and live delta as it happens. The feed is reachable through a cloneable `FeedHandle`, so a
 //! client attaches while the loop that owns the Live Session is busy or suspended.
 
+use super::child_feeds::ChildFeeds;
 use super::{LiveSession, lock};
 use crate::session_store::log::{LogError, LogFlusher, LogLine, Seq, SessionLog, read_log};
 use miso_core::identity::Same;
@@ -9,7 +10,6 @@ use miso_core::provider::types::ProviderPause;
 pub(crate) use miso_core::session_log::SessionUpdate;
 use miso_core::types::event::{DraftDelta, DraftUpdate};
 use miso_core::types::{ContextBreakdown, Session};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
@@ -102,34 +102,8 @@ pub struct FeedHandle {
     state: Arc<Mutex<FeedState>>,
     /// The Live Session's barrier on whichever log is open.
     flusher: Arc<Mutex<Option<LogFlusher>>>,
-    /// The feeds of the children this root is running; empty for a child's own feed.
+    /// The Subagents of this root; empty for a child's own feed.
     children: ChildFeeds,
-}
-
-/// The feeds of the children a root is running, by session id. A clone sees the same children,
-/// so a server follows a child without a command to any loop. A child's entry is removed when its
-/// loop ends: a settled child is read from its log.
-#[derive(Clone, Default)]
-pub struct ChildFeeds(Arc<Mutex<HashMap<Uuid, FeedHandle>>>);
-
-impl ChildFeeds {
-    /// The feed of running child `id`; `None` for a child that has ended or is unknown.
-    pub fn get(&self, id: Uuid) -> Option<FeedHandle> {
-        lock(&self.0).get(&id).cloned()
-    }
-
-    /// The feeds of every child that is running.
-    pub fn all(&self) -> Vec<FeedHandle> {
-        lock(&self.0).values().cloned().collect()
-    }
-
-    pub fn insert(&self, id: Uuid, feed: FeedHandle) {
-        lock(&self.0).insert(id, feed);
-    }
-
-    pub fn remove(&self, id: Uuid) {
-        lock(&self.0).remove(&id);
-    }
 }
 
 impl FeedHandle {
@@ -151,7 +125,7 @@ impl FeedHandle {
         }
     }
 
-    /// The feeds of the children running under this feed's Live Session, shared by every clone.
+    /// The Subagents of this feed's Live Session, shared by every clone.
     pub fn children(&self) -> ChildFeeds {
         self.children.clone()
     }
@@ -161,13 +135,19 @@ impl FeedHandle {
         lock(&self.state).session.clone()
     }
 
-    /// Whether this feed's Session, or a Subagent it lists, has work that loading it would
+    /// Whether this feed's Session, or a Subagent of its root, has work that loading it would
     /// continue (`Session::has_work_to_wake`): a turn or message that is executing, its own or a
     /// Subagent's. A Session that only waits for an approval or an answer has none. It reads the
     /// Session as of the last written line, under the feed's lock, and sends no command.
     pub fn has_work_to_wake(&self) -> bool {
-        let session = self.session();
-        session.has_work_to_wake(session.live().children().iter().map(|(_, child)| child))
+        let children = self.children.sessions();
+        self.session()
+            .has_work_to_wake(children.iter().map(|child| &child.session))
+    }
+
+    /// Whether this Subagent's feed keeps its root open (`Session::holds_root_open`).
+    pub fn holds_root_open(&self) -> bool {
+        lock(&self.state).session.holds_root_open()
     }
 
     /// Subscribes first, then starts the client: a snapshot when `since` is `None` or beyond the
@@ -216,12 +196,6 @@ impl FeedHandle {
             external_permissions,
             seen,
         })
-    }
-
-    /// The root's latest copy of child `id`, which holds what only the root knows of it (its
-    /// error, and its last Context Breakdown). `None` when the root lists no such child.
-    pub fn child_copy(&self, id: Uuid) -> Option<Session> {
-        lock(&self.state).session.live().child(id).cloned()
     }
 
     /// The written lines after `since`, which is at most the last written seq `current`.

@@ -11,22 +11,33 @@
 use super::follow::Follow;
 use super::read::take_start;
 use crate::sessions::Attached;
-use miso_client::{ListedSubagent, RpcError, ServerError, ServerResult, Snapshot, progress};
+use miso_client::{
+    ListedState, ListedSubagent, RpcError, ServerError, ServerResult, Snapshot, progress,
+};
 use miso_core::session_log::Seq;
 use miso_core::types::{ResultAttribution, Session, Turn};
-use miso_session::{Attachment, FeedHandle, Start};
+use miso_session::{Attachment, ChildSession, FeedHandle, Start};
 
 /// Starts a follow of the Session `attached` holds, from a snapshot of it and the list of its
 /// Subagents.
 pub(super) async fn attach(attached: &Attached) -> Result<(ServerResult, Follow), RpcError> {
     let feed = attached.feed();
     let children = feed.children();
+    // Read before and after the snapshot: one the root imports in between is in the first, one
+    // that starts in between is in the second, and any later one is announced.
+    let before = children.sessions();
     let (root, seq, session) = attach_snapshot(&feed).await?;
+    let mut known = children.sessions();
+    for child in before {
+        if !known.iter().any(|c| c.session.id() == child.session.id()) {
+            known.push(child);
+        }
+    }
     let mut follow = Follow::new(root.session_id, children, attached.store());
     for update in progress(&session, seq) {
         follow.send(root.session_id, update);
     }
-    let listed = list_subagents(&session);
+    let listed = list_subagents(&session, &known);
     follow.listed(
         listed
             .iter()
@@ -40,26 +51,36 @@ pub(super) async fn attach(attached: &Attached) -> Result<(ServerResult, Follow)
     Ok((result, follow))
 }
 
-/// The Subagents the root `session` has: each one it holds a copy of (a running or a just-finished
-/// Subagent), in the order it lists them, and then each one known only from a `Delegated Result`
-/// in its own turns (a finished Subagent whose log the root no longer holds). A Subagent that is
-/// neither is left out with a warning.
-fn list_subagents(session: &Session) -> Vec<ListedSubagent> {
-    let mut listed: Vec<ListedSubagent> = Vec::new();
-    for (child_id, copy) in session.live().children() {
-        match ListedSubagent::of(copy) {
-            Some(entry) => listed.push(entry),
-            None => tracing::warn!(%child_id, "the root listed a child that is not a Subagent"),
-        }
-    }
-    for result in latest_results(session) {
-        if listed
-            .iter()
-            .any(|known| known.session_id == result.child_session_id)
-        {
+/// The Subagents the root `session` has: each one known from a `Delegated Result` in its turns,
+/// then each of `known` that the turns do not name yet. One of `known` on a later Assignment than
+/// its result takes the result's place.
+fn list_subagents(session: &Session, known: &[ChildSession]) -> Vec<ListedSubagent> {
+    let mut listed: Vec<ListedSubagent> = latest_results(session)
+        .into_iter()
+        .map(ListedSubagent::from_result)
+        .collect();
+    for child in known {
+        let Some(mut entry) = ListedSubagent::of(&child.session) else {
+            tracing::warn!(child_id = %child.session.id(), "the root has a child that is not a Subagent");
             continue;
+        };
+        // Ended but not imported: its usage is not in the root's totals yet, so it is listed as
+        // running, and the import and `ChildEnded` follow.
+        if let Some(run) = child.session.delegation()
+            && child.followed
+            && run.is_settled()
+        {
+            entry.state = ListedState::Running {
+                usage: child.session.assignment_usage().unwrap_or_default(),
+            };
         }
-        listed.push(ListedSubagent::from_result(result));
+        match listed.iter_mut().find(|l| l.session_id == entry.session_id) {
+            Some(imported) if imported.assignment_number < entry.assignment_number => {
+                *imported = entry;
+            }
+            Some(_) => {}
+            None => listed.push(entry),
+        }
     }
     listed
 }
@@ -105,4 +126,84 @@ pub(super) fn io(error: impl std::fmt::Display) -> RpcError {
     RpcError::Server(ServerError::Io {
         message: "the Session store failed".into(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use miso_core::types::{
+        AssignmentProvenance, CallSettings, DelegatedAssignment, DelegationMetadata, RunOutcome,
+        apply_certain_decider, apply_decider,
+    };
+    use uuid::Uuid;
+
+    fn child_of(root: &Session, label: &str) -> Session {
+        let settings = CallSettings {
+            model: "openai/gpt-a".parse().unwrap(),
+            ..CallSettings::default()
+        };
+        Session::delegated(
+            settings,
+            DelegationMetadata::new(
+                root.id(),
+                "spawn".into(),
+                "general".into(),
+                None,
+                DelegatedAssignment {
+                    provenance: AssignmentProvenance::DelegatingAssistant,
+                    text: "look".into(),
+                },
+                label.into(),
+            ),
+        )
+    }
+
+    fn settle(child: &mut Session, response: &str) {
+        let outcome = RunOutcome::Completed {
+            response: response.into(),
+        };
+        apply_decider(child, |s| s.settle_delegation(outcome)).unwrap();
+    }
+
+    #[test]
+    fn the_list_names_every_subagent_once_with_its_latest_outcome() {
+        let mut root = Session::new();
+        let mut imported = child_of(&root, "imported");
+        settle(&mut imported, "first");
+        apply_certain_decider(&mut root, |s| s.import_child_result(&imported));
+        let mut again = child_of(&root, "again");
+        settle(&mut again, "first");
+        apply_certain_decider(&mut root, |s| s.import_child_result(&again));
+        apply_decider(&mut again, |s| s.open_assignment()).unwrap();
+        let mut pending = child_of(&root, "pending");
+        settle(&mut pending, "done");
+        let running = child_of(&root, "running");
+        let known = |session: &Session, followed| ChildSession {
+            session: session.clone(),
+            followed,
+        };
+
+        let listed = list_subagents(
+            &root,
+            &[
+                // Imported, and read before the root took it: listed from the result.
+                known(&imported, true),
+                known(&again, true),
+                known(&pending, true),
+                known(&running, false),
+            ],
+        );
+
+        let ids: Vec<Uuid> = listed.iter().map(|l| l.session_id).collect();
+        assert_eq!(ids, [imported.id(), again.id(), pending.id(), running.id()]);
+        assert!(matches!(listed[0].state, ListedState::Ended { .. }));
+        assert_eq!(listed[1].assignment_number, 1);
+        // A running one, and one ended but not imported, still count their own usage.
+        for entry in &listed[1..] {
+            assert!(
+                matches!(entry.state, ListedState::Running { .. }),
+                "{entry:?}"
+            );
+        }
+    }
 }

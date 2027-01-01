@@ -4,6 +4,7 @@ use miso_core::todo::TodoItem;
 use miso_core::todo::TodoStatus;
 use miso_core::types::UserMessage;
 use miso_core::types::{apply_decider, apply_model};
+use miso_ui_store::test_support::{LiveFixture, child_with_outcome, drain_load};
 
 fn failure() -> Vec<PreparationFailure> {
     vec![PreparationFailure {
@@ -72,13 +73,22 @@ fn an_unmoved_prompt_does_nothing() {
 
 /// What moves from `previous` to `now`, as `observe_session` decides it.
 fn between(previous: Option<&Session>, now: &Session) -> Moved {
+    let none = Copies::default();
+    between_holding(previous.map(|root| (root, &none)), now, &none)
+}
+
+/// `between`, with the Subagents' copies held before and now.
+fn between_holding(previous: Option<(&Session, &Copies)>, now: &Session, copies: &Copies) -> Moved {
+    let seen = previous.map(|(root, held)| (root.clone(), held.clone()));
+    let children = copies_moved(seen.as_ref(), now, copies);
+    let previous = previous.map(|(root, _)| root);
     Moved {
         replaced: new_session(previous, now),
         checklist: checklist_collapses(previous, now),
-        agents: agents(previous, now),
-        prompts: agents(previous, now).delivery,
+        agents: agents(previous, now, children),
+        prompts: agents(previous, now, children).delivery,
         restorations: restorations(previous, now),
-        preparation: preparation(previous, now),
+        preparation: preparation(previous, now, children),
         error_inputs: turn_inputs(previous, now),
         hold_inputs: turn_inputs(previous, now),
     }
@@ -218,9 +228,15 @@ fn a_preparation_batch_moves_the_preparation_and_the_turn_inputs() {
 
 #[test]
 fn a_child_publish_moves_the_children_but_not_the_turn_inputs() {
-    let old = Session::default();
-    let new = moved(&old, |s| s.live_mut().put_child(Session::default()));
-    let moved = between(Some(&old), &new);
+    let root = Session::default();
+    let mut fixture = LiveFixture::new();
+    fixture.put_child(child_with_outcome(&root, "general", None));
+    let mut store = fixture.store();
+    drain_load(&mut store);
+    store.pin_root();
+
+    // The root is the same one: only the copies moved.
+    let moved = between_holding(Some((&root, &Copies::default())), &root, store.copies());
     assert!(moved.agents.children);
     assert!(moved.agents.delivery);
     assert!(moved.prompts);

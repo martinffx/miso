@@ -46,6 +46,15 @@ pub struct DelegatedMessageTurn {
     delivery: DelegatedMessageStatus,
 }
 
+/// The Subagent a Delegated Message names.
+#[derive(Debug, Clone)]
+pub struct Recipient {
+    id: Uuid,
+    name: String,
+    color: Option<AgentColor>,
+    label: String,
+}
+
 impl DelegatedMessageTurn {
     pub fn id(&self) -> TurnId {
         self.id
@@ -110,6 +119,41 @@ impl Session {
         })
     }
 
+    /// The Subagent `id` as a Delegated Message names it: from its Session `child`, when the root
+    /// has one, else from its latest Delegated Result. `None` when this Session knows of no such
+    /// Subagent.
+    pub fn recipient(&self, id: Uuid, child: Option<&Session>) -> Option<Recipient> {
+        child
+            .and_then(|child| self.own_recipient(child))
+            .or_else(|| {
+                let result = self
+                    .turns
+                    .iter()
+                    .rev()
+                    .filter_map(|turn| turn.as_delegated_result())
+                    .map(|result| result.attribution())
+                    .find(|result| result.child_session_id == id)?;
+                Some(Recipient {
+                    id,
+                    name: result.definition.clone(),
+                    color: result.color,
+                    label: result.label.clone(),
+                })
+            })
+    }
+
+    fn own_recipient(&self, child: &Session) -> Option<Recipient> {
+        let delegation = child
+            .delegation()
+            .filter(|delegation| delegation.delegating_session_id == self.id)?;
+        Some(Recipient {
+            id: child.id,
+            name: delegation.definition.clone(),
+            color: delegation.color,
+            label: delegation.label.clone(),
+        })
+    }
+
     /// Records `content`, sent to `child` under message ID `id`, as sending. Does nothing when a
     /// turn with `id` is held already (a retry), or when `child` is not a Subagent of this
     /// Session. The value is whether it was recorded.
@@ -119,22 +163,29 @@ impl Session {
         child: &Session,
         content: MessageContent,
     ) -> Decided<bool> {
-        let Some(delegation) = child
-            .delegation()
-            .filter(|delegation| delegation.delegating_session_id == self.id)
-        else {
-            return Decided::new(false, Vec::new());
-        };
+        match self.own_recipient(child) {
+            Some(to) => self.record_message_to(id, to, content),
+            None => Decided::new(false, Vec::new()),
+        }
+    }
+
+    /// `record_delegated_message` to a `recipient` of this Session.
+    pub fn record_message_to(
+        &self,
+        id: Uuid,
+        to: Recipient,
+        content: MessageContent,
+    ) -> Decided<bool> {
         if self.turns.iter().any(|turn| turn.id() == id) {
             return Decided::new(false, Vec::new());
         }
         let turn = DelegatedMessageTurn {
             id,
             sent_at: Utc::now(),
-            subagent: child.id,
-            name: delegation.definition.clone(),
-            color: delegation.color,
-            label: delegation.label.clone(),
+            subagent: to.id,
+            name: to.name,
+            color: to.color,
+            label: to.label,
             content,
             delivery: DelegatedMessageStatus::Sending,
         };

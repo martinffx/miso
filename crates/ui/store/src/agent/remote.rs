@@ -17,10 +17,10 @@
 //!
 //! A Snapshot lists the root's Subagents without their Sessions, and the store asks for the ones
 //! it needs (`subagents.rs`). A child's Session feed arrives as updates for another Session id and
-//! folds into a copy of its own (`children.rs`), listed in the root copy's live state, so the
-//! children slice, the Agent Rows and the Transcript read it.
+//! folds into a copy of its own (`children.rs`), held beside the root copy, which the children
+//! slice reads.
 
-use super::{AgentState, AgentStore};
+use super::{AgentState, AgentStore, Copies};
 use crate::turn::TurnSummary;
 use miso_client::Inbound;
 use miso_client::{
@@ -161,13 +161,14 @@ pub(super) struct Remote {
     root: Uuid,
     /// The children followed, each with the last log line folded into its copy.
     children: children::Followed,
+    /// The Session of each Subagent held.
+    copies: Copies,
     /// The Subagents the root lists, and where the ask for each one's Session has got to.
     subagents: Arc<Vec<Subagent>>,
     /// The Viewed Agent and the Subagent chosen in the Context tab, which a re-attach asks for.
     viewed: Option<Uuid>,
     chosen: Option<Uuid>,
-    /// The root as the Daemon's updates leave it, with the children's copies in its live state,
-    /// and the last log line folded into it.
+    /// The root as the Daemon's updates leave it, and the last log line folded into it.
     replica: Replica,
     /// What `pin_root` pins: `session` without the restorations the store is not entitled to.
     published: Session,
@@ -226,6 +227,7 @@ impl Remote {
             open,
             root,
             children: children::Followed::new(),
+            copies: Copies::default(),
             subagents: Arc::default(),
             viewed: None,
             chosen: None,
@@ -275,6 +277,11 @@ impl Remote {
     /// The root the frame pins.
     pub(super) fn published(&self) -> &Session {
         &self.published
+    }
+
+    /// The Subagents' Sessions the frame pins with the root.
+    pub(super) fn copies(&self) -> &Copies {
+        &self.copies
     }
 
     /// Sends `action` as a protocol request and keeps its reply sender until the answer comes.
@@ -702,14 +709,7 @@ impl Remote {
         if let Some(summary) = project_servers {
             session = session.apply_live(&LiveChange::ProjectServers(Some(summary)));
         }
-        let held: Vec<Session> = self
-            .session()
-            .live()
-            .children()
-            .iter()
-            .map(|(_, copy)| copy.clone())
-            .collect();
-        let wanted = self.list_subagents(&mut session, held, listed);
+        let wanted = self.list_subagents(listed);
         self.root = session.id();
         self.appeared.clear();
         self.replica = Replica::new(seq, with_stored_settings(session));

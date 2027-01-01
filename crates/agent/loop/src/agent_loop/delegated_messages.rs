@@ -15,7 +15,7 @@ use crate::subagents::{ChildEvent, SubagentHandle};
 use miso_core::protocol::{Action, Message, Outcome, RequestId, Sender};
 use miso_core::types::event::Rejection;
 use miso_core::types::{DelegatedMessageStatus, MessageContent, Session};
-use miso_session::{LiveSession, SuspendedRequest};
+use miso_session::{ChildSession, LiveSession, SuspendedRequest};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::task::JoinSet;
@@ -138,7 +138,11 @@ impl Sending {
                 Err(error) => return live.record_rejection(error),
             },
         };
-        let Some(child) = listed_child(live, child_id) else {
+        let child = live.feed_handle().children().session(child_id);
+        let Some(recipient) = live
+            .session()
+            .recipient(child_id, child.as_ref().map(|child| &child.session))
+        else {
             return live.record_rejection(Rejection::UnknownSession);
         };
         // A retry after a restart that lost the index: the record, not the Subagent, answers it.
@@ -154,12 +158,10 @@ impl Sending {
             };
         }
         if matches!(
-            child.runtime(),
-            miso_core::types::SessionRuntime::Acp { .. }
-        ) && matches!(
             message.from,
             Sender::UserShellCall | Sender::User { skill: Some(_) }
-        ) {
+        ) && runs_external(live, child_id, child.as_ref())
+        {
             return live.record_rejection(Rejection::DeliveryFailed(
                 "ACP Subagents accept plain text only. Shell commands and Miso Skills are unavailable.".into(),
             ));
@@ -167,7 +169,7 @@ impl Sending {
         // Put aside before anything is committed, so the record is written as it comes.
         let parked = live.suspend_request();
         if !live.change(|draft| {
-            draft.apply_certain_decider(|s| s.record_delegated_message(request_id, &child, content))
+            draft.apply_certain_decider(|s| s.record_message_to(request_id, recipient, content))
         }) {
             live.resume_request(parked);
             return live.record_rejection(Rejection::UnknownSession);
@@ -249,16 +251,11 @@ fn settling(id: RequestId, parked: SuspendedRequest) -> Parked {
     })
 }
 
-/// The Subagent the Session lists under `id`, as the root last saw it.
-pub(super) fn listed_child(live: &LiveSession, id: Uuid) -> Option<Session> {
-    live.session().live().child(id).cloned()
-}
-
 /// Records the stop the user sent a running Subagent under `id`, delivered: the Subagent answers
 /// the Client itself, so this never waits. A retry records nothing twice.
 // review-decision: the stop is recorded Delivered when the coordinator queues it to the
-// Subagent's loop, while the root's folded copy of the Subagent is what is checked for active
-// work; the Subagent's own, fresher Session can reject the Cancel as TurnMoved, so the note can
+// Subagent's loop, while the Subagent's feed is what is checked for active work; the
+// Subagent's own, fresher Session can reject the Cancel as TurnMoved, so the note can
 // say a stop was delivered that did not take effect. No state is corrupted and the window needs
 // replica lag. Reconsider if the Subagent's reply should carry that the stop took effect and be
 // the record's source.
@@ -274,7 +271,22 @@ pub(super) fn record_stop(live: &mut LiveSession, id: RequestId, child: &Session
     });
 }
 
-/// The Subagent a Cancel names the active work of, if the root's copy of it says so.
+/// Whether an external agent runs Subagent `id`. One whose result main holds has no feed, so
+/// its log says.
+fn runs_external(live: &LiveSession, id: Uuid, child: Option<&ChildSession>) -> bool {
+    match child {
+        Some(child) => !child.session.runtime().is_native(),
+        None => live
+            .store()
+            .read_child(live.session().id(), id)
+            .is_ok_and(|stored| !stored.session.runtime().is_native()),
+    }
+}
+
+/// The Subagent a Cancel names the active work of, if its own feed says so.
 pub(super) fn stopped_child(live: &LiveSession, id: Uuid, turn_id: Uuid) -> Option<Session> {
-    listed_child(live, id).filter(|child| names_active_work(child, turn_id))
+    let child = live.feed_handle().children().session(id);
+    child
+        .map(|child| child.session)
+        .filter(|child| names_active_work(child, turn_id))
 }

@@ -143,10 +143,7 @@ fn wrap(lines: &mut Vec<Line<'static>>, text: &str, style: Style, width: usize) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use miso_core::test_support::child_with_outcome;
-    use miso_core::types::{
-        CallCost, CallUsage, ContextFill, RunOutcome, Session, apply_certain_decider, apply_decider,
-    };
+    use miso_core::types::{CallCost, CallUsage, ContextFill};
 
     fn call(input: u64, cached: u64, output: u64, cost: CallCost) -> CallUsage {
         CallUsage {
@@ -234,37 +231,6 @@ mod tests {
             for value in ["800", "100", "320", "40%", "—"] {
                 assert_eq!(text.matches(value).count(), 2, "{text}");
             }
-        }
-    }
-
-    #[test]
-    fn usage_shows_only_the_current_assignments_delta_while_a_child_runs() {
-        let mut root = Session::new();
-        let mut child = child_with_outcome(&root, "general", None);
-        let model = "openai/a".parse().unwrap();
-        for (input, total) in [(100, 100), (50, 150)] {
-            apply_certain_decider(&mut child, |s| {
-                s.record_usage(&model, call(input, 0, 1, CallCost::Unknown))
-            });
-            root.live_mut().put_child(child.clone());
-            let running = rows(&root.usage_with_running_subagents(), 80);
-            assert!(running[1].starts_with(&format!("Input {total} ")));
-            assert!(
-                running
-                    .last()
-                    .unwrap()
-                    .starts_with(&format!("openai/a {total} "))
-            );
-            apply_decider(&mut child, |s| {
-                s.settle_delegation(RunOutcome::Completed {
-                    response: "done".into(),
-                })
-            })
-            .unwrap();
-            apply_certain_decider(&mut root, |s| s.import_child_result(&child));
-            root.live_mut().put_child(child.clone());
-            assert_eq!(rows(&root.usage_with_running_subagents(), 80), running);
-            apply_decider(&mut child, Session::open_assignment).unwrap();
         }
     }
 }

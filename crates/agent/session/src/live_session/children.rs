@@ -14,6 +14,29 @@ use std::collections::HashMap;
 use tokio::sync::watch;
 use uuid::Uuid;
 
+/// The Subagents recovery left on an open Assignment, for the root's loop to start again. It is
+/// not `Clone`, so whoever takes it owns the only copy.
+#[derive(Debug, Default)]
+#[must_use = "these Subagents still have to be started again"]
+pub struct OpenSubagents(pub(super) Vec<Session>);
+
+impl IntoIterator for OpenSubagents {
+    type Item = Session;
+    type IntoIter = std::vec::IntoIter<Session>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.into_iter()
+    }
+}
+
+/// What recovering a root's children leaves to be done.
+pub(super) struct ChildRecovery {
+    /// Per child recovered here, the events for that child's own log, which the caller writes
+    /// before the draft's import events.
+    pub(super) settlements: Vec<(Uuid, Vec<SessionEvent>)>,
+    pub(super) open: OpenSubagents,
+}
+
 impl LiveSession {
     /// Starts a child's Live Session and writes its `Created` log, waiting until it is on disk,
     /// before returning: the parent gets its receipt only after.
@@ -97,16 +120,15 @@ impl LiveSession {
 }
 
 /// Recovers each unsettled child of the root `draft`, leaving its Assignment open unless it cannot
-/// be continued, lists every child in the draft's live state, imports each settled result and
-/// settles each Delegated Message still sending. A root that may answer an imported result selects
-/// it for its next call. Returns, per child recovered here, the events for that child's own log,
-/// which the caller writes before the draft's import events.
+/// be continued, imports each settled result (a settled one whose result the root holds is not
+/// replayed) and settles each Delegated Message still sending. A root that may answer an imported result selects
+/// it for its next call.
 pub(super) fn recover_children_in(
     store: &SessionStore,
     draft: &mut SessionDraft,
-) -> Result<Vec<(Uuid, Vec<SessionEvent>)>, LiveSessionError> {
-    let mut records = store.children(draft.session().id())?;
-    let mut recoveries = Vec::new();
+) -> Result<ChildRecovery, LiveSessionError> {
+    let mut records = store.children_to_recover(draft.session())?;
+    let mut settlements = Vec::new();
     for record in &mut records {
         if record
             .session
@@ -126,14 +148,13 @@ pub(super) fn recover_children_in(
             }
             let (recovered, events, _) = child.into_parts();
             if !events.is_empty() {
-                recoveries.push((recovered.id(), events));
+                settlements.push((recovered.id(), events));
             }
             record.session = recovered;
         }
     }
     let mut answer = false;
     for record in &records {
-        draft.live_mut().put_child(record.session.clone());
         let imported = draft.apply_certain_decider(|s| s.import_child_result(&record.session));
         answer |= imported
             && record
@@ -153,7 +174,15 @@ pub(super) fn recover_children_in(
         draft.apply_certain_decider(Session::select_child_results);
     }
     settle_sending_messages(store, draft);
-    Ok(recoveries)
+    let open = records
+        .into_iter()
+        .map(|record| record.session)
+        .filter(|child| child.delegation().is_some_and(|run| !run.is_settled()))
+        .collect();
+    Ok(ChildRecovery {
+        settlements,
+        open: OpenSubagents(open),
+    })
 }
 
 /// Settles each Delegated Message of the root `draft` that a crash left sending: delivered if its

@@ -400,7 +400,7 @@ pub(super) async fn route_command(
     }
     // A Cancel addressed to a child is routed like any other action: the child's own Session
     // checks the turn id and replies on its effect. The coordinator keeps `stop` for its own
-    // drains only. One the root's copy says stops active work is recorded when the child
+    // drains only. One the child's feed says stops active work is recorded when the child
     // takes it.
     let stopped = match &action {
         Action::Cancel { turn_id } => stopped_child(live, session_id, *turn_id),
@@ -437,7 +437,7 @@ pub(super) async fn route_command(
     // request refused because the child finished is a typed `Rejected` reply, not an error: the
     // child's turn has simply moved on.
     if let Some(error) = error {
-        live.change(|draft| draft.live_mut().fail_child(session_id, error));
+        live.feed_handle().children().fail(session_id, error);
     }
     // A refused decision's reply makes the UI offer its call again.
     live.record_rejection(rejection);
@@ -548,7 +548,8 @@ pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Opti
 async fn stop_children(mut subagents: Option<&mut RootSubagents>, live: &mut LiveSession) {
     // A settled child can already have released its slot while its result
     // waits for the automatic prompt. Keep this stop across a daemon restart.
-    if (subagents.is_some() && live.session().has_work_to_stop())
+    if (subagents.is_some()
+        && (live.session().has_work_to_stop() || live.feed_handle().children().any_open()))
         || live.session().wakes_for_external_result()
     {
         // Shut first: a message waiting on main's log must not be handed over during the save.
@@ -580,17 +581,6 @@ fn child_outcome(child: &Session) -> Option<RunOutcome> {
         .and_then(|metadata| metadata.outcome().cloned())
 }
 
-/// Whether `child` is settled while the root lists the same child as still running.
-fn would_settle_listed(live: &LiveSession, child: &Session) -> bool {
-    let settled = |session: &Session| session.delegation().is_some_and(|run| run.is_settled());
-    settled(child)
-        && live
-            .session()
-            .live()
-            .child(child.id())
-            .is_some_and(|listed| !settled(listed))
-}
-
 /// Applies a child event to the root's Live Session; true when it brought in a result main should
 /// wake for.
 pub(super) fn forward_child_event(
@@ -599,8 +589,8 @@ pub(super) fn forward_child_event(
     rules: &LoopRules,
 ) -> bool {
     match event {
-        // Announced even when listed: recovery lists a continued Subagent before its Feed
-        // exists, and followers join on the announcement.
+        // Followers join on the announcement, which a Subagent recovery held before its Feed
+        // existed gets too.
         ChildEvent::Started {
             delegating_session_id,
             session,
@@ -613,28 +603,14 @@ pub(super) fn forward_child_event(
                         session_id: session.id(),
                         delegation,
                     });
-                    draft.live_mut().put_child(session);
                 });
-            }
-            false
-        }
-        // A child's latest Session replaces its entry in the root's live state, which is where
-        // the UI reads it. A child of a Session the root has left is dropped. A listed child
-        // stays unsettled until `Finished`, which puts the final child and imports its result in
-        // one change: settling the copy sooner would hide the unimported result from the loop's
-        // own idle check.
-        ChildEvent::Session {
-            delegating_session_id,
-            session,
-        } => {
-            if delegating_session_id == live.session().id() && !would_settle_listed(live, &session)
-            {
-                live.change(|draft| draft.live_mut().put_child(session));
             }
             false
         }
         // Main settles the user's message in `Sending::settled`, before this.
         ChildEvent::MessageSettled { .. } => false,
+        // Only wakes the loop, which then checks whether it may close.
+        ChildEvent::Released => false,
         // A child asking the root to store the rules its user-approved call offered, shell or
         // MCP. The root is the only session that stores rules, and the UI never sees the request.
         // A refused add is reported as an error; the child's call stays approved.
@@ -667,7 +643,6 @@ pub(super) fn forward_child_event(
                 Ok(child) => {
                     let ended = child_outcome(&child);
                     let imported = live.change(|draft| {
-                        draft.live_mut().put_child(child.clone());
                         let imported =
                             draft.apply_certain_decider(|s| s.import_child_result(&child));
                         if let Some(outcome) = ended {
@@ -679,6 +654,10 @@ pub(super) fn forward_child_event(
                         }
                         imported
                     });
+                    // After the commit, so that an attach always finds it in one of the two.
+                    if child_outcome(&child).is_some() {
+                        live.feed_handle().children().retire(&child);
+                    }
                     imported
                         && child
                             .delegation()
@@ -690,26 +669,21 @@ pub(super) fn forward_child_event(
                         error: error.to_string(),
                         incomplete_response: String::new(),
                     };
+                    let children = live.feed_handle().children();
+                    // A child the root never had has no delegation to announce, and one that
+                    // already failed keeps that outcome: followers see no end for either.
+                    let ends = children.session(child_session_id).is_some_and(|listed| {
+                        listed.followed
+                            || listed
+                                .session
+                                .delegation()
+                                .is_some_and(|run| !run.is_settled())
+                    });
+                    let failed = children.fail(child_session_id, error.clone());
                     live.change(|draft| {
-                        // A child the root never listed has no delegation to announce, and one
-                        // whose listed copy already settled keeps that outcome: followers see no
-                        // end for either.
-                        // review-decision: the child is looked up before fail_child changes the list — a second scan of a short list. Reconsider if the children list can grow large or another caller needs to know.
-                        let ends =
-                            draft
-                                .session()
-                                .live()
-                                .child(child_session_id)
-                                .is_some_and(|listed| {
-                                    listed.delegation().is_none_or(|run| !run.is_settled())
-                                });
-                        draft.live_mut().fail_child(child_session_id, error);
                         if ends {
-                            let context_breakdown = draft
-                                .session()
-                                .live()
-                                .child(child_session_id)
-                                .and_then(Session::assignment_breakdown);
+                            let context_breakdown =
+                                failed.as_ref().and_then(Session::assignment_breakdown);
                             draft.emit(LiveChange::ChildEnded {
                                 session_id: child_session_id,
                                 outcome,

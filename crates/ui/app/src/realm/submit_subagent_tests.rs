@@ -4,7 +4,6 @@
 
 use crate::realm::steps::observe;
 use miso_core::protocol::{Action, Outcome, Reply};
-use miso_core::types::Session;
 use miso_core::types::event::Rejection;
 use miso_ui_store::agent::SubmissionSource;
 use miso_ui_store::agent::awaiting;
@@ -21,7 +20,7 @@ struct Rig {
     ui: Shared<UiStore>,
     turn: Shared<SessionTurnMemo>,
     composer: Shared<ComposerStore>,
-    observed: Option<Session>,
+    observed: Option<super::steps::Seen>,
     sent: ActionReceiver,
 }
 

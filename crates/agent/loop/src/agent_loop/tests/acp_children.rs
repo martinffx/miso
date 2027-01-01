@@ -570,13 +570,14 @@ async fn an_external_child_refuses_local_commands_and_explicit_skills_while_runn
     .unwrap();
     let catalog =
         miso_core::skills::SkillCatalog::discover(None, r.dir.path(), None, &ToolLimits::default());
-    let running = Follower::attach(r.feeds.get(id).unwrap())
+    Follower::attach(r.feeds.get(id).unwrap())
         .session_until(|s| !s.live().external_permissions().is_empty())
         .await;
     let handle = r.owner.handle();
     for active in [true, false] {
-        let child = if active {
-            running.clone()
+        if active {
+            let feed = r.feeds.get(id).unwrap();
+            live.feed_handle().children().insert(id, feed);
         } else {
             r.approve(id).await;
             let ended = r.finished().await;
@@ -585,10 +586,13 @@ async fn an_external_child_refuses_local_commands_and_explicit_skills_while_runn
                 handle.stop(id).await.unwrap(),
                 StopStatus::Idle(_)
             ));
-            ended
-        };
+            // Main holds its result and no feed of it, so only its log says what runs it.
+            live.change(|d| {
+                d.apply_certain_decider(|s| s.import_child_result(&ended));
+            });
+            live.feed_handle().children().retire(&ended);
+        }
         let mut sending = Sending::default();
-        live.change(|d| d.live_mut().put_child(child));
         for input in [
             UserInput::Command("echo blocked"),
             UserInput::Text("/report"),

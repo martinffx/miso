@@ -4,7 +4,7 @@
 //! turns moved; the new-Session step clears it.
 
 use super::remote::{Fetch, Subagent};
-use super::{AgentState, AgentStore};
+use super::{AgentState, AgentStore, Copies};
 use miso_client::{ListedState, ListedSubagent};
 use miso_core::identity::Same;
 use miso_core::types::{AgentColor, RunOutcome, Session, SessionUsage, Turn};
@@ -157,23 +157,16 @@ impl std::ops::Deref for Children {
 }
 
 impl Children {
-    /// Reads the children the root lists: every Subagent of `listing`, then any other copy
-    /// nested in the root Session. A known child that is unchanged keeps its place, and one the
-    /// root no longer lists is dropped: nothing could update it.
-    fn sync(&mut self, listing: &Arc<Vec<Subagent>>, copies: &imbl::Vector<(Uuid, Session)>) {
+    /// Reads the children the root lists: every Subagent of `listing`, with its copy when one is
+    /// held. A known child that is unchanged keeps its place, and one the root no longer lists is
+    /// dropped: nothing could update it.
+    fn sync(&mut self, listing: &Arc<Vec<Subagent>>, copies: &Copies) {
         self.listing = Arc::clone(listing);
-        // Only a delegated session is a child's: one without delegation metadata, or listed
-        // under another id, is dropped here rather than trusted by every reader.
-        let mut copies_by_id: HashMap<Uuid, &Session> = copies
-            .iter()
-            .filter(|(owner, session)| session.delegation().is_some() && session.id() == *owner)
-            .map(|(owner, session)| (*owner, session))
-            .collect();
         let mut found: Vec<(Uuid, About, History)> = Vec::new();
         for entry in listing.iter() {
             let id = entry.listed.session_id;
             let listed = About::of_listed(&entry.listed);
-            let copy = copies_by_id.remove(&id);
+            let copy = copies.get(id);
             // A copy behind the listing has not yet had the lines of the next Assignment.
             let about = copy
                 .and_then(About::of_session)
@@ -186,13 +179,6 @@ impl Children {
                 (None, Fetch::Idle) => History::Listed,
             };
             found.push((id, about, history));
-        }
-        for (owner, _) in copies {
-            if let Some(session) = copies_by_id.remove(owner)
-                && let Some(about) = About::of_session(session)
-            {
-                found.push((*owner, about, History::Loaded(Box::new(session.clone()))));
-            }
         }
         let unlisted: Vec<Uuid> = self
             .data
@@ -302,12 +288,13 @@ impl AgentStore {
     pub fn observe_children(&mut self) {
         let AgentState {
             root,
+            copies,
             children,
             subagents,
             ..
         } = &mut self.state;
-        if let Some(root) = root {
-            children.sync(subagents, root.live().children());
+        if root.is_some() {
+            children.sync(subagents, copies);
         }
     }
 
@@ -330,18 +317,24 @@ impl AgentStore {
         self.remote.choose_subagent(id);
     }
 
-    /// The root's Session Usage plus what each running Subagent has spent: from its copy, or
-    /// from the listing until its Session loads.
+    /// The root's Session Usage plus what each running Subagent has spent in its open
+    /// Assignment: from its copy, or from the listing until its Session loads. A settled
+    /// Assignment is already in the root's total.
     pub fn usage_with_running_subagents(&self) -> SessionUsage {
         let Some(root) = &self.state.root else {
             return SessionUsage::default();
         };
-        let mut total = root.usage_with_running_subagents();
+        let mut total = root.usage().clone();
         for entry in self.state.subagents.iter() {
-            if let ListedState::Running { usage } = &entry.listed.state
-                && root.live().child(entry.listed.session_id).is_none()
-            {
-                total.absorb(usage.clone());
+            let running = match self.state.copies.get(entry.listed.session_id) {
+                Some(copy) => copy.open_assignment_usage(),
+                None => match &entry.listed.state {
+                    ListedState::Running { usage } => Some(usage.clone()),
+                    ListedState::Ended { .. } => None,
+                },
+            };
+            if let Some(usage) = running {
+                total.absorb(usage);
             }
         }
         total
@@ -370,6 +363,10 @@ mod tests {
         LiveFixture, child_with_outcome, deliver, publish_child, with_outcome,
     };
     use miso_core::protocol::AgentError;
+    use miso_core::provider::types::TokenCounts;
+    use miso_core::types::{
+        CallCost, CallUsage, ContextFill, apply_certain_decider, apply_decider,
+    };
 
     fn store() -> (AgentStore, LiveFixture) {
         let fixture = LiveFixture::new();
@@ -423,18 +420,13 @@ mod tests {
     }
 
     #[test]
-    fn a_session_without_delegation_or_listed_under_another_id_is_ignored() {
+    fn a_session_without_delegation_is_not_held() {
         let (mut store, mut fixture) = store();
         let not_a_child = miso_core::types::Session::new();
+
         assert!(!publish_child(&mut fixture, &mut store, not_a_child));
         assert!(!has_children(store.state()));
-
-        let mut children = Children::default();
-        let child = child_with_outcome(fixture.live.session(), "general", None);
-        let listed: imbl::Vector<_> = [(Uuid::new_v4(), child)].into_iter().collect();
-        children.sync(&Arc::default(), &listed);
-        children.sync(&Arc::default(), &imbl::Vector::new());
-        assert!(children.views.is_empty());
+        assert!(store.copies().iter().next().is_none());
     }
 
     #[test]
@@ -586,8 +578,20 @@ mod tests {
         child
     }
 
-    fn listing(sessions: &[&Session]) -> imbl::Vector<(Uuid, Session)> {
-        sessions.iter().map(|s| (s.id(), (*s).clone())).collect()
+    /// Reads into `children` a root that lists `sessions`, each with its copy.
+    fn sync(children: &mut Children, sessions: &[&Session]) {
+        let listing = sessions
+            .iter()
+            .map(|session| Subagent {
+                listed: ListedSubagent::of(session).expect("a Subagent"),
+                fetch: Fetch::Idle,
+            })
+            .collect();
+        let mut copies = Copies::default();
+        for session in sessions {
+            copies.put((*session).clone());
+        }
+        children.sync(&Arc::new(listing), &copies);
     }
 
     fn root_delivering(settled: &[&Session]) -> Session {
@@ -604,14 +608,14 @@ mod tests {
         let first = child_with_outcome(&parent, "general", completed());
         let second = reopened(&first);
         let mut children = Children::default();
-        children.sync(&Arc::default(), &listing(&[&first]));
+        sync(&mut children, &[&first]);
         children.record_delivered_results(&root_delivering(&[&first]));
         assert!(matches!(
             children.views[&first.id()].outcome(),
             Some(RunOutcome::Completed { .. })
         ));
 
-        children.sync(&Arc::default(), &listing(&[&second]));
+        sync(&mut children, &[&second]);
         children.record_delivered_results(&root_delivering(&[&first]));
 
         assert!(
@@ -633,10 +637,10 @@ mod tests {
         })
         .unwrap();
         let mut children = Children::default();
-        children.sync(&Arc::default(), &listing(&[&first]));
+        sync(&mut children, &[&first]);
         children.record_delivered_results(&root_delivering(&[&first]));
 
-        children.sync(&Arc::default(), &listing(&[&second]));
+        sync(&mut children, &[&second]);
         assert!(
             matches!(
                 children.views[&first.id()].outcome(),
@@ -666,9 +670,9 @@ mod tests {
         let [first, second, third] = ["first-agent", "second-agent", "third-agent"]
             .map(|name| child_with_outcome(&parent, name, None));
         let mut children = Children::default();
-        children.sync(&Arc::default(), &listing(&[&first, &second, &third]));
+        sync(&mut children, &[&first, &second, &third]);
 
-        children.sync(&Arc::default(), &listing(&[&third, &first]));
+        sync(&mut children, &[&third, &first]);
 
         let state = AgentState {
             children: children.clone(),
@@ -680,7 +684,7 @@ mod tests {
             .collect();
         assert_eq!(ids, [first.id(), third.id()]);
         let before = Arc::clone(&children.data);
-        children.sync(&Arc::default(), &listing(&[&third, &first]));
+        sync(&mut children, &[&third, &first]);
         assert!(Arc::ptr_eq(&before, &children.data));
     }
 
@@ -692,11 +696,11 @@ mod tests {
         let settled = with_outcome(&running, completed());
         miso_core::types::apply_certain_decider(&mut root, |s| s.import_child_result(&settled));
         let mut children = Children::default();
-        children.sync(&Arc::default(), &listing(&[&running]));
+        sync(&mut children, &[&running]);
         children.record_delivered_results(&root);
-        children.sync(&Arc::default(), &imbl::Vector::new());
+        sync(&mut children, &[]);
 
-        children.sync(&Arc::default(), &listing(&[&running]));
+        sync(&mut children, &[&running]);
         children.record_delivered_results(&root);
 
         assert!(matches!(
@@ -730,5 +734,48 @@ mod tests {
             session_label(store.state(), child.id()),
             Some("general label")
         );
+    }
+
+    #[test]
+    fn usage_shows_only_the_current_assignments_delta_while_a_child_runs() {
+        let (mut store, mut fixture) = store();
+        let mut root = fixture.live.session().clone();
+        let mut child = child_with_outcome(&root, "general", None);
+        let model = "openai/a".parse().unwrap();
+        for (input, total) in [(100, 100), (50, 150)] {
+            apply_certain_decider(&mut child, |s| {
+                s.record_usage(
+                    &model,
+                    CallUsage {
+                        tokens: TokenCounts {
+                            input,
+                            output: 1,
+                            ..TokenCounts::default()
+                        },
+                        cost: CallCost::Unknown,
+                        context: ContextFill {
+                            used: input,
+                            window: None,
+                        },
+                    },
+                )
+            });
+            publish_child(&mut fixture, &mut store, child.clone());
+            let running = store.usage_with_running_subagents();
+            assert_eq!(running.tokens.input, total);
+            assert_eq!(running.by_model[0].tokens.input, total);
+
+            apply_decider(&mut child, |s| {
+                s.settle_delegation(RunOutcome::Completed {
+                    response: "done".into(),
+                })
+            })
+            .unwrap();
+            apply_certain_decider(&mut root, |s| s.import_child_result(&child));
+            fixture.publish(&root);
+            publish_child(&mut fixture, &mut store, child.clone());
+            assert_eq!(store.usage_with_running_subagents(), running);
+            apply_decider(&mut child, Session::open_assignment).unwrap();
+        }
     }
 }

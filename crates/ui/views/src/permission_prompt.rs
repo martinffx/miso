@@ -175,7 +175,7 @@ impl PermissionPrompt {
             let profile = agent.root().and_then(|root| {
                 let owner = match pushed.0 {
                     Owner::Root(_) => root,
-                    Owner::Child(id) => root.live().child(id)?,
+                    Owner::Child(id) => agent.copies().get(id)?,
                 };
                 Some(owner.settings().model.provider())
             });

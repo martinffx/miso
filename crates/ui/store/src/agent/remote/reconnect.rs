@@ -6,7 +6,7 @@
 //! showing, and for the Model of a Session with no turns.
 
 use super::{ConnectionState, LastPrompt, Remote};
-use miso_client::{ClientCall, RequestParams, ShownSettings, Snapshot, goes_on_in};
+use miso_client::{ClientCall, ListedState, RequestParams, ShownSettings, Snapshot, goes_on_in};
 use miso_core::config::ModelId;
 use miso_core::protocol::RequestId;
 use miso_core::session_log::stored_model;
@@ -75,8 +75,9 @@ impl Remote {
     }
 
     pub(in crate::agent) fn restore_settings(&mut self, mut shown: ShownSettings) {
+        let open = self.has_open_subagent();
         let root = self.replica.session();
-        let (mode, model) = (shown.ask_mode(root), shown.ask_model(root));
+        let (mode, model) = (shown.ask_mode(root, open), shown.ask_model(root));
         for action in mode.into_iter().chain(model) {
             let session_id = self.root;
             let call = ClientCall::Request(RequestParams { session_id, action });
@@ -100,7 +101,8 @@ impl Remote {
         let mode = shown.mode.as_ref().map(|mode| mode.id.as_str());
         let mode = mode.filter(|mode| {
             let exists = modes.iter().any(|id| id == mode);
-            !exists || (self.shown.mode.is_none() && !goes_on_in(root, mode))
+            !exists
+                || (self.shown.mode.is_none() && !goes_on_in(root, mode, self.has_open_subagent()))
         });
         let model = model.filter(|model| {
             self.shown.model.is_none() && stored_model(root).is_some_and(|given| given != *model)
@@ -113,6 +115,13 @@ impl Remote {
         Some(format!(
             "the {what} is no longer '{was}': the message was not sent"
         ))
+    }
+
+    /// Whether the Daemon listed a Subagent whose Assignment is open.
+    fn has_open_subagent(&self) -> bool {
+        self.subagents
+            .iter()
+            .any(|entry| matches!(entry.listed.state, ListedState::Running { .. }))
     }
 
     pub(in crate::agent) fn shown_settings(&self) -> ShownSettings {

@@ -107,14 +107,15 @@ impl World {
         self.store.borrow().root().expect("pinned").clone()
     }
 
-    /// The children the root copy lists, in order: what a Snapshot replaces.
+    /// The children the store holds a copy of, in order: what a Snapshot replaces.
     fn held(&self) -> Vec<Uuid> {
-        self.root_copy()
-            .live()
-            .children()
-            .iter()
-            .map(|(id, _)| *id)
-            .collect()
+        let store = self.store.borrow();
+        store.copies().iter().map(Session::id).collect()
+    }
+
+    /// The copy the store holds of child `id`.
+    fn copy(&self, id: Uuid) -> Session {
+        self.store.borrow().copies().get(id).expect("held").clone()
     }
 
     /// The children the store's slice knows, in launch order.
@@ -186,6 +187,25 @@ fn streamed_text(session: &Session) -> String {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[test]
+fn an_update_to_one_subagent_does_not_change_the_root() {
+    let world = World::new();
+    let child = world.child("general");
+    world.start(&child);
+    let root = world.root_copy();
+    let slice = children_slice(world.store.borrow().state());
+
+    for update in streamed("combing the repository") {
+        world.receive(child.id(), update);
+    }
+
+    assert!(world.root_copy().same(&root));
+    assert!(!Arc::ptr_eq(
+        &slice,
+        &children_slice(world.store.borrow().state())
+    ));
 }
 
 #[test]
@@ -357,10 +377,9 @@ fn a_child_update_leaves_the_roots_own_state_as_it_was() {
     world.start(&child);
 
     let after = world.root_copy();
-    assert!(!before.same(&after), "the child is listed");
-    assert!(miso_core::identity::same_vec(before.todos(), after.todos()));
+    assert_eq!(world.held(), [child.id()]);
+    assert!(before.same(&after));
     assert_eq!(todo_texts(&after), ["root work"]);
-    assert!(miso_core::identity::same_vec(before.turns(), after.turns()));
 }
 
 #[test]

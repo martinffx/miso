@@ -357,9 +357,11 @@ fn a_subagent_a_reattach_loses_leaves_its_row_to_the_next() {
     assert!(harness.frame().contains("Alpha"));
 
     // A re-attach answers with a Snapshot that lists Beta alone.
-    let mut root = harness.sessions[&root_id].clone();
-    root.live_mut().put_child(harness.sessions[&ids[1]].clone());
-    harness.model.publisher.as_mut().unwrap().replace(&root);
+    let root = harness.sessions[&root_id].clone();
+    let beta = harness.sessions[&ids[1]].clone();
+    let publisher = harness.model.publisher.as_mut().unwrap();
+    publisher.replace(&root);
+    publisher.set_children([beta]);
     let listed = harness.frame();
 
     assert!(!listed.contains("Alpha"), "{listed}");

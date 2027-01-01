@@ -678,6 +678,40 @@ pub(super) async fn until_session(attached: &Attached, pred: impl Fn(&Session) -
     .expect("the root's Session reaches the state")
 }
 
+/// Whether the root follows or holds a Subagent whose Assignment is open.
+pub(super) fn child_running(root: &Attached) -> bool {
+    root.feed().children().sessions().iter().any(|child| {
+        child
+            .session
+            .delegation()
+            .is_some_and(|run| !run.is_settled())
+    })
+}
+
+/// The Subagents whose results the root's turns hold, in the order they were delivered.
+pub(super) fn delivered(session: &Session) -> Vec<Uuid> {
+    session
+        .turns()
+        .iter()
+        .filter_map(|turn| match &**turn {
+            miso_core::types::Turn::DelegatedResult(result) => {
+                Some(result.attribution().child_session_id)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The root's first Subagent, as its feed shows it while the root follows it, else as its log
+/// holds it.
+pub(super) fn first_subagent(root: &Attached, session: &Session) -> Option<Session> {
+    let followed = root.feed().children().sessions().into_iter().next();
+    followed.map(|child| child.session).or_else(|| {
+        let id = *delivered(session).first()?;
+        Some(root.store().read_child(session.id(), id).ok()?.session)
+    })
+}
+
 /// Waits until `pred` holds, polling.
 pub(super) async fn eventually(what: &str, pred: impl Fn() -> bool) {
     tokio::time::timeout(Duration::from_secs(10), async {

@@ -440,6 +440,7 @@ async fn auto_approval_turned_on_or_off_while_a_subagent_is_idle_applies_to_its_
         models: ModelCatalog::empty(),
         auto_approval: Some(root_auto.for_children()),
     };
+    let feeds = ChildFeeds::default();
     let (owner, mut events) = SubagentCoordinator::start_with(
         cfg,
         move |kind| {
@@ -450,7 +451,7 @@ async fn auto_approval_turned_on_or_off_while_a_subagent_is_idle_applies_to_its_
             };
             async move { Ok(Arc::new(ChannelProvider(tx))) }
         },
-        ChildFeeds::default(),
+        feeds.clone(),
     );
     let (hold, tools) = hold_registry();
     let context = LaunchContext {
@@ -511,16 +512,13 @@ async fn auto_approval_turned_on_or_off_while_a_subagent_is_idle_applies_to_its_
         Delivery::Started
     );
     send_shell_to(&mut calls, "i2").await;
-    loop {
-        if let ChildEvent::Session { session, .. } = within(events.recv()).await.unwrap()
-            && session
-                .awaiting_approvals()
-                .iter()
-                .any(|t| t.review() == Some(&GateReview::Manual))
-        {
-            break;
-        }
-    }
+    crate::subagents::child_shows(&feeds, id, |session| {
+        session
+            .awaiting_approvals()
+            .iter()
+            .any(|t| t.review() == Some(&GateReview::Manual))
+    })
+    .await;
     assert!(rev_calls.try_recv().is_err());
     handle.stop(id).await.unwrap();
     within(owner.shutdown()).await.unwrap();

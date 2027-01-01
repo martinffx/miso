@@ -5,6 +5,7 @@
 //! ending and the next call starting. The registry only confirms the decision, under its own
 //! lock.
 use crate::command::Command;
+use miso_session::LiveSession;
 use tokio::sync::{mpsc, watch};
 
 /// The registry's side of a close. It takes the roots lock; if this root's slot is still the live
@@ -55,10 +56,15 @@ impl RootClose {
     /// registry has marked the root Closing, so the loop must now end.
     pub(super) fn ready(
         &mut self,
+        live: &LiveSession,
         idle: bool,
         commands: &mpsc::UnboundedReceiver<Command>,
     ) -> bool {
-        *self.seats.borrow() == 0 && idle && commands.is_empty() && (self.handshake)()
+        *self.seats.borrow() == 0
+            && idle
+            && commands.is_empty()
+            && !live.feed_handle().children().any_executing()
+            && (self.handshake)()
     }
 
     /// Resolves when a Client takes or gives up a seat, so the loop checks again; never resolves

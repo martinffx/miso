@@ -9,7 +9,7 @@ struct AutoRig {
     agent: Shared<AgentStore>,
     ui: Shared<UiStore>,
     composer: Shared<ComposerStore>,
-    observed: Option<Session>,
+    observed: Option<Seen>,
     sent: ActionReceiver,
 }
 

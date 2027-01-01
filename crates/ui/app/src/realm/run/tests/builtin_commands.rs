@@ -15,7 +15,7 @@ fn pure_ui_builtins_open_their_picker_at_once_and_send_nothing() {
         model.update_published(|session| apply_model(session, "openai/gpt-5.5".parse().unwrap()));
         // `/agents` opens only when the root has a child to list.
         let child = viewport_child(&Session::default(), "Agent-A");
-        model.update_published(|session| session.live_mut().put_child(child));
+        model.publish_child(child);
         // The Status Bar already shows some of these markers (the model name), so
         // "nothing opened" is a status area unchanged from before the submission.
         let closed = rendered_picker(&mut model);

@@ -88,7 +88,7 @@ async fn drive<P>(
             && live.session().wakes_for_external_result();
         if close
             .as_mut()
-            .is_some_and(|c| c.ready(!wake && !live.session().is_executing(), commands))
+            .is_some_and(|c| c.ready(live, !wake && !live.session().is_executing(), commands))
         {
             return Ok(());
         }
@@ -309,7 +309,7 @@ pub(super) async fn prompt(
         let shutdown = if parked
             && close
                 .as_mut()
-                .is_some_and(|c| c.ready(!live.session().is_executing(), commands))
+                .is_some_and(|c| c.ready(live, !live.session().is_executing(), commands))
         {
             true
         } else {

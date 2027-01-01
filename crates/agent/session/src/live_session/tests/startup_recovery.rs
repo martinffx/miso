@@ -143,7 +143,7 @@ fn acp_restart_keeps_one_interruption_without_resubmitting_the_prompt() {
             let loaded = live.session();
             assert_eq!(loaded.turns().len(), 2);
             assert!(loaded.last_turn_interrupted());
-            assert!(!loaded.has_work_to_continue());
+            assert!(!loaded.has_work_to_continue(false));
             assert_eq!(user_status(loaded, id), Some(UserTurnStatus::Done));
         }
     }

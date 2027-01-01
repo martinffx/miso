@@ -19,10 +19,12 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 pub(crate) mod attach;
+pub(crate) mod child_feeds;
 mod children;
 mod requests;
 mod session_model;
 mod write_failure;
+pub use children::OpenSubagents;
 use children::{recover_children_in, write_child_settlements};
 use requests::{Known, OpenRequest, RequestIndex};
 pub use requests::{SharedReplies, SuspendedRequest};
@@ -96,6 +98,8 @@ pub struct LiveSession {
     open_request: Option<OpenRequest>,
     /// What followers of this Session are sent.
     feed: attach::Feed,
+    /// A resumed root's Subagents still to be started again, until its loop takes them.
+    open_subagents: OpenSubagents,
     /// Whether a test changed the Session without its log (`edit_for_test`), so the replay check
     /// on drop is expected to fail.
     #[cfg(any(test, feature = "test-support"))]
@@ -227,7 +231,7 @@ impl LiveSession {
             },
         };
         ensure_root(&record.session)?;
-        let children = store.children(record.id())?;
+        let children = store.children_to_recover(&record.session)?;
         let continues = record
             .session
             .would_continue(children.iter().map(|child| &child.session));
@@ -303,6 +307,7 @@ impl LiveSession {
             requests: Arc::default(),
             open_request: None,
             feed,
+            open_subagents: OpenSubagents::default(),
             #[cfg(any(test, feature = "test-support"))]
             edited_for_test: false,
         }
@@ -667,6 +672,12 @@ impl LiveSession {
         .map_err(join_error)?
     }
 
+    /// The Subagents recovery left on an open Assignment. The caller owns them from here, and a
+    /// later call is given none.
+    pub fn take_open_subagents(&mut self) -> OpenSubagents {
+        std::mem::take(&mut self.open_subagents)
+    }
+
     pub fn store(&self) -> &SessionStore {
         &self.store
     }
@@ -834,14 +845,19 @@ fn start_stored(store: SessionStore, session_id: Uuid) -> Result<LiveSession, Li
     }
     recover_startup_session(&mut draft);
     // Children first: each one's outcome is in its own log before the root imports it.
-    let settled = recover_children_in(&store, &mut draft)?;
-    write_child_settlements(&store, session_id, settled)?;
+    let children = recover_children_in(&store, &mut draft)?;
+    write_child_settlements(&store, session_id, children.settlements)?;
     let requests = log.take_requests();
     let mut live = LiveSession::with_log_and_failure(store, Some(log), session, write_failure);
     *lock(&live.requests) = requests
         .into_iter()
         .map(|(id, reply)| (id, Known::Settled(reply)))
         .collect();
+    // Listed from the start: the loop starts them only once its MCP servers have connected.
+    for child in &children.open.0 {
+        live.feed_handle().children().hold(child.clone());
+    }
+    live.open_subagents = children.open;
     live.commit(draft)?;
     Ok(live)
 }

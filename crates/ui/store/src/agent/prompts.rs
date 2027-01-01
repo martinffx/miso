@@ -150,12 +150,15 @@ impl AgentStore {
 
     /// Reads what waits from the pinned root and its children. Idempotent.
     pub fn observe_prompts(&mut self) {
-        let AgentState { root, prompts, .. } = &mut self.state;
+        let AgentState {
+            root,
+            copies,
+            prompts,
+            ..
+        } = &mut self.state;
         let waiting = root
             .as_ref()
-            .map(|root| {
-                waiting_sessions(root, root.live().children().iter().map(|(_, child)| child))
-            })
+            .map(|root| waiting_sessions(root, copies.iter()))
             .unwrap_or_default();
         prompts.queue.observe(waiting);
         let queue = &prompts.queue;

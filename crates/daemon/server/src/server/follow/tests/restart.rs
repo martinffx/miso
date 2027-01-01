@@ -45,7 +45,8 @@ async fn child_snapshot_only_uses_the_matching_settled_copy() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(&dir);
     let id = Uuid::new_v4();
-    let mut follow = Follow::new(id, ChildFeeds::default(), store.clone());
+    let children = ChildFeeds::default();
+    let mut follow = Follow::new(id, children.clone(), store.clone());
     let mut child = LiveSession::start_child(store.clone(), child_of(id)).unwrap();
     let child_id = child.session().id();
     report_as(&mut child, 53, "openai/previous");
@@ -79,11 +80,13 @@ async fn child_snapshot_only_uses_the_matching_settled_copy() {
 
     // The root snapshot saw the earlier call, but the child's feed has gone away.
     for copy in [&running, &previous] {
-        let snapshot = follow.subagent(child_id, Some(copy)).await.unwrap();
+        children.hold(copy.clone());
+        let snapshot = follow.subagent(child_id).await.unwrap();
         assert_eq!(snapshot.session.usage().last_call, copy.usage().last_call);
         assert!(snapshot.context_breakdown.is_none());
     }
-    let snapshot = follow.subagent(child_id, Some(&finished)).await.unwrap();
+    children.retire(&finished);
+    let snapshot = follow.subagent(child_id).await.unwrap();
     assert_eq!(
         snapshot.context_breakdown.as_ref(),
         finished.live().context_breakdown()
@@ -337,7 +340,8 @@ async fn a_child_finished_before_join_matches_its_snapshot_after_lag() {
     let store = store(&dir);
     let mut root = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let id = root.session().id();
-    let mut follow = Follow::new(id, ChildFeeds::default(), store.clone());
+    let children = ChildFeeds::default();
+    let mut follow = Follow::new(id, children.clone(), store.clone());
     follow.watch(root.attach(None).await.unwrap());
     let mut replicas = Replicas::new(Snapshot::of(0, root.session().clone(), vec![]));
     let mut child = LiveSession::start_child(store, child_of(id)).unwrap();
@@ -383,7 +387,8 @@ async fn a_child_finished_before_join_matches_its_snapshot_after_lag() {
         replicas.apply(id, Update::Lagged),
         Err(Gap::Lagged)
     ));
-    let snapshot = follow.subagent(child_id, Some(&finished)).await.unwrap();
+    children.retire(&finished);
+    let snapshot = follow.subagent(child_id).await.unwrap();
     assert_eq!(snapshot.context_breakdown, retained);
 }
 

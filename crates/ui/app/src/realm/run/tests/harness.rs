@@ -16,9 +16,8 @@ pub(super) struct UiHarness {
     pub(super) commands_rx: miso_ui_store::test_support::ActionReceiver,
     // The most recently applied root session id, so `approval()` can decide
     // whether a batch is the root's own (matching `route_command` in
-    // `agent_loop/root_subagents.rs`) or a child's (nested in the root's live state)
-    // without the caller having
-    // to repeat it on every call.
+    // `agent_loop/root_subagents.rs`) or a child's (listed by the root) without the caller
+    // having to repeat it on every call.
     pub(super) root: Option<uuid::Uuid>,
     /// The latest snapshot sent for each session, and the snapshot as it was before waiting
     /// calls were added to it.
@@ -175,7 +174,7 @@ impl UiHarness {
         self.key(tuirealm::event::Key::Enter);
     }
 
-    /// A child session as the root lists it in its published live state.
+    /// A child session as the root lists it.
     pub(super) fn child(&mut self, _root: uuid::Uuid, session: Session) -> uuid::Uuid {
         let id = session.id();
         self.sessions.insert(id, session.clone());
@@ -193,7 +192,7 @@ impl UiHarness {
 
     /// Re-sends the snapshot of session `id` with a completed response whose `items` wait for
     /// approval, the way the owning loop would. The root is published, a child's Session is
-    /// listed in the root's live state.
+    /// listed by the root.
     pub(super) fn waiting(&mut self, id: uuid::Uuid, items: Vec<Item>) {
         let base = self
             .bases

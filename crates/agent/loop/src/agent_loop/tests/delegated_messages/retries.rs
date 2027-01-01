@@ -141,3 +141,25 @@ async fn a_retry_after_a_crash_before_the_settle_is_answered_from_the_settled_re
     );
     rig.finish().await;
 }
+
+/// The restarted root holds no Session of a Subagent whose result it has, so it names the
+/// Subagent by that result.
+#[tokio::test]
+async fn a_message_after_a_restart_reaches_a_subagent_the_root_only_has_a_result_of() {
+    let (mut rig, child) = reopened_with_idle_child(Setup {
+        child_answers: true,
+        ..Setup::default()
+    })
+    .await;
+
+    let (id, answer) = rig.text(child, "again");
+
+    let answer = reply(answer).await;
+    assert!(is_accepted(&answer), "{answer:?}");
+    let recorded = rig.recorded();
+    assert_eq!(recorded_ids(&recorded), [id]);
+    assert_eq!(recorded[0].subagent(), child);
+    assert_eq!(recorded[0].name(), "general");
+    let stopped = rig.finish().await;
+    assert!(user_texts(&stopped.child(child)).contains(&"again".to_owned()));
+}

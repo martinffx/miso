@@ -3,8 +3,8 @@
 //! still found and read as a record; opening it for writing imports it (`SessionLog::open_writer`).
 
 use super::log::{
-    ListingProbe, LogError, LogLine, RequestId, Seq, latest_origin, probe_log, read_log, replay,
-    request_replies,
+    LastAssignment, ListingProbe, LogError, LogLine, RequestId, Seq, last_assignment,
+    latest_origin, probe_log, read_log, replay, request_replies,
 };
 use super::{
     FormatProbe, RawV5Record, SessionFormat, SessionStore, SessionStoreError, StoredSession,
@@ -15,7 +15,7 @@ use miso_core::project::SessionOrigin;
 use miso_core::protocol::Reply;
 use miso_core::session_log::ListedSession;
 use miso_core::types::event::{ApplyError, SessionEvent};
-use miso_core::types::{SessionKind, Turn};
+use miso_core::types::{Session, SessionKind, Turn};
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -520,17 +520,51 @@ impl SessionStore {
         }
     }
 
+    /// The Subagents of `root` that opening it has to replay, in full: one whose last Assignment
+    /// is open, and one whose last result `root` does not hold. Each log is scanned first, and
+    /// a settled Subagent whose result is held is not replayed. A log the scan cannot read is
+    /// replayed, as a v4/v5 record not imported yet is.
+    pub fn children_to_recover(
+        &self,
+        root: &Session,
+    ) -> Result<Vec<StoredSession>, SessionStoreError> {
+        let mut files = self.child_files(root.id())?;
+        files.retain(|(id, path)| {
+            let last = repair_private_file(path)
+                .ok()
+                .and_then(|()| last_assignment(path, *id));
+            last.is_none_or(
+                |LastAssignment {
+                     delegating_session_id,
+                     number,
+                     open,
+                 }| {
+                    delegating_session_id == root.id() && (open || !root.holds_result(*id, number))
+                },
+            )
+        });
+        Ok(self.replay_children(root.id(), files))
+    }
+
     /// Child Sessions of one root, replayed in full. An unreadable log is skipped with a warning
     /// so one corrupt child cannot block resuming or continuing any root.
     pub fn children(
         &self,
         delegating_session_id: Uuid,
     ) -> Result<Vec<StoredSession>, SessionStoreError> {
+        let files = self.child_files(delegating_session_id)?;
+        Ok(self.replay_children(delegating_session_id, files))
+    }
+
+    /// Each Subagent of one root by id, with the path of its log, which may not be there yet.
+    fn child_files(
+        &self,
+        delegating_session_id: Uuid,
+    ) -> Result<Vec<(Uuid, PathBuf)>, SessionStoreError> {
         let dir = self
             .project_dir()
             .join(delegating_session_id.to_string())
             .join("children");
-        let mut children = Vec::new();
         let mut files = session_files(&dir, "jsonl", &refuse)?;
         for (id, json) in unimported_records(&dir, &refuse)? {
             // A torn log is in both lists; `read_at` falls back to the record for it.
@@ -538,6 +572,15 @@ impl SessionStore {
                 files.push((id, json.with_extension("jsonl")));
             }
         }
+        Ok(files)
+    }
+
+    fn replay_children(
+        &self,
+        delegating_session_id: Uuid,
+        files: Vec<(Uuid, PathBuf)>,
+    ) -> Vec<StoredSession> {
+        let mut children = Vec::new();
         for (id, path) in files {
             match self.read_at(&path, id) {
                 Ok((_, record))
@@ -555,6 +598,6 @@ impl SessionStore {
                 ),
             }
         }
-        Ok(children)
+        children
     }
 }
