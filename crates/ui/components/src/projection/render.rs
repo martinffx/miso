@@ -573,7 +573,5 @@ fn badge_style(tone: BadgeTone, theme: &UiTheme) -> Style {
         BadgeTone::Warn => theme.badge_warn,
         BadgeTone::Bad => theme.badge_bad,
         BadgeTone::Info => theme.badge_info,
-        #[cfg(test)]
-        BadgeTone::Edit => theme.badge_edit,
     }
 }

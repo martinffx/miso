@@ -57,7 +57,6 @@ fn repair_private_file_leaves_compliant_mode_metadata_unchanged() {
     );
 }
 
-#[cfg(not(unix))]
 #[test]
 fn latest_returns_none_when_project_directory_is_missing() {
     let dir = tempfile::tempdir().unwrap();
@@ -143,15 +142,6 @@ fn latest_rejects_symlinked_session_files_without_repairing_the_target() {
         fs::metadata(target).unwrap().permissions().mode() & 0o777,
         0o644
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn latest_returns_none_when_project_directory_is_missing_on_unix() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = SessionStore::for_test(dir.path().join("root"), project());
-
-    assert_eq!(store.latest().unwrap(), None);
 }
 
 /// A log seeded in another store and made world-readable, with a symlink to it where `store`
