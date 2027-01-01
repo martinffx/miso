@@ -27,7 +27,7 @@ impl Published {
     pub(super) fn new() -> Self {
         let home = Home::new();
         let path = home.scratch().join("miso");
-        copy(&home, &path);
+        super::install(&home, &path);
         let release = home.scratch().join("release");
         std::fs::create_dir(&release).expect("create a directory");
         write_script(
@@ -210,31 +210,67 @@ fn the_daemon_waits_for_a_shell_command_to_end_and_then_moves_to_the_new_build()
     assert_eq!(log.matches(&listening).count(), 2, "{log}");
 }
 
+/// The scripted `claude`, which begins its first answer and never ends it. A provider that says
+/// nothing would not do: until it answers, the prompt is still being accepted.
 #[test]
 fn a_cut_off_turn_continues_on_the_new_build() {
     let published = Published::new();
     let _stop = StopDaemon(&published.home);
-    let (_daemon, mut watcher) = published.start();
+    let scripts = published.home.scratch();
+    let begun = [
+        json!({ "type": "message_start", "message": { "usage": {} } }),
+        json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text" } }),
+        json!({ "type": "content_block_delta", "index": 0,
+            "delta": { "type": "text_delta", "text": "partial" } }),
+    ]
+    .map(|event| json!({ "type": "stream_event", "event": event }).to_string() + "\n");
+    std::fs::write(scripts.join("reply-1"), begun.concat()).expect("queue a reply");
+    let fake = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/crates/provider/claude/src/claude_agent/fake_claude/bin"
+    );
+    let path = format!("{fake}:/usr/bin:/bin");
+    let mut command = published.command();
+    // The login shell of the restarted Daemon must not find a real `claude`: failing, it leaves
+    // the work until the Session is opened, with the environment given here.
+    command
+        .env("MISO_MODEL", "claude-agent/haiku")
+        .env("SHELL", "/usr/bin/false");
+    let open = |client: &mut Conn, start: Value| {
+        let env = json!({ "HOME": scripts, "SHELL": "/bin/sh", "PATH": path, "FAKE_DIR": scripts });
+        let cwd = &published.home.workspace;
+        client
+            .call("open", json!({ "start": start, "cwd": cwd, "env": env }))
+            .expect("open")
+    };
+    let _daemon = published.home.spawn(command);
+    let mut watcher = published.home.client();
+    let idle = watcher.open_new(&published.home);
+    watcher.attach(idle);
+
     let mut client = published.home.client();
-    let id = client.open_new(&published.home);
-    client.attach(id);
+    let opened = open(&mut client, json!("New"));
+    let id = harness::session_id(&opened["Opened"]["session_id"]);
     client.submit(id, "update marker");
-    published.home.proxy.wait_for_connections(1);
+    harness::eventually("the answer begins", || {
+        let turns = client.attach(id)["session"]["turns"].to_string();
+        turns.contains("partial").then_some(())
+    });
     client.wait_until_stored(id);
 
     published.install(&mut watcher);
 
     assert!(client.closed_within(WAIT), "{}", published.log());
-    // With no Client: the new build takes the turn up itself.
-    published.home.proxy.wait_for_connections(2);
     let (mut client, version) = published.reconnect();
     assert_eq!(version, "0.3.0");
-    client
-        .open_resume(&published.home, id)
-        .expect("the same Session");
+    open(&mut client, json!({ "Resume": { "id": id } }));
+    harness::eventually("claude is asked again", || {
+        scripts.join("claimed-turn-2").exists().then_some(())
+    });
     let snapshot = client.attach(id);
     let turns = snapshot["session"]["turns"].as_array().expect("turns");
-    assert_eq!(turns.len(), 1, "{turns:?}");
+    let prompts = turns.iter().filter(|turn| turn.get("User").is_some());
+    assert_eq!(prompts.count(), 1, "{turns:?}");
 }
 
 #[test]
