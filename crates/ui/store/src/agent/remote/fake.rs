@@ -1,6 +1,6 @@
 //! A fake Daemon connection: a queue of what "arrives" and a record of what was sent.
 
-use super::DaemonConnection;
+use super::{DaemonConnection, Unwritten};
 use miso_client::Inbound;
 use miso_client::{
     ChildSnapshot, ClientCall, ClientMessage, OpenParams, RpcError, ServerError, ServerMessage,
@@ -24,6 +24,15 @@ struct Wire {
     subagents: std::collections::HashMap<Uuid, ChildSnapshot>,
     /// Whether `subagent` calls are left unanswered.
     withholding: bool,
+    /// What the next wakes answer, and the opens they were asked for.
+    waking: VecDeque<Result<Snapshot, String>>,
+    woken: Vec<OpenParams>,
+    /// Every write is refused locally, as one over the line limit is.
+    refusing: bool,
+    /// How many more writes go out before every one is refused locally.
+    refuse_after: Option<usize>,
+    /// How many more writes go out before the connection drops.
+    drop_after: Option<usize>,
 }
 
 /// A handle the test keeps while the store owns a clone.
@@ -82,13 +91,68 @@ impl FakeConnection {
     pub fn withholding_subagents(&self) {
         self.wire().withholding = true;
     }
+
+    /// Makes the next wake answer `answer`.
+    pub fn wakes_with(&self, answer: Result<Snapshot, String>) {
+        self.wire().waking.push_back(answer);
+    }
+
+    /// The opens each wake was asked for, oldest first.
+    pub fn woken(&self) -> Vec<OpenParams> {
+        self.wire().woken.clone()
+    }
+
+    /// Every write is refused locally, as one over the line limit is: the socket stays up, so
+    /// neither a drop nor a reconnect settles what was refused.
+    pub fn refuses_writes(&self) {
+        self.wire().refusing = true;
+    }
+
+    /// The next `writes` go out, and every one after them is refused locally. Lets a test let the
+    /// request a wake opens respond and then refuse the one that matters.
+    pub fn refuses_writes_after(&self, writes: usize) {
+        self.wire().refuse_after = Some(writes);
+    }
+
+    /// The next `writes` go out, and then the connection has dropped.
+    pub fn drops_writes_after(&self, writes: usize) {
+        self.wire().drop_after = Some(writes);
+    }
+
+    /// Writes go out again after a refusal.
+    pub fn allows_writes(&self) {
+        self.wire().refuse_after = None;
+        self.wire().refusing = false;
+    }
 }
 
 impl DaemonConnection for FakeConnection {
-    fn send(&self, message: &ClientMessage) -> io::Result<()> {
+    fn send(&self, message: &ClientMessage) -> Result<(), Unwritten> {
         let mut wire = self.wire();
+        match wire.drop_after.as_mut() {
+            Some(0) => {
+                wire.drop_after = None;
+                wire.stopped = true;
+            }
+            Some(remaining) => *remaining -= 1,
+            None => {}
+        }
         if wire.stopped {
-            return Err(io::ErrorKind::NotConnected.into());
+            return Err(Unwritten::Dropped);
+        }
+        if wire.refusing {
+            return Err(Unwritten::Refused(
+                "the message is over the line limit".into(),
+            ));
+        }
+        match wire.refuse_after.as_mut() {
+            Some(remaining) if *remaining == 0 => {
+                return Err(Unwritten::Refused(
+                    "the message is over the line limit".into(),
+                ));
+            }
+            Some(remaining) => *remaining -= 1,
+            None => {}
         }
         wire.sent.push(message.clone());
         // A `subagent` call is answered at once, from what this fake Daemon holds.
@@ -124,6 +188,20 @@ impl DaemonConnection for FakeConnection {
                 answer.map_err(io::Error::other)
             }
             None => Err(io::ErrorKind::NotConnected.into()),
+        }
+    }
+
+    fn wake(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
+        let mut wire = self.wire();
+        wire.woken.push(open.clone());
+        match wire.waking.pop_front() {
+            Some(answer) => {
+                wire.stopped = false;
+                answer
+                    .map(|snapshot| (snapshot, None))
+                    .map_err(io::Error::other)
+            }
+            None => Err(io::Error::other("the daemon would not start")),
         }
     }
 }

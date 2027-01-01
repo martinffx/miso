@@ -149,8 +149,24 @@ fn the_banner_explains_an_untrustable_root_only_while_a_sandbox_is_active() {
     }
 }
 
+/// As `publish_trust`, without letting the UI observe it yet.
+fn publish_trust_unsynced(harness: &mut UiHarness, trust: DirectoryTrust) {
+    let config = trusted_config(trust);
+    harness
+        .model
+        .update_published_unsynced(|root| root.live_mut().set_config(config));
+}
+
 /// The root Session as the Agent publishes it once the save finished: its config holds `projects`.
 fn publish_trust(harness: &mut UiHarness, trust: DirectoryTrust) {
+    let config = trusted_config(trust);
+    harness
+        .model
+        .update_published(|root| root.live_mut().set_config(config));
+}
+
+/// A config whose `projects` holds `trust` for `ROOT`.
+fn trusted_config(trust: DirectoryTrust) -> Arc<ConfigState> {
     let mut config = ConfigState::for_test_on(
         miso_core::config::Config::on_openai().model,
         Default::default(),
@@ -161,10 +177,7 @@ fn publish_trust(harness: &mut UiHarness, trust: DirectoryTrust) {
         .projects
         .insert(TrustKey::new(Path::new(ROOT)).unwrap(), trust);
     config.saved = Arc::new(saved);
-    let config = Arc::new(config);
-    harness
-        .model
-        .update_published(|root| root.live_mut().set_config(config));
+    Arc::new(config)
 }
 
 #[test]
@@ -406,4 +419,39 @@ fn a_second_enter_meant_for_an_approval_does_not_answer_the_prompt_behind_it() {
         ),
         "{sent:?}"
     );
+}
+
+/// The fresh Session the Trust answer starts is a frame effect, not a submission the user made: a
+/// Daemon the user stopped takes none of it, and is never woken for it. The save's config update
+/// and the stop notice can reach one drain together.
+#[test]
+fn a_trust_answer_never_wakes_a_stopped_daemon() {
+    let mut harness = harness(seatbelt());
+    harness.frame();
+    assert_eq!(harness.focus(), Some(Id::Trust));
+    harness.key(tuirealm::event::Key::Enter);
+    let sent = harness.commands();
+    assert!(
+        matches!(sent.as_slice(), [Action::SetSetting(..)]),
+        "{sent:?}"
+    );
+    // The save's config and the stop notice reach one drain: the prompt's root shows the answer,
+    // and the store is stopped.
+    let wire = harness.model.publisher.as_ref().unwrap().wire.clone();
+    publish_trust_unsynced(&mut harness, DirectoryTrust::Trusted);
+    wire.arrive(miso_client::Inbound::Message(
+        miso_client::ServerMessage::DaemonStopped,
+    ));
+    harness.model.observe_sent();
+    assert!(harness.model.agent.borrow().is_stopped());
+    harness.frame();
+
+    // The prompt is closed by the save; the effect's /clear never goes out and wakes no Daemon.
+    assert!(harness.model.agent.borrow().is_stopped());
+    assert!(harness.commands().is_empty(), "no /clear while stopped");
+    assert!(
+        wire.woken().is_empty(),
+        "a frame effect never wakes a Daemon"
+    );
+    assert!(wire.reopened().is_empty(), "and it never reconnects");
 }

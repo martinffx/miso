@@ -44,8 +44,11 @@ miso                   # start a new session in the current project
 miso --quiet           # summarise thoughts and tool calls
 miso --verbose         # show tool inputs and outputs
 miso --continue        # reopen the latest session of this workspace root
+miso sessions          # list this directory's sessions, newest first (--all: every project)
+miso --resume          # pick one of them from a list
 miso --resume <uuid>   # reopen one exact session, from any worktree of the project (miso prints the command on exit)
 miso --yolo            # shell and MCP calls skip prompts (also works with --continue / --resume)
+miso status            # is the background daemon running? (also: miso start, stop, restart)
 miso --version
 ```
 

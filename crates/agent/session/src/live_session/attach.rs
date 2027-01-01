@@ -151,6 +151,15 @@ impl FeedHandle {
         self.children.clone()
     }
 
+    /// Whether this feed's Session, or a Subagent it lists, has work that loading it would
+    /// continue (`Session::has_work_to_wake`): a turn or message that is executing, its own or a
+    /// Subagent's. A Session that only waits for an approval or an answer has none. It reads the
+    /// Session as of the last written line, under the feed's lock, and sends no command.
+    pub fn has_work_to_wake(&self) -> bool {
+        let session = lock(&self.state).session.clone();
+        session.has_work_to_wake(session.live().children().iter().map(|(_, child)| child))
+    }
+
     /// Subscribes first, then starts the client: a snapshot when `since` is `None` or beyond the
     /// last written seq (a client of an older log), else the lines after `since`, read off the
     /// runtime's threads. Lines the receiver also carries are dropped by `Attachment::recv`.

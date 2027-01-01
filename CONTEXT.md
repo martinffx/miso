@@ -20,6 +20,10 @@ _Avoid_: Bot, model, LLM when referring to the whole workflow; UI, product.
 The single long-running Miso process that hosts the Agent and every Live Session, shared by all Clients. Every stop of the Daemon is treated as a crash. A `miso -p` run with no Daemon hosts its own Live Session, which no other Client can reach.
 _Avoid_: Server process, backend, service.
 
+**Deliberate Stop**:
+The stop of the Daemon the user asked for, as against a stop that replaces the Daemon, a signal, or a crash. Every Client is told the Daemon is going, and so it becomes a Stopped Daemon rather than reconnecting. It is still a crash stop: work in flight is cut off, not drained, and continues on the next open. A stop the user did not ask for says nothing, because a Client left open would otherwise start the Daemon again and carry on the work just stopped.
+_Avoid_: Graceful shutdown, drain, restart, quit.
+
 **Build Id**:
 The identifier of one build of Miso (its version and commit), which a Client and the Daemon exchange with their minimum supported versions. A Client and a Daemon serve each other unless one is older than the other's minimum supported version.
 _Avoid_: Version, release.
@@ -31,10 +35,6 @@ _Avoid_: State directory, temp directory.
 **Instance Lock**:
 The exclusive hold that makes one Daemon the only one for a Runtime Directory. It is held for as long as that Daemon runs and is free once it has stopped.
 _Avoid_: Pid file, daemon lock.
-
-**Idle Grace**:
-How long the Daemon stays up with no Client connected and no root executing before it exits. It does not begin before the Daemon has taken up the cut-off work it found when it started.
-_Avoid_: Idle timeout, keep-alive.
 
 **Host**:
 The process-wide state shared by every root Session a process runs: config, auth, Providers and Modes.
@@ -145,7 +145,7 @@ The model identifier selected for a Provider call, such as `openai/gpt-5.5`.
 _Avoid_: Provider, agent.
 
 **Mode**:
-The runtime selection that chooses which Mode Prompt Miso uses as System Context for future provider calls, such as `code`, `plan`, or `review`. Work a restart cut off continues in the Mode it ran in.
+The runtime selection that chooses main's Mode Prompt, such as `code`, `plan`, or `review`. Subagents inherit the Mode's restrictions. Work a restart cut off continues in the Mode it ran in.
 _Avoid_: Session mode, Provider Profile, Model.
 
 **Mode Prompt**:
@@ -179,7 +179,7 @@ _Avoid_: Palette when referring to the user-facing setting.
 ## Session Language
 
 **System Context**:
-Stable model-facing instructions and contextual guidance, composed from the active Mode Prompt plus loaded Instruction Files, that are separate from Session history.
+Stable instructions for the model, separate from Session history. Main uses the active Mode Prompt. A Subagent uses shared guidance, then its optional role instructions, then the planning-only restriction in Plan Mode. Both append loaded Instruction Files.
 _Avoid_: Session turn, transcript.
 
 **Continue**:

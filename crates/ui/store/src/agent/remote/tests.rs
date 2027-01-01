@@ -21,13 +21,13 @@ use std::sync::Arc;
 
 /// A store over a fake Daemon connection, attached to `root`.
 pub(super) struct Rig {
-    store: AgentStore,
-    wire: FakeConnection,
-    root: Uuid,
+    pub(super) store: AgentStore,
+    pub(super) wire: FakeConnection,
+    pub(super) root: Uuid,
 }
 
 impl Rig {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::over(snapshot(Session::default()))
     }
 
@@ -39,14 +39,14 @@ impl Rig {
     }
 
     /// The next reconnect succeeds with an empty Snapshot of the root.
-    fn reconnects(&self) {
+    pub(super) fn reconnects(&self) {
         let mut session = Session::default();
         session.set_id_for_test(self.root);
         self.wire.reconnects_with(Ok(snapshot(session)));
     }
 
     /// Delivers `inbound` and runs the frame's drain and pin.
-    fn receive(&mut self, inbound: Inbound) {
+    pub(super) fn receive(&mut self, inbound: Inbound) {
         self.wire.arrive(inbound);
         self.store.drain_inbound();
         self.store.pin_root();
@@ -65,7 +65,7 @@ impl Rig {
     }
 
     /// The calls the store sent, oldest first.
-    fn calls(&self) -> Vec<ClientMessage> {
+    pub(super) fn calls(&self) -> Vec<ClientMessage> {
         self.wire.sent()
     }
 
@@ -165,6 +165,11 @@ fn with_a_turn(mut session: Session) -> Session {
 fn over_the_wire(session: &Session) -> Session {
     let raw: RawSession = serde_json::from_value(serde_json::to_value(session).unwrap()).unwrap();
     Session::try_from(raw).unwrap()
+}
+
+/// The Saved Defaults a config load starts from, with the built-in defaults.
+pub(super) fn saved_defaults() -> SavedDefaults {
+    (*saved("openai/gpt-5.5", None).saved).clone()
 }
 
 fn saved(model: &str, effort: Option<Effort>) -> Arc<ConfigState> {
@@ -965,3 +970,5 @@ mod git;
 mod on_demand;
 mod reload;
 mod restorations;
+mod stop;
+mod stop_subagents;

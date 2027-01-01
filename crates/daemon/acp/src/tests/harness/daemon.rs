@@ -456,6 +456,14 @@ impl Conn {
         self.reply(call.id, Reply::Rejected { reason });
     }
 
+    /// Reads the next call, which must be the thread's `/config` read, and leaves it unanswered:
+    /// the Daemon stopped as it was asked. Returns the request id nothing answers.
+    pub(crate) fn unanswered_config_read(&mut self) -> RequestId {
+        let call = self.next_raw();
+        assert!(is_config_read(&call), "the Client reads the providers");
+        call.id
+    }
+
     /// How many `/config` reads were answered while the test read other calls.
     pub(crate) fn config_reads(&self) -> usize {
         self.config_reads.load(Ordering::SeqCst)
@@ -715,6 +723,12 @@ impl Conn {
     /// Ends the connection from the Daemon's side.
     pub(crate) fn hang_up(&mut self) {
         self.stream.shutdown(std::net::Shutdown::Both).unwrap();
+    }
+
+    /// The socket itself, for a test that closes it as a Daemon that is stopping does: the notice
+    /// goes first, and the read end of the Client's connection ends while its write end stays.
+    pub(crate) fn handle(&self) -> UnixStream {
+        self.stream.try_clone().unwrap()
     }
 
     /// Reads until the Client closes the connection, and returns what it sent meanwhile.

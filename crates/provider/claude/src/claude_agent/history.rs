@@ -106,7 +106,8 @@ impl Seen {
         if !seen.is_empty() {
             return Next::Rebuild;
         }
-        let text = (!new.is_empty()).then(|| message(new, projection));
+        let text = (!new.is_empty() || projection.progress_nudge().is_some())
+            .then(|| message(new, projection));
         let seen = Seen(now);
         match (results.is_empty(), text) {
             (false, text) => Next::Answer {
@@ -280,12 +281,12 @@ fn tag(name: &str, body: &Value) -> String {
     format!("<{name}>{body}</{name}>")
 }
 
-/// `parts` and the current checklist, if there is one.
+/// `parts` plus any current checklist and progress nudge.
 fn message(parts: impl IntoIterator<Item = String>, projection: &PromptProjection) -> String {
-    // Only with todos: the text a process is given needs no message to close it.
-    let checklist = projection
-        .runtime_checklist_message()
-        .filter(|_| !projection.runtime_context().todos.is_empty());
+    // Claude needs no empty checklist to close a request.
+    let checklist = projection.runtime_checklist_message().filter(|_| {
+        projection.progress_nudge().is_some() || !projection.runtime_context().todos.is_empty()
+    });
     parts
         .into_iter()
         .chain(checklist)

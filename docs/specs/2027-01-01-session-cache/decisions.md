@@ -35,3 +35,9 @@ Decisions made while the plan was carried out. A resumed run reads this file bef
 - **Answer:** `ListedSubagent { session_id, definition, label, color, assignment_number, state }`, where `state` is `Running { usage }` (the open Assignment only) or `Ended { outcome }`. `assignment_number` is an addition that the `ChildEnded` rule needs. The list comes from the same root Snapshot as the reply: live copies first, then Subagents known only from the root's `DelegatedResult`s, such as one whose log is unreadable. A Subagent that is both unreadable and unrecorded is left out with a warning, as today.
 - **Why:** `ResultAttribution` holds every field of an ended Subagent (`delegation.rs:407`), and `usage_with_running_subagents` already uses this usage rule (`session_deciders.rs:96`).
 - **Source:** `fix/resume-large-sessions`, batch 1, before T1.
+
+## Merge of main into PR 1: viewing a Subagent while the Daemon is stopped
+
+- **Answer:** Viewing or choosing a Subagent does not wake a Daemon the user stopped. It shows "the daemon is stopped: send a message to start it", and is asked for again once a message wakes the Daemon. The automatic `subagent` requests never count as something the user sent. A stop interrupts a `subagent` read on the Server, so the stop notice still reaches the Client in time.
+- **Why:** `crates/ui/CONTEXT.md` says only a submission wakes a stopped Daemon. US-2 does not cover a stopped Daemon, which landed on main after the design.
+- **Source:** `fix/resume-large-sessions`, merge of `7ab7a160`.

@@ -132,6 +132,8 @@ impl Owner {
         ticket: Uuid,
         action: Option<Action>,
     ) {
+        // A stopped thread withdrew every request, and the Daemon the answer was for is gone: what
+        // arrives after the notice answers nothing (`Requests::answered`).
         if !self
             .requests
             .answered(&self.follow.replicas().waiting(), item, ticket)

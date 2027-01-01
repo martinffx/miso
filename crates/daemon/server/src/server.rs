@@ -23,7 +23,12 @@
 //! and no open root, and its answer is owed like `git`'s, so a slow scan holds up nothing.
 //!
 //! `shutdown` is answered, and then the Daemon is told to stop as a signal stops it
-//! (`Server::shutdown_requested`).
+//! (`Server::shutdown_requested`). A deliberate `shutdown` (`miso stop`) answers with how many live
+//! roots have work that loading them would continue, and the Daemon then drops its listener and
+//! sends every connection the `daemon/stopped` notice on one deadline. A task that has written its
+//! notice then parks, holding its seat and its socket open until the process exits: a root must
+//! not see its Clients leave, and a Client that asked uses the closing of its connection as the
+//! sign that the Daemon has gone.
 //!
 //! A message over the line limit is not sent: an answer is replaced by an error for the same
 //! request, and an update by `Lagged` for the root, ending the follow. A Snapshot that is too big
@@ -33,7 +38,7 @@
 //! place would detach every Client. The caller moves to a fresh root instead (US-5a).
 
 use std::collections::HashMap;
-use std::future::Future;
+use std::future::{self, Future};
 use std::io;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -45,7 +50,6 @@ use futures::FutureExt;
 use futures::stream::{FuturesUnordered, StreamExt};
 use semver::Version;
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::Notify;
 use uuid::Uuid;
 
 use self::follow::Follow;
@@ -55,7 +59,7 @@ use miso_agent::{ResolvedSubmission, resolve_submission};
 use miso_client::{
     AttachParams, ClientCall, ClientMessage, HelloResult, MAX_LINE_BYTES, OpenParams, Opened,
     Reader, ReloadParams, RequestParams, RpcError, SendError, ServerError, ServerMessage,
-    ServerResult, SessionsParams, SubagentParams, Update, Writer,
+    ServerResult, SessionsParams, ShutdownParams, SubagentParams, Update, Writer,
 };
 use miso_core::file_search::{FileReferenceSearchOptions, discover_file_references};
 use miso_core::git_snapshot;
@@ -67,6 +71,10 @@ mod attach;
 mod follow;
 mod plan_handoff;
 mod read;
+pub(crate) mod shutdown;
+
+use shutdown::Shutdown;
+pub(crate) use shutdown::{ShutdownKind, StopNotice};
 
 // review-decision: MAX_IN_FLIGHT is a deliberate per-stream bound — at 256 owed replies the Server
 // stops reading the stream rather than refusing, so one Client cannot make it hold unbounded
@@ -81,7 +89,7 @@ const MAX_IN_FLIGHT: usize = 256;
 #[derive(Clone)]
 pub(crate) struct Server {
     registry: SessionRegistry,
-    shutdown: Arc<Notify>,
+    shutdown: Arc<Shutdown>,
     /// The longest line written to a Client.
     max_line: usize,
     /// This build's id, which `hello` answers with.
@@ -106,17 +114,56 @@ impl Server {
         }
     }
 
-    /// Completes once a Client has asked to shut the Daemon down and its answer is written. The
-    /// Daemon then stops as a signal stops it.
-    pub(crate) async fn shutdown_requested(&self) {
-        self.shutdown.notified().await;
+    /// Completes once a Client has asked to shut the Daemon down and its answer is written, with
+    /// which stop it asked for. The Daemon then stops as a signal stops it.
+    pub(crate) async fn shutdown_requested(&self) -> ShutdownKind {
+        self.shutdown.requested().await
+    }
+
+    /// Announcing a deliberate stop: drops nothing and answers nothing. The accept loop calls it
+    /// after it has dropped the listener, so a Client that wakes on the notice cannot reach the
+    /// dying Daemon.
+    pub(crate) fn announce_stop(&self) {
+        self.shutdown.announce();
+    }
+
+    /// Completes once every connection has written its notice of a deliberate stop, or the
+    /// deadline for it has passed.
+    pub(crate) async fn notices_written(&self) {
+        self.shutdown.notices_written().await;
+    }
+
+    /// The notice one connection will hold. The accept loop takes it before spawning the task
+    /// that serves the connection, so that a stop announced from then on counts it.
+    pub(crate) fn notice(&self) -> StopNotice {
+        self.shutdown.notice()
     }
 
     /// Serves one Client until it ends the stream (`Ok`) or the stream fails. A line that is
     /// not a valid message is answered with an error and the stream goes on. Dropping the future,
     /// or the stream ending, gives up the Client's hold on its root; a request sent before the
     /// stream ends still takes effect, and a retry on a new stream gets its reply.
+    ///
+    /// A deliberate stop ends the connection on the stop branch: the notice is written, which says
+    /// that this task has taken it, and then the task parks. It keeps its stream, its seat and its
+    /// socket until the process exits: a root must not see its Clients leave, and the Client that
+    /// asked uses the closing of its connection as the sign that the Daemon has gone.
     pub(crate) async fn serve<R, W>(&self, reader: R, writer: W) -> io::Result<()>
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        let notice = self.notice();
+        self.serve_with(reader, writer, notice).await
+    }
+
+    /// `serve`, holding the notice `notice`, which a caller with no connection yet takes first.
+    pub(crate) async fn serve_with<R, W>(
+        &self,
+        reader: R,
+        writer: W,
+        mut notice: StopNotice,
+    ) -> io::Result<()>
     where
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin,
@@ -127,8 +174,21 @@ impl Server {
         loop {
             let accepting = serving.pending.len() < MAX_IN_FLIGHT;
             let response = tokio::select! {
+                biased;
+                // First, so a stop takes this connection before a call, a reply owed or an
+                // update: the stop is a crash, and nothing is drained first.
+                () = notice.stopped() => break,
                 incoming = reader.next(), if accepting => match incoming? {
                     None => return Ok(()),
+                    // Reading a Subagent's log can outlast the notices' deadline, and it
+                    // changes nothing: the stop takes it over.
+                    Some(Ok(message)) if matches!(message.call, ClientCall::Subagent(_)) => {
+                        tokio::select! {
+                            biased;
+                            () = notice.stopped() => break,
+                            response = serving.handle(message).boxed() => response,
+                        }
+                    }
                     Some(Ok(message)) => serving.handle(message).await,
                     Some(Err(fault)) => Some(fault.into()),
                 },
@@ -145,12 +205,23 @@ impl Server {
             if let Some(response) = response {
                 serving.write(&mut writer, response).await?;
             }
-            if serving.shutdown_asked {
+            if let Some(kind) = serving.shutdown_asked.take() {
                 // The answer is written: the Daemon may go.
-                self.shutdown.notify_one();
-                serving.shutdown_asked = false;
+                self.shutdown.request(kind);
             }
         }
+        // The notice goes out whole or not at all: a half-written line cannot be continued, so a
+        // failed write ends the connection here. Dropping the notice says that it is written,
+        // which is what the Daemon waits for.
+        if let Err(error) = writer.send(&ServerMessage::DaemonStopped).await {
+            tracing::debug!(%error, "a Client was not told of the stop");
+        }
+        drop(notice);
+        // The task parks, holding its stream, its seat and its socket until the process exits: a
+        // root must not see its Clients leave, and the Client that asked uses the closing of its
+        // connection as the sign that the Daemon has gone.
+        future::pending::<()>().await;
+        Ok(())
     }
 }
 
@@ -177,7 +248,7 @@ struct Serving<'a> {
     /// The root and children the Client attached to, if it has.
     follow: Option<Follow>,
     /// The Client asked for `shutdown` and its answer is not yet written.
-    shutdown_asked: bool,
+    shutdown_asked: Option<ShutdownKind>,
 }
 
 impl<'a> Serving<'a> {
@@ -189,7 +260,7 @@ impl<'a> Serving<'a> {
             answered: HashMap::new(),
             pending: FuturesUnordered::new(),
             follow: None,
-            shutdown_asked: false,
+            shutdown_asked: None,
         }
     }
 
@@ -245,7 +316,7 @@ impl<'a> Serving<'a> {
             ClientCall::Git(params) => return self.git(id, params.session_id),
             ClientCall::Sessions(params) => return self.sessions(id, params),
             ClientCall::Reload(params) => self.reload(params).await,
-            ClientCall::Shutdown(_) => self.shutdown(),
+            ClientCall::Shutdown(params) => self.shutdown(params),
         };
         Some(match result {
             Ok(result) => ServerMessage::ok(id, result),
@@ -264,12 +335,24 @@ impl<'a> Serving<'a> {
 
     /// Answers, and has `serve` tell the Daemon to stop once the answer is written. Running turns
     /// are recovered on the next open, as after any stop.
-    fn shutdown(&mut self) -> Result<ServerResult, RpcError> {
+    ///
+    /// A deliberate stop answers with how many live roots have work that loading them would carry
+    /// on, counted now, as the answer is made.
+    fn shutdown(&mut self, params: ShutdownParams) -> Result<ServerResult, RpcError> {
         if matches!(self.stage, Stage::Fresh) {
             return Err(hello_first());
         }
-        self.shutdown_asked = true;
-        Ok(ServerResult::Shutdown)
+        let (kind, result) = if params.deliberate {
+            let unfinished = self.registry.unfinished_sessions();
+            (
+                ShutdownKind::Deliberate,
+                ServerResult::Stopping { unfinished },
+            )
+        } else {
+            (ShutdownKind::Restart, ServerResult::Shutdown)
+        };
+        self.shutdown_asked = Some(kind);
+        Ok(result)
     }
 
     /// Opens a root and holds it for this Client. A second `open` moves the Client to the
@@ -529,6 +612,8 @@ fn stand_in(message: ServerMessage, root: Option<Uuid>) -> ServerMessage {
                 update: Update::Lagged,
             }
         }
+        // The notice has an empty params, so it cannot be over the limit.
+        ServerMessage::DaemonStopped => ServerMessage::DaemonStopped,
     }
 }
 

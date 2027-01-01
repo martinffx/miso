@@ -12,6 +12,9 @@ use miso_core::types::{McpState, Session};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use crate::turn::TurnSummary;
+pub use remote::{DAEMON_STOPPED, DAEMON_STOPPED_REFUSAL};
+
 mod children;
 mod prompt_queue;
 mod prompts;
@@ -68,11 +71,21 @@ pub struct AgentState {
     restorations: restorations::Restorations,
     /// The replies of the requests sent, and how many have settled.
     replies: replies::PendingReplies,
+    /// The Daemon was stopped (`miso stop`) when the root was last pinned: its Waiting Sessions
+    /// are hidden and its work is stale. Not `agent_gone`: a submission wakes the Daemon.
+    stopped: bool,
 }
 
 /// Selector: the Agent can no longer be reached.
 pub fn agent_gone(state: &AgentState) -> bool {
     state.link != AgentLink::Connected
+}
+
+/// Selector: the line the Activity Row shows for a Daemon that is stopped or for what failed
+/// after it stopped. It is for display only: what an action does is decided by
+/// [`AgentStore::is_stopped`], never by whether this is `Some`.
+pub fn stopped(agent: &AgentStore) -> Option<TurnSummary> {
+    agent.stopped_summary()
 }
 
 /// Selector: the Composer is free to send or recall: no submission awaits the Agent's answer and
@@ -147,6 +160,9 @@ impl AgentStore {
     pub fn pin_root(&mut self) {
         self.state.root = Some(self.remote.published().clone());
         self.state.subagents = Arc::clone(self.remote.subagents());
+        // The prompts a stop hides come back with the Snapshot a wake opens, which is the copy
+        // this pins.
+        self.state.stopped = self.remote.is_stopped();
     }
 
     /// The pinned root. `AgentStore::remote` pins it at construction and `pin_root` refreshes it, so
@@ -167,6 +183,69 @@ impl AgentStore {
     /// True once the Agent is gone.
     pub fn is_closed(&self) -> bool {
         self.remote.is_lost()
+    }
+
+    /// Whether the Daemon was stopped deliberately (`miso stop`) and waits for the user to send
+    /// something. The Session and Composer drafts are kept; a submission wakes it.
+    pub fn is_stopped(&self) -> bool {
+        self.remote.is_stopped()
+    }
+
+    /// The line the Activity Row shows for a stopped Daemon and for what failed after it stopped:
+    /// the last refusal, else that it is stopped. For display only — no behaviour reads it; an
+    /// action is refused or allowed by [`AgentStore::is_stopped`].
+    pub fn stopped_summary(&self) -> Option<TurnSummary> {
+        self.remote
+            .refusal()
+            .map(|note| TurnSummary::Error(note.to_string()))
+            .or_else(|| {
+                self.is_stopped()
+                    .then(|| TurnSummary::Notice(DAEMON_STOPPED.into()))
+            })
+    }
+
+    /// Prepares a submission: wakes a stopped Daemon, so the request the submission sends has one
+    /// to go to. Does nothing when the Daemon can be reached already. A failed wake leaves the
+    /// store stopped, free to be tried again, and returns why.
+    ///
+    /// The Snapshot the wake opened replaces the copy and is published at once, while the pinned
+    /// root stays the one the frame pinned: nothing reads a half-applied frame. A destination for
+    /// main is resolved against the root the wake opened (`main_destination`).
+    pub fn wake_for_submission(&mut self) -> Result<(), String> {
+        if !self.is_stopped() {
+            return Ok(());
+        }
+        self.remote.wake_for_submission()?;
+        // A Daemon answers again: the prompts the stop hid are its Session's now, and the
+        // refusal that kept the user's last attempt from going out is past. The root stays the
+        // one the frame pinned until it pins again; the wake published the new one.
+        self.state.link = AgentLink::Connected;
+        self.state.stopped = false;
+        Ok(())
+    }
+
+    /// Records why the store refused what the user asked for: the refusal shows where the
+    /// Daemon's errors show, and the draft is kept. Cleared by the next submission that goes out.
+    pub(super) fn refuse(&mut self, reason: &str) {
+        self.remote.note_refusal(reason);
+    }
+
+    /// Records the refusal of an action that needed a Daemon the user stopped: the short reason
+    /// shows where the Daemon's errors show, and nothing was sent or woken.
+    pub fn refuse_while_stopped(&mut self) {
+        self.remote.refuse_while_stopped();
+    }
+
+    /// The root a submission to main goes to after a wake: the one the wake opened, not the root
+    /// the frame pinned before it.
+    pub fn main_destination(&self) -> Uuid {
+        self.remote.root_id()
+    }
+
+    /// Whether a draft written for `agent` still has somewhere to go: main always, a Subagent's
+    /// Session id only while the root still lists it. A draft is never redirected to main.
+    pub fn knows_destination(&self, agent: Option<Uuid>) -> bool {
+        agent.is_none_or(|session| self.remote.lists_child(session))
     }
 
     /// Records that a frame saw the Agent gone; false if it already had, so the caller handles
@@ -253,20 +332,35 @@ impl AgentStore {
             .is_some_and(|config| !config.env_locks.contains_key(&key))
     }
 
-    /// Sends `action` to the root Session and says whether it reached the Agent.
+    /// Sends `action` to the root Session and says whether it reached the Agent. Nothing goes to
+    /// a Daemon that is stopped: the request is refused with a short message, and the Daemon is
+    /// not woken. A stopped store's root is the one the frame pinned, so a request cannot reach a
+    /// Daemon the user has not started.
     fn dispatch(&mut self, action: Action) -> bool {
         let root = self.select(Session::id).unwrap_or_default();
         self.dispatch_to(root, action)
     }
 
     /// Sends `action` to Session `session_id` as a request under a fresh Request Id, keeps its
-    /// reply, and says whether it reached the Agent. If the Agent is gone, the link says so.
+    /// reply, and says whether it reached the Agent. If the Agent is gone, the link says so; if
+    /// the Daemon is stopped, the refusal says so and the Daemon stays stopped; a request the
+    /// Client refused before writing it keeps nothing outstanding and says why.
     pub(super) fn dispatch_to(&mut self, session_id: Uuid, action: Action) -> bool {
-        let sent = self.send_request(session_id, action);
-        if !sent && self.state.link == AgentLink::Connected {
-            self.state.link = AgentLink::SendFailed;
+        match self.send_request(session_id, action) {
+            Ok(()) => true,
+            Err(remote::Unanswered::Unreachable) => {
+                if self.is_stopped() {
+                    self.refuse(DAEMON_STOPPED_REFUSAL);
+                } else if self.state.link == AgentLink::Connected {
+                    self.state.link = AgentLink::SendFailed;
+                }
+                false
+            }
+            Err(remote::Unanswered::Refused(reason)) => {
+                self.refuse(&reason);
+                false
+            }
         }
-        sent
     }
 
     /// Has the Daemon scan the root's Workspace Root for the File Reference picker.

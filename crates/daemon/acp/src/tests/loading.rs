@@ -10,7 +10,9 @@ use super::follow::{ended, started, subagent};
 use super::harness::{Daemon, Editor, Script, Seen, Stored, chunk_text, take_up, with_subagents};
 use super::open::{Open, start_reply};
 use crate::threads::Threads;
-use miso_client::{ChildSnapshot, ListedSubagent, RpcError, ServerError, Snapshot, Update};
+use miso_client::{
+    ChildSnapshot, ListedSubagent, RpcError, ServerError, ServerMessage, Snapshot, Update,
+};
 use miso_core::todo::{TodoItem, TodoStatus};
 use miso_core::types::event::SessionDraft;
 use miso_core::types::{RunOutcome, Session};
@@ -325,4 +327,40 @@ async fn a_subagent_being_joined_again_sends_no_empty_plan() {
         })
         .collect();
     assert!(plans.is_empty(), "{plans:?}");
+}
+
+/// `miso stop` while a thread is loading: no answer is coming for what it asked, so the editor's
+/// load fails with why, and loading it again starts over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_while_a_thread_loads_fails_the_load_and_it_can_be_loaded_again() {
+    let root = Session::default();
+    let done = child(&root, "first", true);
+    let daemon = Daemon::storing(vec![Stored {
+        session: root.clone(),
+        children: vec![done.clone()],
+    }])
+    .holding_subagents();
+    let mut editor = Editor::connect_with(&Threads::new(daemon.target()), with_subagents()).await;
+    let id = SessionId::new(root.id().to_string());
+    let cwd = tempfile::tempdir().unwrap();
+    let opening = editor.start_load(&id, cwd.path());
+    let mut conn = daemon.seated();
+    conn.next_subagent();
+
+    conn.send(&ServerMessage::DaemonStopped);
+
+    let error = opening.answer().await.unwrap_err();
+    assert!(error.message.contains("the daemon stopped"), "{error:?}");
+
+    let _again = editor.start_load(&id, cwd.path());
+    let mut conn = daemon.seated();
+    let (ask, asked) = conn.next_subagent();
+    assert_eq!(asked, done.session_id);
+    conn.answer_subagent(ask, done.clone());
+    let (replayed, answer) = editor.until_answer().await;
+    assert!(matches!(answer, Seen::Opened(_)), "{answer:?}");
+    assert!(
+        texts(&replayed).contains(&(done.session_id.to_string(), "first".into())),
+        "{replayed:?}"
+    );
 }

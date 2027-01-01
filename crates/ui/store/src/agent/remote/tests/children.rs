@@ -733,11 +733,13 @@ fn a_store_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
 
 mod restarted;
 
+use super::super::Unwritten;
+
 /// A Daemon that has sent something more every time it is read, for its first 100 reads.
 struct NeverQuiet(Arc<std::sync::atomic::AtomicUsize>);
 
 impl DaemonConnection for NeverQuiet {
-    fn send(&self, _: &ClientMessage) -> io::Result<()> {
+    fn send(&self, _: &ClientMessage) -> Result<(), Unwritten> {
         Ok(())
     }
 
@@ -750,6 +752,10 @@ impl DaemonConnection for NeverQuiet {
 
     fn reconnect(&self, _: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
         Err(io::ErrorKind::NotConnected.into())
+    }
+
+    fn wake(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
+        self.reconnect(open)
     }
 }
 

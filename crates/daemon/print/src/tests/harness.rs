@@ -253,6 +253,11 @@ impl Daemon {
         self.lagged = false;
     }
 
+    /// Says that it is stopping (`miso stop`).
+    pub(super) fn stop(&mut self) {
+        self.send(&ServerMessage::DaemonStopped);
+    }
+
     /// Ends the connection from the Daemon's side; what the Client sent can still be read.
     pub(super) fn hang_up(&mut self) {
         self.stream.shutdown(std::net::Shutdown::Write).unwrap();

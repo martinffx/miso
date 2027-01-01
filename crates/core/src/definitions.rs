@@ -16,7 +16,7 @@ pub struct AgentDefinition {
     pub name: String,
     pub color: Option<AgentColor>,
     pub description: String,
-    /// None only for built-in general, which inherits the parent's Mode prompt.
+    /// The role appended to the shared Subagent prompt. Built-in general has no role.
     pub prompt: Option<String>,
     pub model: Option<ModelSetting>,
     pub reasoning_effort: Option<Effort>,

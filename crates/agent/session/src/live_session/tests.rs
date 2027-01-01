@@ -215,6 +215,7 @@ impl Follower {
 mod attach;
 mod child_recovery;
 mod continue_and_resume;
+mod has_work;
 mod log_commits;
 mod publishing;
 mod record_integrity;

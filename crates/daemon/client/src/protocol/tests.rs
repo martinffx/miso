@@ -18,6 +18,7 @@ use tokio::io::{AsyncWriteExt, DuplexStream, duplex};
 use uuid::Uuid;
 
 mod plan;
+mod shutdown;
 
 type ClientReader = Reader<DuplexStream, ClientMessage>;
 
@@ -95,7 +96,7 @@ async fn every_client_message_round_trips_through_the_codec() {
         })),
         message(ClientCall::Files(FilesParams { session_id })),
         message(ClientCall::Git(GitParams { session_id })),
-        message(ClientCall::Shutdown(ShutdownParams {})),
+        message(ClientCall::Shutdown(ShutdownParams::default())),
         message(ClientCall::Sessions(SessionsParams {
             cwd: Some("/work".into()),
         })),
@@ -160,6 +161,8 @@ fn server_messages() -> Vec<ServerMessage> {
             ..Snapshot::of(1, Session::default(), Vec::new())
         })),
         ServerResult::Shutdown,
+        ServerResult::Stopping { unfinished: 0 },
+        ServerResult::Stopping { unfinished: 3 },
         ServerResult::Reply(Reply::Accepted {
             seqs: 4..=6,
             outcome: Some(Outcome::NewSession { session_id: None }),
@@ -236,6 +239,7 @@ fn server_messages() -> Vec<ServerMessage> {
                 .into_iter()
                 .map(|update| ServerMessage::SessionUpdate { session_id, update }),
         )
+        .chain([ServerMessage::DaemonStopped])
         .collect()
 }
 
@@ -574,27 +578,6 @@ fn messages_use_the_documented_json_rpc_shapes() {
 }
 
 #[test]
-fn shutdown_takes_an_empty_object_and_answers_a_unit() {
-    let id = RequestId::nil();
-    assert_eq!(
-        wire(&ClientMessage {
-            id,
-            call: ClientCall::Shutdown(ShutdownParams {}),
-        }),
-        json!({"jsonrpc": "2.0", "id": id, "method": "shutdown", "params": {}})
-    );
-    let sent = json!({"jsonrpc": "2.0", "id": id, "method": "shutdown", "params": {"later": 1}});
-    assert_eq!(
-        ClientMessage::parse(&sent.to_string()).unwrap().call,
-        ClientCall::Shutdown(ShutdownParams {})
-    );
-    assert_eq!(
-        wire(&ServerMessage::ok(id, ServerResult::Shutdown)),
-        json!({"jsonrpc": "2.0", "id": id, "result": "Shutdown"})
-    );
-}
-
-#[test]
 fn the_method_list_matches_the_calls() {
     let id = Uuid::nil();
     let calls = [
@@ -614,7 +597,7 @@ fn the_method_list_matches_the_calls() {
         }),
         ClientCall::Files(FilesParams { session_id: id }),
         ClientCall::Git(GitParams { session_id: id }),
-        ClientCall::Shutdown(ShutdownParams {}),
+        ClientCall::Shutdown(ShutdownParams::default()),
         ClientCall::Sessions(SessionsParams { cwd: None }),
     ];
     for call in calls {

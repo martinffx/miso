@@ -63,8 +63,8 @@ same kind.
 | `/help` | Show available commands (`?` in an empty Composer does the same) |
 | `/clear` | Start a fresh Session |
 | `/quit` | Exit Miso |
-| `/exit` | Exit Miso and stop the daemon (daemon build; `/quit` alias otherwise). Unfinished work [continues](#after-a-restart-or-crash) when the daemon next starts |
-| `/restart` | Restart the daemon on this build (daemon build only) |
+| `/exit` | Exit Miso and stop the daemon. Other open terminals start it again; `miso stop` keeps it stopped. Unfinished work [continues](#after-a-restart-or-crash) when the daemon next starts |
+| `/restart` | Restart the daemon on this build |
 | `/model` | Choose the active model, from any provider |
 | `/theme` | Choose the theme for this run |
 | `/mode` | Choose the prompt Mode |
@@ -321,7 +321,11 @@ first exits or crashes.
 
 - `miso` starts a new Session.
 - `miso --continue` (`-c`) reopens the most recently updated Session whose Workspace Root is the current one.
+- `miso --resume` (`-r`) without an id lists the Sessions started from this directory, most recent first. Enter resumes the highlighted one and Esc leaves. It needs a terminal, and `-p` needs an id.
 - `miso --resume <session-id>` (`-r`) reopens one exact full UUID of this project, from any of its worktrees; the Session runs in its own stored Workspace Root. A Session is tied to its Workspace Root; if that directory was removed, recreating it (for example with `git worktree add`) lets the Session resume.
+- `miso sessions` prints the same list with full UUIDs, for `--resume <session-id>`. `--all` lists every Project's Sessions, with the directory each was started from.
+
+Neither list starts the daemon, so looking does not continue cut-off work.
 
 Quitting prints the command that reopens the Session. From
 [the fullscreen transcript](#the-fullscreen-transcript), which by itself leaves nothing
@@ -383,9 +387,29 @@ longer open that Session. It does not migrate anything older than v4:
 `--resume` on one fails with "written by an older miso, not migrated". Those are
 not rewritten or deleted.
 
+### The daemon
+
+Miso's work runs in a background daemon. `miso` and editors start it when they need
+it, and it keeps running after you close every terminal, until something stops it.
+
+| Command | What it does |
+| --- | --- |
+| `miso start` | Start the daemon without opening a terminal UI |
+| `miso stop` | Stop it, and say how many Sessions had unfinished work |
+| `miso restart` | Replace it with one from this Miso, for example after an update |
+| `miso status` | Show whether it runs, its version, its socket and its log. Exits 1 when it is not running |
+
+After `miso stop`, open terminals show `daemon stopped` and keep your draft. Sending a
+message starts the daemon again. An editor thread does the same with its next prompt.
+An editor with no thread open does not hear of the stop, so listing its Sessions can
+start the daemon.
+
+`miso stop` and `miso status` work with a broken `miso.toml`. The daemon does not start
+by itself when you log in.
+
 ### After a restart or crash
 
-`/restart`, `/exit`, `miso auth`, a signal to the daemon and a crash all stop it
+`miso stop`, `miso restart`, `/restart`, `/exit`, `miso auth`, a signal to the daemon and a crash all stop it
 in the middle of whatever it is doing. The next daemon carries that work on, for
 main and Subagents, even with no terminal attached, so **it can spend tokens and
 change files while nobody is watching**.
@@ -438,8 +462,8 @@ one, `miso` asks before it restarts it. Restarting stops the work the daemon is
 doing and keeps finished turns. Work that Miso 0.1.0 was doing does not continue.
 
 To let that work finish first, answer no, then close every older `miso` and any
-editor using it. The daemon exits five minutes after its work ends, and each new
-`miso` you try starts the five minutes again.
+editor using it. A daemon older than 0.2.0 exits five minutes after its work ends,
+and each new `miso` you try starts the five minutes again.
 
 `miso -p` and `miso acp` do not ask. They fail and tell you to run `miso` in a
 terminal.
@@ -1359,10 +1383,10 @@ and `/agents` the child agents picker.
 
 ## Instruction files
 
-Miso loads `AGENTS.md` files once at startup and appends them to the Mode Prompt.
-They are runtime context only and are not saved in the Session. Order:
+Miso loads `AGENTS.md` files at startup and appends them to the prompt for each
+Session. They stay out of Session history. Miso assembles the instructions in this order.
 
-1. The active Mode Prompt
+1. The active Mode Prompt for main or the [Subagent instructions](#subagents) for a child
 2. `AGENTS.md` beside `miso.toml` (global: `$XDG_CONFIG_HOME/miso/AGENTS.md`, else
    `~/.config/miso/AGENTS.md`)
 3. `AGENTS.md` at the Git repository root
@@ -1372,7 +1396,7 @@ An Instruction File that cannot be read is skipped and logged (no banner warning
 
 ## Modes
 
-A Mode chooses the system prompt for future provider calls. Resuming a Session
+A Mode chooses the system prompt for main's future provider calls. Resuming a Session
 uses your configured Mode, except that work
 [cut off by a restart](#after-a-restart-or-crash) continues in the Mode it ran in.
 
@@ -1539,6 +1563,11 @@ current provider, model, reasoning effort, Mode, allowed tools, and loaded
 `AGENTS.md`. Each child starts with fresh context, without the root's conversation, and
 works through one Assignment at a time. Children cannot launch children or use `question`.
 
+Every child starts with Miso's built-in `subagent.md`. Miso appends the role
+instructions from the [custom agent](#custom-agents) body, if present, then the
+planning-only restriction in Plan Mode, then the loaded [instruction files](#instruction-files).
+The parent's configured Mode Prompt stays with main.
+
 The `subagent` tool takes an `action`:
 
 - `start` (`agent`, `description`, `prompt`) begins an assignment and returns the
@@ -1565,6 +1594,25 @@ opens one, the child answers its output, and main's transcript shows the
 command, not its output. Stopping the child kills the command and keeps its
 partial output. Built-in commands such as `/clear` or `/model` typed in a
 child's view act on main's Session, not the child's.
+
+### Progress nudges
+
+Every Subagent, including a custom agent, gets guidance to use what it has
+learned, change course when stuck and report blockers to main.
+
+Every five minutes of model streaming time, Miso checks progress just before
+the Subagent continues after its tools settle. Tool waits don’t count. Miso
+adds a **Progress Nudge** to the next model request when either pattern appears.
+
+- The Subagent has editing tools available and has spent 20 active minutes
+  without attempting `edit` or `write`.
+- Four or more of its last 20 tool calls successfully wrote a full file to
+  the same resolved path with `write`.
+
+Changes made through `shell` don’t count as edits or writes. Miso nudges once
+per pattern. Another rewrite nudge requires four fresh writes. Steering or a
+new Assignment resets the checks. Miso logs the nudge locally. The check makes
+no extra model call and never stops the Subagent.
 
 ### Custom agents
 
@@ -1611,8 +1659,8 @@ Frontmatter keys are exactly `name`, `color`, `description`, `provider`, `model`
     `mcp__<server>__<tool>` names; a list that names none leaves them all out. It can only narrow
     the root's permissions, and a child is never offered `subagent`, so naming it, or the earlier
     `spawn_agent` and `stop_agent`, changes nothing.
-- The body replaces the Mode Prompt but keeps loaded `AGENTS.md` and Plan Mode
-  restrictions. Later changes to the root's settings do not affect a running child.
+- The body adds role instructions to the shared Subagent guidance.
+  Later changes to the root's settings do not affect a running child.
 
 Agent names appear before files in the `@` picker. `@Reviewer` means the agent; use
 `@./Reviewer` for a file with that name.

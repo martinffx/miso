@@ -8,11 +8,16 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::json;
+use uuid::Uuid;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
 use super::host::{Host, HostInputs};
 use super::sessions::{Attached, Serving, SessionRegistry};
 use crate::factory::{ActiveProvider, ProviderPool};
+use miso_client::{
+    ClientCall, ClientMessage, HelloParams, HelloResult, ServerMessage, ServerResult,
+    ShutdownParams,
+};
 use miso_core::config::{Config, ConfigState, EnvLock, SettingKey};
 use miso_core::model_catalog::ModelCatalog;
 use miso_core::project::UserPaths;
@@ -66,6 +71,8 @@ impl Gate {
 pub(super) enum Script {
     /// A reply after `delay`, so a turn is still running while the test acts.
     Text { text: &'static str, delay: Duration },
+    /// A reply that waits until the gate opens, so a turn is executing until the test lets it end.
+    HeldTurn(Gate),
     /// A shell call that needs the user's approval.
     ShellCall,
     /// The first request asks to run a command that prints, then waits until a file named
@@ -282,6 +289,10 @@ pub(super) async fn model(script: Script) -> MockServer {
                     Duration::ZERO,
                 ),
                 Script::Text { text: said, delay } => (text(said), *delay),
+                Script::HeldTurn(gate) => {
+                    gate.wait();
+                    (text("done"), Duration::ZERO)
+                }
                 Script::ShellCall => (
                     function_call(
                         "call",
@@ -676,6 +687,128 @@ pub(super) async fn eventually(what: &str, pred: impl Fn() -> bool) {
     })
     .await
     .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
+}
+
+/// How long a test waits for a Daemon on the other end of a socket to answer.
+const ANSWER_DEADLINE: Duration = Duration::from_secs(10);
+
+/// One Client's exchange with a Daemon over one connection, written and read as the wire's
+/// messages. Nothing runs in the background: each call writes one request and reads its answer,
+/// so a test shows the Daemon serving only by what it answers.
+pub(super) struct Exchange {
+    writer: miso_client::Writer<tokio::net::unix::OwnedWriteHalf>,
+    reader: miso_client::Reader<tokio::net::unix::OwnedReadHalf, miso_client::ServerMessage>,
+}
+
+impl Exchange {
+    pub(super) fn new(stream: tokio::net::UnixStream) -> Self {
+        let (read, write) = stream.into_split();
+        Self {
+            writer: miso_client::Writer::new(write),
+            reader: miso_client::Reader::new(read),
+        }
+    }
+
+    /// Sends `call` as request `id` and reads the answer to it, the whole exchange within
+    /// `ANSWER_DEADLINE`: a Daemon whose accept loop is dead fails the test instead of hanging it.
+    pub(super) async fn call(&mut self, id: Uuid, call: miso_client::ClientCall) -> ServerResult {
+        tokio::time::timeout(ANSWER_DEADLINE, async {
+            let message = ClientMessage { id, call };
+            self.writer.send(&message).await.unwrap();
+            loop {
+                let line = self
+                    .reader
+                    .next()
+                    .await
+                    .expect("the connection is readable")
+                    .expect("the Daemon answers before it closes")
+                    .expect("the answer parses");
+                match line {
+                    ServerMessage::Result {
+                        id: answered,
+                        result,
+                    } if answered == id => return result,
+                    ServerMessage::Error {
+                        id: answered,
+                        error,
+                    } => panic!("the Daemon refused request {id} (answered {answered:?}): {error}"),
+                    // A Session update, or another request's answer: not this one's.
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("the Daemon answers request {id} within {ANSWER_DEADLINE:?}"))
+    }
+
+    /// Greets the Daemon, which answers only while it serves.
+    pub(super) async fn hello(&mut self) -> HelloResult {
+        let call = ClientCall::Hello(HelloParams::ours(miso_client::test_build_id()));
+        match self.call(Uuid::new_v4(), call).await {
+            ServerResult::Hello(daemon) => daemon,
+            other => panic!("hello was answered with {other:?}"),
+        }
+    }
+
+    /// The next message, or `None` when the Daemon closes the connection.
+    pub(super) async fn next_message(&mut self) -> Option<ServerMessage> {
+        let read = tokio::time::timeout(ANSWER_DEADLINE, self.reader.next())
+            .await
+            .expect("the Daemon answers, or closes, within the deadline");
+        read.expect("the connection is readable")
+            .map(|line| line.expect("the Daemon's line parses"))
+    }
+
+    /// Whether the Daemon has closed the connection: an ended stream, or a read that fails
+    /// because the peer is gone.
+    pub(super) async fn ended(&mut self, quiet: Duration) -> bool {
+        let read = tokio::time::timeout(quiet, self.reader.next()).await;
+        match read {
+            Err(_) => false,
+            Ok(Ok(None)) | Ok(Err(_)) => true,
+            Ok(Ok(Some(_))) => false,
+        }
+    }
+
+    /// Asks the Daemon to shut down, and reads the answer it gives before it goes.
+    pub(super) async fn shut_down(&mut self) {
+        let call = ClientCall::Shutdown(ShutdownParams::default());
+        match self.call(Uuid::new_v4(), call).await {
+            ServerResult::Shutdown => {}
+            other => panic!("shutdown was answered with {other:?}"),
+        }
+    }
+
+    /// Asks the Daemon to stop deliberately, and reads the answer it gives before it goes.
+    pub(super) async fn stop_deliberately(&mut self) -> usize {
+        let call = ClientCall::Shutdown(ShutdownParams { deliberate: true });
+        match self.call(Uuid::new_v4(), call).await {
+            ServerResult::Stopping { unfinished } => unfinished,
+            other => panic!("a deliberate stop was answered with {other:?}"),
+        }
+    }
+}
+
+/// Connects to the Daemon socket in `dir`, waiting for it to accept. No request is sent: a test
+/// that shows the Daemon serving does the `hello` itself.
+pub(super) async fn dial(dir: &std::path::Path) -> Exchange {
+    let path = dir.join(miso_client::SOCKET_FILE);
+    eventually("the socket accepts", || {
+        std::os::unix::net::UnixStream::connect(&path).is_ok()
+    })
+    .await;
+    Exchange::new(tokio::net::UnixStream::connect(&path).await.unwrap())
+}
+
+/// Waits for a Daemon's run to end once it has been asked to stop.
+pub(super) async fn stopped(
+    daemon: tokio::task::JoinHandle<std::io::Result<crate::process::Stop>>,
+) -> crate::process::Stop {
+    tokio::time::timeout(ANSWER_DEADLINE, daemon)
+        .await
+        .expect("the daemon stops")
+        .unwrap()
+        .unwrap()
 }
 
 /// Whether an Assistant Turn finalized with `text` in its answer.

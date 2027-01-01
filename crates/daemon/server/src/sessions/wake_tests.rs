@@ -9,7 +9,7 @@ use super::tests::submit;
 use super::*;
 use crate::process::{DaemonInputs, InstanceLock, Stop, registry, run};
 use crate::test_support::{
-    Fixture, McpSetup, Script, answered, eventually, instant, until_session,
+    Fixture, McpSetup, Script, answered, dial, eventually, instant, stopped, until_session,
 };
 use miso_core::config::{Config, ConfigState, ModelNames};
 use miso_core::model_catalog::ModelCatalog;
@@ -655,29 +655,35 @@ async fn a_session_another_process_holds_keeps_its_marker() {
     held.close().await.unwrap();
 }
 
+/// The pass the Daemon starts runs to its end on its own, and the Daemon serves throughout: it
+/// answers a Client while the login shell holds the pass, and once the pass has ended, and only a
+/// `shutdown` stops it.
 #[tokio::test]
-async fn the_daemon_does_not_idle_out_while_the_pass_runs() {
-    const GRACE: Duration = Duration::from_millis(100);
+async fn the_daemon_keeps_serving_while_the_pass_runs_and_after_it() {
     let f = Fixture::new(instant("answer")).await;
     let id = seed(&f, cut_off).await;
     let own = daemon_env(&f, HELD_SHELL);
     let (dir, served) = (f.tmp.path().join("run"), f.registry.clone());
-    let daemon = tokio::spawn(async move {
-        let lock = InstanceLock::take(&dir)?;
-        let version = miso_client::test_build_id();
-        run(&lock, &dir, GRACE, served, version, own).await
-    });
+    let daemon = {
+        let (dir, served) = (dir.clone(), served.clone());
+        tokio::spawn(async move {
+            let lock = InstanceLock::take(&dir)?;
+            let version = miso_client::test_build_id();
+            run(&lock, &dir, served, version, own).await
+        })
+    };
     eventually("the login shell starts", || held_shells(&f).len() == 1).await;
 
-    tokio::time::sleep(GRACE * 5).await;
-    assert!(!daemon.is_finished());
-    let_go(&f, None);
+    // The pass is held by the login shell, and the Daemon serves regardless.
+    let mut client = dial(&dir).await;
+    client.hello().await;
 
-    let stop = tokio::time::timeout(Duration::from_secs(10), daemon)
-        .await
-        .expect("the daemon idles out after the pass")
-        .unwrap()
-        .unwrap();
-    assert_eq!(stop, Stop::Idle);
+    let_go(&f, None);
+    // A root that closed leaves no marker, and its log is written by then: the pass has ended.
+    eventually("the pass ends", || !marker(&f, id).exists()).await;
+
     all_answered(&f, &[id]).await;
+    client.hello().await;
+    client.shut_down().await;
+    assert_eq!(stopped(daemon).await, Stop::Signal(libc::SIGTERM));
 }

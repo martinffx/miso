@@ -2,8 +2,11 @@
 //! Snapshot only lists them: a running one is asked for at once, and a finished one when it is
 //! viewed or chosen in the Context tab. A Session that arrived is the Subagent's copy in the root
 //! copy's live state (`children.rs`); what is held here is everything else about it.
+//!
+//! Looking at a Subagent is not something the user sends, so it wakes no stopped Daemon: it says
+//! why it could not load, and the Snapshot a wake opens asks for it.
 
-use super::{Recovery, Remote, children};
+use super::{DAEMON_STOPPED_REFUSAL, Recovery, Remote, children};
 use miso_client::{ChildSnapshot, ClientCall, ListedState, ListedSubagent, SubagentParams};
 use miso_core::protocol::RequestId;
 use miso_core::types::Session;
@@ -48,6 +51,11 @@ impl Remote {
     /// The Subagents the root lists. A new `Arc` whenever one of them changes.
     pub(crate) fn subagents(&self) -> &Arc<Vec<Subagent>> {
         &self.subagents
+    }
+
+    /// Whether the root lists `id` as a Subagent, its Session held or not.
+    pub(super) fn lists(&self, id: Uuid) -> bool {
+        self.subagent(id).is_some() || self.child(id).is_some()
     }
 
     fn subagent(&self, id: Uuid) -> Option<&Subagent> {
@@ -101,6 +109,15 @@ impl Remote {
         {
             return;
         }
+        if !self.connection.reaches_daemon() {
+            let reason = if self.connection.is_stopped() {
+                DAEMON_STOPPED_REFUSAL
+            } else {
+                "the daemon is not reachable"
+            };
+            self.load_failed(id, reason);
+            return;
+        }
         self.ask(id);
     }
 
@@ -111,8 +128,26 @@ impl Remote {
             subagent_id,
         });
         // A call that cannot be sent leaves it unasked: the reconnect that follows asks.
-        if self.send_call(id, call) {
+        if self.write_unasked(id, call) {
             self.update_subagent(subagent_id, |entry| entry.fetch = Fetch::Asking(id));
+        }
+    }
+
+    /// No answer is coming for what is on its way: one with no Session says `reason` instead of
+    /// loading, and one with a copy keeps it.
+    pub(super) fn abandon_subagents(&mut self, reason: &str) {
+        let waiting: Vec<Uuid> = self
+            .subagents
+            .iter()
+            .filter(|entry| matches!(entry.fetch, Fetch::Asking(_) | Fetch::Joining))
+            .map(|entry| entry.listed.session_id)
+            .collect();
+        for id in waiting {
+            if self.child(id).is_some() {
+                self.update_subagent(id, |entry| entry.fetch = Fetch::Idle);
+            } else {
+                self.load_failed(id, reason);
+            }
         }
     }
 
