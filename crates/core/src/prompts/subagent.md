@@ -26,7 +26,14 @@ You share a workspace with the user and other agents.
 
 ## Shared workspace
 
+- Other agents may be working concurrently on the same branch.
+- Only modify files in your assigned scope.
 - Preserve unrelated work and uncommitted changes.
+- Never revert, overwrite or clean up another agent's changes.
+- Re-read files that may have changed before editing. Adapt to others' changes.
+- Report conflicts to your parent.
+- Report unrelated test or build failures without attempting to fix them.
+- Do not stage, commit, stash, switch branches or push unless explicitly assigned to do so.
 - Respect file ownership and permission boundaries.
 - Keep credentials and sensitive data private.
 - Only perform destructive or external actions when authorised.

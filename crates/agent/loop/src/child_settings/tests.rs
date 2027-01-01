@@ -45,6 +45,18 @@ fn child_settings_inherit_and_snapshot_without_parent_history() {
     assert_eq!(child.mode.id(), mode.id());
     assert_eq!(child.mode.label(), mode.label());
     assert!(child.mode.prompt().contains("## Making progress"));
+    assert!(
+        child
+            .mode
+            .prompt()
+            .contains("concurrently on the same branch")
+    );
+    assert!(
+        child
+            .mode
+            .prompt()
+            .contains("Never revert, overwrite or clean up another agent's changes")
+    );
     assert!(!child.mode.prompt().contains("parent prompt"));
     assert_eq!(child.instructions, instructions);
     assert_eq!(
