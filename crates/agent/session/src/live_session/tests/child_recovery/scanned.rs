@@ -149,3 +149,32 @@ fn a_corrupt_subagent_log_is_skipped_and_the_root_opens() {
     assert_eq!(open(&store, root.id()), (vec![], vec![]));
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "and left alone");
 }
+
+#[test]
+fn only_a_subagent_still_on_an_open_assignment_is_handed_over_and_only_once() {
+    let (_dir, store, root) = stored_root();
+    let child = || delegated(finalized_session("child"), root.id());
+    let mut settled = child();
+    settle(&mut settled, "done");
+    seed(&store, &settled);
+    // Logged no Mode, so recovery ends its Assignment.
+    seed(&store, &child());
+    let mut open = child();
+    apply_certain_decider(&mut open, |s| s.record_mode("code"));
+    let turn = apply_decider(&mut open, |s| {
+        s.create_pending_user_turn(UserMessage::new("more"))
+    })
+    .unwrap();
+    apply_decider(&mut open, |s| s.mark_user_turn_ready(turn)).unwrap();
+    seed(&store, &open);
+
+    let mut live = LiveSession::start_mode(store, StartupSessionMode::Resume(root.id())).unwrap();
+
+    let handed: Vec<Uuid> = live
+        .take_open_subagents()
+        .into_iter()
+        .map(|s| s.id())
+        .collect();
+    assert_eq!(handed, [open.id()]);
+    assert_eq!(live.take_open_subagents().into_iter().count(), 0);
+}

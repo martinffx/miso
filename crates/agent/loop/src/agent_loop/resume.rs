@@ -41,17 +41,16 @@ pub(super) fn opening_mode(
 
 /// Runs once, when a root's loop starts: each Subagent whose Assignment is still open is started
 /// on it again, in its own logged Mode. One whose Mode is gone settles Interrupted.
-pub(super) fn continue_subagents<P>(role: &mut LoopRole, live: &LiveSession, state: &LoopState<P>) {
+pub(super) fn continue_subagents<P>(
+    role: &mut LoopRole,
+    live: &mut LiveSession,
+    state: &LoopState<P>,
+) {
+    // Taken by every loop, so that none holds them for its life.
+    let open = live.take_open_subagents();
     let Some(children) = role.root_subagents_mut() else {
         return;
     };
-    let session = live.session();
-    let open = session
-        .live()
-        .children()
-        .iter()
-        .map(|(_, child)| child)
-        .filter(|child| child.delegation().is_some_and(|run| !run.is_settled()));
     for child in open {
         let context = child
             .logged_mode()
@@ -64,7 +63,7 @@ pub(super) fn continue_subagents<P>(role: &mut LoopRole, live: &LiveSession, sta
                     state.mcp.registry(),
                 )
             });
-        children.continue_assignment(child.clone(), context);
+        children.continue_assignment(child, context);
     }
 }
 

@@ -5,16 +5,21 @@ use crate::subagents::{ChildEnd, CoordinatorConfig, LaunchContext, SubagentCoord
 use miso_core::definitions::AgentCatalog;
 use miso_core::shell_permissions::ShellPermissions;
 use miso_tools::SharedAdmission;
+use std::sync::Weak;
 
 /// A coordinator starting the Subagent of `restart` again with a provider that never resolves,
-/// returned once it is waiting for that provider.
-async fn starting_again(restart: &Restart) -> (SubagentCoordinator, ChildEvents) {
+/// returned once it is waiting for that provider, with a handle on the first turn, if it has one,
+/// of the Session it was handed.
+async fn starting_again(
+    restart: &Restart,
+) -> (SubagentCoordinator, ChildEvents, Option<Weak<Turn>>) {
     let child = restart
         .store
         .children(restart.id)
         .unwrap()
         .remove(0)
         .session;
+    let handed = child.turns().front().map(Arc::downgrade);
     let (resolving, mut entered) = mpsc::unbounded_channel();
     let (coordinator, mut events) = SubagentCoordinator::start_with(
         CoordinatorConfig {
@@ -53,7 +58,7 @@ async fn starting_again(restart: &Restart) -> (SubagentCoordinator, ChildEvents)
         matches!(started, Ok(crate::subagents::ChildEvent::Started { .. })),
         "{started:?}"
     );
-    (coordinator, events)
+    (coordinator, events, handed)
 }
 
 type ChildEvents = mpsc::UnboundedReceiver<crate::subagents::ChildEvent>;
@@ -64,7 +69,7 @@ async fn a_subagent_still_starting_when_its_root_closes_is_continued_by_the_next
     let id = delegated.children[0];
     let restart = Restart::of(&delegated.first).await;
     let before = log_of(&restart.store, restart.id, id);
-    let (coordinator, _events) = starting_again(&restart).await;
+    let (coordinator, _events, _) = starting_again(&restart).await;
 
     soon(coordinator.shutdown()).await.unwrap();
 
@@ -79,7 +84,7 @@ async fn a_subagent_stopped_while_still_starting_logs_the_stop_and_settles_cance
     let delegated = delegated(Vec::new(), 1).await;
     let id = delegated.children[0];
     let restart = Restart::of(&delegated.first).await;
-    let (coordinator, _events) = starting_again(&restart).await;
+    let (coordinator, _events, _) = starting_again(&restart).await;
 
     soon(coordinator.drain(ChildEnd::Stop, false))
         .await
@@ -92,4 +97,14 @@ async fn a_subagent_stopped_while_still_starting_logs_the_stop_and_settles_cance
         delegation(&child).outcome(),
         Some(RunOutcome::Cancelled { .. })
     ));
+}
+
+#[tokio::test]
+async fn the_session_a_subagent_is_started_again_from_is_not_held_by_its_loop() {
+    let delegated = delegated_and_reading().await;
+    let restart = Restart::of(&delegated.first).await;
+
+    let (_coordinator, _events, handed) = starting_again(&restart).await;
+
+    assert!(handed.expect("a turn to watch").upgrade().is_none());
 }

@@ -199,7 +199,11 @@ where
 {
     let id = child.id();
     let mut live = match reopen(&wiring, id).await {
-        Ok(live) => live,
+        // The log holds all of it, so the Session handed over is not kept while the loop runs.
+        Ok(live) => {
+            drop(child);
+            live
+        }
         Err(error) => {
             tracing::warn!(child = %id, %error, "a Subagent could not be continued");
             let mut settled = SessionDraft::new(child);

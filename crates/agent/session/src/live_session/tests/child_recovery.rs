@@ -13,7 +13,7 @@ fn recover_children_in_draft(
     let mut root = Session::default();
     root.set_id_for_test(parent);
     let mut draft = SessionDraft::new(root);
-    let settled = recover_children_in(store, &mut draft).unwrap();
+    let settled = recover_children_in(store, &mut draft).unwrap().settlements;
     write_child_settlements(store, parent, settled.clone()).unwrap();
     (settled, draft)
 }
