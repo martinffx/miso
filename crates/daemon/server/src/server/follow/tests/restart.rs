@@ -46,7 +46,7 @@ async fn child_snapshot_only_uses_the_matching_settled_copy() {
     let store = store(&dir);
     let id = Uuid::new_v4();
     let children = ChildFeeds::default();
-    let mut follow = Follow::new(id, children.clone(), store.clone());
+    let mut follow = follow_of(store.clone(), id, children.clone());
     let mut child = LiveSession::start_child(store.clone(), child_of(id)).unwrap();
     let child_id = child.session().id();
     report_as(&mut child, 53, "openai/previous");
@@ -81,12 +81,12 @@ async fn child_snapshot_only_uses_the_matching_settled_copy() {
     // The root snapshot saw the earlier call, but the child's feed has gone away.
     for copy in [&running, &previous] {
         children.hold(copy.clone());
-        let snapshot = follow.subagent(child_id).await.unwrap();
+        let snapshot = load(&mut follow, child_id).await.unwrap();
         assert_eq!(snapshot.session.usage().last_call, copy.usage().last_call);
         assert!(snapshot.context_breakdown.is_none());
     }
     children.retire(&finished);
-    let snapshot = follow.subagent(child_id).await.unwrap();
+    let snapshot = load(&mut follow, child_id).await.unwrap();
     assert_eq!(
         snapshot.context_breakdown.as_ref(),
         finished.live().context_breakdown()
@@ -95,7 +95,7 @@ async fn child_snapshot_only_uses_the_matching_settled_copy() {
 
 #[tokio::test]
 async fn a_delayed_client_only_uses_the_last_replayed_assignments_breakdown() {
-    use miso_client::{ChildSnapshot, Replicas, Snapshot, Work};
+    use miso_client::{Replicas, Snapshot, Work};
     use miso_core::types::RunOutcome;
     let dir = tempfile::tempdir().unwrap();
     let store = store(&dir);
@@ -134,7 +134,7 @@ async fn a_delayed_client_only_uses_the_last_replayed_assignments_breakdown() {
     let finished = child.session().clone();
     child.close().await.unwrap();
 
-    let lines = finished_lines(&store, id, child_id).await.unwrap();
+    let lines = finished_lines(&store, id, child_id).unwrap();
     // A restart whose write failed can leave only the first Assignment on disk.
     let mut behind = Replicas::new(Snapshot::of(0, root.clone(), vec![]));
     let failure = RunOutcome::Failed {
@@ -185,12 +185,10 @@ async fn a_delayed_client_only_uses_the_last_replayed_assignments_breakdown() {
     // same lines.
     let listed = miso_client::ListedSubagent::of(&finished).expect("the Subagent is listed");
     assert_eq!(listed.assignment_number, 1);
-    let snapshot = ChildSnapshot::of(
-        child_id,
-        lines.last().unwrap().seq,
-        finished,
-        Session::default().live(),
-    );
+    // As the Daemon sends it, with none of its live state.
+    let mut finished = finished;
+    *finished.live_mut() = Default::default();
+    let snapshot = (lines.last().unwrap().seq, finished);
     let mut attached = Replicas::new(Snapshot::of(0, root, vec![listed]));
     miso_client::load_subagents(&mut attached, [snapshot]);
     attached
@@ -283,7 +281,7 @@ async fn child_catch_up_sends_the_breakdown_at_join_before_later_usage() {
     let root = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let id = root.session().id();
     let children = ChildFeeds::default();
-    let mut follow = Follow::new(id, children.clone(), store.clone());
+    let mut follow = follow_of(store.clone(), id, children.clone());
     follow.watch(root.attach(None).await.unwrap());
     let mut child = LiveSession::start_child(store, child_of(id)).unwrap();
     let child_id = child.session().id();
@@ -341,7 +339,7 @@ async fn a_child_finished_before_join_matches_its_snapshot_after_lag() {
     let mut root = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let id = root.session().id();
     let children = ChildFeeds::default();
-    let mut follow = Follow::new(id, children.clone(), store.clone());
+    let mut follow = follow_of(store.clone(), id, children.clone());
     follow.watch(root.attach(None).await.unwrap());
     let mut replicas = Replicas::new(Snapshot::of(0, root.session().clone(), vec![]));
     let mut child = LiveSession::start_child(store, child_of(id)).unwrap();
@@ -388,7 +386,7 @@ async fn a_child_finished_before_join_matches_its_snapshot_after_lag() {
         Err(Gap::Lagged)
     ));
     children.retire(&finished);
-    let snapshot = follow.subagent(child_id).await.unwrap();
+    let snapshot = load(&mut follow, child_id).await.unwrap();
     assert_eq!(snapshot.context_breakdown, retained);
 }
 
@@ -461,7 +459,7 @@ async fn a_follower_sees_both_assignments_of_a_subagent_that_restarts() {
     let mut root = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let root_id = root.session().id();
     let children = ChildFeeds::default();
-    let mut follow = Follow::new(root_id, children.clone(), store.clone());
+    let mut follow = follow_of(store.clone(), root_id, children.clone());
     follow.watch(root.attach(None).await.unwrap());
     let completed = |response: &str| RunOutcome::Completed {
         response: response.into(),

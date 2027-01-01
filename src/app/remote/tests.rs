@@ -11,10 +11,11 @@ use super::*;
 use miso_client::Launcher;
 use miso_client::test_build_id;
 use miso_client::{
-    Catalogs, HelloResult, Incoming, Opened, RpcError, ServerError, ServerMessage, ServerResult,
-    Snapshot, Update,
+    Catalogs, ClientCall, HelloResult, Incoming, Opened, RpcError, ServerError, ServerMessage,
+    ServerResult, Snapshot, Update, turns_reply, without_turns,
 };
 use miso_core::config::{ProviderId, ProviderTable};
+use miso_core::protocol::RequestId;
 use miso_core::todo::{TodoItem, TodoStatus};
 use miso_core::types::event::{SessionEvent, SessionField};
 use miso_core::types::{LiveChange, Session};
@@ -89,20 +90,23 @@ impl Conn {
 
     fn attach(&mut self) {
         let attach = self.read();
+        let snapshot = Snapshot::of(0, self.session.clone(), Vec::new());
+        self.answer_attach(attach.id, snapshot);
+    }
+
+    /// Answers the `attach` call `id` with `snapshot`, and the `turns` call for the root that
+    /// follows it.
+    fn answer_attach(&mut self, id: RequestId, snapshot: Snapshot) {
+        let seq = snapshot.seq;
         self.send(&ServerMessage::ok(
-            attach.id,
-            ServerResult::Snapshot(Box::new(Snapshot {
-                seq: 0,
-                session: self.session.clone(),
-                live: Vec::new(),
-                context_breakdown: None,
-                subagents: Vec::new(),
-                mcp: None,
-                project_servers: None,
-                sandbox: None,
-                provider_pause: None,
-            })),
+            id,
+            ServerResult::Snapshot(Box::new(without_turns(snapshot))),
         ));
+        let turns = self.read();
+        let ClientCall::Turns(params) = turns.call else {
+            panic!("the Client asks for the root's turns: {:?}", turns.call);
+        };
+        self.send(&turns_reply(turns.id, &params, seq, &self.session));
     }
 
     /// Greets, opens and attaches: what a connection starts with.
@@ -271,7 +275,7 @@ fn each_start_opens_with_its_open_start_the_clients_directory_and_environment() 
 
         let calls = daemon.calls();
         let methods: Vec<_> = calls.iter().map(|(method, _)| method.as_str()).collect();
-        assert_eq!(methods, ["hello", "open", "attach"]);
+        assert_eq!(methods, ["hello", "open", "attach", "turns"]);
         let open = &calls[1].1;
         assert_eq!(open["start"], wire);
         assert_eq!(open["cwd"], "/work/project");
@@ -325,7 +329,7 @@ fn launch_verbosity_overrides_the_clients_config_for_this_ui_only() {
         // review-decision: The Client test checks launch precedence at the metadata handed to the UI. Drawing from ClientApp requires a real terminal. The UI harness tests the first frame separately. Revisit when ClientApp can draw headlessly.
         assert_eq!(app.ui.selection_metadata.verbosity, expected);
         assert_eq!(config.verbosity, saved.unwrap_or(Normal));
-        assert_eq!(daemon.calls().len(), 3);
+        assert_eq!(daemon.calls().len(), 4);
     }
 }
 
@@ -582,13 +586,13 @@ fn yolo_sends_set_yolo_after_the_session_is_open() {
     .unwrap();
 
     let deadline = Instant::now() + PATIENCE;
-    while daemon.calls().len() < 4 && Instant::now() < deadline {
+    while daemon.calls().len() < 5 && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(5));
     }
     let calls = daemon.calls();
     let methods: Vec<_> = calls.iter().map(|(method, _)| method.as_str()).collect();
-    assert_eq!(methods, ["hello", "open", "attach", "request"]);
-    assert_eq!(calls[3].1["action"], serde_json::json!({ "SetYolo": true }));
+    assert_eq!(methods, ["hello", "open", "attach", "turns", "request"]);
+    assert_eq!(calls[4].1["action"], serde_json::json!({ "SetYolo": true }));
 }
 
 #[test]
@@ -611,14 +615,14 @@ fn without_yolo_no_set_yolo_is_sent() {
     assert!(app.store.set_mode("plan".into()));
 
     let deadline = Instant::now() + PATIENCE;
-    while daemon.calls().len() < 4 && Instant::now() < deadline {
+    while daemon.calls().len() < 5 && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(5));
     }
     let calls = daemon.calls();
     let methods: Vec<_> = calls.iter().map(|(method, _)| method.as_str()).collect();
-    assert_eq!(methods, ["hello", "open", "attach", "request"]);
+    assert_eq!(methods, ["hello", "open", "attach", "turns", "request"]);
     assert_eq!(
-        calls[3].1["action"],
+        calls[4].1["action"],
         serde_json::json!({ "SetMode": "plan" })
     );
 }

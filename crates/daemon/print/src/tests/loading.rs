@@ -2,7 +2,8 @@
 
 use miso_client::{ClientCall, RpcError, ServerError};
 use miso_core::protocol::Action;
-use miso_core::types::{InterruptCause, LiveChange, RunOutcome};
+use miso_core::types::event::SessionDraft;
+use miso_core::types::{InterruptCause, LiveChange, RunOutcome, Session, UserMessage};
 use serde_json::json;
 
 use super::harness::{Child, Daemon, Launch, launch, start_reply};
@@ -74,7 +75,7 @@ fn a_running_subagents_activity_is_printed_and_a_finished_one_is_never_asked_for
     assert!(
         !asked
             .iter()
-            .any(|call| matches!(call, ClientCall::Subagent(_))),
+            .any(|call| matches!(call, ClientCall::Turns(params) if params.session_id == done.session.id())),
         "{asked:?}"
     );
 }
@@ -222,4 +223,57 @@ fn an_older_subagent_that_does_not_load_does_not_fail_the_run() {
     daemon.conclude("3.14");
 
     assert_eq!(running.result().ended, Ended::Finished);
+}
+
+/// Over what one `turns` reply holds, so each turn of it comes in a reply of its own.
+fn long_text() -> String {
+    "x".repeat(1_200 * 1024)
+}
+
+#[test]
+fn a_root_of_more_than_one_reply_of_turns_is_opened() {
+    let mut draft = SessionDraft::new(Session::default());
+    for text in [long_text(), long_text()] {
+        let turn = draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new(text)))
+            .unwrap();
+        draft
+            .apply_decider(|s| s.mark_user_turn_ready(turn))
+            .unwrap();
+        draft.apply_certain_decider(|s| s.select_ready_user_turns());
+        draft
+            .apply_decider(|s| s.mark_submitting_user_turns_done(&[turn]))
+            .unwrap();
+    }
+    let (mut daemon, running) = launch(draft.into_parts().0, Vec::new(), Launch::default());
+    daemon.take_up_prompt();
+    daemon.conclude("3.14");
+
+    assert_eq!(running.result().ended, Ended::Finished);
+}
+
+#[test]
+fn a_run_that_lags_with_a_reply_over_1_mib_goes_on_to_its_real_end() {
+    let (mut daemon, running) = launch(Default::default(), Vec::new(), Launch::default());
+    let (id, _) = daemon.next_request();
+    daemon.lag();
+    // The Client misses the lines of its prompt. The reply alone fills the first page, and the
+    // prompt's own turn is in the next.
+    let turn = daemon.accept(id);
+    daemon.commit(None, |draft| {
+        draft.apply_certain_decider(|s| s.select_ready_user_turns());
+        draft
+            .apply_decider(|s| s.mark_submitting_user_turns_done(&[turn]))
+            .unwrap();
+        start_reply(draft);
+    });
+    daemon.say(&long_text());
+    daemon.serve_attach(Vec::new());
+    running.goes_on();
+
+    daemon.conclude(" the end");
+
+    let result = running.result();
+    assert_eq!(result.ended, Ended::Finished);
+    assert!(result.stdout.contains("the end"), "{}", result.stdout);
 }

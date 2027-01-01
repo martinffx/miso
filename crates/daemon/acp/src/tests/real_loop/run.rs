@@ -16,9 +16,7 @@ use crate::tests::harness::{
 };
 use crate::threads::Threads;
 use miso_agent::{LoopFeed, Scenario};
-use miso_client::{
-    ClientCall, ClientMessage, Replicas, ServerMessage, ServerResult, Snapshot, Update,
-};
+use miso_client::{ClientCall, ClientMessage, Replicas, Snapshot, Update};
 use miso_core::protocol::{Action, Reply, RequestId};
 use miso_core::types::{ResultDeliveryState, Session, Turn, TurnStatus, UserTurnStatus};
 
@@ -149,8 +147,9 @@ impl Run {
             sandbox: None,
             provider_pause: None,
         };
-        let result = ServerResult::Snapshot(Box::new(snapshot));
-        self.conn.send(&ServerMessage::ok(attach, result));
+        self.conn
+            .answer_attach(attach, snapshot)
+            .expect("the thread asks for the root's turns");
         self.calls = self.conn.calls();
         for call in asked {
             self.forward(call);

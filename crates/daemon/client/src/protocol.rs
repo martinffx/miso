@@ -21,6 +21,7 @@ mod codec;
 mod encode;
 mod error;
 mod message;
+mod turns;
 
 /// A build id for tests. The real one is the binary's (`main.rs`), so that no library code
 /// depends on the git commit.
@@ -42,10 +43,11 @@ pub fn test_build_id() -> semver::Version {
 /// `BuildFresh` and `Feedback`. 0.1.0 cannot read `ToolResult::InterruptedByRestart`, or open a
 /// Session Log that records the Session's Mode or continuation, and it never shows the plan a
 /// User Item was approved with. 0.1.0 cannot read a `Snapshot`, whose `children` became
-/// `subagents`, and answers the `subagent` request with `method not found`. It also cannot read an
-/// ACP runtime binding, negotiated capabilities, external activity Items and deltas, CLI-managed
-/// credential status or external permission requests and their Session-addressed replies. An
-/// interrupted result submission can also carry `ResultDeliveryState::Interrupted`.
+/// `subagents`, and answers the `turns` request, which brings the turns an `attach` no longer
+/// holds, with `method not found`. It also cannot read an ACP runtime binding, negotiated
+/// capabilities, external activity Items and deltas, CLI-managed credential status or external
+/// permission requests and their Session-addressed replies. An interrupted result submission can
+/// also carry `ResultDeliveryState::Interrupted`.
 pub(crate) const MIN_SUPPORTED: &str = "0.2.0";
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, SendError, Writer};
@@ -53,12 +55,12 @@ pub use encode::{Unfollowable, progress};
 pub use error::{Fault, RpcError, ServerError};
 pub use message::MAX_TITLE_CHARS;
 pub use message::{
-    AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, FilesParams, GitParams,
-    HelloParams, HelloResult, ListedState, ListedSubagent, OpenParams, OpenStart, Opened,
-    ReloadParams, RequestParams, SandboxBackend, SandboxStatus, SelfUpdateParams, SelfUpdateStatus,
-    ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams, Snapshot,
-    SubagentParams, Update,
+    AttachParams, Catalogs, ClientCall, ClientMessage, FilesParams, GitParams, HelloParams,
+    HelloResult, ListedState, ListedSubagent, OpenParams, OpenStart, Opened, ReloadParams,
+    RequestParams, SandboxBackend, SandboxStatus, SelfUpdateParams, SelfUpdateStatus,
+    ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams, Snapshot, Update,
 };
+pub use turns::{ReplyTurn, TurnRange, TurnsParams, TurnsReply};
 
 #[cfg(test)]
 mod tests;

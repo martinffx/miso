@@ -489,7 +489,9 @@ fn attached_daemon(home: &Home, test_build: Option<&str>) -> (harness::Daemon, C
     let daemon = home.spawn(command);
     let mut conn = home.client();
     let id = conn.open_new(home);
-    conn.attach(id);
+    // Not `attach`: the status can arrive before the turns it then asks for.
+    conn.call("attach", json!({ "session_id": id }))
+        .expect("attach");
     let Arrival::Message(status) = conn.next_within(WAIT) else {
         panic!("no status after attach");
     };

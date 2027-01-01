@@ -33,6 +33,10 @@ enum Serve {
     RefuseOpen(RpcError),
     TooNew,
     Seat,
+    /// Answers the `attach`, and drops the connection when asked for the turns.
+    CloseDuringTurns,
+    /// As `CloseDuringTurns`, but the user stops it there.
+    StopDuringTurns,
 }
 
 struct NoLaunch;
@@ -83,7 +87,7 @@ fn serve(mut stream: UnixStream, how: Serve) {
             return;
         }
         Serve::StopAfterHello => return answer(&mut stream, ServerMessage::DaemonStopped),
-        Serve::Seat => {}
+        Serve::Seat | Serve::CloseDuringTurns | Serve::StopDuringTurns => {}
         _ => return,
     }
     let project = PathBuf::from("/project");
@@ -98,10 +102,23 @@ fn serve(mut stream: UnixStream, how: Serve) {
     );
     let attach = next().unwrap();
     assert!(matches!(attach.call, ClientCall::Attach(_)));
-    let snapshot = Snapshot::of(0, session, Vec::new());
+    let snapshot = Snapshot::of(0, session.clone(), Vec::new());
     answer(
         &mut stream,
         ServerMessage::ok(attach.id, ServerResult::Snapshot(Box::new(snapshot))),
+    );
+    let turns = next().unwrap();
+    match how {
+        Serve::CloseDuringTurns => return,
+        Serve::StopDuringTurns => return answer(&mut stream, ServerMessage::DaemonStopped),
+        _ => {}
+    }
+    let ClientCall::Turns(params) = turns.call else {
+        panic!("not a turns call: {:?}", turns.call);
+    };
+    answer(
+        &mut stream,
+        crate::test_support::turns_reply(turns.id, &params, 0, &session),
     );
     next();
 }
@@ -176,6 +193,15 @@ fn a_drop_before_hello_and_a_drop_after_hello_are_both_retried() {
 }
 
 #[test]
+fn a_drop_while_the_turns_are_on_the_way_is_retried() {
+    let daemon = daemon(vec![Serve::CloseDuringTurns, Serve::Seat]);
+
+    reopened(daemon.target.clone(), quick(WAIT)).unwrap();
+
+    assert_eq!(daemon.connections.load(Ordering::SeqCst), 2);
+}
+
+#[test]
 fn a_refusal_ends_the_wait_at_once() {
     let refusals = [
         Serve::RefuseOpen(RpcError::InvalidParams("no".into())),
@@ -203,7 +229,11 @@ fn a_refusal_ends_the_wait_at_once() {
 /// Connecting once more would start the Daemon the user just stopped (`miso stop`).
 #[test]
 fn a_daemon_the_user_stops_as_this_connects_ends_the_wait_at_once() {
-    for stop in [Serve::StopBeforeHello, Serve::StopAfterHello] {
+    for stop in [
+        Serve::StopBeforeHello,
+        Serve::StopAfterHello,
+        Serve::StopDuringTurns,
+    ] {
         let daemon = daemon(vec![stop, Serve::Seat]);
 
         let error = reopened(daemon.target.clone(), quick(WAIT)).err().unwrap();

@@ -11,6 +11,7 @@ mod command;
 mod config_saves;
 mod context_breakdown;
 mod delegated_messages;
+mod history;
 mod mcp_servers;
 mod plan;
 mod prompt_decisions;
@@ -357,6 +358,8 @@ struct LoopState<P> {
     /// `/reload`s that arrived while a provider switch resolved, in arrival order. The loop
     /// applies them through the normal reload path once the switch has ended.
     held_reloads: VecDeque<Box<crate::reload::RootReload>>,
+    /// Commands that arrived while the MCP servers connected, handled before any other.
+    held_commands: VecDeque<Command>,
 }
 
 /// The agent loop: a long-lived async task that owns one session.
@@ -431,8 +434,10 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         .config()
         .map(|config| config.saved.disabled_servers.clone())
         .unwrap_or_default();
-    // Commands sent meanwhile wait in the channel.
-    let mcp = McpServers::start(
+    // Commands sent meanwhile wait, but a read of this Session is answered.
+    let mut held = VecDeque::new();
+    let (feed, id) = (live.feed_handle(), live.session().id());
+    let startup = McpServers::start(
         registry,
         rules
             .reader()
@@ -443,8 +448,8 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         &workspace_root,
         &client_env,
         |state| mcp_servers::publish(&mut live, state),
-    )
-    .await;
+    );
+    let mcp = history::serve_reads_during(startup, &mut command_rx, &feed, id, &mut held).await;
     live.change_at_startup(|draft| {
         draft.replace_settings(choice.settings().clone());
         draft.emit(LiveChange::Mode(choice.mode().id().to_string()));
@@ -479,6 +484,7 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
         env,
         reload_epoch: 0,
         held_reloads: VecDeque::new(),
+        held_commands: held,
     };
 
     // A child writes each reply it settles into the index its coordinator already holds, so a
@@ -507,6 +513,9 @@ pub async fn run_agent_loop<P: Provider + Send + Sync + 'static>(
             .store(false, std::sync::atomic::Ordering::SeqCst);
     }
     command_rx.close();
+    for command in std::mem::take(&mut state.held_commands) {
+        answer_drained_command(command, &live, role.root_subagents_mut(), handoff.as_ref()).await;
+    }
     // Drain with the blocking `recv`, not `try_recv`: after `close()`, a concurrent `send` may
     // have reserved a permit but not pushed its value yet, and `try_recv` would report the queue
     // empty and drop a request the sender was told was queued. `recv` returns every value already
@@ -665,6 +674,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 request_stream(role, &env, live, state);
             }
             if let Some(close) = &mut state.close
+                && state.held_commands.is_empty()
                 && !held
                 && close.ready(
                     live,
@@ -691,7 +701,7 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
                 }
                 Next::Continue
             }
-            cmd = command_rx.recv() => match cmd {
+            cmd = history::next_command(&mut state.held_commands, command_rx) => match cmd {
                 Some(Command::PlanReviews(seat)) => {
                     state.choice.attach_terminal(seat);
                     Next::Continue

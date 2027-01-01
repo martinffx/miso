@@ -23,10 +23,7 @@ fn connecting_the_ui_asks_for_no_subagents_session() {
                 },
             },
         }];
-        conn.send(&ServerMessage::ok(
-            attach.id,
-            ServerResult::Snapshot(Box::new(snapshot)),
-        ));
+        conn.answer_attach(attach.id, snapshot);
         // Closes if asked for the Subagent, so an attach that waits for it fails at once.
         conn.hold();
     });
@@ -35,5 +32,6 @@ fn connecting_the_ui_asks_for_no_subagents_session() {
 
     let calls = daemon.calls();
     let methods: Vec<_> = calls.iter().map(|(method, _)| method.as_str()).collect();
-    assert_eq!(methods, ["hello", "open", "attach"]);
+    // The one `turns` call is the root's, which `answer_attach` answers.
+    assert_eq!(methods, ["hello", "open", "attach", "turns"]);
 }

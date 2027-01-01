@@ -1,8 +1,6 @@
 use super::remote_transport::runtime_listing;
 use super::*;
-use miso_client::{
-    ChildSnapshot, ClientCall, Inbound, ListedSubagent, ServerMessage, ServerResult,
-};
+use miso_client::{ClientCall, Inbound, ListedSubagent};
 use miso_core::types::{CallCost, CallUsage, ContextFill};
 use miso_core::types::{SessionUsage, apply_certain_decider};
 use miso_ui_store::agent::remote::fake::FakeConnection;
@@ -226,14 +224,14 @@ fn the_exit_usage_counts_each_running_subagent_once_loaded_or_not() {
         .sent()
         .into_iter()
         .find_map(|message| match message.call {
-            ClientCall::Subagent(params) if params.subagent_id == loaded.id() => Some(message.id),
+            ClientCall::Turns(params) if params.session_id == loaded.id() => {
+                Some((message.id, params))
+            }
             _ => None,
         })
         .expect("the running Subagent is asked for");
-    let snapshot = ChildSnapshot::of(loaded.id(), 1, loaded.clone(), loaded.live());
-    wire.arrive(Inbound::Message(ServerMessage::ok(
-        ask,
-        ServerResult::Subagent(Box::new(snapshot)),
+    wire.arrive(Inbound::Message(miso_client::turns_reply(
+        ask.0, &ask.1, 1, &loaded,
     )));
     runtime.draw();
 

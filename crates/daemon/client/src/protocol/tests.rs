@@ -102,9 +102,11 @@ async fn every_client_message_round_trips_through_the_codec() {
             session_id,
             action: Action::SetMode("plan".into()),
         })),
-        message(ClientCall::Subagent(SubagentParams {
+        message(ClientCall::Turns(TurnsParams {
             session_id,
-            subagent_id: Uuid::new_v4(),
+            range: TurnRange::Last {
+                n: std::num::NonZeroUsize::MIN,
+            },
         })),
         message(ClientCall::Files(FilesParams { session_id })),
         message(ClientCall::Git(GitParams { session_id })),
@@ -179,14 +181,6 @@ fn server_messages() -> Vec<ServerMessage> {
             project_servers: None,
             sandbox: None,
             provider_pause: None,
-        })),
-        ServerResult::Subagent(Box::new(ChildSnapshot {
-            session_id: child.id(),
-            seq: 2,
-            session: child,
-            live: Vec::new(),
-            provider_pause: None,
-            context_breakdown: None,
         })),
         ServerResult::Snapshot(Box::new(Snapshot {
             sandbox: Some(SandboxStatus::On(SandboxBackend::Seatbelt)),
@@ -675,9 +669,11 @@ fn the_method_list_matches_the_calls() {
             session_id: id,
             action: Action::SetMode(String::new()),
         }),
-        ClientCall::Subagent(SubagentParams {
+        ClientCall::Turns(TurnsParams {
             session_id: id,
-            subagent_id: id,
+            range: TurnRange::First {
+                n: std::num::NonZeroUsize::MIN,
+            },
         }),
         ClientCall::Files(FilesParams { session_id: id }),
         ClientCall::Git(GitParams { session_id: id }),

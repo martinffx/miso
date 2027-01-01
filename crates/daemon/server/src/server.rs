@@ -3,19 +3,24 @@
 //! A Client says `hello`, `open`s a root through the Session Registry, then sends `request`s. Each
 //! `request` goes to the root's command channel with its JSON-RPC id as the Request Id, and the
 //! reply is written when the Agent settles it, so a request the Agent is slow to settle does not
-//! hold up the requests after it. `open`, `attach`, `subagent`, Build Fresh and `/clear` are
+//! hold up the requests after it. `open`, `attach`, `turns`, Build Fresh and `/clear` are
 //! answered inline: the Server dispatches no further message until each is done. A retry with the same id is answered by the
 //! root's own index, so it never acts twice; `/clear` and Build Fresh move a Client and are
 //! deduplicated per stream.
 //!
-//! `attach` starts the Client on a snapshot of its root, which lists the root's Subagents without
-//! their Sessions, and then streams the root's updates and those of the Subagents it follows as
+//! `attach` starts the Client on a snapshot of its root without its turns, which lists the root's
+//! Subagents without their Sessions, and then streams the root's updates and those of the Subagents it follows as
 //! `session/update` notifications, in the order each Session produced them. It always answers with
 //! a snapshot, because Live Changes are never logged and a Client that missed some could not be
 //! brought up to date by lines alone.
 //!
-//! `subagent` answers one Subagent's Session. One that is running is followed from then on, as is
-//! one the root starts after the `attach`; one that has finished is read from its log.
+//! `turns` answers some turns of the root or of a Subagent, with the Session's state without
+//! turns. The last turns of a running Session also start its updates; one the root starts after
+//! the `attach` is followed without being asked, and one that has finished is read from its log. A reply about a followed
+//! Session goes out after every update it holds and before any later one. It is made to fit in a
+//! line: it holds about 1 MiB of turns, and a turn too big for any line is a marker.
+//!
+//! The Sessions are the root's loop's to read: `attach` and `turns` each ask it.
 //!
 //! `files` scans the root's Workspace Root and answers every file it found, unranked: ranking
 //! stays in the Client. The answer is owed like a request's reply, so a slow scan holds up nothing.
@@ -39,8 +44,7 @@
 //!
 //! A message over the line limit is not sent: an answer is replaced by an error for the same
 //! request, and an update by `Lagged` for the root, ending the follow. A Snapshot that is too big
-//! ends the follow as well, for the Client never got what the updates would apply to; a
-//! `subagent` answer that is too big ends only that Subagent's follow.
+//! ends the follow as well, for the Client never got what the updates would apply to.
 //!
 //! `/clear` and Build Fresh move only the caller: the root is shared, so resetting it in
 //! place would detach every Client. The caller moves to a fresh root instead (US-5a).
@@ -69,7 +73,7 @@ use miso_agent::{ResolvedSubmission, resolve_submission};
 use miso_client::{
     AttachParams, ClientCall, ClientMessage, HelloResult, MAX_LINE_BYTES, OpenParams, Opened,
     Reader, ReloadParams, RequestParams, RpcError, SendError, ServerError, ServerMessage,
-    ServerResult, SessionsParams, ShutdownParams, SubagentParams, Update, Writer,
+    ServerResult, SessionsParams, ShutdownParams, TurnRange, TurnsParams, Update, Writer,
 };
 use miso_core::config::Setting;
 use miso_core::file_search::{FileReferenceSearchOptions, discover_file_references};
@@ -84,6 +88,7 @@ mod plan_handoff;
 mod read;
 mod runtime_switch;
 pub(crate) mod shutdown;
+mod turns;
 mod update;
 
 use shutdown::Shutdown;
@@ -192,7 +197,12 @@ impl Server {
     {
         let mut reader = Reader::<R, ClientMessage>::new(reader);
         let mut writer = Writer::with_max_line(writer, self.max_line);
-        let mut serving = Serving::new(&self.registry, &self.version, self.self_update.as_ref());
+        let mut serving = Serving::new(
+            &self.registry,
+            &self.version,
+            self.max_line,
+            self.self_update.as_ref(),
+        );
         // Read ahead during startup to notice EOF, keeping pipelined calls in wire order.
         let mut queued = VecDeque::new();
         'connection: loop {
@@ -209,9 +219,12 @@ impl Server {
                     None => reader.next().await,
                 } }, if accepting => match incoming? {
                     None => return Ok(()),
-                    // Reading a Subagent's log can outlast the notices' deadline, and it
-                    // changes nothing: the stop takes it over.
-                    Some(Ok(message)) if matches!(message.call, ClientCall::Subagent(_)) => {
+                    // A read can outlast the notices' deadline, and it changes nothing: the
+                    // stop takes it over.
+                    Some(Ok(message)) if matches!(
+                        message.call,
+                        ClientCall::Attach(_) | ClientCall::Turns(_)
+                    ) => {
                         tokio::select! {
                             biased;
                             () = notice.stopped() => break,
@@ -241,7 +254,7 @@ impl Server {
                 }
                 update = next_update(&mut serving.follow), if serving.follow.is_some() => {
                     if update.is_none() {
-                        serving.follow = None;
+                        serving.end_follow();
                     }
                     update
                 }
@@ -284,6 +297,8 @@ type Answer = Pin<Box<dyn Future<Output = ServerMessage> + Send>>;
 struct Serving<'a> {
     registry: &'a SessionRegistry,
     version: &'a Version,
+    /// The line limit of this stream, which a `turns` reply is made to fit.
+    max_line: usize,
     stage: Stage,
     /// Replies that move this stream between roots. A retry gets the same
     /// destination without moving the Client again.
@@ -302,11 +317,13 @@ impl<'a> Serving<'a> {
     fn new(
         registry: &'a SessionRegistry,
         version: &'a Version,
+        max_line: usize,
         self_update: Option<&'a SelfUpdate>,
     ) -> Self {
         Self {
             registry,
             version,
+            max_line,
             self_update,
             status: None,
             stage: Stage::Fresh,
@@ -314,6 +331,15 @@ impl<'a> Serving<'a> {
             pending: FuturesUnordered::new(),
             follow: None,
             shutdown_asked: None,
+        }
+    }
+
+    /// Ends the Client's follow. The replies that waited in it are still owed.
+    fn end_follow(&mut self) {
+        if let Some(mut follow) = self.follow.take() {
+            for reply in follow.take_waiting() {
+                self.pending.push(Box::pin(future::ready(reply)));
+            }
         }
     }
 
@@ -334,17 +360,7 @@ impl<'a> Serving<'a> {
             | ServerMessage::Result {
                 result: ServerResult::Snapshot(_),
                 ..
-            } => self.follow = None,
-            // A Subagent whose answer cannot be sent is no longer followed; the root's follow
-            // goes on.
-            ServerMessage::Result {
-                result: ServerResult::Subagent(snapshot),
-                ..
-            } => {
-                if let Some(follow) = self.follow.as_mut() {
-                    follow.child_done(snapshot.session_id);
-                }
-            }
+            } => self.end_follow(),
             _ => {}
         }
         let root = match &self.stage {
@@ -364,7 +380,12 @@ impl<'a> Serving<'a> {
             ClientCall::Open(params) => self.open(params).await,
             ClientCall::Request(params) => return self.request(id, params).boxed().await,
             ClientCall::Attach(params) => self.attach(params).await,
-            ClientCall::Subagent(params) => self.subagent(params).await,
+            ClientCall::Turns(params) => match self.turns(id, params).await {
+                Ok(Some(result)) => Ok(result),
+                // The follow sends it.
+                Ok(None) => return None,
+                Err(error) => Err(error),
+            },
             ClientCall::Files(params) => return self.files(id, params.session_id),
             ClientCall::Git(params) => return self.git(id, params.session_id),
             ClientCall::Sessions(params) => return self.sessions(id, params),
@@ -425,7 +446,7 @@ impl<'a> Serving<'a> {
                 };
                 self.stage = Stage::Open(attached);
                 // What the Client followed on its last root is not this one's.
-                self.follow = None;
+                self.end_follow();
                 Ok(ServerResult::Opened(opened))
             }
             Err(error) => {
@@ -454,13 +475,16 @@ impl<'a> Serving<'a> {
     /// Starts following the open root, in place of any follow the Client had. The response is
     /// written before the follow's first message.
     async fn attach(&mut self, params: AttachParams) -> Result<ServerResult, RpcError> {
-        let attached = match &self.stage {
-            Stage::Open(attached) if attached.session_id() == params.session_id => attached,
+        match &self.stage {
+            Stage::Open(attached) if attached.session_id() == params.session_id => {}
             Stage::Fresh => return Err(hello_first()),
             Stage::Greeted | Stage::Open(_) => return Err(RpcError::Server(ServerError::NotLive)),
-        };
+        }
         // A failed attach leaves the Client with no follow, not a stale one.
-        self.follow = None;
+        self.end_follow();
+        let Stage::Open(attached) = &self.stage else {
+            return Err(RpcError::Server(ServerError::NotLive));
+        };
         let (result, mut follow) = attach::attach(attached).await?;
         if params.plan_reviews {
             let seat = std::sync::Arc::new(());
@@ -472,21 +496,26 @@ impl<'a> Serving<'a> {
         Ok(result)
     }
 
-    /// Answers `subagent`: one Subagent of the open root, in a message of its own. A Subagent
-    /// listed as running is followed from now on; one that has finished is read from its log.
-    /// Handled inline with the follow, so nothing more of that Subagent goes out before the
-    /// answer: its updates still queued are dropped, as the answer is newer than they are.
-    async fn subagent(&mut self, params: SubagentParams) -> Result<ServerResult, RpcError> {
-        match &self.stage {
-            Stage::Open(attached) if attached.session_id() == params.session_id => {}
+    /// Answers `turns` about the open root or one of its Subagents, which the root's loop reads.
+    /// `None` when the follow sends the reply, so that it falls in place among the updates. The
+    /// last turns need a follow to start updates on.
+    async fn turns(
+        &mut self,
+        id: RequestId,
+        params: TurnsParams,
+    ) -> Result<Option<ServerResult>, RpcError> {
+        let attached = match &self.stage {
+            Stage::Open(attached) => attached,
             Stage::Fresh => return Err(hello_first()),
-            Stage::Greeted | Stage::Open(_) => return Err(RpcError::Server(ServerError::NotLive)),
-        }
-        let Some(follow) = self.follow.as_mut().filter(|follow| !follow.stopped()) else {
-            return Err(RpcError::Server(ServerError::NotLive));
+            Stage::Greeted => return Err(RpcError::Server(ServerError::NotLive)),
         };
-        let snapshot = follow.subagent(params.subagent_id).await?;
-        Ok(ServerResult::Subagent(Box::new(snapshot)))
+        let follow = self.follow.as_mut().filter(|follow| !follow.stopped());
+        if follow.is_none() && matches!(params.range, TurnRange::Last { .. }) {
+            return Err(RpcError::Server(ServerError::NotLive));
+        }
+        let read = read::ask(&attached.commands(), params.session_id).await?;
+        let root = attached.session_id();
+        turns::answer(follow, root, id, params, read, self.max_line)
     }
 
     /// The Workspace Root `files` and `git` read: the open root's, not the Client's directory,
@@ -607,7 +636,7 @@ impl<'a> Serving<'a> {
                     ..
                 }
             ) {
-                self.follow = None;
+                self.end_follow();
             }
             self.answered.insert(id, reply.clone());
             return Some(reply_message(id, reply));
@@ -646,7 +675,7 @@ impl<'a> Serving<'a> {
             let reply = start_new(attached).await;
             if matches!(reply, Reply::Accepted { .. }) {
                 // The Client has left the old root: its feed is not the Client's any more.
-                self.follow = None;
+                self.end_follow();
             }
             self.answered.insert(id, reply.clone());
             return Some(reply_message(id, reply));

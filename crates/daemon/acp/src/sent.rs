@@ -225,6 +225,15 @@ impl Sent {
         out: &mut Vec<SessionUpdate>,
     ) {
         let id = turn.id();
+        if session.is_oversized(id) {
+            // It holds nothing to show, so say so, once.
+            if self.turns.insert(id, turn.clone()).is_none() {
+                out.push(SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                    "This turn is too large to show.".into(),
+                )));
+            }
+            return;
+        }
         match &**turn {
             Turn::User(user) => self.user_turn(user, session, ours, out),
             Turn::Assistant(assistant) => {

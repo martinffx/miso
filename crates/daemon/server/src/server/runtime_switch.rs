@@ -1,5 +1,5 @@
 //! Switching runtimes moves only the Client that made the selection.
-use super::{Action, Attached, Command, Reply, ReplySender, RequestId, attach, moved};
+use super::{Action, Attached, Command, Reply, ReplySender, RequestId, moved};
 use miso_core::config::{ModelId, Setting};
 use miso_core::types::SessionRuntime;
 
@@ -13,14 +13,7 @@ pub(super) async fn select(
         Action::SetSetting(Setting::Model(model)) => (model, true),
         _ => return None,
     };
-    let (_, _, source) = match attach::attach_snapshot(&attached.feed()).await {
-        Ok(snapshot) => snapshot,
-        Err(_) => {
-            return Some(Reply::Failed {
-                message: "Cannot read the active Session".into(),
-            });
-        }
-    };
+    let source = attached.feed().session();
 
     let target = model.provider();
     let external = attached.is_acp(&target);

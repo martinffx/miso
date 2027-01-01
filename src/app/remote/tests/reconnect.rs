@@ -62,10 +62,12 @@ fn a_daemon_that_goes_away_is_reconnected_once_and_its_resumed_session_shows() {
     let methods: Vec<_> = calls.iter().map(|(method, _)| method.as_str()).collect();
     assert_eq!(
         methods,
-        ["hello", "open", "attach", "hello", "open", "attach"]
+        [
+            "hello", "open", "attach", "turns", "hello", "open", "attach", "turns"
+        ]
     );
     assert_eq!(
-        calls[4].1["start"],
+        calls[5].1["start"],
         serde_json::json!({ "Resume": { "id": daemon.session.id() } }),
         "it resumes the Session it was on"
     );
@@ -120,11 +122,11 @@ fn restart_shuts_the_daemon_down_then_connects_to_a_new_one_and_resumes_the_sess
     assert_eq!(
         methods,
         [
-            "hello", "open", "attach", "shutdown", "hello", "open", "attach"
+            "hello", "open", "attach", "turns", "shutdown", "hello", "open", "attach", "turns"
         ]
     );
     assert_eq!(
-        calls[5].1["start"],
+        calls[6].1["start"],
         serde_json::json!({ "Resume": { "id": daemon.session.id() } })
     );
     assert_eq!(app.ended.reason(), None);

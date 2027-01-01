@@ -68,13 +68,7 @@ fn a_queued_end_cannot_settle_the_newer_assignment_in_a_child_snapshot() {
     let running = lines
         .iter()
         .fold(Session::default(), |s, line| s.fold(&line.event).unwrap());
-    let world = World::over(
-        root,
-        vec![ChildSnapshot {
-            seq: 5,
-            ..snapshot_of(&running, vec![])
-        }],
-    );
+    let world = World::over(root, vec![(5, snapshot_of(&running, vec![]).1)]);
     world.end(&first.apply_live(&report("openai/first")), completed());
     restarted_child_is_running_with_every_line_folded_once(&world, &first);
     assert!(world.copy(first.id()).live().context_breakdown().is_none());
@@ -233,17 +227,7 @@ fn a_restarted_child_follows_on_from_the_line_its_snapshot_copy_holds() {
     let settled = lines[..3].iter().fold(Session::default(), |session, line| {
         session.fold(&line.event).unwrap()
     });
-    let world = World::over(
-        root,
-        vec![ChildSnapshot {
-            session_id: child.id(),
-            seq: 3,
-            session: over_the_wire(&settled),
-            live: Vec::new(),
-            provider_pause: None,
-            context_breakdown: None,
-        }],
-    );
+    let world = World::over(root, vec![(3, over_the_wire(&settled))]);
     assert!(
         world.listed().contains(&child.id()),
         "the settled child is listed"

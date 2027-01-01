@@ -11,12 +11,13 @@ use uuid::Uuid;
 
 use super::approvals::{await_response, gate, shell_approval};
 use super::follow::subagent;
-use super::harness::{Conn, Daemon, Editor, Script, Seen, Stored, submitted, with_subagents};
+use super::harness::{
+    Conn, Daemon, Editor, HeldChild, Script, Seen, Stored, submitted, with_subagents,
+};
 use super::open::start_reply;
 use crate::threads::Threads;
 use miso_client::{
-    ChildSnapshot, ClientCall, OpenStart, RpcError, ServerError, SessionEntry, SessionsParams,
-    Update,
+    ClientCall, OpenStart, RpcError, ServerError, SessionEntry, SessionsParams, Update,
 };
 use miso_core::protocol::{Action, Outcome, Reply, RequestId};
 use miso_core::types::event::SessionDraft;
@@ -375,7 +376,7 @@ async fn prompt_after_loading_a_finished_subagent(capabilities: ClientCapabiliti
     };
     let stub = Daemon::storing(vec![Stored {
         session: session.clone(),
-        children: vec![ChildSnapshot {
+        children: vec![HeldChild {
             session_id: child.id(),
             seq: 1,
             session: child,
@@ -621,4 +622,25 @@ async fn loads_of_one_id_that_overlap_never_close_the_editors_connection() {
         assert!(first.is_ok() || second.is_ok());
     }
     editor.list(None).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_root_of_more_than_one_reply_of_turns_is_loaded() {
+    let mut session = Session::default();
+    for text in ["a", "b", "c"] {
+        session = submitted(&session, 0, &text.repeat(700 * 1024)).0;
+    }
+    let id = SessionId::new(session.id().to_string());
+    let stub = Daemon::storing(vec![Stored {
+        session,
+        children: Vec::new(),
+    }]);
+    let mut editor = Editor::connect(&Threads::new(stub.target())).await;
+    editor.load(&id, cwd().path()).await.unwrap();
+    let (updates, _) = editor.until_answer().await;
+
+    let echoed = updates
+        .iter()
+        .filter(|update| matches!(update.update, SessionUpdate::UserMessageChunk(_)));
+    assert_eq!(echoed.count(), 3);
 }

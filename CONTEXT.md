@@ -92,6 +92,10 @@ _Avoid_: Loop task, run loop.
 The single writable instance of a Session during a run, held by the Agent loop that owns it. Only one Miso process may hold a Session's Live Session; a second one that opens it fails, naming the Session. Its changes reach Clients through its Feed, and every durable change is appended to its Session Log.
 _Avoid_: Session runtime, session service.
 
+**Session Cache**:
+The turns of a Session held in memory while they are in use, and read again from their source when needed.
+_Avoid_: History cache, turn cache.
+
 **Client Environment**:
 The environment variables of a Live Session, taken from a Client, or from the user's login shell for a root the Daemon woke with no Client. A root keeps them until it closes, and they are never stored.
 _Avoid_: Process env, ambient environment.

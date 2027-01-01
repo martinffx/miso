@@ -30,6 +30,7 @@ pub mod providers;
 pub mod question;
 pub mod recent_models;
 pub mod replica;
+pub mod session_cache;
 pub mod session_log;
 pub mod shell;
 pub mod shell_permissions;

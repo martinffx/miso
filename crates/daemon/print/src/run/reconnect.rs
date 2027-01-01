@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use miso_client::{ConnectError, OpenParams, OpenStart, Patience, RootLoop, Seated, Target};
 
-use super::{LOST, MAY_STILL_RUN, Run, STOPPED, Submission};
+use super::{LOST, MAY_STILL_RUN, Recovery, Run, STOPPED, Submission};
 use crate::inbox::{Inbox, Input};
 
 /// How the run reaches its Daemon again. A Server in this process has none: it does not drop
@@ -27,7 +27,7 @@ impl<E: Write> Run<E> {
             .map_err(|error| format!("could not read from the daemon: {error}"))?;
         self.sending = sending;
         // What was asked of the old connection is not answered: ask again where it is still due.
-        self.attaching = None;
+        self.recovery = Recovery::Following;
         self.decided.clear();
         // The Daemon may have only dropped the connection, which cannot be told here, so
         // `LoadedAgain` ends nothing while a reply is open or being sent.

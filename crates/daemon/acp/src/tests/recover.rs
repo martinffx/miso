@@ -12,10 +12,11 @@ use uuid::Uuid;
 use super::approvals::{await_response, gate, shell_approval};
 use super::follow::{started, subagent};
 use super::harness::{
-    Conn, Editor, Prompted, Script, Seen, Stored, chunk_text, take_up, with_subagents, with_toggles,
+    Conn, Editor, HeldChild, Prompted, Script, Seen, Stored, chunk_text, take_up, with_subagents,
+    with_toggles,
 };
 use super::open::{Open, start_reply};
-use miso_client::{ChildSnapshot, ListedSubagent, Snapshot, Update};
+use miso_client::{ListedSubagent, Snapshot, Update};
 use miso_core::protocol::Reply;
 use miso_core::session_log::LogLine;
 use miso_core::types::event::{SessionDraft, SessionEvent};
@@ -341,7 +342,7 @@ async fn a_lag_leaves_what_each_subagent_sent_sent_once() {
     let _missed = child.commit(None, |draft| stream(draft, "def"));
 
     open.conn.update(Update::Lagged);
-    let listed = ChildSnapshot {
+    let listed = HeldChild {
         session_id: session.id(),
         seq: child.seq(),
         session: child.session().clone(),
@@ -415,7 +416,7 @@ async fn a_subagent_that_lags_is_rebuilt_and_its_approval_is_asked_on_it() {
     });
 
     open.conn.update_of(session.id(), Update::Lagged);
-    let listed = ChildSnapshot {
+    let listed = HeldChild {
         session_id: session.id(),
         seq: child.seq(),
         session: child.session().clone(),
@@ -463,4 +464,42 @@ async fn a_change_of_an_option_in_flight_when_the_daemon_is_lost_is_answered_wit
 
     let error = changed.answer().await.unwrap_err();
     assert!(error.message.contains("lost"), "{error:?}");
+}
+
+/// Over what one `turns` reply holds, so each turn of it comes in a reply of its own.
+fn long_text() -> String {
+    "x".repeat(1_200 * 1024)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_that_lags_with_a_reply_over_1_mib_stays_open_to_its_real_end() {
+    let mut open = Open::new().await;
+    let (prompted, request) = open.prompt("fix the build");
+    open.accept(request);
+    let _missed = open.script.commit(Some(request), |draft| {
+        take_up(draft, "fix the build");
+        start_reply(draft);
+        stream(draft, &long_text());
+    });
+
+    open.conn.update(Update::Lagged);
+    // The reply alone fills the first page, and the prompt's own turn is in the next.
+    open.conn.serve_attach(snapshot(&open.script));
+    // The thread goes on following: an answer would have come before this text.
+    open.say("the end");
+    loop {
+        match open.editor.next().await {
+            Seen::Update(update) if chunk_text(&update.update) == Some("the end") => break,
+            Seen::Answered(answer) => panic!("the prompt ended too early: {answer:?}"),
+            _ => {}
+        }
+    }
+    let done = open.script.commit(None, |draft| {
+        draft
+            .apply_decider(Session::finalize_assistant_turn)
+            .unwrap();
+    });
+    open.conn.feed(done);
+
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
 }

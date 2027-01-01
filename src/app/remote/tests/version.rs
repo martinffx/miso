@@ -117,7 +117,9 @@ fn agreeing_restarts_a_too_old_daemon_and_opens_the_session() {
     assert_eq!(asked, 1);
     assert_eq!(
         methods(&daemon),
-        ["hello", "hello", "shutdown", "hello", "open", "attach"]
+        [
+            "hello", "hello", "shutdown", "hello", "open", "attach", "turns"
+        ]
     );
     assert_eq!(app.store.select(Session::id), Some(daemon.session.id()));
 }

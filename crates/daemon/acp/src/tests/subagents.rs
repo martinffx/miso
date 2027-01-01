@@ -10,11 +10,11 @@ use uuid::Uuid;
 use super::approvals::{await_response, gate, shell_approval};
 use super::follow::{ended, started, subagent};
 use super::harness::{
-    Conn, Daemon, Editor, Script, Seen, Stored, chunk_text, take_up, with_subagents,
+    Conn, Daemon, Editor, HeldChild, Script, Seen, Stored, chunk_text, take_up, with_subagents,
 };
 use super::open::{Open, start_reply};
 use crate::threads::Threads;
-use miso_client::{ChildSnapshot, ListedSubagent, Snapshot, Update};
+use miso_client::{ListedSubagent, Snapshot, Update};
 use miso_core::protocol::{Action, Decision};
 use miso_core::types::event::{LiveDelta, SessionDraft};
 use miso_core::types::{Approver, ItemId, RunOutcome, Session};
@@ -246,7 +246,7 @@ async fn a_subagent_a_session_loaded_while_it_runs_is_replayed_and_followed() {
         let delta = draft.session().response_text_delta("so far").unwrap();
         draft.stream(&delta).unwrap();
     });
-    let listed = ChildSnapshot {
+    let listed = HeldChild {
         session_id: child.id,
         seq: 7,
         session: working.session().clone(),
@@ -301,7 +301,7 @@ async fn a_subagent_a_session_resumed_while_it_runs_is_announced_and_followed_wi
     child.script.commit(None, |draft| {
         take_up(draft, "look around");
     });
-    let listed = ChildSnapshot {
+    let listed = HeldChild {
         session_id: child.id,
         seq: 7,
         session: child.script.session().clone(),
@@ -361,7 +361,7 @@ async fn a_session_loaded_with_finished_subagents_replays_each_and_shows_them_id
                 .apply_decider(|s| s.settle_delegation(done()))
                 .unwrap();
         });
-        listed.push(ChildSnapshot {
+        listed.push(HeldChild {
             session_id: child.id,
             seq: 3,
             session: child.script.session().clone(),
@@ -551,7 +551,7 @@ async fn a_subagent_whose_feed_does_not_fold_attaches_again_and_the_thread_goes_
             },
         },
     );
-    let loaded = ChildSnapshot {
+    let loaded = HeldChild {
         session_id: child.id,
         seq: child.script.seq(),
         session: child.script.session().clone(),

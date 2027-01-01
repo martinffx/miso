@@ -568,6 +568,69 @@ async fn acp_close_or_cancel_during_result_delivery_keeps_the_later_result_pendi
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn acp_main_and_its_external_child_load_through_turns_while_both_prompts_run() {
+    use miso_core::types::{LiveChange, SessionRuntime, Turn};
+    let f = delegating_main().await;
+    let (mut client, id) = f.open(OpenStart::New).await;
+    let main = f.probe(id).await;
+    client.submit(id, "busy").await;
+    let store = main.store();
+    until_session(&main, |s| {
+        store.children(id).unwrap().len() == 2 && s.has_pending_child_results()
+    })
+    .await;
+    let child = main.feed().children().sessions();
+    let child = child
+        .iter()
+        .find(|child| !child.session.runtime().is_native())
+        .expect("the external child runs")
+        .session
+        .id();
+    client.attach_snapshot(id).await;
+
+    for session in [id, child] {
+        let reply = client.turns(session, super::turns::LAST).await;
+
+        assert_eq!(reply.state.session.id(), session);
+        assert!(matches!(
+            reply.state.session.runtime(),
+            SessionRuntime::Acp { .. }
+        ));
+        assert!(
+            reply
+                .state
+                .live
+                .iter()
+                .any(|change| matches!(change, LiveChange::RuntimeCapabilities(Some(_)))),
+            "{:?}",
+            reply.state.live
+        );
+        assert!(
+            reply.turns.iter().any(|turn| matches!(
+                turn.whole(),
+                Some(Turn::Assistant(assistant)) if assistant.ended_at().is_none()
+            )),
+            "{:?}",
+            reply.turns
+        );
+    }
+
+    std::fs::write(f.launch().join("release-child"), "").unwrap();
+    until_session(&main, |s| s.turns().len() == 4).await;
+    std::fs::write(f.launch().join("release-main"), "").unwrap();
+    until_session(&main, |s| {
+        !s.has_pending_child_results()
+            && !s.has_submitting_child_results()
+            && !s.has_work_to_stop()
+            && !main.feed().children().any_open()
+    })
+    .await;
+    drop(main);
+    client.leave().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn acp_results_wait_for_busy_main_and_wake_an_idle_one_once() {
     use crate::test_support::until_session;
     use miso_core::types::{ResultDeliveryState, Turn};

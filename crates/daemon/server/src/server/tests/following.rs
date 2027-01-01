@@ -116,7 +116,7 @@ async fn reconnecting_after_a_child_finished_still_lists_it() {
         "{:?}",
         listed.state
     );
-    let loaded = second.subagent_snapshot(same, child).await;
+    let loaded = second.load_session(child).await;
     assert!(loaded.seq > 0, "read from its log");
     assert!(settled(&loaded.session), "the log holds the outcome");
     drop(probe);
@@ -201,7 +201,7 @@ async fn a_running_child_in_a_snapshot_is_followed_to_its_end() {
         "{:?}",
         listed.state
     );
-    let mut listed = follower.subagent_snapshot(id, child).await.session;
+    let mut listed = follower.load_session(child).await.session;
     gate.open();
 
     while !settled(&listed) {
@@ -245,20 +245,21 @@ async fn a_lagged_follower_gets_lagged_and_attaches_again() {
     assert_eq!(lagged, id);
     follower.assert_silent(Duration::from_millis(200)).await;
     // The ended follow takes no new one.
-    let refused = follower.subagent(id, Uuid::new_v4()).await;
+    let refused = follower.subagent(Uuid::new_v4()).await;
     assert!(
         matches!(refused, Err(RpcError::Server(ServerError::NotLive))),
         "{refused:?}"
     );
-    let snapshot = follower.attach_snapshot(id).await;
-    let reply_text = snapshot
+    follower.attach_snapshot(id).await;
+    let whole = follower.load_session(id).await;
+    let reply_text = whole
         .session
         .turns()
         .iter()
         .filter_map(|turn| turn.as_assistant())
         .map(|turn| turn.response_text().len())
         .max();
-    assert_eq!(reply_text, Some(3000), "the snapshot is whole");
+    assert_eq!(reply_text, Some(3000), "the Session is whole");
     follower.leave().await;
     driver.hang_up().await;
     f.settle().await;
@@ -415,7 +416,7 @@ async fn a_client_attached_while_a_continued_subagent_is_starting_follows_it() {
     let (mut client, _) = f.open(OpenStart::Resume { id }).await;
     client.attach_snapshot(id).await;
     // It may have been announced before the attach, which then only lists it: the Client asks.
-    client.subagent_snapshot(id, child).await;
+    client.load_session(child).await;
     release.send(()).unwrap();
 
     let mut lines = 0;
@@ -471,7 +472,7 @@ async fn attach_skips_a_finished_child_whose_log_is_unreadable(spoil: impl Fn(&s
         "{:?}",
         listed.state
     );
-    let ask = second.subagent(same, child).await;
+    let ask = second.subagent(child).await;
     assert!(
         matches!(
             ask,
@@ -531,25 +532,27 @@ async fn attach_needs_hello_and_the_open_root() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn subagent_needs_hello_and_the_attached_root() {
+async fn a_subagents_turns_need_hello_and_the_attached_root() {
     let f = Fixture::new(instant("hi")).await;
     let mut client = f.connect();
     let child = Uuid::new_v4();
-    let before_hello = client.subagent(Uuid::new_v4(), child).await;
+    let before_hello = client.subagent(child).await;
     client.hello().await;
     let id = client.open(OpenStart::New).await;
-    let before_attach = client.subagent(id, child).await;
+    let before_attach = client.subagent(child).await;
     client.attach_snapshot(id).await;
 
-    let other = client.subagent(Uuid::new_v4(), child).await;
+    let other = client.subagent(child).await;
 
     assert!(matches!(before_hello, Err(RpcError::InvalidRequest(_))));
-    for refused in [before_attach, other] {
-        assert!(
-            matches!(refused, Err(RpcError::Server(ServerError::NotLive))),
-            "{refused:?}"
-        );
-    }
+    assert!(
+        matches!(before_attach, Err(RpcError::Server(ServerError::NotLive))),
+        "{before_attach:?}"
+    );
+    assert!(
+        matches!(other, Err(RpcError::Server(ServerError::NotFound { .. }))),
+        "{other:?}"
+    );
     client.leave().await;
     f.settle().await;
 }

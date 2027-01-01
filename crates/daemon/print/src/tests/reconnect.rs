@@ -315,7 +315,7 @@ fn a_running_subagent_listed_after_a_drop_is_asked_for() {
     daemon.accept_again();
     let (id, _) = daemon.next_open();
     daemon.opened(id);
-    // Checks that the `subagent` call comes, and answers it.
+    // Checks that the Subagent's `turns` call comes, and answers it.
     daemon.serve_attach(vec![child.snapshot()]);
     daemon.live(LiveChange::ChildEnded {
         session_id: child.session.id(),

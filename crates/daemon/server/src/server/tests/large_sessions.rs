@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::factory::ActiveProvider;
-use miso_client::ListedState;
+use miso_client::{ListedState, ReplyTurn, TurnRange, TurnsParams, TurnsReply};
 use miso_core::config::{ModelId, OPENROUTER_PROVIDER, ProviderId};
 use miso_core::project::Project;
 use miso_core::types::event::SessionDraft;
@@ -13,6 +13,8 @@ use miso_core::types::{
 };
 use miso_provider_http::{OpenRouterProvider, Paced, SecretValue};
 use miso_session::{LiveSession, SessionStore};
+use serde_json::json;
+use std::num::NonZeroUsize;
 use tokio::sync::oneshot;
 
 /// The Session Store `f`'s roots write to.
@@ -104,7 +106,11 @@ fn listed(snapshot: &miso_client::Snapshot) -> Vec<Uuid> {
 
 /// A stored root, with a Delegated Result imported for each of `count` finished Subagents whose
 /// logs hold `chars`-character prompts. Returns the root's id and the Subagent ids.
-async fn stored_root_with_results(f: &Fixture, count: usize, chars: usize) -> (Uuid, Vec<Uuid>) {
+pub(super) async fn stored_root_with_results(
+    f: &Fixture,
+    count: usize,
+    chars: usize,
+) -> (Uuid, Vec<Uuid>) {
     let store = store(f);
     let mut root = Session::default();
     let id = root.id();
@@ -140,8 +146,8 @@ async fn continue_opens_a_root_whose_subagents_together_exceed_the_line_limit() 
     }
     // No Subagent's Session is in the attach reply: each comes in its own message.
     for child in &seeded {
-        let loaded = client.subagent_snapshot(id, *child).await;
-        assert_eq!(loaded.session_id, *child);
+        let loaded = client.load_session(*child).await;
+        assert_eq!(loaded.session.id(), *child);
         assert!(
             loaded.session.delegation().unwrap().is_settled(),
             "the Subagent's own log holds its outcome"
@@ -175,8 +181,8 @@ async fn resume_by_id_opens_the_root_lists_every_subagent_and_follows_its_update
         assert!(names.contains(child), "every Subagent is listed: {names:?}");
     }
     for child in &seeded {
-        let loaded = client.subagent_snapshot(id, *child).await;
-        assert_eq!(loaded.session_id, *child);
+        let loaded = client.load_session(*child).await;
+        assert_eq!(loaded.session.id(), *child);
     }
 
     // The Client then receives the root's live updates.
@@ -245,14 +251,15 @@ async fn lagged_recovery_over_the_limit_attaches_again_once_and_loses_no_update(
     let again = follower.attach_snapshot(id).await;
     // One re-attach answered, with every Subagent listed and the whole root (no lost update).
     assert_eq!(listed(&again).len(), listed(&first).len());
-    let reply_text = again
+    let whole = follower.load_session(id).await;
+    let reply_text = whole
         .session
         .turns()
         .iter()
         .filter_map(|turn| turn.as_assistant())
         .map(|turn| turn.response_text().len())
         .max();
-    assert_eq!(reply_text, Some(3000), "the snapshot is whole");
+    assert_eq!(reply_text, Some(3000), "the Session is whole");
 
     follower.leave().await;
     driver.hang_up().await;
@@ -260,10 +267,10 @@ async fn lagged_recovery_over_the_limit_attaches_again_once_and_loses_no_update(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_subagents_reply_over_the_limit_fails_that_request_and_the_root_goes_on() {
+async fn a_subagent_over_the_limit_loads_in_parts_and_the_root_goes_on() {
     let f = Fixture::new(instant("answer")).await;
     let id = stored_root(&f).await;
-    // One Subagent whose log alone is over the limit, beside ones that fit.
+    // One Subagent whose log alone is over the limit, beside one that fits.
     let store = store(&f);
     let mut root = Session::default();
     root.set_id_for_test(id);
@@ -278,23 +285,16 @@ async fn a_subagents_reply_over_the_limit_fails_that_request_and_the_root_goes_o
     let attached = client.attach_snapshot(id).await;
     assert!(listed(&attached).contains(&oversized.id()));
 
-    let ask = client.subagent(id, oversized.id()).await;
-    assert!(
-        matches!(
-            ask,
-            Err(RpcError::Server(ServerError::Io { ref message }))
-                if message.contains("line limit")
-        ),
-        "{ask:?}"
-    );
+    let loaded = client.load_session(oversized.id()).await;
+    assert_eq!(loaded.session.turns().len(), oversized.turns().len());
     // The root's follow is still on, and the Subagent that fits still answers.
     let (mut driver, _) = f.open(OpenStart::Resume { id }).await;
     let reply = driver.submit(id, "still here").await;
     assert_eq!(outcome(&reply), Some(&Outcome::UserTurn), "{reply:?}");
     let (from, _) = client.next_update().await;
     assert_eq!(from, id, "the root's updates keep coming");
-    let loaded = client.subagent_snapshot(id, fit.id()).await;
-    assert_eq!(loaded.session_id, fit.id());
+    let loaded = client.load_session(fit.id()).await;
+    assert_eq!(loaded.session.id(), fit.id());
 
     client.leave().await;
     driver.hang_up().await;
@@ -370,8 +370,8 @@ async fn a_running_subagent_with_no_feed_yet_answers_from_its_log_then_joins_it(
         entry.state
     );
     // Requested before the provider is released: the answer comes from its log.
-    let loaded = client.subagent_snapshot(id, child_id).await;
-    assert_eq!(loaded.session_id, child_id);
+    let loaded = client.load_session(child_id).await;
+    assert_eq!(loaded.session.id(), child_id);
     assert!(
         !loaded.session.delegation().unwrap().is_settled(),
         "its Assignment is open"
@@ -422,7 +422,7 @@ async fn a_subagents_unreadable_log_leaves_the_root_open_and_the_subagent_listed
         "{:?}",
         entry.state
     );
-    let ask = second.subagent(same, child).await;
+    let ask = second.subagent(child).await;
     assert!(
         matches!(ask, Err(RpcError::Server(ServerError::NotFound { .. }))),
         "{ask:?}"
@@ -432,5 +432,206 @@ async fn a_subagents_unreadable_log_leaves_the_root_open_and_the_subagent_listed
     assert_eq!(outcome(&reply), Some(&Outcome::UserTurn), "{reply:?}");
     drop(probe);
     second.leave().await;
+    f.settle().await;
+}
+
+/// A finished Subagent of a stored root, holding a turn for each of `texts`, and a Client that
+/// has opened the root, over a Server with the small line limit when `limited`.
+async fn stored_turns(f: &Fixture, texts: Vec<String>, limited: bool) -> (Client, Uuid, Session) {
+    let id = stored_root(f).await;
+    let mut root = Session::default();
+    root.set_id_for_test(id);
+    let child = finished_child_of(&root, texts);
+    miso_session::seed_log(&store(f), &child);
+    let start = OpenStart::Resume { id };
+    let (client, _) = if limited {
+        f.open_limited(start).await
+    } else {
+        f.open(start).await
+    };
+    (client, id, child)
+}
+
+fn n(n: usize) -> NonZeroUsize {
+    NonZeroUsize::new(n).unwrap()
+}
+
+/// Which of `session`'s turns `reply` holds, by place.
+fn places(reply: &TurnsReply, session: &Session) -> Vec<usize> {
+    let ids: Vec<Uuid> = session.turns().iter().map(|turn| turn.id()).collect();
+    reply
+        .turns
+        .iter()
+        .map(|sent| ids.iter().position(|id| *id == sent.id()).unwrap())
+        .collect()
+}
+
+fn markers(reply: &TurnsReply) -> Vec<bool> {
+    reply
+        .turns
+        .iter()
+        .map(|turn| matches!(turn, ReplyTurn::TooLarge { .. }))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reply_stops_near_the_cap_and_keeps_the_turns_nearest_the_requested_place() {
+    let f = Fixture::new(instant("answer")).await;
+    // Three of these fit in about 1 MiB, and four do not.
+    let texts = vec!["x".repeat(300 * 1024); 8];
+    let (mut client, _, child) = stored_turns(&f, texts, false).await;
+    let turn = |at: usize| child.turns()[at].id();
+
+    for (range, kept) in [
+        (TurnRange::First { n: n(30) }, [0, 1, 2]),
+        (TurnRange::Last { n: n(30) }, [5, 6, 7]),
+        (
+            TurnRange::Before {
+                n: n(30),
+                turn: turn(5),
+            },
+            [2, 3, 4],
+        ),
+        (
+            TurnRange::After {
+                n: n(30),
+                turn: turn(2),
+            },
+            [3, 4, 5],
+        ),
+        (
+            TurnRange::Around {
+                n: n(30),
+                turn: turn(4),
+            },
+            [3, 4, 5],
+        ),
+        (
+            TurnRange::Around {
+                n: n(30),
+                turn: turn(0),
+            },
+            [0, 1, 2],
+        ),
+    ] {
+        // The last turns need a follow.
+        if matches!(range, TurnRange::Last { .. }) {
+            client
+                .attach_snapshot(child.delegation().unwrap().delegating_session_id)
+                .await;
+        }
+        let reply = client.turns(child.id(), range).await;
+        assert_eq!(places(&reply, &child), kept, "{range:?}");
+        assert_eq!(reply.more_before, kept[0] > 0, "{range:?}");
+        assert_eq!(reply.more_after, kept[2] < 7, "{range:?}");
+    }
+    client.leave().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_between_the_soft_cap_and_the_line_limit_is_sent_whole() {
+    let f = Fixture::new(instant("answer")).await;
+    let texts = vec!["a".into(), "x".repeat(2 << 20)];
+    let (mut client, id, child) = stored_turns(&f, texts, false).await;
+    client.attach_snapshot(id).await;
+
+    let last = client.turns(child.id(), TurnRange::Last { n: n(30) }).await;
+    let first = client
+        .turns(child.id(), TurnRange::First { n: n(30) })
+        .await;
+
+    assert_eq!(places(&last, &child), [1]);
+    assert_eq!(markers(&last), [false]);
+    assert!(last.more_before && !last.more_after);
+    assert_eq!(places(&first, &child), [0]);
+    assert!(!first.more_before && first.more_after);
+    client.leave().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_over_the_line_limit_is_a_marker_and_its_neighbours_can_be_read() {
+    let f = Fixture::new(instant("answer")).await;
+    let texts = vec![
+        "a".into(),
+        "x".repeat(100_000),
+        // Under the limit until JSON escapes it.
+        "\"".repeat(40_000),
+        // Under the limit until the rest of the reply is counted.
+        "x".repeat(LIMIT - 300),
+        "c".into(),
+    ];
+    let (mut client, id, child) = stored_turns(&f, texts, true).await;
+    client.attach_snapshot(id).await;
+    let big = child.turns()[1].id();
+
+    let last = client.turns(child.id(), TurnRange::Last { n: n(30) }).await;
+    let alone = client
+        .turns(child.id(), TurnRange::Around { n: n(1), turn: big })
+        .await;
+
+    assert_eq!(places(&last, &child), [0, 1, 2, 3, 4]);
+    assert_eq!(markers(&last), [false, true, true, true, false]);
+    assert_eq!(places(&alone, &child), [1]);
+    assert_eq!(markers(&alone), [true]);
+    assert!(alone.more_before && alone.more_after);
+    client.leave().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_turns_error_is_distinct_and_leaves_the_connection_usable() {
+    let f = Fixture::new(instant("answer")).await;
+    let (mut client, id, child) = stored_turns(&f, vec!["a".into()], false).await;
+    let mut root = Session::default();
+    root.set_id_for_test(id);
+    let unreadable = finished_child(&root, "b");
+    miso_session::seed_log(&store(&f), &unreadable);
+    std::fs::write(store(&f).child_log_path(id, unreadable.id()), "not a log\n").unwrap();
+    let first = TurnRange::First { n: n(1) };
+    let ask = |session_id, range| ClientCall::Turns(TurnsParams { session_id, range });
+
+    let unknown_session = client.call(ask(Uuid::new_v4(), first)).await;
+    let turn = Uuid::new_v4();
+    let unknown_turn = client
+        .call(ask(child.id(), TurnRange::Before { n: n(1), turn }))
+        .await;
+    let bad_log = client.call(ask(unreadable.id(), first)).await;
+    let request = Uuid::new_v4();
+    let mut zero = serde_json::to_value(ClientMessage {
+        id: request,
+        call: ask(child.id(), first),
+    })
+    .unwrap();
+    zero["params"]["range"]["First"]["n"] = json!(0);
+    client.writer.send(&zero).await.unwrap();
+    let (answered, no_turns) = client.recv().await;
+
+    assert!(
+        matches!(
+            unknown_session,
+            Err(RpcError::Server(ServerError::NotFound { .. }))
+        ),
+        "{unknown_session:?}"
+    );
+    assert!(
+        matches!(
+            unknown_turn,
+            Err(RpcError::Server(ServerError::UnknownTurn { .. }))
+        ),
+        "{unknown_turn:?}"
+    );
+    assert!(
+        matches!(bad_log, Err(RpcError::Server(ServerError::Corrupt { .. }))),
+        "{bad_log:?}"
+    );
+    assert_eq!(answered, Some(request));
+    assert!(
+        matches!(no_turns, Err(RpcError::InvalidParams(_))),
+        "{no_turns:?}"
+    );
+    assert_eq!(client.turns(child.id(), first).await.turns.len(), 1);
+    client.leave().await;
     f.settle().await;
 }

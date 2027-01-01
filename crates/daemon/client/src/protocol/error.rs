@@ -22,6 +22,9 @@ pub enum ServerError {
     Corrupt { message: String },
     #[error("{message}")]
     Io { message: String },
+    /// The Session has no turn of the ID a request names, as when it has been removed.
+    #[error("{message}")]
+    UnknownTurn { message: String },
     #[error("the Session is not live")]
     NotLive,
 }

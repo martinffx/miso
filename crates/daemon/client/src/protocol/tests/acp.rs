@@ -20,15 +20,18 @@ fn acp_snapshots_and_updates_agree_on_the_binding_and_live_models() {
     });
     let change = LiveChange::RuntimeCapabilities(Some(caps.clone()));
     let changed = session.apply_live(&change);
-    let child = ChildSnapshot::of(session.id(), 3, changed.clone(), changed.live());
+    let range = TurnRange::Last {
+        n: std::num::NonZeroUsize::MIN,
+    };
+    let reply = TurnsReply::of(uuid::Uuid::new_v4(), 3, &changed, range, MAX_LINE_BYTES).unwrap();
     let snapshot = Snapshot::of(2, changed.clone(), Vec::new());
     let line = wire(&snapshot);
     assert!(!line["session"].to_string().contains("advertised"));
     let decoded: Snapshot = serde_json::from_value(line).unwrap();
-    let child: ChildSnapshot = serde_json::from_value(wire(&child)).unwrap();
+    let reply: TurnsReply = serde_json::from_value(wire(&reply)).unwrap();
     for (saved, changes) in [
         (&decoded.session, &decoded.live),
-        (&child.session, &child.live),
+        (&reply.state.session, &reply.state.live),
     ] {
         assert_eq!(saved.runtime(), changed.runtime());
         assert!(saved.live().runtime_capabilities().is_none());

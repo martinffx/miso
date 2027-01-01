@@ -1,8 +1,9 @@
 use super::delegated_messages::{Sending, UserInput, record_stop, stopped_child};
+use super::history::History;
 use super::provider_call::ProviderCall;
 use super::work::log_stop;
 use super::{LoopEnv, LoopRole, SessionRuleChange, apply_session_rule_change, send_error};
-use crate::command::Command;
+use crate::command::{Command, Followed, LinesReply, Read, ReadReply};
 use crate::subagents::{
     ChildCommand, ChildEnd, ChildEvent, ChildHandoff, Confirmation, CoordinatorUpdate,
     LaunchContext, SubagentCoordinator,
@@ -16,7 +17,7 @@ use miso_core::types::event::Rejection;
 use miso_core::types::{
     CallSettings, ItemId, LiveChange, RunOutcome, Session, SessionKind, Turn, TurnId,
 };
-use miso_session::{FlushHandle, LiveSession};
+use miso_session::{FlushHandle, LiveSession, read_log};
 use miso_tools::ToolRegistry;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -88,6 +89,8 @@ pub(super) struct RootSubagents {
     /// The user's messages to Subagents that main has not yet answered. Boxed to keep `LoopRole`'s
     /// variants close in size.
     sending: Box<Sending>,
+    /// Boxed for the same reason.
+    history: Box<History>,
 }
 impl RootSubagents {
     pub(super) fn new(
@@ -100,6 +103,7 @@ impl RootSubagents {
             binding: Arc::new(RwLock::new(None)),
             signal: ChildSignal::Idle,
             sending: Box::default(),
+            history: Box::default(),
         }
     }
 
@@ -130,11 +134,46 @@ impl RootSubagents {
         self.owner.handle().continue_assignment(child, context);
     }
     /// Next child event. A closed channel (the coordinator task
-    /// exited) never resolves, so it cannot win a `select!` arm forever.
+    /// exited) never resolves, so it cannot win a `select!` arm forever. Loads of finished
+    /// Subagents are taken in while it waits.
     pub(super) async fn recv_event(&mut self) -> ChildEvent {
-        match self.events.recv().await {
-            Some(event) => event,
-            None => std::future::pending().await,
+        loop {
+            tokio::select! {
+                biased;
+                Some(event) = self.events.recv() => return event,
+                () = self.history.step() => {}
+            }
+        }
+    }
+    /// Answers with Subagent `id`: a running one's loop takes the request, and one with no loop
+    /// is answered from its log.
+    async fn read(&mut self, live: &LiveSession, id: uuid::Uuid, reply: ReadReply) {
+        let children = live.feed_handle().children();
+        if let Some(feed) = children.get(id) {
+            // A loop that no longer reads, or is not ready to, leaves it to its feed.
+            if !self.owner.read(id, reply.clone()).await {
+                let _ = reply.send(Ok(Read::Followed(Followed::new(feed.follow()))));
+            }
+            return;
+        }
+        let (store, root) = (live.store().clone(), live.session().id());
+        self.history.read(&children, id, reply, move || {
+            let (seq, stored) = store.read_child_with_seq(root, id)?;
+            Ok((seq, stored.session))
+        });
+    }
+    /// Answers with the lines of finished Subagent `id`'s log, read off the runtime's threads.
+    fn lines(&self, live: &LiveSession, id: uuid::Uuid, reply: LinesReply) {
+        let path = live.store().child_log_path(live.session().id(), id);
+        tokio::task::spawn_blocking(move || {
+            let _ = reply.send(read_log(&path).map_err(Into::into));
+        });
+    }
+    /// A Subagent that started again is no longer what its log held.
+    fn forget_restarted(&mut self, live: &LiveSession, event: &ChildEvent) {
+        if let ChildEvent::Started { session, .. } = event {
+            self.history
+                .restarted(&live.feed_handle().children(), session.id());
         }
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -250,6 +289,7 @@ pub(super) async fn drain_children(
     while let Ok(event) = children.events.try_recv() {
         let ended = finished_child(&event, live);
         children.sending.settled(&event, live);
+        children.forget_restarted(live, &event);
         // The Wake signal `forward_child_event` reports here is intentionally
         // discarded: the signal was just reset above as part of quiescing
         // after a cancellation, and re-raising Wake for an event flushed
@@ -374,6 +414,22 @@ pub(super) async fn route_command(
         | Command::BuildFresh { .. }
         | Command::StartPlan { .. }
         | Command::PlanReviews(_) => return None,
+        Command::Read { session_id, reply } => {
+            if session_id == live.session().id() {
+                let _ = reply.send(Ok(Read::Followed(Followed::new(
+                    live.feed_handle().follow(),
+                ))));
+            } else if let Some(children) = subagents {
+                children.read(live, session_id, reply).await;
+            }
+            return None;
+        }
+        Command::Lines { session_id, reply } => {
+            if let Some(children) = subagents {
+                children.lines(live, session_id, reply);
+            }
+            return None;
+        }
         Command::Deliver(message) => return Some(Routed::Message(message)),
     };
     if session_id == live.session().id() {
@@ -510,7 +566,17 @@ pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Opti
         | Command::BuildFresh { .. }
         | Command::StartPlan { .. }
         | Command::PlanReviews(_)
+        | Command::Lines { .. }
         | Command::Reload(_) => return,
+        // One passed to a Subagent's loop as it ended: its Live Session still holds it.
+        Command::Read { session_id, reply } => {
+            if session_id == live.session().id() {
+                let _ = reply.send(Ok(Read::Followed(Followed::new(
+                    live.feed_handle().follow(),
+                ))));
+            }
+            return;
+        }
     };
     let settled = handoff
         .and_then(|handoff| {
@@ -710,6 +776,7 @@ pub(super) fn forward_and_wake(
     let finished = finished_child(&event, live);
     if let Some(children) = role.root_subagents_mut() {
         children.sending.settled(&event, live);
+        children.forget_restarted(live, &event);
     }
     let wake = forward_child_event(event, live, rules);
     let Some(children) = role.root_subagents_mut() else {

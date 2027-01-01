@@ -139,6 +139,16 @@ fn indexed_reply(replies: &SharedReplies, request_id: RequestId) -> Option<Reply
     lock(replies).get(&request_id).cloned()
 }
 
+/// Passes a request to read Subagent `id` to its loop, if that loop is serving. Whether it did.
+pub(super) fn deliver_read(states: &HashMap<Uuid, SubagentState>, id: Uuid, read: Command) -> bool {
+    match states.get(&id) {
+        Some(SubagentState::Running(child)) if child.servicing.load(Ordering::SeqCst) => {
+            child.commands.send(read).is_ok()
+        }
+        _ => false,
+    }
+}
+
 /// Answers a command addressed to Subagent `id`: replays a settled reply, hands the command to a
 /// serving child, or refuses it. A request settled while this function is looking (before the
 /// servicing flag is cleared, or before the queue send fails) is re-read from the shared index and
@@ -156,6 +166,8 @@ pub(super) fn deliver_child_command(
         | Command::BuildFresh { .. }
         | Command::StartPlan { .. }
         | Command::PlanReviews(_)
+        | Command::Read { .. }
+        | Command::Lines { .. }
         | Command::Reload(_)
         | Command::Deliver(_) => {
             return ChildCommand::Unknown;

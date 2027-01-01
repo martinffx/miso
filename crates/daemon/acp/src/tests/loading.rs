@@ -8,14 +8,12 @@ use uuid::Uuid;
 
 use super::follow::{ended, started, subagent};
 use super::harness::{
-    Daemon, Editor, Script, Seen, Stored, chunk_text, take_up, with_subagents, within,
+    Daemon, Editor, HeldChild, Script, Seen, Stored, chunk_text, take_up, with_subagents, within,
 };
 use super::open::{Open, start_reply};
 use super::options::chosen;
 use crate::threads::Threads;
-use miso_client::{
-    ChildSnapshot, ListedSubagent, RpcError, ServerError, ServerMessage, Snapshot, Update,
-};
+use miso_client::{ListedSubagent, RpcError, ServerError, ServerMessage, Snapshot, Update};
 use miso_core::todo::{TodoItem, TodoStatus};
 use miso_core::types::event::SessionDraft;
 use miso_core::types::{LiveChange, RunOutcome, Session};
@@ -33,7 +31,7 @@ fn say(draft: &mut SessionDraft, text: &str) {
 }
 
 /// A Subagent of `root` that has said `text`, and has finished when `finished`.
-fn child(root: &Session, text: &str, finished: bool) -> ChildSnapshot {
+fn child(root: &Session, text: &str, finished: bool) -> HeldChild {
     let mut script = Script::new(&subagent(root));
     script.commit(None, |draft| say(draft, text));
     if finished {
@@ -49,8 +47,8 @@ fn child(root: &Session, text: &str, finished: bool) -> ChildSnapshot {
     snapshot_of(&script)
 }
 
-fn snapshot_of(script: &Script) -> ChildSnapshot {
-    ChildSnapshot {
+fn snapshot_of(script: &Script) -> HeldChild {
+    HeldChild {
         session_id: script.session().id(),
         seq: script.seq(),
         session: script.session().clone(),
@@ -239,7 +237,7 @@ async fn a_prompt_does_not_end_while_a_running_subagent_is_loading() {
 }
 
 /// The log of finished Subagent `done` as its next Assignment writes it: `again`, then "new".
-fn restarted(done: &ChildSnapshot) -> Script {
+fn restarted(done: &HeldChild) -> Script {
     let mut script = Script::new(&done.session);
     script.commit(None, |draft| {
         draft.apply_decider(Session::open_assignment).unwrap();

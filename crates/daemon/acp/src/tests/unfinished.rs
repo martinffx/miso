@@ -4,8 +4,9 @@
 use uuid::Uuid;
 
 use super::follow::{ended, snapshot, started, subagent};
+use super::harness::HeldChild;
 use super::harness::Script;
-use miso_client::{ChildSnapshot, Replicas, Update};
+use miso_client::{Replicas, Update};
 use miso_core::tool::{GateRequest, ToolOutput, ToolResult};
 use miso_core::types::event::SessionDraft;
 use miso_core::types::{
@@ -26,8 +27,8 @@ fn settled(child: &Session, outcome: RunOutcome) -> Session {
     draft.into_parts().0
 }
 
-fn listed(child: &Session) -> ChildSnapshot {
-    ChildSnapshot {
+fn listed(child: &Session) -> HeldChild {
+    HeldChild {
         session_id: child.id(),
         seq: 1,
         session: child.clone(),

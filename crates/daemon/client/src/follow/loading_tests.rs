@@ -5,8 +5,10 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 use super::*;
-use crate::feed_commit;
-use crate::protocol::{ChildSnapshot, ListedSubagent, Snapshot};
+use crate::protocol::{
+    ClientCall, ClientMessage, ListedSubagent, ServerMessage, ServerResult, Snapshot,
+};
+use crate::{RpcError, feed_commit, turns_reply};
 use miso_core::test_support::child_with_outcome;
 use miso_core::types::{LiveChange, RunOutcome, Session};
 
@@ -32,8 +34,19 @@ fn snapshot_of(root: &Session, children: &[&Session]) -> Snapshot {
     Snapshot::of(0, root.clone(), listed)
 }
 
-fn answer(child: &Session) -> ChildSnapshot {
-    ChildSnapshot::of(child.id(), 1, child.clone(), child.live())
+/// Answers `call` with `child`'s turns, which fit in one reply; whether it was waited for.
+fn answer(replicas: &mut Replicas, call: &ClientMessage, child: &Session) -> bool {
+    let ClientCall::Turns(params) = &call.call else {
+        panic!("a Subagent is asked for with `turns`");
+    };
+    let ServerMessage::Result {
+        result: ServerResult::Turns(reply),
+        ..
+    } = turns_reply(call.id, params, 1, child)
+    else {
+        panic!("the turns are read");
+    };
+    !matches!(replicas.answered(call.id, *reply), Answered::Not)
 }
 
 fn replicas(root: &Session, children: &[&Session]) -> Replicas {
@@ -78,7 +91,7 @@ fn each_listed_subagent_is_asked_for_once() {
     let done = finished_child(&root);
     let mut replicas = replicas(&root, &[&first, &done, &second]);
 
-    let asked: Vec<Uuid> = replicas.ask_running().into_iter().map(|a| a.1).collect();
+    let asked: Vec<Uuid> = replicas.ask_running().into_iter().map(|a| a.0).collect();
 
     assert_eq!(asked, [first.id(), second.id()], "only the running ones");
     assert!(replicas.ask_running().is_empty(), "no more asks");
@@ -105,12 +118,12 @@ fn updates_before_an_answer_are_older_than_it_and_those_after_are_folded() {
     let root = Session::default();
     let child = running_child(&root);
     let mut replicas = replicas(&root, &[&child]);
-    let (ask, _) = replicas.ask_running()[0];
+    let (_, ask) = replicas.ask_running().remove(0);
     assert!(replicas.is_loading());
 
     let mode = |mode: &str| live(LiveChange::Mode(mode.into()));
     assert!(!replicas.apply(child.id(), mode("before")).unwrap());
-    assert!(replicas.answered(ask, answer(&child)));
+    assert!(answer(&mut replicas, &ask, &child));
     assert!(!replicas.is_loading());
     assert_ne!(mode_of(&replicas), "before", "it is not folded");
     assert!(replicas.apply(child.id(), mode("after")).unwrap());
@@ -123,7 +136,7 @@ fn the_roots_announcements_count_while_a_subagent_is_loading() {
     let root = Session::default();
     let child = running_child(&root);
     let mut replicas = replicas(&root, &[&child]);
-    let (ask, _) = replicas.ask_running()[0];
+    let (_, ask) = replicas.ask_running().remove(0);
 
     replicas.apply(root.id(), started(&child)).unwrap();
     assert!(
@@ -137,7 +150,7 @@ fn the_roots_announcements_count_while_a_subagent_is_loading() {
         replicas.subagents_unfinished(),
         "its Session is still on the way"
     );
-    replicas.answered(ask, answer(&child));
+    answer(&mut replicas, &ask, &child);
     assert!(!replicas.subagents_unfinished());
     assert_eq!(ids(&replicas), [child.id()]);
 }
@@ -171,13 +184,17 @@ fn a_refused_load_is_skipped_and_the_other_subagents_still_load() {
     let mut replicas = replicas(&root, &[&first, &second]);
     let asks = replicas.ask_running();
 
-    assert_eq!(replicas.refused(asks[0].0), Some(first.id()));
-    replicas.answered(asks[1].0, answer(&second));
+    let refused = |replicas: &mut Replicas, id| {
+        let error = RpcError::InvalidParams("no".into());
+        replicas.refused(id, &error).map(|(child, _)| child)
+    };
+    assert_eq!(refused(&mut replicas, asks[0].1.id), Some(first.id()));
+    answer(&mut replicas, &asks[1].1, &second);
 
     assert_eq!(ids(&replicas), [second.id()], "the refused one has none");
     assert!(!replicas.is_loading());
     assert!(replicas.unfinished().contains(&first.id()), "it still runs");
-    assert_eq!(replicas.refused(Uuid::new_v4()), None);
+    assert_eq!(refused(&mut replicas, Uuid::new_v4()), None);
 }
 
 #[test]
@@ -185,7 +202,7 @@ fn the_roots_updates_are_folded_in_order_while_subagents_load() {
     let root = Session::default();
     let child = running_child(&root);
     let mut replicas = replicas(&root, &[&child]);
-    let (ask, _) = replicas.ask_running()[0];
+    let (_, ask) = replicas.ask_running().remove(0);
     let (mut daemon, mut seq) = (root.clone(), 0);
     let updates = feed_commit(&mut daemon, &mut seq, None, |draft| {
         draft.apply_decider(|s| s.set_auto_approval(true)).unwrap();
@@ -195,7 +212,7 @@ fn the_roots_updates_are_folded_in_order_while_subagents_load() {
         replicas.apply(root.id(), update).unwrap();
     }
     assert!(replicas.root().auto_approval(), "folded before the answer");
-    replicas.answered(ask, answer(&child));
+    answer(&mut replicas, &ask, &child);
 
     assert!(replicas.root().auto_approval());
     assert!(matches!(
@@ -210,9 +227,9 @@ fn only_a_finished_subagent_is_unloaded_and_stays_listed() {
     let (done, live) = (finished_child(&root), running_child(&root));
     let mut replicas = replicas(&root, &[&done, &live]);
     let ask = replicas.ask_finished(done.id()).expect("listed");
-    replicas.answered(ask, answer(&done));
-    let (running, _) = replicas.ask_running()[0];
-    replicas.answered(running, answer(&live));
+    answer(&mut replicas, &ask, &done);
+    let (_, running) = replicas.ask_running().remove(0);
+    answer(&mut replicas, &running, &live);
 
     assert_eq!(replicas.unload_finished(), [done.id()]);
 
@@ -225,20 +242,17 @@ fn a_reattach_keeps_a_copy_until_the_answer_replaces_it() {
     let root = Session::default();
     let child = running_child(&root);
     let mut replicas = replicas(&root, &[&child]);
-    let (ask, _) = replicas.ask_running()[0];
-    replicas.answered(ask, answer(&child));
+    let (_, ask) = replicas.ask_running().remove(0);
+    answer(&mut replicas, &ask, &child);
 
     replicas.reattach(snapshot_of(&root, &[&child]));
     assert_eq!(ids(&replicas), [child.id()]);
-    let (again, _) = replicas.ask_running()[0];
+    let (_, again) = replicas.ask_running().remove(0);
 
     assert!(replicas.is_loading());
     assert_eq!(ids(&replicas), [child.id()]);
-    assert!(
-        !replicas.answered(ask, answer(&child)),
-        "an old ask's answer"
-    );
-    assert!(replicas.answered(again, answer(&child)));
+    assert!(!answer(&mut replicas, &ask, &child), "an old ask's answer");
+    assert!(answer(&mut replicas, &again, &child));
 }
 
 #[test]
@@ -246,10 +260,10 @@ fn an_old_copy_of_a_subagent_that_ended_waits_for_the_answer() {
     let root = Session::default();
     let child = running_child(&root);
     let mut replicas = replicas(&root, &[&child]);
-    let (ask, _) = replicas.ask_running()[0];
-    replicas.answered(ask, answer(&child));
+    let (_, ask) = replicas.ask_running().remove(0);
+    answer(&mut replicas, &ask, &child);
     replicas.reattach(snapshot_of(&root, &[&child]));
-    let (again, _) = replicas.ask_running()[0];
+    let (_, again) = replicas.ask_running().remove(0);
 
     replicas.apply(root.id(), ended(&child)).unwrap();
 
@@ -258,7 +272,7 @@ fn an_old_copy_of_a_subagent_that_ended_waits_for_the_answer() {
         replicas.unload_finished().is_empty(),
         "it is still asked for"
     );
-    assert!(replicas.answered(again, answer(&child)));
+    assert!(answer(&mut replicas, &again, &child));
     assert_eq!(ids(&replicas), [child.id()]);
 }
 
@@ -277,9 +291,9 @@ fn an_end_older_than_the_copys_assignment_does_not_retire_it() {
     let root = Session::default();
     let child = running_child(&root);
     let mut replicas = replicas(&root, &[&child]);
-    let (ask, _) = replicas.ask_running()[0];
+    let (_, ask) = replicas.ask_running().remove(0);
     // The answer is ahead of the root's updates: it is on the next Assignment.
-    replicas.answered(ask, answer(&reassigned(&child)));
+    answer(&mut replicas, &ask, &reassigned(&child));
 
     assert!(!replicas.apply(root.id(), ended(&child)).unwrap());
 
@@ -300,7 +314,7 @@ fn an_answer_on_an_assignment_not_yet_announced_is_kept() {
     let mut replicas = replicas(&root, &[&done]);
     let ask = replicas.ask_finished(done.id()).expect("listed");
     // The Subagent started again before the Daemon read it, and the root has yet to say so.
-    replicas.answered(ask, answer(&next));
+    answer(&mut replicas, &ask, &next);
 
     assert!(replicas.unload_finished().is_empty(), "it is not finished");
     let mode = live(LiveChange::Mode("plan".into()));

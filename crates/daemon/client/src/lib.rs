@@ -16,16 +16,16 @@ pub use client::{
     Sending, hello_if_running, shutdown_daemon, start_daemon, stop_daemon,
 };
 pub use follow::{
-    Answer, Follow, Gap, PromptCalls, REASON_GRACE, Replicas, RootLoop, Subagent, UserKey, Waiting,
-    Work, busy_session, running,
+    Answer, Answered, Assembling, Assembly, Follow, Gap, Paged, Pages, PromptCalls, REASON_GRACE,
+    Replicas, RootLoop, Subagent, UserKey, Waiting, Work, busy_session, running,
 };
 pub use protocol::{
-    AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, Fault, FilesParams,
-    GitParams, HelloParams, HelloResult, Incoming, ListedState, ListedSubagent, MAX_LINE_BYTES,
-    MAX_TITLE_CHARS, OpenParams, OpenStart, Opened, Reader, ReloadParams, RequestParams, RpcError,
+    AttachParams, Catalogs, ClientCall, ClientMessage, Fault, FilesParams, GitParams, HelloParams,
+    HelloResult, Incoming, ListedState, ListedSubagent, MAX_LINE_BYTES, MAX_TITLE_CHARS,
+    OpenParams, OpenStart, Opened, Reader, ReloadParams, ReplyTurn, RequestParams, RpcError,
     SandboxBackend, SandboxStatus, SelfUpdateParams, SelfUpdateStatus, SendError, ServerError,
-    ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams, Snapshot,
-    SubagentParams, Unfollowable, Update, Writer, progress,
+    ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams, Snapshot, TurnRange,
+    TurnsParams, TurnsReply, Unfollowable, Update, Writer, progress,
 };
 
 pub use restore::{ShownSettings, goes_on_in};
@@ -33,4 +33,4 @@ pub use restore::{ShownSettings, goes_on_in};
 #[cfg(any(test, feature = "test-support"))]
 pub use protocol::test_build_id;
 #[cfg(any(test, feature = "test-support"))]
-pub use test_support::{feed_commit, load_subagents};
+pub use test_support::{feed_commit, load_subagents, turns_reply, without_turns};

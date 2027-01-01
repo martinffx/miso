@@ -1,6 +1,6 @@
-//! What `attach` starts a Client from: a snapshot of the root, the list of its Subagents, and the
-//! `Follow` that streams what comes next. Each Subagent's Session arrives in its own message, when
-//! the Client asks for it with `subagent`.
+//! What `attach` starts a Client from: a snapshot of the root without its turns, the list of its
+//! Subagents, and the `Follow` that streams what comes next. The turns of the root and of each
+//! Subagent arrive when the Client asks for them with `turns`.
 //!
 //! The answer is always a snapshot. Live Changes are never logged, so lines alone would miss a
 //! Mode or Config change, an Error, a failed preparation, and any child that started and finished
@@ -9,14 +9,14 @@
 //! before any update.
 
 use super::follow::Follow;
-use super::read::take_start;
+use super::read::{ask, take_snapshot};
 use crate::sessions::Attached;
+use miso_agent::Read;
 use miso_client::{
     ListedState, ListedSubagent, RpcError, ServerError, ServerResult, Snapshot, progress,
 };
-use miso_core::session_log::Seq;
 use miso_core::types::{ResultAttribution, Session, Turn};
-use miso_session::{Attachment, ChildSession, FeedHandle, Start};
+use miso_session::ChildSession;
 
 /// Starts a follow of the Session `attached` holds, from a snapshot of it and the list of its
 /// Subagents.
@@ -26,14 +26,19 @@ pub(super) async fn attach(attached: &Attached) -> Result<(ServerResult, Follow)
     // Read before and after the snapshot: one the root imports in between is in the first, one
     // that starts in between is in the second, and any later one is announced.
     let before = children.sessions();
-    let (root, seq, session) = attach_snapshot(&feed).await?;
+    let commands = attached.commands();
+    let Read::Followed(followed) = ask(&commands, attached.session_id()).await? else {
+        return Err(io("the root was read as a Subagent with no loop"));
+    };
+    let mut root = followed.attachment();
+    let (seq, session) = take_snapshot(&mut root)?;
     let mut known = children.sessions();
     for child in before {
         if !known.iter().any(|c| c.session.id() == child.session.id()) {
             known.push(child);
         }
     }
-    let mut follow = Follow::new(root.session_id, children, attached.store());
+    let mut follow = Follow::new(root.session_id, children, commands);
     for update in progress(&session, seq) {
         follow.send(root.session_id, update);
     }
@@ -46,7 +51,7 @@ pub(super) async fn attach(attached: &Attached) -> Result<(ServerResult, Follow)
     follow.watch(root);
     let result = ServerResult::Snapshot(Box::new(Snapshot {
         sandbox: Some(attached.sandbox_status()),
-        ..Snapshot::of(seq, *session, listed)
+        ..Snapshot::of(seq, session.without_turns(), listed)
     }));
     Ok((result, follow))
 }
@@ -108,20 +113,8 @@ fn latest_results(session: &Session) -> Vec<&ResultAttribution> {
     latest
 }
 
-/// Starts a client on `feed` from a snapshot, with the feed to read from there.
-pub(super) async fn attach_snapshot(
-    feed: &FeedHandle,
-) -> Result<(Attachment, Seq, Box<Session>), RpcError> {
-    let mut attachment = feed.attach(None).await.map_err(io)?;
-    // A feed attached with no seq always starts from a snapshot.
-    match take_start(&mut attachment) {
-        Start::Snapshot { seq, session } => Ok((attachment, seq, session)),
-        Start::Events(_) => Err(io("a feed attached with no seq started from lines")),
-    }
-}
-
 /// A store or log failure, which the Client sees as the store failing.
-pub(super) fn io(error: impl std::fmt::Display) -> RpcError {
+fn io(error: impl std::fmt::Display) -> RpcError {
     tracing::warn!(%error, "attach could not read the Session");
     RpcError::Server(ServerError::Io {
         message: "the Session store failed".into(),

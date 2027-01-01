@@ -20,7 +20,7 @@ async fn a_follower_sees_the_provider_pause_a_subagent_began_before_it_was_joine
     let mut root = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let root_id = root.session().id();
     let children = ChildFeeds::default();
-    let mut follow = Follow::new(root_id, children.clone(), store.clone());
+    let mut follow = follow_of(store.clone(), root_id, children.clone());
     follow.watch(root.attach(None).await.unwrap());
     let child = child_of(root_id);
     let child_id = child.id();

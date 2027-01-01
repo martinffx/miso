@@ -32,8 +32,8 @@ pub use file_reference::{
 };
 
 pub use agent_loop::RootClose;
-pub use command::Command;
 pub use command::submission::{ResolvedSubmission, resolve_submission};
+pub use command::{Command, Followed, LinesReply, Read, ReadError, ReadReply};
 pub use config_owner::ConfigOwner;
 pub use reload::RootReload;
 pub use root::{Root, RootSpec, start_root};

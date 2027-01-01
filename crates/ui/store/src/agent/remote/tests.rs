@@ -965,6 +965,7 @@ fn a_request_to_turn_yolo_on_that_landed_before_a_reconnect_shows_no_error() {
 }
 
 mod additive;
+mod assembly;
 mod children;
 mod files;
 mod git;
@@ -973,3 +974,23 @@ mod reload;
 mod restorations;
 mod stop;
 mod stop_subagents;
+
+/// The Subagents whose turns the store asked for, once for each time.
+fn asked_subagents(wire: &FakeConnection) -> Vec<Uuid> {
+    let sent = wire.sent();
+    let roots: Vec<Uuid> = sent
+        .iter()
+        .filter_map(|message| match &message.call {
+            ClientCall::Attach(params) => Some(params.session_id),
+            _ => None,
+        })
+        .collect();
+    sent.iter()
+        .filter_map(|message| match &message.call {
+            ClientCall::Turns(params) if !roots.contains(&params.session_id) => {
+                Some(params.session_id)
+            }
+            _ => None,
+        })
+        .collect()
+}
