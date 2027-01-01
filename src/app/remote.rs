@@ -8,6 +8,9 @@
 //! The banner and panels are built from what `open` answered: the Daemon's catalogs for the
 //! Session (its skills, agents, Modes, permission overview and Model, read from the Session's own
 //! Workspace Root), with the Client's own theme and settings from its config.
+//!
+//! A Daemon too old for this build is restarted only if the user says so, asked in the terminal
+//! before the UI takes it.
 
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
@@ -17,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use super::{MisoUi, exit_flush, hard_exit, selection_metadata, shutdown_on_signals};
 use crate::cli::LaunchOptions;
 use miso_client::{Catalogs, ClientMessage, OpenParams, OpenStart, Snapshot};
-use miso_client::{Client, DetachedDaemon, Inbound, Seated};
+use miso_client::{Client, ConnectError, DetachedDaemon, Inbound, Seated};
 use miso_client::{Standing, Target};
 use miso_core::config::ThemeName;
 use miso_core::config::{Config, ModelNames, home_of};
@@ -51,9 +54,46 @@ pub struct ClientInputs<'a> {
 /// once the terminal is back.
 pub async fn run(inputs: ClientInputs<'_>, version: semver::Version) -> io::Result<()> {
     // Connecting is blocking IO, as the Client is: nothing else is running on this runtime yet.
-    ClientApp::connect(Target::current(version, Arc::new(DetachedDaemon)), inputs)?
-        .run()
-        .await
+    ClientApp::connect(
+        Target::current(version, Arc::new(DetachedDaemon)),
+        inputs,
+        ask_to_restart,
+    )?
+    .run()
+    .await
+}
+
+fn open_asking(
+    target: &Target,
+    open: &OpenParams,
+    agree: impl Fn() -> bool,
+) -> Result<Seated, ConnectError> {
+    let attempt = || Client::open_with_plan_reviews(target, open, true);
+    match attempt() {
+        Err(ConnectError::DaemonTooOld) if agree() => {
+            Client::stop_if_too_old(target)?;
+            attempt()
+        }
+        seated => seated,
+    }
+}
+
+/// Asks whether to restart the too-old Daemon. No without a terminal to ask in.
+fn ask_to_restart() -> bool {
+    if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
+        return false;
+    }
+    eprint!(
+        "The running Miso daemon is too old for this miso.\n\
+         Restarting it stops any work it is doing and closes any older miso still open.\n\
+         Restart it? [y/N] "
+    );
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer).is_ok() && says_yes(&answer)
+}
+
+fn says_yes(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
 /// A Client of the Daemon with its Session open and its UI ready to run.
@@ -65,8 +105,13 @@ pub(crate) struct ClientApp {
 
 impl ClientApp {
     /// Connects to `target` (starting the Daemon when none is listening), opens the Session
-    /// `inputs.start` names from `inputs.cwd` and `inputs.env`, and attaches to it.
-    pub(crate) fn connect(target: Target, inputs: ClientInputs<'_>) -> io::Result<Self> {
+    /// `inputs.start` names from `inputs.cwd` and `inputs.env`, and attaches to it. A Daemon too
+    /// old for this build is stopped first if `agree` says so, which is asked once.
+    pub(crate) fn connect(
+        target: Target,
+        inputs: ClientInputs<'_>,
+        agree: impl Fn() -> bool,
+    ) -> io::Result<Self> {
         let ClientInputs {
             theme,
             config,
@@ -87,7 +132,7 @@ impl ClientApp {
             daemon_version: _,
             opened,
             mut snapshot,
-        } = Client::open_with_plan_reviews(&target, &open, true).map_err(io::Error::other)?;
+        } = open_asking(&target, &open, agree).map_err(io::Error::other)?;
         if let Standing::Other(version) = standing {
             // A notice, shown where the Agent's other one-line errors are.
             let off = if yolo {

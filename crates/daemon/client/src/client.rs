@@ -11,7 +11,9 @@
 //! and `open_session` adds the Session: the one path a Client takes to a Daemon, at startup and
 //! again, once, when the connection drops (US-6'). The Agent Store's use of it layers on top
 //! (`app::remote` connects it). `open_session_if_running` and `open_session_on_stream` are the same
-//! path without a launch, so a caller can host a Server in process instead.
+//! path without a launch, so a caller can host a Server in process instead. A Daemon is stopped,
+//! never launched, by `shutdown_daemon` (any version) and `stop_if_too_old` (only one this build
+//! cannot talk to).
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -119,9 +121,9 @@ pub enum ConnectError {
     /// The Daemon answered `sessions` with `method not found`: it predates the call.
     #[error("run /restart in miso to update the daemon")]
     SessionsUnsupported,
-    /// The Daemon is older than the oldest this build supports. Every miso must quit before it
-    /// can be replaced.
-    #[error("the daemon is too old for this miso; quit every miso to update")]
+    /// The Daemon is older than the oldest this build supports. `miso` in a terminal offers to
+    /// restart it.
+    #[error("the daemon is too old for this miso; run miso in a terminal to restart it")]
     DaemonTooOld,
     /// This build is older than the oldest the Daemon supports.
     #[error("this miso is too old for the running daemon; update miso")]
@@ -295,13 +297,8 @@ pub fn shutdown_daemon(version: Version) -> Result<(), ConnectError> {
 }
 
 fn shutdown_daemon_at(target: &Target) -> Result<(), ConnectError> {
-    let (mut client, _) = Client::connect_hello(target)?;
-    match client.call(ClientCall::Shutdown(ShutdownParams {}))? {
-        ServerResult::Shutdown => Ok(()),
-        _ => Err(ConnectError::Open(
-            "the daemon answered shutdown with something else".into(),
-        )),
-    }
+    let (client, _) = Client::connect_hello(target)?;
+    client.shut_down()
 }
 
 /// A Client with its Session open and attached.
@@ -367,6 +364,27 @@ impl Client {
             RpcError::Server(ServerError::NotFound { message }) => ConnectError::NotFound(message),
             other => ConnectError::Open(other.to_string()),
         })
+    }
+
+    /// Asks a greeted Daemon to shut down and waits until it closes the connection, which it does
+    /// by exiting: a connect after this does not reach it.
+    fn shut_down(mut self) -> Result<(), ConnectError> {
+        let ServerResult::Shutdown = self.call(ClientCall::Shutdown(ShutdownParams {}))? else {
+            return Err(ConnectError::Open(
+                "the daemon answered shutdown with something else".into(),
+            ));
+        };
+        let deadline = Instant::now() + CALL_PATIENCE;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.inbox.recv_timeout(left) {
+                Ok(Inbound::Disconnected(_)) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(ConnectError::Open("the daemon did not stop".into()));
+                }
+                Ok(_) => {}
+            }
+        }
     }
 
     /// Like `call`, but keeps a refusal as the inner error. An unreadable reply fails at once
