@@ -2,13 +2,12 @@ use super::*;
 
 /// The same Session reports the cancelled turn Interrupted and the work finished.
 fn settle_cancelled_turn_then_finish<T: MisoTerminal>(model: &mut Runtime<T>) {
-    replace_turns(
-        model,
-        vec![
-            assistant_turn("par", TurnStatus::Interrupted),
-            assistant_turn("partial", TurnStatus::Finalized),
-        ],
-    );
+    model.update_published(|session| {
+        set_turn_status(session, 0, TurnStatus::Interrupted);
+        session
+            .turns_mut_for_test()
+            .push(assistant_turn("partial", TurnStatus::Finalized));
+    });
 }
 
 #[test]
@@ -35,26 +34,19 @@ fn a_steering_reply_ending_after_the_hold_releases_probes_git_again() {
     let (mut model, _rx) = sink_model();
     model.publish(streaming_root());
     ctrl_c(&mut model);
-    replace_turns(
-        &mut model,
-        vec![
-            assistant_turn("par", TurnStatus::Interrupted),
-            assistant_turn("reply", TurnStatus::Streaming),
-        ],
-    );
+    model.update_published(|session| {
+        set_turn_status(session, 0, TurnStatus::Interrupted);
+        session
+            .turns_mut_for_test()
+            .push(assistant_turn("reply", TurnStatus::Streaming));
+    });
     answer_git(
         &mut model,
         Some(git_snapshot(Some("feature"), Some((2, 0)))),
     );
     assert_eq!(git_probes(&model).len(), 1);
 
-    replace_turns(
-        &mut model,
-        vec![
-            assistant_turn("par", TurnStatus::Interrupted),
-            assistant_turn("reply", TurnStatus::Finalized),
-        ],
-    );
+    model.update_published(|session| set_turn_status(session, 1, TurnStatus::Finalized));
     answer_git(
         &mut model,
         Some(git_snapshot(Some("feature"), Some((2, 0)))),

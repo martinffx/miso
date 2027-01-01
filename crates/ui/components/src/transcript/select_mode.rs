@@ -25,7 +25,8 @@ pub enum Motion {
 }
 
 /// The cursor is on a character, named by its place in the text rather than by a cell: one with
-/// no width has none.
+/// no width has none. While the cursor's entry is gone it is not drawn and does not move, and a
+/// mark or cursor whose entry is gone selects nothing.
 #[derive(Clone, Copy)]
 pub struct SelectMode {
     cursor: End,
@@ -58,7 +59,7 @@ impl SelectMode {
             let (index, text_row) = layout.locate(row);
             let text = text_of(layout, index);
             let source = text.source(text_row?);
-            (!source.is_empty()).then(|| End::at(text, index, source.start))
+            (!source.is_empty()).then(|| End::at(layout, index, source.start))
         })?;
         let mode = Self {
             cursor,
@@ -84,7 +85,9 @@ impl SelectMode {
         motion: Motion,
     ) -> Position {
         let layout = selection.lay_out(cache);
-        let from = stop(layout, self.cursor);
+        let Some(from) = stop(layout, self.cursor) else {
+            return position;
+        };
         let text = text_of(layout, from.0);
         // A page keeps one row of the last view, as in Codex.
         let page = height.saturating_sub(1).max(1);
@@ -107,7 +110,7 @@ impl SelectMode {
             Motion::LineEnd => (from.0, text.previous_grapheme(text.drawn_line(from.1).end)),
         };
         let text = text_of(layout, index);
-        self.cursor = End::at(text, index, offset);
+        self.cursor = End::at(layout, index, offset);
         let Placed { top, gap, .. } = layout.entries()[index];
         let position = layout.reveal(position, height, top + gap + text.position_of(offset).0);
         self.select(selection, cache);
@@ -157,7 +160,7 @@ impl SelectMode {
     ) -> Option<Rect> {
         let width = selection.pinned.width;
         let layout = selection.lay_out(cache);
-        let (index, offset) = stop(layout, self.cursor);
+        let (index, offset) = stop(layout, self.cursor)?;
         let text = text_of(layout, index);
         let (text_row, column) = text.position_of(offset);
         let Placed { top, gap, .. } = layout.entries()[index];
@@ -177,13 +180,16 @@ impl SelectMode {
     fn select(&self, selection: &mut Selection, cache: &mut TranscriptCache) {
         let layout = selection.lay_out(cache);
         let through = |end: End| {
-            let (index, offset) = stop(layout, end);
-            let text = text_of(layout, index);
-            let past = End::at(text, index, text.next_grapheme(offset));
-            End::at(text, index, offset)..past
+            let (index, offset) = stop(layout, end)?;
+            let past = text_of(layout, index).next_grapheme(offset);
+            Some(End::at(layout, index, offset)..End::at(layout, index, past))
         };
         let (origin, head) = match self.mark {
-            Some(mark) => (through(mark), through(self.cursor)),
+            // The ends that are left name the gone entry, so nothing is selected.
+            Some(mark) => match (through(mark), through(self.cursor)) {
+                (Some(mark), Some(cursor)) => (mark, cursor),
+                _ => return,
+            },
             None => (self.cursor..self.cursor, self.cursor..self.cursor),
         };
         selection.origin = origin;
@@ -195,15 +201,17 @@ fn text_of(layout: &TranscriptLayout, index: usize) -> &TextLayout {
     &layout.entries()[index].entry.layout
 }
 
-/// Where a cursor is now. A resize can cut its line short of it, and it goes to the line's end.
-fn stop(layout: &TranscriptLayout, end: End) -> Stop {
-    let text = text_of(layout, end.entry);
+/// Where a cursor is now, `None` once its entry is gone. A resize can cut its line short of it,
+/// and it goes to the line's end.
+fn stop(layout: &TranscriptLayout, end: End) -> Option<Stop> {
+    let index = layout.index_of(end.key)?;
+    let text = text_of(layout, index);
     let offset = text.offset_of(end.line, end.character);
     let line = text.drawn_line(offset);
     if offset == line.end && offset > line.start {
-        (end.entry, text.previous_grapheme(offset))
+        Some((index, text.previous_grapheme(offset)))
     } else {
-        (end.entry, offset)
+        Some((index, offset))
     }
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use miso_core::types::{AssistantTurnStatus, InterruptCause};
 
 /// A shell call waiting for approval, as a snapshot carries it.
 pub(super) fn awaiting_item(
@@ -103,6 +104,20 @@ pub(super) fn user_turn(text: &str) -> Turn {
 
 pub(super) fn assistant_turn(text: &str, status: TurnStatus) -> Turn {
     assistant_turn_with_items(status, vec![Item::Response(ResponseItem::for_test(text))])
+}
+
+/// Moves the Assistant Turn at `index` of `session` to `status`, keeping it the same turn.
+pub(super) fn set_turn_status(session: &mut Session, index: usize, status: TurnStatus) {
+    let ended_at = timestamp();
+    let cause = InterruptCause::default();
+    if let Turn::Assistant(assistant) = &mut session.turns_mut_for_test()[index] {
+        assistant.set_status_for_test(match status {
+            TurnStatus::Streaming => AssistantTurnStatus::Streaming,
+            TurnStatus::AwaitingToolResponse => AssistantTurnStatus::AwaitingToolResponse,
+            TurnStatus::Finalized => AssistantTurnStatus::Finalized { ended_at },
+            TurnStatus::Interrupted => AssistantTurnStatus::Interrupted { ended_at, cause },
+        });
+    }
 }
 
 pub(super) fn assistant_turn_with_items(status: TurnStatus, items: Vec<Item>) -> Turn {

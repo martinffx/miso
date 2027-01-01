@@ -8,17 +8,17 @@
 use super::text::TextLayout;
 use crate::projection::{BlockItems, Opened, separator_rows};
 use ratatui::text::Line;
+use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-pub use miso_core::view_state::{Anchor, EntryKey, Place, Position};
+pub use miso_core::view_state::{Anchor, EntryKey, Neighbour, Place, Position};
 
 /// One block of the transcript, laid out.
 pub(super) struct Entry {
     pub(super) key: EntryKey,
     pub(super) items: BlockItems,
-    /// The index of the entry's turn; the number of turns for what follows them all.
-    pub(super) turn_index: usize,
     pub(super) movable: bool,
     /// Drawn right under the entry before it.
     pub(super) joined: bool,
@@ -44,6 +44,8 @@ impl Placed {
 pub struct TranscriptLayout {
     entries: Vec<Placed>,
     height: usize,
+    /// Each entry's index, made for the first lookup.
+    places: OnceCell<HashMap<EntryKey, usize>>,
 }
 
 impl TranscriptLayout {
@@ -73,6 +75,15 @@ impl TranscriptLayout {
     /// The entries, in drawn order.
     pub(super) fn entries(&self) -> &[Placed] {
         &self.entries
+    }
+
+    /// Where the entry named `key` is now, `None` once it is gone.
+    pub(super) fn index_of(&self, key: EntryKey) -> Option<usize> {
+        let places = self.places.get_or_init(|| {
+            let keys = self.entries.iter().map(|placed| placed.entry.key);
+            keys.zip(0..).collect()
+        });
+        places.get(&key).copied()
     }
 
     /// The entry holding `row`, and the row of its text there, `None` for the blank row above it.
@@ -245,12 +256,19 @@ impl TranscriptLayout {
                 .find(|placed| !placed.entry.movable && placed.height() > 0)
                 .map(|placed| placed.entry.key)
         };
+        let neighbour = next.map(Neighbour::Next).or_else(|| {
+            self.entries[..index]
+                .iter()
+                .rev()
+                .filter(|_| entry.movable)
+                .find(|placed| !placed.entry.movable && placed.height() > 0)
+                .map(|placed| Neighbour::Previous(placed.entry.key))
+        });
         Anchor {
             entry: entry.key,
-            turn_index: entry.turn_index,
             movable: entry.movable,
             place,
-            next,
+            neighbour,
         }
     }
 
@@ -261,22 +279,15 @@ impl TranscriptLayout {
                 .iter()
                 .position(|placed| placed.entry.key == key)
         };
-        // Delivery moves a result only to a later place.
-        let stayed = find(anchor.entry).filter(|&index| {
-            !(anchor.movable && self.entries[index].entry.turn_index > anchor.turn_index)
-        });
+        let stayed = find(anchor.entry)
+            .filter(|&index| !(anchor.movable && self.moved(index, anchor.neighbour)));
         let from = stayed
             .or_else(|| self.across_levels(anchor.entry))
-            .or_else(|| {
-                anchor
-                    .next
-                    .and_then(|key| find(key).or_else(|| self.across_levels(key)))
-            })
-            .or_else(|| {
-                self.entries.iter().position(|placed| {
-                    placed.entry.key != EntryKey::Banner
-                        && placed.entry.turn_index >= anchor.turn_index
-                })
+            .or_else(|| match anchor.neighbour? {
+                Neighbour::Next(key) => find(key).or_else(|| self.across_levels(key)),
+                Neighbour::Previous(key) => find(key)
+                    .or_else(|| self.across_levels(key))
+                    .map(|index| index + 1),
             })?;
         // A folded repeat draws nothing, so what follows it is held.
         let index = from
@@ -302,6 +313,30 @@ impl TranscriptLayout {
             Place::Text { .. } | Place::TableRow { .. } => *gap,
         };
         Some(top + within)
+    }
+
+    /// Whether delivery moved the result at `index`, which it only does to a later place: past
+    /// the entry that followed it, or behind another turn that came after the one before it.
+    fn moved(&self, index: usize, neighbour: Option<Neighbour>) -> bool {
+        let find = |key| {
+            self.entries
+                .iter()
+                .position(|placed| placed.entry.key == key)
+                .or_else(|| self.across_levels(key))
+        };
+        match neighbour {
+            Some(Neighbour::Next(key)) => find(key).is_some_and(|next| next < index),
+            Some(Neighbour::Previous(key)) => find(key)
+                .and_then(|previous| self.entries.get(previous + 1..index))
+                .is_some_and(|between| {
+                    between.iter().any(|placed| {
+                        !placed.entry.movable
+                            && placed.height() > 0
+                            && placed.entry.key.turn() != key.turn()
+                    })
+                }),
+            None => false,
+        }
     }
 
     /// Exact matches win when both a summary and its members are drawn. A line of a

@@ -446,6 +446,33 @@ fn what_arrives_changes_nothing_selected() {
 }
 
 #[test]
+fn a_selection_copies_the_same_text_after_entries_are_added_above_and_below_it() {
+    let mut view = Selecting::new(two_turns());
+    let (from, to) = (view.cell("now"), view.after("second"));
+    let selection = view.drag(from, to, Character);
+    let selected = view.text(&selection);
+
+    let mut selection = selection;
+    surround(
+        &mut selection.pinned.session,
+        user("earlier"),
+        answer("later"),
+    );
+
+    assert_eq!(view.text(&selection), selected);
+    let rows = view.pinned_rows(&selection);
+    let lit: Vec<_> = view.highlighted(&selection);
+    assert_eq!(
+        lit.first().map(|cells| cells.y),
+        Some(cell_in(&rows, "now").0)
+    );
+    assert_eq!(
+        lit.last().map(|cells| cells.y),
+        Some(cell_in(&rows, "second").0)
+    );
+}
+
+#[test]
 fn selecting_lays_nothing_out_again() {
     let mut view = Selecting::new(two_turns());
     let before = layouts(&mut view.view, &view.session);

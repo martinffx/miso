@@ -152,12 +152,19 @@ pub enum Position {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Anchor {
     pub entry: EntryKey,
-    pub turn_index: usize,
     /// Whether delivery could still move the entry behind later turns.
     pub movable: bool,
     pub place: Place,
-    /// The entry after it, held instead if this one moves away or is gone.
-    pub next: Option<EntryKey>,
+    pub neighbour: Option<Neighbour>,
+}
+
+/// The entry that says where an anchor was, if its own moves away or is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Neighbour {
+    /// The entry after it, which is held instead.
+    Next(EntryKey),
+    /// The entry before a movable one that nothing else follows; what follows it is held instead.
+    Previous(EntryKey),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -175,6 +182,16 @@ pub enum EntryKey {
     WorkGroup { turn: TurnId, first: ItemId },
     /// A Subagent's error.
     Error,
+}
+
+impl EntryKey {
+    /// The turn the entry is part of, if it is part of one.
+    pub fn turn(self) -> Option<TurnId> {
+        match self {
+            Self::Turn { turn, .. } | Self::WorkGroup { turn, .. } => Some(turn),
+            Self::Banner | Self::Assignment | Self::Error => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

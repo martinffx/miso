@@ -2,6 +2,7 @@
 
 use super::projection::LiveOutput;
 use miso_core::shell::ShellOutputChunk;
+use miso_core::turn::live_end_start;
 use miso_core::types::{Item, ItemId, Session, ToolItem, ToolItemStatus, ToolKind, Turn};
 use std::collections::HashMap;
 
@@ -17,9 +18,12 @@ pub fn tool_progress_output(
     if progress.is_empty() {
         return HashMap::new();
     }
-    session
-        .turns()
+    let turns = session.turns();
+    // A running tool is in the live end, so no older turn is read.
+    turns
         .iter()
+        .rev()
+        .take(turns.len() - live_end_start(turns))
         .flat_map(|turn| -> Vec<&ToolItem> {
             match &**turn {
                 Turn::Assistant(assistant) => assistant

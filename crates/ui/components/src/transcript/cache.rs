@@ -154,11 +154,10 @@ impl Block {
         }
     }
 
-    fn entry(&self, key: EntryKey, turn_index: usize, movable: bool) -> Entry {
+    fn entry(&self, key: EntryKey, movable: bool) -> Entry {
         Entry {
             key,
             items: self.items.clone(),
-            turn_index,
             movable,
             joined: self.joined,
             layout: Arc::clone(match &self.laid {
@@ -390,17 +389,16 @@ impl Blocks {
         let banner = self
             .banner
             .iter()
-            .map(|block| block.entry(EntryKey::Banner, 0, false));
+            .map(|block| block.entry(EntryKey::Banner, false));
         let assignment = self
             .assignment
             .iter()
-            .map(|(_, block)| block.entry(EntryKey::Assignment, 0, false));
+            .map(|(_, block)| block.entry(EntryKey::Assignment, false));
         let turns = session
             .turns()
             .iter()
             .zip(&self.turns)
-            .enumerate()
-            .flat_map(|(index, (turn, cached))| {
+            .flat_map(|(turn, cached)| {
                 // A Submitting result can revert, and then moves with the next delivery.
                 let movable = matches!(
                     &**turn,
@@ -420,13 +418,13 @@ impl Blocks {
                             first: section.first(),
                         },
                     };
-                    block.entry(key, index, movable)
+                    block.entry(key, movable)
                 })
             });
         let error = self
             .error
             .iter()
-            .map(|(_, block)| block.entry(EntryKey::Error, session.turns().len(), false));
+            .map(|(_, block)| block.entry(EntryKey::Error, false));
         TranscriptLayout::new(banner.chain(assignment).chain(turns).chain(error))
     }
 }

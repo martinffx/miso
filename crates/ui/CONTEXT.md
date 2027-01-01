@@ -24,6 +24,10 @@ _Avoid_: Session slice, attrs.
 Shared, typed state that Views read through Selectors. The UI has an Agent Store, a Composer Store and a UI Store.
 _Avoid_: Model, global state.
 
+**Live end**:
+The Turns of a Session from the earliest unsettled one to the last, or the last Turn alone when none is unsettled. A Turn is unsettled while it can still change, and so is every Turn of the Current Run, which keeps the prompt being answered, queued messages and open tools in the live end. Only a change there is new activity.
+_Avoid_: tail, latest turns.
+
 **Agent Link**:
 Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or the connection to the Daemon was lost and could not be made again. It never returns to connected.
 

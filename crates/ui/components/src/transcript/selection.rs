@@ -3,13 +3,13 @@
 //!
 //! Derived from OpenAI Codex, `codex-rs/tui/src/transcript_view/selection.rs` and the unit
 //! boundaries of `text_selection.rs` at commit af74524125 (Apache-2.0, see `LICENSE-CODEX`).
-//! Modified for Miso: an end names a line and a character of an entry, a word or a line stays
-//! within one logical line, and the view's position is passed in. Tables, bidi, links and the
-//! clipboard are left out; keyboard motions are in [`super::select_mode`]. Codex's snapshot is
-//! the pinned props here: the Session is persistent, so no layout or entry is copied.
+//! Modified for Miso: an end names an entry by its key, and a line and a character of it, a word
+//! or a line stays within one logical line, and the view's position is passed in. Tables, bidi,
+//! links and the clipboard are left out; keyboard motions are in [`super::select_mode`]. Codex's
+//! snapshot is the pinned props here: the Session is persistent, so no layout or entry is copied.
 
 use super::cache::{TranscriptCache, TranscriptProps};
-use super::position::{Placed, Position, TranscriptLayout};
+use super::position::{EntryKey, Placed, Position, TranscriptLayout};
 use super::text::TextLayout;
 use crate::markdown::copy::{markdown, plain_text};
 use ratatui::layout::Rect;
@@ -24,34 +24,51 @@ pub enum SelectionUnit {
     Line,
 }
 
-/// A place between two characters, ordered as they are drawn. The pinned Session and Verbosity
-/// keep the entries, and another width keeps their line numbers but cuts some lines shorter, so
-/// it counts characters of a line rather than an offset into the entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// A place between two characters. The pinned Session and Verbosity keep the entries, and another
+/// width keeps their line numbers but cuts some lines shorter, so it counts characters of a line
+/// rather than an offset into the entry. An end whose entry is gone is nowhere: a selection that
+/// has one selects nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct End {
-    pub(super) entry: usize,
+    pub(super) key: EntryKey,
     pub(super) line: usize,
     pub(super) character: usize,
 }
 
 impl End {
-    /// The place at `offset` of the text of the entry at `entry`.
-    pub(super) fn at(text: &TextLayout, entry: usize, offset: usize) -> Self {
-        let (line, character) = text.line_of(offset);
+    /// The place at `offset` of the text of the entry at `index`.
+    pub(super) fn at(layout: &TranscriptLayout, index: usize, offset: usize) -> Self {
+        let entry = &layout.entries()[index].entry;
+        let (line, character) = entry.layout.line_of(offset);
         Self {
-            entry,
+            key: entry.key,
             line,
             character,
         }
     }
 
+    /// Where it is in `layout`.
+    fn found(self, layout: &TranscriptLayout) -> Option<Found> {
+        Some(Found {
+            entry: layout.index_of(self.key)?,
+            line: self.line,
+            character: self.character,
+        })
+    }
+
     /// Whether it is in a table, whose lines another width draws anew.
     pub(super) fn in_table(self, layout: &TranscriptLayout) -> bool {
-        layout.entries()[self.entry]
-            .entry
-            .layout
-            .in_table(self.line)
+        self.found(layout)
+            .is_some_and(|at| layout.entries()[at.entry].entry.layout.in_table(at.line))
     }
+}
+
+/// An [`End`] as one layout has it, ordered as drawn. The entry's index holds for that layout only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Found {
+    entry: usize,
+    line: usize,
+    character: usize,
 }
 
 /// What a selection puts on the clipboard.
@@ -128,7 +145,7 @@ impl Selection {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.span().is_empty()
+        self.origin == self.head && self.origin.start == self.origin.end
     }
 
     /// The layout of the pinned Session, to draw in place of the live one.
@@ -146,9 +163,11 @@ impl Selection {
         position: Position,
         height: u16,
     ) -> Vec<Rect> {
-        let span = self.span();
         let width = self.pinned.width;
         let layout = self.lay_out(cache);
+        let Some(span) = self.span(layout) else {
+            return Vec::new();
+        };
         let top = layout.top(position, height);
         (0..height)
             .filter_map(|y| {
@@ -168,8 +187,8 @@ impl Selection {
     /// and blank row, with the list and quote markers of an answer. `None` when that leaves
     /// nothing but newlines.
     pub fn copied(&self, cache: &mut TranscriptCache) -> Option<Copied> {
-        let span = self.span();
         let layout = self.lay_out(cache);
+        let span = self.span(layout)?;
         let mut lines = Vec::new();
         for index in span.start.entry..=span.end.entry {
             let Placed { entry, gap, .. } = &layout.entries()[index];
@@ -197,14 +216,18 @@ impl Selection {
         })
     }
 
-    fn span(&self) -> Range<End> {
-        self.origin.start.min(self.head.start)..self.origin.end.max(self.head.end)
+    /// What is selected, `None` once the entry of an end is gone.
+    fn span(&self, layout: &TranscriptLayout) -> Option<Range<Found>> {
+        let found = |end: End| end.found(layout);
+        let start = found(self.origin.start)?.min(found(self.head.start)?);
+        let end = found(self.origin.end)?.max(found(self.head.end)?);
+        Some(start..end)
     }
 }
 
 /// The part of an entry's text that is in `span`, which reaches the entry.
-fn offsets(text: &TextLayout, index: usize, span: &Range<End>) -> Range<usize> {
-    let offset = |end: End| text.offset_of(end.line, end.character);
+fn offsets(text: &TextLayout, index: usize, span: &Range<Found>) -> Range<usize> {
+    let offset = |end: Found| text.offset_of(end.line, end.character);
     let from = if index == span.start.entry {
         offset(span.start)
     } else {
@@ -241,7 +264,7 @@ impl Hit {
         let row = row.min(height.saturating_sub(1));
         let (index, text_row) = layout.locate(layout.top(position, height) + usize::from(row));
         let text = &layout.entries()[index].entry.layout;
-        let end = |offset| End::at(text, index, offset);
+        let end = |offset| End::at(layout, index, offset);
         // A blank row between entries is the start of the one below.
         let Some(text_row) = text_row else {
             return Some(Self {

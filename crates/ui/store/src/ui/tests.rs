@@ -100,10 +100,9 @@ fn a_sent_message_follows_the_transcripts_latest_output() {
     let mut store = UiStore::default();
     let anchor = Anchor {
         entry: EntryKey::Banner,
-        turn_index: 0,
         movable: false,
         place: Place::Above,
-        next: None,
+        neighbour: None,
     };
     store.dispatch(UiAction::ReadFrom(Position::Reading(anchor)));
     assert_ne!(store.select(transcript_position), Position::Latest);

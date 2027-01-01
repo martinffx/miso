@@ -87,6 +87,16 @@ fn result(label: &str, delivery: ResultDeliveryState) -> Turn {
     ))
 }
 
+/// Puts a turn above the Session's and one below.
+fn surround(session: &mut Session, above: Turn, below: Turn) {
+    let mut turns = session.turns_mut_for_test();
+    let mut held: Vec<_> = std::iter::from_fn(|| turns.pop()).collect();
+    held.push(above);
+    held.reverse();
+    held.push(below);
+    held.into_iter().for_each(|turn| turns.push(turn));
+}
+
 fn session_of(turns: Vec<Turn>) -> Session {
     Session::with_turns_for_test(turns)
 }
@@ -912,7 +922,7 @@ fn the_banner_is_the_first_entry_and_outlives_a_change_of_width() {
 
 /// A row of a turn that is gone, with nothing after it, is not sent up to the banner.
 #[test]
-fn a_held_row_whose_turn_is_gone_is_not_held_by_the_banner() {
+fn a_held_row_with_neither_its_turn_nor_a_neighbour_shows_the_live_end() {
     let mut view = View::new(2);
     view.cache
         .set_banner(vec![Line::from("banner"), Line::default()]);
@@ -922,7 +932,7 @@ fn a_held_row_whose_turn_is_gone_is_not_held_by_the_banner() {
     session.turns_mut_for_test().clear();
     push(&mut session, answer(&numbered("new", 6)));
 
-    view.assert_top(&session, held, "new 1");
+    view.assert_top(&session, held, "new 5");
 }
 
 #[test]

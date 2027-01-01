@@ -12,7 +12,7 @@ use miso_core::types::{apply_decider, apply_model};
 use miso_ui_store::agent::SubmissionSource;
 use miso_ui_store::agent::{ReplyOutcome, awaiting, is_awaiting, pending_model, question_failure};
 use miso_ui_store::test_support::{LiveFixture, accepted, child_with_outcome};
-use miso_ui_store::turn::{TurnAction, TurnSummary};
+use miso_ui_store::turn::{HeldTurn, TurnAction, TurnSummary};
 use miso_ui_store::ui::{PickerRequest, UiAction, config_open, pending, picker_open, quit};
 use miso_ui_views::send_submission;
 
@@ -125,7 +125,7 @@ impl Rig {
         self.observe()
     }
 
-    fn hold(&self) -> Option<usize> {
+    fn hold(&self) -> Option<HeldTurn> {
         self.ui.borrow().select(|state| state.turn.hold)
     }
 
@@ -177,7 +177,9 @@ fn a_new_session_forgets_what_the_last_one_showed_and_asks_for_the_keyboard() {
     rig.dispatch(UiAction::Turn(TurnAction::Notice(Some(
         TurnSummary::Error("old".into()),
     ))));
-    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(0))));
+    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(HeldTurn::NextAfter(
+        None,
+    )))));
 
     assert!(rig.publish_new_session());
 
@@ -467,7 +469,9 @@ fn the_interrupted_hold_is_released_once_the_cancelled_turn_settles() {
             .turns_mut_for_test()
             .push(turn_of(TurnStatus::Streaming))
     });
-    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(0))));
+    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(HeldTurn::NextAfter(
+        None,
+    )))));
 
     // The Agent drains the cancelled stream: the turn inputs move, the turn is still open.
     rig.publish(|session| {
@@ -476,11 +480,11 @@ fn the_interrupted_hold_is_released_once_the_cancelled_turn_settles() {
             .turns_mut_for_test()
             .push(turn_of(TurnStatus::Streaming));
     });
-    assert_eq!(rig.hold(), Some(0));
+    assert_eq!(rig.hold(), Some(HeldTurn::NextAfter(None)));
 
     // A publish that moves no turn input does not release it either.
     rig.publish(|session| session.live_mut().set_mode("plan"));
-    assert_eq!(rig.hold(), Some(0));
+    assert_eq!(rig.hold(), Some(HeldTurn::NextAfter(None)));
 
     rig.publish(|session| {
         session.turns_mut_for_test().clear();
@@ -503,12 +507,14 @@ fn a_reply_settling_with_the_session_unchanged_keeps_the_hold_over_an_open_turn(
             .turns_mut_for_test()
             .push(turn_of(TurnStatus::Streaming))
     });
-    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(0))));
+    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(HeldTurn::NextAfter(
+        None,
+    )))));
     rig.settle_reply_to(|agent| agent.cancel(None));
 
     rig.observe();
 
-    assert_eq!(rig.hold(), Some(0));
+    assert_eq!(rig.hold(), Some(HeldTurn::NextAfter(None)));
 }
 
 #[test]
@@ -519,7 +525,9 @@ fn a_refused_cancel_releases_the_hold_over_a_turn_that_keeps_running() {
             .turns_mut_for_test()
             .push(turn_of(TurnStatus::Streaming))
     });
-    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(0))));
+    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(HeldTurn::NextAfter(
+        None,
+    )))));
     assert!(rig.agent.borrow_mut().cancel(None));
     rig.sent.try_recv().unwrap();
     rig.answer(Reply::Rejected {
@@ -539,9 +547,15 @@ fn a_reply_settling_with_the_session_unchanged_releases_a_hold_over_a_finalized_
             .turns_mut_for_test()
             .push(turn_of(TurnStatus::Finalized))
     });
-    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(0))));
+    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(HeldTurn::NextAfter(
+        None,
+    )))));
     rig.observe();
-    assert_eq!(rig.hold(), Some(0), "nothing moved, so nothing is released");
+    assert_eq!(
+        rig.hold(),
+        Some(HeldTurn::NextAfter(None)),
+        "nothing moved, so nothing is released"
+    );
     rig.settle_reply_to(|agent| agent.cancel(None));
 
     rig.observe();
@@ -557,9 +571,11 @@ fn a_reply_settling_in_the_frame_of_an_unrelated_publish_releases_the_hold() {
             .turns_mut_for_test()
             .push(turn_of(TurnStatus::Finalized))
     });
-    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(0))));
+    rig.dispatch(UiAction::Turn(TurnAction::Hold(Some(HeldTurn::NextAfter(
+        None,
+    )))));
     rig.observe();
-    assert_eq!(rig.hold(), Some(0));
+    assert_eq!(rig.hold(), Some(HeldTurn::NextAfter(None)));
     rig.settle_reply_to(|agent| agent.cancel(None));
 
     rig.publish(|session| {
