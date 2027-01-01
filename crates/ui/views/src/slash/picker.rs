@@ -170,12 +170,12 @@ impl PickerState {
 }
 
 /// How well `query` (lowercase) names `item`: 0 exact, 1 prefix, 2 anything else. The name is the
-/// value or the label.
+/// value or the label without its leading `/`.
 fn name_rank(item: &PickerItem, query: &str) -> u8 {
     [item.value.as_str(), item.label.as_str()]
         .into_iter()
         .map(|name| {
-            let name = name.trim().to_ascii_lowercase();
+            let name = name.trim().trim_start_matches('/').to_ascii_lowercase();
             if name == query {
                 0
             } else if name.starts_with(query) {
@@ -217,6 +217,19 @@ mod tests {
         let visible = picker.visible_items();
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].value, "theme");
+    }
+
+    #[test]
+    fn a_name_that_starts_with_a_slash_is_ranked_without_it() {
+        let rows = vec![
+            PickerItem::new("1", "Audit src errors", ""),
+            PickerItem::new("2", "/src cleanup", ""),
+        ];
+        let mut picker = PickerState::new(PickerKind::Agents, rows);
+
+        picker.set_query("src");
+
+        assert_eq!(picker.visible_items()[0].value, "2");
     }
 
     #[test]
