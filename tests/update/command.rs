@@ -128,7 +128,13 @@ fn serve_a_bad_checksum() -> String {
     let latest = format!("{url}/releases/tag/v0.3.0");
     std::thread::spawn(move || {
         for stream in listener.incoming().map_while(Result::ok) {
-            answer(stream, &latest, b"not the archive", b"0000  miso.tar.gz");
+            answer(
+                stream,
+                &latest,
+                b"not the archive",
+                b"0000  miso.tar.gz",
+                |_| {},
+            );
         }
     });
     url

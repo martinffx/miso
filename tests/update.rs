@@ -7,6 +7,8 @@
 
 #[path = "update/command.rs"]
 mod command;
+#[path = "update/flow.rs"]
+mod flow;
 #[allow(dead_code, reason = "shared with tests/daemon.rs, which uses the rest")]
 #[path = "daemon/harness.rs"]
 mod harness;

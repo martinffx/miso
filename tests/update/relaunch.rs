@@ -66,25 +66,26 @@ impl Install {
         let output = miso.arg(command).output().expect("run miso");
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
+}
 
-    fn handovers(&self) -> Vec<PathBuf> {
-        let dir = self.home.socket();
-        std::fs::read_dir(dir.parent().expect("the runtime directory"))
-            .expect("read it")
-            .map(|entry| entry.expect("an entry").path())
-            .filter(|path| {
-                path.file_name()
-                    .is_some_and(|name| name.to_string_lossy().starts_with("relaunch-"))
-            })
-            .collect()
-    }
+/// The handover files left in the runtime directory.
+pub(super) fn handovers(home: &Home) -> Vec<PathBuf> {
+    let dir = home.socket();
+    std::fs::read_dir(dir.parent().expect("the runtime directory"))
+        .expect("read it")
+        .map(|entry| entry.expect("an entry").path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("relaunch-"))
+        })
+        .collect()
 }
 
 /// The colour the cell under the cursor is drawn in, up to the character in it.
 const CURSOR: &str = "38;5;6;49m";
 
 /// Types a draft and leaves the cursor in its middle, on the "w".
-fn draft(tui: &mut Pty) {
+pub(super) fn draft(tui: &mut Pty) {
     tui.type_in("helloworld");
     tui.wait_for("world");
     tui.type_in(&"\x1b[D".repeat(5));
@@ -104,7 +105,7 @@ fn wait_until_stopped(home: &Home) {
 }
 
 /// Types "X" at the cursor and submits, so the transcript shows the whole draft at once.
-fn submit_with_a_mark_at_the_cursor(tui: &mut Pty) {
+pub(super) fn submit_with_a_mark_at_the_cursor(tui: &mut Pty) {
     tui.type_in("X\r");
     tui.wait_for("helloXworld");
 }
@@ -134,7 +135,7 @@ fn a_restart_onto_another_build_keeps_the_draft_cursor_session_and_plan_mode() {
     // cursor, on the "w", splits the draft.
     tui.wait_for_all(&["Updated", "0.3.0", "plan", "echo earlier", "hello", "orld"]);
     submit_with_a_mark_at_the_cursor(&mut tui);
-    assert_eq!(install.handovers(), Vec::<PathBuf>::new());
+    assert_eq!(handovers(&install.home), Vec::<PathBuf>::new());
 }
 
 /// `miso stop` starts nothing and relaunches nothing. The next prompt starts the Daemon from the
@@ -166,7 +167,7 @@ fn a_prompt_that_wakes_a_stopped_daemon_of_another_build_moves_the_tui_onto_it()
     tui.wait_for_all(&["plan", "echo earlier", "go on"]);
     // Its own line: `this miso` names the build of the command.
     assert!(install.miso("status").contains("version    0.3.0"));
-    assert_eq!(install.handovers(), Vec::<PathBuf>::new());
+    assert_eq!(handovers(&install.home), Vec::<PathBuf>::new());
 }
 
 #[test]
@@ -189,7 +190,7 @@ fn a_relaunched_tui_that_cannot_start_keeps_the_drafts_and_says_how_to_get_them_
     tui.wait_for("To get your drafts back, run:");
     let command = tui.wait_for(".json");
     assert!(!tui.wait_exit().success());
-    let [file] = &install.handovers()[..] else {
+    let [file] = &handovers(&install.home)[..] else {
         panic!("one handover file is kept");
     };
     // The new image's own path, which here is the binary the script execs.
@@ -213,7 +214,7 @@ fn a_relaunched_tui_that_cannot_start_keeps_the_drafts_and_says_how_to_get_them_
 
     tui.wait_for("0.3.0");
     submit_with_a_mark_at_the_cursor(&mut tui);
-    assert_eq!(install.handovers(), Vec::<PathBuf>::new());
+    assert_eq!(handovers(&install.home), Vec::<PathBuf>::new());
 }
 
 #[test]

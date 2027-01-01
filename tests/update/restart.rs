@@ -6,13 +6,14 @@
 use super::*;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A command that runs until the workspace has a `release` file, and then says it ended.
 const BLOCKED: &str = "while [ ! -f release ]; do sleep 0.01; done; echo > finished";
 /// An install runs a file it has just written, which a system may check first. The tests here
 /// queue behind each other for that.
-const INSTALL_WAIT: Duration = Duration::from_secs(90);
+pub(super) const INSTALL_WAIT: Duration = Duration::from_secs(90);
 /// Several looks of the Daemon, which takes one each second.
 const SEVERAL_LOOKS: Duration = Duration::from_millis(2500);
 
@@ -21,6 +22,10 @@ pub(super) struct Published {
     pub(super) home: Home,
     pub(super) path: PathBuf,
     url: String,
+    /// The paths the release server was asked for.
+    pub(super) asked: Arc<Mutex<Vec<String>>>,
+    /// While a test holds this, the release server answers nothing.
+    pub(super) gate: Arc<Mutex<()>>,
 }
 
 impl Published {
@@ -37,8 +42,15 @@ impl Published {
                 env!("CARGO_BIN_EXE_miso")
             ),
         );
-        let url = serve(&release);
-        Self { home, path, url }
+        let (asked, gate) = (Arc::default(), Arc::default());
+        let url = serve(&release, Arc::clone(&asked), Arc::clone(&gate));
+        Self {
+            home,
+            path,
+            url,
+            asked,
+            gate,
+        }
     }
 
     pub(super) fn command(&self) -> Command {
@@ -95,7 +107,7 @@ impl Published {
 }
 
 /// A release server for `release/miso` as 0.3.0, for as long as the test runs.
-fn serve(release: &Path) -> String {
+fn serve(release: &Path, asked: Arc<Mutex<Vec<String>>>, gate: Arc<Mutex<()>>) -> String {
     let archive = release.join("miso.tar.gz");
     let packed = Command::new("tar")
         .arg("-czf")
@@ -119,13 +131,25 @@ fn serve(release: &Path) -> String {
     let latest = format!("{url}/releases/tag/v0.3.0");
     std::thread::spawn(move || {
         for stream in listener.incoming().map_while(Result::ok) {
-            answer(stream, &latest, &archive, &checksum.stdout);
+            answer(stream, &latest, &archive, &checksum.stdout, |path| {
+                let mut asked = asked.lock().unwrap_or_else(PoisonError::into_inner);
+                asked.push(path.into());
+                drop(asked);
+                drop(gate.lock().unwrap_or_else(PoisonError::into_inner));
+            });
         }
     });
     url
 }
 
-pub(super) fn answer(mut stream: TcpStream, latest: &str, archive: &[u8], checksum: &[u8]) {
+/// Answers one request, once `asked` has returned for its path.
+pub(super) fn answer(
+    mut stream: TcpStream,
+    latest: &str,
+    archive: &[u8],
+    checksum: &[u8],
+    asked: impl FnOnce(&str),
+) {
     let mut request = BufReader::new(stream.try_clone().expect("clone"));
     let mut first = String::new();
     let _ = request.read_line(&mut first);
@@ -134,6 +158,7 @@ pub(super) fn answer(mut stream: TcpStream, latest: &str, archive: &[u8], checks
         header.clear();
     }
     let path = first.split(' ').nth(1).unwrap_or_default();
+    asked(path);
     let (status, body) = match path {
         "/latest" => (format!("302 Found\r\nLocation: {latest}"), &[][..]),
         "/download/v0.3.0/miso-test.tar.gz" => ("200 OK".into(), archive),
