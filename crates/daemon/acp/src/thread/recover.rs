@@ -1,35 +1,52 @@
 //! Following the Daemon again. After a gap in the root's feed (a lag, a close, an update that does
 //! not fold) the thread asks for a Snapshot: `attach`, or `open` and then `attach` when the Daemon
-//! closed the root. When the connection drops it connects once more and resumes the same Session.
+//! closed the root. When the connection drops it tries to connect again for a while
+//! (`miso_client::reopen`), holding what the editor asks meanwhile, and resumes the same Session.
 //! Either way the Snapshot replaces the Replicas and is compared with what the editor was sent.
 //!
-//! A Session with no turns has no log to resume, so the Daemon cannot bring it back, and it is not
-//! opened again under a new id: the thread ends and says to start a new thread.
+//! A Cancel the lost connection never answered is sent again first, under its own id. A reloaded
+//! root opens in the configured Mode unless it has work to continue, so the thread also asks for
+//! the Mode it was showing again, and holds the editor back until that is answered. A Session with
+//! no turns has no log to resume: it is reopened as an empty one under its id, on the Model it
+//! had. A Daemon that predates that refuses, and the thread ends and says to start a new thread. A
+//! root closed on a live connection, as when its loop fails, is opened again with nothing restored.
 //!
-//! The one exception is a deliberate stop (`miso stop`). The notice of it ends everything the
-//! thread was running and leaves it `Stopped`, with no connection and the editor's queue alive. The
-//! editor's next prompt wakes it before it is submitted: the thread opens a fresh Session at the
-//! Workspace Root it has, which is the Session it already followed when that has a log to load, and
-//! follows it from a fresh Snapshot. A Session with no turns is opened as `New`, so the Daemon gives
-//! it another id; the editor's id stays what the thread is keyed by and what every notification
-//! names.
+//! A held prompt is sent only once every restore or pick of a Mode or Model ahead of it is
+//! accepted, and only into the Mode and Model the editor showed or picked. Otherwise it ends
+//! unsent, up to the next held pick of the same one, which then decides what follows it. A Stop
+//! gives up what was waited for: a prompt sent after it runs in what the thread then has.
+//!
+//! A Daemon the user stopped (`miso stop`) is not connected to again by itself. Its notice ends
+//! everything the thread was running and all it held, also when it comes while the thread connects,
+//! and leaves it away until the editor's next prompt, which wakes it: that prompt is held over a
+//! connect like the one after a drop, with the same restores. A wake that fails ends what was held
+//! and leaves the thread as it was, so that a later prompt tries again.
 
+use std::collections::HashMap;
 use std::io;
 use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
 use std::thread;
 
+use agent_client_protocol::v1::Responder;
+use agent_client_protocol::v1::schema::{PromptResponse, StopReason};
 use tokio::sync::mpsc;
 
-use super::{Input, Owner, Stop, Stopped};
-use crate::threads::off_thread;
+use super::{DAEMON_STOPPED, Input, Owner, STOPPED_HINT, Stop, Stopped, fail_inputs};
+use crate::error::internal;
 use miso_client::{
     AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, ServerMessage, ServerResult,
-    Snapshot,
+    Snapshot, goes_on_in,
 };
-use miso_client::{Client as Daemon, Inbound, Receiving};
-use miso_client::{Gap, RootLoop, Target};
-use miso_core::protocol::RequestId;
+use miso_client::{
+    Client as Daemon, ConnectError, Inbound, Patience, Receiving, Reopening, RpcError, Seated,
+};
+use miso_client::{Gap, RootLoop, ShownSettings, Target};
+use miso_core::config::ModelId;
+use miso_core::prompt::ModeCatalogEntry;
+use miso_core::protocol::{Action, RequestId};
+use miso_core::session_log::stored_model;
+use miso_core::types::Session;
 
 /// Why a thread ended.
 #[derive(Debug, thiserror::Error)]
@@ -61,6 +78,78 @@ pub(crate) struct Link {
     pub(crate) stopped: Stopped,
 }
 
+/// A thread that is not yet back after its connection dropped or the user stopped the Daemon, and
+/// what the editor asked meanwhile, which is dealt with in order once it is.
+pub(super) struct Away {
+    awaiting: Awaiting,
+    held: Vec<Input>,
+}
+
+enum Awaiting {
+    /// The editor's next prompt: the user stopped the Daemon, and nothing else starts it again.
+    Editor,
+    /// The wait for the Daemon; dropping it gives the wait up. `woken` when a prompt asked for it
+    /// after a stop.
+    Daemon { _reopening: Reopening, woken: bool },
+    /// The replies to what restores the Mode and the Model. A prompt must not overtake them: it
+    /// would run in the wrong Mode, and a switch of provider refuses it.
+    Restore,
+    /// The reply to a held pick of a Mode or Model, for the same reason.
+    Pick(RequestId, Part),
+}
+
+/// What the thread showed before a drop or a stop and is still to be restored. Each is kept until
+/// the root shows it again, so that a second drop before then does not take what a reload gave for
+/// what the thread showed.
+#[derive(Default)]
+pub(super) struct Restore {
+    pub(super) shown: ShownSettings,
+    /// The requests sent to restore them that are not answered yet.
+    asked: HashMap<RequestId, Part>,
+}
+
+/// What a prompt must not run without.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Mode,
+    Model,
+}
+
+impl Part {
+    /// The part `action` picks, if it picks one.
+    fn picked_by(action: &Action) -> Option<Self> {
+        match action {
+            Action::SetMode(_) => Some(Self::Mode),
+            Action::SetModel(_) => Some(Self::Model),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Mode => "Mode",
+            Self::Model => "Model",
+        }
+    }
+}
+
+impl Restore {
+    /// The connection dropped, or the user stopped the Daemon, while the thread showed `root`.
+    /// What is already waiting to be restored stands.
+    fn remember(&mut self, root: &Session) {
+        self.asked.clear();
+        self.shown = std::mem::take(&mut self.shown).or_of(root);
+    }
+
+    /// Gives up restoring `part`; the value that was to be restored, if any.
+    fn forget(&mut self, part: Part) -> Option<String> {
+        match part {
+            Part::Mode => self.shown.mode.take().map(|mode| mode.id),
+            Part::Model => self.shown.model.take().map(|model| model.to_string()),
+        }
+    }
+}
+
 /// Whether the root's feed is followed. Updates that arrive while a Snapshot is awaited are older
 /// than it, so they are dropped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,68 +158,9 @@ pub(super) enum Recovery {
     /// `open` is out under this id; the `attach` follows its answer.
     Opening(RequestId),
     Attaching(RequestId, RootLoop),
-    /// The Daemon said it is stopping (`miso stop`), and the thread waits for the editor's next
-    /// prompt with nothing open on the Daemon. The notice ends every running prompt and change of an
-    /// option: a new Daemon would not answer them. No call of this thread is outstanding, and an
-    /// event of the connection that was closed is not acted on.
-    Stopped,
 }
 
 impl Owner {
-    /// The Daemon said it is stopping (`miso stop`): the thread stays disconnected until the
-    /// editor sends its next prompt. Everything the thread was running ends with `reason`, every
-    /// request the editor was asked is withdrawn, and no event of this connection is acted on
-    /// after its notice.
-    pub(super) fn stopped(&mut self, reason: &str) {
-        self.recovery = Recovery::Stopped;
-        self.stopped.heard();
-        self.fail_running(reason);
-        self.requests.withdraw_all();
-        self.read_providers_again();
-    }
-
-    /// The thread waits for the editor's next prompt, with nothing open on the Daemon.
-    pub(super) fn is_stopped(&self) -> bool {
-        self.recovery == Recovery::Stopped
-    }
-
-    /// The editor sent a prompt while the thread was stopped: connects to the Daemon again and
-    /// follows the Session it opens from a fresh Snapshot, so that the prompt is submitted to it
-    /// and not to a Daemon that is gone. A Session with no turns has no log to open again, so it is
-    /// opened as a new one: the Daemon gives it another id, which the editor is not told of, for the
-    /// id it wrote stays the thread's. The thread stays stopped if this fails, so that the next
-    /// prompt can try again.
-    pub(super) async fn wake(&mut self) -> Result<(), Stop> {
-        let open = if self.resumable().is_ok() {
-            self.resume()
-        } else {
-            self.reach.open.clone()
-        };
-        let snapshot = self.connect_again(open).await?;
-        // Nothing waits on the loop that was running: the notice ended every prompt and change of
-        // an option it left open, and the Snapshot has started another.
-        self.resnapshot(snapshot, RootLoop::LoadedAgain)
-    }
-
-    /// Connects to the Daemon at the thread's target and opens `open` on it, which answers with
-    /// the Session as the Daemon holds it now. The reader and the writer of the connection are
-    /// replaced: dropping the old outbox closes it. A Daemon answered, so whatever this process
-    /// last heard of one saying it is stopping is no longer the last word.
-    async fn connect_again(&mut self, open: OpenParams) -> Result<Snapshot, Stop> {
-        let target = self.reach.target.clone();
-        let seated = off_thread(move || miso_client::Client::open_session(&target, &open))
-            .await
-            .map_err(|error| Failure::Reconnect(error.message))?
-            .map_err(|error| Failure::Reconnect(error.to_string()))?;
-        self.stopped.ended();
-        let feed = self.feed.upgrade().ok_or(Stop::Quiet)?;
-        let (sending, receiving) = seated.client.split();
-        read_daemon(receiving, feed).map_err(|error| Failure::Reconnect(error.to_string()))?;
-        self.outbox =
-            write_daemon(sending).map_err(|error| Failure::Reconnect(error.to_string()))?;
-        Ok(*seated.snapshot)
-    }
-
     /// The root's feed cannot be followed: ask for a Snapshot.
     pub(super) fn gap(&mut self, gap: Gap) -> Result<(), Stop> {
         tracing::warn!(%gap, session = %self.id, "asking the daemon for a snapshot");
@@ -139,7 +169,10 @@ impl Owner {
                 self.attach(RootLoop::Same);
                 Ok(())
             }
-            Gap::Closed => self.reopen(),
+            Gap::Closed => {
+                self.reopen();
+                Ok(())
+            }
         }
     }
 
@@ -149,11 +182,19 @@ impl Owner {
     }
 
     /// The Daemon refused call `id`: if recovery waited on it, the thread cannot recover.
-    pub(super) fn recovery_refused(&self, id: RequestId, why: &str) -> Result<(), Stop> {
-        if self.recovering(id) {
-            return Err(Failure::Reopen(why.to_owned()).into());
+    pub(super) fn recovery_refused(&self, id: RequestId, error: &RpcError) -> Result<(), Stop> {
+        if !self.recovering(id) {
+            return Ok(());
         }
-        Ok(())
+        // A Daemon that predates the empty start cannot read the `open` of one.
+        if matches!(error, RpcError::InvalidParams(_))
+            && matches!(self.recovery, Recovery::Opening(_))
+            && self.follow.replicas().root().has_no_log()
+        {
+            tracing::warn!(%error, session = %self.id, "the daemon cannot reopen an empty session");
+            return Err(Failure::NoTurns.into());
+        }
+        Err(Failure::Reopen(error.to_string()).into())
     }
 
     /// The Daemon answered the call recovery waited on.
@@ -186,63 +227,380 @@ impl Owner {
         };
     }
 
-    fn reopen(&mut self) -> Result<(), Stop> {
-        self.resumable()?;
+    fn reopen(&mut self) {
         let id = RequestId::new_v4();
         self.recovery = if self.send_call(id, ClientCall::Open(self.resume())) {
             Recovery::Opening(id)
         } else {
             Recovery::Following
         };
-        Ok(())
     }
 
-    /// The open that resumes this thread's Session.
+    /// The open that brings this thread's Session back.
     fn resume(&self) -> OpenParams {
-        OpenParams {
-            start: OpenStart::Resume { id: self.session() },
-            ..self.reach.open.clone()
+        let id = self.session();
+        let mut open = self.reach.open.clone();
+        if self.follow.replicas().root().has_no_log() {
+            open.start = OpenStart::Empty { id };
+        } else {
+            open.start = OpenStart::Resume { id };
+            open.cwd = self.workspace_root.clone();
         }
+        open
     }
 
-    /// A root with no turns and no restorations has no log, so it cannot be resumed.
-    fn resumable(&self) -> Result<(), Stop> {
-        let root = self.follow.replicas().root();
-        if root.is_root_without_turns() && root.pending_restorations().is_empty() {
-            return Err(Failure::NoTurns.into());
+    /// The connection dropped: starts the wait for the Daemon, which `reopened` ends. The changes
+    /// of an option in flight are failed, for their replies are lost. A prompt stays open.
+    pub(super) fn reconnect(&mut self) -> Result<(), Stop> {
+        self.fail_changes(&Failure::Lost.to_string());
+        if let Some(&Awaiting::Pick(_, part)) = self.awaiting() {
+            self.not_picked(part)?;
+        }
+        self.recovery = Recovery::Following;
+        self.requests.forget_answered();
+        self.restore.remember(self.follow.replicas().root());
+        self.read_providers_again();
+        let held = self.take_held();
+        self.connect_again(false, held)
+    }
+
+    /// Starts the wait for the Daemon, holding `held`. `woken` says the editor's prompt asked for
+    /// it, after a stop, and not a drop.
+    fn connect_again(&mut self, woken: bool, held: Vec<Input>) -> Result<(), Stop> {
+        let feed = self.feed.clone();
+        let reopening = miso_client::reopen(
+            self.reach.target.clone(),
+            self.resume(),
+            Patience::default(),
+            move |outcome| {
+                // A thread that is gone has its connection closed as this drops.
+                if let Some(feed) = feed.upgrade() {
+                    let _ = feed.send(Input::Reopened(Box::new(outcome)));
+                }
+            },
+        )
+        .map_err(|error| Failure::Reconnect(error.to_string()))?;
+        self.away = Some(Away {
+            awaiting: Awaiting::Daemon {
+                _reopening: reopening,
+                woken,
+            },
+            held,
+        });
+        Ok(())
+    }
+
+    /// The Daemon said it is stopping (`miso stop`): the thread stays disconnected until the
+    /// editor sends its next prompt. All it was running or held ends with `reason`, and every
+    /// request the editor was asked is withdrawn.
+    pub(super) fn stopped(&mut self, reason: &str) {
+        self.stopped.heard();
+        self.recovery = Recovery::Following;
+        self.restore.remember(self.follow.replicas().root());
+        self.fail_running(reason);
+        fail_inputs(self.take_held(), reason);
+        self.requests.withdraw_all();
+        self.read_providers_again();
+        self.stay_stopped();
+    }
+
+    fn stay_stopped(&mut self) {
+        self.away = Some(Away {
+            awaiting: Awaiting::Editor,
+            held: Vec::new(),
+        });
+    }
+
+    /// What the editor asks of a thread whose Daemon the user stopped. Only a prompt wakes it.
+    fn while_stopped(&mut self, input: Input) -> Result<(), Stop> {
+        match input {
+            Input::Prompt { .. } => return self.connect_again(true, vec![input]),
+            Input::Change { responder, .. } => {
+                let _ = responder.respond_with_error(internal(STOPPED_HINT));
+            }
+            _ => tracing::info!(session = %self.id, "nothing to do while the daemon is stopped"),
         }
         Ok(())
     }
 
-    /// The connection dropped: connects again, once, and resumes the Session on it. The changes of
-    /// an option in flight are failed, for their replies are lost. A prompt stays open: the new
-    /// Daemon continues its turn, and it ends with it, unless the Snapshot has no item of it or the
-    /// root it loaded will not answer it (`RootLoop`). This Client sends nothing again.
-    pub(super) async fn reconnect(&mut self) -> Result<(), Stop> {
-        let lost = Failure::Lost.to_string();
-        self.fail_changes(&lost);
-        self.recovery = Recovery::Following;
-        self.read_providers_again();
-        self.resumable()?;
-        let open = self.resume();
-        let snapshot = self.connect_again(open).await?;
+    /// The wait is over. The prompt stays open: the new Daemon continues its turn, and it ends with
+    /// it, unless the Snapshot has no item of it or the root it loaded will not answer it
+    /// (`RootLoop`). This Client sends no prompt again.
+    pub(super) fn reopened(&mut self, outcome: Result<Seated, ConnectError>) -> Result<(), Stop> {
+        let seated = match outcome {
+            Ok(seated) => seated,
+            // The user stopped the Daemon that was connected to.
+            Err(ConnectError::Stopped) => {
+                self.stopped(DAEMON_STOPPED);
+                return Ok(());
+            }
+            Err(error) => {
+                tracing::warn!(%error, session = %self.id, "could not connect to the daemon again");
+                let failure = match error {
+                    ConnectError::EmptyUnsupported => Failure::NoTurns,
+                    error => Failure::Reconnect(error.to_string()),
+                };
+                if !matches!(self.awaiting(), Some(Awaiting::Daemon { woken: true, .. })) {
+                    return Err(failure.into());
+                }
+                fail_inputs(self.take_held(), &failure.to_string());
+                self.stay_stopped();
+                return Ok(());
+            }
+        };
+        self.stopped.ended();
+        let feed = self.feed.upgrade().ok_or(Stop::Quiet)?;
+        self.workspace_root = seated.opened.origin.workspace_root().to_path_buf();
+        let (sending, receiving) = seated.client.split();
+        read_daemon(receiving, feed).map_err(|error| Failure::Reconnect(error.to_string()))?;
+        // Dropping the old outbox closes the old connection.
+        self.outbox =
+            write_daemon(sending).map_err(|error| Failure::Reconnect(error.to_string()))?;
+        // The Model the thread last showed, which the Snapshot may replace.
+        let model = (self.restore.shown.model.clone())
+            .or_else(|| stored_model(self.follow.replicas().root()).cloned());
         // The Daemon may have only dropped the connection, and then the same loop runs on. That
         // cannot be told here, so `LoadedAgain` ends nothing while a reply is open or being sent.
-        self.resnapshot(snapshot, RootLoop::LoadedAgain)?;
-        self.follow.prompts().unreached(&lost);
+        self.resnapshot(*seated.snapshot, RootLoop::LoadedAgain)?;
+        self.follow.prompts().unreached(&Failure::Lost.to_string());
+        // A Cancel goes ahead of all else: the continued work is what it stops.
+        for (id, turn_id) in self.follow.resend_cancels() {
+            self.send_cancel(id, turn_id);
+        }
+        if self.take_held_cancel() {
+            self.cancel();
+        }
+        self.restore_mode(&seated.opened.catalogs.modes)?;
+        self.restore_model(model)?;
+        if self.restore.asked.is_empty() {
+            self.release()?;
+        } else if let Some(away) = &mut self.away {
+            away.awaiting = Awaiting::Restore;
+        }
+        self.answer()
+    }
+
+    /// Asks for the Mode the thread showed before the drop or the stop, if the root is not in it.
+    /// Only over what a reload gives: a Mode logged or picked since was set on purpose, and
+    /// continued work keeps the one it was given. One that is left so, or that the Daemon no longer
+    /// has, is not restored, and the held prompts end.
+    fn restore_mode(&mut self, modes: &[ModeCatalogEntry]) -> Result<(), Stop> {
+        let Some(shown) = self.restore.shown.mode.as_ref().map(|mode| mode.id.clone()) else {
+            return Ok(());
+        };
+        if !modes.iter().any(|mode| mode.id == shown) {
+            tracing::info!(mode = shown, session = %self.id, "the mode no longer exists");
+            self.restore.forget(Part::Mode);
+            return self.not_restored(Part::Mode, &shown);
+        }
+        let root = self.follow.replicas().root();
+        if goes_on_in(root, &shown) {
+            return Ok(());
+        }
+        match self.restore.shown.ask_mode(root) {
+            Some(action) => self.ask_to_restore(Part::Mode, action),
+            None => self.not_restored(Part::Mode, &shown)?,
+        }
         Ok(())
+    }
+
+    /// Asks for the Model the thread had before the drop or the stop, for a Session with no turns,
+    /// which logs none. Only over the configured one, which is what a reload gives. When nothing is
+    /// asked for and the root has another Model than `shown`, the held prompts end.
+    fn restore_model(&mut self, shown: Option<ModelId>) -> Result<(), Stop> {
+        let root = self.follow.replicas().root();
+        if let Some(action) = self.restore.shown.ask_model(root) {
+            self.ask_to_restore(Part::Model, action);
+        } else if let Some(shown) = shown
+            && stored_model(root).is_some_and(|given| *given != shown)
+        {
+            self.not_restored(Part::Model, &shown.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// `value` of `part`, which the thread showed, cannot be restored.
+    fn not_restored(&mut self, part: Part, value: &str) -> Result<(), Stop> {
+        self.end_prompts(part, &format!("'{value}' could not be restored"))
+    }
+
+    /// A held pick of `part` was refused, or its reply was lost.
+    fn not_picked(&mut self, part: Part) -> Result<(), Stop> {
+        self.end_prompts(part, "could not be changed")
+    }
+
+    /// Ends the held prompts, saying `what` happened to `part`: they would run in another than the
+    /// user chose. One behind a held pick of `part` runs in what that picks, and is kept.
+    fn end_prompts(&mut self, part: Part, what: &str) -> Result<(), Stop> {
+        let Some(away) = &mut self.away else {
+            return Ok(());
+        };
+        let name = part.name();
+        let why = format!(
+            "{name} {what}, so this prompt was not sent; check the thread's {name} and send it \
+             again"
+        );
+        let mut picked = false;
+        for input in std::mem::take(&mut away.held) {
+            match input {
+                Input::Prompt { responder, .. } if !picked => responder
+                    .respond_with_error(internal(&why))
+                    .map_err(|_| Stop::Quiet)?,
+                input => {
+                    if let Input::Change { action, .. } = &input {
+                        picked |= Part::picked_by(action) == Some(part);
+                    }
+                    away.held.push(input);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn ask_to_restore(&mut self, part: Part, action: Action) {
+        let id = RequestId::new_v4();
+        // A write that fails is followed by the drop, and it is asked again.
+        if self.send(id, action) {
+            self.restore.asked.insert(id, part);
+        }
+    }
+
+    /// The Daemon answered request `id`, and `refusal` says why if it would not do it. Once
+    /// what the thread waits on is answered, it goes on.
+    pub(super) fn answered_while_away(
+        &mut self,
+        id: RequestId,
+        refusal: Option<String>,
+    ) -> Result<(), Stop> {
+        if let Some(&Awaiting::Pick(asked, part)) = self.awaiting()
+            && asked == id
+        {
+            if refusal.is_some() {
+                self.not_picked(part)?;
+            }
+            return self.release();
+        }
+        let Some(part) = self.restore.asked.remove(&id) else {
+            return Ok(());
+        };
+        // After a Stop this is waited for no longer, and its refusal ends no prompt.
+        let restoring = matches!(self.awaiting(), Some(Awaiting::Restore));
+        if let Some(why) = refusal {
+            tracing::warn!(why, session = %self.id, "could not restore what the thread showed");
+            if let Some(value) = self.restore.forget(part)
+                && restoring
+            {
+                self.not_restored(part, &value)?;
+            }
+        }
+        if self.restore.asked.is_empty() && restoring {
+            self.release()?;
+        }
+        Ok(())
+    }
+
+    fn awaiting(&self) -> Option<&Awaiting> {
+        self.away.as_ref().map(|away| &away.awaiting)
+    }
+
+    /// Whether the Daemon may be switching provider for this thread, which a Cancel abandons.
+    pub(super) fn switching(&self) -> bool {
+        matches!(self.awaiting(), Some(Awaiting::Pick(_, Part::Model)))
+            || (self.restore.asked.values()).any(|part| *part == Part::Model)
+    }
+
+    /// Deals with what the editor asked while the thread was away, up to a pick of a Mode or
+    /// Model: what follows it waits for its reply.
+    fn release(&mut self) -> Result<(), Stop> {
+        let Some(away) = self.away.take() else {
+            return Ok(());
+        };
+        let mut held = away.held.into_iter();
+        while let Some(input) = held.next() {
+            match input {
+                Input::Change { action, responder } => {
+                    let part = Part::picked_by(&action);
+                    self.restore.shown.overridden_by(&action);
+                    if let Some(id) = self.change(action, responder)
+                        && let Some(part) = part
+                    {
+                        self.away = Some(Away {
+                            awaiting: Awaiting::Pick(id, part),
+                            held: held.collect(),
+                        });
+                        break;
+                    }
+                }
+                input => self.editor_input(input)?,
+            }
+        }
+        Ok(())
+    }
+
+    /// Holds what the editor asks while the thread is away. A Cancel ends the prompts held before
+    /// it, which were never sent. While the Daemon is gone it is held too, for the work it may
+    /// still have; once it is back the Cancel goes at once and the wait for a reply is over,
+    /// which is also the way out of one that is never answered.
+    pub(super) fn hold(&mut self, input: Input) -> Result<(), Stop> {
+        if matches!(self.awaiting(), Some(Awaiting::Editor)) {
+            return self.while_stopped(input);
+        }
+        let back = !matches!(self.awaiting(), Some(Awaiting::Daemon { .. }));
+        let Some(away) = &mut self.away else {
+            return Ok(());
+        };
+        if matches!(input, Input::Cancel) {
+            let (prompts, rest): (Vec<_>, Vec<_>) = away
+                .held
+                .drain(..)
+                .partition(|held| matches!(held, Input::Prompt { .. }));
+            away.held = rest;
+            for held in prompts {
+                if let Input::Prompt { responder, .. } = held {
+                    cancelled(responder)?;
+                }
+            }
+            if back {
+                self.cancel();
+                return self.release();
+            }
+        }
+        away.held.push(input);
+        Ok(())
+    }
+
+    /// Takes the Cancel out of what is held; whether there was one.
+    fn take_held_cancel(&mut self) -> bool {
+        let Some(away) = &mut self.away else {
+            return false;
+        };
+        let held = away.held.len();
+        away.held.retain(|input| !matches!(input, Input::Cancel));
+        away.held.len() < held
+    }
+
+    /// What was held, for a thread that ends while it is away.
+    pub(super) fn take_held(&mut self) -> Vec<Input> {
+        self.away.take().map(|away| away.held).unwrap_or_default()
     }
 
     /// Follows `snapshot` instead, and sends the editor what it lacks.
     fn resnapshot(&mut self, snapshot: Snapshot, root_loop: RootLoop) -> Result<(), Stop> {
         self.follow.resnapshot_of(snapshot, root_loop);
         self.recovery = Recovery::Following;
+        self.restore.shown.shown_by(self.follow.replicas().root());
         self.send_updates()?;
         self.acknowledge();
         self.sync_requests();
         self.read_providers();
         Ok(())
     }
+}
+
+fn cancelled(responder: Responder<PromptResponse>) -> Result<(), Stop> {
+    responder
+        .respond(PromptResponse::new(StopReason::Cancelled))
+        .map_err(|_| Stop::Quiet)
 }
 
 /// Feeds what the Daemon sends to `feed` from a thread of its own. It ends with the connection,

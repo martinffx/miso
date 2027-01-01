@@ -92,7 +92,7 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
             .live_mut()
             .set_project_servers(Arc::new(summary.clone()));
     }
-    if session == StartupSession::New && matches!(driver, SessionDriver::Native(_)) {
+    if matches!(session, StartupSession::New) && matches!(driver, SessionDriver::Native(_)) {
         let (auto_approval, error) = initial_auto_approval(&config_state.saved, &*providers);
         if let Some(error) = error {
             initial.emit(LiveChange::Error(Some(error)));
@@ -108,7 +108,7 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
         }
         SessionDriver::Acp(Ok(client)) => {
             let conversation = client.conversation();
-            if session == StartupSession::New {
+            if matches!(session, StartupSession::New | StartupSession::Empty(_)) {
                 initial
                     .apply_decider(|s| {
                         s.bind_acp(settings.model.provider(), conversation.session_id.clone())

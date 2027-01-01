@@ -97,7 +97,7 @@ impl Client {
                     self.updates.push_back((session_id, update));
                 }
                 // About the connection, not an answer to a call.
-                ServerMessage::DaemonStopped => {}
+                ServerMessage::DaemonStopped | ServerMessage::SelfUpdateStatus(_) => {}
             }
         }
     }
@@ -211,6 +211,7 @@ mod limits;
 mod plan_handoff;
 mod sessions;
 mod stop;
+mod update;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_submit_is_accepted_as_a_user_turn() {

@@ -45,6 +45,8 @@ enum Watched {
     AutoApproval,
     /// Failure text for a Model pick, including one refused before a fresh Session exists.
     Model,
+    /// The reply to saving the `update` setting.
+    SelfUpdateSetting,
     Nothing,
 }
 
@@ -84,6 +86,8 @@ pub struct Settled {
     pub auto_approval_unavailable: Vec<String>,
     /// A failed CLI selection is private to the selecting Client.
     pub model_failure: Option<String>,
+    /// Why the `update` setting was not saved.
+    pub self_update_failure: Option<String>,
 }
 
 /// Whether the reply to `action` can change what the turn shows: it settles a submission, a
@@ -185,6 +189,15 @@ impl PendingReplies {
                             }
                             Reply::Failed { message } => settled.model_failure = Some(message),
                         },
+                        Watched::SelfUpdateSetting => match reply {
+                            Reply::Accepted { .. } => {}
+                            Reply::Rejected { reason } => {
+                                settled.self_update_failure = Some(reason.to_string())
+                            }
+                            Reply::Failed { message } => {
+                                settled.self_update_failure = Some(message)
+                            }
+                        },
                         Watched::Nothing => {}
                     }
                     false
@@ -239,6 +252,9 @@ impl AgentStore {
                 }),
             Action::SetModel(_) | Action::SetSetting(miso_core::config::Setting::Model(_)) => {
                 Watched::Model
+            }
+            Action::SetSetting(miso_core::config::Setting::SelfUpdate(_)) => {
+                Watched::SelfUpdateSetting
             }
             Action::SetAutoApproval(_) => Watched::AutoApproval,
             _ => Watched::Nothing,

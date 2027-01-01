@@ -1,7 +1,8 @@
 //! A connection that drops and `/restart`: the Client connects again once and follows the
-//! Session it resumes.
+//! Session it resumes, from the folder that Session is in.
 
 use super::*;
+use miso_core::protocol::{Outcome, Reply};
 
 /// Gives `session` a user turn: a root with turns has a Session Log, so a reconnect resumes it.
 fn with_a_turn(session: &mut Session) {
@@ -145,14 +146,103 @@ fn a_daemon_this_miso_is_too_old_for_after_a_drop_ends_the_store_and_says_why() 
     let mut app = connect(&daemon, StartupSessionMode::New).unwrap();
 
     let deadline = Instant::now() + PATIENCE;
-    while !app.store.is_closed() && Instant::now() < deadline {
+    let mut reached = None;
+    while reached.is_none() && Instant::now() < deadline {
         app.store.drain_inbound();
+        reached = app.store.take_reached();
         thread::sleep(Duration::from_millis(5));
     }
+    assert_eq!(reached, Some(Reached::Refused));
+
+    app.store.give_up();
 
     assert!(app.store.is_closed());
     assert_eq!(
         app.ended.reason().as_deref(),
         Some("this miso is too old for the running daemon; update miso")
+    );
+}
+
+/// The folder the second `open` named, after a connection to a Session seated by `seat` dropped.
+fn reopened_from(seat: fn(&mut Session)) -> serde_json::Value {
+    let daemon = FakeDaemon::start(move |index, conn| {
+        if index == 0 {
+            seat(&mut conn.session);
+            conn.seat();
+        } else {
+            conn.seat();
+            conn.hold();
+        }
+    });
+    let app = connect(&daemon, StartupSessionMode::New).unwrap();
+    reopened(&daemon, app, 2).remove(1)
+}
+
+/// The folders the first `count` `open`s named, once `app` has lost its connections.
+fn reopened(daemon: &FakeDaemon, mut app: ClientApp, count: usize) -> Vec<serde_json::Value> {
+    let opens = || {
+        let calls = daemon.calls().into_iter();
+        let opens = calls.filter(|(method, _)| method == "open");
+        opens
+            .map(|(_, params)| params["cwd"].clone())
+            .collect::<Vec<_>>()
+    };
+
+    let deadline = Instant::now() + PATIENCE;
+    while opens().len() < count && Instant::now() < deadline {
+        app.store.drain_inbound();
+        thread::sleep(Duration::from_millis(5));
+    }
+    opens()
+}
+
+/// The folder Miso was started in may have become a repository of its own since.
+#[test]
+fn a_session_is_resumed_from_its_workspace_root() {
+    let root = miso_session::test_origin().workspace_root().to_path_buf();
+
+    assert_eq!(reopened_from(with_a_turn), serde_json::json!(root));
+}
+
+#[test]
+fn a_session_with_no_log_is_opened_again_from_the_launch_folder() {
+    assert_eq!(reopened_from(|_| {}), serde_json::json!(cwd()));
+}
+
+/// The Client is not told where the Session that `/clear` starts is, and it may be elsewhere. The
+/// first reconnect tells it.
+#[test]
+fn a_session_that_clear_started_is_resumed_from_the_launch_folder_until_its_root_is_known() {
+    let new = Uuid::new_v4();
+    let daemon = FakeDaemon::start(move |index, conn| {
+        with_a_turn(&mut conn.session);
+        if index == 0 {
+            conn.seat();
+            let clear = conn.read();
+            let reply = Reply::Accepted {
+                seqs: std::ops::RangeInclusive::new(1, 0),
+                outcome: Some(Outcome::NewSession {
+                    session_id: Some(new),
+                }),
+            };
+            conn.send(&ServerMessage::ok(clear.id, ServerResult::Reply(reply)));
+            conn.session.set_id_for_test(new);
+            conn.attach();
+        } else {
+            conn.session.set_id_for_test(new);
+            conn.seat();
+            if index > 1 {
+                conn.hold();
+            }
+        }
+    });
+    let mut app = connect(&daemon, StartupSessionMode::New).unwrap();
+
+    app.store.submit("/clear".into(), SubmissionSource::Picker);
+
+    let root = miso_session::test_origin().workspace_root().to_path_buf();
+    assert_eq!(
+        reopened(&daemon, app, 3)[1..],
+        [serde_json::json!(cwd()), serde_json::json!(root)]
     );
 }

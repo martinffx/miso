@@ -1,5 +1,6 @@
 use miso::cli::{LaunchOptions, PrintOptions};
 use miso::daemon_control::Control;
+use miso_core::build::Build;
 use miso_session::StartupSessionMode;
 use std::io::Write as _;
 use std::sync::Mutex;
@@ -86,6 +87,8 @@ enum Plan {
     },
     /// `miso start`, `stop`, `restart` or `status`.
     Control(Control),
+    /// `miso update`, which works with an invalid config, to install a release that fixes it.
+    Update,
     Launch(Launch),
 }
 
@@ -96,6 +99,7 @@ fn command_defers_config_errors(command: &miso::cli::Command) -> bool {
             | miso::cli::Command::AuthOpenRouter
             | miso::cli::Command::AuthLogout(_)
             | miso::cli::Command::Sessions { .. }
+            | miso::cli::Command::Update
             | miso::cli::Command::Control(Control::Stop | Control::Status)
     )
 }
@@ -196,9 +200,27 @@ fn main() -> std::process::ExitCode {
         Err(e) => {
             // `eprintln!` panics when stderr is closed.
             let _ = writeln!(std::io::stderr(), "Error: {e}");
+            if let Some(hint) = drafts_hint(std::env::args_os()) {
+                let _ = writeln!(std::io::stderr(), "{hint}");
+            }
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+/// How to get the drafts back after a relaunched TUI could not start: none unless `args` name a
+/// handover file that is still there. It names the binary as `args` ran it, which after a
+/// relaunch is the recorded path.
+fn drafts_hint(args: impl IntoIterator<Item = std::ffi::OsString>) -> Option<String> {
+    let mut args = args.into_iter().peekable();
+    let exe = std::path::PathBuf::from(args.peek()?);
+    let Ok(miso::cli::Command::Relaunched(path)) = miso::cli::parse_from(args) else {
+        return None;
+    };
+    path.exists().then(|| {
+        let command = miso_ui::resume_command(&exe, &path);
+        format!("To get your drafts back, run:\n  {command}")
+    })
 }
 
 /// What `hello` carries as `version`: the package version, `+`, the git commit the build was
@@ -210,16 +232,58 @@ fn build_id() -> semver::Version {
         .expect("the build id is a semver version")
 }
 
+/// This process's build id and Build, made once.
+fn identify() -> std::io::Result<(semver::Version, Build)> {
+    let version = build_id();
+    let release_target = option_env!("MISO_RELEASE_TARGET");
+    #[cfg(debug_assertions)]
+    let (version, release_target) = match test_build()? {
+        Some(version) => (version, Some("test")),
+        None => (version, release_target),
+    };
+    let build = Build::new(release_target, version.clone(), &std::env::current_exe()?)?;
+    Ok((version, build))
+}
+
+/// Lets a test run a debug binary as a release: `MISO_TEST_BUILD=<semver version>`, such as
+/// `0.3.0`, makes it a release of that version for the target `test`. A Daemon it starts
+/// inherits the variable. A release build never reads it.
+#[cfg(debug_assertions)]
+fn test_build() -> std::io::Result<Option<semver::Version>> {
+    let Some(value) = std::env::var_os("MISO_TEST_BUILD") else {
+        return Ok(None);
+    };
+    match value.to_str().and_then(|value| value.parse().ok()) {
+        Some(version) => Ok(Some(version)),
+        None => Err(startup_error(
+            std::io::ErrorKind::InvalidInput,
+            format!("MISO_TEST_BUILD is not a version such as 0.3.0: {value:?}"),
+        )),
+    }
+}
+
+/// What `miso --version` prints. Other builds of Miso read the version as the second word, so a
+/// source build says what it is after it.
+fn version_line(version: &semver::Version, build: &Build) -> String {
+    let mut package = version.clone();
+    package.build = semver::BuildMetadata::EMPTY;
+    match build {
+        Build::Release { .. } => format!("miso {package}"),
+        Build::Source { .. } => format!("miso {package} (source)"),
+    }
+}
+
 fn run() -> std::io::Result<()> {
+    let (version, build) = identify()?;
     let command = match miso::cli::parse_from(std::env::args_os()) {
         Ok(command) => command,
+        Err(err) if err.kind() == clap::error::ErrorKind::DisplayVersion => {
+            return writeln!(std::io::stdout(), "{}", version_line(&version, &build));
+        }
         Err(err) => {
             let kind = err.kind();
             err.print().map_err(std::io::Error::other)?;
-            if matches!(
-                kind,
-                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
-            ) {
+            if kind == clap::error::ErrorKind::DisplayHelp {
                 return Ok(());
             }
             return Err(std::io::Error::new(
@@ -246,6 +310,11 @@ fn run() -> std::io::Result<()> {
             }),
             miso::cli::ResumeTarget::Pick => Plan::Launch(Launch::Pick(*options)),
         },
+        // The handover names the Session and its options.
+        miso::cli::Command::Relaunched(_) => Plan::Launch(Launch::Client {
+            start: StartupSessionMode::New,
+            options: LaunchOptions::default(),
+        }),
         miso::cli::Command::Print(options) => Plan::Launch(Launch::Print(options.clone())),
         miso::cli::Command::Daemon => Plan::Launch(Launch::Daemon(
             miso_daemon::acquire_lock().inspect_err(|e| {
@@ -256,6 +325,7 @@ fn run() -> std::io::Result<()> {
         miso::cli::Command::Acp => Plan::Launch(Launch::Acp),
         miso::cli::Command::DelegationRelay(socket) => return miso_tools::relay_delegation(socket),
         miso::cli::Command::Control(control) => Plan::Control(*control),
+        miso::cli::Command::Update => Plan::Update,
         miso::cli::Command::Sessions { all } => Plan::Sessions { all: *all },
         miso::cli::Command::AuthOpenAi => Plan::Auth(AuthCommand::OpenAi),
         miso::cli::Command::AuthOpenRouter => Plan::Auth(AuthCommand::OpenRouter),
@@ -293,17 +363,23 @@ fn run() -> std::io::Result<()> {
         tracing::warn!(prompt_file = %diagnostic.path.display(), warning = %diagnostic.message,
             "skipped prompt file");
     }
+    let exe = build.exe().to_path_buf();
     let launch = match plan {
         Plan::Auth(auth) => {
             let config_ok = startup_config.deferred_error().is_none();
-            return run_auth(auth, build_id(), config_ok);
+            return run_auth(auth, version, exe, config_ok);
         }
         Plan::Control(control) => {
-            let code = miso::daemon_control::run(control, build_id())?;
+            let code = miso::daemon_control::run(control, version, exe)?;
             flush_tracing();
             std::process::exit(code)
         }
         Plan::Sessions { all } => return miso::sessions::run(all),
+        Plan::Update => {
+            let code = miso::update::run(&build, releases())?;
+            flush_tracing();
+            std::process::exit(code)
+        }
         Plan::Launch(launch) => launch,
     };
 
@@ -321,12 +397,25 @@ fn run() -> std::io::Result<()> {
         warnings: _,
     } = *loaded;
     let config_state = miso_core::config::ConfigState::new(saved, env_locks, &config_path);
-    let version = build_id();
     let lock = match launch {
         // Miso as a Client of the Daemon: the Daemon holds the credentials and runs the Session,
         // so nothing below (auth, provider, Agent) is needed.
         Launch::Client { start, options } => {
-            return run_client(&config, &model_names, start, options, version);
+            let take_over = match command {
+                miso::cli::Command::Relaunched(path) => {
+                    Some(miso::app::remote::TakeOver::read(path))
+                }
+                _ => None,
+            };
+            return run_client(
+                &config,
+                &model_names,
+                start,
+                options,
+                version,
+                exe,
+                take_over,
+            );
         }
         // `miso --resume` with no id: the picker reads the Session Store and runs before the
         // Daemon is started, so browsing opens nothing. Leaving it opens nothing either.
@@ -343,11 +432,13 @@ fn run() -> std::io::Result<()> {
                 StartupSessionMode::Resume(id),
                 options,
                 version,
+                exe,
+                None,
             );
         }
         // Nothing but ACP reaches stdout: the handshake needs no credential, and the Daemon is
         // started only when a thread opens or the editor lists Sessions.
-        Launch::Acp => return run_acp(config.providers.clone(), model_names, version),
+        Launch::Acp => return run_acp(config.providers.clone(), model_names, version, exe),
         Launch::Print(options) => {
             let inputs = daemon_inputs(
                 config,
@@ -356,8 +447,9 @@ fn run() -> std::io::Result<()> {
                 config_state,
                 model_names,
                 version,
+                exe.clone(),
             )?;
-            return run_print(options, inputs);
+            return run_print(options, inputs, exe);
         }
         Launch::Daemon(lock) => lock,
     };
@@ -368,8 +460,21 @@ fn run() -> std::io::Result<()> {
         config_state,
         model_names,
         version,
+        exe,
     )?;
-    run_daemon(lock, inputs)
+    run_daemon(lock, inputs, &build)
+}
+
+/// Where a Daemon looks for releases. A test build never asks the published ones: it asks
+/// `MISO_TEST_RELEASES`, and nowhere without one.
+fn releases() -> miso_daemon::Releases {
+    let test = cfg!(debug_assertions) && std::env::var_os("MISO_TEST_BUILD").is_some();
+    let base = if test {
+        std::env::var("MISO_TEST_RELEASES").unwrap_or_default()
+    } else {
+        miso_daemon::RELEASES.into()
+    };
+    miso_daemon::Releases::new(&base)
 }
 
 fn resolve_auth_path() -> std::io::Result<std::path::PathBuf> {
@@ -383,6 +488,7 @@ fn resolve_auth_path() -> std::io::Result<std::path::PathBuf> {
 fn run_auth(
     command: AuthCommand,
     version: semver::Version,
+    exe: std::path::PathBuf,
     config_ok: bool,
 ) -> std::io::Result<()> {
     let auth_path = resolve_auth_path()?;
@@ -410,7 +516,7 @@ fn run_auth(
             println!("Logged out of {provider}.");
         }
     }
-    miso::cli::restart_daemon_for_new_credentials(version, config_ok)?;
+    miso::cli::restart_daemon_for_new_credentials(version, exe, config_ok)?;
     Ok(())
 }
 
@@ -519,6 +625,8 @@ fn run_client(
     start: StartupSessionMode,
     options: LaunchOptions,
     version: semver::Version,
+    exe: std::path::PathBuf,
+    take_over: Option<miso::app::remote::TakeOver>,
 ) -> std::io::Result<()> {
     let cwd = launch_directory()?;
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
@@ -537,6 +645,8 @@ fn run_client(
                 env: miso_core::project::ClientEnv::capture(),
             },
             version,
+            exe,
+            take_over,
         ))
         .inspect_err(|e| tracing::error!(error = %e, "client exited with error"))
 }
@@ -549,6 +659,7 @@ fn daemon_inputs(
     config_state: miso_core::config::ConfigState,
     model_names: miso_core::config::ModelNames,
     version: semver::Version,
+    exe: std::path::PathBuf,
 ) -> std::io::Result<miso_daemon::DaemonInputs> {
     Ok(miso_daemon::DaemonInputs {
         auth_path: resolve_auth_path()?,
@@ -560,13 +671,18 @@ fn daemon_inputs(
         config_state,
         model_names,
         version,
+        exe,
         reload_log_filter: miso::logging::reload_filter,
     })
 }
 
 /// Runs `miso -p`, and exits with its code.
-fn run_print(options: PrintOptions, inputs: miso_daemon::DaemonInputs) -> std::io::Result<()> {
-    let code = miso::print::run(options, launch_directory()?, inputs)?;
+fn run_print(
+    options: PrintOptions,
+    inputs: miso_daemon::DaemonInputs,
+    exe: std::path::PathBuf,
+) -> std::io::Result<()> {
+    let code = miso::print::run(options, launch_directory()?, inputs, exe)?;
     flush_tracing();
     std::process::exit(code)
 }
@@ -576,13 +692,14 @@ fn run_acp(
     providers: miso_core::config::ProviderTable,
     model_names: miso_core::config::ModelNames,
     version: semver::Version,
+    exe: std::path::PathBuf,
 ) -> std::io::Result<()> {
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
         startup_error(std::io::ErrorKind::Other, e)
     })?;
     runtime
-        .block_on(miso_acp::run_stdio(providers, model_names, version))
+        .block_on(miso_acp::run_stdio(providers, model_names, version, exe))
         .inspect_err(|e| tracing::error!(error = %e, "acp exited with error"))
 }
 
@@ -590,20 +707,29 @@ fn run_acp(
 fn run_daemon(
     lock: miso_daemon::InstanceLock,
     inputs: miso_daemon::DaemonInputs,
+    build: &Build,
 ) -> std::io::Result<()> {
+    let releases = releases();
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
         startup_error(std::io::ErrorKind::Other, e)
     })?;
     let stopped = runtime.block_on(async {
         miso_core::model_catalog::fetch::spawn_refresh(inputs.models.clone());
-        miso_daemon::run_foreground(&lock, inputs).await
+        miso_daemon::run_foreground(&lock, inputs, build, releases).await
     });
     if let Ok(miso_daemon::Stop::Signal(signal)) = stopped {
         // `lock` stays held until the process is gone.
         miso_daemon::cut_off();
         flush_tracing();
         std::process::exit(128 + signal);
+    }
+    if let Ok(miso_daemon::Stop::Update) = stopped {
+        miso_daemon::cut_off();
+        flush_tracing();
+        miso_daemon::exec_daemon(build.exe());
+        // The next Client starts a Daemon.
+        std::process::exit(1);
     }
     let stopped = stopped.inspect_err(|e| tracing::error!(error = %e, "daemon failed"));
     // A failure: the Daemon no longer serves, so free the lock now for the next one rather than

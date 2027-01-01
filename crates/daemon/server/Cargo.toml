@@ -8,6 +8,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+flate2 = "1"
 futures = "0.3"
 libc = "0.2"
 miso-agent = { path = "../../agent/loop" }
@@ -18,8 +19,11 @@ miso-provider-claude = { path = "../../provider/claude" }
 miso-provider-http = { path = "../../provider/http" }
 miso-session = { path = "../../agent/session" }
 miso-tools = { path = "../../agent/tools" }
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 semver = { version = "1", features = ["serde"] }
 serde_json = "1.0"
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
 thiserror = "2.0"
 tokio = { version = "1.44", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1"

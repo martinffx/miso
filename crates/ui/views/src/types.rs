@@ -19,6 +19,7 @@ pub enum Id {
     Config,
     Trust,
     ProjectServers,
+    Update,
     GlobalEvents,
     Transcript,
     FooterSelection,

@@ -16,7 +16,9 @@ use miso_agent::Command;
 use miso_agent::ConfigOwner;
 use miso_agent::RootSpec;
 use miso_client::{SandboxBackend, SandboxStatus};
-use miso_core::config::{Config, ConfigState, LoadedConfig, McpConfig, ModelNames, ProviderId};
+use miso_core::config::{
+    Config, ConfigState, LoadedConfig, McpConfig, ModelNames, ProviderId, Setting,
+};
 use miso_core::mcp_permissions::McpRules;
 use miso_core::model_catalog::ModelCatalog;
 use miso_core::project::ProjectContext;
@@ -225,6 +227,27 @@ impl Host {
             model: state.effective_model(),
             sandbox: sandbox_status(sandbox),
         }
+    }
+
+    /// Saves a `setting` that belongs to no Session, and publishes it to every root.
+    pub(crate) async fn save_setting(&self, setting: Setting) -> Result<(), String> {
+        let owner = self.config_owner.clone();
+        let save = move || {
+            let path = owner.follow().current().path.clone();
+            let mut saved = Err("the save failed unexpectedly, see the log".to_owned());
+            owner.save(setting.key(), |providers, model_names| {
+                let off = owner.disabled_servers();
+                let outcome =
+                    miso_core::config::save(&path, &setting, providers, model_names, &off)
+                        .map_err(|error| error.to_string());
+                saved = outcome.as_ref().map(|_| ()).map_err(String::clone);
+                outcome
+            });
+            saved
+        };
+        tokio::task::spawn_blocking(save)
+            .await
+            .map_err(|error| error.to_string())?
     }
 
     /// The config owner every root follows, for tests that save through it.

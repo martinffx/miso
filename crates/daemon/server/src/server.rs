@@ -30,6 +30,9 @@
 //! not see its Clients leave, and a Client that asked uses the closing of its connection as the
 //! sign that the Daemon has gone.
 //!
+//! A Server with a Self-Update tells the Client where it stands, in an `update/status`
+//! notification after the first `attach` is answered and on each change.
+//!
 //! A message over the line limit is not sent: an answer is replaced by an error for the same
 //! request, and an update by `Lagged` for the root, ending the follow. A Snapshot that is too big
 //! ends the follow as well, for the Client never got what the updates would apply to.
@@ -50,10 +53,12 @@ use futures::FutureExt;
 use futures::stream::{FuturesUnordered, StreamExt};
 use semver::Version;
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::watch;
 use uuid::Uuid;
 
 use self::follow::Follow;
 use super::sessions::{Attached, OpenError, SessionRegistry};
+use super::update::{SelfUpdate, SelfUpdateState};
 use miso_agent::Command;
 use miso_agent::{ResolvedSubmission, resolve_submission};
 use miso_client::{
@@ -61,6 +66,7 @@ use miso_client::{
     Reader, ReloadParams, RequestParams, RpcError, SendError, ServerError, ServerMessage,
     ServerResult, SessionsParams, ShutdownParams, Update, Writer,
 };
+use miso_core::config::Setting;
 use miso_core::file_search::{FileReferenceSearchOptions, discover_file_references};
 use miso_core::git_snapshot;
 use miso_core::git_snapshot::GitSnapshot;
@@ -73,6 +79,7 @@ mod plan_handoff;
 mod read;
 mod runtime_switch;
 pub(crate) mod shutdown;
+mod update;
 
 use shutdown::Shutdown;
 pub(crate) use shutdown::{ShutdownKind, StopNotice};
@@ -95,6 +102,8 @@ pub(crate) struct Server {
     max_line: usize,
     /// This build's id, which `hello` answers with.
     version: Version,
+    /// None in a Server hosted by `miso -p`, which never updates anything.
+    self_update: Option<SelfUpdate>,
 }
 
 impl Server {
@@ -112,7 +121,14 @@ impl Server {
             shutdown: Arc::default(),
             max_line,
             version,
+            self_update: None,
         }
+    }
+
+    /// Lets Clients see and steer `self_update`.
+    pub(crate) fn with_self_update(mut self, self_update: SelfUpdate) -> Self {
+        self.self_update = Some(self_update);
+        self
     }
 
     /// Completes once a Client has asked to shut the Daemon down and its answer is written, with
@@ -171,7 +187,7 @@ impl Server {
     {
         let mut reader = Reader::<R, ClientMessage>::new(reader);
         let mut writer = Writer::with_max_line(writer, self.max_line);
-        let mut serving = Serving::new(&self.registry, &self.version);
+        let mut serving = Serving::new(&self.registry, &self.version, self.self_update.as_ref());
         // Read ahead during startup to notice EOF, keeping pipelined calls in wire order.
         let mut queued = VecDeque::new();
         'connection: loop {
@@ -181,6 +197,8 @@ impl Server {
                 // First, so a stop takes this connection before a call, a reply owed or an
                 // update: the stop is a crash, and nothing is drained first.
                 () = notice.stopped() => break,
+                Some(status) = update::next_status(&mut serving.status),
+                    if serving.status.is_some() => Some(status),
                 incoming = async { match queued.pop_front() {
                     Some(next) => Ok(Some(next)),
                     None => reader.next().await,
@@ -261,13 +279,22 @@ struct Serving<'a> {
     follow: Option<Follow>,
     /// The Client asked for `shutdown` and its answer is not yet written.
     shutdown_asked: Option<ShutdownKind>,
+    self_update: Option<&'a SelfUpdate>,
+    /// The changes of the Self-Update, followed from the first `attach` on.
+    status: Option<watch::Receiver<SelfUpdateState>>,
 }
 
 impl<'a> Serving<'a> {
-    fn new(registry: &'a SessionRegistry, version: &'a Version) -> Self {
+    fn new(
+        registry: &'a SessionRegistry,
+        version: &'a Version,
+        self_update: Option<&'a SelfUpdate>,
+    ) -> Self {
         Self {
             registry,
             version,
+            self_update,
+            status: None,
             stage: Stage::Fresh,
             answered: HashMap::new(),
             pending: FuturesUnordered::new(),
@@ -320,6 +347,7 @@ impl<'a> Serving<'a> {
             ClientCall::Sessions(params) => return self.sessions(id, params),
             ClientCall::Reload(params) => self.reload(params).await,
             ClientCall::Shutdown(params) => self.shutdown(params),
+            ClientCall::SelfUpdate(params) => return self.self_update(id, params),
         };
         Some(match result {
             Ok(result) => ServerMessage::ok(id, result),
@@ -417,6 +445,7 @@ impl<'a> Serving<'a> {
             follow.plan_reviews = Some(seat);
         }
         self.follow = Some(follow);
+        self.follow_status();
         Ok(result)
     }
 
@@ -543,6 +572,21 @@ impl<'a> Serving<'a> {
             self.answered.insert(id, reply.clone());
             return Some(reply_message(id, reply));
         }
+        // The Daemon's own setting: no Session has a say in it, whatever it runs on or is busy with.
+        if let Action::SetSetting(Setting::SelfUpdate(update)) = action {
+            let registry = self.registry.clone();
+            self.pending.push(Box::pin(async move {
+                let reply = match registry.save_self_update(update).await {
+                    Ok(()) => Reply::Accepted {
+                        seqs: RangeInclusive::new(1, 0),
+                        outcome: None,
+                    },
+                    Err(message) => Reply::Failed { message },
+                };
+                reply_message(id, reply)
+            }));
+            return None;
+        }
         if session_id == attached.session_id()
             && let Some(reply) = runtime_switch::select(attached, id, &action).await
         {
@@ -612,8 +656,9 @@ fn stand_in(message: ServerMessage, root: Option<Uuid>) -> ServerMessage {
                 update: Update::Lagged,
             }
         }
-        // The notice has an empty params, so it cannot be over the limit.
-        ServerMessage::DaemonStopped => ServerMessage::DaemonStopped,
+        // Neither can be over the limit: a notice has an empty params, and a status is a version
+        // and a short reason.
+        message @ (ServerMessage::DaemonStopped | ServerMessage::SelfUpdateStatus(_)) => message,
     }
 }
 
@@ -646,7 +691,7 @@ fn opens_runtime(call: &ClientCall, stage: &Stage) -> bool {
         ClientCall::Request(RequestParams { action, .. }) => {
             matches!(
                 action,
-                Action::SetModel(_) | Action::SetSetting(miso_core::config::Setting::Model(_))
+                Action::SetModel(_) | Action::SetSetting(Setting::Model(_))
             ) || matches!(stage, Stage::Open(attached) if is_clear(action, attached))
         }
         _ => false,

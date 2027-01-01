@@ -11,16 +11,16 @@ use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, oneshot, watch};
 use uuid::Uuid;
 
-/// Return the Main's stdio launch offer and the Agent's end of the connection.
-pub fn listen(definition: ToolDefinition) -> io::Result<(Relay, Delegation)> {
-    let executable = std::env::current_exe()?;
+/// Return the Main's stdio launch offer and the Agent's end of the connection. The offer runs
+/// `executable`, the `miso` recorded at startup (`miso_core::build::Build`).
+pub fn listen(executable: PathBuf, definition: ToolDefinition) -> io::Result<(Relay, Delegation)> {
     // The Daemon owns the parent directory. Use a short path within sun_path on macOS.
     let directory = tempfile::Builder::new()
         .prefix("miso-")

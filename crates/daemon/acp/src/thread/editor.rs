@@ -139,8 +139,8 @@ impl Owner {
     /// An editor with no forms cannot answer. The questions of a turn that the loop took one of
     /// this thread's prompts up in are declined, so that the turn goes on and the model is told.
     /// Any other, such as one a TUI's turn asked and a loaded Session still holds, is left for
-    /// whoever shows it: declining it would take the answer from them. Decided once, when the
-    /// questions are first seen.
+    /// whoever shows it: declining it would take the answer from them. Decided when the questions
+    /// are first seen, and again after a lost connection, which may have taken the answer with it.
     fn leave_or_decline(&mut self, item: ItemId, request: ValidatedQuestionRequest) {
         if self.follow.running_ours() {
             let session_id = self.session();

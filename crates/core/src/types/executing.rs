@@ -29,12 +29,7 @@ impl Session {
         // The CLI stops at an approval. Children can still be working independently.
         let parked = !self.live.external_permissions().is_empty();
         self.turns.iter().any(|turn| match &**turn {
-            Turn::User(user) => matches!(
-                user.status(),
-                UserTurnStatus::Pending
-                    | UserTurnStatus::Materializing
-                    | UserTurnStatus::Submitting
-            ),
+            Turn::User(user) => Self::being_accepted(user.status()),
             Turn::Assistant(assistant) => !parked && Self::assistant_executing(assistant, &asked),
             Turn::DelegatedMessage(message) => !message.is_settled(),
             Turn::DelegatedResult(_) | Turn::Summary(_) => false,
@@ -43,6 +38,35 @@ impl Session {
                 child.delegation().is_some_and(|run| !run.is_settled())
                     && (!child.has_active_assistant_turn() || child.is_executing())
             })
+    }
+
+    /// Whether a restart would kill or lose something of this Session's own, its Subagents not
+    /// included: a call that is running or under automated review, or a User Turn still being
+    /// accepted, which a `!` command's is while it runs. Narrower than `is_executing`: a
+    /// streaming answer goes on after a restart, and a question or plan review stays open though
+    /// its call reads as Running. An ACP agent's turn cannot be continued, whatever it is doing.
+    pub fn is_running_command(&self) -> bool {
+        if !self.runtime().is_native() && self.has_active_assistant_turn() {
+            return true;
+        }
+        self.turns.iter().any(|turn| match &**turn {
+            Turn::User(user) => Self::being_accepted(user.status()),
+            Turn::Assistant(assistant) => assistant.items().iter().any(|item| match &**item {
+                Item::Tool(tool) => {
+                    tool.is_reviewing()
+                        || (tool.status() == ToolItemStatus::Running && !tool.lifecycle.is_asked())
+                }
+                Item::External(_) | Item::Response(_) | Item::Reasoning(_) => false,
+            }),
+            Turn::DelegatedMessage(_) | Turn::DelegatedResult(_) | Turn::Summary(_) => false,
+        })
+    }
+
+    fn being_accepted(status: UserTurnStatus) -> bool {
+        matches!(
+            status,
+            UserTurnStatus::Pending | UserTurnStatus::Materializing | UserTurnStatus::Submitting
+        )
     }
 
     fn assistant_executing(

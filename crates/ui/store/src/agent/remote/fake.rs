@@ -1,6 +1,6 @@
 //! A fake Daemon connection: a queue of what "arrives" and a record of what was sent.
 
-use super::{DaemonConnection, Unwritten};
+use super::{DaemonConnection, Reconnected, Unwritten};
 use miso_client::Inbound;
 use miso_client::{ClientMessage, OpenParams, Snapshot};
 use std::collections::VecDeque;
@@ -13,10 +13,10 @@ struct Wire {
     sent: Vec<ClientMessage>,
     stopped: bool,
     /// What the next reconnects answer, and the opens they were asked for.
-    reconnecting: VecDeque<Result<(Snapshot, Option<semver::Version>), String>>,
+    reconnecting: VecDeque<Reconnected>,
     reopened: Vec<OpenParams>,
     /// What the next wakes answer, and the opens they were asked for.
-    waking: VecDeque<Result<Snapshot, String>>,
+    waking: VecDeque<Reconnected>,
     woken: Vec<OpenParams>,
     /// Every write is refused locally, as one over the line limit is.
     refusing: bool,
@@ -43,11 +43,9 @@ impl FakeConnection {
         self.wire().sent.clone()
     }
 
-    /// Makes the next reconnect answer `answer`.
+    /// Makes the next reconnect answer `answer`, on a Daemon of no particular build.
     pub fn reconnects_with(&self, answer: Result<Snapshot, String>) {
-        self.wire()
-            .reconnecting
-            .push_back(answer.map(|snapshot| (snapshot, None)));
+        self.reconnects_with_version(answer, semver::Version::new(0, 0, 0));
     }
 
     /// Makes the next reconnect answer `answer` on a Daemon built as `version`.
@@ -56,9 +54,17 @@ impl FakeConnection {
         answer: Result<Snapshot, String>,
         version: semver::Version,
     ) {
-        self.wire()
-            .reconnecting
-            .push_back(answer.map(|snapshot| (snapshot, Some(version))));
+        self.wire().reconnecting.push_back(reached(answer, version));
+    }
+
+    /// Makes the next reconnect be refused as too old.
+    pub fn refuses_as_too_old(&self) {
+        self.wire().reconnecting.push_back(too_old());
+    }
+
+    /// The user stops the Daemon as the next reconnect connects to it.
+    pub fn stops_at_the_next_reconnect(&self) {
+        self.wire().reconnecting.push_back(Reconnected::Stopped);
     }
 
     /// The opens each reconnect was asked for, oldest first.
@@ -71,9 +77,24 @@ impl FakeConnection {
         self.wire().stopped = true;
     }
 
-    /// Makes the next wake answer `answer`.
+    /// Makes the next wake answer `answer`, on a Daemon of no particular build.
     pub fn wakes_with(&self, answer: Result<Snapshot, String>) {
-        self.wire().waking.push_back(answer);
+        self.wakes_with_version(answer, semver::Version::new(0, 0, 0));
+    }
+
+    /// Makes the next wake answer `answer` on a Daemon built as `version`.
+    pub fn wakes_with_version(&self, answer: Result<Snapshot, String>, version: semver::Version) {
+        self.wire().waking.push_back(reached(answer, version));
+    }
+
+    /// Makes the next wake be refused as too old.
+    pub fn refuses_wake_as_too_old(&self) {
+        self.wire().waking.push_back(too_old());
+    }
+
+    /// The user stops the Daemon as the next wake connects to it.
+    pub fn stops_at_the_next_wake(&self) {
+        self.wire().waking.push_back(Reconnected::Stopped);
     }
 
     /// The opens each wake was asked for, oldest first.
@@ -128,29 +149,43 @@ impl DaemonConnection for FakeConnection {
         self.wire().arriving.drain(..).collect()
     }
 
-    fn reconnect(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
+    fn reconnect(&self, open: &OpenParams) -> Reconnected {
         let mut wire = self.wire();
         wire.reopened.push(open.clone());
         match wire.reconnecting.pop_front() {
             Some(answer) => {
-                wire.stopped = false;
-                answer.map_err(io::Error::other)
+                wire.stopped = !matches!(answer, Reconnected::Attached { .. });
+                answer
             }
-            None => Err(io::ErrorKind::NotConnected.into()),
+            None => Reconnected::Failed(io::ErrorKind::NotConnected.into()),
         }
     }
 
-    fn wake(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
+    fn wake(&self, open: &OpenParams) -> Reconnected {
         let mut wire = self.wire();
         wire.woken.push(open.clone());
         match wire.waking.pop_front() {
             Some(answer) => {
-                wire.stopped = false;
+                wire.stopped = !matches!(answer, Reconnected::Attached { .. });
                 answer
-                    .map(|snapshot| (snapshot, None))
-                    .map_err(io::Error::other)
             }
-            None => Err(io::Error::other("the daemon would not start")),
+            None => Reconnected::Failed(io::Error::other("the daemon would not start")),
         }
     }
+}
+
+/// What connecting answers for `answer`, on a Daemon built as `version`.
+fn reached(answer: Result<Snapshot, String>, version: semver::Version) -> Reconnected {
+    match answer {
+        Ok(snapshot) => Reconnected::Attached {
+            snapshot: Box::new(snapshot),
+            daemon: version,
+            modes: ["code", "plan", "review"].map(str::to_owned).into(),
+        },
+        Err(error) => Reconnected::Failed(io::Error::other(error)),
+    }
+}
+
+fn too_old() -> Reconnected {
+    Reconnected::TooOld("this miso is too old".into())
 }

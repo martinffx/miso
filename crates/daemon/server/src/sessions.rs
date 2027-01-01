@@ -26,7 +26,7 @@ use miso_agent::Command;
 use miso_agent::RootClose;
 use miso_agent::RootReload;
 use miso_client::{Catalogs, OpenStart, SandboxStatus, SessionEntry};
-use miso_core::config::{ModelId, ProviderId, TrustStanding, home_of};
+use miso_core::config::{ModelId, ProviderId, SelfUpdateSetting, Setting, TrustStanding, home_of};
 use miso_core::project::{
     ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths,
 };
@@ -40,6 +40,7 @@ use miso_session::{SessionStore, SessionStoreError};
 use miso_session::{Startup, StartupError, resolve_startup};
 use miso_tools::ShellSandbox;
 
+mod running;
 mod wake;
 use wake::Markers;
 pub(crate) use wake::wake_cut_off;
@@ -173,6 +174,16 @@ impl SessionRegistry {
         Duration::from_millis(saved.saved.file_reference_git_timeout_ms.get())
     }
 
+    /// The `update` setting of the configuration in force.
+    pub(crate) fn self_update_setting(&self) -> SelfUpdateSetting {
+        self.0.host.config_state().saved.update
+    }
+
+    /// Saves the `update` setting, whatever the open Sessions run on.
+    pub(crate) async fn save_self_update(&self, update: SelfUpdateSetting) -> Result<(), String> {
+        self.0.host.save_setting(Setting::SelfUpdate(update)).await
+    }
+
     /// Re-reads config, Modes, instruction files, skills, agent definitions and per-root
     /// resources, then swaps them into every live root for future turns and tool calls.
     pub(crate) async fn reload(&self) -> Result<(), String> {
@@ -256,16 +267,7 @@ impl SessionRegistry {
     /// it. A root that only waits for an approval or an answer has none. The feeds are taken under
     /// the lock and read after it, so no root's loop is held up by the count.
     pub(crate) fn unfinished_sessions(&self) -> usize {
-        let feeds: Vec<FeedHandle> = self
-            .0
-            .roots
-            .lock()
-            .values()
-            .filter_map(|slot| match slot {
-                Slot::Live(root) => Some(root.feed.clone()),
-                Slot::Starting(_) | Slot::Closing(_) => None,
-            })
-            .collect();
+        let feeds = self.live_feeds();
         feeds.iter().filter(|feed| feed.has_work_to_wake()).count()
     }
 
@@ -299,7 +301,7 @@ impl SessionRegistry {
         loop {
             let target = match &start {
                 OpenStart::New => None,
-                OpenStart::Resume { id } => Some(*id),
+                OpenStart::Resume { id } | OpenStart::Empty { id } => Some(*id),
                 OpenStart::Continue => Some(self.latest(&cwd).await?),
             };
             let (pending, mode) = match target {
@@ -309,6 +311,9 @@ impl SessionRegistry {
                     Claim::Wait(done) => {
                         wait(done).await;
                         continue;
+                    }
+                    Claim::Vacant(pending) if matches!(start, OpenStart::Empty { .. }) => {
+                        (Some(pending), StartupSessionMode::Empty(id))
                     }
                     Claim::Vacant(pending) => (Some(pending), StartupSessionMode::Resume(id)),
                 },

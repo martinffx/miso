@@ -284,6 +284,15 @@ impl Default for Session {
 }
 
 impl Session {
+    /// A root Session with nothing in it under `id`: one that had no turns, and so no log, is
+    /// made again under the id its Clients know.
+    pub fn empty_root(id: Uuid) -> Self {
+        Self {
+            id,
+            ..Self::default()
+        }
+    }
+
     /// The exhaustive form: `SessionKind::Root` vs `SessionKind::Delegated`.
     /// Prefer this over `delegation()`/`delegation_mut()` wherever the code
     /// needs to branch on root-vs-child, so an unhandled state is a compile
@@ -341,6 +350,12 @@ impl Session {
     /// the UI acknowledges them.
     pub fn is_root_without_turns(&self) -> bool {
         matches!(self.kind, SessionKind::Root { .. }) && self.turns.is_empty()
+    }
+
+    /// A root with no turns and no Pending Restorations has no Session Log, so it cannot be
+    /// resumed.
+    pub fn has_no_log(&self) -> bool {
+        self.is_root_without_turns() && self.pending_restorations().is_empty()
     }
 
     pub fn live(&self) -> &LiveState {

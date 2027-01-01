@@ -40,7 +40,7 @@ pub enum SessionRuntime {
 }
 
 impl SessionRuntime {
-    pub(super) fn is_native(&self) -> bool {
+    pub fn is_native(&self) -> bool {
         matches!(self, Self::Native)
     }
 }

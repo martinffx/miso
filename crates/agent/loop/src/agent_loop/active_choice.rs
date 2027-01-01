@@ -251,6 +251,7 @@ impl<P> ActiveChoice<P> {
             | Setting::Cursor(_)
             | Setting::CursorBlink(_)
             | Setting::FlushOnExit(_)
+            | Setting::SelfUpdate(_)
             | Setting::SandboxMode(_)
             | Setting::ProjectTrust(..)
             | Setting::ProjectServers(..)

@@ -144,6 +144,11 @@ impl Follow {
         self.prompts.retry(id, self.replicas.root())
     }
 
+    /// The Cancels to send again after a lost connection (`PromptCalls::resend_cancels`).
+    pub fn resend_cancels(&mut self) -> Vec<(RequestId, TurnId)> {
+        self.prompts.resend_cancels(self.replicas.root())
+    }
+
     /// The Pending Restorations to acknowledge, each returned once: those that hold only this
     /// Client's items (`PromptCalls::acknowledgeable`).
     pub fn acknowledgeable(&mut self) -> Vec<TurnId> {

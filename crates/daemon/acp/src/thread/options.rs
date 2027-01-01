@@ -5,7 +5,7 @@ use agent_client_protocol::v1::Responder;
 use agent_client_protocol::v1::schema::SetSessionConfigOptionResponse;
 use uuid::Uuid;
 
-use super::{Owner, STOPPED_HINT, Stop};
+use super::{Owner, Stop};
 use crate::error::internal;
 use miso_core::protocol::{Action, Outcome, Reply, RequestId};
 
@@ -56,22 +56,19 @@ impl Owner {
     }
 
     /// `session/set_config_option`: sends `action`, and answers `responder` with the reply to it.
-    /// A stopped thread has no Daemon to change anything on: the editor's next prompt connects
-    /// again, and the value it reads from the Session then is the one that applies.
+    /// The request it was sent as, if it was sent.
     pub(super) fn change(
         &mut self,
         action: Action,
         responder: Responder<SetSessionConfigOptionResponse>,
-    ) {
-        if self.is_stopped() {
-            let _ = responder.respond_with_error(internal(STOPPED_HINT));
-            return;
-        }
+    ) -> Option<RequestId> {
         let id = RequestId::new_v4();
         if self.send(id, action) {
             self.changes.insert(id, responder);
+            Some(id)
         } else {
             let _ = responder.respond_with_error(internal("lost the connection to the daemon"));
+            None
         }
     }
 

@@ -616,3 +616,16 @@ async fn acp_model_timeout_leaves_no_prompt_on_an_uncertain_model() {
     drop(root);
     f.settle().await;
 }
+
+#[tokio::test]
+async fn acp_an_empty_reopen_starts_the_default_agent_under_the_same_id() {
+    let f = acp_fixture().await;
+    let id = Uuid::new_v4();
+
+    let root = f.open_root(OpenStart::Empty { id }).await;
+
+    assert_eq!(root.session_id(), id);
+    assert!(!snapshot(&root).await.runtime().is_native());
+    drop(root);
+    f.settle().await;
+}

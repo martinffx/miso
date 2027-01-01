@@ -19,8 +19,8 @@ impl ProviderPool {
         let table = self.table();
         let picked = selected.is_some();
         let session = startup.live.session();
-        let binding =
-            (startup.session != miso_session::StartupSession::New).then(|| session.runtime());
+        let stored = matches!(startup.session, miso_session::StartupSession::Stored { .. });
+        let binding = stored.then(|| session.runtime());
         let model = match (binding, miso_core::session_log::stored_model(session)) {
             (Some(SessionRuntime::Acp { provider, .. }), stored) => stored
                 .cloned()
@@ -52,7 +52,7 @@ impl ProviderPool {
                         &context.env,
                         model.model(),
                         recorded,
-                        delegation(context),
+                        delegation(self.exe.clone(), context),
                     ) => result,
                     () = opening.closed() => return Err("ACP open abandoned".into()),
                 };
@@ -82,7 +82,8 @@ impl ProviderPool {
 
 // Only root startup enters this factory. Child launch has a separate provider operation.
 fn delegation(
+    exe: std::path::PathBuf,
     context: &ProjectContext,
 ) -> Option<(miso_core::acp::Relay, miso_core::acp::Delegation)> {
-    miso_tools::listen_for_delegation(miso_agent::delegation_definition(&context.agents)).ok()
+    miso_tools::listen_for_delegation(exe, miso_agent::delegation_definition(&context.agents)).ok()
 }

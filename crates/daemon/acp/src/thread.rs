@@ -17,10 +17,10 @@
 //!
 //! A lag, a closed feed and an update that does not fold are recovered by asking the Daemon for a
 //! Snapshot (`recover`), which is compared with what the editor was sent. A lost Daemon is
-//! connected to once more, and the same Session resumed; a running prompt stays open and ends with
-//! the turn the new Daemon continues, unless the Snapshot has no item of it or the loaded root
-//! will not answer it, and this Client sends nothing again. A thread that cannot recover ends, keeps
-//! the reason and answers later calls with it.
+//! waited for, and the same Session resumed, while what the editor asks is held. A running prompt
+//! stays open and ends with the turn the new Daemon continues, unless the Snapshot has no item of
+//! it or the loaded root will not answer it, and this Client sends no prompt again. A thread that
+//! cannot recover ends, keeps the reason and answers later calls with it.
 //!
 //! The editor's changes of an option go to the Daemon as the requests they are, and are answered
 //! when it replies. Which providers are signed in is read once with a `/config` submission, when the
@@ -55,11 +55,11 @@ use super::error::internal;
 use super::requests::Requests;
 use super::sent::Sent;
 use miso_client::{
-    Answer, ClientCall, ClientMessage, Follow, Inbound, REASON_GRACE, Replicas, RequestParams,
-    ServerMessage, ServerResult, Update, running,
+    Answer, ClientCall, ClientMessage, ConnectError, Follow, Inbound, REASON_GRACE, Replicas,
+    RequestParams, Seated, ServerMessage, ServerResult, Update, running,
 };
 use miso_core::definitions::AgentCatalog;
-use miso_core::protocol::{Action, RequestId};
+use miso_core::protocol::{Action, Reply, RequestId};
 use miso_core::types::{ItemId, TurnId};
 use miso_core::workspace::WorkspaceResolver;
 
@@ -106,7 +106,7 @@ mod recover;
 mod trust;
 
 pub(super) use children::{Children, Subagents};
-use recover::{Failure, Recovery, read_daemon, write_daemon};
+use recover::{Away, Failure, Recovery, Restore, read_daemon, write_daemon};
 pub(super) use recover::{Link, Reach};
 pub(super) use trust::{Settled, settle};
 
@@ -124,6 +124,8 @@ enum Input {
         action: Action,
         responder: Responder<SetSessionConfigOptionResponse>,
     },
+    /// How the wait for a Daemon that was lost ended.
+    Reopened(Box<Result<Seated, ConnectError>>),
     /// The editor opened this session again: wakes an owner that waits.
     Replaced,
     /// The editor answered request `ticket` about `item` of Session `session`; `None` when it
@@ -166,17 +168,6 @@ enum Stop {
 impl From<Failure> for Stop {
     fn from(failure: Failure) -> Self {
         Self::Failed(failure)
-    }
-}
-
-impl Stop {
-    /// Why the thread stopped, as the editor is told it.
-    fn why(self) -> String {
-        match self {
-            Self::Failed(failure) => failure.to_string(),
-            Self::Replaced => REPLACED.to_owned(),
-            Self::Quiet => "the editor closed its connection".to_owned(),
-        }
     }
 }
 
@@ -314,7 +305,13 @@ pub(super) struct Owner {
     outbox: std_mpsc::Sender<ClientMessage>,
     /// How to connect to the Daemon again.
     reach: Reach,
+    /// The Session's Workspace Root, which it is resumed from: a folder inside it, where the thread
+    /// was opened, may have become a repository of its own since.
+    workspace_root: PathBuf,
     recovery: Recovery,
+    /// Set from a drop or a stop until the thread is back.
+    away: Option<Away>,
+    restore: Restore,
     inputs: mpsc::UnboundedReceiver<Input>,
     follow: Follow,
     sent: Sent,
@@ -370,7 +367,10 @@ impl Owner {
             notice,
             outbox,
             reach,
+            workspace_root: workspace.root.clone(),
             recovery: Recovery::Following,
+            away: None,
+            restore: Restore::default(),
             inputs,
             follow: Follow::new(replicas),
             sent,
@@ -435,7 +435,8 @@ impl Owner {
         // push it back.
         let mut deadline: Option<tokio::time::Instant> = None;
         loop {
-            let input = if self.follow.prompts().awaiting_reason() {
+            // A thread that is away hears of no reason, so it does not give up waiting for one.
+            let input = if self.away.is_none() && self.follow.prompts().awaiting_reason() {
                 let at =
                     *deadline.get_or_insert_with(|| tokio::time::Instant::now() + REASON_GRACE);
                 let Ok(input) = tokio::time::timeout_at(at, self.inputs.recv()).await else {
@@ -450,28 +451,39 @@ impl Owner {
                 self.inputs.recv().await
             };
             match input {
-                Some(Input::Daemon(inbound)) => self.daemon(inbound).await?,
-                Some(Input::Prompt { text, responder }) => self.prompt(text, responder).await?,
-                Some(Input::Cancel) => self.cancel(),
-                Some(Input::Change { action, responder }) => self.change(action, responder),
+                Some(Input::Daemon(inbound)) => self.daemon(inbound)?,
+                Some(Input::Reopened(outcome)) => self.reopened(*outcome)?,
                 Some(Input::Replaced) => return Err(Stop::Replaced),
-                Some(Input::Answered {
-                    session,
-                    item,
-                    ticket,
-                    action,
-                }) => self.answered(session, item, ticket, action),
+                Some(input) if self.away.is_some() => self.hold(input)?,
+                Some(input) => self.editor_input(input)?,
                 None => return Ok(()),
             }
         }
     }
 
-    async fn daemon(&mut self, inbound: Inbound) -> Result<(), Stop> {
-        // Nothing is sent while the thread waits for the editor's next prompt: what arrives is of
-        // the connection that was closed, and the prompt that wakes the thread opens another.
-        if self.is_stopped() {
-            return Ok(());
+    /// Deals with a call of the editor.
+    fn editor_input(&mut self, input: Input) -> Result<(), Stop> {
+        match input {
+            Input::Prompt { text, responder } => self.prompt(text, responder)?,
+            Input::Cancel => self.cancel(),
+            Input::Change { action, responder } => {
+                self.restore.shown.overridden_by(&action);
+                self.change(action, responder);
+            }
+            Input::Answered {
+                session,
+                item,
+                ticket,
+                action,
+            } => self.answered(session, item, ticket, action),
+            // The loop takes these itself, and they are never held.
+            Input::Daemon(_) | Input::Reopened(_) | Input::Replaced => {}
         }
+        Ok(())
+    }
+
+    fn daemon(&mut self, inbound: Inbound) -> Result<(), Stop> {
+        let answered = answered(&inbound);
         match inbound {
             // While a Snapshot is awaited, what arrives is older than it.
             Inbound::Message(ServerMessage::SessionUpdate { session_id, update }) => {
@@ -496,25 +508,32 @@ impl Owner {
                 id: Some(id),
                 error,
             }) => {
-                self.recovery_refused(id, &error.to_string())?;
+                self.recovery_refused(id, &error)?;
                 self.refused(id, error.to_string());
             }
             Inbound::Message(ServerMessage::DaemonStopped) => {
                 tracing::info!(session = %self.id, "the daemon is stopping");
                 self.stopped(DAEMON_STOPPED);
+                return Ok(());
             }
+            // An editor has nowhere to show it.
+            Inbound::Message(ServerMessage::SelfUpdateStatus(_)) => {}
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");
                 if let Some(id) = fault.id {
-                    self.recovery_refused(id, &fault.to_string())?;
+                    self.recovery_refused(id, &fault.error)?;
                     self.refused(id, fault.to_string());
                 }
             }
             Inbound::Disconnected(error) => {
                 tracing::warn!(?error, "lost the daemon");
-                self.reconnect().await?;
+                // Nothing can be sent until the thread is back.
+                return self.reconnect();
             }
+        }
+        if let Some((id, refusal)) = answered {
+            self.answered_while_away(id, refusal)?;
         }
         // A refused Cancel waits for the lines that moved its turn, which may come after the refusal.
         let again = RequestId::new_v4();
@@ -531,6 +550,7 @@ impl Owner {
             Err(gap) => return self.gap(gap),
         };
         if changed {
+            self.restore.shown.shown_by(self.follow.replicas().root());
             self.send_updates()?;
             self.acknowledge();
             self.sync_requests();
@@ -539,23 +559,8 @@ impl Owner {
         Ok(())
     }
 
-    /// Submits the editor's text as a Composer Submission, as the TUI does. A thread that is
-    /// stopped (the Daemon said it is stopping) connects to the Daemon again first, so that the
-    /// prompt reaches the Daemon the editor talks to now. A wake that fails answers the prompt with
-    /// why and leaves the thread stopped, so a later prompt can try again.
-    async fn prompt(
-        &mut self,
-        text: String,
-        responder: Responder<PromptResponse>,
-    ) -> Result<(), Stop> {
-        if self.is_stopped()
-            && let Err(stop) = self.wake().await
-        {
-            let reason = stop.why();
-            tracing::warn!(%reason, session = %self.id, "could not connect to the daemon again");
-            let _ = responder.respond_with_error(internal(&reason));
-            return Ok(());
-        }
+    /// Submits the editor's text as a Composer Submission, as the TUI does.
+    fn prompt(&mut self, text: String, responder: Responder<PromptResponse>) -> Result<(), Stop> {
         let id = RequestId::new_v4();
         self.follow.begin(id, &text);
         self.answers.insert(id, responder);
@@ -569,16 +574,15 @@ impl Owner {
         self.answer()
     }
 
-    /// `session/cancel`: stops the root's work, as the TUI's Stop does. It names the latest turn
+    /// `session/cancel`: stops the root's work, as the TUI's Stop does, and a switch of provider
+    /// that would refuse the next prompt. It names the latest turn
     /// this thread knows, so a prompt sent just before it, whose turn is not here yet, is stopped
-    /// too: the Daemon applies requests in the order they were sent. A stopped thread has nothing
-    /// to stop, and starting the Daemon again is the editor's next prompt's to do.
+    /// too: the Daemon applies requests in the order they were sent.
     fn cancel(&mut self) {
-        if self.is_stopped() {
-            tracing::info!(session = %self.id, "cancel while the daemon is stopped");
-            return;
-        }
-        if !self.follow.prompts().is_open() && !running(self.follow.replicas().root()) {
+        if !self.follow.prompts().is_open()
+            && !running(self.follow.replicas().root())
+            && !self.switching()
+        {
             tracing::info!(session = %self.id, "cancel with nothing running");
             return;
         }
@@ -657,18 +661,12 @@ impl Owner {
     /// thread ended.
     fn fail_prompts(&mut self, reason: &str) {
         self.fail_running(reason);
+        let mut unsent = self.take_held();
         self.inputs.close();
         while let Ok(input) = self.inputs.try_recv() {
-            match input {
-                Input::Prompt { responder, .. } => {
-                    let _ = responder.respond_with_error(internal(reason));
-                }
-                Input::Change { responder, .. } => {
-                    let _ = responder.respond_with_error(internal(reason));
-                }
-                _ => {}
-            }
+            unsent.push(input);
         }
+        fail_inputs(unsent, reason);
     }
 
     /// The id of the Session this thread follows.
@@ -705,6 +703,41 @@ impl Owner {
                 .map_err(|_| Stop::Quiet)?;
         }
         Ok(())
+    }
+}
+
+/// Ends the prompts and changes of an option among `inputs`, which were never sent, with `reason`.
+fn fail_inputs(inputs: Vec<Input>, reason: &str) {
+    for input in inputs {
+        match input {
+            Input::Prompt { responder, .. } => {
+                let _ = responder.respond_with_error(internal(reason));
+            }
+            Input::Change { responder, .. } => {
+                let _ = responder.respond_with_error(internal(reason));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The request `inbound` answers, if it answers one, and why it was refused if it was.
+fn answered(inbound: &Inbound) -> Option<(RequestId, Option<String>)> {
+    match inbound {
+        Inbound::Message(ServerMessage::Result { id, result }) => {
+            let refusal = match result {
+                ServerResult::Reply(Reply::Rejected { reason }) => Some(reason.to_string()),
+                ServerResult::Reply(Reply::Failed { message }) => Some(message.clone()),
+                _ => None,
+            };
+            Some((*id, refusal))
+        }
+        Inbound::Message(ServerMessage::Error {
+            id: Some(id),
+            error,
+        }) => Some((*id, Some(error.to_string()))),
+        Inbound::Malformed(fault) => fault.id.map(|id| (id, Some(fault.to_string()))),
+        _ => None,
     }
 }
 

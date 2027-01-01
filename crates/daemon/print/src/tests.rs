@@ -14,6 +14,7 @@ use crate::Ended;
 use harness::{Launch, launch, start_reply};
 
 mod harness;
+mod reconnect;
 mod stop;
 mod unattended;
 

@@ -5,6 +5,7 @@ use crate::activity::activity_props;
 use miso_core::command::registry::{RecognizedSlash, SlashCommandId, recognize};
 use miso_core::prompt::PLAN_MODE_ID;
 use miso_ui_components::Activity;
+use miso_ui_store::agent::remote::SelfUpdateParams;
 use miso_ui_store::agent::{SubmissionSource, agent_gone, auto_approval, composer_free, yolo};
 use miso_ui_store::composer::DraftKind;
 use miso_ui_store::turn::{SessionTurnMemo, TurnAction, TurnSummary, write_notice, write_turn};
@@ -24,6 +25,8 @@ enum LocalBuiltin {
     Yolo,
     /// Re-reads config and project inputs for the Client and the Daemon's live roots.
     Reload,
+    /// Has the Daemon check for a newer release.
+    Update,
     /// Stops the Daemon, so the Client starts one from its own binary.
     Restart,
     /// Stops the Daemon and quits.
@@ -76,6 +79,7 @@ fn local_builtin(text: &str) -> Option<LocalBuiltin> {
                 SlashCommandId::Auto => Some(LocalBuiltin::Auto),
                 SlashCommandId::Yolo => Some(Yolo),
                 SlashCommandId::Reload => Some(LocalBuiltin::Reload),
+                SlashCommandId::Update => Some(LocalBuiltin::Update),
                 SlashCommandId::Restart => Some(LocalBuiltin::Restart),
                 SlashCommandId::Exit => Some(LocalBuiltin::Exit),
                 SlashCommandId::Plan => Some(LocalBuiltin::Plan),
@@ -206,7 +210,7 @@ fn show_local_error(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, message: &
 }
 
 /// Applies what `local` names. `/auto` (`set_auto_approval`), `/yolo` (`set_yolo`), `/plan`
-/// (`set_mode`), `/restart` and `/exit` call the Agent Store; the others only update UI state.
+/// (`set_mode`), `/update` (`send_self_update`), `/restart` and `/exit` call the Agent Store; the others only update UI state.
 /// False when the draft must be kept: the Mode `/plan` asks for could not be sent, or the action
 /// needed a Daemon that the user stopped. A stopped Daemon is never woken here: its refusal shows
 /// where the Daemon's errors show, and the draft stays for a retry.
@@ -227,6 +231,7 @@ fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuil
         local,
         LocalBuiltin::Plan
             | LocalBuiltin::Reload
+            | LocalBuiltin::Update
             | LocalBuiltin::Restart
             | LocalBuiltin::Yolo
             | LocalBuiltin::Auto
@@ -240,6 +245,10 @@ fn open_local(agent: &Shared<AgentStore>, ui: &Shared<UiStore>, local: LocalBuil
         LocalBuiltin::Plan => return agent.borrow_mut().set_mode(PLAN_MODE_ID.into()),
         LocalBuiltin::Reload => {
             let _ = agent.borrow_mut().reload();
+        }
+        LocalBuiltin::Update => {
+            // The store says why a check could not be sent.
+            let _ = agent.borrow_mut().send_self_update(SelfUpdateParams::Check);
         }
         LocalBuiltin::Restart => {
             if agent.borrow_mut().restart() {
@@ -696,5 +705,41 @@ mod tests {
             Action::SubmitComposer { text, .. } if text == "/auto on"
         ));
         assert!(awaiting(stores.agent.borrow().state()).is_some());
+    }
+
+    /// The `/update` checks the store sent.
+    fn checks(stores: &Stores) -> usize {
+        use miso_client::{ClientCall, SelfUpdateParams};
+        let sent = stores.wire.sent().into_iter();
+        sent.filter(|message| {
+            matches!(
+                message.call,
+                ClientCall::SelfUpdate(SelfUpdateParams::Check)
+            )
+        })
+        .count()
+    }
+
+    #[test]
+    fn update_asks_the_daemon_to_check_and_submits_nothing() {
+        let (stores, mut rx) = stores();
+
+        assert!(send(&stores, "/update"));
+
+        assert_eq!(checks(&stores), 1);
+        assert!(rx.try_recv().is_err());
+        assert!(awaiting(stores.agent.borrow().state()).is_none());
+    }
+
+    #[test]
+    fn update_does_not_wake_a_stopped_daemon() {
+        let (stores, _rx) = stores();
+        stores.stop();
+
+        assert!(!send(&stores, "/update"));
+
+        assert_eq!(checks(&stores), 0);
+        assert!(stores.agent.borrow().is_stopped());
+        assert!(stores.wire.woken().is_empty());
     }
 }

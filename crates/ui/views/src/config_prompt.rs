@@ -21,8 +21,8 @@ use crate::slash::{ModeCatalogEntry, theme_catalog};
 use crate::types::UiMsg;
 use miso_core::config::ThemeName;
 use miso_core::config::{
-    ConfigState, ModelId, ModelNames, ProviderId, ProviderTable, SandboxMode, Setting, SettingKey,
-    ToolLimit,
+    ConfigState, ModelId, ModelNames, ProviderId, ProviderTable, SandboxMode, SelfUpdateSetting,
+    Setting, SettingKey, ToolLimit,
 };
 use miso_core::keymap::Keymap;
 use miso_core::protocol::ProviderStatus;
@@ -83,7 +83,8 @@ impl Tabbed for TabKey {
             | SettingKey::Verbosity
             | SettingKey::Cursor
             | SettingKey::CursorBlink
-            | SettingKey::FlushOnExit => Self::General,
+            | SettingKey::FlushOnExit
+            | SettingKey::SelfUpdate => Self::General,
             SettingKey::Model | SettingKey::Mode | SettingKey::ReasoningEffort => Self::Model,
             SettingKey::ShellRules
             | SettingKey::ReadRoots
@@ -543,6 +544,14 @@ impl ConfigPrompt {
                 "flush on exit".into(),
                 on_off(Setting::FlushOnExit),
                 on_off_name(saved.flush_on_exit).to_owned(),
+            ),
+            Field::Setting(SettingKey::SelfUpdate) => (
+                "update".into(),
+                SelfUpdateSetting::ALL
+                    .into_iter()
+                    .map(|value| save(value.as_str().to_owned(), Setting::SelfUpdate(value), None))
+                    .collect(),
+                saved.update.as_str().to_owned(),
             ),
             Field::Setting(SettingKey::Verbosity) => (
                 "verbosity".into(),

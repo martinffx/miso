@@ -6,6 +6,10 @@ pub(super) struct FakeTerminal {
     pub(super) fail_draw: bool,
     pub(super) fail_restore: bool,
     pub(super) restored: bool,
+    /// How often the terminal was given away and taken back.
+    pub(super) suspends: usize,
+    pub(super) resumes: usize,
+    pub(super) fail_resume: bool,
     pub(super) statuses: Vec<ProgramStatus>,
     pub(super) clipboard: Vec<String>,
     pub(super) width: u16,
@@ -25,6 +29,9 @@ impl Default for FakeTerminal {
             fail_draw: false,
             fail_restore: false,
             restored: false,
+            suspends: 0,
+            resumes: 0,
+            fail_resume: false,
             statuses: Vec::new(),
             clipboard: Vec::new(),
             width: 80,
@@ -85,6 +92,19 @@ impl MisoTerminal for FakeTerminal {
 
     fn write_clipboard(&mut self, sequence: &str) -> io::Result<()> {
         self.clipboard.push(sequence.into());
+        Ok(())
+    }
+
+    fn suspend(&mut self) -> io::Result<()> {
+        self.suspends += 1;
+        Ok(())
+    }
+
+    fn resume(&mut self) -> io::Result<()> {
+        self.resumes += 1;
+        if self.fail_resume {
+            return Err(io::Error::other("resume failed"));
+        }
         Ok(())
     }
 

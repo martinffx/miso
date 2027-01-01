@@ -15,8 +15,8 @@ use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 
 use miso_client::{
-    AttachParams, Client, ClientCall, DetachedDaemon, Follow, OpenParams, Replicas, RequestParams,
-    Seated, ServerResult, Target,
+    AttachParams, Client, ClientCall, DetachedDaemon, Follow, OpenParams, Patience, Replicas,
+    RequestParams, Seated, ServerResult, Target,
 };
 use miso_core::command::registry::{RecognizedSlash, recognize};
 use miso_core::input_limits::{MAX_PIPED_TEXT_BYTES, input_fits};
@@ -24,7 +24,7 @@ use miso_core::project::ClientEnv;
 use miso_core::protocol::{Action, SubmissionError};
 use miso_core::types::{PipedText, PipedTextError};
 use miso_daemon::{DaemonInputs, FAST_WAIT, Hosted, SAVE_WAIT};
-use miso_print::{Ended, Inbox, Output};
+use miso_print::{Ended, Inbox, Output, Reach};
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::cli::PrintOptions;
@@ -40,8 +40,14 @@ enum Event {
 }
 
 /// Answers one prompt from `cwd` and returns the exit code. An error is one from before the run,
-/// not yet on stderr. The caller exits at once: the run's thread may still be stuck.
-pub fn run(options: PrintOptions, cwd: PathBuf, inputs: DaemonInputs) -> io::Result<i32> {
+/// not yet on stderr. The caller exits at once: the run's thread may still be stuck. `exe` is the
+/// `miso` a Daemon is started from.
+pub fn run(
+    options: PrintOptions,
+    cwd: PathBuf,
+    inputs: DaemonInputs,
+    exe: PathBuf,
+) -> io::Result<i32> {
     check_prompt(&options.prompt).map_err(io::Error::other)?;
     // Before the signals are taken over, so Ctrl-C still ends a wait for stdin at once.
     let piped = piped_text(io::stdin())?;
@@ -51,7 +57,7 @@ pub fn run(options: PrintOptions, cwd: PathBuf, inputs: DaemonInputs) -> io::Res
     thread::Builder::new()
         .name("miso-print".into())
         .spawn(move || {
-            let run = || answer(options, piped, cwd, inputs, &inbox, &events);
+            let run = || answer(options, piped, cwd, inputs, exe, &inbox, &events);
             // A panic must end the process, not leave the main thread waiting.
             let ended = match catch_unwind(AssertUnwindSafe(run)) {
                 Ok(Ok(ended)) => ended,
@@ -173,6 +179,7 @@ fn answer(
     piped: Option<PipedText>,
     cwd: PathBuf,
     inputs: DaemonInputs,
+    exe: PathBuf,
     inbox: &Inbox,
     events: &SyncSender<Event>,
 ) -> Result<Ended, Box<dyn Error>> {
@@ -182,9 +189,25 @@ fn answer(
         env: ClientEnv::capture().utf8_vars(),
     };
     // Only looked for, never launched.
-    let target = Target::current(inputs.version.clone(), Arc::new(DetachedDaemon));
+    let target = Arc::new(Target::current(
+        inputs.version.clone(),
+        Arc::new(DetachedDaemon(exe)),
+    ));
+    // Only a Daemon can go away and come back, and then it may be started.
+    let mut reach = None;
     let mut seated = match Client::open_session_if_running(&target, &open)? {
-        Some(seated) => seated,
+        Some(seated) => {
+            reach = Some(Reach {
+                target: target.clone(),
+                // A launch folder inside it may be a repository of its own by the reconnect.
+                open: OpenParams {
+                    cwd: seated.opened.origin.workspace_root().to_path_buf(),
+                    ..open.clone()
+                },
+                patience: Patience::default(),
+            });
+            seated
+        }
         None => {
             let (stream, hosted) = Hosted::start(inputs)?;
             if events.send(Event::Hosting(hosted)).is_err() {
@@ -210,6 +233,7 @@ fn answer(
         seated,
         &options.prompt,
         piped,
+        reach,
         inbox,
         output,
     ))

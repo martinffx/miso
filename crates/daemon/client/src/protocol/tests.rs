@@ -17,7 +17,9 @@ use std::collections::BTreeMap;
 use tokio::io::{AsyncWriteExt, DuplexStream, duplex};
 use uuid::Uuid;
 
+mod acp;
 mod plan;
+mod self_update;
 mod shutdown;
 
 type ClientReader = Reader<DuplexStream, ClientMessage>;
@@ -76,6 +78,11 @@ async fn every_client_message_round_trips_through_the_codec() {
             env: BTreeMap::new(),
         })),
         message(ClientCall::Open(OpenParams {
+            start: OpenStart::Empty { id: session_id },
+            cwd: "/work".into(),
+            env: BTreeMap::new(),
+        })),
+        message(ClientCall::Open(OpenParams {
             start: OpenStart::Continue,
             cwd: "/work".into(),
             env: BTreeMap::new(),
@@ -119,47 +126,24 @@ fn live_changes() -> Vec<LiveChange> {
     vec![LiveChange::Mode("plan".into()), LiveChange::Error(None)]
 }
 
-#[test]
-fn acp_snapshots_and_updates_agree_on_the_binding_and_live_models() {
-    use miso_core::types::{RuntimeCapabilities, apply_decider};
-    use std::sync::Arc;
-    let mut session = Session::default();
-    apply_decider(&mut session, |s| {
-        s.bind_acp(
-            miso_core::config::ProviderId::new("cursor").unwrap(),
-            "conversation".to_owned().try_into().unwrap(),
-        )
-    })
-    .unwrap();
-    let caps = Arc::new(RuntimeCapabilities {
-        models: vec!["advertised".into()],
-        ..Default::default()
-    });
-    let change = LiveChange::RuntimeCapabilities(Some(caps.clone()));
-    let changed = session.apply_live(&change);
-    let child = ChildSnapshot::of(session.id(), 3, changed.clone(), changed.live());
-    let snapshot = Snapshot::of(2, changed.clone(), vec![child]);
-    let line = wire(&snapshot);
-    assert!(!line["session"].to_string().contains("advertised"));
-    let decoded: Snapshot = serde_json::from_value(line).unwrap();
-    for (saved, changes) in [
-        (&decoded.session, &decoded.live),
-        (&decoded.children[0].session, &decoded.children[0].live),
-    ] {
-        assert_eq!(saved.runtime(), changed.runtime());
-        assert!(saved.live().runtime_capabilities().is_none());
-        let current = changes
-            .iter()
-            .fold(saved.clone(), |session, change| session.apply_live(change));
-        assert_eq!(current.live().runtime_capabilities(), Some(&caps));
-        assert!(
-            current
-                .apply_live(&LiveChange::RuntimeCapabilities(None))
-                .live()
-                .runtime_capabilities()
-                .is_none()
-        );
-    }
+fn statuses() -> [SelfUpdateStatus; 5] {
+    let version = version("0.3.0");
+    [
+        SelfUpdateStatus::Current,
+        SelfUpdateStatus::Available {
+            version: version.clone(),
+        },
+        SelfUpdateStatus::Installing {
+            version: version.clone(),
+        },
+        SelfUpdateStatus::Installed {
+            version: version.clone(),
+        },
+        SelfUpdateStatus::Failed {
+            version,
+            reason: "no room".into(),
+        },
+    ]
 }
 
 fn server_messages() -> Vec<ServerMessage> {
@@ -283,6 +267,12 @@ fn server_messages() -> Vec<ServerMessage> {
                 .map(|update| ServerMessage::SessionUpdate { session_id, update }),
         )
         .chain([ServerMessage::DaemonStopped])
+        .chain(statuses().into_iter().flat_map(|status| {
+            [
+                ServerMessage::SelfUpdateStatus(status.clone()),
+                ServerMessage::ok(id, ServerResult::SelfUpdate(status)),
+            ]
+        }))
         .collect()
 }
 
@@ -642,6 +632,11 @@ fn the_method_list_matches_the_calls() {
         ClientCall::Git(GitParams { session_id: id }),
         ClientCall::Shutdown(ShutdownParams::default()),
         ClientCall::Sessions(SessionsParams { cwd: None }),
+        ClientCall::SelfUpdate(SelfUpdateParams::Check),
+        ClientCall::SelfUpdate(SelfUpdateParams::Install),
+        ClientCall::SelfUpdate(SelfUpdateParams::Skip {
+            version: version("0.3.0"),
+        }),
     ];
     for call in calls {
         let line = serde_json::to_string(&ClientMessage {
@@ -977,4 +972,19 @@ fn a_snapshot_without_a_sandbox_status_omits_the_field_and_reads_back_without_on
     assert!(line.get("sandbox").is_none(), "{line}");
     let read: Snapshot = serde_json::from_value(line).unwrap();
     assert_eq!(read.sandbox, None);
+}
+
+/// What a Daemon that predates a start answers it with: a refusal that names the request, so the
+/// Client that sent it stops waiting and does not take the Daemon for lost.
+#[test]
+fn an_open_with_an_unknown_start_is_refused_as_invalid_params() {
+    let id = Uuid::new_v4();
+    let line = format!(
+        r#"{{"jsonrpc":"2.0","id":"{id}","method":"open","params":{{"start":{{"Later":{{}}}},"cwd":"/work","env":{{}}}}}}"#
+    );
+
+    let fault = ClientMessage::parse(&line).unwrap_err();
+
+    assert_eq!(fault.id, Some(id));
+    assert!(matches!(fault.error, RpcError::InvalidParams(_)), "{fault}");
 }
