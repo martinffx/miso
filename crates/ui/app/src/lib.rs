@@ -13,7 +13,7 @@ use ratatui::text::Line;
 mod realm;
 
 pub use miso_ui_components::exit_summary;
-pub use miso_ui_views::{LoadWarning, StartupSelectionMetadata, picker_model_name};
+pub use miso_ui_views::{LoadWarning, PickStores, StartupSelectionMetadata, picker_model_name};
 pub use realm::{CrashReports, clear_if_herdr, flush_log_with, restore_terminal_modes};
 
 /// What a run of the UI is given besides the Agent Store.

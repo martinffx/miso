@@ -235,8 +235,10 @@ impl Picker {
         match open {
             Open::Commands(picker) => self.select_command(picker),
             Open::Files(picker) => {
-                if let Some(item) = picker.state.selected_item().filter(|i| !i.value.is_empty()) {
-                    self.insert_reference(&item.value);
+                if let Some(item) = picker.state.selected_item().filter(|i| !i.value.is_empty())
+                    && self.insert_reference(&item.value)
+                {
+                    self.record_file_pick(item);
                 }
             }
             Open::Modal(_) => {}

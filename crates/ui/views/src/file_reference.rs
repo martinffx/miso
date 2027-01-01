@@ -2,18 +2,23 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 
 pub(crate) use miso_core::file_search::FileReference;
+use miso_core::frecency::Scores;
 
 use crate::ranking::{Row, rank};
 
 const MAX_RANKED_MATCHES: usize = 50;
 
 /// The best files for `query`, best first.
-pub(crate) fn rank_file_references(files: &[FileReference], query: &str) -> Vec<FileReference> {
+pub(crate) fn rank_file_references(
+    files: &[FileReference],
+    query: &str,
+    scores: &Scores,
+) -> Vec<FileReference> {
     let query = query.trim();
     let hide_hidden_paths = !query.starts_with('.');
     let lowercase_query = query.to_lowercase();
     let rows = files.iter().map(|file| {
-        let frecency = 0.0;
+        let frecency = scores.of(&file.path);
         Row {
             name: &file.path,
             frecency,
@@ -114,7 +119,7 @@ mod tests {
             ),
         ];
 
-        let ranked = rank_file_references(&files, "");
+        let ranked = rank_file_references(&files, "", &Scores::default());
 
         assert_eq!(
             ranked.into_iter().map(|file| file.path).collect::<Vec<_>>(),
@@ -126,7 +131,7 @@ mod tests {
     fn dot_prefixed_query_does_not_demote_hidden_paths() {
         let files = vec![file(".env"), file("src/env.rs")];
 
-        let ranked = rank_file_references(&files, ".env");
+        let ranked = rank_file_references(&files, ".env", &Scores::default());
 
         assert_eq!(hidden_rank(&files[0], false), 0);
         assert_eq!(ranked[0].path, ".env");
@@ -141,7 +146,7 @@ mod tests {
             file("src/test.rs"),
         ];
 
-        let ranked = rank_file_references(&files, "test");
+        let ranked = rank_file_references(&files, "test", &Scores::default());
 
         assert_eq!(
             ranked.into_iter().map(|file| file.path).collect::<Vec<_>>(),
@@ -155,7 +160,7 @@ mod tests {
             .map(|index| file(&format!("file-{index:02}.rs")))
             .collect::<Vec<_>>();
 
-        let ranked = rank_file_references(&files, "");
+        let ranked = rank_file_references(&files, "", &Scores::default());
 
         assert_eq!(ranked.len(), 50);
         assert_eq!(ranked[0].path, "file-00.rs");
@@ -168,7 +173,7 @@ mod tests {
             .map(|index| file(&format!("file-{index:02}.rs")))
             .collect::<Vec<_>>();
 
-        let ranked = rank_file_references(&files, "file");
+        let ranked = rank_file_references(&files, "file", &Scores::default());
 
         assert_eq!(ranked.len(), 50);
     }
@@ -181,7 +186,7 @@ mod tests {
             file("docs/another-query-note.md"),
         ];
 
-        let ranked = rank_file_references(&files, "query");
+        let ranked = rank_file_references(&files, "query", &Scores::default());
 
         assert_eq!(ranked[0].path, "src/query.rs");
     }
@@ -190,7 +195,7 @@ mod tests {
     fn unicode_basename_hits_outrank_weaker_directory_hits() {
         let files = vec![file("src/Über.rs"), file("über/deep/unrelated.rs")];
 
-        let ranked = rank_file_references(&files, "über");
+        let ranked = rank_file_references(&files, "über", &Scores::default());
 
         assert_eq!(ranked[0].path, "src/Über.rs");
     }
@@ -206,7 +211,7 @@ mod tests {
         let mut files = expected.map(file);
         files.reverse();
 
-        let ranked = rank_file_references(&files, "readme");
+        let ranked = rank_file_references(&files, "readme", &Scores::default());
 
         assert_eq!(
             ranked.into_iter().map(|file| file.path).collect::<Vec<_>>(),
@@ -218,7 +223,7 @@ mod tests {
     fn path_queries_can_disambiguate_duplicate_basenames() {
         let files = vec![file("src/main.rs"), file("tests/main.rs")];
 
-        let ranked = rank_file_references(&files, "tests main");
+        let ranked = rank_file_references(&files, "tests main", &Scores::default());
 
         assert_eq!(ranked[0].path, "tests/main.rs");
     }
@@ -227,7 +232,7 @@ mod tests {
     fn fuzzy_query_matches_non_contiguous_path_characters() {
         let files = vec![file("src/file_reference.rs"), file("README.md")];
 
-        let ranked = rank_file_references(&files, "frf");
+        let ranked = rank_file_references(&files, "frf", &Scores::default());
 
         assert_eq!(ranked, [file("src/file_reference.rs")]);
     }
