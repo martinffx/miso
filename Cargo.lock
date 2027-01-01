@@ -2458,7 +2458,7 @@ dependencies = [
 
 [[package]]
 name = "miso"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "clap",
@@ -2488,7 +2488,7 @@ dependencies = [
 
 [[package]]
 name = "miso-acp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "agent-client-protocol",
  "chrono",
@@ -2510,7 +2510,7 @@ dependencies = [
 
 [[package]]
 name = "miso-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2533,7 +2533,7 @@ dependencies = [
 
 [[package]]
 name = "miso-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "futures",
@@ -2553,7 +2553,7 @@ dependencies = [
 
 [[package]]
 name = "miso-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2585,7 +2585,7 @@ dependencies = [
 
 [[package]]
 name = "miso-daemon"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "libc",
@@ -2610,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "miso-print"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "miso-client",
@@ -2621,7 +2621,7 @@ dependencies = [
 
 [[package]]
 name = "miso-provider-claude"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-stream",
  "claude-agent",
@@ -2636,7 +2636,7 @@ dependencies = [
 
 [[package]]
 name = "miso-provider-http"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -2668,7 +2668,7 @@ dependencies = [
 
 [[package]]
 name = "miso-session"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "imbl",
@@ -2687,7 +2687,7 @@ dependencies = [
 
 [[package]]
 name = "miso-tools"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -2716,7 +2716,7 @@ dependencies = [
 
 [[package]]
 name = "miso-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "base64 0.23.1",
@@ -2743,7 +2743,7 @@ dependencies = [
 
 [[package]]
 name = "miso-ui-components"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "imbl",
@@ -2761,7 +2761,7 @@ dependencies = [
 
 [[package]]
 name = "miso-ui-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "imbl",
@@ -2779,7 +2779,7 @@ dependencies = [
 
 [[package]]
 name = "miso-ui-views"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "imbl",

@@ -44,7 +44,7 @@ Users want an opt-in way to hand off routine judgment of waiting calls without a
 - When Auto Approval is on, routine and workspace-guarded Shell Calls can complete without interrupting the user, at the cost of one extra provider call (up to 30 seconds of latency per attempt, plus any Provider Pause) per call not already matched by a Permission Rule.
 - Because the Permission Prompt stays hidden while `Reviewing`, an ambiguous call waits for the ruling, up to 30 seconds per attempt plus any Provider Pause, before reaching the user as `Escalated` (toggling `/auto` off escalates in-flight reviews immediately, a paused one included).
 - False denials cost an assistant turn; the main model reads `denied by decision model: <reason>` and can adjust or ask the user.
-- `SessionKind::Root` gains `auto_approval`, `AwaitingApproval` gains `review: GateReview`, and `Approver` gains `Model`. Existing Session Logs remain readable (`#[serde(default)]`), while older builds cannot read logs containing the new variants (accepted pre-v1), and the daemon Protocol bumps `MIN_SUPPORTED` on release.
+- `SessionKind::Root` gains `auto_approval`, `AwaitingApproval` gains `review: GateReview`, and `Approver` gains `Model`. Existing Session Logs remain readable (`#[serde(default)]`), while older builds cannot read logs containing the new variants (accepted pre-v1), and v0.1.0, the first release, already has them, so `MIN_SUPPORTED` is not raised for them.
 
 - The endpoint lookup of a Decisions Model has its own 30 seconds and never waits out a Provider Pause. Known limit: if OpenRouter refuses the lookup itself, the review escalates to the user, until one lookup succeeds.
 
