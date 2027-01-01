@@ -133,6 +133,11 @@ impl Window {
         Excerpt::new(self.held.clone(), Arc::clone(&self.gaps))
     }
 
+    /// Puts back the error a reply replaced.
+    pub fn restore_error(&mut self, error: Option<Arc<miso_core::protocol::AgentError>>) {
+        self.held.live_mut().restore_error(error);
+    }
+
     /// Settles an open Assignment with `outcome`, which the Delegating Session ended it with.
     /// False when none is open.
     pub fn settle(&mut self, outcome: RunOutcome) -> bool {

@@ -31,7 +31,7 @@ pub(super) fn long_session(count: usize) -> Session {
     Session::with_turns_for_test(turns)
 }
 
-fn over(session: Session) -> Rig {
+pub(super) fn over(session: Session) -> Rig {
     let wire = FakeConnection::default();
     let root = session.id();
     wire.holding_root(0, session.clone());
@@ -135,5 +135,67 @@ fn the_plan_review_of_a_long_session_shows() {
     assert_eq!(
         crate::agent::waiting_kind(rig.store.state()),
         Some(WaitingKind::PlanReview)
+    );
+}
+
+/// Scrolls back past the first turn held.
+pub(super) fn load_older(rig: &mut Rig) {
+    let held = rig.session().turns().len();
+    let gap = rig.session().turns()[0].id();
+    rig.store.load_edge(rig.root, gap, false);
+    crate::test_support::drain_load(&mut rig.store);
+    rig.store.pin_root();
+    assert!(rig.session().turns().len() > held, "older turns came");
+}
+
+fn turn_ids(session: &Excerpt) -> Vec<TurnId> {
+    session.turns().iter().map(|turn| turn.id()).collect()
+}
+
+/// A store reading the oldest turn it loaded of `session`, and that turn.
+fn reading_back(session: &Session) -> (Rig, TurnId) {
+    let mut rig = over(session.clone());
+    load_older(&mut rig);
+    load_older(&mut rig);
+    let anchor = rig.session().turns()[0].id();
+    rig.store.view_from(Some(anchor));
+    (rig, anchor)
+}
+
+#[test]
+fn a_reconnect_keeps_the_turns_being_read() {
+    let session = long_session(100);
+    let (mut rig, anchor) = reading_back(&session);
+    assert!(rig.store.set_yolo(true));
+    rig.wire.reconnects_with(Ok(snapshot(session.clone())));
+
+    rig.receive(Inbound::Disconnected(None));
+
+    let held = turn_ids(&rig.session());
+    assert!(held.contains(&anchor), "the turn being read is held");
+    assert_eq!(held.last(), turn_ids(&(&session).into()).last());
+    assert_eq!(
+        shown_error(&rig).as_deref(),
+        Some("yolo is off: the daemon refused it")
+    );
+}
+
+#[test]
+fn a_reconnect_without_the_turn_being_read_opens_on_the_last_turns() {
+    let session = long_session(100);
+    let (mut rig, _) = reading_back(&session);
+    let mut other = long_session(40);
+    other.set_id_for_test(rig.root);
+    rig.wire.reconnects_with(Ok(snapshot(other.clone())));
+    let before = rig.calls().len();
+
+    rig.receive(Inbound::Disconnected(None));
+
+    let last: Vec<_> = turn_ids(&(&other).into()).split_off(10);
+    assert_eq!(turn_ids(&rig.session()), last);
+    assert_eq!(
+        rig.calls().len(),
+        before + 2,
+        "around the turn, then the last"
     );
 }

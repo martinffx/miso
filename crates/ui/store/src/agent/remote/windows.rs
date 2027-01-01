@@ -2,8 +2,9 @@
 //! the `turns` calls that fill them, after an `attach` and for a Subagent, and what is published of
 //! the root.
 //!
-//! A reply replaces a Window's state, so what the store set on it (the saved settings, its own
-//! error, a Subagent settled by its root) is set again after each one.
+//! A reply replaces a Window's state, so what the store set on it (the saved settings, a Subagent
+//! settled by its root) is set again after each one. A load into the root also keeps the root's
+//! error, which the replies carry anew.
 
 use super::*;
 
@@ -50,6 +51,18 @@ fn wanted(window: &Window, full: bool, anchor: Option<TurnId>) -> Option<TurnRan
 impl Remote {
     /// `attach` was answered: asks for the turns of the root it is of.
     pub(super) fn assemble(&mut self, snapshot: Box<Snapshot>) {
+        let range = TurnRange::Last { n: OPENING_TURNS };
+        self.assemble_from(snapshot, range, None);
+    }
+
+    /// Asks for `range` of the root `snapshot` is of, into `window`, and installs it once it holds
+    /// what is needed.
+    pub(super) fn assemble_from(
+        &mut self,
+        snapshot: Box<Snapshot>,
+        range: TurnRange,
+        window: Option<Box<Window>>,
+    ) {
         let root = snapshot.session.id();
         self.pulls.clear();
         self.attaching = Some(Attaching {
@@ -58,7 +71,7 @@ impl Remote {
         });
         // A call that cannot be sent leaves the Window as it is: the reconnect that follows
         // brings a new one.
-        self.recovery = if self.ask_opening(root) {
+        self.recovery = if self.ask_turns(root, range, Target::Replacing(window)) {
             Recovery::Assembling
         } else {
             Recovery::Following
@@ -225,12 +238,13 @@ impl Remote {
         };
         let Some(window) = window else { return true };
         let report = window.live().context_breakdown().cloned();
+        let error = window.live().error().cloned();
         let placed = window.loaded(range, reply, self.now);
         if root {
             restore_settings(window);
-            if let Some(error) = &self.local_error {
-                window.apply_live(&LiveChange::Error(Some(error.clone())));
-            }
+            // The updates keep the root's error; a load leaves it as it is. The same `Arc`, so a
+            // dismissed one stays dismissed.
+            window.restore_error(error);
         } else {
             if window.live().context_breakdown().is_none() && report.is_some() {
                 window.apply_live(&LiveChange::ContextBreakdown(report));
@@ -274,8 +288,8 @@ impl Remote {
         self.claim_missed_restorations(&window);
         restore_settings(&mut window);
         self.window = window;
-        self.local_error = None;
         self.recovery = Recovery::Following;
+        self.report_unanswered();
         for id in running {
             self.ask_opening(id);
         }

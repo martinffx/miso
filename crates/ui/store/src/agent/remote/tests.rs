@@ -962,6 +962,7 @@ fn a_request_to_turn_yolo_on_that_landed_before_a_reconnect_shows_no_error() {
 mod additive;
 mod assembly;
 mod children;
+mod errors;
 mod files;
 mod git;
 mod on_demand;

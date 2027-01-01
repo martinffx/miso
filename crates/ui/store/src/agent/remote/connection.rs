@@ -8,7 +8,7 @@
 //! outlives the submission that made it. A wake that fails stays `Stopped`, free to be tried again.
 
 use super::{OpenParams, OpenStart, Recovery, Remote, TurnSummary, Unwritten};
-use miso_client::{Attached, ClientCall, ShutdownParams, Window};
+use miso_client::{Attached, ClientCall, OPENING_TURNS, ShutdownParams, TurnRange, Window};
 use miso_core::protocol::{Reply, RequestId};
 use miso_core::types::event::Rejection;
 use std::sync::Arc;
@@ -211,15 +211,32 @@ impl Remote {
         }
     }
 
-    /// Takes what came of connecting again or of a wake: the root is replaced, the
-    /// requests that were in flight are answered `failed`, and the yolo request is dropped when
-    /// the new copy carries yolo.
+    /// Takes what came of connecting again or of a wake: the root is replaced, and the requests
+    /// that were in flight, answered `failed`, are reported on the new copy. The turn a held view
+    /// of main is at is loaded first, when the last turns of the same root do not have it.
     pub(super) fn fold_reconnected(&mut self, attached: Attached, failed: Vec<RequestId>) {
+        self.unanswered.extend(failed);
         let window = Window::new(attached.turns, std::time::Instant::now());
-        self.install_root(attached.snapshot, window);
-        // After the fold, which replaces the copy the error would be shown on. A Session the
-        // Daemon reports with yolo on took the request before the drop.
-        if self.window.yolo() {
+        let anchor = self.anchor.filter(|turn| {
+            self.viewed.is_none()
+                && attached.snapshot.session.id() == self.root
+                && window.turns().iter().all(|held| held.id() != *turn)
+        });
+        match anchor {
+            Some(turn) => {
+                let n = OPENING_TURNS;
+                let range = TurnRange::Around { n, turn };
+                self.assemble_from(attached.snapshot, range, Some(Box::new(window)));
+            }
+            None => self.install_root(attached.snapshot, window),
+        }
+    }
+
+    /// After the new root is in place, which replaces the copy the error would be shown on. A
+    /// Session the Daemon reports with yolo on took the request before the drop.
+    pub(super) fn report_unanswered(&mut self) {
+        let failed = std::mem::take(&mut self.unanswered);
+        if !failed.is_empty() && self.window.yolo() {
             self.yolo_asked = None;
         }
         for id in failed {

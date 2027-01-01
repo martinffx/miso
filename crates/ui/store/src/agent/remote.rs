@@ -191,8 +191,6 @@ pub(super) struct Remote {
     now: Instant,
     /// The turn at the top of the view, while it is held.
     anchor: Option<TurnId>,
-    /// The error the store itself shows on the root, which a reply's state does not carry.
-    local_error: Option<AgentError>,
     /// The latest file search.
     files: Files,
     /// The latest git probe.
@@ -201,6 +199,8 @@ pub(super) struct Remote {
     finding: find::Finding,
     /// The latest request to turn Yolo Mode on: when the Daemon refuses it, the error line says so.
     yolo_asked: Option<RequestId>,
+    /// The requests a reconnect or a wake failed, reported once the new root is installed.
+    unanswered: Vec<RequestId>,
     /// The restorations this store shows and acknowledges.
     entitled: HashSet<TurnId>,
     /// The restorations the latest committed lines that added any added, which a file-reference
@@ -259,11 +259,11 @@ impl Remote {
             in_use: Vec::new(),
             now: Instant::now(),
             anchor: None,
-            local_error: None,
             files: Files::Idle,
             git: Git::Idle,
             finding: find::Finding::Idle,
             yolo_asked: None,
+            unanswered: Vec::new(),
             entitled: HashSet::new(),
             appeared: Vec::new(),
             submissions: HashSet::new(),
@@ -645,9 +645,7 @@ impl Remote {
     /// Shows `message` as the Agent's error, until the next Snapshot replaces it.
     fn show_error(&mut self, message: &str) {
         let error = AgentError::Other(message.to_owned());
-        self.window
-            .apply_live(&LiveChange::Error(Some(error.clone())));
-        self.local_error = Some(error);
+        self.window.apply_live(&LiveChange::Error(Some(error)));
     }
 
     /// The connection is gone for good: nothing more is sent or answered.
