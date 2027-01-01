@@ -41,7 +41,8 @@ pub fn test_build_id() -> semver::Version {
 /// 0.2.0 does not talk to 0.1.0. `PlanDecision::{Approve, Revise, Refresh}` replace `BuildHere`,
 /// `BuildFresh` and `Feedback`. 0.1.0 cannot read `ToolResult::InterruptedByRestart`, or open a
 /// Session Log that records the Session's Mode or continuation, and it never shows the plan a
-/// User Item was approved with.
+/// User Item was approved with. It also cannot read an ACP runtime binding,
+/// negotiated capabilities or CLI-managed credential status.
 pub(crate) const MIN_SUPPORTED: &str = "0.2.0";
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, SendError, Writer};

@@ -88,6 +88,7 @@ pub enum SessionEvent {
 /// The Session-level fields an event can set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionField {
+    Runtime(super::SessionRuntime),
     ActivePlan(Option<super::ActivePlan>),
     Todos(imbl::Vector<TodoItem>),
     /// Root only.
@@ -153,6 +154,8 @@ pub enum LiveDelta {
 
 #[derive(Debug, Error)]
 pub enum ApplyError {
+    #[error("a Session can bind an ACP conversation only once, before its first turn")]
+    RuntimeAlreadySet,
     #[error("unknown turn {0}")]
     UnknownTurn(TurnId),
     #[error("unknown item {0}")]
@@ -653,6 +656,10 @@ impl Session {
     fn with_field_set(&self, field: &SessionField) -> Result<Session, ApplyError> {
         let mut next = self.clone();
         match field {
+            SessionField::Runtime(runtime) => {
+                self.check_binding(runtime)?;
+                next.runtime = Arc::new(runtime.clone());
+            }
             SessionField::ActivePlan(plan) => next.active_plan = plan.clone(),
             SessionField::Todos(todos) => next.todos = todos.clone(),
             SessionField::Restorations(restorations) => {
@@ -783,6 +790,11 @@ impl SessionDraft {
 
     /// Applies a live change in memory: published with the commit, never logged.
     pub fn emit(&mut self, change: LiveChange) {
+        if let LiveChange::RuntimeCapabilities(capabilities) = &change
+            && self.session.live().runtime_capabilities() == capabilities.as_ref()
+        {
+            return;
+        }
         self.session.live.apply(&change);
         self.deltas.push(DraftDelta {
             after_events: self.events.len(),
