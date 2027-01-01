@@ -6,6 +6,7 @@ mod fake_claude;
 use claude_agent::{ClaudeProcess, Error, Message, SystemPrompt};
 use fake_claude::{Fake, alive, gone_within};
 use serde_json::Value;
+use std::sync::Mutex;
 use std::time::Duration;
 
 async fn next_result(process: &mut ClaudeProcess) -> Message {
@@ -452,4 +453,45 @@ async fn claude_leads_its_own_session_away_from_the_users_terminal() {
     let pid: i32 = fake.record("pid").trim().parse().expect("pid");
     // SAFETY: `getsid` takes an integer and touches no memory.
     assert_eq!(unsafe { libc::getsid(pid) }, pid);
+}
+
+#[tokio::test]
+async fn a_start_waits_for_another_spawn_to_finish() {
+    let fake = Fake::new("ok");
+    // The first run of a new script can outlast the short wait below on macOS.
+    drop(fake.start().await.expect("warm up"));
+    let lock = Mutex::new(());
+    std::thread::scope(|scope| {
+        let other_spawn = lock.lock().unwrap();
+        let (started, done) = std::sync::mpsc::channel();
+        let (fake, lock) = (&fake, &lock);
+        scope.spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let process = runtime.block_on(ClaudeProcess::start(fake.options.clone(), lock));
+            started.send(process.is_ok()).unwrap();
+        });
+
+        assert!(done.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(other_spawn);
+        assert_eq!(done.recv_timeout(Duration::from_secs(10)), Ok(true));
+    });
+}
+
+#[tokio::test]
+async fn the_spawn_lock_is_free_while_the_handshake_waits() {
+    let fake = Fake::new("hang");
+    let lock = Mutex::new(());
+    // The child has read the handshake and will never answer it.
+    let waiting = async {
+        while fake.record("first").is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        _ = ClaudeProcess::start(fake.options.clone(), &lock) => panic!("handshake ended"),
+        () = waiting => assert!(lock.try_lock().is_ok()),
+    }
 }

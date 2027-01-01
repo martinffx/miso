@@ -10,8 +10,11 @@
 use claude_agent::{ClaudeProcess, Error, StartOptions, SystemPrompt};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
+
+/// What [`Fake::start`] spawns under. No test holds it.
+static FREE: Mutex<()> = Mutex::new(());
 
 const SCRIPT: &str = r#"#!/bin/sh
 printf '%s\n' "$@" > "$FAKE_DIR/argv"
@@ -132,7 +135,7 @@ impl Fake {
     }
 
     pub async fn start(&self) -> Result<ClaudeProcess, Error> {
-        ClaudeProcess::start(self.options.clone()).await
+        ClaudeProcess::start(self.options.clone(), &FREE).await
     }
 
     /// A record file, empty when the fake has not written it.

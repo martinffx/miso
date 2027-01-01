@@ -17,7 +17,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -135,8 +135,12 @@ pub struct ClaudeProcess {
 impl ClaudeProcess {
     /// Starts `claude` and completes the handshake. Fails when it is missing, too old,
     /// logged out, silent past the timeout, or gone.
-    pub async fn start(options: StartOptions) -> Result<Self, Error> {
-        let mut process = Self::spawn(&options)?;
+    ///
+    /// `spawn_lock` is held only while the child is spawned. Give every caller of the program's
+    /// own spawns the same one: on macOS a child forked while another is being spawned can keep
+    /// its pipes open.
+    pub async fn start(options: StartOptions, spawn_lock: &Mutex<()>) -> Result<Self, Error> {
+        let mut process = Self::spawn(&options, spawn_lock)?;
         let timeout = options.handshake_timeout;
         match tokio::time::timeout(timeout, process.handshake(&options)).await {
             Ok(result) => result.map(|()| process),
@@ -176,7 +180,7 @@ impl ClaudeProcess {
         }
     }
 
-    fn spawn(options: &StartOptions) -> Result<Self, Error> {
+    fn spawn(options: &StartOptions, spawn_lock: &Mutex<()>) -> Result<Self, Error> {
         let program = find_claude(&options.env).ok_or(Error::ExecutableNotFound)?;
         let mut command = Command::new(program);
         command
@@ -195,11 +199,13 @@ impl ClaudeProcess {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         // A session of its own has no terminal, so nothing it runs can write to or wait on the user's.
-        let mut child = CommandWrap::from(command)
-            .wrap(ProcessSession)
-            .wrap(KillOnDrop)
-            .spawn()
-            .map_err(Error::Spawn)?;
+        let mut wrapped = CommandWrap::from(command);
+        wrapped.wrap(ProcessSession).wrap(KillOnDrop);
+        // It guards no data, so poison is ignored.
+        let alone = spawn_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let spawned = wrapped.spawn();
+        drop(alone);
+        let mut child = spawned.map_err(Error::Spawn)?;
         let (Some(stdin), Some(stdout), Some(stderr), Some(pid)) = (
             child.stdin().take(),
             child.stdout().take(),

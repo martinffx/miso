@@ -11,6 +11,7 @@ use miso_core::project::ClientEnv;
 use miso_core::projection::{PromptTurn, prompt_turns_for_pending_call};
 use miso_core::prompt::SystemContext;
 use miso_core::provider::types::{ProviderError, StopReason};
+use miso_core::spawn_lock::spawn_lock;
 use miso_core::tool::{ToolDefinition, ToolEligibility, ToolScope};
 use miso_core::types::{
     AssistantTurn, Effort, Item, Session, ToolItem, ToolItemOrigin, ToolItemStatus, Turn,
@@ -686,4 +687,25 @@ async fn a_call_interrupted_by_a_restart_is_replayed_and_then_matches() {
         "{replayed}"
     );
     assert_eq!(*more, text("more"));
+}
+
+#[tokio::test]
+async fn a_claude_start_waits_for_the_shared_spawn_lock() {
+    // The first run of the scripted `claude` can outlast the short wait below on macOS.
+    Chat::new().exchange("hi", "hello").await;
+    let other_spawn = spawn_lock();
+    let (finished, done) = std::sync::mpsc::channel();
+    let call = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(Chat::new().exchange("hi", "hello"));
+        finished.send(()).unwrap();
+    });
+
+    assert!(done.recv_timeout(Duration::from_millis(200)).is_err());
+    drop(other_spawn);
+    assert_eq!(done.recv_timeout(Duration::from_secs(10)), Ok(()));
+    call.join().unwrap();
 }
