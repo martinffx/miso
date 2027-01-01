@@ -62,11 +62,16 @@ impl Main {
         };
         super::super::activate_session_rules(&env.rules, config.live.session());
         let assembly = calls(&registry, &env);
-        let role = LoopRole::Root(config.wiring.subagents.take());
+        let mut role = LoopRole::Root(config.wiring.subagents.take());
+        super::super::resume::continue_subagents(&mut role, &config.live, |id| {
+            config.prompt_modes.get(id).map(|logged| {
+                launch_context(config.live.session().settings(), logged, &env, &registry)
+            })
+        });
         config
             .live
             .change(|draft| draft.emit(LiveChange::Mode(mode.id().into())));
-        Ok(Self {
+        let mut main = Self {
             server,
             role,
             env,
@@ -75,7 +80,10 @@ impl Main {
             work,
             assembly,
             replies: HashMap::new(),
-        })
+        };
+        // A Client can message an idle Subagent before the CLI makes its first call.
+        main.refresh(&config.live);
+        Ok(main)
     }
 
     pub(super) fn available(&self) -> bool {
@@ -182,6 +190,15 @@ impl Main {
         live.commit_or_report(draft);
         let id = self.assembly.item_id(&item).expect("assembled call");
         self.replies.insert(id, call.reply);
+        self.refresh(live);
+        for invocation in self.assembly.take_admissible() {
+            self.work.admit(invocation);
+        }
+        // Input or schema failures can settle immediately without an invocation.
+        self.resolve(live, id);
+    }
+
+    pub(super) fn refresh(&mut self, live: &LiveSession) {
         if let Some(children) = self.role.root_subagents_mut() {
             let context = launch_context(
                 live.session().settings(),
@@ -191,11 +208,6 @@ impl Main {
             );
             children.refresh(context, self.assembly.tool_call_ids());
         }
-        for invocation in self.assembly.take_admissible() {
-            self.work.admit(invocation);
-        }
-        // Input or schema failures can settle immediately without an invocation.
-        self.resolve(live, id);
     }
 
     fn resolve(&mut self, live: &LiveSession, id: ItemId) {
