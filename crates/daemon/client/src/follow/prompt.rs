@@ -51,8 +51,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use self::read::{
-    delivery, last_assistant, last_assistant_after, last_assistant_id, latest_turn, settled,
-    stopped_between, taken_up, took_up_between, user_turn, wording,
+    delivery, last_assistant, last_assistant_after, last_assistant_id, last_user_stop, latest_turn,
+    settled, stopped_between, taken_up, took_up_between, user_turn, wording,
 };
 
 use super::UserKey;
@@ -129,6 +129,8 @@ struct Cancel {
     stopped: Vec<RequestId>,
     /// A prompt was sent after it, which it must not stop.
     later: bool,
+    /// The last turn the user's stop had ended when it was sent.
+    stop_seen: Option<TurnId>,
 }
 
 /// Where one prompt stands.
@@ -524,6 +526,7 @@ impl PromptCalls {
                 named,
                 stopped,
                 later: false,
+                stop_seen: last_user_stop(root),
             },
         );
         named
@@ -553,22 +556,30 @@ impl PromptCalls {
         Some(named)
     }
 
-    /// The connection was lost: our Cancels it never answered, each to be sent again under the id
-    /// returned, naming the turn returned. That is the latest `root` now has, as the work may go
-    /// on in a new one, unless a prompt was sent after the Cancel: it then names the turn it
-    /// named, so that the Daemon refuses it if that prompt's turn has followed.
+    /// The connection was lost: our Cancels it never answered, each to be sent again under its
+    /// own id, so that a Daemon that acted on it only says so again, and naming the turn returned.
+    /// That is the turn it named, unless `root` no longer has it, as when its reply was never
+    /// written: then the latest, unless a prompt was sent after the Cancel. A Daemon that stopped
+    /// before it noted the id leaves the stop in the Session, and then it is not sent again.
     pub(super) fn resend_cancels(&mut self, root: &Session) -> Vec<(RequestId, TurnId)> {
-        std::mem::take(&mut self.cancels)
-            .into_values()
-            .map(|mut cancel| {
-                if !cancel.later {
-                    cancel.named = latest_turn(root);
+        let stopped = last_user_stop(root);
+        let mut resent = Vec::new();
+        for (id, mut cancel) in std::mem::take(&mut self.cancels) {
+            if stopped.is_some() && stopped != cancel.stop_seen {
+                for prompt in cancel.stopped {
+                    self.end(prompt, Answer::Cancelled);
                 }
-                let (id, named) = (RequestId::new_v4(), cancel.named);
-                self.cancels.insert(id, cancel);
-                (id, named)
-            })
-            .collect()
+                continue;
+            }
+            let gone = !cancel.named.is_nil()
+                && !root.turns().iter().any(|turn| turn.id() == cancel.named);
+            if gone && !cancel.later {
+                cancel.named = latest_turn(root);
+            }
+            resent.push((id, cancel.named));
+            self.cancels.insert(id, cancel);
+        }
+        resent
     }
 
     /// The Daemon's reply to request `id`. A refused or unsaved submission ends its prompt; one

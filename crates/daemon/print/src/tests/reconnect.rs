@@ -125,14 +125,13 @@ fn a_cancel_in_flight_is_sent_again() {
     daemon.take_up_prompt();
     daemon.say("half an answer");
     running.interrupt();
-    let (_, action) = daemon.next_request();
+    let (cancel, action) = daemon.next_request();
     assert!(matches!(action, Action::Cancel { .. }), "{action:?}");
     daemon.drop_connection();
     daemon.come_back();
 
-    let (cancel, action) = daemon.next_request();
-    let turn_id = daemon.session().turns().last().unwrap().id();
-    assert_eq!(action, Action::Cancel { turn_id });
+    // Under the id it had, so that a Daemon that already acted on it does not act again.
+    assert_eq!(daemon.next_request(), (cancel, action));
     let from = daemon.seq();
     daemon.commit(Some(cancel), |draft| {
         draft.apply_certain_decider(|s| {
@@ -140,6 +139,27 @@ fn a_cancel_in_flight_is_sent_again() {
         });
     });
     daemon.accept_from(cancel, from);
+
+    let result = running.result();
+    assert_eq!(result.ended, Ended::Interrupted, "{}", result.stderr);
+    assert!(!result.stderr.contains(MAY_STILL_RUN), "{}", result.stderr);
+    assert_eq!(daemon.rest(), []);
+}
+
+#[test]
+fn a_cancel_whose_stop_the_reopened_session_shows_is_not_sent_again() {
+    let (mut daemon, running) = begin();
+    daemon.take_up_prompt();
+    daemon.say("half an answer");
+    running.interrupt();
+    daemon.next_request();
+    daemon.drop_connection();
+    daemon.commit(None, |draft| {
+        draft.apply_certain_decider(|s| {
+            s.interrupt_assistant_turn(miso_core::types::InterruptCause::UserStop)
+        });
+    });
+    daemon.come_back();
 
     let result = running.result();
     assert_eq!(result.ended, Ended::Interrupted, "{}", result.stderr);

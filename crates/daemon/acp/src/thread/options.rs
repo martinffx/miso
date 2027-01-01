@@ -47,16 +47,19 @@ impl Owner {
     }
 
     /// `session/set_config_option`: sends `action`, and answers `responder` with the reply to it.
+    /// The request it was sent as, if it was sent.
     pub(super) fn change(
         &mut self,
         action: Action,
         responder: Responder<SetSessionConfigOptionResponse>,
-    ) {
+    ) -> Option<RequestId> {
         let id = RequestId::new_v4();
         if self.send(id, action) {
             self.changes.insert(id, responder);
+            Some(id)
         } else {
             let _ = responder.respond_with_error(internal("lost the connection to the daemon"));
+            None
         }
     }
 

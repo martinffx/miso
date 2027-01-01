@@ -9,16 +9,18 @@ use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{ClientCapabilities, StopReason};
 
-use super::harness::{Daemon, Prompted, Script, Stored, WAIT, eventually, take_up};
+use super::harness::{
+    Daemon, Prompted, Script, Seen, Stored, WAIT, chunk_text, eventually, take_up,
+};
 use super::open::{Open, start_reply};
 use miso_client::{Catalogs, ClientCall, ClientMessage, OpenStart, Snapshot, Update};
 use miso_core::config::{ConfigState, ModelId};
 use miso_core::prompt::ModeCatalogEntry;
 use miso_core::protocol::{Action, Outcome, Reply, RequestId};
 use miso_core::types::event::{Rejection, SessionDraft};
-use miso_core::types::{LiveChange, Session, TurnId, UserMessage};
+use miso_core::types::{InterruptCause, LiveChange, Session, TurnId, UserMessage};
 
-fn catalogs(modes: &[&str]) -> Catalogs {
+pub(super) fn catalogs(modes: &[&str]) -> Catalogs {
     Catalogs {
         modes: modes
             .iter()
@@ -29,12 +31,12 @@ fn catalogs(modes: &[&str]) -> Catalogs {
 }
 
 /// The config of the Daemon: new Sessions open in `code`.
-fn config() -> ConfigState {
+pub(super) fn config() -> ConfigState {
     ConfigState::for_test(BTreeMap::new(), Path::new("/miso.toml"))
 }
 
 /// The live state of a root that is in `mode`.
-fn in_mode(mode: &str) -> Vec<LiveChange> {
+pub(super) fn in_mode(mode: &str) -> Vec<LiveChange> {
     let config = config();
     vec![
         LiveChange::Config(Arc::new(config)),
@@ -42,26 +44,26 @@ fn in_mode(mode: &str) -> Vec<LiveChange> {
     ]
 }
 
-fn default_model() -> ModelId {
+pub(super) fn default_model() -> ModelId {
     config().effective_model()
 }
 
-fn other_model() -> ModelId {
+pub(super) fn other_model() -> ModelId {
     "openai/gpt-other".parse().unwrap()
 }
 
-fn changed(session: &Session, steps: impl FnOnce(&mut SessionDraft)) -> Session {
+pub(super) fn changed(session: &Session, steps: impl FnOnce(&mut SessionDraft)) -> Session {
     let mut draft = SessionDraft::new(session.clone());
     steps(&mut draft);
     draft.into_parts().0
 }
 
-fn on_model(session: &Session, model: ModelId) -> Session {
+pub(super) fn on_model(session: &Session, model: ModelId) -> Session {
     changed(session, |draft| draft.set_model(model))
 }
 
 /// `session` with a turn, which ran in `mode`.
-fn with_a_turn_in(session: &Session, mode: &str) -> Session {
+pub(super) fn with_a_turn_in(session: &Session, mode: &str) -> Session {
     changed(session, |draft| {
         take_up(draft, "hi");
         draft.apply_certain_decider(|s| s.record_mode(mode));
@@ -69,12 +71,12 @@ fn with_a_turn_in(session: &Session, mode: &str) -> Session {
 }
 
 /// A thread on a Daemon whose new Sessions open in `code` on the default model.
-async fn thread(modes: &[&str]) -> Open {
+pub(super) async fn thread(modes: &[&str]) -> Open {
     thread_of(on_model(&Session::default(), default_model()), modes).await
 }
 
 /// A thread that is on `session`, in `code`, from the start.
-async fn thread_of(session: Session, modes: &[&str]) -> Open {
+pub(super) async fn thread_of(session: Session, modes: &[&str]) -> Open {
     let daemon =
         Daemon::serving(miso_session::test_origin(), catalogs(modes)).showing(in_mode("code"));
     daemon.seat_next(session);
@@ -82,7 +84,7 @@ async fn thread_of(session: Session, modes: &[&str]) -> Open {
 }
 
 /// The thread follows its root as `session` in `mode`.
-fn now(open: &mut Open, session: Session, mode: &str) {
+pub(super) fn now(open: &mut Open, session: Session, mode: &str) {
     open.conn.update(Update::Lagged);
     open.conn.serve_attach(Snapshot {
         live: in_mode(mode),
@@ -91,7 +93,7 @@ fn now(open: &mut Open, session: Session, mode: &str) {
 }
 
 /// The Daemon restarts, and loads the Session as `stored`, in `mode`.
-fn restart(open: &mut Open, stored: Session, mode: &str) {
+pub(super) fn restart(open: &mut Open, stored: Session, mode: &str) {
     open._daemon.store(vec![Stored {
         session: stored,
         children: Vec::new(),
@@ -101,12 +103,12 @@ fn restart(open: &mut Open, stored: Session, mode: &str) {
     open.conn = open._daemon.seated();
 }
 
-fn set_mode(mode: &str) -> Action {
+pub(super) fn set_mode(mode: &str) -> Action {
     Action::SetMode(mode.into())
 }
 
 /// The first call after the restart is the next prompt: nothing was restored.
-fn nothing_is_restored(open: &mut Open) {
+pub(super) fn nothing_is_restored(open: &mut Open) {
     let _next = open.editor.prompt(&open.id, "again");
     assert_eq!(open.conn.next_prompt().1, "again");
 }
@@ -187,6 +189,18 @@ async fn continued_work_keeps_the_mode_it_was_given() {
     nothing_is_restored(&mut open);
 }
 
+/// Waits until the thread is back on its new connection: what arrives there reaches the editor.
+pub(super) async fn followed_again(open: &mut Open) {
+    open.conn.tell("back");
+    loop {
+        if let Seen::Update(update) = open.editor.next().await
+            && chunk_text(&update.update) == Some("back")
+        {
+            break;
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_mode_that_no_longer_exists_is_not_asked_for() {
     let mut open = thread(&["code"]).await;
@@ -194,12 +208,13 @@ async fn a_mode_that_no_longer_exists_is_not_asked_for() {
     now(&mut open, session.clone(), "plan");
 
     restart(&mut open, session, "code");
+    followed_again(&mut open).await;
 
     nothing_is_restored(&mut open);
 }
 
 /// A thread of a Session with a turn whose Daemon has gone and turns it away.
-async fn waiting() -> (Open, Session) {
+pub(super) async fn waiting() -> (Open, Session) {
     let mut open = thread(&["code"]).await;
     let session = with_a_turn_in(open.conn.session(), "code");
     now(&mut open, session.clone(), "code");
@@ -213,7 +228,7 @@ async fn waiting() -> (Open, Session) {
     (open, session)
 }
 
-fn back(open: &mut Open) {
+pub(super) fn back(open: &mut Open) {
     open._daemon.away(false);
     open.conn = open._daemon.seated();
 }
@@ -311,7 +326,7 @@ async fn a_thread_keeps_waiting_through_attempts_the_daemon_drops() {
 
 // ---- the restore requests
 
-fn accepted() -> Reply {
+pub(super) fn accepted() -> Reply {
     Reply::Accepted {
         seqs: 1..=1,
         outcome: None,
@@ -319,7 +334,7 @@ fn accepted() -> Reply {
 }
 
 /// The next call of `calls`, which must be a request, as its id and Action.
-fn next_of(calls: &mpsc::Receiver<ClientMessage>) -> (RequestId, Action) {
+pub(super) fn next_of(calls: &mpsc::Receiver<ClientMessage>) -> (RequestId, Action) {
     let message = tokio::task::block_in_place(|| calls.recv_timeout(Duration::from_secs(5)))
         .expect("the Client sends a call");
     let ClientCall::Request(request) = message.call else {
@@ -328,17 +343,17 @@ fn next_of(calls: &mpsc::Receiver<ClientMessage>) -> (RequestId, Action) {
     (message.id, request.action)
 }
 
-fn nothing_is_sent(calls: &mpsc::Receiver<ClientMessage>) {
+pub(super) fn nothing_is_sent(calls: &mpsc::Receiver<ClientMessage>) {
     let sent = tokio::task::block_in_place(|| calls.recv_timeout(Duration::from_millis(200)));
     assert!(sent.is_err(), "{sent:?}");
 }
 
-fn submits(action: &Action, said: &str) -> bool {
+pub(super) fn submits(action: &Action, said: &str) -> bool {
     matches!(action, Action::SubmitComposer { text, .. } if text == said)
 }
 
 /// An idle thread with a turn, in Plan Mode, and its Session.
-async fn planning() -> (Open, Session) {
+pub(super) async fn planning() -> (Open, Session) {
     let mut open = thread(&["code", "plan"]).await;
     let planned = with_a_turn_in(open.conn.session(), "plan");
     now(&mut open, planned.clone(), "plan");
@@ -358,19 +373,6 @@ async fn a_held_prompt_waits_for_the_mode_to_be_restored() {
     open.conn.reply(request, accepted());
 
     assert!(submits(&next_of(&calls).1, "go on"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_restore_lets_the_held_prompt_go() {
-    let (mut open, planned) = planning().await;
-    restart(&mut open, planned, "code");
-    let (request, _) = open.conn.next_request();
-    let _prompted = open.editor.prompt(&open.id, "go on");
-
-    let reason = Rejection::UnknownMode("plan".into());
-    open.conn.reply(request, Reply::Rejected { reason });
-
-    assert_eq!(open.conn.next_prompt().1, "go on");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -432,17 +434,17 @@ async fn a_second_drop_while_the_model_is_restored_restores_both_again() {
 // ---- a Cancel that was not answered
 
 /// A thread on a Session whose reply is streaming, which the user stopped; the Daemon got the
-/// Cancel and has not answered it. The Session, and the turn the Cancel named.
-async fn stopping() -> (Open, Session, TurnId) {
+/// Cancel and has not answered it. The Session, and the Cancel: its id and the turn it named.
+async fn stopping() -> (Open, Session, (RequestId, TurnId)) {
     let idle = on_model(&Session::default(), default_model());
     let working = changed(&with_a_turn_in(&idle, "code"), start_reply);
     let mut open = thread_of(working.clone(), &["code"]).await;
     open.editor.cancel(&open.id);
-    let (_, named) = open.conn.next_cancel();
-    (open, working, named)
+    let cancel = open.conn.next_cancel();
+    (open, working, cancel)
 }
 
-fn queued(session: &Session, text: &str) -> Session {
+pub(super) fn queued(session: &Session, text: &str) -> Session {
     changed(session, |draft| {
         draft
             .apply_decider(|s| s.create_pending_user_turn(UserMessage::new(text)))
@@ -450,9 +452,17 @@ fn queued(session: &Session, text: &str) -> Session {
     })
 }
 
+/// `session` with its open reply ended by the user's stop.
+fn stopped(session: &Session) -> Session {
+    changed(session, |draft| {
+        draft.apply_certain_decider(|s| s.interrupt_assistant_turn(InterruptCause::UserStop));
+    })
+}
+
+/// Under the id it had, so that a Daemon that already acted on it does not act again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unanswered_cancel_is_sent_again_ahead_of_the_held_input() {
-    let (mut open, working, named) = stopping().await;
+    let (mut open, working, cancel) = stopping().await;
     open._daemon.store(vec![Stored {
         session: working,
         children: Vec::new(),
@@ -464,36 +474,75 @@ async fn an_unanswered_cancel_is_sent_again_ahead_of_the_held_input() {
 
     back(&mut open);
 
-    assert_eq!(open.conn.next_cancel().1, named);
+    assert_eq!(open.conn.next_cancel(), cancel);
     assert_eq!(open.conn.next_prompt().1, "meanwhile");
 }
 
-/// The restarted Daemon continued the work in a turn the Cancel did not know.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unanswered_cancel_names_the_turn_the_work_went_on_in() {
-    let (mut open, working, named) = stopping().await;
-    let went_on = queued(&working, "from the terminal");
+async fn an_unanswered_cancel_keeps_the_turn_it_named_while_the_session_has_it() {
+    let (mut open, working, cancel) = stopping().await;
+
+    restart(&mut open, queued(&working, "from the terminal"), "code");
+
+    assert_eq!(open.conn.next_cancel(), cancel);
+}
+
+/// A reply that was not written is gone after a restart, and the work goes on in another turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unanswered_cancel_of_a_turn_that_is_gone_names_the_latest() {
+    let (mut open, _, (request, named)) = stopping().await;
+    let idle = on_model(
+        &Session::empty_root(open.conn.session().id()),
+        default_model(),
+    );
+    let went_on = queued(&with_a_turn_in(&idle, "code"), "from the terminal");
     let latest = went_on.turns().last().unwrap().id();
-    assert_ne!(latest, named);
 
     restart(&mut open, went_on, "code");
 
-    assert_eq!(open.conn.next_cancel().1, latest);
+    assert_ne!(latest, named);
+    assert_eq!(open.conn.next_cancel(), (request, latest));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unanswered_cancel_does_not_stop_a_prompt_sent_after_it() {
-    let (mut open, working, named) = stopping().await;
+    let (mut open, working, cancel) = stopping().await;
     let _later = open.editor.prompt(&open.id, "later");
     assert_eq!(open.conn.next_prompt().1, "later");
 
     restart(&mut open, queued(&working, "later"), "code");
 
-    // The turn it named has moved, so the Daemon refuses it, and it is not sent once more.
-    let (request, turn) = open.conn.next_cancel();
-    assert_eq!(turn, named);
+    // Should the Daemon refuse it, it is not sent once more for the later prompt.
+    assert_eq!(open.conn.next_cancel(), cancel);
     let reason = Rejection::TurnMoved;
-    open.conn.reply(request, Reply::Rejected { reason });
+    open.conn.reply(cancel.0, Reply::Rejected { reason });
     let _next = open.editor.prompt(&open.id, "next");
     assert_eq!(open.conn.next_prompt().1, "next");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_whose_stop_the_session_shows_is_not_sent_again() {
+    let (mut open, working, _) = stopping().await;
+
+    restart(&mut open, stopped(&working), "code");
+    followed_again(&mut open).await;
+
+    nothing_is_restored(&mut open);
+}
+
+/// The Cancel named the last turn the thread had seen, which an earlier stop had ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_from_before_the_cancel_does_not_keep_it_from_being_sent_again() {
+    let idle = on_model(&Session::default(), default_model());
+    let working = changed(&with_a_turn_in(&idle, "code"), start_reply);
+    let before = stopped(&working);
+    let mut open = thread_of(before.clone(), &["code"]).await;
+    let _prompted = open.editor.prompt(&open.id, "go");
+    open.conn.next_prompt();
+    open.editor.cancel(&open.id);
+    let cancel = open.conn.next_cancel();
+
+    restart(&mut open, queued(&before, "go"), "code");
+
+    assert_eq!(open.conn.next_cancel(), cancel);
 }

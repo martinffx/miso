@@ -45,3 +45,10 @@ Decisions made while the plan was carried out without the user. They override `p
 - **Why:** A submitted prompt's text is still in the draft until it is accepted, so it would come back unsent and could be sent twice. The design names only questions, approvals and plan reviews. A refusal does not say the daemon's version. The printed command must work from any folder.
 - **Also touched:** `realm.rs`, `realm/crash.rs`, `crates/ui/app/Cargo.toml`, `src/app/remote/tests.rs`, for wiring.
 - **Source:** `feat/autoupdate-clients`, batch 2
+
+## T4 second review: prompts typed in a Mode that cannot be restored, and a Stop sent twice
+
+- **Answer:** When the Mode or Model a thread showed cannot be restored, the prompts held while the daemon was away end with an error that says they were not sent. Other held input stays, and later prompts are sent. A Cancel is resent under the id it already had, in `miso acp` and `miso -p`, so the daemon acts on it once. If the turn it named no longer exists and no prompt followed, it names the latest turn.
+- **Why:** The daemon ends its own cut-off work when its Mode is gone, because another Mode may offer tools it was not to have (`resume.rs`). Under a new id, a Cancel that had already been applied could stop the prompt typed after it.
+- **Changes to the ACP contract:** "Held input is handled in order" now has this exception (`docs/specs/2026-12-16-miso-acp/design.md`).
+- **Source:** `feat/autoupdate-clients`, batch 1 second review; Resolver

@@ -188,7 +188,8 @@ impl Client {
         open: &OpenParams,
         plan_reviews: bool,
     ) -> Result<Seated, ConnectError> {
-        let ServerResult::Opened(opened) = client.call(ClientCall::Open(open.clone()))? else {
+        let result = client.call_open(open.clone())?;
+        let ServerResult::Opened(opened) = result else {
             return Err(ConnectError::Open(
                 "the daemon answered open with something else".into(),
             ));

@@ -11,10 +11,14 @@ use agent_client_protocol::v1::schema::{SessionId, SessionUpdate, StopReason};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-use crate::tests::harness::{Asked, Conn, Daemon, Editor, Prompted, Seen, WAIT, chunk_text};
+use crate::tests::harness::{
+    Asked, Conn, Daemon, Editor, Prompted, Seen, Stored, WAIT, chunk_text,
+};
 use crate::threads::Threads;
 use miso_agent::{LoopFeed, Scenario};
-use miso_client::{ClientCall, ClientMessage, Replicas, Update};
+use miso_client::{
+    ClientCall, ClientMessage, Replicas, ServerMessage, ServerResult, Snapshot, Update,
+};
 use miso_core::protocol::{Action, Reply, RequestId};
 use miso_core::types::{ResultDeliveryState, Session, Turn, TurnStatus, UserTurnStatus};
 
@@ -44,7 +48,7 @@ impl From<Result<StopReason, Error>> for Ended {
 }
 
 pub(super) struct Run {
-    _daemon: Daemon,
+    daemon: Daemon,
     _threads: Threads,
     editor: Editor,
     session: SessionId,
@@ -77,7 +81,7 @@ impl Run {
         let calls = conn.calls();
         let reference = Replicas::new(feed.snapshot());
         Self {
-            _daemon: daemon,
+            daemon,
             _threads: threads,
             editor,
             session,
@@ -96,6 +100,61 @@ impl Run {
     /// The root as the Daemon has sent it so far.
     pub(super) fn root(&self) -> &Session {
         self.reference.root()
+    }
+
+    /// Steps the loop until the root satisfies `reached`, and the thread hears none of it, nor any
+    /// reply: its connection is about to drop.
+    pub(super) async fn unheard_until(&mut self, reached: impl Fn(&Session) -> bool) {
+        let deadline = tokio::time::Instant::now() + 2 * WAIT;
+        while !reached(self.root()) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the root never was as expected: {:#?}",
+                self.root().turns()
+            );
+            if let Some((id, update)) = self.feed.next_within(STEP).await {
+                self.reference.apply(id, update).unwrap();
+            }
+        }
+        self.replies.clear();
+    }
+
+    /// The connection drops, and the thread connects again to the same loop, whose Snapshot it is
+    /// sent. What it asked before it had that reaches the loop after.
+    pub(super) async fn reconnect(&mut self) {
+        self.daemon.store(vec![Stored {
+            session: self.root().clone(),
+            children: Vec::new(),
+        }]);
+        self.conn.hang_up();
+        self.conn = self.daemon.seated();
+        // The scripted Daemon numbers its Snapshot from nothing, so the thread is sent another.
+        self.conn.update(Update::Lagged);
+        let mut asked = Vec::new();
+        let attach = loop {
+            let call = self.conn.next_call();
+            if matches!(call.call, ClientCall::Attach(_)) {
+                break call.id;
+            }
+            asked.push(call);
+        };
+        let snapshot = Snapshot {
+            seq: self.reference.seq(),
+            session: self.root().clone(),
+            live: Vec::new(),
+            context_breakdown: None,
+            children: Vec::new(),
+            mcp: None,
+            project_servers: None,
+            sandbox: None,
+            provider_pause: None,
+        };
+        let result = ServerResult::Snapshot(Box::new(snapshot));
+        self.conn.send(&ServerMessage::ok(attach, result));
+        self.calls = self.conn.calls();
+        for call in asked {
+            self.forward(call);
+        }
     }
 
     /// Lets a held or stalled call go on.
@@ -195,7 +254,7 @@ impl Run {
 
     /// Takes the next update of the loop to the thread, then lets the editor be sent what the thread
     /// makes of it.
-    async fn step(&mut self) {
+    pub(super) async fn step(&mut self) {
         self.exchange();
         let Some((id, update)) = self.feed.next_within(STEP).await else {
             self.hear().await;

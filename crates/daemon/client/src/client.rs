@@ -29,9 +29,9 @@ use uuid::Uuid;
 
 use self::hello::{Standing, Target};
 use crate::protocol::{
-    ClientCall, ClientMessage, Fault, Incoming, MAX_LINE_BYTES, OpenParams, Opened, RpcError,
-    ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams,
-    Snapshot,
+    ClientCall, ClientMessage, Fault, Incoming, MAX_LINE_BYTES, OpenParams, OpenStart, Opened,
+    RpcError, ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams,
+    ShutdownParams, Snapshot,
 };
 use miso_core::fs_private::runtime_dir;
 use semver::Version;
@@ -126,6 +126,9 @@ pub enum ConnectError {
     /// The Daemon answered `sessions` with `method not found`: it predates the call.
     #[error("run /restart in miso to update the daemon")]
     SessionsUnsupported,
+    /// The Daemon could not read an `open` of an empty Session: it predates that start.
+    #[error("run /restart in miso to update the daemon")]
+    EmptyUnsupported,
     /// The Daemon is older than the oldest this build supports. `miso` in a terminal offers to
     /// restart it.
     #[error("the daemon is too old for this miso; run miso in a terminal to restart it")]
@@ -361,16 +364,23 @@ impl Client {
         }
     }
 
+    /// As `call` with an `open`, telling apart a Daemon that cannot read the start of one.
+    fn call_open(&mut self, open: OpenParams) -> Result<ServerResult, ConnectError> {
+        let empty = matches!(open.start, OpenStart::Empty { .. });
+        self.ask(ClientCall::Open(open))?
+            .map_err(|error| match error {
+                RpcError::InvalidParams(_) if empty => ConnectError::EmptyUnsupported,
+                other => refusal(other),
+            })
+    }
+
     /// Sends a setup call and waits for its answer. A refusal is `NotFound` for a missing Session
     /// and `Open` otherwise.
     ///
     /// Drops unrelated messages while waiting. If already attached, reattach and take the fresh
     /// Snapshot before reading updates again.
     pub fn call(&mut self, call: ClientCall) -> Result<ServerResult, ConnectError> {
-        self.ask(call)?.map_err(|error| match error {
-            RpcError::Server(ServerError::NotFound { message }) => ConnectError::NotFound(message),
-            other => ConnectError::Open(other.to_string()),
-        })
+        self.ask(call)?.map_err(refusal)
     }
 
     /// Asks a greeted Daemon to shut down and waits until it closes the connection, which it does
@@ -428,6 +438,14 @@ impl Client {
                 Ok(_) => {}
             }
         }
+    }
+}
+
+/// A setup call the Daemon refused.
+fn refusal(error: RpcError) -> ConnectError {
+    match error {
+        RpcError::Server(ServerError::NotFound { message }) => ConnectError::NotFound(message),
+        other => ConnectError::Open(other.to_string()),
     }
 }
 

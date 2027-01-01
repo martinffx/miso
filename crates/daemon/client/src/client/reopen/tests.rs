@@ -235,3 +235,19 @@ fn a_cancelled_wait_retries_no_more() {
         Err(mpsc::RecvTimeoutError::Disconnected)
     );
 }
+
+/// It does not know the start that reopens an empty Session, and refuses it as unreadable.
+#[test]
+fn a_daemon_that_predates_the_empty_start_is_told_apart() {
+    let daemon = daemon(vec![Serve::RefuseOpen(RpcError::InvalidParams(
+        "no such start".into(),
+    ))]);
+    let empty = OpenParams {
+        start: OpenStart::Empty { id: Uuid::new_v4() },
+        ..open()
+    };
+
+    let error = Client::open_session(&daemon.target, &empty).err().unwrap();
+
+    assert!(matches!(error, ConnectError::EmptyUnsupported), "{error:?}");
+}

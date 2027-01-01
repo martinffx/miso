@@ -52,7 +52,7 @@ impl<E: Write> Run<E> {
         self.submission = Submission::Accepted(self.follow.replicas().seq());
         self.changed()?;
         if self.interrupted && !self.is_taken_over() && self.cancelling() {
-            self.cancel()?;
+            self.resend_cancel()?;
         }
         Ok(())
     }

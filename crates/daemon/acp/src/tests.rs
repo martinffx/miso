@@ -24,3 +24,4 @@ mod streaming;
 mod subagents;
 mod trust;
 mod unfinished;
+mod unrestored;

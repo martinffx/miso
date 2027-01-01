@@ -606,7 +606,8 @@ What works in the editor:
   the daemon finishes the turn.
 - If the daemon is lost, `miso acp` reconnects for up to 60 seconds, starting the daemon if
   needed, and the thread carries on in the same Session and Mode. What you send meanwhile
-  waits, and Stop drops a waiting prompt. A running prompt stays open and ends when the
+  waits, and Stop drops a waiting prompt. If the Mode or the model cannot be set back, a
+  waiting prompt is not sent and fails saying so; check the thread and send it again. A running prompt stays open and ends when the
   continued turn settles. If the restarted daemon will not continue the work, the prompt
   ends: as cancelled if you had stopped it, else with the reason. A thread with no prompt yet
   also keeps its model. Its Yolo Mode and Auto Approval go back to their defaults.

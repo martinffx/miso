@@ -435,3 +435,54 @@ fn a_thread_with_no_turns_survives_a_daemon_restart_under_its_id() {
         .collect();
     assert_eq!(said, "forty-two", "{updates:?}");
 }
+
+#[test]
+fn an_idle_thread_with_turns_is_back_in_plan_mode_after_a_daemon_restart() {
+    let home = Home::new();
+    let command = on_claude(&home, "forty-two");
+    let daemon = home.spawn(on_claude(&home, "forty-two"));
+    drop(home.client());
+    let _launched = Launched(&home);
+    let mut editor = Acp::spawn(command);
+    editor.start();
+    let (_, created) = editor.ask(
+        2,
+        "session/new",
+        json!({ "cwd": home.workspace, "mcpServers": [] }),
+    );
+    let session = created["result"]["sessionId"].clone();
+    assert!(session.is_string(), "{created}");
+    let (_, answer) = editor.ask(
+        3,
+        "session/set_config_option",
+        json!({ "sessionId": session, "configId": "mode", "value": "plan" }),
+    );
+    assert!(answer["error"].is_null(), "{answer}");
+    let (_, answer) = editor.ask(
+        4,
+        "session/prompt",
+        json!({ "sessionId": session, "prompt": [{ "type": "text", "text": "hello" }] }),
+    );
+    assert_eq!(
+        answer["result"]["stopReason"],
+        json!("end_turn"),
+        "{answer}"
+    );
+
+    drop(daemon);
+    let _restarted = home.spawn(on_claude(&home, "forty-two"));
+    let mut client = home.client();
+    let id = super::harness::session_id(&session);
+    eventually("the thread reopens its Session", || {
+        client
+            .open(&home, json!({ "Resume": { "id": session } }))
+            .ok()
+    });
+    // A reloaded idle root opens in the configured Mode, so only the thread can have set it.
+    eventually("the Mode is restored", || {
+        client.attach(id)["live"]
+            .as_array()
+            .is_some_and(|live| live.contains(&json!({ "Mode": "plan" })))
+            .then_some(())
+    });
+}

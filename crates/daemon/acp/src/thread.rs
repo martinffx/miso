@@ -19,7 +19,7 @@
 //! Snapshot (`recover`), which is compared with what the editor was sent. A lost Daemon is
 //! waited for, and the same Session resumed, while what the editor asks is held. A running prompt
 //! stays open and ends with the turn the new Daemon continues, unless the Snapshot has no item of
-//! it or the loaded root will not answer it, and this Client sends nothing again. A thread that
+//! it or the loaded root will not answer it, and this Client sends no prompt again. A thread that
 //! cannot recover ends, keeps the reason and answers later calls with it.
 //!
 //! The editor's changes of an option go to the Daemon as the requests they are, and are answered
@@ -460,14 +460,14 @@ impl Owner {
                 id: Some(id),
                 error,
             }) => {
-                self.recovery_refused(id, &error.to_string())?;
+                self.recovery_refused(id, &error)?;
                 self.refused(id, error.to_string());
             }
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");
                 if let Some(id) = fault.id {
-                    self.recovery_refused(id, &fault.to_string())?;
+                    self.recovery_refused(id, &fault.error)?;
                     self.refused(id, fault.to_string());
                 }
             }
@@ -478,7 +478,7 @@ impl Owner {
             }
         }
         if let Some((id, refusal)) = answered {
-            self.restored(id, refusal)?;
+            self.answered_while_away(id, refusal)?;
         }
         // A refused Cancel waits for the lines that moved its turn, which may come after the refusal.
         let again = RequestId::new_v4();
@@ -519,11 +519,15 @@ impl Owner {
         self.answer()
     }
 
-    /// `session/cancel`: stops the root's work, as the TUI's Stop does. It names the latest turn
+    /// `session/cancel`: stops the root's work, as the TUI's Stop does, and a switch of provider
+    /// that would refuse the next prompt. It names the latest turn
     /// this thread knows, so a prompt sent just before it, whose turn is not here yet, is stopped
     /// too: the Daemon applies requests in the order they were sent.
     fn cancel(&mut self) {
-        if !self.follow.prompts().is_open() && !running(self.follow.replicas().root()) {
+        if !self.follow.prompts().is_open()
+            && !running(self.follow.replicas().root())
+            && !self.switching()
+        {
             tracing::info!(session = %self.id, "cancel with nothing running");
             return;
         }

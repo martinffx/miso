@@ -182,7 +182,7 @@ impl Daemon {
 
     /// It predates the start that reopens an empty Session.
     pub(crate) fn older(&self) {
-        self.refuse_empty(RpcError::InvalidParams("unknown variant `Empty`".into()));
+        self.refuse_empty(RpcError::InvalidParams("no such start".into()));
     }
 
     /// It refuses to reopen an empty Session with `error`.

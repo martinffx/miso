@@ -106,10 +106,8 @@ async fn an_older_daemon_that_closes_a_session_without_turns_ends_the_thread() {
         refused.call,
         ClientCall::Open(ref params) if matches!(params.start, OpenStart::Empty { .. })
     ));
-    open.conn.refuse(
-        refused.id,
-        RpcError::InvalidParams("unknown variant `Empty`".into()),
-    );
+    open.conn
+        .refuse(refused.id, RpcError::InvalidParams("no such start".into()));
 
     let failure = open.failure_of(&open.id).await;
     assert!(failure.contains("start a new thread"), "{failure}");
