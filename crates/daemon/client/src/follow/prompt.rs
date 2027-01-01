@@ -157,7 +157,7 @@ pub struct PromptCalls {
     cancels: HashMap<RequestId, Cancel>,
     /// A Cancel the Daemon refused because its turn had moved, to be sent again.
     retry: Option<Cancel>,
-    /// The Assistant Turns a Cancel interrupted.
+    /// The Interrupted Assistant Turns that the user's stop ended, or that were the last when it came.
     cancelled: HashSet<TurnId>,
     /// The Delegated Results that went back to Pending without being delivered.
     undelivered: HashSet<TurnId>,
