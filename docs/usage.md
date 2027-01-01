@@ -321,7 +321,11 @@ first exits or crashes.
 
 - `miso` starts a new Session.
 - `miso --continue` (`-c`) reopens the most recently updated Session whose Workspace Root is the current one.
+- `miso --resume` (`-r`) without an id lists the Sessions started from this directory, most recent first. Enter resumes the highlighted one and Esc leaves. It needs a terminal, and `-p` needs an id.
 - `miso --resume <session-id>` (`-r`) reopens one exact full UUID of this project, from any of its worktrees; the Session runs in its own stored Workspace Root. A Session is tied to its Workspace Root; if that directory was removed, recreating it (for example with `git worktree add`) lets the Session resume.
+- `miso sessions` prints the same list with full UUIDs, for `--resume <session-id>`. `--all` lists every Project's Sessions, with the directory each was started from.
+
+Neither list starts the daemon, so looking does not continue cut-off work.
 
 Quitting prints the command that reopens the Session. From
 [the fullscreen transcript](#the-fullscreen-transcript), which by itself leaves nothing

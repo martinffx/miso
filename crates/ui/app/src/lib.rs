@@ -11,10 +11,12 @@ use miso_ui_store::AgentStore;
 use ratatui::text::Line;
 
 mod realm;
+mod session_picker;
 
 pub use miso_ui_components::exit_summary;
 pub use miso_ui_views::{LoadWarning, PickStores, StartupSelectionMetadata, picker_model_name};
 pub use realm::{CrashReports, clear_if_herdr, flush_log_with, restore_terminal_modes};
+pub use session_picker::{Row as SessionPickerRow, pick as pick_session};
 
 /// What a run of the UI is given besides the Agent Store.
 pub struct Options {

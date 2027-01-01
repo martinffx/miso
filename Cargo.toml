@@ -26,8 +26,12 @@ unreachable_pub = "warn"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
+chrono = { version = "0.4", features = ["serde"] }
+libc = "0.2"
 ratatui = { version = "0.30", features = ["scrolling-regions", "unstable-rendered-line-info"] }
 tokio = { version = "1.44", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+unicode-segmentation = "1.14"
+unicode-width = "0.2"
 
 # Shared
 rpassword = "7.3"
@@ -50,11 +54,11 @@ miso-ui = { path = "crates/ui/app" }
 miso-ui-store = { path = "crates/ui/store" }
 
 [dev-dependencies]
-chrono = { version = "0.4", features = ["serde"] }
 libc = "0.2"
 serde_json = { version = "1.0", features = ["raw_value"] }
 tempfile = "3.14"
 toml = "1.2"
+vt100 = "0.18.1"
 miso-client = { path = "crates/daemon/client", features = ["test-support"] }
 miso-core = { path = "crates/core", features = ["test-support"] }
 miso-session = { path = "crates/agent/session", features = ["test-support"] }

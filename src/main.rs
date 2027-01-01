@@ -58,6 +58,9 @@ enum Launch {
         start: StartupSessionMode,
         options: LaunchOptions,
     },
+    /// `miso --resume` with no Session id: the Session Picker opens before Miso is a Client, and
+    /// what it returns resumes as `--resume <id>` does.
+    Pick(LaunchOptions),
     /// One prompt answered without the TUI.
     Print(PrintOptions),
     /// The Daemon, holding its instance lock.
@@ -76,6 +79,10 @@ enum AuthCommand {
 /// A command, sorted before any startup work.
 enum Plan {
     Auth(AuthCommand),
+    /// `miso sessions`, which reads the Session Store and needs no loaded config.
+    Sessions {
+        all: bool,
+    },
     Launch(Launch),
 }
 
@@ -85,6 +92,7 @@ fn command_defers_config_errors(command: &miso::cli::Command) -> bool {
         miso::cli::Command::AuthOpenAi
             | miso::cli::Command::AuthOpenRouter
             | miso::cli::Command::AuthLogout(_)
+            | miso::cli::Command::Sessions { .. }
     )
 }
 
@@ -227,10 +235,13 @@ fn run() -> std::io::Result<()> {
             start: StartupSessionMode::Continue,
             options: *options,
         }),
-        miso::cli::Command::Resume { id, options } => Plan::Launch(Launch::Client {
-            start: StartupSessionMode::Resume(*id),
-            options: *options,
-        }),
+        miso::cli::Command::Resume { target, options } => match target {
+            miso::cli::ResumeTarget::Id(id) => Plan::Launch(Launch::Client {
+                start: StartupSessionMode::Resume(*id),
+                options: *options,
+            }),
+            miso::cli::ResumeTarget::Pick => Plan::Launch(Launch::Pick(*options)),
+        },
         miso::cli::Command::Print(options) => Plan::Launch(Launch::Print(options.clone())),
         miso::cli::Command::Daemon => Plan::Launch(Launch::Daemon(
             miso_daemon::acquire_lock().inspect_err(|e| {
@@ -239,6 +250,7 @@ fn run() -> std::io::Result<()> {
             })?,
         )),
         miso::cli::Command::Acp => Plan::Launch(Launch::Acp),
+        miso::cli::Command::Sessions { all } => Plan::Sessions { all: *all },
         miso::cli::Command::AuthOpenAi => Plan::Auth(AuthCommand::OpenAi),
         miso::cli::Command::AuthOpenRouter => Plan::Auth(AuthCommand::OpenRouter),
         miso::cli::Command::AuthLogout(provider) => {
@@ -277,6 +289,7 @@ fn run() -> std::io::Result<()> {
     }
     let launch = match plan {
         Plan::Auth(auth) => return run_auth(auth, build_id()),
+        Plan::Sessions { all } => return miso::sessions::run(all),
         Plan::Launch(launch) => launch,
     };
 
@@ -300,6 +313,23 @@ fn run() -> std::io::Result<()> {
         // so nothing below (auth, provider, Agent) is needed.
         Launch::Client { start, options } => {
             return run_client(&config, &model_names, start, options, version);
+        }
+        // `miso --resume` with no id: the picker reads the Session Store and runs before the
+        // Daemon is started, so browsing opens nothing. Leaving it opens nothing either.
+        Launch::Pick(options) => {
+            let id = match pick_session(&config, &launch_directory()?)? {
+                Some(id) => id,
+                None => return Ok(()),
+            };
+            // What the picker chose resumes exactly as `--resume <id>` does, with the same
+            // LaunchOptions.
+            return run_client(
+                &config,
+                &model_names,
+                StartupSessionMode::Resume(id),
+                options,
+                version,
+            );
         }
         // Nothing but ACP reaches stdout: the handshake needs no credential, and the Daemon is
         // started only when a thread opens or the editor lists Sessions.
@@ -364,6 +394,92 @@ fn run_auth(command: AuthCommand, version: semver::Version) -> std::io::Result<(
     }
     miso::cli::restart_daemon_for_new_credentials(version)?;
     Ok(())
+}
+
+/// Runs the Session Picker for `miso --resume` with no Session id, with the Theme from `config`,
+/// and returns the Session it chose, or `None` when the user left without choosing one.
+///
+/// The signal handlers are held for exactly as long as the picker does, and installed before it
+/// takes the terminal, so a signal gives the terminal back instead of ending the process with it
+/// still raw. Once the picker is gone its handlers are gone with it, so the UI installs its own
+/// on a clean slate and its second-signal hard exit works as it does without a picker.
+fn pick_session(
+    config: &miso_core::config::Config,
+    dir: &std::path::Path,
+) -> std::io::Result<Option<uuid::Uuid>> {
+    let signals = PickerSignals::hold();
+    let chosen = miso::sessions::pick(
+        dir,
+        miso_core::config::ThemeName::parse(&config.theme),
+        signals.quit(),
+    );
+    drop(signals);
+    chosen.inspect_err(|e| {
+        if e.kind() != std::io::ErrorKind::InvalidInput && e.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::error!(error = %e, "the session picker failed");
+        }
+    })
+}
+
+/// Set by [`PickerSignals`]'s handler: the picker reads it and leaves without choosing.
+static PICKER_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The signals that end the Session Picker: Ctrl-C from another process, and the hang-up and
+/// terminate a closing terminal or a supervisor sends.
+const PICKER_SIGNALS: [libc::c_int; 3] = [libc::SIGINT, libc::SIGHUP, libc::SIGTERM];
+
+/// The signal handlers held while the picker owns the terminal. Dropping them puts back the
+/// handlers that were there before, so nothing they installed outlives the picker.
+struct PickerSignals {
+    previous: Vec<(libc::c_int, libc::sigaction)>,
+}
+
+impl PickerSignals {
+    /// Takes SIGINT, SIGHUP and SIGTERM, turning each into the quit flag the picker reads.
+    fn hold() -> Self {
+        use std::sync::atomic::Ordering;
+
+        PICKER_QUIT.store(false, Ordering::SeqCst);
+        // SAFETY: all zeroes is a sigaction with no handler, no flags and an empty mask; the
+        // flag records what was installed before, for the drop to put back.
+        let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+        action.sa_sigaction = picker_quit as extern "C" fn(libc::c_int) as *const () as usize;
+        // Other calls in progress are retried; `poll` still returns `EINTR`, so the picker's
+        // wait ends at once and reads the flag.
+        action.sa_flags = libc::SA_RESTART;
+        let previous = PICKER_SIGNALS
+            .iter()
+            .map(|signal| {
+                // SAFETY: both point to a sigaction, and the handler only sets an atomic flag,
+                // which is safe to do at any point.
+                let mut old = action;
+                unsafe { libc::sigaction(*signal, &action, &mut old) };
+                (*signal, old)
+            })
+            .collect();
+        Self { previous }
+    }
+
+    /// The flag a signal sets, which the picker checks as it waits.
+    fn quit(&self) -> &'static std::sync::atomic::AtomicBool {
+        &PICKER_QUIT
+    }
+}
+
+impl Drop for PickerSignals {
+    fn drop(&mut self) {
+        for (signal, old) in &self.previous {
+            // SAFETY: `old` is what `sigaction` gave for this signal.
+            unsafe { libc::sigaction(*signal, old, std::ptr::null_mut()) };
+        }
+    }
+}
+
+/// Sets the picker's quit flag from a signal. A signal handler may only touch async-signal-safe
+/// state, and a store to a lock-free atomic is one.
+extern "C" fn picker_quit(_: libc::c_int) {
+    PICKER_QUIT.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// The canonical directory `miso` was launched from.
@@ -501,6 +617,35 @@ mod tests {
     }
 
     #[test]
+    fn sessions_command_defers_config_errors_and_deferral_survives_a_bad_toml() {
+        let startup = resolve_startup_config(
+            &miso::cli::Command::Sessions { all: false },
+            Err(miso_core::config::ConfigError::Validation(
+                "bad config".to_string(),
+            )),
+        )
+        .unwrap();
+        assert_eq!(startup.config(), &Config::default());
+        assert_eq!(startup.deferred_error(), Some("bad config"));
+
+        let tempdir = tempfile::tempdir().unwrap();
+        let config_path = tempdir.path().join("miso.toml");
+        std::fs::write(&config_path, "mode = \"review\"\n").unwrap();
+        let startup = load_startup_config(
+            &miso::cli::Command::Sessions { all: true },
+            &config_path,
+            &miso_core::config::ModelNames::default(),
+        )
+        .unwrap();
+        assert!(
+            startup
+                .deferred_error()
+                .unwrap()
+                .contains("unsupported mode 'review'")
+        );
+    }
+
+    #[test]
     fn run_command_config_failures_remain_fatal() {
         let err = resolve_startup_config(
             &miso::cli::Command::Run(LaunchOptions::default()),
@@ -530,7 +675,25 @@ mod tests {
     fn resume_command_config_failures_remain_fatal() {
         let err = resolve_startup_config(
             &miso::cli::Command::Resume {
-                id: uuid::Uuid::new_v4(),
+                target: miso::cli::ResumeTarget::Id(uuid::Uuid::new_v4()),
+                options: LaunchOptions::default(),
+            },
+            Err(miso_core::config::ConfigError::Validation(
+                "bad config".to_string(),
+            )),
+        )
+        .unwrap_err();
+
+        assert_eq!(err.to_string(), "bad config");
+    }
+
+    /// `miso -r` with no id fails on a broken config as `--resume <uuid>` does, before any picker
+    /// could open.
+    #[test]
+    fn resume_pick_command_config_failures_remain_fatal() {
+        let err = resolve_startup_config(
+            &miso::cli::Command::Resume {
+                target: miso::cli::ResumeTarget::Pick,
                 options: LaunchOptions::default(),
             },
             Err(miso_core::config::ConfigError::Validation(

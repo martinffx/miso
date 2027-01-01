@@ -345,6 +345,10 @@ _Avoid_: Page.
 The Modal that lets the user choose the live UI Theme. The choice is also saved as the Saved Default, unless an env var locks the theme or no config is loaded, which makes it session-only.
 _Avoid_: Persistent settings screen, Agent control.
 
+**Session Picker**:
+The screen that lets the user choose which Session `miso --resume` opens, run before Miso is a Client and outside the Screen: it takes the whole terminal and shows no Session Projection. It lists the root Sessions launched from the current Launch Directory, newest first, each by its title and how long ago it was last written, with the first one selected. Enter opens the selected Session, and Esc or Ctrl-C leaves without opening one. A title too long for the terminal is cut short while its recency stays whole.
+_Avoid_: Session menu, resume dialog, project picker.
+
 ## Operational Rules
 
 - Once the Agent has disconnected nothing can answer a submission, so `/quit` exits locally. While it is connected, `/quit` exits the UI as soon as the Agent acknowledges it; the Agent's work goes on.

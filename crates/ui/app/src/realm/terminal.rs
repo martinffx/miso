@@ -76,8 +76,9 @@ impl Tty {
     };
 }
 
-/// The terminal Miso reads: stdin, or `/dev/tty` when stdin is something else.
-pub(super) fn process_tty() -> io::Result<File> {
+/// The terminal Miso reads: stdin, or `/dev/tty` when stdin is something else. It is the
+/// descriptor crossterm's own input reads, so a wait on it sees the same bytes.
+pub(crate) fn process_tty() -> io::Result<File> {
     let stdin = io::stdin();
     if stdin.is_terminal() {
         stdin.as_fd().try_clone_to_owned().map(File::from)
@@ -184,6 +185,47 @@ impl RealmTerminal {
 
     fn keyboard_enhancement_supported() -> bool {
         supports_keyboard_enhancement().unwrap_or(false)
+    }
+
+    /// Draws the whole screen, which is all a standalone screen draws. The size is read again, so
+    /// a resize draws the whole new screen.
+    fn draw_screen<F>(&mut self, render: F) -> io::Result<()>
+    where
+        F: FnOnce(&mut Frame<'_>),
+    {
+        // The screen is another program's.
+        if self.suspended() {
+            return Ok(());
+        }
+        self.fit_screen()?;
+        self.terminal.draw(render)?;
+        Ok(())
+    }
+}
+
+/// The terminal a standalone screen holds for its run, such as the Session Picker's. It takes the
+/// same modes the UI takes (the alternate screen, raw mode and the rest), so the shell gets its
+/// terminal back from [`StandaloneTerminal::restore`], on drop, from the panic hook, and through
+/// [`restore_terminal_modes`] for a process that leaves without unwinding.
+pub(crate) struct StandaloneTerminal(RealmTerminal);
+
+impl StandaloneTerminal {
+    pub(crate) fn new() -> io::Result<Self> {
+        Ok(Self(RealmTerminal::new()?))
+    }
+
+    /// Draws the whole screen, which is what a standalone screen has.
+    pub(crate) fn draw<F>(&mut self, render: F) -> io::Result<()>
+    where
+        F: FnOnce(&mut Frame<'_>),
+    {
+        self.0.draw_screen(render)
+    }
+
+    /// Gives the terminal back to the shell. Only the modes still held are given back, so a
+    /// second call writes nothing.
+    pub(crate) fn restore(&mut self) -> io::Result<()> {
+        MisoTerminal::restore(&mut self.0)
     }
 }
 
