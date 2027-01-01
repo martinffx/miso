@@ -173,13 +173,15 @@ impl Remote {
         if self.recovery != Recovery::Following {
             return;
         }
-        // One whose turns are on the way takes it too.
-        if let Some(pages) = self.loading.get_mut(&id)
-            && let Ok(update) = SessionUpdate::try_from(update.clone())
-            && let Err(error) = pages.apply(&update)
-        {
-            tracing::warn!(%error, %id, "a child's update did not fold; attaching again");
-            self.attach();
+        // One whose turns are on the way takes it there alone: a copy still held may have missed
+        // a gap, and stays as it was until the load replaces it.
+        if let Some(pages) = self.loading.get_mut(&id) {
+            if let Ok(update) = SessionUpdate::try_from(update)
+                && let Err(error) = pages.apply(&update)
+            {
+                tracing::warn!(%error, %id, "a child's update did not fold; attaching again");
+                self.attach();
+            }
             return;
         }
         let Some(&Cursor::Following(seq)) = self.children.get(&id) else {
