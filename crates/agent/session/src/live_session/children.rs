@@ -97,7 +97,8 @@ impl LiveSession {
 }
 
 /// Recovers each unsettled child of the root `draft`, leaving its Assignment open unless it cannot
-/// be continued, lists every child in the draft's live state, imports each settled result and
+/// be continued, lists each child it replayed in the draft's live state (a settled one whose
+/// result the root holds is not replayed, and so not listed), imports each settled result and
 /// settles each Delegated Message still sending. A root that may answer an imported result selects
 /// it for its next call. Returns, per child recovered here, the events for that child's own log,
 /// which the caller writes before the draft's import events.
@@ -105,7 +106,7 @@ pub(super) fn recover_children_in(
     store: &SessionStore,
     draft: &mut SessionDraft,
 ) -> Result<Vec<(Uuid, Vec<SessionEvent>)>, LiveSessionError> {
-    let mut records = store.children(draft.session().id())?;
+    let mut records = store.children_to_recover(draft.session())?;
     let mut recoveries = Vec::new();
     for record in &mut records {
         if record

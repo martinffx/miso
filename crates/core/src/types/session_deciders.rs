@@ -195,6 +195,11 @@ impl Session {
         Decided::new(true, events)
     }
 
+    /// Whether this Session holds the Delegated Result of one Assignment of Subagent `child`.
+    pub fn holds_result(&self, child: Uuid, assignment: u32) -> bool {
+        self.imported_outcome(child, assignment).is_some()
+    }
+
     /// The outcome of the Delegated Result this Session holds for one Assignment of Subagent
     /// `child`.
     pub(super) fn imported_outcome(&self, child: Uuid, assignment: u32) -> Option<&RunOutcome> {

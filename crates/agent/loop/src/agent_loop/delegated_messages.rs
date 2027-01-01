@@ -138,7 +138,7 @@ impl Sending {
                 Err(error) => return live.record_rejection(error),
             },
         };
-        let Some(child) = listed_child(live, child_id) else {
+        let Some(recipient) = live.session().recipient(child_id) else {
             return live.record_rejection(Rejection::UnknownSession);
         };
         // A retry after a restart that lost the index: the record, not the Subagent, answers it.
@@ -156,7 +156,7 @@ impl Sending {
         // Put aside before anything is committed, so the record is written as it comes.
         let parked = live.suspend_request();
         if !live.change(|draft| {
-            draft.apply_certain_decider(|s| s.record_delegated_message(request_id, &child, content))
+            draft.apply_certain_decider(|s| s.record_message_to(request_id, recipient, content))
         }) {
             live.resume_request(parked);
             return live.record_rejection(Rejection::UnknownSession);
@@ -238,11 +238,6 @@ fn settling(id: RequestId, parked: SuspendedRequest) -> Parked {
     })
 }
 
-/// The Subagent the Session lists under `id`, as the root last saw it.
-pub(super) fn listed_child(live: &LiveSession, id: Uuid) -> Option<Session> {
-    live.session().live().child(id).cloned()
-}
-
 /// Records the stop the user sent a running Subagent under `id`, delivered: the Subagent answers
 /// the Client itself, so this never waits. A retry records nothing twice.
 // review-decision: the stop is recorded Delivered when the coordinator queues it to the
@@ -265,5 +260,8 @@ pub(super) fn record_stop(live: &mut LiveSession, id: RequestId, child: &Session
 
 /// The Subagent a Cancel names the active work of, if the root's copy of it says so.
 pub(super) fn stopped_child(live: &LiveSession, id: Uuid, turn_id: Uuid) -> Option<Session> {
-    listed_child(live, id).filter(|child| names_active_work(child, turn_id))
+    let child = live.session().live().child(id);
+    child
+        .filter(|child| names_active_work(child, turn_id))
+        .cloned()
 }

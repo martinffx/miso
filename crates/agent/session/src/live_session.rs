@@ -207,7 +207,7 @@ impl LiveSession {
             StartupSessionMode::Resume(session_id) => store.read(session_id)?,
         };
         ensure_root(&record.session)?;
-        let children = store.children(record.id())?;
+        let children = store.children_to_recover(&record.session)?;
         let continues = record
             .session
             .would_continue(children.iter().map(|child| &child.session));
