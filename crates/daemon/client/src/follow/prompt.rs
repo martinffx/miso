@@ -22,24 +22,26 @@
 //!   open until its continuation finishes, which cannot happen before the announcement.
 //!
 //! How it ended is read from the last Assistant Turn once the Session has settled, because steering
-//! also leaves Interrupted turns. An Interrupted last turn is `cancelled` when a request that is
-//! none of our prompts (a Cancel, by us or another Client) interrupted it, unless that request
-//! also decided or answered a call that waited: that is steering, in one commit with the
-//! interrupt. A stream that fails or ends after it was taken up interrupts the turn with no
-//! request behind it, and reports its error, if any, in a later commit: that is a failure, and
-//! the error ends the prompts it stopped when it arrives (`errored`); with none, its reason is
-//! waited for until `quiet`. The same holds for a User Turn or Delegated Result that falls back
-//! from Submitting to the queue: it no longer holds the prompt, nor any prompt whose own turn is
-//! Ready, for the loop gave up starting it.
+//! also leaves Interrupted turns: the turn's recorded cause tells a stop from steering. An
+//! Interrupted last turn is `cancelled` when the user's stop is its cause (a Cancel by any Client,
+//! leaving Plan Mode, a Dismiss), or when the user stopped the Session while it was still the last
+//! one, as before a steered reply begins. That stop is noted when its line arrives, because leaving
+//! Plan Mode lifts it at once. A stream that fails or ends after
+//! it was taken up interrupts the turn with no request behind it, and reports its error, if any, in
+//! a later commit: that is a failure, and the error ends the prompts it stopped when it arrives
+//! (`errored`); with none, its reason is waited for until `quiet`. The same holds for a User Turn
+//! or Delegated Result that falls back from Submitting to the queue: it no longer holds the prompt,
+//! nor any prompt whose own turn is Ready, for the loop gave up starting it.
 //!
 //! A fresh Snapshot (after a lag or a lost Daemon) shows turns whose lines were not seen: a prompt
 //! that has claimed no item is matched to the new user item with its text. After a lag the same loop
 //! runs, so a turn that went back in it fell back as above. A root that was loaded again
 //! (`RootLoop::LoadedAgain`) has recovered: what was sent and not answered is queued to be sent
 //! again and an open reply stays open, so neither is a failure. A live error in the Snapshot says
-//! the new loop has already failed to send, and then what went back counts as above. A prompt also
-//! ends there when the new loop will not answer it (`loaded`): the root is held (the user's stop,
-//! too many cut-offs, or no Mode to go on in) or that error left it queued.
+//! the new loop has already failed to send, and a held root (the user's stop, too many cut-offs,
+//! or no Mode to go on in) will not send: then what went back counts as above. A prompt also ends
+//! there when the new loop will not answer it (`loaded`), for that hold, or because that error left
+//! it queued or left a result it waits for unsent.
 //!
 //! An accepted Cancel's answer waits for the lines it committed, which the Daemon may write after
 //! its reply.
@@ -49,8 +51,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use self::read::{
-    decided_between, delivery, interrupted_between, last_assistant_after, last_assistant_id,
-    latest_turn, settled, taken_up, took_up_between, user_turn, wording,
+    delivery, last_assistant, last_assistant_after, last_assistant_id, latest_turn, settled,
+    stopped_between, taken_up, took_up_between, user_turn, wording,
 };
 
 use super::UserKey;
@@ -70,7 +72,8 @@ pub const REASON_GRACE: Duration = Duration::from_millis(300);
 const CALL_FAILED: &str = "the model call failed before it started";
 const ENDED_EARLY: &str = "the model's response ended early";
 const NOT_PREPARED: &str = "the message could not be prepared";
-const NOT_CONTINUED: &str = "the work a restart cut off was ended";
+const NOT_CONTINUED: &str =
+    "the Mode it ran in is not available, so the work a restart cut off was ended";
 
 /// How a prompt ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,7 +157,7 @@ pub struct PromptCalls {
     cancels: HashMap<RequestId, Cancel>,
     /// A Cancel the Daemon refused because its turn had moved, to be sent again.
     retry: Option<Cancel>,
-    /// The Assistant Turns a Cancel interrupted.
+    /// The Interrupted Assistant Turns that the user's stop ended, or that were the last when it came.
     cancelled: HashSet<TurnId>,
     /// The Delegated Results that went back to Pending without being delivered.
     undelivered: HashSet<TurnId>,
@@ -262,7 +265,9 @@ impl PromptCalls {
             }
         }
         // A call can have failed and put its turns back while its lines were missed.
-        let gave_up = root_loop == RootLoop::Same || after.live().error().is_some();
+        let gave_up = root_loop == RootLoop::Same
+            || after.live().error().is_some()
+            || after.continuation().holds();
         self.stops(&[], true, gave_up, before, after);
         if root_loop == RootLoop::LoadedAgain {
             self.loaded(after);
@@ -308,6 +313,8 @@ impl PromptCalls {
                 continue;
             };
             let answer = match user_turn(root, first).map(UserTurn::status) {
+                // A result it waits for went back, and nothing sends it.
+                Some(UserTurnStatus::Done) if prompt.fell.is_some() => ended.clone(),
                 Some(UserTurnStatus::Done) if !continuation.holds() => continue,
                 Some(UserTurnStatus::Done) => match last_assistant_after(root, first) {
                     Some((_, TurnStatus::Interrupted)) => ended.clone(),
@@ -383,12 +390,13 @@ impl PromptCalls {
             line.request_id
                 .is_some_and(|id| !self.requests.contains(&id))
         });
-        // A decision or an answer that settled the last call of a turn ends it as steering, in one
-        // commit with the interrupt: that is not a Cancel, which cancels what waits.
-        if cancel
-            && !decided_between(before, after)
-            && let Some(turn) = interrupted_between(before, after)
+        // The stop may come after steering ended the turn, and be lifted again right after.
+        if after.continuation() == Continuation::Stopped
+            && let Some((turn, TurnStatus::Interrupted)) = last_assistant(after)
         {
+            self.cancelled.insert(turn);
+        }
+        if let Some(turn) = stopped_between(before, after) {
             self.cancelled.insert(turn);
             // It stops the prompts that were taken up, and not those still queued behind.
             for prompt in &mut self.open {
@@ -739,6 +747,8 @@ impl PromptCalls {
             return Verdict::Open;
         }
         match last_assistant_after(root, first) {
+            // A Cancel if the user's stop interrupted it, or came while it was still the last
+            // Assistant Turn (see `stops`).
             Some((id, TurnStatus::Interrupted)) => {
                 self.stopped(self.cancelled.contains(&id), ENDED_EARLY)
             }

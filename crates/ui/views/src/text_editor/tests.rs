@@ -216,3 +216,22 @@ fn a_bound_newline_inserts_a_line_break() {
     typed(&mut editor, "b");
     assert_eq!(editor.text(), "a\nb");
 }
+
+#[test]
+fn a_tab_after_sound_marks_reaches_the_next_stop() {
+    let mut editor = editor();
+    // Two cells as drawn, so two spaces reach the stop at four.
+    editor.paste("ｶﾞ");
+    press(&mut editor, Key::Tab, KeyModifiers::NONE);
+    typed(&mut editor, "x");
+    assert_eq!(editor.text(), "ｶﾞ  x");
+}
+
+#[test]
+fn a_tab_after_a_hard_tab_reaches_the_next_stop() {
+    let mut editor = editor();
+    // A restored draft keeps its hard tab, which is drawn to the stop at four.
+    editor.set_text("\ta", 2);
+    press(&mut editor, Key::Tab, KeyModifiers::NONE);
+    assert_eq!(editor.text(), "\ta   ");
+}

@@ -1,4 +1,5 @@
 use super::*;
+use miso_core::spawn_lock::spawn_lock;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 #[cfg(target_os = "linux")]
@@ -313,6 +314,30 @@ async fn the_shell_starts_from_a_minimal_environment() {
         .filter(|name| !["HOME", "SHELL", "TERM", "PATH"].contains(name))
         .collect();
     assert_eq!(others, Vec::<&str>::new());
+}
+
+#[tokio::test]
+async fn a_login_shell_start_waits_for_another_spawn_to_finish() {
+    let home = Home::new(r#"run "$@""#);
+    // The first run of a script can outlast the short wait below on macOS.
+    home.read(AMPLE).await.unwrap();
+    std::thread::scope(|scope| {
+        let other_spawn = spawn_lock();
+        let (read, done) = std::sync::mpsc::channel();
+        let home = &home;
+        scope.spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            read.send(runtime.block_on(home.read(AMPLE)).is_ok())
+                .unwrap();
+        });
+
+        assert!(done.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(other_spawn);
+        assert_eq!(done.recv_timeout(AMPLE), Ok(true));
+    });
 }
 
 /// Characters that every quoting rule of the shells treats specially.

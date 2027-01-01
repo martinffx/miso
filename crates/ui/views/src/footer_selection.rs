@@ -8,7 +8,7 @@ use miso_ui_components::transcript::selection::Copied;
 use miso_ui_store::screen::{Base, PromptKind, current};
 use miso_ui_store::ui::{CopyId, PickerKind, UiAction, footer_selected, last_copy, picker_open};
 use miso_ui_store::{AgentStore, Shared, UiStore};
-use ratatui::buffer::Buffer;
+use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::{Position, Rect};
 use ratatui::style::Modifier;
 use tuirealm::command::{Cmd, CmdResult};
@@ -17,7 +17,6 @@ use tuirealm::event::{Event, Key, MouseButton, MouseEventKind, NoUserEvent};
 use tuirealm::props::{AttrValue, Attribute, QueryResult};
 use tuirealm::ratatui::Frame;
 use tuirealm::state::State;
-use unicode_width::UnicodeWidthStr;
 use uuid::Uuid;
 
 struct Range {
@@ -43,8 +42,8 @@ impl Range {
             };
             let mut x = frame.area.x;
             while x < to {
-                let symbol = frame[(x, y)].symbol();
-                let width = u16::try_from(symbol.width()).unwrap_or(1).max(1);
+                let cell = &frame[(x, y)];
+                let (symbol, width) = (cell.symbol(), cell.cell_width().max(1));
                 let next = x.saturating_add(width);
                 if next > from {
                     visit(x, y, symbol);
@@ -361,5 +360,17 @@ mod tests {
             };
             assert_eq!(marked.text(&frame), "世");
         }
+    }
+
+    #[test]
+    fn kana_with_sound_marks_are_copied_without_added_spaces() {
+        // `Buffer::with_lines` would size the row without the marks and cut it.
+        let mut frame = Buffer::empty(Rect::new(0, 0, 20, 1));
+        frame.set_string(0, 0, "> ｶﾞｷﾞﾊﾟ z", ratatui::style::Style::default());
+        let marked = Range {
+            anchor: Position::new(0, 0),
+            end: Position::new(frame.area.right(), 0),
+        };
+        assert_eq!(marked.text(&frame), "> ｶﾞｷﾞﾊﾟ z");
     }
 }

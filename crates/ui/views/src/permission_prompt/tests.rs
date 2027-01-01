@@ -988,3 +988,13 @@ fn a_character_hidden_in_a_call_is_shown_in_its_tab_body_and_rule() {
         );
     }
 }
+
+#[test]
+fn a_tab_label_with_sound_marks_is_cut_between_kana_to_fit_its_cells() {
+    let long = "ｶﾞ".repeat(20);
+    let calls = [shell_call("pwd", &[]), shell_call(&long, &[])];
+    let screen = draw(&mut waiting(&calls).prompt, 80, 30);
+    // A marked kana takes two cells, so the second reads as a blank here.
+    let label = format!("□ {}…", "ｶﾞ ".repeat(11));
+    assert!(shows(&screen, &label), "{screen:#?}");
+}

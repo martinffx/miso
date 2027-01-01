@@ -5,6 +5,7 @@
 //! its own, apart from whatever its startup files print.
 
 use miso_core::project::ClientEnv;
+use miso_core::spawn_lock::spawn_lock;
 use miso_tools::GroupGuard;
 use std::ffi::OsString;
 use std::fs::File;
@@ -183,7 +184,10 @@ fn spawn(mut command: Command) -> io::Result<(Child, GroupGuard)> {
             break;
         }
     }
-    let child = command.spawn()?;
+    let child = {
+        let _alone = spawn_lock();
+        command.spawn()?
+    };
     let leader = child
         .id()
         .ok_or_else(|| io::Error::other("no process id"))?;

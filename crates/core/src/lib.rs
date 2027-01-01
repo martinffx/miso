@@ -33,6 +33,7 @@ pub mod shell;
 pub mod shell_permissions;
 pub mod shell_segments;
 pub mod skills;
+pub mod spawn_lock;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod text;

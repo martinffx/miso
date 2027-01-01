@@ -26,10 +26,10 @@ const NEWER: Build = Build {
     version: "99.0.0+newer",
     min_supported: MIN_SUPPORTED,
 };
-/// A release older than this build's minimum.
+/// The v0.1.0 release, which is older than this build's minimum.
 const TOO_OLD: Build = Build {
-    version: "0.0.9+old",
-    min_supported: "0.0.1",
+    version: "0.1.0+old",
+    min_supported: "0.1.0",
 };
 /// A release whose minimum is above this build.
 const TOO_NEW: Build = Build {
@@ -120,10 +120,9 @@ fn a_daemon_below_this_builds_minimum_is_too_old() {
         .expect("the daemon is too old");
 
     assert!(matches!(error, ConnectError::DaemonTooOld), "{error}");
-    assert!(
-        error
-            .to_string()
-            .starts_with("the daemon is too old for this miso")
+    assert_eq!(
+        error.to_string(),
+        "the daemon is too old for this miso; run miso in a terminal to restart it"
     );
 }
 
@@ -140,6 +139,21 @@ fn this_build_below_the_daemons_minimum_is_too_old() {
         error.to_string(),
         "this miso is too old for the running daemon; update miso"
     );
+}
+
+#[test]
+fn a_v0_1_0_miso_is_too_old_for_a_daemon_of_this_release() {
+    let (_dir, target) = daemon_of(THIS_RELEASE);
+    let target = Target {
+        version: TOO_OLD.version.parse().unwrap(),
+        ..target
+    };
+
+    let error = Client::connect_greeted(&target)
+        .err()
+        .expect("v0.1.0 cannot read this release");
+
+    assert!(matches!(error, ConnectError::ClientTooOld), "{error}");
 }
 
 #[test]
@@ -253,8 +267,11 @@ fn one_connect_launches_at_most_one_daemon_however_often_it_retries() {
     assert!(matches!(error, ConnectError::NotStarted { .. }), "{error}");
 }
 
-/// Shuts down a Daemon of `build`, and gives the calls it was asked.
-fn shut_down(build: Build) -> Vec<ClientCall> {
+/// Runs `stop` against a Daemon of `build`, and gives the calls it was asked.
+fn calls_to(
+    build: Build,
+    stop: impl FnOnce(&Target) -> Result<(), ConnectError>,
+) -> Vec<ClientCall> {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("daemon.sock");
     let listener = UnixListener::bind(&socket).unwrap();
@@ -284,9 +301,15 @@ fn shut_down(build: Build) -> Vec<ClientCall> {
         calls
     });
 
-    crate::client::shutdown_daemon_at(&target_at(socket)).unwrap();
+    stop(&target_at(socket.clone())).unwrap();
+    // Ends the wait of a Daemon that `stop` never connected to.
+    drop(UnixStream::connect(&socket));
 
     daemon.join().unwrap()
+}
+
+fn shut_down(build: Build) -> Vec<ClientCall> {
+    calls_to(build, crate::client::shutdown_daemon_at)
 }
 
 fn assert_greeted_then_shut_down(calls: &[ClientCall]) {
@@ -309,6 +332,61 @@ fn a_daemon_too_old_to_talk_to_can_still_be_shut_down() {
 #[test]
 fn a_daemon_too_new_to_talk_to_can_still_be_shut_down() {
     assert_greeted_then_shut_down(&shut_down(TOO_NEW));
+}
+
+#[test]
+fn a_daemon_too_old_to_talk_to_is_stopped_when_asked() {
+    assert_greeted_then_shut_down(&calls_to(TOO_OLD, Client::stop_if_too_old));
+}
+
+#[test]
+fn a_daemon_this_build_can_talk_to_is_left_running() {
+    let calls = calls_to(THIS_RELEASE, Client::stop_if_too_old);
+
+    assert!(matches!(calls[..], [ClientCall::Hello(_)]), "{calls:?}");
+}
+
+#[test]
+fn stopping_a_too_old_daemon_returns_once_it_has_closed_the_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let closing = Arc::new(AtomicUsize::new(0));
+    let closed = closing.clone();
+    thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut lines = BufReader::new(stream.try_clone().unwrap());
+        for result in [
+            ServerResult::Hello(HelloResult {
+                version: TOO_OLD.version.parse().unwrap(),
+                min_supported: TOO_OLD.min_supported.parse().unwrap(),
+            }),
+            ServerResult::Shutdown,
+        ] {
+            let mut line = String::new();
+            lines.read_line(&mut line).unwrap();
+            let id = ClientMessage::parse(&line).unwrap().id;
+            let answer = ServerMessage::ok(id, result);
+            writeln!(&stream, "{}", serde_json::to_string(&answer).unwrap()).unwrap();
+        }
+        // A Daemon that takes a moment to go after its answer.
+        thread::sleep(Duration::from_millis(200));
+        closed.store(1, Ordering::SeqCst);
+    });
+
+    Client::stop_if_too_old(&target_at(socket)).unwrap();
+
+    assert_eq!(closing.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn stopping_a_too_old_daemon_starts_nothing_when_none_is_listening() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = target_at(dir.path().join("daemon.sock"));
+
+    Client::stop_if_too_old(&target).unwrap();
+
+    assert!(!target.socket.exists());
 }
 
 /// Answers `hello` on `id` with a result this build cannot read.

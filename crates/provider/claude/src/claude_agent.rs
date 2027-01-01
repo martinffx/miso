@@ -16,6 +16,7 @@ use miso_core::credentials::CredentialStatus;
 use miso_core::projection::PromptProjection;
 use miso_core::provider::trait_def::Provider;
 use miso_core::provider::types::{CallPurpose, CallScope, ProviderEvent};
+use miso_core::spawn_lock::SPAWN_LOCK;
 use miso_core::types::{CallSettings, Effort};
 use std::collections::HashMap;
 use std::pin::Pin;
@@ -223,7 +224,7 @@ fn call(
 impl Live {
     /// Starts a process and replays the whole conversation to it.
     async fn start(options: &StartOptions, projection: &PromptProjection) -> Result<Self, Error> {
-        let process = ClaudeProcess::start(options.clone()).await?;
+        let process = ClaudeProcess::start(options.clone(), &SPAWN_LOCK).await?;
         let (text, seen) = replay(projection);
         let sent = Some(process.send_user(&text)?);
         Ok(Self {

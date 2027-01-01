@@ -6,12 +6,11 @@
 
 use crate::Memo;
 use crate::projection::split_and_wrap_lines;
-use crate::text::{SafeText, width as cells};
+use crate::text::{SafeText, ellipsize};
 use crate::theme::UiTheme;
 use miso_core::identity::{Same, same_vec};
 use miso_core::todo::{TodoItem, TodoStatus};
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
@@ -151,28 +150,6 @@ fn header_and_rows(
     )
 }
 
-fn ellipsize(text: &str, width: usize) -> String {
-    if cells(text) <= width {
-        return text.into();
-    }
-    if width == 0 {
-        return String::new();
-    }
-    let mut result = String::new();
-    let mut used = 0;
-    let span = Span::raw(text);
-    for grapheme in span.styled_graphemes(Style::default()) {
-        let next = cells(grapheme.symbol);
-        if used + next > width - 1 {
-            break;
-        }
-        result.push_str(grapheme.symbol);
-        used += next;
-    }
-    result.push('…');
-    result
-}
-
 #[derive(Default)]
 pub struct ChecklistView {
     rows: Memo<RowsKey, Vec<Line<'static>>>,
@@ -207,6 +184,7 @@ impl ChecklistView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::width as cells;
     use miso_core::todo::TodoStatus;
 
     fn todo(content: &str, status: TodoStatus) -> TodoItem {

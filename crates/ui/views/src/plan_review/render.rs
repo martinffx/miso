@@ -7,7 +7,7 @@ use super::{Choice, Drawn, PlanReviewView, RowsKey};
 use crate::prompt::{wrap_to_width, wrapped_lines};
 use miso_core::input_limits::INPUT_LIMIT_ERROR;
 use miso_ui_components::review_rows;
-use miso_ui_components::text::{approval_text, char_escape, moves_what_follows};
+use miso_ui_components::text::{self, approval_text, char_escape, moves_what_follows};
 use miso_ui_components::theme::{UiTheme, colors};
 use miso_ui_store::agent::{ItemState, agent_error};
 use miso_ui_store::ui::{active_theme, cursor_style};
@@ -46,13 +46,13 @@ fn footer(path: &str, editor: &str, width: u16, theme: &UiTheme) -> Vec<Line<'st
     let edit = format!("ctrl+g to edit in {editor}");
     for path in [path.as_str(), name] {
         let row = format!("{edit} · {path} · {CANCEL}");
-        if row.width() <= usize::from(width) {
+        if text::width(&row) <= usize::from(width) {
             return vec![Line::styled(row, theme.secondary)];
         }
     }
     let mut rows = wrapped_lines(name, width, theme.secondary);
     let keys = format!("{edit} · {CANCEL}");
-    if keys.width() > usize::from(width) {
+    if text::width(&keys) > usize::from(width) {
         rows.extend(wrapped_lines(&edit, width, theme.secondary));
         rows.extend(wrapped_lines(CANCEL, width, theme.secondary));
     } else {

@@ -4,6 +4,8 @@
 
 Accepted. Amended 2026-12 to start at 0.1.0 and draft a GitHub Release on
 each push to `main`.
+Amended 2027-01-01: the committed version rises when `MIN_SUPPORTED` does (see
+the amendment below).
 
 ## Context
 
@@ -28,7 +30,8 @@ on crates.io by an unrelated project.
   Publishing the draft by hand creates the `vX.Y.Z` tag.
   There is no release PR and no `CHANGELOG.md`; the release notes are the changelog.
   The workflow stamps the version into `Cargo.toml` and `Cargo.lock` at build time,
-  so the committed version is not bumped per release.
+  so the committed version is not bumped per release. It changes only with
+  `MIN_SUPPORTED` (amended 2027-01-01).
 - **Binaries.** The same workflow builds every target with plain `cargo build`,
   attaches the tarballs (`miso` and the licence files), their SHA-256 checksums and `miso-installer.sh`
   (`scripts/install.sh`) to the draft. Targets: `aarch64`/`x86_64` macOS and
@@ -49,3 +52,17 @@ on crates.io by an unrelated project.
 - Windows is unsupported until shell execution is.
 - During 0.x, check the release notes for breaking changes before each minor upgrade.
 - Still to do: code signing and a Homebrew tap.
+
+## Amendment 2027-01-01: the committed version and `MIN_SUPPORTED`
+
+**Decision.** A change that raises `MIN_SUPPORTED`, the oldest version a build
+talks to (ADR-0015), raises the committed version in `Cargo.toml` and
+`Cargo.lock` to the same number. CI still stamps each release's version.
+`claude-agent` keeps its own.
+
+**Why.** A build whose version is below its own minimum refuses its own Daemon,
+and a build from source has the committed version.
+
+**Consequences.** The release that ships the change must be at least that
+version. During 0.x, mark the commit as breaking or `feat`, so that
+`scripts/release.sh` bumps the minor.

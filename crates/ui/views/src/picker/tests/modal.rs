@@ -577,3 +577,12 @@ fn the_help_modal_lists_the_minimal_shortcuts_only() {
         assert!(!drawn.contains(hidden), "{hidden}:\n{drawn}");
     }
 }
+
+#[test]
+fn a_query_with_sound_marks_leaves_the_close_hint_whole() {
+    let mut fixture = fixture();
+    fixture.asks_for(PickerKind::Themes);
+    fixture.types(&"ｶﾞ".repeat(5));
+    let drawn = fixture.drawn_at(40, 8);
+    assert!(drawn.contains("Esc to close"), "{drawn}");
+}

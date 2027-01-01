@@ -431,6 +431,19 @@ The line above the Composer reads `Continued after a restart` until the answer
 finishes. After five cut-offs it reads
 `Stopped after 5 restarts without progress.`
 
+### After an update
+
+The daemon started by an older Miso keeps running. If it is too old for the new
+one, `miso` asks before it restarts it. Restarting stops the work the daemon is
+doing and keeps finished turns. Work that Miso 0.1.0 was doing does not continue.
+
+To let that work finish first, answer no, then close every older `miso` and any
+editor using it. The daemon exits five minutes after its work ends, and each new
+`miso` you try starts the five minutes again.
+
+`miso -p` and `miso acp` do not ask. They fail and tell you to run `miso` in a
+terminal.
+
 ## One prompt from the shell
 
 Use `miso -p "prompt"` (or `--print`) to ask one question without opening the TUI.
@@ -512,8 +525,7 @@ Session before sending it again.
 ### Running with or without a daemon
 
 `-p` uses a running daemon and its environment for `MISO_MODEL` and API keys.
-If an older daemon refuses piped text, run `/restart` in the TUI and try
-again. If Miso loses the connection, it exits without resending the prompt.
+If Miso loses the connection, it exits without resending the prompt.
 
 Killing `-p` outright leaves the daemon working. With no daemon, Miso uses the
 current shell's environment and runs the Session in the same process. It leaves
@@ -593,8 +605,6 @@ Known limits:
 - `/clear`, `/quit`, `/model`, `/config`, `/plan` and the other terminal-only commands are
   refused with a message. `!command` is sent as ordinary text.
 - Without `close`, each opened thread keeps its daemon connection until the editor exits.
-- An older daemon answers the session list with "method not found": run `/restart` in
-  the terminal to update it.
 - An editor without forms leaves a question from another Client's turn for a Client that
   shows it; until then a prompt sent meanwhile waits behind it, and Stop clears it.
 - Rare gaps during a reconnect can end a prompt early or show it as another Client's.

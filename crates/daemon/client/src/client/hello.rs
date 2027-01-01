@@ -5,8 +5,9 @@
 //! the `+` is for information): a Daemon older than this build's minimum is
 //! `ConnectError::DaemonTooOld`, a build older than the Daemon's minimum is
 //! `ConnectError::ClientTooOld`, and any other different version is `Standing::Other`, which the
-//! caller shows as a notice. Nothing here stops or replaces a Daemon, though `shutdown_daemon`
-//! greets one without judging its versions, so it can stop any. A Daemon that closes the
+//! caller shows as a notice. The one stop here is `stop_if_too_old`, which the caller asks for;
+//! nothing stops or replaces a Daemon on its own. `shutdown_daemon` greets one without judging
+//! its versions, so it can stop any. A Daemon that closes the
 //! connection before it answers is one that was idling out as we connected, so the connect treats
 //! it as not running and starts over.
 //!
@@ -146,6 +147,22 @@ impl Client {
             thread::sleep(super::RETRY_INTERVAL);
         }
         Ok(None)
+    }
+
+    /// Stops the Daemon at `target` if it is too old for this build, and starts nothing. Any
+    /// other is left running: another Client may have replaced the too-old one since the caller
+    /// met it. `Ok` also when none is running.
+    pub fn stop_if_too_old(target: &Target) -> Result<(), ConnectError> {
+        let Some(mut client) = Self::dial(&target.socket)? else {
+            return Ok(());
+        };
+        let Greeting::Answered(daemon) = client.greet(&target.version, HELLO_PATIENCE)? else {
+            return Ok(());
+        };
+        match Standing::of(&daemon, &target.version) {
+            Err(ConnectError::DaemonTooOld) => client.shut_down(),
+            _ => Ok(()),
+        }
     }
 
     /// As `open_session`, over `stream`: `version` is this build's and the caller serves the other

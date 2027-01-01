@@ -5,8 +5,8 @@ use uuid::Uuid;
 use super::tests::{Scene, accepted, completed, failed, finished, push_result};
 use super::*;
 use miso_core::protocol::PreparationFailureReason;
-use miso_core::types::event::Rejection;
-use miso_core::types::{ItemId, LiveChange, RunOutcome};
+use miso_core::types::event::{Rejection, SessionDraft};
+use miso_core::types::{InterruptCause, ItemId, LiveChange, RunOutcome};
 
 fn cancelled(id: RequestId) -> Vec<(RequestId, Answer)> {
     vec![(id, Answer::Cancelled)]
@@ -23,9 +23,14 @@ impl Scene {
         });
     }
 
+    /// The Cancel of `request` interrupts the turn; with none, its stream failed.
     fn interrupt(&mut self, request: Option<RequestId>) {
+        let cause = match request {
+            Some(_) => InterruptCause::UserStop,
+            None => InterruptCause::ProviderFailure,
+        };
         self.commit(request, |draft| {
-            draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
+            draft.apply_certain_decider(|s| s.interrupt_assistant_turn(cause));
         });
     }
 
@@ -74,7 +79,7 @@ impl Scene {
             draft
                 .apply_decider(|s| s.settle_provider_tool(call, denied))
                 .unwrap();
-            draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
+            draft.apply_certain_decider(|s| s.interrupt_assistant_turn(InterruptCause::Steering));
         });
     }
 
@@ -137,6 +142,67 @@ fn a_cancel_waits_for_the_end_of_its_commit() {
     assert!(scene.settle().is_empty(), "the rest of the commit follows");
 
     scene.prompts.committed(&[line(true)], &session, &session);
+    assert_eq!(scene.settle(), cancelled(id));
+}
+
+// ---- a stop after steering
+
+#[test]
+fn a_stop_before_the_steered_reply_begins_is_a_cancel() {
+    // A stop lifts nothing; leaving Plan Mode lifts it in the request's own commit.
+    for lifted in [false, true] {
+        let mut scene = Scene::new();
+        let id = scene.begin();
+        scene.streaming(id);
+        let queued = scene.type_in(None, "also lint");
+        scene.commit(Some(Uuid::new_v4()), |draft| {
+            draft.apply_certain_decider(|s| s.interrupt_assistant_turn(InterruptCause::Steering));
+        });
+        scene.submit(queued);
+        scene.commit(None, |draft| {
+            draft.apply_certain_decider(Session::record_stop);
+        });
+        scene.commit(Some(Uuid::new_v4()), |draft| {
+            draft.apply_certain_decider(Session::restore_unsent_user_turns);
+            if lifted {
+                draft.apply_certain_decider(Session::lift_stop);
+            }
+        });
+
+        assert_eq!(scene.settle(), cancelled(id), "lifted: {lifted}");
+    }
+}
+
+#[test]
+fn a_stop_after_steering_that_a_lag_hid_is_a_cancel() {
+    let mut scene = Scene::new();
+    let id = scene.begin();
+    scene.streaming(id);
+    scene.commit(Some(Uuid::new_v4()), |draft| {
+        draft.apply_certain_decider(|s| s.interrupt_assistant_turn(InterruptCause::Steering));
+    });
+    let mut draft = SessionDraft::new(scene.session.clone());
+    draft.apply_certain_decider(Session::record_stop);
+    let (stopped, _, _) = draft.into_parts();
+
+    scene
+        .prompts
+        .snapshotted(&scene.session, &stopped, 9, RootLoop::Same);
+    scene.session = stopped;
+
+    assert_eq!(scene.settle(), cancelled(id));
+}
+
+/// As `/reload` ends a turn when it leaves Plan Mode.
+#[test]
+fn a_user_stop_with_no_request_behind_it_is_a_cancel() {
+    let mut scene = Scene::new();
+    let id = scene.begin();
+    scene.streaming(id);
+    scene.commit(None, |draft| {
+        draft.apply_certain_decider(|s| s.interrupt_assistant_turn(InterruptCause::UserStop));
+    });
+
     assert_eq!(scene.settle(), cancelled(id));
 }
 

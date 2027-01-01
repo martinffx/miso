@@ -11,11 +11,11 @@ use super::harness::{chunk_text, eventually};
 use super::open::{Open, start_reply};
 use miso_client::{RpcError, ServerError, ServerMessage, ServerResult, Update};
 use miso_core::protocol::{AgentError, Reply};
-use miso_core::types::event::Rejection;
 use miso_core::types::{
     Approver, AssignmentProvenance, DelegatedAssignment, DelegationMetadata, LiveChange,
     RunOutcome, Session, UserMessage, apply_decider,
 };
+use miso_core::types::{InterruptCause, event::Rejection};
 
 /// The text of the user messages the editor was sent.
 fn echoed(updates: &[SessionNotification]) -> Vec<&str> {
@@ -266,7 +266,7 @@ async fn a_prompt_sent_while_one_runs_is_queued_and_both_are_answered() {
     });
     open.conn.feed(queued);
     let interrupted = open.script.commit(None, |draft| {
-        draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
+        draft.apply_certain_decider(|s| s.interrupt_assistant_turn(InterruptCause::Steering));
     });
     open.conn.feed(interrupted);
     open.take_up();

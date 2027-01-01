@@ -228,6 +228,13 @@ fn a_long_path_shortens_to_its_name_and_then_takes_its_own_row() {
 }
 
 #[test]
+fn a_path_with_sound_marks_wraps_before_it_cuts_how_to_leave() {
+    let path = format!("plans/{}.md", "ｶﾞ".repeat(10));
+    let screen = Rig::with(&path, "# Plan").screen(60, 20);
+    assert!(screen[19].ends_with("esc to cancel"), "{screen:#?}");
+}
+
+#[test]
 fn the_plan_and_path_show_hidden_characters_as_escapes_without_doubling_backslashes() {
     let mut rig = Rig::with(
         "/tmp/\x1b]path\u{200b}.md",
