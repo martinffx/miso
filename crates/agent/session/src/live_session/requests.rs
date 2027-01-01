@@ -115,7 +115,8 @@ impl LiveSession {
         let mut draft = self.draft();
         draft.apply_certain_decider(Session::record_stop);
         let (after, events, deltas) = draft.into_parts();
-        let before = std::mem::replace(&mut self.session, after);
+        self.check_writable(&events)?;
+        let before = self.history.replace(after);
         // A log this opens starts from the Session as it was before the held events.
         let held = self
             .open_request

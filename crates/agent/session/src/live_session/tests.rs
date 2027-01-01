@@ -216,6 +216,7 @@ mod attach;
 mod child_recovery;
 mod continue_and_resume;
 mod has_work;
+mod history;
 mod log_commits;
 mod publishing;
 mod record_integrity;

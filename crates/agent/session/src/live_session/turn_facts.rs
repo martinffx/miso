@@ -45,7 +45,7 @@ impl LiveSession {
     /// can tell that a pass made none.
     pub fn read_turns(&self) -> &Session {
         self.turn_facts.reads.fetch_add(1, Ordering::Relaxed);
-        &self.session
+        self.session()
     }
 
     /// Test support: the count of `read_turns`, which outlives moving this into a loop.
@@ -86,7 +86,13 @@ impl LiveSession {
     /// `Session::is_executing`.
     pub fn is_executing(&self) -> bool {
         let answers = &self.turn_facts.answers;
-        let answer = match self.session.live().external_permissions().is_empty() {
+        let answer = match self
+            .history
+            .state()
+            .live()
+            .external_permissions()
+            .is_empty()
+        {
             true => &answers.executing,
             false => &answers.executing_parked,
         };
@@ -95,13 +101,27 @@ impl LiveSession {
 
     /// `Session::wakes_for_external_result`.
     pub fn wakes_for_external_result(&self) -> bool {
-        self.session.delegation().is_none()
-            && !self.session.runtime().is_native()
-            && !self.session.continuation().holds()
+        let state = self.history.state();
+        state.delegation().is_none()
+            && !state.runtime().is_native()
+            && !state.continuation().holds()
             && self.answer(
                 &self.turn_facts.answers.result_wake,
                 Session::awaits_result_wake,
             )
+    }
+
+    /// Works out every answer, so that none is asked of turns that were dropped. Only for a
+    /// Session with no work running: then nothing executes whether or not a permission waits.
+    pub(super) fn answer_turn_facts(&self) {
+        self.has_active_assistant_turn();
+        self.is_in_flight();
+        self.has_assistant_continuation_ready();
+        self.can_start_provider_call();
+        let answers = &self.turn_facts.answers;
+        self.answer(&answers.result_wake, Session::awaits_result_wake);
+        self.answer(&answers.executing, Session::is_executing);
+        let _ = answers.executing_parked.set(false);
     }
 
     fn answer(&self, answer: &OnceLock<bool>, ask: fn(&Session) -> bool) -> bool {

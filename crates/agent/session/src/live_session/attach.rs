@@ -342,7 +342,7 @@ impl LiveSession {
             .and_then(|open| open.before.as_ref())
         {
             Some(before) => before,
-            None => &self.session,
+            None => self.history.state(),
         }
     }
 
@@ -351,7 +351,13 @@ impl LiveSession {
         state.seq = self.written_seq();
         let session = self.written_session();
         if !state.session.same(session) {
-            state.session = session.clone();
+            state.session = match self.loaded() {
+                Some(_) => session.clone(),
+                // The turns the followers start from stay under the state as it is now.
+                None => session
+                    .clone()
+                    .with_page(Vec::new(), Some(&state.session), 0),
+            };
         }
         let path = self.log().map(SessionLog::path);
         if state.path.as_deref() != path {

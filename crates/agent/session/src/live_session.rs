@@ -21,12 +21,15 @@ use uuid::Uuid;
 pub(crate) mod attach;
 pub(crate) mod child_feeds;
 mod children;
+mod history;
 mod requests;
 mod session_model;
 mod turn_facts;
 mod write_failure;
 pub use children::OpenSubagents;
 use children::{recover_children_in, write_child_settlements};
+use history::History;
+pub use history::{HistoryLoad, HistoryRead};
 use requests::{Known, OpenRequest, RequestIndex};
 pub use requests::{SharedReplies, SuspendedRequest};
 pub use session_model::resolve_stored_model;
@@ -68,7 +71,7 @@ enum LogState {
 /// the commit logs the draft's events, takes its in-memory changes and tells followers.
 pub struct LiveSession {
     store: SessionStore,
-    session: Session,
+    history: History,
     /// The Session's log: a stored Session's is opened at start, a new one's by its first
     /// durable commit.
     log: LogState,
@@ -112,7 +115,7 @@ pub struct LiveSession {
 impl std::fmt::Debug for LiveSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LiveSession")
-            .field("session", &self.session)
+            .field("session", self.history.state())
             .finish_non_exhaustive()
     }
 }
@@ -299,7 +302,7 @@ impl LiveSession {
         let feed = attach::Feed::new(flusher.clone(), log.as_ref(), &session);
         Self {
             store,
-            session,
+            history: History::Loaded(session),
             log: log.map_or(LogState::Unopened, LogState::Open),
             flusher,
             write_failure,
@@ -319,13 +322,16 @@ impl LiveSession {
 
     /// The writer's current Session. Followers see its written lines and deltas, and a request's
     /// held commits when the request finishes.
+    ///
+    /// Panics while the history is unloaded: `loaded` asks first, and `excerpt` reads the state
+    /// in either case.
     pub fn session(&self) -> &Session {
-        &self.session
+        self.loaded().expect("the Session's history is loaded")
     }
 
     /// A working copy of the current Session: decide steps on it, then `commit` it.
     pub fn draft(&self) -> SessionDraft {
-        SessionDraft::new(self.session.clone())
+        SessionDraft::new(self.history.state().clone())
     }
 
     /// Commits `draft`: sends its events to the log writer as one batch (the last line ends the
@@ -339,11 +345,12 @@ impl LiveSession {
     /// left with no turns and no Pending Restorations has no log, and a commit made only of
     /// `Rejected` on a root with no log is not written.
     pub fn commit(&mut self, draft: SessionDraft) -> Result<(), LogError> {
-        if !draft.base().same(&self.session) {
+        if !draft.base().same(self.history.state()) {
             return Err(LogError::StaleDraft);
         }
         let (after, events, deltas) = draft.into_parts();
-        let before = std::mem::replace(&mut self.session, after);
+        self.check_writable(&events)?;
+        let before = self.history.replace(after);
         let written = match &mut self.open_request {
             // Held for the request's one batch (see `finish_request`). Its deltas are never
             // logged, so followers get them now, as `stream` sends them.
@@ -406,7 +413,8 @@ impl LiveSession {
     /// was set here.
     #[cfg(any(test, feature = "test-support"))]
     pub fn replace_session_for_test(&mut self, session: &Session) {
-        let before = std::mem::replace(&mut self.session, session.clone());
+        let before = self.history.state().clone();
+        self.history = History::Loaded(session.clone());
         self.moved_from(&before);
     }
 
@@ -415,7 +423,7 @@ impl LiveSession {
     #[cfg(any(test, feature = "test-support"))]
     pub fn publish_for_test(&mut self, session: &Session) {
         let mut next = session.clone();
-        *next.live_mut() = self.session.live().clone();
+        *next.live_mut() = self.history.state().live().clone();
         self.replace_session_for_test(&next);
     }
 
@@ -423,7 +431,7 @@ impl LiveSession {
     /// followers are not told; only a later attach sees the change.
     #[cfg(any(test, feature = "test-support"))]
     pub fn edit_for_test<R>(&mut self, f: impl FnOnce(&mut Session) -> R) -> R {
-        let mut next = self.session.clone();
+        let mut next = self.session().clone();
         let result = f(&mut next);
         self.replace_session_for_test(&next);
         self.edited_for_test = true;
@@ -432,9 +440,9 @@ impl LiveSession {
 
     /// Applies a streaming change and tells followers; nothing is written.
     pub fn stream(&mut self, delta: LiveDelta) -> Result<(), ApplyError> {
-        let next = self.session.stream(&delta)?;
-        self.turn_facts.note(&self.session, &next);
-        self.session = next;
+        let next = self.session().stream(&delta)?;
+        self.turn_facts.note(self.history.state(), &next);
+        self.history.replace(next);
         self.broadcast_update(&miso_core::types::event::DraftUpdate::Delta(delta));
         Ok(())
     }
@@ -461,8 +469,8 @@ impl LiveSession {
 
     /// Brings what is derived from the Session up to date after it was changed from `before`.
     fn moved_from(&mut self, before: &Session) {
-        self.turn_facts.note(before, &self.session);
-        if !before.same(&self.session) {
+        self.turn_facts.note(before, self.history.state());
+        if !before.same(self.history.state()) {
             self.sync_feed();
         }
     }
@@ -502,11 +510,12 @@ impl LiveSession {
         if events.is_empty() {
             return Ok(nothing(self.log()));
         }
-        if self.session.is_root_without_turns() {
+        // No events reach here while the history is unloaded (`check_writable`).
+        if self.history.state().is_root_without_turns() {
             // A root with no turns has no log, as today's record: one that held turns keeps its
             // log only while Pending Restorations remain, and none is created for it.
             let had_log = self.log().is_some();
-            if self.session.pending_restorations().is_empty() {
+            if self.history.state().pending_restorations().is_empty() {
                 self.delete_log()?;
             }
             if self.log().is_none() {
@@ -516,7 +525,11 @@ impl LiveSession {
                 let durable = events
                     .iter()
                     .any(|event| !matches!(event, SessionEvent::Rejected { .. }));
-                if durable && self.announce_unwritten && !had_log && !before.same(&self.session) {
+                if durable
+                    && self.announce_unwritten
+                    && !had_log
+                    && !before.same(self.history.state())
+                {
                     self.restart_followers();
                 }
                 return Ok(nothing(None));
@@ -551,11 +564,12 @@ impl LiveSession {
     }
 
     fn log_path(&self) -> PathBuf {
-        match self.session.kind() {
+        let session = self.history.state();
+        match session.kind() {
             SessionKind::Delegated(metadata) => self
                 .store
-                .child_log_path(metadata.delegating_session_id, self.session.id()),
-            SessionKind::Root { .. } => self.store.log_path(self.session.id()),
+                .child_log_path(metadata.delegating_session_id, session.id()),
+            SessionKind::Root { .. } => self.store.log_path(session.id()),
         }
     }
 
@@ -573,7 +587,7 @@ impl LiveSession {
             let generation = self.log_generation;
             let (log, existing) = SessionLog::open_writer_with_failure(
                 &path,
-                self.session.id(),
+                self.history.state().id(),
                 self.store.origin(),
                 self.write_failure.clone(),
                 generation,
@@ -639,7 +653,9 @@ impl LiveSession {
     pub async fn last_saved(&self) -> Result<(), LogError> {
         match &self.log {
             LogState::Open(_) => self.flush().await,
-            LogState::Unopened if self.session.is_root_without_turns() => Ok(()),
+            LogState::Unopened if self.loaded().is_some_and(Session::is_root_without_turns) => {
+                Ok(())
+            }
             LogState::Unopened | LogState::Broken => Err(LogError::Unsaved),
         }
     }
@@ -660,7 +676,7 @@ impl LiveSession {
         session_id: Uuid,
         turn_ids: &[TurnId],
     ) -> Result<(), LiveSessionError> {
-        if self.session.id() == session_id {
+        if self.history.state().id() == session_id {
             let mut draft = self.draft();
             draft.apply_certain_decider(|s| s.acknowledge_restorations(turn_ids));
             self.commit(draft)?;
@@ -706,54 +722,16 @@ impl Drop for LiveSession {
         let path = log.path().to_path_buf();
         let synced = close_log(log);
         #[cfg(debug_assertions)]
+        // An unloaded history was checked when it was dropped, and nothing was written since.
         if synced
             && !std::thread::panicking()
-            && let Err(failure) = self.check_log_replays_to_published(&path)
+            && let Some(session) = self.loaded()
+            && let Err(failure) = history::check_log_replays_to(session, &path)
         {
             self.fail_replay_check(&failure);
         }
         #[cfg(not(debug_assertions))]
         let _ = synced;
-    }
-}
-
-#[cfg(debug_assertions)]
-impl LiveSession {
-    /// Whether replaying the log at `path` gives the Session the writer holds; what differs if not.
-    fn check_log_replays_to_published(&self, path: &std::path::Path) -> Result<(), String> {
-        match crate::session_store::log::replay_log(path) {
-            Ok(Some(replayed)) => match (replayed.durable_value(), self.session.durable_value()) {
-                (Ok(replayed), Ok(published)) if replayed == published => Ok(()),
-                (Ok(replayed), Ok(published)) => Err(format!(
-                    "the session log does not replay to the published Session\n replayed: {replayed:?}\n published: {published:?}"
-                )),
-                (replayed, published) => Err(format!(
-                    "a Session did not serialise for the replay check: replayed {:?}, published {:?}",
-                    replayed.err(),
-                    published.err()
-                )),
-            },
-            Ok(None) => Ok(()),
-            Err(error) => Err(format!("the session log does not replay: {error}")),
-        }
-    }
-
-    /// Panics. In a test build it ends the run instead, unless the test edited this Session
-    /// without its log: a loop's task is dropped when the runtime shuts down, where the runtime
-    /// swallows its panic and the test would pass.
-    fn fail_replay_check(&self, failure: &str) -> ! {
-        #[cfg(any(test, feature = "test-support"))]
-        if !self.edited_for_test {
-            use std::io::Write;
-            let thread = std::thread::current();
-            let _ = writeln!(
-                std::io::stderr(),
-                "thread '{}': {failure}",
-                thread.name().unwrap_or("unnamed")
-            );
-            std::process::exit(101);
-        }
-        panic!("{failure}");
     }
 }
 

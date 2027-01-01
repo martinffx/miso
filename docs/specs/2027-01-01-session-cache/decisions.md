@@ -151,3 +151,10 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 - **Answer:** `LiveSession` keeps the few answers an idle pass needs from the turns, until the turns or the Session's kind change. Live-only changes still go through a draft, which shares the turns without reading them. The plan asked for a separate resident state.
 - **Why:** An idle pass then reads no turns with no new type. T23 decides what stays when the turns go.
 - **Also covered:** the ACP Main's own loop, which the plan predates.
+
+## T23: what a dropped history keeps, and what a load checks
+
+- **Kept:** the Session's state without turns, the log's last line number and the turns' IDs. A Session that waits on the user also keeps its open Assistant Turn.
+- **A load checks** that the log ends at the same line and replays to the same turn IDs and the same logged state. It never writes. Turn contents are compared only in debug builds, at unload.
+- **The Session Cache is not used here:** with the whole history as one unit there is nothing for it to choose.
+- **`session()` stays for the loop's existing callers** and panics while unloaded. T24 keeps those callers from running then.

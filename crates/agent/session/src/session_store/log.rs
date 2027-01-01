@@ -64,6 +64,11 @@ pub enum LogError {
     Unsaved,
     #[error("a draft was committed after the Session changed since it was made")]
     StaleDraft,
+    /// A write was asked of a Session whose turns are dropped.
+    #[error("the Session's history is not loaded")]
+    Unloaded,
+    #[error("the session log no longer matches the history that was dropped")]
+    Changed,
     #[error("a session log already exists at {}", .0.display())]
     Exists(PathBuf),
 }
@@ -136,7 +141,7 @@ fn parse_contents<L: serde::de::DeserializeOwned + Numbered>(
 /// Folds lines into the Session they describe; `None` for an empty log. The first event, and only
 /// the first, must be `Created`. Each event is checked as it folds; the Session is validated once
 /// at the end.
-pub(super) fn replay(lines: &[LogLine]) -> Result<Option<Session>, LogError> {
+pub(crate) fn replay(lines: &[LogLine]) -> Result<Option<Session>, LogError> {
     let mut session: Option<Session> = None;
     for (index, line) in lines.iter().enumerate() {
         let next = match (&session, &line.event) {
