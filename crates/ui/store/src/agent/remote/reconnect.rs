@@ -6,7 +6,7 @@
 //! A reloaded root opens in the configured Mode, so the store then asks for the Mode it was
 //! showing, and for the Model of a Session with no turns.
 
-use super::{Link, Remote};
+use super::{LastPrompt, Link, Remote};
 use crate::turn::TurnSummary;
 use miso_client::{ClientCall, OpenParams, OpenStart, RequestParams, ShownSettings, Snapshot};
 use miso_core::protocol::Reply;
@@ -39,9 +39,7 @@ impl Remote {
     /// The root to open again, none for one with no turns and no restorations, which has no log.
     pub(in crate::agent) fn reopen_id(&self) -> Option<Uuid> {
         let session = self.session();
-        let no_log = session.id() == self.root
-            && session.is_root_without_turns()
-            && session.pending_restorations().is_empty();
+        let no_log = session.id() == self.root && session.has_no_log();
         (!no_log).then_some(self.root)
     }
 
@@ -63,12 +61,12 @@ impl Remote {
                 reason: Rejection::UnknownSession,
             });
         }
-        if self
-            .asking
-            .take()
-            .is_some_and(|asked| failed.contains(&asked))
-        {
-            self.prompt_in_doubt = true;
+        if let LastPrompt::Asked(asked) = self.last_prompt {
+            self.last_prompt = if failed.contains(&asked) {
+                LastPrompt::InDoubt
+            } else {
+                LastPrompt::Settled
+            };
         }
         let shown = std::mem::take(&mut self.shown).or_of(self.replica.session());
         let start = self
@@ -130,7 +128,7 @@ impl Remote {
     }
 
     pub(in crate::agent) fn prompt_in_doubt(&self) -> bool {
-        self.prompt_in_doubt
+        matches!(self.last_prompt, LastPrompt::InDoubt)
     }
 
     pub(in crate::agent) fn give_up(&mut self) {

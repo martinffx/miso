@@ -92,7 +92,7 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
             .live_mut()
             .set_project_servers(Arc::new(summary.clone()));
     }
-    if matches!(session, StartupSession::New | StartupSession::Empty(_)) {
+    if matches!(session, StartupSession::New) {
         let (auto_approval, error) = initial_auto_approval(&config_state.saved, &*providers);
         if let Some(error) = error {
             initial.emit(LiveChange::Error(Some(error)));

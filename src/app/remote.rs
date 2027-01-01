@@ -104,12 +104,16 @@ pub async fn run(
         .as_ref()
         .and_then(TakeOver::cwd)
         .unwrap_or_else(|| inputs.cwd.clone());
+    // A takeover that ends at the question must not lose where the drafts are.
+    let restore = take_over
+        .as_ref()
+        .map(|take_over| miso_ui::resume_command(&exe, &take_over.path));
     // Connecting is blocking IO, as the Client is: nothing else is running on this runtime yet.
     let (mut app, restored) = ClientApp::connect(
         Target::current(version.clone(), Arc::new(DetachedDaemon(exe.clone()))),
         inputs,
         take_over,
-        ask_to_restart,
+        || ask_to_restart(restore.as_deref()),
     )?;
     app.ui.relaunch = Some(Relaunch {
         ours: version,
@@ -137,17 +141,25 @@ fn open_asking(
 }
 
 /// Asks whether to restart the too-old Daemon. No without a terminal to ask in.
-fn ask_to_restart() -> bool {
+fn ask_to_restart(restore: Option<&str>) -> bool {
     if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
         return false;
     }
-    eprint!(
-        "The running Miso daemon is too old for this miso.\n\
-         Restarting it stops any work it is doing and closes any older miso still open.\n\
-         Restart it? [y/N] "
-    );
+    eprint!("{}", restart_question(restore));
     let mut answer = String::new();
     io::stdin().read_line(&mut answer).is_ok() && says_yes(&answer)
+}
+
+/// `restore` is the command that brings back the drafts of the TUI being taken over.
+fn restart_question(restore: Option<&str>) -> String {
+    let drafts = restore.map_or_else(String::new, |command| {
+        format!("To get your drafts back if you stop here, run:\n  {command}\n")
+    });
+    format!(
+        "The running Miso daemon is too old for this miso.\n\
+         Restarting it stops any work it is doing and closes any older miso still open.\n\
+         {drafts}Restart it? [y/N] "
+    )
 }
 
 fn says_yes(answer: &str) -> bool {
@@ -255,6 +267,7 @@ impl ClientApp {
         let ended = Ended::default();
         let link = Link {
             client: Mutex::new(client),
+            workspace_root: Mutex::new(opened.origin.workspace_root().to_path_buf()),
             target,
             ended: ended.clone(),
         };
@@ -373,6 +386,9 @@ impl Ended {
 /// connect again, once, and it notes why when that fails, for `ClientApp::run` to say.
 struct Link {
     client: Mutex<Client>,
+    /// Where the Session is resumed from: the folder Miso was launched from may have become a
+    /// repository of its own since.
+    workspace_root: Mutex<PathBuf>,
     target: Target,
     ended: Ended,
 }
@@ -380,6 +396,12 @@ struct Link {
 impl Link {
     fn client(&self) -> MutexGuard<'_, Client> {
         self.client.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn workspace_root(&self) -> MutexGuard<'_, PathBuf> {
+        self.workspace_root
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -394,9 +416,14 @@ impl DaemonConnection for Link {
 
     /// Blocks the frame while it connects, starting a Daemon if none is listening.
     fn reconnect(&self, open: &OpenParams) -> Reconnected {
-        match Client::open_with_plan_reviews(&self.target, open, true) {
+        let mut open = open.clone();
+        if matches!(open.start, OpenStart::Resume { .. }) {
+            open.cwd = self.workspace_root().clone();
+        }
+        match Client::open_with_plan_reviews(&self.target, &open, true) {
             Ok(seated) => {
                 *self.client() = seated.client;
+                *self.workspace_root() = seated.opened.origin.workspace_root().to_path_buf();
                 Reconnected::Attached {
                     snapshot: seated.snapshot,
                     daemon: seated.daemon_version,

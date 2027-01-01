@@ -132,7 +132,7 @@ Business logic is the state's transitions and `is_running_command`, both pure. U
 - **Daemon restart.** It stops exactly as for `shutdown`: saving ends and process groups are killed. Then it execs the installed binary as `miso daemon`. Exec closes the instance lock, and the new Daemon takes it. If exec fails, the process exits and the next Client starts a Daemon, as today.
 - **TUI relaunch.** When its connection has dropped and the Daemon it reaches is another build (version or commit), or refuses it as too old, the TUI relaunches. It does so at most once per Daemon build, so two installs on one machine cannot loop; after that, today's notice or error applies. `/restart` needs no rule of its own, and it also picks up a rebuilt source build. The relaunch waits while a question, approval or plan review is shown, because text typed there is not a draft. A TUI refused as too old does not wait and loses that text; if its binary on disk is still the same version, it does not relaunch, and today's error applies.
 - **Mode.** A reloaded Session opens in the configured Mode, so a TUI or editor sets the Mode it was showing after it reconnects or relaunches, and the Model too if the Session has no turns. `--resume` still uses the configured Mode.
-- **Handover.** Input stops being read and keys already read are applied. The handover file is written, the terminal is suspended and the TUI execs its recorded path. If the file cannot be written, it does not relaunch. If exec fails, it takes the terminal back, deletes the file and shows the reason. The new process deletes the file only once the drafts are in the Composer. If it cannot start, it keeps the file and prints the error and `miso --relaunched <path>`.
+- **Handover.** Input stops being read and keys already read are applied. The handover file is written, the terminal is suspended and the TUI execs its recorded path. If the file cannot be written, it does not relaunch. If exec fails, it takes the terminal back, deletes the file and shows the reason. The new process deletes the file only once the drafts are in the Composer. If it cannot start, it keeps the file and prints the error and `<miso> --relaunched <path>`, naming the binary as it was run.
 - **First answer wins.** With several TUIs open, the first answer to the prompt decides, and the others close theirs.
 - **Reconnecting `-p` and `acp`.** They retry for 60 seconds, starting a Daemon if none is listening, and resume the same Session. They never send a prompt again. If the new Snapshot does not show the prompt, `-p` fails and says that it may still run. `-p` with an in-process Server has nothing to reconnect to. Ctrl-C still ends the wait.
 - **Empty Sessions.** An editor thread with no turns is reopened as an empty Session under its old id.
@@ -216,7 +216,7 @@ Both files are private (0600).
 | File | Content | Lifetime |
 |---|---|---|
 | `update.json` in the state directory | Time of the last check, latest version, skipped version | Kept. Unreadable counts as empty |
-| `relaunch-<pid>.json` in the runtime directory | Session to reopen (or a new one), every draft with its cursor and kind, Composer History, Mode, Model, verbosity, theme, the old version, and the Daemon build already tried | Deleted once its drafts are in the Composer. Unreadable is logged, and the TUI starts without drafts |
+| `relaunch-<uuid>.json` in the runtime directory | Session to reopen (or a new one), every draft with its cursor and kind, Composer History, Mode, Model, verbosity, theme, the old version, and the Daemon build already tried | Deleted once its drafts are in the Composer. Unreadable is logged, and the TUI starts without drafts |
 
 No migrations now. The Session format does not change. From here on, a release that changes a config key ships a built-in migration, kept for good, that backs up `miso.toml` and keeps its comments; the code comes with the first such change. An update therefore goes straight to the latest release, however many it skips. v0.1.0 cannot update itself, so its users run the installer once more.
 
@@ -248,6 +248,7 @@ No migrations now. The Session format does not change. From here on, a release t
 - **Old `-p` and editor processes** fail after a release that raises `MIN_SUPPORTED`.
 - **Busy Daemons.** If commands overlap all day across Sessions, the switch waits. `/restart` forces it.
 - **Keys during a relaunch.** One pressed in those few milliseconds may be lost or briefly visible.
+- **Ctrl-C during a relaunch.** In the short window while the new miso connects, it ends miso without naming the drafts' file; the file is kept.
 - **Invalid config.** `--version` does not read `miso.toml`. If that file is invalid when the Daemon restarts, no Daemon starts until it is fixed or a fixed release is installed with `miso update`.
 - **No rollback.** Going back means installing an older release by hand.
 

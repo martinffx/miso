@@ -33,7 +33,10 @@ impl Default for Patience {
 
 /// A wait in progress. Dropping it cancels the wait: no attempt follows the one under way, and its
 /// outcome is not reported.
-pub struct Reopening(#[allow(dead_code, reason = "dropping it is the signal")] Sender<()>);
+pub struct Reopening {
+    /// Dropping it is the signal.
+    _cancel: Sender<()>,
+}
 
 /// Connects to `target`, starting a Daemon if none listens, and opens and attaches to the Session
 /// `open` names, trying again for as long as only a lost or unreachable Daemon is in the way.
@@ -53,7 +56,7 @@ pub fn reopen(
                 done(outcome);
             }
         })?;
-    Ok(Reopening(cancel))
+    Ok(Reopening { _cancel: cancel })
 }
 
 fn retry(
@@ -72,8 +75,10 @@ fn retry(
     let mut last = None;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
-        // An attempt has waits of its own, which may outlast what is left, so it gets a thread
-        // that is left behind when the time is up. What it still opens is dropped, which closes it.
+        // review-decision: each attempt gets a thread, left behind when the time is up — its own
+        // waits (start, hello, open, attach: 10 s each) could outlast patience.within by about
+        // 40 s, and what it still opens is dropped, which closes it. Reconsider if
+        // Client::open_session takes a deadline.
         let (attempted, outcome) = mpsc::channel();
         let (target, open) = (target.clone(), open.clone());
         thread::Builder::new()

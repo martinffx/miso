@@ -133,7 +133,9 @@ fn a_session_with_no_turns_gets_its_model_back() {
     let mut before = root(id, "code");
     miso_core::types::apply_model(&mut before, picked.clone());
     let (mut store, wire) = store(before);
-    let mut after = root(id, "code");
+    // A root with no turns has no log, so the Daemon opens a new one, under another id.
+    let new = Uuid::new_v4();
+    let mut after = root(new, "code");
     let configured = after.live().config().unwrap().effective_model();
     assert_ne!(configured, picked);
     miso_core::types::apply_model(&mut after, configured);
@@ -141,7 +143,15 @@ fn a_session_with_no_turns_gets_its_model_back() {
 
     drop_connection(&mut store, &wire);
 
-    assert_eq!(actions(wire.sent()), [Action::SetModel(picked)]);
+    let asked: Vec<_> = wire
+        .sent()
+        .into_iter()
+        .filter_map(|message| match message.call {
+            ClientCall::Request(request) => Some((request.session_id, request.action)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, [(new, Action::SetModel(picked))]);
 }
 
 #[test]

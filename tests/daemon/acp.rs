@@ -1,6 +1,6 @@
 //! `miso acp` as the real binary, driven over its stdin and stdout like an editor would.
 
-use super::harness::{Home, WAIT, eventually};
+use super::harness::{Home, StopDaemon, WAIT, eventually};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ExitStatus, Stdio};
@@ -342,28 +342,13 @@ fn on_claude(home: &Home, answer: &str) -> std::process::Command {
     command
 }
 
-/// Stops a Daemon that `miso acp` started while the harness's was gone, which no guard holds.
-/// It must drop after the `miso acp`, which would else start another.
-struct Launched<'a>(&'a Home);
-
-impl Drop for Launched<'_> {
-    fn drop(&mut self) {
-        if std::os::unix::net::UnixStream::connect(self.0.socket()).is_ok() {
-            // Caught: this may run while a failed test unwinds.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                self.0.client().call("shutdown", json!({}))
-            }));
-        }
-    }
-}
-
 #[test]
 fn a_thread_with_no_turns_survives_a_daemon_restart_under_its_id() {
     let home = Home::new();
     let command = on_claude(&home, "forty-two");
     let daemon = home.spawn(on_claude(&home, "forty-two"));
     drop(home.client());
-    let _launched = Launched(&home);
+    let _launched = StopDaemon(&home);
     let mut editor = Acp::spawn(command);
     editor.start();
     let (_, created) = editor.ask(
@@ -442,7 +427,7 @@ fn an_idle_thread_with_turns_is_back_in_plan_mode_after_a_daemon_restart() {
     let command = on_claude(&home, "forty-two");
     let daemon = home.spawn(on_claude(&home, "forty-two"));
     drop(home.client());
-    let _launched = Launched(&home);
+    let _launched = StopDaemon(&home);
     let mut editor = Acp::spawn(command);
     editor.start();
     let (_, created) = editor.ask(

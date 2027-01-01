@@ -792,7 +792,7 @@ fn amend_log(
         .apply(events.clone())
         .map_err(SessionStoreError::from)?;
     let after = draft.session();
-    if after.is_root_without_turns() && after.pending_restorations().is_empty() {
+    if after.has_no_log() {
         log.delete()?;
         return Ok(());
     }

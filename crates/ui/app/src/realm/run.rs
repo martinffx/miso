@@ -81,7 +81,7 @@ pub(crate) struct Runtime<T: MisoTerminal = RealmTerminal> {
     animation_start: Instant,
     git_schedule: ProbeSchedule,
     /// The clipboard copy, which reaches the machine's own clipboard and its tmux.
-    clipboard: SharedClipboard,
+    pub(super) clipboard: SharedClipboard,
     clock: Clock,
     /// The wall clock each frame's `now` is read from.
     wall_clock: WallClock,
@@ -521,6 +521,13 @@ impl<T: MisoTerminal> Runtime<T> {
             .unwrap_or_default()
     }
 
+    /// Whether a signal asked the process to end.
+    pub(super) fn quit_signalled(&self) -> bool {
+        self.external_quit
+            .as_ref()
+            .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
     fn run_loop(&mut self) -> io::Result<()> {
         self.insert_startup_banner_once();
         self.request_git_probe();
@@ -528,11 +535,7 @@ impl<T: MisoTerminal> Runtime<T> {
         self.finish_takeover();
 
         while !self.quit() {
-            if self
-                .external_quit
-                .as_ref()
-                .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
-            {
+            if self.quit_signalled() {
                 self.request_quit();
                 break;
             }

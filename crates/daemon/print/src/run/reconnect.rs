@@ -51,8 +51,13 @@ impl<E: Write> Run<E> {
         // The reply to the prompt may never come, and the Snapshot holds all it committed.
         self.submission = Submission::Accepted(self.follow.replicas().seq());
         self.changed()?;
-        if self.interrupted && !self.is_taken_over() && self.cancelling() {
-            self.resend_cancel()?;
+        if self.interrupted {
+            if self.is_taken_over() {
+                // The Cancel's answer went with the connection, and the work left is not ours.
+                self.cancel = None;
+            } else if self.cancelling() {
+                self.resend_cancel()?;
+            }
         }
         Ok(())
     }

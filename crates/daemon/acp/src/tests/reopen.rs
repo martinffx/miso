@@ -117,6 +117,7 @@ pub(super) fn nothing_is_restored(open: &mut Open) {
 async fn a_thread_with_no_turns_keeps_its_id_mode_and_model() {
     let mut open = thread(&["code", "plan"]).await;
     let id = open.conn.session().id();
+    let launched = open.conn.opened_with.cwd.clone();
     let picked = on_model(open.conn.session(), other_model());
     now(&mut open, picked, "plan");
 
@@ -124,6 +125,7 @@ async fn a_thread_with_no_turns_keeps_its_id_mode_and_model() {
     restart(&mut open, reloaded, "code");
 
     assert_eq!(open.conn.opened_with.start, OpenStart::Empty { id });
+    assert_eq!(open.conn.opened_with.cwd, launched);
     let (mode, action) = open.conn.next_request();
     assert_eq!(action, set_mode("plan"));
     let (request, action) = open.conn.next_request();
@@ -134,6 +136,19 @@ async fn a_thread_with_no_turns_keeps_its_id_mode_and_model() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     open.conn.reply(request, accepted());
     assert_eq!(open.conn.next_prompt().1, "go on");
+}
+
+/// The folder the thread was opened in may have become a repository of its own since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_is_resumed_from_its_workspace_root() {
+    let mut open = thread(&["code"]).await;
+    let session = with_a_turn_in(open.conn.session(), "code");
+    now(&mut open, session.clone(), "code");
+
+    restart(&mut open, session, "code");
+
+    let root = miso_session::test_origin().workspace_root().to_path_buf();
+    assert_eq!(open.conn.opened_with.cwd, root);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -162,6 +177,8 @@ async fn a_mode_another_client_set_meanwhile_is_left() {
         draft.apply_certain_decider(|s| s.record_mode("code"));
     });
     restart(&mut open, since, "code");
+    // A prompt held until then would end: the Mode shown is not the one the root is in.
+    followed_again(&mut open).await;
 
     nothing_is_restored(&mut open);
 }
@@ -174,6 +191,8 @@ async fn a_mode_that_is_not_the_one_a_reload_gives_is_left() {
 
     // A root with no turns logs no Mode, so only what it is in says another Client set one.
     restart(&mut open, session, "review");
+    // A prompt held until then would end: the Mode shown is not the one the root is in.
+    followed_again(&mut open).await;
 
     nothing_is_restored(&mut open);
 }
@@ -185,6 +204,8 @@ async fn continued_work_keeps_the_mode_it_was_given() {
     now(&mut open, working.clone(), "plan");
 
     restart(&mut open, working, "code");
+    // A prompt held until then would end: the Mode shown is not the one the root is in.
+    followed_again(&mut open).await;
 
     nothing_is_restored(&mut open);
 }

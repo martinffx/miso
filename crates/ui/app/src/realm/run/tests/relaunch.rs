@@ -6,6 +6,7 @@ use crate::realm::editor::{Editor, ExternalEditor};
 use crate::realm::frame_clock::InputGate;
 use crate::realm::relaunch::{Handover, Relaunch, Restored};
 use miso_client::{Inbound, Snapshot};
+use miso_core::test_support::write_script;
 use semver::Version;
 use std::cell::RefCell;
 use std::ops::ControlFlow;
@@ -51,24 +52,14 @@ struct Rig {
     dir: TempDir,
 }
 
-/// A binary that says it is `answer` whatever it is asked. A child writes it, so that no test thread ever holds it
-/// open for writing (`ETXTBSY`).
+/// A binary that says it is `answer` whatever it is asked.
 fn binary(dir: &Path, answer: &str) -> PathBuf {
     script(dir, &format!("echo \"{answer}\""))
 }
 
 fn script(dir: &Path, body: &str) -> PathBuf {
     let path = dir.join("miso");
-    let written = std::process::Command::new("sh")
-        .args([
-            "-c",
-            r#"printf '#!/bin/sh\n%s\n' "$1" > "$2" && chmod 755 "$2""#,
-        ])
-        .args(["sh", body])
-        .arg(&path)
-        .status()
-        .unwrap();
-    assert!(written.success());
+    write_script(&path, body);
     path
 }
 
@@ -152,6 +143,14 @@ impl Rig {
         }
     }
 
+    /// Runs the binary once, so that a system's first check of it is not waited on by a test
+    /// that expects no relaunch.
+    fn warm(&self) {
+        let exe = self.dir.path().join("miso");
+        let ran = std::process::Command::new(exe).output().unwrap();
+        assert!(ran.status.success());
+    }
+
     /// Long enough for a relaunch that is not held to have happened.
     fn settle(&mut self) {
         let started = Instant::now();
@@ -188,8 +187,14 @@ fn another_build_is_relaunched_with_the_session_and_drafts_in_a_private_file() {
     let execed = rig.execed.borrow();
     let handover = &execed[0].json;
     assert_eq!(execed[0].mode, 0o600);
-    let name = format!("relaunch-{}.json", std::process::id());
-    assert_eq!(execed[0].path.file_name().unwrap(), name.as_str());
+    let name = execed[0].path.file_name().unwrap().to_str().unwrap();
+    let id = name
+        .strip_prefix("relaunch-")
+        .and_then(|rest| rest.strip_suffix(".json"));
+    assert!(
+        id.is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
+        "{name}"
+    );
     assert_eq!(handover["session"], session.to_string());
     assert_eq!(handover["cwd"], "/work");
     assert_eq!(handover["version"], OURS);
@@ -503,7 +508,8 @@ fn a_terminal_that_cannot_be_taken_back_keeps_the_file_and_names_the_command() {
 
     let file = rig.execed.borrow()[0].path.clone();
     assert!(file.exists());
-    let command = format!("miso --relaunched {}", file.display());
+    let exe = rig.dir.path().join("miso");
+    let command = format!("{} --relaunched {}", exe.display(), file.display());
     assert!(error.to_string().contains(&command), "{error}");
 }
 
@@ -600,5 +606,92 @@ fn a_key_already_read_is_applied_before_the_drafts_are_kept() {
     assert_eq!(
         rig.execed.borrow()[0].json["composer"]["drafts"][0]["text"],
         "abc"
+    );
+}
+
+#[test]
+fn a_signal_to_quit_that_arrives_as_the_relaunch_starts_stops_it() {
+    let mut rig = Rig::new("miso 0.3.0");
+    let quit = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    rig.harness.model.set_external_quit(quit);
+    rig.warm();
+
+    rig.reconnect_to("0.3.0+new");
+    rig.settle();
+
+    assert_eq!(rig.execs(), 0);
+    assert_eq!(rig.terminal().suspends, 0);
+}
+
+/// On Linux the last copy is gone with the process unless the clipboard is let go first.
+#[test]
+fn the_clipboard_is_let_go_before_the_exec() {
+    let mut rig = Rig::new("miso 0.3.0");
+    let dropped = Rc::new(std::cell::Cell::new(false));
+    *rig.harness.model.clipboard.borrow_mut() = Some(Box::new(super::clipboard::Fake {
+        finished: Vec::new(),
+        dropped: dropped.clone(),
+    }));
+    let seen = dropped.clone();
+    let at_exec = Rc::new(std::cell::Cell::new(false));
+    let then = at_exec.clone();
+    rig.harness.model.relauncher_mut().exec = Box::new(move |_, _| {
+        then.set(seen.get());
+        std::io::Error::other("exec refused")
+    });
+
+    rig.reconnect_to("0.3.0+new");
+    rig.run_until(|_| dropped.get());
+    rig.settle();
+
+    assert!(at_exec.get());
+}
+
+/// Enter that was read before input stopped submits: its text would come back as a draft and be
+/// sent twice.
+#[test]
+fn a_submit_already_read_holds_the_relaunch_until_it_is_answered() {
+    let mut rig = Rig::new("miso 0.3.0");
+    rig.type_draft("hi", 2);
+    rig.harness.model.editor = Some(ExternalEditor::new(
+        NoEditor,
+        InputGate::default(),
+        EventListenerCfg::default,
+    ));
+    rig.harness.frame();
+    let listener =
+        EventListenerCfg::default().add_port(Box::new(OneKey(Some(Key::Enter))), Duration::ZERO, 1);
+    rig.harness.model.app.restart_listener(listener).unwrap();
+    rig.warm();
+
+    rig.reconnect_to("0.3.0+new");
+    rig.settle();
+    assert_eq!(rig.execs(), 0);
+
+    let [.., Action::SubmitComposer { submission_id, .. }] = rig.harness.commands()[..] else {
+        panic!("expected a submission");
+    };
+    rig.harness.model.accept_submission(
+        &rig.harness.commands_rx,
+        submission_id,
+        miso_core::protocol::Outcome::UserTurn,
+    );
+    rig.relaunch();
+    assert_eq!(
+        rig.execed.borrow()[0].json["composer"]["drafts"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn the_command_that_restores_the_drafts_is_quoted_for_the_shell() {
+    let command = crate::realm::relaunch::resume_command(
+        Path::new("/opt/my miso/miso"),
+        Path::new("/run/o'brien.json"),
+    );
+
+    assert_eq!(
+        command,
+        r"'/opt/my miso/miso' --relaunched '/run/o'\''brien.json'"
     );
 }

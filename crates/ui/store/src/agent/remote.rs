@@ -116,6 +116,17 @@ enum Git {
     Answered(Option<GitSnapshot>),
 }
 
+/// What became of the latest prompt sent.
+#[derive(Clone, Copy)]
+enum LastPrompt {
+    /// None was sent, or a drop found it answered.
+    Settled,
+    /// Sent, as this request.
+    Asked(RequestId),
+    /// A drop lost its reply, and none was sent since.
+    InDoubt,
+}
+
 pub(super) struct Remote {
     connection: Box<dyn DaemonConnection>,
     /// The open the Client made, for opening the root again.
@@ -146,10 +157,7 @@ pub(super) struct Remote {
     /// The Composer submissions this store sent.
     submissions: HashSet<SubmissionId>,
     link: Link,
-    /// The latest prompt sent and not answered.
-    asking: Option<RequestId>,
-    /// A drop lost the reply to a prompt, and none was sent since.
-    prompt_in_doubt: bool,
+    last_prompt: LastPrompt,
     /// `/restart` asked the Daemon to stop: the next successful reconnect reports the build it
     /// came back on.
     restarting: bool,
@@ -194,8 +202,7 @@ impl Remote {
             appeared: Vec::new(),
             submissions: HashSet::new(),
             link: Link::Connected,
-            asking: None,
-            prompt_in_doubt: false,
+            last_prompt: LastPrompt::Settled,
             restarting: false,
             reached: None,
             shown: ShownSettings::default(),
@@ -248,8 +255,7 @@ impl Remote {
         | Action::SubmitShell { submission_id, .. } = &action
         {
             self.submissions.insert(*submission_id);
-            self.asking = Some(request_id);
-            self.prompt_in_doubt = false;
+            self.last_prompt = LastPrompt::Asked(request_id);
         }
         if matches!(action, Action::SetYolo(true)) {
             self.yolo_asked = Some(request_id);
@@ -488,7 +494,6 @@ impl Remote {
         let Some(sender) = self.replies.remove(&id) else {
             return;
         };
-        self.asking.take_if(|asked| *asked == id);
         if matches!(reply, Reply::Rejected { .. }) {
             self.yolo_refused(id);
         } else if self.yolo_asked == Some(id) {

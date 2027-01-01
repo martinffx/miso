@@ -37,9 +37,7 @@ impl CrashReports {
 
 impl Drop for CrashReports {
     fn drop(&mut self) {
-        for report in std::mem::take(&mut *held()) {
-            print(&report);
-        }
+        print_held();
         // The hook cannot be changed while unwinding, and the process is ending then anyway.
         if std::thread::panicking() {
             flush_log();
@@ -91,10 +89,14 @@ fn held() -> MutexGuard<'static, Vec<String>> {
 /// Writes what waits to be written, for a process about to replace itself, which drops nothing.
 /// It ends the log.
 pub(super) fn write_out() {
+    print_held();
+    flush_log();
+}
+
+fn print_held() {
     for report in std::mem::take(&mut *held()) {
         print(&report);
     }
-    flush_log();
 }
 
 fn flush_log() {

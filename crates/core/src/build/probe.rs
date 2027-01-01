@@ -93,29 +93,18 @@ fn parse(answer: &str) -> Result<Probed, ProbeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::write_script;
     use std::path::PathBuf;
-    use std::process::Command;
     use std::time::Instant;
     use tempfile::TempDir;
 
     const AMPLE: Duration = Duration::from_secs(10);
     const SHORT: Duration = Duration::from_millis(300);
 
-    /// An executable shell script. A child writes it, so that no test thread ever holds it open
-    /// for writing: a process another test forks meanwhile would inherit that and make running it
-    /// fail (`ETXTBSY`).
+    /// An executable shell script of `body`.
     fn binary(dir: &TempDir, body: &str) -> PathBuf {
         let path = dir.path().join("miso");
-        let written = Command::new("sh")
-            .args([
-                "-c",
-                r#"printf '#!/bin/sh\n%s\n' "$1" > "$2" && chmod 755 "$2""#,
-            ])
-            .args(["sh", body])
-            .arg(&path)
-            .status()
-            .unwrap();
-        assert!(written.success());
+        write_script(&path, body);
         path
     }
 

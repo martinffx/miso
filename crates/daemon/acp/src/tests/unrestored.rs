@@ -1,18 +1,26 @@
-//! What a thread holds while a restore or a held pick is unanswered: a prompt whose Mode or Model
-//! cannot be restored is not sent, and nothing overtakes a pick of a Model.
+//! What a thread holds while a restore or a held pick is unanswered: a prompt is sent only once
+//! every restore or pick of a Mode or Model ahead of it is accepted, and only into the Mode and
+//! Model the editor showed or picked.
+
+use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::StopReason;
 
 use super::harness::{Prompted, Stored};
-use super::open::Open;
+use super::open::{Open, start_reply};
 use super::reopen::*;
+use miso_core::config::ModelId;
 use miso_core::protocol::{Action, Rejection, Reply};
-use miso_core::types::Session;
+use miso_core::types::{LiveChange, Session};
 
 const MODE_LOST: &str = "Mode 'plan' could not be restored, so this prompt was not sent; \
                          check the thread's Mode and send it again";
 const MODEL_LOST: &str = "Model 'openai/gpt-other' could not be restored, so this prompt was not \
                           sent; check the thread's Model and send it again";
+const MODE_UNCHANGED: &str = "Mode could not be changed, so this prompt was not sent; check \
+                              the thread's Mode and send it again";
+const MODEL_UNCHANGED: &str = "Model could not be changed, so this prompt was not sent; check \
+                               the thread's Model and send it again";
 
 async fn fails_with(prompted: Prompted, why: &str) {
     let error = prompted.answer().await.expect_err("it was not sent");
@@ -113,7 +121,9 @@ async fn a_prompt_behind_a_held_pick_of_the_lost_mode_is_kept() {
     open.conn.reply(request, refused("plan"));
 
     fails_with(first, MODE_LOST).await;
-    assert_eq!(open.conn.next_request().1, set_mode("code"));
+    let (pick, action) = open.conn.next_request();
+    assert_eq!(action, set_mode("code"));
+    open.conn.reply(pick, accepted());
     assert_eq!(open.conn.next_prompt().1, "after the pick");
 }
 
@@ -128,8 +138,178 @@ async fn a_prompt_behind_a_held_pick_of_a_missing_mode_is_not_kept() {
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
     back(&mut open);
+    let (pick, action) = open.conn.next_request();
+    assert_eq!(action, set_mode("plan"));
+    open.conn.reply(pick, refused("plan"));
+
+    fails_with(prompted, MODE_UNCHANGED).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_pick_of_a_mode_fails_the_prompt_behind_it() {
+    let (mut open, _) = waiting().await;
+    let _changed = open.editor.set_option(&open.id, "mode", "plan");
+    let prompted = open.editor.prompt(&open.id, "only in plan");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    back(&mut open);
+    let calls = open.conn.calls();
+    let (pick, action) = next_of(&calls);
+    assert_eq!(action, set_mode("plan"));
+    nothing_is_sent(&calls);
+
+    open.conn.reply(pick, refused("plan"));
+
+    fails_with(prompted, MODE_UNCHANGED).await;
+    nothing_is_sent(&calls);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_pick_of_a_model_fails_the_prompt_behind_it() {
+    let (mut open, _) = waiting().await;
+    let _changed = open
+        .editor
+        .set_option(&open.id, "model", "openai/gpt-other");
+    let prompted = open.editor.prompt(&open.id, "only on the other");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    back(&mut open);
+    let calls = open.conn.calls();
+    let (pick, _) = next_of(&calls);
+
+    open.conn.reply(pick, switch_failed());
+
+    fails_with(prompted, MODEL_UNCHANGED).await;
+    nothing_is_sent(&calls);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_behind_a_second_pick_waits_for_it_when_the_first_is_refused() {
+    let (mut open, _) = waiting().await;
+    let _first_pick = open
+        .editor
+        .set_option(&open.id, "model", "openai/gpt-other");
+    let first = open.editor.prompt(&open.id, "on the other");
+    let _second_pick = open
+        .editor
+        .set_option(&open.id, "model", "openai/gpt-third");
+    let _second = open.editor.prompt(&open.id, "on the third");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    back(&mut open);
+    let calls = open.conn.calls();
+    let (pick, _) = next_of(&calls);
+
+    open.conn.reply(pick, switch_failed());
+
+    fails_with(first, MODEL_UNCHANGED).await;
+    let (pick, action) = next_of(&calls);
+    assert_eq!(action, Action::SetModel(third_model()));
+    nothing_is_sent(&calls);
+    open.conn.reply(pick, accepted());
+    assert!(submits(&next_of(&calls).1, "on the third"));
+}
+
+/// The reply to the pick is lost with the connection, so it may not have been applied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_drop_during_a_held_pick_fails_the_prompt_behind_it() {
+    let (mut open, _) = waiting().await;
+    let changed = open
+        .editor
+        .set_option(&open.id, "model", "openai/gpt-other");
+    let prompted = open.editor.prompt(&open.id, "only on the other");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    back(&mut open);
+    assert_eq!(open.conn.next_request().1, Action::SetModel(other_model()));
+
+    open.conn.hang_up();
+    open.conn = open._daemon.seated();
+
+    changed.answer().await.expect_err("its reply was lost");
+    fails_with(prompted, MODEL_UNCHANGED).await;
+    nothing_is_restored(&mut open);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_mode_another_client_set_meanwhile_fails_the_held_prompt() {
+    let mut open = thread(&["code", "plan", "review"]).await;
+    let planned = with_a_turn_in(open.conn.session(), "plan");
+    now(&mut open, planned.clone(), "plan");
+    let since = changed(&planned, |draft| {
+        draft.apply_certain_decider(|s| s.record_mode("review"));
+    });
+    gone(&mut open, since).await;
+    open._daemon.show(in_mode("review"));
+    let prompted = open.editor.prompt(&open.id, "only in plan");
+
+    back(&mut open);
 
     fails_with(prompted, MODE_LOST).await;
+    nothing_is_restored(&mut open);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_another_client_set_meanwhile_fails_the_held_prompt() {
+    // A Session with a turn, then one with none.
+    let mut open = thread(&["code"]).await;
+    let session = with_a_turn_in(open.conn.session(), "code");
+    now(&mut open, session.clone(), "code");
+    let why = MODEL_LOST.replace("openai/gpt-other", &default_model().to_string());
+    model_moved(open, on_model(&session, third_model()), &why).await;
+
+    let (open, id) = picked().await;
+    let since = on_model(&Session::empty_root(id), third_model());
+    model_moved(open, since, MODEL_LOST).await;
+}
+
+/// `open` loses its Daemon, which comes back with `since`, and a prompt held meanwhile fails.
+async fn model_moved(mut open: Open, since: Session, why: &str) {
+    gone(&mut open, since).await;
+    let prompted = open.editor.prompt(&open.id, "only on that Model");
+
+    back(&mut open);
+
+    fails_with(prompted, why).await;
+    nothing_is_restored(&mut open);
+}
+
+/// The ordinary restart mid-answer: the loop has not yet said that it goes on in its Mode.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_held_over_continued_work_with_no_mode_yet_is_sent() {
+    let mut open = thread(&["code", "plan"]).await;
+    let working = changed(&with_a_turn_in(open.conn.session(), "plan"), start_reply);
+    now(&mut open, working.clone(), "plan");
+    gone(&mut open, working).await;
+    open._daemon
+        .show(vec![LiveChange::Config(Arc::new(config()))]);
+    let _prompted = open.editor.prompt(&open.id, "go on");
+
+    back(&mut open);
+
+    assert_eq!(open.conn.next_prompt().1, "go on");
+}
+
+fn third_model() -> ModelId {
+    "openai/gpt-third".parse().unwrap()
+}
+
+fn switch_failed() -> Reply {
+    let reason = Rejection::SwitchFailed("signed out".into());
+    Reply::Rejected { reason }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_change_of_an_option_is_answered_as_the_daemon_answers_it() {
+    for accept in [true, false] {
+        let (mut open, _) = waiting().await;
+        let changed = open.editor.set_option(&open.id, "mode", "plan");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        back(&mut open);
+        let (pick, action) = open.conn.next_request();
+        assert_eq!(action, set_mode("plan"));
+
+        open.conn
+            .reply(pick, if accept { accepted() } else { refused("plan") });
+
+        assert_eq!(changed.answer().await.is_ok(), accept);
+    }
 }
 
 /// A prompt that overtook a switch of provider would be refused.

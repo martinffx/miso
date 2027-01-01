@@ -9,8 +9,9 @@
 //!
 //! `Client::connect` is only the connection; `hello` adds the `hello` and what the versions mean,
 //! and `open_session` adds the Session: the one path a Client takes to a Daemon, at startup and
-//! again, once, when the connection drops (US-6'). The Agent Store's use of it layers on top
-//! (`app::remote` connects it). `open_session_if_running` and `open_session_on_stream` are the same
+//! again when the connection drops: the TUI tries once (`app::remote` connects it, under the
+//! Agent Store), and `miso -p` and `miso acp` retry for 60 seconds (`reopen`).
+//! `open_session_if_running` and `open_session_on_stream` are the same
 //! path without a launch, so a caller can host a Server in process instead. A Daemon is stopped,
 //! never launched, by `shutdown_daemon` (any version) and `stop_if_too_old` (only one this build
 //! cannot talk to).
@@ -74,25 +75,22 @@ impl Launcher for DetachedDaemon {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut child = detach(&mut command).spawn()?;
+        // SAFETY: `setsid` takes no arguments, touches no memory and is async-signal-safe, which
+        // is all `pre_exec` allows between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let mut child = command.spawn()?;
         // The Daemon outlives this wait only if it never exits first; reaping it keeps a zombie
-        // from sitting in the process table while the Client runs.
+        // from sitting in the process table while the Client runs. An exec ends the reaper, so
+        // after a relaunch the Daemon may stay a zombie until the TUI quits.
         thread::spawn(move || child.wait());
         Ok(())
-    }
-}
-
-/// Makes `command` start in a session of its own, with no controlling terminal.
-fn detach(command: &mut Command) -> &mut Command {
-    // SAFETY: `setsid` takes no arguments, touches no memory and is async-signal-safe, which is
-    // all `pre_exec` allows between fork and exec.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        })
     }
 }
 

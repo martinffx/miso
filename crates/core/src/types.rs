@@ -339,6 +339,12 @@ impl Session {
         matches!(self.kind, SessionKind::Root { .. }) && self.turns.is_empty()
     }
 
+    /// A root with no turns and no Pending Restorations has no Session Log, so it cannot be
+    /// resumed.
+    pub fn has_no_log(&self) -> bool {
+        self.is_root_without_turns() && self.pending_restorations().is_empty()
+    }
+
     pub fn live(&self) -> &LiveState {
         &self.live
     }

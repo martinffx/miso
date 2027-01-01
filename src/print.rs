@@ -199,7 +199,11 @@ fn answer(
         Some(seated) => {
             reach = Some(Reach {
                 target: target.clone(),
-                open: open.clone(),
+                // The launch folder may have become a repository of its own by the reconnect.
+                open: OpenParams {
+                    cwd: seated.opened.origin.workspace_root().to_path_buf(),
+                    ..open.clone()
+                },
                 patience: Patience::default(),
             });
             seated

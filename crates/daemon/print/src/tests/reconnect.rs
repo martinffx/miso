@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use miso_client::RpcError;
+use miso_client::{RpcError, ServerError};
 use miso_core::protocol::{Action, Outcome, Reply};
 
 use super::answered;
@@ -206,4 +206,37 @@ fn a_daemon_that_does_not_come_back_fails_the_run() {
     let stderr = failed(running);
     assert!(stderr.contains("could not connect again"), "{stderr}");
     assert!(stderr.ends_with(&resume), "{stderr}");
+}
+
+#[test]
+fn a_cancel_left_unanswered_over_a_takeover_does_not_follow_the_other_work() {
+    let (mut daemon, running) = begin();
+    daemon.take_up_prompt();
+    daemon.say("half an answer");
+    running.interrupt();
+    daemon.next_request();
+    daemon.drop_connection();
+    daemon.finish_reply();
+    daemon.take_up_theirs();
+    daemon.come_back();
+
+    let result = running.result();
+    assert_eq!(result.ended, Ended::Interrupted, "{}", result.stderr);
+    assert_eq!(daemon.rest(), []);
+}
+
+/// A Session the Daemon does not hold runs nothing.
+#[test]
+fn a_session_that_is_gone_does_not_say_that_the_prompt_may_still_run() {
+    let (mut daemon, running) = begin();
+    daemon.take_up_prompt();
+    daemon.drop_connection();
+    daemon.accept_again();
+    let (id, _) = daemon.next_open();
+    let message = "session not found".into();
+    daemon.refuse(id, RpcError::Server(ServerError::NotFound { message }));
+
+    let stderr = failed(running);
+    assert!(stderr.contains("could not connect again"), "{stderr}");
+    assert!(!stderr.contains(MAY_STILL_RUN), "{stderr}");
 }

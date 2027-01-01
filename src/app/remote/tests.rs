@@ -244,6 +244,7 @@ fn connect_answering(
     .map(|(app, _)| app)
 }
 
+mod reconnect;
 mod takeover;
 
 #[test]

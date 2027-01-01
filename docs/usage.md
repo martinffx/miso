@@ -434,12 +434,14 @@ editor using it. The daemon exits five minutes after its work ends, and each new
 terminal.
 
 An open terminal moves to the new build by itself when it reconnects to a daemon
-of another build, as after `/restart`, or to one that is too old to accept it. It
+of another build, as after `/restart`, or when the daemon no longer accepts this
+terminal's version. It
 keeps your unsent drafts (a Subagent's too), each cursor, the Composer history,
 the Session and the Mode, and a Session with no turns keeps its model. Open panels
 close and the transcript returns to the bottom. It then reads
-`Updated to miso X.Y.Z`, unless the daemon is of yet another version, which the
-line about that says instead. Flags such as `--yolo` are not carried over. If a
+`Updated to miso X.Y.Z` if the version rose, else `Restarted on miso X.Y.Z`,
+unless the daemon is of yet another version, which the line about that says
+instead. Flags such as `--yolo` are not carried over. If a
 prompt's answer was lost when the connection dropped, its text is still in the
 Composer and the notice says it may already have been sent.
 
@@ -447,13 +449,14 @@ The move waits while a question, an approval or a plan review is on screen, and
 while a prompt you sent has not been answered, unless the daemon no longer accepts
 this build. If the new binary cannot run or is too old to take the drafts over,
 they cannot be saved or it cannot be started, the terminal stays as it is and
-says why.
+says why. A terminal the daemon refused shows the refusal instead, and quits if
+nothing is unsent.
 
 If the new `miso` starts and then fails, for example on a bad `miso.toml`, your
 drafts are kept and it prints the command that brings them back:
 
 ```bash
-miso --relaunched <file>
+/path/to/miso --relaunched <file>
 ```
 
 If the Session is no longer there, your drafts open in a new one. A file Miso
@@ -547,7 +550,6 @@ Session before sending it again.
 ### Running with or without a daemon
 
 `-p` uses a running daemon and its environment for `MISO_MODEL` and API keys.
-If Miso loses the connection, it exits without resending the prompt.
 
 Killing `-p` outright leaves the daemon working. With no daemon, Miso uses the
 current shell's environment and runs the Session in the same process. It leaves
@@ -613,11 +615,13 @@ What works in the editor:
   the daemon finishes the turn.
 - If the daemon is lost, `miso acp` reconnects for up to 60 seconds, starting the daemon if
   needed, and the thread carries on in the same Session and Mode. What you send meanwhile
-  waits, and Stop drops a waiting prompt. If the Mode or the model cannot be set back, a
-  waiting prompt is not sent and fails saying so; check the thread and send it again. A running prompt stays open and ends when the
+  waits, and Stop drops a waiting prompt. A waiting prompt is sent only in the Mode and
+  model you saw or picked. If one of them cannot be set back or changed, or was changed
+  elsewhere meanwhile, the prompt is not sent and fails saying so; check the thread and
+  send it again. A running prompt stays open and ends when the
   continued turn settles. If the restarted daemon will not continue the work, the prompt
   ends: as cancelled if you had stopped it, else with the reason. A thread with no prompt yet
-  also keeps its model. Its Yolo Mode and Auto Approval go back to their defaults.
+  also keeps its model. Its Yolo Mode and Auto Approval are off; turn them on again.
 
 Known limits:
 

@@ -22,8 +22,8 @@ Decisions made while the plan was carried out without the user. They override `p
 
 ## T4: what an editor thread restores, and what it does while the daemon is away
 
-- **Answer:** While the daemon is away, a thread holds prompts, option changes and approval answers and deals with them in order afterwards; a Cancel ends the held prompts unsent. It restores the Mode only over the configured one that a reload gives, and never when the Session has work to continue or logged another Mode since. Reasoning effort is not restored, and Yolo Mode and Auto Approval of a thread with no turns return to their defaults.
-- **Why:** A Mode that another Client or a plan decision set since must stand, and the thread cannot see reasoning effort. Yolo Mode and Auto Approval already end with a restart, and turning them on again without the user would be unsafe.
+- **Answer:** While the daemon is away, a thread holds prompts, option changes and approval answers and deals with them in order afterwards; a Cancel ends the held prompts unsent. It restores the Mode only over the configured one that a reload gives, and never when the Session has work to continue or logged another Mode since. Reasoning effort is not restored, and Yolo Mode and Auto Approval of a thread with no turns are off afterwards.
+- **Why:** A Mode that another Client or a plan decision set since must stand, and the thread cannot see reasoning effort. Turning Yolo Mode or Auto Approval on again without the user would be unsafe. (Corrected in review round 1: a Session with turns keeps both; one without turns gets both off.)
 - **Also touched:** `crates/core/src/types.rs`, `crates/agent/loop/src/root.rs`, `src/app/remote.rs`, `crates/daemon/acp/src/thread.rs` and `thread/trust.rs`, for the new `OpenStart::Empty`.
 - **Source:** `feat/autoupdate-clients`, batch 1
 
@@ -59,3 +59,39 @@ Decisions made while the plan was carried out without the user. They override `p
 - **Accepted:** A prompt whose reply was lost in the drop is handed over as a draft, and the notice says that it may already have been sent. Session turns carry no submission id, so it cannot be told reliably.
 - **Why:** The worst outcomes are losing unsent text and sending a prompt twice.
 - **Source:** `feat/autoupdate-clients`, batch 2 review
+
+## PR 1 review, round 1: when a held editor prompt is sent
+
+- **Answer:** A prompt held while the daemon is away is sent only once every restore or pick of a Mode or Model ahead of it is accepted, and only into the Mode and Model the editor showed or picked. Otherwise it ends unsent, with an error that names what changed. This also covers a Mode or Model that another Client changed meanwhile. Prompts are not refused at once when a pick is held, because a pick can wait for MCP servers to connect.
+- **Why:** A prompt could run in a more permissive Mode, or on another provider, than the user had chosen.
+- **Contract:** An ACP editor can now see `session/prompt` fail after a restart in these cases.
+- **Source:** `feat/autoupdate-clients`, review round 1 (findings F3, F4, F5)
+
+## PR 1 review, round 1: Auto Approval of an editor thread with no turns
+
+- **Answer:** It is off after a restart, even if it was on or is the saved default. A TUI with no turns still takes the saved default and shows its badge.
+- **Why:** Otherwise a thread whose Auto Approval was off could come back with it on and run a held prompt.
+- **Source:** `feat/autoupdate-clients`, review round 1 (F2)
+
+## PR 1 review, round 1: reconnecting from the Workspace Root
+
+- **Answer:** `miso -p`, `miso acp` and the TUI resume a Session from its Workspace Root, not from the folder they were started in. In a takeover the TUI still uses the folder it was started in.
+- **Why:** A run that turned its folder into a git repository was not found again after a restart, and `-p` did not warn that the prompt may still run.
+- **Source:** `feat/autoupdate-clients`, review round 1 (F1)
+
+## PR 1 review, round 1: a lost approval answer
+
+- **Answer:** An approval or question whose answer may have been lost with the connection is asked again if it still waits.
+- **Why:** Otherwise the call waits with nothing to answer. This was so before, but threads now survive more drops.
+- **Source:** `feat/autoupdate-clients`, review round 1 (F6)
+
+## PR 1 follow-up pass: left as they are
+
+- **One thread for each reconnect attempt** (F28): without it a hung daemon delays giving up by about 40 seconds past the promised 60.
+- **The check against relaunching twice for a refusal** (F27): the only guard if a binary reports another version than it runs as.
+- **"May still run" for a prompt that was taken back before it started** (F14): the warning errs on the safe side.
+- **The test that pins 60 seconds** (F38): it records the spec's number.
+- **A symlinked install moved while a TUI is open** (F13): the path is resolved at the start by design.
+- **The herdr pane status after a failed takeover** (F10, in part): cosmetic.
+- **A takeover whose start folder became a repository** (F1, in part): rare, the drafts are kept and the notice says so. Filed as an issue.
+- **Source:** `feat/autoupdate-clients`, follow-up pass

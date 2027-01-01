@@ -65,19 +65,22 @@ pub enum Restored {
     Unreadable { path: PathBuf },
 }
 
-/// The command that takes over from the handover in `path`.
-pub fn resume_command(path: &Path) -> String {
+/// The command with which the binary at `exe` takes over from the handover in `path`.
+pub fn resume_command(exe: &Path, path: &Path) -> String {
+    format!("{} --relaunched {}", quoted(exe), quoted(path))
+}
+
+/// `path` for the shell it is pasted into.
+fn quoted(path: &Path) -> String {
     let path = path.display().to_string();
     let plain = path
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c));
-    // Quoted for the shell it is pasted into.
-    let path = if plain {
+    if plain {
         path
     } else {
         format!("'{}'", path.replace('\'', r"'\''"))
-    };
-    format!("miso --relaunched {path}")
+    }
 }
 
 /// A relaunch already made, so that it is not made again.
@@ -159,8 +162,7 @@ impl Handover {
 enum Pending {
     #[default]
     Idle,
-    /// Waiting for nothing to hold it.
-    /// For what the last reconnect reached.
+    /// Waiting until nothing holds the relaunch for what the last reconnect reached.
     Wanted(Reached),
     /// Asking the binary on disk what it is, off the frame loop.
     Probing(Reached, Receiver<Result<Probed, ProbeError>>),
@@ -372,15 +374,18 @@ impl<T: MisoTerminal> Runtime<T> {
             }
             self.apply_read_keys();
         }
-        // A key just applied may have quit, or submitted.
-        if self.quit() {
+        // A key just applied may have quit, or submitted, and the exec would drop a signal.
+        if self.quit() || self.quit_signalled() {
             return self.take_input_back();
         }
         if self.holds(&trigger) {
             relauncher.pending = Pending::Wanted(trigger);
             return self.take_input_back();
         }
-        let path = unused_path(&relauncher.dir);
+        // A name of its own, past any file kept from an earlier takeover.
+        let path = relauncher
+            .dir
+            .join(format!("relaunch-{}.json", Uuid::new_v4()));
         if let Err(error) = self.write_handover(relauncher, &tried, &path) {
             self.take_input_back()?;
             self.stay(&trigger, &format!("could not keep the drafts: {error}"));
@@ -393,9 +398,11 @@ impl<T: MisoTerminal> Runtime<T> {
             return Ok(());
         }
         relauncher.tried.push(tried);
-        // shortcut: the log ends here, so a failed exec leaves the rest of the run unlogged;
-        // reopen it if that ever happens outside tests.
+        // shortcut: the log and the clipboard end here, so a failed exec leaves the rest of the
+        // run without them; reopen them if that ever happens outside tests.
         crash::write_out();
+        // On Linux the last copy is this process's to hand over.
+        drop(self.clipboard.borrow_mut().take());
         let error = (relauncher.exec)(&relauncher.exe, &path);
         if let Some(terminal) = self.terminal.as_mut() {
             // The file is kept: nothing else holds the drafts then.
@@ -403,7 +410,7 @@ impl<T: MisoTerminal> Runtime<T> {
                 let message = format!(
                     "could not relaunch ({error}) or take the terminal back ({resume}); \
                      to get your drafts back, run: {}",
-                    resume_command(&path)
+                    resume_command(&relauncher.exe, &path)
                 );
                 io::Error::new(resume.kind(), message)
             })?;
@@ -456,7 +463,7 @@ impl<T: MisoTerminal> Runtime<T> {
                 cwd: Some(relauncher.cwd.clone()),
                 settings: agent.shown_settings(),
                 verbosity: ui.select(verbosity),
-                theme: Some(ThemeName::parse(ui.select(active_theme).as_str())),
+                theme: Some(ui.select(active_theme)),
                 composer: self.composer_store.borrow().export(),
                 tried: all_tried,
                 inserted: agent.inserted_restorations(),
@@ -465,18 +472,6 @@ impl<T: MisoTerminal> Runtime<T> {
         };
         replace_private_file(path, &serde_json::to_vec(&handover)?)
     }
-}
-
-/// This process's handover file in `dir`, past any kept from the takeover that started it.
-fn unused_path(dir: &Path) -> PathBuf {
-    let pid = std::process::id();
-    let mut path = dir.join(format!("relaunch-{pid}.json"));
-    let mut next = 1;
-    while path.exists() {
-        path = dir.join(format!("relaunch-{pid}-{next}.json"));
-        next += 1;
-    }
-    path
 }
 
 fn remove(path: &Path) {

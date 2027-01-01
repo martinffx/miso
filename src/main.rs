@@ -194,13 +194,16 @@ fn main() -> std::process::ExitCode {
 }
 
 /// How to get the drafts back after a relaunched TUI could not start: none unless `args` name a
-/// handover file that is still there.
+/// handover file that is still there. It names the binary as `args` ran it, which after a
+/// relaunch is the recorded path.
 fn drafts_hint(args: impl IntoIterator<Item = std::ffi::OsString>) -> Option<String> {
+    let mut args = args.into_iter().peekable();
+    let exe = std::path::PathBuf::from(args.peek()?);
     let Ok(miso::cli::Command::Relaunched(path)) = miso::cli::parse_from(args) else {
         return None;
     };
     path.exists().then(|| {
-        let command = miso_ui::resume_command(&path);
+        let command = miso_ui::resume_command(&exe, &path);
         format!("To get your drafts back, run:\n  {command}")
     })
 }

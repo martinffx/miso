@@ -4,7 +4,6 @@
 //! "Another build" is a script at the installed path that runs the debug binary as a release.
 
 use super::*;
-use std::os::unix::fs::PermissionsExt;
 
 /// A home with a trusted workspace and an installed copy of `miso`.
 struct Install {
@@ -36,9 +35,10 @@ impl Install {
     /// Puts a script where `miso` was, which runs `body` with `$MISO` the debug binary.
     fn replace(&self, body: &str) {
         let new = self.home.scratch().join("miso.new");
-        let script = format!("#!/bin/sh\nMISO='{}'\n{body}\n", env!("CARGO_BIN_EXE_miso"));
-        std::fs::write(&new, script).expect("write the script");
-        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        write_script(
+            &new,
+            &format!("MISO='{}'\n{body}", env!("CARGO_BIN_EXE_miso")),
+        );
         std::fs::rename(&new, &self.path).expect("install");
         // A system may check a new executable before its first run, for longer than a Daemon
         // has to start. Run it once here, so the test does not wait on that.
@@ -153,7 +153,12 @@ fn a_relaunched_tui_that_cannot_start_keeps_the_drafts_and_says_how_to_get_them_
     let [file] = &install.handovers()[..] else {
         panic!("one handover file is kept");
     };
-    let expected = format!("miso --relaunched {}", file.display());
+    // The new image's own path, which here is the binary the script execs.
+    let expected = format!(
+        "{} --relaunched {}",
+        env!("CARGO_BIN_EXE_miso"),
+        file.display()
+    );
     assert!(command.contains(&expected), "{command:?}");
 
     std::fs::write(&config, good).expect("mend the config");
@@ -227,6 +232,9 @@ fn a_relaunched_tui_with_no_terminal_keeps_the_handover_and_says_how_to_run_it_a
     assert!(file.exists());
     let stderr = String::from_utf8_lossy(&output.stderr);
     let quoted = file.display().to_string().replace('\'', r"'\''");
-    let expected = format!("To get your drafts back, run:\n  miso --relaunched '{quoted}'");
+    let expected = format!(
+        "To get your drafts back, run:\n  {} --relaunched '{quoted}'",
+        env!("CARGO_BIN_EXE_miso")
+    );
     assert!(stderr.contains(&expected), "{stderr}");
 }

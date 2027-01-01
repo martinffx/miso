@@ -132,6 +132,13 @@ impl Requests {
         }
     }
 
+    /// The connection dropped, which may have taken an answer with it: a call or question that
+    /// still waits is asked again. A request that is open keeps its answer, held while away.
+    pub(super) fn forget_answered(&mut self) {
+        self.open
+            .retain(|_, asked| matches!(asked.phase, Phase::Open { .. }));
+    }
+
     /// Withdraws every open request, as when the thread ends.
     pub(super) fn withdraw_all(&mut self) {
         for (_, asked) in self.open.drain() {

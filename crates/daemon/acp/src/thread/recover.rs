@@ -6,10 +6,13 @@
 //!
 //! A Cancel the lost connection never answered is sent again first, under its own id. A reloaded
 //! root opens in the configured Mode unless it has work to continue, so the thread also asks for
-//! the Mode it was showing again, and holds the editor back until that is answered. If that Mode
-//! or the Model cannot be restored, the held prompts end unsent. A Session with no turns has no
-//! log to resume: it is reopened as an empty one under its id, on the Model it had. A Daemon that
-//! predates that refuses, and the thread ends and says to start a new thread.
+//! the Mode it was showing again, and holds the editor back until that is answered. A Session with
+//! no turns has no log to resume: it is reopened as an empty one under its id, on the Model it
+//! had. A Daemon that predates that refuses, and the thread ends and says to start a new thread.
+//!
+//! A held prompt is sent only once every restore or pick of a Mode or Model ahead of it is
+//! accepted, and only into the Mode and Model the editor showed or picked. Otherwise it ends
+//! unsent, up to the next held pick of the same one, which then decides what follows it.
 
 use std::collections::HashMap;
 use std::io;
@@ -31,8 +34,10 @@ use miso_client::{
     Client as Daemon, ConnectError, Patience, Receiving, Reopening, RpcError, Seated,
 };
 use miso_client::{Gap, RootLoop, ShownSettings, Target};
+use miso_core::config::ModelId;
 use miso_core::prompt::ModeCatalogEntry;
 use miso_core::protocol::{Action, RequestId};
+use miso_core::session_log::stored_model;
 use miso_core::types::Session;
 
 /// Why a thread ended.
@@ -76,8 +81,8 @@ enum Awaiting {
     /// The replies to what restores the Mode and the Model. A prompt must not overtake them: it
     /// would run in the wrong Mode, and a switch of provider refuses it.
     Restore,
-    /// The reply to a held pick of a Model, for the same reason.
-    Pick(RequestId),
+    /// The reply to a held pick of a Mode or Model, for the same reason.
+    Pick(RequestId, Part),
 }
 
 /// What the thread showed before its connection dropped and is still to be restored. Each is kept
@@ -88,14 +93,31 @@ pub(super) struct Restore {
     pub(super) shown: ShownSettings,
     /// The requests sent to restore them that are not answered yet.
     asked: HashMap<RequestId, Part>,
-    /// The Modes of the Daemon the thread last came back to.
-    catalogue: Vec<String>,
 }
 
-#[derive(Clone, Copy)]
+/// What a prompt must not run without.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Part {
     Mode,
     Model,
+}
+
+impl Part {
+    /// The part `action` picks, if it picks one.
+    fn picked_by(action: &Action) -> Option<Self> {
+        match action {
+            Action::SetMode(_) => Some(Self::Mode),
+            Action::SetModel(_) => Some(Self::Model),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Mode => "Mode",
+            Self::Model => "Model",
+        }
+    }
 }
 
 impl Restore {
@@ -104,15 +126,6 @@ impl Restore {
     fn remember(&mut self, root: &Session) {
         self.asked.clear();
         self.shown = std::mem::take(&mut self.shown).or_of(root);
-    }
-
-    /// Whether `action` picks a value of `part` that the Daemon can take.
-    fn is_pick(&self, part: Part, action: &Action) -> bool {
-        match (part, action) {
-            (Part::Mode, Action::SetMode(mode)) => self.catalogue.contains(mode),
-            (Part::Model, Action::SetModel(_)) => true,
-            _ => false,
-        }
     }
 
     /// Gives up restoring `part`; the value that was to be restored, if any.
@@ -163,7 +176,7 @@ impl Owner {
         // A Daemon that predates the empty start cannot read the `open` of one.
         if matches!(error, RpcError::InvalidParams(_))
             && matches!(self.recovery, Recovery::Opening(_))
-            && self.has_no_log()
+            && self.follow.replicas().root().has_no_log()
         {
             tracing::warn!(%error, session = %self.id, "the daemon cannot reopen an empty session");
             return Err(Failure::NoTurns.into());
@@ -213,28 +226,25 @@ impl Owner {
     /// The open that brings this thread's Session back.
     fn resume(&self) -> OpenParams {
         let id = self.session();
-        let start = if self.has_no_log() {
-            OpenStart::Empty { id }
+        let mut open = self.reach.open.clone();
+        if self.follow.replicas().root().has_no_log() {
+            open.start = OpenStart::Empty { id };
         } else {
-            OpenStart::Resume { id }
-        };
-        OpenParams {
-            start,
-            ..self.reach.open.clone()
+            open.start = OpenStart::Resume { id };
+            open.cwd = self.workspace_root.clone();
         }
-    }
-
-    /// A root with no turns and no restorations has no log, so it cannot be resumed.
-    fn has_no_log(&self) -> bool {
-        let root = self.follow.replicas().root();
-        root.is_root_without_turns() && root.pending_restorations().is_empty()
+        open
     }
 
     /// The connection dropped: starts the wait for the Daemon, which `reopened` ends. The changes
     /// of an option in flight are failed, for their replies are lost. A prompt stays open.
     pub(super) fn reconnect(&mut self) -> Result<(), Stop> {
         self.fail_changes(&Failure::Lost.to_string());
+        if let Some(&Awaiting::Pick(_, part)) = self.awaiting() {
+            self.not_picked(part)?;
+        }
         self.recovery = Recovery::Following;
+        self.requests.forget_answered();
         self.restore.remember(self.follow.replicas().root());
         if matches!(self.providers, Read::Asked(_)) {
             self.providers = Read::Wanted;
@@ -275,11 +285,15 @@ impl Owner {
             }
         })?;
         let feed = self.feed.upgrade().ok_or(Stop::Quiet)?;
+        self.workspace_root = seated.opened.origin.workspace_root().to_path_buf();
         let (sending, receiving) = seated.client.split();
         read_daemon(receiving, feed).map_err(|error| Failure::Reconnect(error.to_string()))?;
         // Dropping the old outbox closes the old connection.
         self.outbox =
             write_daemon(sending).map_err(|error| Failure::Reconnect(error.to_string()))?;
+        // The Model the thread last showed, which the Snapshot may replace.
+        let model = (self.restore.shown.model.clone())
+            .or_else(|| stored_model(self.follow.replicas().root()).cloned());
         // The Daemon may have only dropped the connection, and then the same loop runs on. That
         // cannot be told here, so `LoadedAgain` ends nothing while a reply is open or being sent.
         self.resnapshot(*seated.snapshot, RootLoop::LoadedAgain)?;
@@ -292,7 +306,7 @@ impl Owner {
             self.cancel();
         }
         self.restore_mode(&seated.opened.catalogs.modes)?;
-        self.restore_model();
+        self.restore_model(model)?;
         if self.restore.asked.is_empty() {
             self.release()?;
         } else if let Some(away) = &mut self.away {
@@ -303,64 +317,92 @@ impl Owner {
 
     /// Asks for the Mode the thread showed before the drop, if the root is not in it. Only over
     /// what a reload gives: a Mode logged or picked since was set on purpose, and continued work
-    /// keeps the one it was given. One the Daemon no longer has is not restored at all.
+    /// keeps the one it was given. One that is left so, or that the Daemon no longer has, is not
+    /// restored, and the held prompts end.
     fn restore_mode(&mut self, modes: &[ModeCatalogEntry]) -> Result<(), Stop> {
-        self.restore.catalogue = modes.iter().map(|mode| mode.id.clone()).collect();
-        let Some(shown) = &self.restore.shown.mode else {
+        let Some(shown) = self.restore.shown.mode.as_ref().map(|mode| mode.id.clone()) else {
             return Ok(());
         };
-        if !self.restore.catalogue.contains(&shown.id) {
-            tracing::info!(mode = shown.id, session = %self.id, "the mode no longer exists");
-            return self.not_restored(Part::Mode);
+        if !modes.iter().any(|mode| mode.id == shown) {
+            tracing::info!(mode = shown, session = %self.id, "the mode no longer exists");
+            self.restore.forget(Part::Mode);
+            return self.not_restored(Part::Mode, &shown);
         }
         let root = self.follow.replicas().root();
-        if let Some(action) = self.restore.shown.ask_mode(root) {
-            self.ask_to_restore(Part::Mode, action);
+        // The ordinary restart mid-answer: the loop has not yet said that it goes on in this Mode.
+        if root.live().mode().is_empty()
+            && root.has_work_to_continue()
+            && root.logged_mode() == Some(shown.as_str())
+        {
+            return Ok(());
+        }
+        match self.restore.shown.ask_mode(root) {
+            Some(action) => self.ask_to_restore(Part::Mode, action),
+            None => self.not_restored(Part::Mode, &shown)?,
         }
         Ok(())
     }
 
-    /// `part` cannot be restored, so the held prompts are not sent: they would run in what a
-    /// reload gave. One behind a held pick of `part` runs in what the user picked, and is kept.
-    fn not_restored(&mut self, part: Part) -> Result<(), Stop> {
-        let Some(value) = self.restore.forget(part) else {
-            return Ok(());
-        };
+    /// Asks for the Model the thread had before the drop, for a Session with no turns, which logs
+    /// none. Only over the configured one, which is what a reload gives. When nothing is asked
+    /// for and the root has another Model than `shown`, the held prompts end.
+    fn restore_model(&mut self, shown: Option<ModelId>) -> Result<(), Stop> {
+        let root = self.follow.replicas().root();
+        if let Some(action) = self.restore.shown.ask_model(root) {
+            self.ask_to_restore(Part::Model, action);
+        } else if let Some(shown) = shown
+            && stored_model(root).is_some_and(|given| *given != shown)
+        {
+            self.not_restored(Part::Model, &shown.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// `value` of `part`, which the thread showed, cannot be restored.
+    fn not_restored(&mut self, part: Part, value: &str) -> Result<(), Stop> {
+        let name = part.name();
+        self.end_prompts(
+            part,
+            &format!(
+                "{name} '{value}' could not be restored, so this prompt was not sent; check the \
+                 thread's {name} and send it again"
+            ),
+        )
+    }
+
+    /// A held pick of `part` was refused, or its reply was lost.
+    fn not_picked(&mut self, part: Part) -> Result<(), Stop> {
+        let name = part.name();
+        self.end_prompts(
+            part,
+            &format!(
+                "{name} could not be changed, so this prompt was not sent; check the thread's \
+                 {name} and send it again"
+            ),
+        )
+    }
+
+    /// Ends the held prompts with `why`: they would run in another `part` than the user chose. One
+    /// behind a held pick of `part` runs in what that picks, and is kept.
+    fn end_prompts(&mut self, part: Part, why: &str) -> Result<(), Stop> {
         let Some(away) = &mut self.away else {
             return Ok(());
         };
-        let name = match part {
-            Part::Mode => "Mode",
-            Part::Model => "Model",
-        };
-        let why = format!(
-            "{name} '{value}' could not be restored, so this prompt was not sent; check the \
-             thread's {name} and send it again"
-        );
         let mut picked = false;
         for input in std::mem::take(&mut away.held) {
             match input {
                 Input::Prompt { responder, .. } if !picked => responder
-                    .respond_with_error(internal(&why))
+                    .respond_with_error(internal(why))
                     .map_err(|_| Stop::Quiet)?,
                 input => {
                     if let Input::Change { action, .. } = &input {
-                        picked |= self.restore.is_pick(part, action);
+                        picked |= Part::picked_by(action) == Some(part);
                     }
                     away.held.push(input);
                 }
             }
         }
         Ok(())
-    }
-
-    /// Asks for the Model the thread had before the drop, for a Session with no turns, which logs
-    /// none. Only over the configured one, which is what a reload gives.
-    fn restore_model(&mut self) {
-        let root = self.follow.replicas().root();
-        if let Some(action) = self.restore.shown.ask_model(root) {
-            self.ask_to_restore(Part::Model, action);
-        }
     }
 
     fn ask_to_restore(&mut self, part: Part, action: Action) {
@@ -378,7 +420,12 @@ impl Owner {
         id: RequestId,
         refusal: Option<String>,
     ) -> Result<(), Stop> {
-        if matches!(self.awaiting(), Some(Awaiting::Pick(asked)) if *asked == id) {
+        if let Some(&Awaiting::Pick(asked, part)) = self.awaiting()
+            && asked == id
+        {
+            if refusal.is_some() {
+                self.not_picked(part)?;
+            }
             return self.release();
         }
         let Some(part) = self.restore.asked.remove(&id) else {
@@ -388,10 +435,10 @@ impl Owner {
         let restoring = matches!(self.awaiting(), Some(Awaiting::Restore));
         if let Some(why) = refusal {
             tracing::warn!(why, session = %self.id, "could not restore what the thread showed");
-            if restoring {
-                self.not_restored(part)?;
-            } else {
-                self.restore.forget(part);
+            if let Some(value) = self.restore.forget(part)
+                && restoring
+            {
+                self.not_restored(part, &value)?;
             }
         }
         if self.restore.asked.is_empty() && restoring {
@@ -406,12 +453,12 @@ impl Owner {
 
     /// Whether the Daemon may be switching provider for this thread, which a Cancel abandons.
     pub(super) fn switching(&self) -> bool {
-        matches!(self.awaiting(), Some(Awaiting::Pick(_)))
-            || (self.restore.asked.values()).any(|part| matches!(part, Part::Model))
+        matches!(self.awaiting(), Some(Awaiting::Pick(_, Part::Model)))
+            || (self.restore.asked.values()).any(|part| *part == Part::Model)
     }
 
-    /// Deals with what the editor asked while the thread was away, up to a pick of a Model: what
-    /// follows it waits for its reply.
+    /// Deals with what the editor asked while the thread was away, up to a pick of a Mode or
+    /// Model: what follows it waits for its reply.
     fn release(&mut self) -> Result<(), Stop> {
         let Some(away) = self.away.take() else {
             return Ok(());
@@ -419,14 +466,14 @@ impl Owner {
         let mut held = away.held.into_iter();
         while let Some(input) = held.next() {
             match input {
-                Input::Change {
-                    action: action @ Action::SetModel(_),
-                    responder,
-                } => {
+                Input::Change { action, responder } => {
+                    let part = Part::picked_by(&action);
                     self.restore.shown.overridden_by(&action);
-                    if let Some(id) = self.change(action, responder) {
+                    if let Some(id) = self.change(action, responder)
+                        && let Some(part) = part
+                    {
                         self.away = Some(Away {
-                            awaiting: Awaiting::Pick(id),
+                            awaiting: Awaiting::Pick(id, part),
                             held: held.collect(),
                         });
                         break;

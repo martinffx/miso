@@ -247,6 +247,22 @@ impl Drop for Daemon {
     }
 }
 
+/// Stops a Daemon that a Client of `home` started, which is no child of the test and which no
+/// other guard holds. Declare it before the Client, which would else start another, and after the
+/// home it serves.
+pub(crate) struct StopDaemon<'a>(pub(crate) &'a Home);
+
+impl Drop for StopDaemon<'_> {
+    fn drop(&mut self) {
+        if UnixStream::connect(self.0.socket()).is_ok() {
+            // Caught: this may run while a failed test unwinds.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.0.client().call("shutdown", json!({}))
+            }));
+        }
+    }
+}
+
 /// Where a daemon's own account of itself goes: its stderr and its `miso.log`. A failed wait
 /// quotes the tail of both.
 #[derive(Clone)]

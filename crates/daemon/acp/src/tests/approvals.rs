@@ -7,8 +7,9 @@ use agent_client_protocol::v1::schema::{
 };
 use serde_json::json;
 
-use super::harness::{Asked, Daemon, Editor, Stored, submitted};
+use super::harness::{Asked, Daemon, Editor, Stored, eventually, submitted};
 use super::open::{Open, start_reply};
+use super::reopen::back;
 use crate::threads::Threads;
 use miso_core::protocol::{Action, Decision, Reply};
 use miso_core::shell::Justification;
@@ -634,6 +635,56 @@ async fn a_late_answer_to_an_earlier_request_does_not_decide_the_call_asked_agai
     second.select("reject_once");
     let (_, action) = open.conn.next_request();
     assert_eq!(action, approve(ids[0], Decision::Deny { note: None }));
+}
+
+// ---- Answers and a Daemon that goes away
+
+/// The answer may not have been read before the connection dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_still_waits_after_a_reconnect_is_asked_again() {
+    let mut open = Open::new().await;
+    open.working();
+    let ids = open.wait(vec![("a", shell_approval("cargo build", &[], None))]);
+    asked_about_one(&mut open).await.select("allow_once");
+    open.conn.next_request();
+
+    open.store_script();
+    open.conn.hang_up();
+    open.conn = open._daemon.seated();
+
+    asked_about_one(&mut open).await.select("allow_once");
+    let (_, action) = open.conn.next_request();
+    assert_eq!(action, approve(ids[0], Decision::Approve { note: None }));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approval_answered_while_the_daemon_is_gone_is_delivered_once() {
+    let mut open = Open::new().await;
+    open.working();
+    let ids = open.wait(vec![("a", shell_approval("cargo build", &[], None))]);
+    let asked = asked_about_one(&mut open).await;
+    open.store_script();
+    open._daemon.away(true);
+    open.conn.hang_up();
+    eventually("the thread to try again", || open._daemon.turned_away() > 0).await;
+
+    asked.select("allow_once");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    back(&mut open);
+
+    let (_, action) = open.conn.next_request();
+    assert_eq!(action, approve(ids[0], Decision::Approve { note: None }));
+    open.nothing_decided().await;
+}
+
+impl Open {
+    /// The Daemon stores the root as it has written it, for what a later resume opens.
+    fn store_script(&self) {
+        self._daemon.store(vec![Stored {
+            session: self.script.session().clone(),
+            children: Vec::new(),
+        }]);
+    }
 }
 
 // ---- Attaching to a Session that waits

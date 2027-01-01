@@ -4,6 +4,7 @@ use crate::protocol::{
     AttachParams, ClientCall, HelloParams, HelloResult, OpenParams, OpenStart, Opened, RpcError,
     ServerError, ServerResult, SessionEntry, SessionsParams, Snapshot, Update,
 };
+use miso_core::test_support::write_script;
 use miso_core::types::Session;
 use miso_session::test_origin;
 use std::cell::Cell;
@@ -257,24 +258,38 @@ fn reports_the_end_of_the_stream_once() {
     );
 }
 
-// review-decision: this test calls the private `detach` — `DetachedDaemon` runs the current
-// executable, which under `cargo test` is the test binary, so the session a launch starts can
-// only be observed on a stand-in command. Reconsider if the launcher is given the program it
-// runs, or an end-to-end test starts the Daemon through a Client.
 #[test]
 fn the_daemon_is_started_in_a_session_of_its_own() {
-    let mut command = Command::new("sleep");
-    command.arg("5");
-    let mut child = detach(&mut command).spawn().unwrap();
-    let pid = child.id() as libc::pid_t;
+    let dir = tempfile::tempdir().unwrap();
+    let daemon = dir.path().join("miso");
+    let pid_file = dir.path().join("pid");
+    let pid_file_path = pid_file.display();
+    // Written whole: `mv` puts it in place once the pid is in it.
+    write_script(
+        &daemon,
+        &format!(
+            "echo $$ > '{pid_file_path}.new' && mv '{pid_file_path}.new' '{pid_file_path}'\nexec sleep 5"
+        ),
+    );
 
+    DetachedDaemon(daemon).launch().unwrap();
+
+    let deadline = Instant::now() + PATIENCE;
+    while !pid_file.exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
+    let pid: libc::pid_t = std::fs::read_to_string(&pid_file)
+        .expect("the daemon ran")
+        .trim()
+        .parse()
+        .unwrap();
     // SAFETY: `getsid` takes a pid and touches no memory.
-    let (child_session, our_session) = unsafe { (libc::getsid(pid), libc::getsid(0)) };
-    child.kill().unwrap();
-    child.wait().unwrap();
+    let (session, ours) = unsafe { (libc::getsid(pid), libc::getsid(0)) };
+    // SAFETY: `kill` takes a pid and a signal; the pid is the process this test started.
+    unsafe { libc::kill(pid, libc::SIGKILL) };
 
-    assert_eq!(child_session, pid, "the child leads its own session");
-    assert_ne!(child_session, our_session);
+    assert_eq!(session, pid, "the daemon leads its own session");
+    assert_ne!(session, ours);
 }
 
 #[test]

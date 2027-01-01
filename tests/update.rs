@@ -13,7 +13,8 @@ mod pty;
 #[path = "update/relaunch.rs"]
 mod relaunch;
 
-use harness::{Conn, Home, WAIT};
+use harness::{Conn, Home, StopDaemon, WAIT};
+use miso_core::test_support::write_script;
 use pty::Pty;
 use ratatui::crossterm::event::{self, Event, KeyCode};
 use ratatui::crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
@@ -24,20 +25,6 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
-
-/// Stops the Daemon a Client of `home` started, which is no child of the test. Dropped before the
-/// home it serves.
-struct StopDaemon<'a>(&'a Home);
-
-impl Drop for StopDaemon<'_> {
-    fn drop(&mut self) {
-        let Ok(mut conn) = Conn::connect(&self.0.socket()) else {
-            return;
-        };
-        conn.hello();
-        let _ = conn.call("shutdown", json!({}));
-    }
-}
 
 /// `miso --version` as a build told `test_build`, or as built.
 fn version_output(test_build: Option<&str>) -> std::process::Output {
@@ -157,21 +144,21 @@ fn the_launcher_starts_a_daemon_after_its_file_was_replaced() {
 
     // Replaced by rename, as an update does, here by a script that marks that it ran.
     let ran = home.scratch().join("ran");
-    let script = home.scratch().join("script");
-    std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\ntouch '{}'\nexec '{}' \"$@\"\n",
+    let next = home.scratch().join("miso.new");
+    write_script(
+        &next,
+        &format!(
+            "touch '{}'\nexec '{}' \"$@\"",
             ran.display(),
             env!("CARGO_BIN_EXE_miso")
         ),
-    )
-    .expect("write the script");
-    let chmod = Command::new("chmod").arg("755").arg(&script).status();
-    assert!(chmod.expect("chmod").success());
-    let next = home.scratch().join("miso.new");
-    copy(&script, &next);
+    );
     std::fs::rename(&next, &installed).expect("replace miso");
+    // A system may check a new executable before its first run, for longer than a Daemon has to
+    // start. Run it once here, so the launcher does not wait on that.
+    let first = home.command_for(&installed).arg("--version").output();
+    assert!(first.expect("run it").status.success());
+    std::fs::remove_file(&ran).expect("the marker");
     // The first call that needs a Daemon starts one.
     let answer = ask(2, "session/list", json!({}));
 
