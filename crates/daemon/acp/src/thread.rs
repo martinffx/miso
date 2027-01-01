@@ -58,7 +58,7 @@ use miso_client::{
     RequestParams, Seated, ServerMessage, ServerResult, Update, running,
 };
 use miso_core::definitions::AgentCatalog;
-use miso_core::protocol::{Action, RequestId};
+use miso_core::protocol::{Action, Reply, RequestId};
 use miso_core::types::{ItemId, TurnId};
 use miso_core::workspace::WorkspaceResolver;
 
@@ -72,7 +72,7 @@ mod recover;
 mod trust;
 
 pub(super) use children::{Children, Subagents};
-use recover::{Away, Failure, Recovery, read_daemon, write_daemon};
+use recover::{Away, Failure, Recovery, Restore, read_daemon, write_daemon};
 pub(super) use recover::{Link, Reach};
 pub(super) use trust::{Settled, settle};
 
@@ -271,6 +271,7 @@ pub(super) struct Owner {
     recovery: Recovery,
     /// Set from a dropped connection until the thread is back.
     away: Option<Away>,
+    restore: Restore,
     inputs: mpsc::UnboundedReceiver<Input>,
     follow: Follow,
     sent: Sent,
@@ -322,6 +323,7 @@ impl Owner {
             reach,
             recovery: Recovery::Following,
             away: None,
+            restore: Restore::default(),
             inputs,
             follow: Follow::new(replicas),
             sent,
@@ -416,7 +418,10 @@ impl Owner {
         match input {
             Input::Prompt { text, responder } => self.prompt(text, responder)?,
             Input::Cancel => self.cancel(),
-            Input::Change { action, responder } => self.change(action, responder),
+            Input::Change { action, responder } => {
+                self.restore.overridden_by(&action);
+                self.change(action, responder);
+            }
             Input::Answered {
                 session,
                 item,
@@ -430,12 +435,7 @@ impl Owner {
     }
 
     fn daemon(&mut self, inbound: Inbound) -> Result<(), Stop> {
-        let answers = match &inbound {
-            Inbound::Message(ServerMessage::Result { id, .. }) => Some(*id),
-            Inbound::Message(ServerMessage::Error { id, .. }) => *id,
-            Inbound::Malformed(fault) => fault.id,
-            _ => None,
-        };
+        let answered = answered(&inbound);
         match inbound {
             // While a Snapshot is awaited, what arrives is older than it.
             Inbound::Message(ServerMessage::SessionUpdate { session_id, update }) => {
@@ -477,8 +477,8 @@ impl Owner {
                 return self.reconnect();
             }
         }
-        if let Some(id) = answers {
-            self.restored(id)?;
+        if let Some((id, refusal)) = answered {
+            self.restored(id, refusal)?;
         }
         // A refused Cancel waits for the lines that moved its turn, which may come after the refusal.
         let again = RequestId::new_v4();
@@ -495,6 +495,7 @@ impl Owner {
             Err(gap) => return self.gap(gap),
         };
         if changed {
+            self.restore.shown_by(self.follow.replicas().root());
             self.send_updates()?;
             self.acknowledge();
             self.sync_requests();
@@ -653,6 +654,26 @@ impl Owner {
                 .map_err(|_| Stop::Quiet)?;
         }
         Ok(())
+    }
+}
+
+/// The request `inbound` answers, if it answers one, and why it was refused if it was.
+fn answered(inbound: &Inbound) -> Option<(RequestId, Option<String>)> {
+    match inbound {
+        Inbound::Message(ServerMessage::Result { id, result }) => {
+            let refusal = match result {
+                ServerResult::Reply(Reply::Rejected { reason }) => Some(reason.to_string()),
+                ServerResult::Reply(Reply::Failed { message }) => Some(message.clone()),
+                _ => None,
+            };
+            Some((*id, refusal))
+        }
+        Inbound::Message(ServerMessage::Error {
+            id: Some(id),
+            error,
+        }) => Some((*id, Some(error.to_string()))),
+        Inbound::Malformed(fault) => fault.id.map(|id| (id, Some(fault.to_string()))),
+        _ => None,
     }
 }
 

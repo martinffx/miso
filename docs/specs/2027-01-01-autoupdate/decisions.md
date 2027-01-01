@@ -32,3 +32,9 @@ Decisions made while the plan was carried out without the user. They override `p
 - **Answer:** While Composer History is browsed, the set-aside draft is exported with its cursor at the end. Blank drafts are left out. The first-Session test and the glossary entry Composer Handover (`crates/ui/CONTEXT.md`) are outside the plan's files.
 - **Why:** History keeps no cursor for the set-aside draft, and Down puts it at the end today.
 - **Source:** `feat/autoupdate-clients`, batch 1
+
+## T4 review: a second drop, and a Cancel in flight
+
+- **Answer:** A thread remembers what it showed before the first drop until it is back to it, and holds the editor's input until its restore requests are answered; Stop ends that wait. A Cancel that the daemon never answered is sent again, for the turn it named if a prompt followed it. `crates/daemon/client/src/follow.rs` and `follow/prompt.rs` gain that resend.
+- **Why:** A second drop could run a prompt typed in Plan Mode in Code Mode, and a Stop pressed during a restart was lost.
+- **Source:** `feat/autoupdate-clients`, batch 1 review

@@ -373,6 +373,28 @@ fn a_thread_with_no_turns_survives_a_daemon_restart_under_its_id() {
     );
     let session = created["result"]["sessionId"].clone();
     assert!(session.is_string(), "{created}");
+    // Another model of the provider the Session is on, so that the scripted `claude` answers.
+    let mut seen = Vec::new();
+    for (id, option, value) in [(3, "mode", "plan"), (4, "model", "claude-agent/sonnet")] {
+        let (before, answer) = editor.ask(
+            id,
+            "session/set_config_option",
+            json!({ "sessionId": session, "configId": option, "value": value }),
+        );
+        assert!(answer["error"].is_null(), "{answer}");
+        seen.extend(before);
+    }
+    // A Model picked before the first turn reaches the thread after the reply, and the Daemon
+    // must not go before the thread has it.
+    let sonnet = |message: &Value| {
+        message["params"]["update"]["sessionUpdate"] == json!("config_option_update")
+            && message
+                .to_string()
+                .contains(r#""currentValue":"claude-agent/sonnet""#)
+    };
+    while !seen.iter().any(sonnet) {
+        seen.push(editor.next_line().expect("stdout stays open"));
+    }
 
     drop(daemon);
     let _restarted = home.spawn(on_claude(&home, "forty-two"));
@@ -383,8 +405,18 @@ fn a_thread_with_no_turns_survives_a_daemon_restart_under_its_id() {
             .open(&home, json!({ "Resume": { "id": session } }))
             .ok()
     });
+    // The thread restores after it attaches, so the Daemon shows them a moment later.
+    let id = super::harness::session_id(&session);
+    eventually("the Mode and the Model are restored", || {
+        let snapshot = client.attach(id);
+        let mode = snapshot["live"]
+            .as_array()
+            .is_some_and(|live| live.contains(&json!({ "Mode": "plan" })));
+        let model = snapshot["session"]["kind"]["Root"]["model"] == json!("claude-agent/sonnet");
+        (mode && model).then_some(())
+    });
     let (updates, answer) = editor.ask(
-        3,
+        5,
         "session/prompt",
         json!({ "sessionId": session, "prompt": [{ "type": "text", "text": "hello" }] }),
     );

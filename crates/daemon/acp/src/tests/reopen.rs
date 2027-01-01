@@ -4,19 +4,19 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use agent_client_protocol::v1::schema::{ClientCapabilities, StopReason};
 
-use super::harness::{Daemon, Prompted, Script, Stored, eventually, take_up};
+use super::harness::{Daemon, Prompted, Script, Stored, WAIT, eventually, take_up};
 use super::open::{Open, start_reply};
-use miso_client::{Catalogs, OpenStart, Snapshot, Update};
+use miso_client::{Catalogs, ClientCall, ClientMessage, OpenStart, Snapshot, Update};
 use miso_core::config::{ConfigState, ModelId};
 use miso_core::prompt::ModeCatalogEntry;
-use miso_core::protocol::{Action, Outcome, Reply};
-use miso_core::types::event::SessionDraft;
-use miso_core::types::{LiveChange, Session};
+use miso_core::protocol::{Action, Outcome, Reply, RequestId};
+use miso_core::types::event::{Rejection, SessionDraft};
+use miso_core::types::{LiveChange, Session, TurnId, UserMessage};
 
 fn catalogs(modes: &[&str]) -> Catalogs {
     Catalogs {
@@ -70,9 +70,13 @@ fn with_a_turn_in(session: &Session, mode: &str) -> Session {
 
 /// A thread on a Daemon whose new Sessions open in `code` on the default model.
 async fn thread(modes: &[&str]) -> Open {
+    thread_of(on_model(&Session::default(), default_model()), modes).await
+}
+
+/// A thread that is on `session`, in `code`, from the start.
+async fn thread_of(session: Session, modes: &[&str]) -> Open {
     let daemon =
         Daemon::serving(miso_session::test_origin(), catalogs(modes)).showing(in_mode("code"));
-    let session = on_model(&Session::default(), default_model());
     daemon.seat_next(session);
     Open::on(daemon, ClientCapabilities::new()).await
 }
@@ -118,19 +122,15 @@ async fn a_thread_with_no_turns_keeps_its_id_mode_and_model() {
     restart(&mut open, reloaded, "code");
 
     assert_eq!(open.conn.opened_with.start, OpenStart::Empty { id });
-    assert_eq!(open.conn.next_request().1, set_mode("plan"));
+    let (mode, action) = open.conn.next_request();
+    assert_eq!(action, set_mode("plan"));
     let (request, action) = open.conn.next_request();
     assert_eq!(action, Action::SetModel(other_model()));
+    open.conn.reply(mode, accepted());
     // A switch of provider refuses a prompt that arrives during it, so the prompt waits.
     let _prompted = open.editor.prompt(&open.id, "go on");
     tokio::time::sleep(Duration::from_millis(100)).await;
-    open.conn.reply(
-        request,
-        Reply::Accepted {
-            seqs: 1..=1,
-            outcome: None,
-        },
-    );
+    open.conn.reply(request, accepted());
     assert_eq!(open.conn.next_prompt().1, "go on");
 }
 
@@ -144,7 +144,9 @@ async fn an_idle_plan_mode_thread_stays_in_plan_mode_and_keeps_the_logged_model(
 
     let id = open.conn.session().id();
     assert_eq!(open.conn.opened_with.start, OpenStart::Resume { id });
-    assert_eq!(open.conn.next_request().1, set_mode("plan"));
+    let (request, action) = open.conn.next_request();
+    assert_eq!(action, set_mode("plan"));
+    open.conn.reply(request, accepted());
     nothing_is_restored(&mut open);
 }
 
@@ -273,18 +275,24 @@ async fn an_editor_that_goes_away_ends_the_wait() {
         ..
     } = open;
 
-    drop(editor);
+    editor.hang_up().await.expect("the agent ends cleanly");
 
-    // The attempts stop: none follows within several pauses of the last.
-    let mut seen = daemon.turned_away();
-    loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        let now = daemon.turned_away();
-        if now == seen {
-            break;
+    // The attempts stop long before the wait would give up by itself, after 60 seconds: at the
+    // latest when the one under way has used up its own patience.
+    let stopped = async {
+        let mut seen = daemon.turned_away();
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let now = daemon.turned_away();
+            if now == seen {
+                break;
+            }
+            seen = now;
         }
-        seen = now;
-    }
+    };
+    tokio::time::timeout(WAIT * 3, stopped)
+        .await
+        .expect("the editor's going ended the wait");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -299,4 +307,193 @@ async fn a_thread_keeps_waiting_through_attempts_the_daemon_drops() {
         OpenStart::Resume { id: session.id() }
     );
     nothing_is_restored(&mut open);
+}
+
+// ---- the restore requests
+
+fn accepted() -> Reply {
+    Reply::Accepted {
+        seqs: 1..=1,
+        outcome: None,
+    }
+}
+
+/// The next call of `calls`, which must be a request, as its id and Action.
+fn next_of(calls: &mpsc::Receiver<ClientMessage>) -> (RequestId, Action) {
+    let message = tokio::task::block_in_place(|| calls.recv_timeout(Duration::from_secs(5)))
+        .expect("the Client sends a call");
+    let ClientCall::Request(request) = message.call else {
+        panic!("the Client sends a request");
+    };
+    (message.id, request.action)
+}
+
+fn nothing_is_sent(calls: &mpsc::Receiver<ClientMessage>) {
+    let sent = tokio::task::block_in_place(|| calls.recv_timeout(Duration::from_millis(200)));
+    assert!(sent.is_err(), "{sent:?}");
+}
+
+fn submits(action: &Action, said: &str) -> bool {
+    matches!(action, Action::SubmitComposer { text, .. } if text == said)
+}
+
+/// An idle thread with a turn, in Plan Mode, and its Session.
+async fn planning() -> (Open, Session) {
+    let mut open = thread(&["code", "plan"]).await;
+    let planned = with_a_turn_in(open.conn.session(), "plan");
+    now(&mut open, planned.clone(), "plan");
+    (open, planned)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_prompt_waits_for_the_mode_to_be_restored() {
+    let (mut open, planned) = planning().await;
+    restart(&mut open, planned, "code");
+    let calls = open.conn.calls();
+    let (request, action) = next_of(&calls);
+    assert_eq!(action, set_mode("plan"));
+
+    let _prompted = open.editor.prompt(&open.id, "go on");
+    nothing_is_sent(&calls);
+    open.conn.reply(request, accepted());
+
+    assert!(submits(&next_of(&calls).1, "go on"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_restore_lets_the_held_prompt_go() {
+    let (mut open, planned) = planning().await;
+    restart(&mut open, planned, "code");
+    let (request, _) = open.conn.next_request();
+    let _prompted = open.editor.prompt(&open.id, "go on");
+
+    let reason = Rejection::UnknownMode("plan".into());
+    open.conn.reply(request, Reply::Rejected { reason });
+
+    assert_eq!(open.conn.next_prompt().1, "go on");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_the_wait_for_a_restore_that_is_not_answered() {
+    let (mut open, planned) = planning().await;
+    restart(&mut open, planned, "code");
+    open.conn.next_request();
+    let prompted = open.editor.prompt(&open.id, "never sent");
+
+    open.editor.cancel(&open.id);
+
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
+    let _next = open.editor.prompt(&open.id, "again");
+    assert_eq!(open.conn.next_prompt().1, "again");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_drop_before_the_mode_is_restored_restores_it_again() {
+    let (mut open, planned) = planning().await;
+    restart(&mut open, planned.clone(), "code");
+    assert_eq!(open.conn.next_request().1, set_mode("plan"));
+    let _prompted = open.editor.prompt(&open.id, "go on");
+    // Give the thread the prompt before the drop, so that it is held rather than new.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    restart(&mut open, planned, "code");
+
+    let (request, action) = open.conn.next_request();
+    assert_eq!(action, set_mode("plan"));
+    open.conn.reply(request, accepted());
+    assert_eq!(open.conn.next_prompt().1, "go on");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_drop_while_the_model_is_restored_restores_both_again() {
+    let mut open = thread(&["code", "plan"]).await;
+    let id = open.conn.session().id();
+    let picked = on_model(open.conn.session(), other_model());
+    now(&mut open, picked, "plan");
+    let reloaded = on_model(&Session::empty_root(id), default_model());
+    restart(&mut open, reloaded.clone(), "code");
+    let (mode, _) = open.conn.next_request();
+    open.conn.reply(mode, accepted());
+    assert_eq!(open.conn.next_request().1, Action::SetModel(other_model()));
+    let _prompted = open.editor.prompt(&open.id, "go on");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    restart(&mut open, reloaded, "code");
+
+    let (mode, action) = open.conn.next_request();
+    assert_eq!(action, set_mode("plan"));
+    let (model, action) = open.conn.next_request();
+    assert_eq!(action, Action::SetModel(other_model()));
+    open.conn.reply(mode, accepted());
+    open.conn.reply(model, accepted());
+    assert_eq!(open.conn.next_prompt().1, "go on");
+}
+
+// ---- a Cancel that was not answered
+
+/// A thread on a Session whose reply is streaming, which the user stopped; the Daemon got the
+/// Cancel and has not answered it. The Session, and the turn the Cancel named.
+async fn stopping() -> (Open, Session, TurnId) {
+    let idle = on_model(&Session::default(), default_model());
+    let working = changed(&with_a_turn_in(&idle, "code"), start_reply);
+    let mut open = thread_of(working.clone(), &["code"]).await;
+    open.editor.cancel(&open.id);
+    let (_, named) = open.conn.next_cancel();
+    (open, working, named)
+}
+
+fn queued(session: &Session, text: &str) -> Session {
+    changed(session, |draft| {
+        draft
+            .apply_decider(|s| s.create_pending_user_turn(UserMessage::new(text)))
+            .unwrap();
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unanswered_cancel_is_sent_again_ahead_of_the_held_input() {
+    let (mut open, working, named) = stopping().await;
+    open._daemon.store(vec![Stored {
+        session: working,
+        children: Vec::new(),
+    }]);
+    open._daemon.away(true);
+    open.conn.hang_up();
+    eventually("the thread to try again", || open._daemon.turned_away() > 0).await;
+    let _prompted = open.editor.prompt(&open.id, "meanwhile");
+
+    back(&mut open);
+
+    assert_eq!(open.conn.next_cancel().1, named);
+    assert_eq!(open.conn.next_prompt().1, "meanwhile");
+}
+
+/// The restarted Daemon continued the work in a turn the Cancel did not know.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unanswered_cancel_names_the_turn_the_work_went_on_in() {
+    let (mut open, working, named) = stopping().await;
+    let went_on = queued(&working, "from the terminal");
+    let latest = went_on.turns().last().unwrap().id();
+    assert_ne!(latest, named);
+
+    restart(&mut open, went_on, "code");
+
+    assert_eq!(open.conn.next_cancel().1, latest);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unanswered_cancel_does_not_stop_a_prompt_sent_after_it() {
+    let (mut open, working, named) = stopping().await;
+    let _later = open.editor.prompt(&open.id, "later");
+    assert_eq!(open.conn.next_prompt().1, "later");
+
+    restart(&mut open, queued(&working, "later"), "code");
+
+    // The turn it named has moved, so the Daemon refuses it, and it is not sent once more.
+    let (request, turn) = open.conn.next_cancel();
+    assert_eq!(turn, named);
+    let reason = Rejection::TurnMoved;
+    open.conn.reply(request, Reply::Rejected { reason });
+    let _next = open.editor.prompt(&open.id, "next");
+    assert_eq!(open.conn.next_prompt().1, "next");
 }

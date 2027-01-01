@@ -553,6 +553,24 @@ impl PromptCalls {
         Some(named)
     }
 
+    /// The connection was lost: our Cancels it never answered, each to be sent again under the id
+    /// returned, naming the turn returned. That is the latest `root` now has, as the work may go
+    /// on in a new one, unless a prompt was sent after the Cancel: it then names the turn it
+    /// named, so that the Daemon refuses it if that prompt's turn has followed.
+    pub(super) fn resend_cancels(&mut self, root: &Session) -> Vec<(RequestId, TurnId)> {
+        std::mem::take(&mut self.cancels)
+            .into_values()
+            .map(|mut cancel| {
+                if !cancel.later {
+                    cancel.named = latest_turn(root);
+                }
+                let (id, named) = (RequestId::new_v4(), cancel.named);
+                self.cancels.insert(id, cancel);
+                (id, named)
+            })
+            .collect()
+    }
+
     /// The Daemon's reply to request `id`. A refused or unsaved submission ends its prompt; one
     /// that ran no turn (a built-in) has nothing to wait for. An accepted Cancel ends the prompts
     /// it stopped.

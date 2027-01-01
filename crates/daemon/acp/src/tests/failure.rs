@@ -5,7 +5,7 @@ use agent_client_protocol::v1::schema::SessionId;
 
 use super::harness::{Conn, Daemon, Editor, chunk_text, eventually, submitted};
 use crate::threads::Threads;
-use miso_client::{ClientCall, OpenStart, RpcError, Update};
+use miso_client::{ClientCall, OpenStart, RpcError, ServerError, Update};
 
 /// An editor with one thread open on a scripted Daemon.
 struct Open {
@@ -61,6 +61,39 @@ async fn an_older_daemon_ends_a_lost_session_without_turns_at_once() {
             ClientCall::Open(_)
         ]
     ));
+}
+
+/// A damaged log, or a project that no longer loads: the Daemon says so, and so does the thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_without_turns_that_cannot_be_reopened_says_why() {
+    let mut open = Open::new().await;
+    open.daemon
+        .refuse_empty(RpcError::Server(ServerError::Corrupt {
+            message: "the log is damaged".into(),
+        }));
+
+    open.conn.hang_up();
+
+    let failure = open.failure_of(&open.id).await;
+    assert!(failure.contains("the log is damaged"), "{failure}");
+    assert!(!failure.contains("before it had any turns"), "{failure}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_session_without_turns_that_cannot_be_reopened_says_why() {
+    let mut open = Open::new().await;
+
+    open.conn.update(Update::Closed);
+    let refused = open.conn.next_call();
+    open.conn.refuse(
+        refused.id,
+        RpcError::Server(ServerError::Corrupt {
+            message: "the log is damaged".into(),
+        }),
+    );
+
+    let failure = open.failure_of(&open.id).await;
+    assert!(failure.contains("the log is damaged"), "{failure}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

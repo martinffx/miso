@@ -72,8 +72,8 @@ struct State {
     away: AtomicBool,
     /// How many Clients were dropped so.
     turned_away: AtomicUsize,
-    /// Whether an `open` of an empty Session is refused, as by a Daemon that predates it.
-    older: AtomicBool,
+    /// What an `open` of an empty Session is refused with, if it is.
+    refuses_empty: Mutex<Option<RpcError>>,
 }
 
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -108,7 +108,7 @@ impl Daemon {
             live: Mutex::default(),
             away: AtomicBool::new(false),
             turned_away: AtomicUsize::new(0),
-            older: AtomicBool::new(false),
+            refuses_empty: Mutex::default(),
         });
         let stopped = Arc::new(AtomicBool::new(false));
         let (seat, seated) = mpsc::channel();
@@ -182,7 +182,12 @@ impl Daemon {
 
     /// It predates the start that reopens an empty Session.
     pub(crate) fn older(&self) {
-        self.state.older.store(true, Ordering::SeqCst);
+        self.refuse_empty(RpcError::InvalidParams("unknown variant `Empty`".into()));
+    }
+
+    /// It refuses to reopen an empty Session with `error`.
+    pub(crate) fn refuse_empty(&self, error: RpcError) {
+        *held(&self.state.refuses_empty) = Some(error);
     }
 
     /// A Daemon that lists `entries`.
@@ -324,8 +329,8 @@ impl Conn {
                 ClientCall::Open(OpenParams {
                     start: OpenStart::Empty { .. },
                     ..
-                }) if state.older.load(Ordering::SeqCst) => {
-                    Err(RpcError::InvalidParams("unknown variant `Empty`".into()))
+                }) if held(&state.refuses_empty).is_some() => {
+                    Err(held(&state.refuses_empty).clone().expect("checked"))
                 }
                 ClientCall::Open(params) => match state.open(&params.start) {
                     Some(stored) => {
