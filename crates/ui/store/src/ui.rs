@@ -13,6 +13,7 @@ use miso_core::keymap::{Chord, KeyAction, Keymap};
 use miso_core::protocol::ProviderStatus;
 use miso_core::types::Session;
 use miso_core::view_state::{CursorStyle, ExitConfirmation, ListCursor, Position, Verbosity};
+use semver::Version;
 use std::sync::{Arc, LazyLock};
 use std::time::Instant;
 use uuid::Uuid;
@@ -185,6 +186,10 @@ pub struct UiState {
     pub project_servers_open: bool,
     /// How many times it was opened from closed: the prompt resets when this moves.
     pub project_servers_opens: u64,
+    /// The release the open Update Prompt asks about, `None` while it is closed.
+    pub update: Option<Version>,
+    /// How many times the Update Prompt was opened: the prompt resets when this moves.
+    pub update_opens: u64,
     /// What was asked of the pickers.
     pub picker: PickerRequests,
     /// The user's key bindings, set once at startup.
@@ -240,6 +245,8 @@ impl Default for UiState {
             trust_opens: 0,
             project_servers_open: false,
             project_servers_opens: 0,
+            update: None,
+            update_opens: 0,
             picker: PickerRequests::default(),
             keymap: keymap.clone(),
             key_hints: key_hints.clone(),
@@ -344,6 +351,10 @@ pub enum UiAction {
     OpenProjectServers,
     /// The Project Servers Prompt closed.
     CloseProjectServers,
+    /// A newer release is to be asked about: the Update Prompt opens.
+    OpenUpdate(Version),
+    /// The Update Prompt closed.
+    CloseUpdate,
     /// A picker is asked for.
     OpenPicker(PickerRequest),
     /// The picker is closed, or no picker is wanted.
@@ -448,6 +459,15 @@ pub(crate) fn reduce(state: UiState, action: UiAction) -> UiState {
         },
         UiAction::CloseProjectServers => UiState {
             project_servers_open: false,
+            ..state
+        },
+        UiAction::OpenUpdate(version) => UiState {
+            update: Some(version),
+            update_opens: state.update_opens + 1,
+            ..state
+        },
+        UiAction::CloseUpdate => UiState {
+            update: None,
             ..state
         },
         UiAction::OpenPicker(request) => UiState {
@@ -722,6 +742,16 @@ pub fn project_servers_open(state: &UiState) -> bool {
 /// Selector: how many times the Project Servers Prompt was opened from closed.
 pub fn project_servers_opens(state: &UiState) -> u64 {
     state.project_servers_opens
+}
+
+/// Selector: the release the open Update Prompt asks about.
+pub fn update_offered(state: &UiState) -> Option<Version> {
+    state.update.clone()
+}
+
+/// Selector: how many times the Update Prompt was opened.
+pub fn update_opens(state: &UiState) -> u64 {
+    state.update_opens
 }
 
 /// The reducer state.

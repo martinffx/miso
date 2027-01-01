@@ -1,0 +1,959 @@
+{
+  "feature": "autoupdate",
+  "spec": "docs/specs/2027-01-01-autoupdate/design.md",
+  "goal": "Miso installs new releases and moves the Daemon and every open TUI onto them, without losing work or drafts.",
+  "preserved_behavior": [
+    "/restart, /exit and crash recovery work as now, except that the Mode is kept",
+    "Prompts are never sent twice",
+    "miso -p without a Daemon leaves no process behind",
+    "Source builds make no update requests",
+    "Older Clients and Daemons still connect",
+    "--resume still opens an old Session in the configured Mode"
+  ],
+  "delivery": [
+    {
+      "branch": "feat/autoupdate-clients",
+      "base": "main",
+      "tasks": [
+        "T1",
+        "T2",
+        "T3",
+        "T4",
+        "T5",
+        "T6"
+      ]
+    },
+    {
+      "branch": "feat/autoupdate-daemon",
+      "base": "feat/autoupdate-clients",
+      "tasks": [
+        "T7",
+        "T8",
+        "T9",
+        "T10",
+        "T11",
+        "T12"
+      ]
+    },
+    {
+      "branch": "feat/autoupdate-ui",
+      "base": "feat/autoupdate-daemon",
+      "tasks": [
+        "T13",
+        "T14",
+        "T15",
+        "T16",
+        "T17"
+      ]
+    }
+  ],
+  "phases": [
+    {
+      "id": "P1",
+      "name": "Clients survive a restart",
+      "tasks": [
+        {
+          "id": "T1",
+          "name": "Build identity and test harness",
+          "depends_on": [],
+          "inputs": [
+            "design.md: Domain model (Build), Gotchas, Prove early",
+            "build_id() in src/main.rs",
+            "DetachedDaemon in crates/daemon/client/src/client.rs calls current_exe() at launch"
+          ],
+          "description": "Make Build once in main: Source{exe} or Release{version, target, exe}, with symlinks resolved. MISO_RELEASE_TARGET, set at compile time by release.yml only, is the release marker. Pass the recorded path to every launcher in place of current_exe(). Debug builds only may read a fake build from MISO_TEST_BUILD. release.yml fails if the binary it built calls itself a source build. Add a pseudo-terminal harness for the real binary, and prove that exec works for a Daemon-like process and for a TUI.",
+          "files": {
+            "reuse": [
+              "tests/daemon/harness.rs",
+              "crates/ui/app/src/realm/terminal/crash_tests.rs"
+            ],
+            "create": [
+              "crates/core/src/build.rs",
+              "tests/update.rs",
+              "tests/update/pty.rs"
+            ],
+            "modify": [
+              "crates/core/src/lib.rs",
+              "src/main.rs",
+              "src/print.rs",
+              "src/app/remote.rs",
+              "crates/daemon/client/src/client.rs",
+              "crates/daemon/acp/src/lib.rs",
+              ".github/workflows/release.yml"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Build",
+              "requirement": "Tell release builds from source builds and keep a usable executable path",
+              "consumers": [
+                "DetachedDaemon",
+                "Self-Update in the Daemon",
+                "TUI relaunch"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/daemon/client/src/client.rs",
+              "gains": "The launcher takes the recorded path",
+              "why_here": "It already owns launching the Daemon"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a process holding the instance lock, a socket and a tokio runtime replaces itself by exec, and the new one takes the lock",
+              "a TUI in a pseudo-terminal replaces itself by exec",
+              "the launcher starts a Daemon after its file was replaced",
+              "a build without the marker is Source"
+            ],
+            "acceptance": [
+              "The exec tests pass on Linux in CI and on macOS locally",
+              "Release builds ignore MISO_TEST_BUILD",
+              "No current_exe() call remains outside main"
+            ]
+          }
+        },
+        {
+          "id": "T2",
+          "name": "Version probe",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "design.md: Install and Replaced by something else rules"
+          ],
+          "description": "Run a given binary with --version and a timeout. Return its parsed version, or why it failed. Nothing else is proved about the binary, by decision.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/core/src/build/probe.rs"
+            ],
+            "modify": [
+              "crates/core/src/build.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Version probe",
+              "requirement": "Learn which version a binary on disk is, and that it runs",
+              "consumers": [
+                "release install",
+                "Daemon check of its own binary",
+                "TUI relaunch"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "returns the version of a good binary",
+              "a hanging binary fails at the timeout and is killed",
+              "a binary that will not run fails with a reason",
+              "unexpected output fails with a reason"
+            ],
+            "acceptance": [
+              "A probe never outlives its timeout"
+            ]
+          }
+        },
+        {
+          "id": "T3",
+          "name": "miso -p reconnects after a Daemon restart",
+          "depends_on": [
+            "T1"
+          ],
+          "inputs": [
+            "design.md: Reconnecting -p and acp",
+            "ConnectError::Open covers both a lost Daemon and a refusal today",
+            "Decided answers and Cancel are per-run state in crates/daemon/print/src/run.rs"
+          ],
+          "description": "Add ConnectError::Lost for a lost or silent Daemon, apart from a refusal. A shared helper retries a lost or unreachable Daemon for 60 seconds, starting one if none listens; a refusal ends at once. -p resumes the same Session, follows the new Snapshot, answers waiting calls again and resends a Cancel that was in flight. It never sends the prompt again. If the Snapshot lacks the prompt, it fails and says that the run may still be going. An in-process Server is not retried.",
+          "files": {
+            "reuse": [
+              "crates/daemon/client/src/follow.rs"
+            ],
+            "create": [
+              "crates/daemon/client/src/client/reopen.rs",
+              "crates/daemon/print/src/run/reconnect.rs"
+            ],
+            "modify": [
+              "crates/daemon/client/src/client.rs",
+              "crates/daemon/client/src/client/hello.rs",
+              "crates/daemon/print/src/run.rs",
+              "crates/daemon/print/src/run/stop.rs",
+              "crates/daemon/print/src/inbox.rs",
+              "src/print.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Reopen helper",
+              "requirement": "Retry a lost Daemon for 60 seconds",
+              "consumers": [
+                "miso -p",
+                "miso acp"
+              ]
+            },
+            {
+              "name": "ConnectError::Lost",
+              "requirement": "Retry only what a restart can cause",
+              "consumers": [
+                "Reopen helper"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/daemon/print/src/run.rs",
+              "gains": "A call into its reconnect submodule",
+              "why_here": "It owns the run loop that sees the disconnect"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a drop before hello and a drop after hello are both retried",
+              "invalid params end the run at once",
+              "a prompt missing from the Snapshot fails without being sent again",
+              "Ctrl-C ends the wait",
+              "a Cancel in flight is sent again",
+              "60 seconds without a Daemon fails",
+              "an in-process run fails as it does now"
+            ],
+            "acceptance": [
+              "A run that is mid-answer finishes after a Daemon restart"
+            ]
+          }
+        },
+        {
+          "id": "T4",
+          "name": "miso acp reconnects and keeps its Mode",
+          "depends_on": [
+            "T3"
+          ],
+          "inputs": [
+            "design.md: Mode and Empty Sessions rules",
+            "crates/daemon/acp/src/thread/recover.rs reconnects once and ends a thread with no turns"
+          ],
+          "description": "Use the reopen helper in place of the single attempt. After a reconnect, set the Mode the thread was showing, and the Model too if it has no turns. Reopen a thread with no turns through OpenStart::Empty{id}, which resumes the log if one exists and otherwise makes an empty Session under that id. An older Daemon refuses it and the thread ends as it does today.",
+          "files": {
+            "reuse": [
+              "crates/daemon/client/src/client/reopen.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/daemon/acp/src/thread/recover.rs",
+              "crates/daemon/client/src/protocol/message.rs",
+              "crates/daemon/server/src/sessions.rs",
+              "crates/agent/session/src/live_session.rs",
+              "crates/agent/session/src/startup.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "OpenStart::Empty",
+              "requirement": "Reopen a Session that has no log under its old id",
+              "consumers": [
+                "miso acp threads"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/daemon/server/src/sessions.rs",
+              "gains": "One match arm for the new start",
+              "why_here": "Opens are resolved there; at 961 lines it takes nothing more"
+            },
+            {
+              "module": "crates/daemon/acp/src/thread/recover.rs",
+              "gains": "The 60-second wait, and restoring Mode and Model",
+              "why_here": "It owns recovery of a thread"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a thread with no turns keeps its id, Mode and Model",
+              "an idle Plan Mode thread stays in Plan Mode",
+              "an older Daemon ends an empty thread at once",
+              "a log that exists under the id is resumed"
+            ],
+            "acceptance": [
+              "sessions.rs stays under 1000 lines"
+            ]
+          }
+        },
+        {
+          "id": "T5",
+          "name": "Export and import drafts",
+          "depends_on": [],
+          "inputs": [
+            "design.md: US-5 and Data Model",
+            "Browsing in crates/ui/store/src/composer/history.rs holds the draft set aside"
+          ],
+          "description": "Export and import every agent's draft with its text, cursor and kind, plus Composer History. While history is being browsed, export the draft that was set aside, not the history entry. Imported drafts must survive the first Session the TUI sees.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/ui/store/src/composer/handover.rs"
+            ],
+            "modify": [
+              "crates/ui/store/src/composer.rs",
+              "crates/ui/store/src/composer/history.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Serialised drafts",
+              "requirement": "Carry unsent text across a relaunch",
+              "consumers": [
+                "TUI relaunch"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/ui/store/src/composer.rs",
+              "gains": "Export and import entry points",
+              "why_here": "It owns the drafts"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "main, Subagent and Shell drafts round-trip with cursor and kind",
+              "Composer History round-trips",
+              "browsing history exports the draft set aside",
+              "imported drafts survive the first Session seen"
+            ],
+            "acceptance": [
+              "A round trip leaves the store equal"
+            ]
+          }
+        },
+        {
+          "id": "T6",
+          "name": "TUI relaunch",
+          "depends_on": [
+            "T2",
+            "T5"
+          ],
+          "inputs": [
+            "design.md: TUI relaunch, Handover and Mode rules; Data Model for relaunch-<pid>.json",
+            "reset_for_new_session in crates/ui/app/src/realm/steps.rs",
+            "observe_agent quits on a closed Agent when nothing is unsent"
+          ],
+          "description": "DaemonConnection::reconnect reports attached (with the Daemon's build), too old, or failed. Compare whole builds, commit included. A pending relaunch is its own state, handled before the step that can quit on a closed Agent. It waits while a question, approval or plan review is shown, unless the TUI was refused as too old. Order: probe the recorded path, pause input, apply keys already read, write the handover file, suspend the terminal, exec with the hidden --relaunched option. Relaunch at most once per Daemon build. If refused as too old and the binary on disk is the same version, keep today's error and the drafts. The new process deletes the file only once the drafts are in the Composer; if it cannot start, it keeps the file and prints the error and the command. The TUI restores the Mode after any reconnect, and the Model for a Session with no turns. Show 'Updated to miso X' if the version rose, else today's restart notice.",
+          "files": {
+            "reuse": [
+              "crates/ui/app/src/realm/frame_clock.rs",
+              "crates/ui/app/src/realm/terminal.rs",
+              "crates/core/src/fs_private.rs",
+              "crates/core/src/build/probe.rs"
+            ],
+            "create": [
+              "crates/ui/app/src/realm/relaunch.rs"
+            ],
+            "modify": [
+              "crates/ui/store/src/agent/remote.rs",
+              "crates/ui/app/src/realm/run.rs",
+              "crates/ui/app/src/realm/editor.rs",
+              "crates/ui/app/src/realm/run/build.rs",
+              "crates/ui/app/src/lib.rs",
+              "src/app/remote.rs",
+              "src/cli.rs",
+              "src/main.rs",
+              "tests/update.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Relaunch module and handover file",
+              "requirement": "Move an open TUI onto another build without losing drafts",
+              "consumers": [
+                "TUI"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/ui/store/src/agent/remote.rs",
+              "gains": "The typed reconnect outcome and the pending relaunch",
+              "why_here": "It owns the connection to the Daemon"
+            },
+            {
+              "module": "crates/ui/app/src/realm/run.rs",
+              "gains": "Wiring to the relaunch module",
+              "why_here": "It owns the frame and the terminal"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "real binary: /restart onto another build keeps drafts, cursor, Session and Plan Mode",
+              "a failed exec takes the terminal back with the drafts",
+              "an unwritable handover file means no relaunch",
+              "a process that cannot start keeps the file and prints the command",
+              "an open question delays the relaunch until it closes",
+              "too old with an unchanged binary keeps the error and the drafts",
+              "two installs do not loop"
+            ],
+            "acceptance": [
+              "Handover files are private (0600) and removed after use"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "The Daemon updates itself",
+      "tasks": [
+        {
+          "id": "T7",
+          "name": "update setting",
+          "depends_on": [],
+          "inputs": [
+            "design.md: Setting",
+            "The flush_on_exit pattern in crates/core/src/config.rs and config/settings.rs"
+          ],
+          "description": "Add update = auto | ask | off, with ask as the default, and a /config row. The type lives in its own file. No environment variable.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/core/src/config/self_update.rs"
+            ],
+            "modify": [
+              "crates/core/src/config.rs",
+              "crates/core/src/config/settings.rs",
+              "crates/core/src/config/edit.rs",
+              "crates/core/src/config/unknown_keys.rs",
+              "crates/agent/loop/src/agent_loop/active_choice.rs",
+              "crates/ui/views/src/config_prompt.rs",
+              "crates/ui/views/src/config_prompt/rows.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Self-Update setting",
+              "requirement": "Let the user choose how updates happen",
+              "consumers": [
+                "Self-Update in the Daemon",
+                "/config"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/core/src/config.rs",
+              "gains": "One field",
+              "why_here": "It owns the file format; at 974 lines it takes nothing more"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "each value parses and a missing key means ask",
+              "an unknown value is refused with its name",
+              "/config shows and saves it, keeping comments"
+            ],
+            "acceptance": [
+              "config.rs stays under 1000 lines"
+            ]
+          }
+        },
+        {
+          "id": "T8",
+          "name": "Is a command running",
+          "depends_on": [],
+          "inputs": [
+            "design.md: What blocks a restart",
+            "Asked and PlanReview calls have status Running in crates/core/src/types/tool_lifecycle.rs",
+            "The running ! predicate in recover_running_user_shell_calls"
+          ],
+          "description": "Session::is_running_command answers for one Session: a call that is running or under automated review, a ! command, or a prompt still being accepted. Questions and plan reviews are stored as Running, so exclude them by name. Waiting approvals and streaming answers do not count. The registry asks every root and child feed. The registry takes the feeds as unfinished_sessions does (sessions.rs); the code goes in sessions/running.rs, because sessions.rs has about 15 lines left before the limit.",
+          "files": {
+            "reuse": [
+              "crates/core/src/types/tool_lifecycle.rs"
+            ],
+            "create": [
+              "crates/daemon/server/src/sessions/running.rs"
+            ],
+            "modify": [
+              "crates/core/src/types/executing.rs",
+              "crates/agent/session/src/live_session/attach.rs",
+              "crates/daemon/server/src/sessions.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "is_running_command",
+              "requirement": "Say whether a restart would kill or lose something",
+              "consumers": [
+                "Daemon restart"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/agent/session/src/live_session/attach.rs",
+              "gains": "A read of the current Session on FeedHandle, and a listing on ChildFeeds",
+              "why_here": "They hold that state privately"
+            },
+            {
+              "module": "crates/daemon/server/src/sessions.rs",
+              "gains": "A submodule declaration",
+              "why_here": "The registry owns the live roots"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "one case per state: running, reviewing, !, accepting, question, plan review, waiting approval, streaming, idle",
+              "a command in a Subagent counts for its root"
+            ],
+            "acceptance": [
+              "sessions.rs stays under 1000 lines"
+            ]
+          }
+        },
+        {
+          "id": "T9",
+          "name": "Find and install a release",
+          "depends_on": [
+            "T2"
+          ],
+          "inputs": [
+            "design.md: Check, Newer only, Install, Network",
+            "Archive layout in .github/workflows/release.yml: miso at the top level, with a .sha256 file beside it"
+          ],
+          "description": "Find the latest version from the releases/latest redirect without following it. Install as the design's Install rule says: lock, download, check the SHA-256, unpack only miso with a size limit, make it executable, sync, probe, rename. Under the lock, leave an equal or newer installed binary alone. Requests carry no identifiers and the User-Agent is miso. The base URL is a parameter, for tests.",
+          "files": {
+            "reuse": [
+              "crates/core/src/build/probe.rs"
+            ],
+            "create": [
+              "crates/daemon/server/src/update/release.rs",
+              "crates/daemon/server/src/update/release/tests.rs"
+            ],
+            "modify": [
+              "crates/daemon/server/Cargo.toml",
+              "Cargo.toml",
+              "Cargo.lock",
+              "crates/core/src/fs_private.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Release module",
+              "requirement": "Fetch, verify and swap a release",
+              "consumers": [
+                "Self-Update in the Daemon",
+                "miso update"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/core/src/fs_private.rs",
+              "gains": "Atomic replacement with an executable file",
+              "why_here": "It owns atomic writes and the lock"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "a bad checksum changes nothing",
+              "an oversized archive changes nothing",
+              "a failed probe changes nothing",
+              "an unwritable folder is reported",
+              "a symlinked install replaces the real file",
+              "a stop before the rename leaves the old binary",
+              "a newer version on disk is left alone",
+              "no published release is not an error"
+            ],
+            "acceptance": [
+              "The installed path always holds a whole binary"
+            ]
+          }
+        },
+        {
+          "id": "T10",
+          "name": "Self-Update state",
+          "depends_on": [
+            "T7",
+            "T9"
+          ],
+          "inputs": [
+            "design.md: Self-Update state, Check, Replaced by something else, Data Model for update.json",
+            "The 24-hour pattern in crates/core/src/model_catalog/fetch.rs"
+          ],
+          "description": "Pure transitions between Current, Available, Installing, Installed and Failed, driven by a timer, plus update.json. Every check probes the Daemon's own binary before asking GitHub, so a rerun of the install script is noticed. off stops daily checks but not a requested one. A skipped version is announced as Current, but a requested check still offers it. A source build never checks. The Daemon has no tick to reuse since the idle exit was removed, so the Self-Update task has its own timer.",
+          "files": {
+            "reuse": [
+              "crates/core/src/fs_private.rs",
+              "crates/core/src/build/probe.rs"
+            ],
+            "create": [
+              "crates/daemon/server/src/update.rs",
+              "crates/daemon/server/src/update/tests.rs"
+            ],
+            "modify": [
+              "crates/daemon/server/src/lib.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "Self-Update state machine",
+              "requirement": "Decide the next update step in one place",
+              "consumers": [
+                "Daemon process",
+                "Server"
+              ]
+            }
+          ],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "auto installs, ask waits, off does nothing by itself",
+              "a check is due after 24 hours, also with a clock that went back",
+              "a failed check is retried at the next daily check",
+              "skip hides one version and the next release is offered",
+              "an unreadable update.json counts as empty",
+              "a binary replaced by the installer counts as installed"
+            ],
+            "acceptance": [
+              "Transitions are tested with a fake clock and installer"
+            ]
+          }
+        },
+        {
+          "id": "T11",
+          "name": "Update protocol",
+          "depends_on": [
+            "T10"
+          ],
+          "inputs": [
+            "design.md: Protocol",
+            "Serving and its stages in crates/daemon/server/src/server.rs"
+          ],
+          "description": "Add the update call with check, install or skip{version}, and the update/status notification, sent after the connection's first attach is answered and on each change. A failed check and a source build answer with an error. These are additions and do not raise MIN_SUPPORTED. -p and acp ignore the status. daemon/stopped is already a notification without params: add a variant beside it with params, its arm in stand_in (server.rs), and a select branch after the biased one that sends the stop notice, so that a stop is never held up. The explicit arms in -p and acp sit beside their DaemonStopped arms.",
+          "files": {
+            "reuse": [],
+            "create": [
+              "crates/daemon/server/src/server/update.rs"
+            ],
+            "modify": [
+              "crates/daemon/client/src/protocol/message.rs",
+              "crates/daemon/server/src/server.rs",
+              "crates/daemon/print/src/run.rs",
+              "crates/daemon/acp/src/thread.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "update and update/status",
+              "requirement": "Let Clients see and steer the Self-Update",
+              "consumers": [
+                "TUI",
+                "miso update"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/daemon/server/src/server.rs",
+              "gains": "One call and one select branch",
+              "why_here": "It owns the connection stream"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "the status follows the first attach",
+              "two Clients both see a change",
+              "an old Client ignores the status",
+              "an old Daemon answers method not found",
+              "a failed check answers with its reason"
+            ],
+            "acceptance": [
+              "MIN_SUPPORTED is unchanged by this task"
+            ]
+          }
+        },
+        {
+          "id": "T12",
+          "name": "Daemon restarts itself",
+          "depends_on": [
+            "T8",
+            "T11"
+          ],
+          "inputs": [
+            "design.md: When and Daemon restart",
+            "Stop and cut_off in crates/daemon/server/src/process.rs",
+            "run_daemon in src/main.rs"
+          ],
+          "description": "Once a release is installed and no command is running, stop as shutdown does, flush the logs and exec the installed binary as miso daemon. Look once a second on that timer. If exec fails, exit; the next Client starts a Daemon. A Client's Daemon may take the lock in the gap: one serves and the other exits. Stop as ShutdownKind::Restart does, never stop_deliberately, so that Clients connect again. A miso stop that arrives while an update waits wins: no exec, and the next start runs the new build; cover it with a test.",
+          "files": {
+            "reuse": [
+              "crates/daemon/server/src/sessions/running.rs",
+              "tests/daemon/harness.rs"
+            ],
+            "create": [],
+            "modify": [
+              "crates/daemon/server/src/process.rs",
+              "src/main.rs",
+              "tests/update.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/daemon/server/src/process.rs",
+              "gains": "The Self-Update tick and a stop that replaces the process",
+              "why_here": "It owns the other ways to stop"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "real binary: waits for a shell command to end",
+              "real binary: a cut-off turn continues on the new build",
+              "a failed exec exits",
+              "exactly one Daemon remains when a Client races the restart"
+            ],
+            "acceptance": [
+              "No tool call is killed except one that starts in the instant of the restart"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "Show it",
+      "tasks": [
+        {
+          "id": "T13",
+          "name": "Notices and /update",
+          "depends_on": [
+            "T6",
+            "T11"
+          ],
+          "inputs": [
+            "design.md: Notices"
+          ],
+          "description": "Show the four notices from the status. A failure shows once per version. /update sends check and reports up to date, the reason for a failure, or that this is a source build. /update needs the Daemon, so it is refused like /reload while the Daemon is stopped and does not wake it (needs_the_daemon in submit.rs). Forget the status on a stop.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "crates/core/src/command/registry.rs",
+              "crates/core/src/keymap/action.rs",
+              "crates/agent/loop/src/command/submission.rs",
+              "crates/ui/views/src/submit.rs",
+              "crates/ui/store/src/agent.rs",
+              "crates/ui/store/src/agent/remote.rs",
+              "crates/ui/app/src/realm/steps.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [
+            {
+              "module": "crates/ui/store/src/agent/remote.rs",
+              "gains": "The latest Self-Update status",
+              "why_here": "It receives every Daemon message"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "each notice shows for its status",
+              "a failure shows once per version",
+              "/update when up to date",
+              "/update on a source build"
+            ],
+            "acceptance": [
+              "A status never takes the keyboard"
+            ]
+          }
+        },
+        {
+          "id": "T14",
+          "name": "Update Prompt",
+          "depends_on": [
+            "T13"
+          ],
+          "inputs": [
+            "design.md: US-2 and First answer wins",
+            "The Trust Prompt pattern"
+          ],
+          "description": "Offer Update, Always update automatically and Skip this version, ranked below every other prompt. Open it from the first status at launch when the setting is ask, or from /update. Esc asks again at the next launch. Always saves update = auto, then sends install. Close it when another TUI answers. Hide the prompt while the Daemon is stopped, as the other prompts are.",
+          "files": {
+            "reuse": [
+              "crates/ui/views/src/prompt.rs",
+              "crates/ui/views/src/trust_prompt.rs"
+            ],
+            "create": [
+              "crates/ui/views/src/update_prompt.rs"
+            ],
+            "modify": [
+              "crates/ui/store/src/ui.rs",
+              "crates/ui/store/src/screen.rs",
+              "crates/ui/views/src/lib.rs",
+              "crates/ui/views/src/types.rs",
+              "crates/ui/app/src/realm/app.rs",
+              "crates/ui/app/src/realm/run/build.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [
+            {
+              "name": "UpdatePrompt",
+              "requirement": "Ask before downloading anything",
+              "consumers": [
+                "TUI"
+              ]
+            }
+          ],
+          "grown_modules": [
+            {
+              "module": "crates/ui/store/src/screen.rs",
+              "gains": "One prompt kind, ranked last",
+              "why_here": "It derives which prompt shows"
+            }
+          ],
+          "validation": {
+            "tests": [
+              "each choice sends its command",
+              "Esc closes it until the next launch",
+              "a release found mid-session shows only a notice",
+              "an answer in one TUI closes the prompt in the other",
+              "it is readable at narrow widths",
+              "a held Enter key does not answer it"
+            ],
+            "acceptance": [
+              "Nothing is downloaded before the user agrees"
+            ]
+          }
+        },
+        {
+          "id": "T15",
+          "name": "miso update",
+          "depends_on": [
+            "T9",
+            "T12"
+          ],
+          "inputs": [
+            "design.md: Command line"
+          ],
+          "description": "Check and install with the release module directly, whatever the setting, then send check to a running Daemon so that it moves on. Print the design's output table. It must work with an invalid miso.toml and with no Daemon, and never starts one. Ask a running Daemon through hello_if_running and never through start_daemon, so that an update after miso stop starts nothing. command_defers_config_errors must list it. The message for a Daemon without update names miso restart.",
+          "files": {
+            "reuse": [
+              "crates/daemon/server/src/update/release.rs"
+            ],
+            "create": [
+              "src/update.rs"
+            ],
+            "modify": [
+              "src/cli.rs",
+              "src/main.rs",
+              "src/lib.rs",
+              "tests/update.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "every row of the output table with its exit code",
+              "no Daemon, a current Daemon and one that predates update",
+              "an invalid miso.toml"
+            ],
+            "acceptance": [
+              "It starts no Daemon"
+            ]
+          }
+        },
+        {
+          "id": "T16",
+          "name": "Full-flow test",
+          "depends_on": [
+            "T12",
+            "T14",
+            "T15"
+          ],
+          "inputs": [
+            "tests/update.rs and its harness",
+            "A local server that plays the release host"
+          ],
+          "description": "Drive the real binary from check to install, Daemon restart and TUI relaunch against a fake release, with a draft and Plan Mode in the TUI.",
+          "files": {
+            "reuse": [
+              "tests/daemon/harness.rs",
+              "tests/update/pty.rs"
+            ],
+            "create": [],
+            "modify": [
+              "tests/update.rs"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "auto: a release is installed and the TUI moves over with its draft and Mode",
+              "ask: nothing is downloaded until Update is chosen, then the same"
+            ],
+            "acceptance": [
+              "Passes on Linux in CI and on macOS locally"
+            ]
+          }
+        },
+        {
+          "id": "T17",
+          "name": "Documents and follow-up",
+          "depends_on": [
+            "T16"
+          ],
+          "inputs": [
+            "design.md: Documents to amend"
+          ],
+          "description": "Amend the documents the design lists, with the rule that a release which changes a config key ships a built-in migration, kept for good, that backs up the file and keeps comments. File a bd issue to build migrations with the next breaking config change. The idle grace and the Daemon commands are already amended on main.",
+          "files": {
+            "reuse": [],
+            "create": [],
+            "modify": [
+              "docs/adr/0006-alpha-release-and-versioning.md",
+              "docs/adr/0015-agent-daemon-and-client-protocol.md",
+              "docs/specs/2026-12-27-miso-print/design.md",
+              "CONTEXT.md",
+              "README.md",
+              "docs/usage.md"
+            ],
+            "delete": []
+          },
+          "new_abstractions": [],
+          "grown_modules": [],
+          "validation": {
+            "tests": [
+              "make lint",
+              "make test"
+            ],
+            "acceptance": [
+              "Self-Update is defined once, in CONTEXT.md",
+              "docs/usage.md says what a check sends",
+              "The bd issue exists"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

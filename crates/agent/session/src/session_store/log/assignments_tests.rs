@@ -7,7 +7,8 @@ use miso_core::protocol::RequestId;
 use miso_core::tool::{GateRequest, ToolResult};
 use miso_core::types::event::SessionDraft;
 use miso_core::types::{
-    AssignmentProvenance, DelegatedAssignment, DelegationMetadata, RunOutcome, Session, UserMessage,
+    ActivityUpdate, AssignmentProvenance, DelegatedAssignment, DelegationMetadata, ExternalStatus,
+    RunOutcome, Session, UserMessage,
 };
 
 /// What a full replay says of the log at `path`.
@@ -35,6 +36,9 @@ fn sends(draft: &mut SessionDraft, text: &str) {
         .unwrap();
 }
 
+/// Looks like the events the scan reads, to be sure it does not.
+const LIKE_A_LINE: &str = r#""event":{"type":"SessionSet","AssignmentOpened":null},"end":true}"#;
+
 struct Subagent {
     live: LiveSession,
     path: std::path::PathBuf,
@@ -43,7 +47,7 @@ struct Subagent {
 }
 
 impl Subagent {
-    fn new() -> Self {
+    fn new(acp: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::for_test(
             dir.path().into(),
@@ -64,6 +68,18 @@ impl Subagent {
                 "Look".into(),
             ),
         );
+        let mut draft = SessionDraft::new(session);
+        if acp {
+            draft
+                .apply_decider(|s| {
+                    s.bind_acp(
+                        miso_core::config::ProviderId::new("cursor").unwrap(),
+                        "conversation".to_owned().try_into().unwrap(),
+                    )
+                })
+                .unwrap();
+        }
+        let session = draft.into_parts().0;
         let path = store.child_log_path(parent, session.id());
         let live = LiveSession::start_child(store, session).unwrap();
         Self {
@@ -78,10 +94,40 @@ impl Subagent {
         self.live.change(change);
     }
 
-    /// A message, a reply that calls a tool with a big output, and the call's result.
+    /// A message, a reply that calls a tool with a big output, and the call's result. An ACP
+    /// agent reports the tool it ran itself.
     fn answers(&mut self, text: &str) {
         self.commit(|draft| sends(draft, text));
         self.commit(|draft| draft.start_assistant_turn().unwrap());
+        if !self.live.session().runtime().is_native() {
+            self.reports_a_tool();
+        } else {
+            self.calls_a_tool();
+        }
+        self.commit(|draft| {
+            draft
+                .apply_decider(Session::finalize_assistant_turn)
+                .unwrap()
+        });
+    }
+
+    fn reports_a_tool(&mut self) {
+        for status in [ExternalStatus::InProgress, ExternalStatus::Completed] {
+            let delta = self
+                .live
+                .session()
+                .external_activity_delta(ActivityUpdate {
+                    call_id: "call".into(),
+                    title: Some("Run".into()),
+                    status: Some(status),
+                    output: Some(LIKE_A_LINE.repeat(20)),
+                })
+                .unwrap();
+            self.live.stream(delta).unwrap();
+        }
+    }
+
+    fn calls_a_tool(&mut self) {
         self.commit(|draft| {
             let arguments = serde_json::json!({"path": "a"});
             let id = draft
@@ -95,17 +141,10 @@ impl Subagent {
             draft
                 .apply_decider(|s| s.start_provider_tool_item(id))
                 .unwrap();
-            // Looks like the events the scan reads, to be sure it does not.
-            let output = r#""event":{"type":"SessionSet","AssignmentOpened":null},"end":true}"#;
-            let result = ToolResult::from_execution(Ok(output.repeat(20).into()), true);
+            let result = ToolResult::from_execution(Ok(LIKE_A_LINE.repeat(20).into()), true);
             draft
                 .apply_decider(|s| s.settle_provider_tool(id, result))
                 .unwrap();
-        });
-        self.commit(|draft| {
-            draft
-                .apply_decider(Session::finalize_assistant_turn)
-                .unwrap()
         });
     }
 
@@ -130,8 +169,8 @@ impl Subagent {
 }
 
 /// A Subagent through every way its Assignment changes.
-async fn eventful() -> (Subagent, Vec<u8>) {
-    let mut subagent = Subagent::new();
+async fn eventful(acp: bool) -> (Subagent, Vec<u8>) {
+    let mut subagent = Subagent::new(acp);
     subagent.commit(|draft| draft.apply_certain_decider(|s| s.record_mode("code")));
     subagent.answers("first");
     subagent.settles(RunOutcome::Completed {
@@ -176,7 +215,15 @@ async fn eventful() -> (Subagent, Vec<u8>) {
 /// between the lines of one commit.
 #[tokio::test]
 async fn the_scan_agrees_with_a_replay_wherever_the_log_is_cut() {
-    let (subagent, bytes) = eventful().await;
+    for acp in [false, true] {
+        agrees_wherever_cut(acp).await;
+    }
+}
+
+async fn agrees_wherever_cut(acp: bool) {
+    let (subagent, bytes) = eventful(acp).await;
+    let written = String::from_utf8_lossy(&bytes);
+    assert_eq!(written.contains(r#""conversation""#), acp, "the binding");
     let id = subagent.live.session().id();
     assert_eq!(
         replayed(&subagent.path).unwrap().number,
@@ -209,7 +256,7 @@ async fn the_scan_agrees_with_a_replay_wherever_the_log_is_cut() {
 
 #[tokio::test]
 async fn a_log_the_scan_does_not_understand_is_left_to_the_replay() {
-    let (subagent, bytes) = eventful().await;
+    let (subagent, bytes) = eventful(false).await;
     let id = subagent.live.session().id();
     let path = subagent.path.with_extension("bad");
     let text = String::from_utf8(bytes).unwrap();

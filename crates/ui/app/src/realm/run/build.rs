@@ -30,6 +30,7 @@ use miso_ui_views::ProjectServersPrompt;
 use miso_ui_views::StartupSelectionMetadata;
 use miso_ui_views::StatusBar;
 use miso_ui_views::Transcript;
+use miso_ui_views::UpdatePrompt;
 use miso_ui_views::WhichKey;
 use miso_ui_views::{Clock, WallClock, system_clock, system_wall_clock};
 use miso_ui_views::{Composer, GlobalEvents};
@@ -200,6 +201,7 @@ impl<T: MisoTerminal> Runtime<T> {
             opts.selection_metadata.home.clone(),
             opts.clock.clone(),
         );
+        let update_prompt = UpdatePrompt::new(agent.clone(), ui.clone(), opts.clock.clone());
         let mut app = Self::app_with_composer(composer, parts.listener_cfg)?;
         // The approval, question, Config and Trust prompts: each is the prompt on screen while it is
         // shown, drawing itself, taking its keys and answering the layout's `Measure`.
@@ -222,6 +224,7 @@ impl<T: MisoTerminal> Runtime<T> {
             Box::new(project_servers_prompt),
             Vec::new(),
         )?;
+        app.mount(Id::Update, Box::new(update_prompt), Vec::new())?;
         // A folder nobody has decided on is asked about before the first turn.
         let metadata = &opts.selection_metadata;
         let standing = trust_standing(
@@ -251,6 +254,7 @@ impl<T: MisoTerminal> Runtime<T> {
             last_tick_frame: None,
             frame_busy: opts.frame_busy,
             external_quit: None,
+            relauncher: None,
             editor: None,
             selection_metadata: opts.selection_metadata,
             startup_banner_inserted: false,

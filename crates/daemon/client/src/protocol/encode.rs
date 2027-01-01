@@ -77,10 +77,20 @@ impl ChildSnapshot {
 }
 
 /// The live state a snapshot's Session lacks, as the Live Changes that rebuild it. Config is the
-/// root's alone and children travel in `children`. MCP state, Provider Pause and Context Breakdown
-/// have separate fields so older Clients can read this list.
+/// root's alone, and each child travels in its own `ChildSnapshot`. MCP state, Provider Pause and
+/// Context Breakdown have separate fields so older Clients can read this list.
 fn live_changes(live: &LiveState, root: bool) -> Vec<LiveChange> {
     let mut changes = Vec::new();
+    if !live.external_permissions().is_empty() {
+        changes.push(LiveChange::ExternalPermissions(Arc::clone(
+            live.external_permissions(),
+        )));
+    }
+    if let Some(capabilities) = live.runtime_capabilities() {
+        changes.push(LiveChange::RuntimeCapabilities(Some(Arc::clone(
+            capabilities,
+        ))));
+    }
     if !live.mode().is_empty() {
         changes.push(LiveChange::Mode(live.mode().to_owned()));
     }

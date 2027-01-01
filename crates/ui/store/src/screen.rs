@@ -9,7 +9,7 @@ use crate::AgentStore;
 use crate::agent::{AgentState, ChildView, WaitingKind, any_child, child, waiting_kind};
 use crate::ui::{
     TranscriptMode, UiState, config_open, inspected, list_cursor, modal_picker_open,
-    permissions_open, project_servers_open, transcript_mode, trust_open,
+    permissions_open, project_servers_open, transcript_mode, trust_open, update_offered,
 };
 use miso_core::view_state::ListCursor;
 
@@ -22,6 +22,7 @@ pub enum PromptKind {
     Config,
     Trust,
     ProjectServers,
+    Update,
 }
 
 impl From<WaitingKind> for PromptKind {
@@ -118,18 +119,21 @@ impl Screen {
 
 /// Selector: the prompt shown over the base. What the Agent waits on comes first (the head
 /// session's approvals, then its question), then the Config Prompt when it is open, then the
-/// Trust Prompt, then the Project Servers Prompt, which is asked after it.
+/// Trust Prompt, then the Project Servers Prompt, which is asked after it, then the Update
+/// Prompt.
 pub(crate) fn shown_prompt(
     waiting: Option<WaitingKind>,
     config_open: bool,
     trust_open: bool,
     project_servers_open: bool,
+    update_open: bool,
 ) -> Option<PromptKind> {
     waiting
         .map(PromptKind::from)
         .or(config_open.then_some(PromptKind::Config))
         .or(trust_open.then_some(PromptKind::Trust))
         .or(project_servers_open.then_some(PromptKind::ProjectServers))
+        .or(update_open.then_some(PromptKind::Update))
 }
 
 /// Whether the Agent List draws a row for `view`: a Subagent still working, or the Viewed Agent
@@ -202,6 +206,8 @@ pub fn current(agent: &AgentStore, ui: &UiState) -> Screen {
         config_open(ui),
         trust_open(ui),
         project_servers_open(ui),
+        // A stopped Daemon takes no answer.
+        update_offered(ui).is_some() && !agent.is_stopped(),
     );
     let viewed = inspected(ui);
     let lists = |id| child(agent.state(), id).is_some();
@@ -272,7 +278,7 @@ mod tests {
         ];
         for (waiting, config_open, trust_open, expected) in table {
             assert_eq!(
-                shown_prompt(waiting, config_open, trust_open, false),
+                shown_prompt(waiting, config_open, trust_open, false, false),
                 expected,
                 "{waiting:?} config_open={config_open} trust_open={trust_open}"
             );

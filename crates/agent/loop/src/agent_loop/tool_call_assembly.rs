@@ -58,7 +58,6 @@ impl ToolCallAssembly {
             .map(|(call_id, item)| (*item, call_id.clone()))
             .collect()
     }
-    #[cfg(test)]
     pub(super) fn item_id(&self, provider_item_id: &str) -> Option<ItemId> {
         self.item_ids.get(provider_item_id).copied()
     }

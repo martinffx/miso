@@ -43,6 +43,10 @@ enum Watched {
     Answer(QuestionId),
     /// The reply to a `SetAutoApproval` request to the root.
     AutoApproval,
+    /// Failure text for a Model pick, including one refused before a fresh Session exists.
+    Model,
+    /// The reply to saving the `update` setting.
+    SelfUpdateSetting,
     Nothing,
 }
 
@@ -80,6 +84,10 @@ pub struct Settled {
     pub review_accepted: bool,
     /// Reasons `SetAutoApproval` requests were refused with `AutoApprovalUnavailable`.
     pub auto_approval_unavailable: Vec<String>,
+    /// A failed CLI selection is private to the selecting Client.
+    pub model_failure: Option<String>,
+    /// Why the `update` setting was not saved.
+    pub self_update_failure: Option<String>,
 }
 
 /// Whether the reply to `action` can change what the turn shows: it settles a submission, a
@@ -90,6 +98,7 @@ fn outcome_bearing(action: &Action) -> bool {
         Action::SubmitComposer { .. }
         | Action::SubmitPiped { .. }
         | Action::SubmitShell { .. }
+        | Action::ExternalPermission { .. }
         | Action::ToolApproval { .. }
         | Action::ToolResponse { .. }
         | Action::PlanDecision { .. }
@@ -173,6 +182,22 @@ impl PendingReplies {
                                 settled.auto_approval_unavailable.push(reason);
                             }
                         }
+                        Watched::Model => match reply {
+                            Reply::Accepted { .. } => {}
+                            Reply::Rejected { reason } => {
+                                settled.model_failure = Some(reason.to_string())
+                            }
+                            Reply::Failed { message } => settled.model_failure = Some(message),
+                        },
+                        Watched::SelfUpdateSetting => match reply {
+                            Reply::Accepted { .. } => {}
+                            Reply::Rejected { reason } => {
+                                settled.self_update_failure = Some(reason.to_string())
+                            }
+                            Reply::Failed { message } => {
+                                settled.self_update_failure = Some(message)
+                            }
+                        },
                         Watched::Nothing => {}
                     }
                     false
@@ -215,6 +240,7 @@ impl AgentStore {
             | Action::SubmitPiped { submission_id, .. }
             | Action::SubmitShell { submission_id, .. } => Watched::Submission(*submission_id),
             Action::Cancel { .. } if to_root => Watched::Cancel,
+            Action::ExternalPermission { request_id, .. } => Watched::Decision(*request_id),
             Action::ToolApproval { tool_item_id, .. } => Watched::Decision(*tool_item_id),
             Action::QuestionResponse(response) => Watched::Answer(response.id),
             Action::PlanDecision { review_id, .. } => self
@@ -224,6 +250,12 @@ impl AgentStore {
                     review_id: *review_id,
                     request: plan.tool_item_id,
                 }),
+            Action::SetModel(_) | Action::SetSetting(miso_core::config::Setting::Model(_)) => {
+                Watched::Model
+            }
+            Action::SetSetting(miso_core::config::Setting::SelfUpdate(_)) => {
+                Watched::SelfUpdateSetting
+            }
             Action::SetAutoApproval(_) => Watched::AutoApproval,
             _ => Watched::Nothing,
         };

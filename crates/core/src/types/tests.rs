@@ -14,6 +14,7 @@ mod piped_text;
 mod reasoning_settling;
 mod restart_calls;
 mod result_steering;
+mod running_command;
 mod session_basics;
 mod session_deciders;
 mod session_settings;

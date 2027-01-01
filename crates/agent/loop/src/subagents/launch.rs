@@ -7,12 +7,13 @@ use super::{ChildEvent, ChildHandoff, CoordinatorConfig, Reply, SpawnReceipt};
 use crate::agent_loop::{accept_message, queue_message};
 use crate::child_settings::ChildSettings;
 use crate::command::Command;
+use miso_core::acp::AcpClient;
 use miso_core::definitions::AgentCatalog;
 use miso_core::protocol::{AgentError, Message, ReplySender, Sender};
 use miso_core::provider::trait_def::Provider;
 use miso_core::providers::SharedProviders;
 use miso_core::types::event::{Rejection, SessionDraft};
-use miso_core::types::{RunOutcome, Session};
+use miso_core::types::{LiveChange, RunOutcome, Session, SessionRuntime};
 use miso_session::ChildFeeds;
 use miso_session::LiveSession;
 use std::pin::Pin;
@@ -31,6 +32,61 @@ pub(super) struct LaunchWiring<P> {
     pub(super) flushers: ChildFlushers,
 }
 
+enum Driver<P> {
+    Native(P),
+    Acp {
+        client: Box<dyn AcpClient>,
+        prompt: Option<String>,
+    },
+}
+
+impl<P> LaunchWiring<P> {
+    async fn start(
+        &self,
+        settings: &ChildSettings,
+        session: &Session,
+        first: bool,
+    ) -> Result<Driver<P>, AgentError> {
+        let model = &settings.call_settings.model;
+        let config = &self.config;
+        let resume = match session.runtime() {
+            SessionRuntime::Native => None,
+            SessionRuntime::Acp { session_id, .. } => Some(session_id),
+        };
+        let Some(start) = self.providers.start_acp_child(
+            model,
+            config.store.origin().workspace_root(),
+            &config.env,
+            resume,
+        ) else {
+            if resume.is_some() {
+                return Err(AgentError::Config(format!(
+                    "Restore the ACP profile {} to reopen this Subagent",
+                    model.provider()
+                )));
+            }
+            return Ok(Driver::Native(self.providers.get(model.provider()).await?));
+        };
+        if !first && resume.is_none() {
+            return Err(AgentError::Config(
+                "A native Subagent cannot switch to ACP".into(),
+            ));
+        }
+        let child = session
+            .delegation()
+            .ok_or_else(|| AgentError::Config("Missing Subagent Assignment".into()))?;
+        let definition = config
+            .catalog
+            .get(&child.definition)
+            .ok_or_else(|| AgentError::Config("Subagent definition missing".into()))?;
+        let prompt = settings.external_prompt(definition, &child.assignment.text)?;
+        Ok(Driver::Acp {
+            client: start.await?,
+            prompt: first.then_some(prompt),
+        })
+    }
+}
+
 pub(super) async fn launch<P>(
     session: Session,
     receipt: SpawnReceipt,
@@ -47,13 +103,31 @@ where
         biased;
         _ = reply.closed() => return End::Gone,
         _ = commands.recv() => { let _ = reply.send(Err(AgentError::Other("child launch cancelled".into()))); return End::Gone; }
-        result = wiring.providers.get(settings.call_settings.model.provider()) => match result { Ok(provider) => provider, Err(error) => { let _ = reply.send(Err(error.into())); return End::Gone; } }
+        result = wiring.start(&settings, &session, true) => match result {
+            Ok(driver) => driver,
+            Err(error) => { let _ = reply.send(Err(error)); return End::Gone; }
+        }
     };
     // Session creation and the first persist are blocking std::fs calls; this task
     // already runs off the coordinator's own loop, but still shouldn't tie up a
     // tokio worker thread for disk I/O.
     // Logged from the start, so a crash before its first call still says which Mode it runs in.
     let mut first_session = SessionDraft::new(session);
+    if let Driver::Acp { client, .. } = &provider {
+        let conversation = client.conversation();
+        if let Err(error) = first_session.apply_decider(|s| {
+            s.bind_acp(
+                settings.call_settings.model.provider(),
+                conversation.session_id.clone(),
+            )
+        }) {
+            let _ = reply.send(Err(AgentError::Other(error.to_string())));
+            return End::Gone;
+        }
+        first_session.emit(LiveChange::RuntimeCapabilities(Some(Arc::new(
+            conversation.capabilities.clone(),
+        ))));
+    }
     first_session.apply_certain_decider(|s| s.record_mode(settings.mode.id()));
     let (first_session, _, _) = first_session.into_parts();
     let store = wiring.config.store.clone();
@@ -120,7 +194,7 @@ where
         Err(error) => return unchanged(messages, settled, Rejection::DeliveryFailed(error)),
     };
     keep_launched_model(&live, &mut settings);
-    let provider = provider_unless_stopped(&wiring, &settings, &mut commands).await;
+    let provider = provider_unless_stopped(&wiring, &settings, live.session(), &mut commands).await;
     messages.drop_abandoned();
     let provider = match provider {
         Ok(Ok(provider)) => provider,
@@ -135,6 +209,13 @@ where
             return unchanged(messages, settled, reason);
         }
     };
+    if let Driver::Acp { client, .. } = &provider {
+        live.change(|draft| {
+            draft.emit(LiveChange::RuntimeCapabilities(Some(Arc::new(
+                client.conversation().capabilities.clone(),
+            ))));
+        });
+    }
     let catalog = Some(&*wiring.config.catalog);
     // The user's commands are not queued as input: the loop runs them before it reads anything.
     // Texts and commands held together are not kept in arrival order: the texts open the
@@ -211,30 +292,36 @@ where
     };
     // Before anything slow or that settles it, so that no update goes unfollowed.
     wiring.register(&live);
+    // ACP has no receipt for the last prompt. Recovery normally settles this
+    // before launch. Never retry an uncertain Assignment through another runtime.
+    if matches!(live.session().runtime(), SessionRuntime::Acp { .. }) {
+        return settle(live, Session::interrupted_outcome).await;
+    }
     let Some(mut settings) = settings else {
         tracing::warn!(child = %id, "a Subagent's definition or Mode is gone");
         return settle(live, Session::interrupted_outcome).await;
     };
     keep_launched_model(&live, &mut settings);
-    let provider = match provider_unless_stopped(&wiring, &settings, &mut commands).await {
-        Ok(Ok(provider)) => provider,
-        Ok(Err(error)) => {
-            tracing::warn!(child = %id, %error, "a Subagent's provider is not available");
-            return settle(live, Session::interrupted_outcome).await;
-        }
-        // Closed, or its coordinator is gone: it has run nothing, so its Assignment stays open.
-        Err(Some(Command::Shutdown) | None) => {
-            let _ = live.close().await;
-            return End::Gone;
-        }
-        Err(Some(_)) => {
-            live.change(|draft| draft.apply_certain_decider(Session::record_stop));
-            return settle(live, |session| RunOutcome::Cancelled {
-                incomplete_response: session.partial_response(),
-            })
-            .await;
-        }
-    };
+    let provider =
+        match provider_unless_stopped(&wiring, &settings, live.session(), &mut commands).await {
+            Ok(Ok(provider)) => provider,
+            Ok(Err(error)) => {
+                tracing::warn!(child = %id, %error, "a Subagent's provider is not available");
+                return settle(live, Session::interrupted_outcome).await;
+            }
+            // Closed, or its coordinator is gone: it has run nothing, so its Assignment stays open.
+            Err(Some(Command::Shutdown) | None) => {
+                let _ = live.close().await;
+                return End::Gone;
+            }
+            Err(Some(_)) => {
+                live.change(|draft| draft.apply_certain_decider(Session::record_stop));
+                return settle(live, |session| RunOutcome::Cancelled {
+                    incomplete_response: session.partial_response(),
+                })
+                .await;
+            }
+        };
     handoff.servicing.store(true, Ordering::SeqCst);
     End::Ended(Box::new(
         run_loop(live, provider, settings, commands, handoff, &wiring).await,
@@ -263,6 +350,9 @@ fn keep_launched_model(live: &LiveSession, settings: &mut ChildSettings) {
             settings.call_settings.model,
             settings.call_settings.reasoning_effort,
         ) = launched;
+    } else if let SessionRuntime::Acp { provider, .. } = live.session().runtime() {
+        settings.call_settings.model =
+            miso_core::config::ModelId::from_legacy(provider.clone(), "default");
     }
 }
 
@@ -271,12 +361,13 @@ fn keep_launched_model(live: &LiveSession, settings: &mut ChildSettings) {
 async fn provider_unless_stopped<P: Provider + Send + Sync + 'static>(
     wiring: &LaunchWiring<P>,
     settings: &ChildSettings,
+    session: &Session,
     commands: &mut mpsc::UnboundedReceiver<Command>,
-) -> Result<Result<P, AgentError>, Option<Command>> {
+) -> Result<Result<Driver<P>, AgentError>, Option<Command>> {
     tokio::select! {
         biased;
         command = commands.recv() => Err(command),
-        result = wiring.providers.get(settings.call_settings.model.provider()) => Ok(result.map_err(AgentError::from)),
+        result = wiring.start(settings, session, false) => Ok(result),
     }
 }
 
@@ -331,7 +422,7 @@ fn open_assignment(
 /// wakes the root when it stops keeping the root open.
 async fn run_loop<P>(
     live: LiveSession,
-    provider: P,
+    provider: Driver<P>,
     settings: ChildSettings,
     commands: mpsc::UnboundedReceiver<Command>,
     handoff: ChildHandoff,
@@ -357,8 +448,12 @@ where
     let mut holds = true;
     // Boxed and typed, which keeps the compiler's `Send` proof of the coordinator's tasks within
     // its recursion limit.
-    let mut task: Pin<Box<dyn Future<Output = Result<Session, AgentError>> + Send>> =
-        Box::pin(crate::agent_loop::child_task_with_handoff(
+    let mut task: Pin<Box<dyn Future<Output = Result<Session, AgentError>> + Send>> = match provider
+    {
+        Driver::Acp { client, prompt } => Box::pin(crate::agent_loop::external_child(
+            commands, client, live, prompt, handoff,
+        )),
+        Driver::Native(provider) => Box::pin(crate::agent_loop::child_task_with_handoff(
             commands,
             provider,
             live,
@@ -372,7 +467,8 @@ where
             auto_approval,
             config.env.clone(),
             Some(Arc::clone(&config.catalog)),
-        ));
+        )),
+    };
     let result = loop {
         tokio::select! {
             result = &mut task => break result,

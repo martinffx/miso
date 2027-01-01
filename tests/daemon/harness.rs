@@ -95,8 +95,13 @@ impl Home {
 
     /// The `miso` binary with this home's isolated environment, run from the workspace.
     pub(crate) fn miso_command(&self) -> Command {
+        self.command_for(Path::new(env!("CARGO_BIN_EXE_miso")))
+    }
+
+    /// `miso_command` for a `miso` at another path, such as a copy the test replaces.
+    pub(crate) fn command_for(&self, program: &Path) -> Command {
         let proxy = self.proxy.url();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_miso"));
+        let mut command = Command::new(program);
         command
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -164,7 +169,8 @@ impl Home {
         self.spawn(command)
     }
 
-    fn spawn(&self, mut command: Command) -> Daemon {
+    /// Starts `command`, one of this home's, as the Daemon.
+    pub(crate) fn spawn(&self, mut command: Command) -> Daemon {
         let diagnostics = self.diagnostics();
         let stderr = std::fs::OpenOptions::new()
             .create(true)
@@ -238,6 +244,22 @@ impl Drop for Daemon {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// Stops a Daemon that a Client of `home` started, which is no child of the test and which no
+/// other guard holds. Declare it before the Client, which would else start another, and after the
+/// home it serves.
+pub(crate) struct StopDaemon<'a>(pub(crate) &'a Home);
+
+impl Drop for StopDaemon<'_> {
+    fn drop(&mut self) {
+        if UnixStream::connect(self.0.socket()).is_ok() {
+            // Caught: this may run while a failed test unwinds.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.0.client().call("shutdown", json!({}))
+            }));
+        }
     }
 }
 

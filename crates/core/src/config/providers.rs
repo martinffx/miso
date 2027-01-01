@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use super::{
-    CLAUDE_AGENT_PROVIDER, LEGACY_OPENAI_PROVIDER, ModelId, OPENAI_API_KEY_PROVIDER,
+    AcpProfile, CLAUDE_AGENT_PROVIDER, LEGACY_OPENAI_PROVIDER, ModelId, OPENAI_API_KEY_PROVIDER,
     OPENAI_OAUTH_PROVIDER, OPENROUTER_PROVIDER,
 };
 use crate::provider::RESPONSES_BODY_FIELDS;
@@ -404,6 +404,7 @@ impl ProviderDefinition {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderTable {
     definitions: BTreeMap<ProviderId, ProviderDefinition>,
+    acp: BTreeMap<ProviderId, AcpProfile>,
 }
 
 impl ProviderTable {
@@ -429,7 +430,10 @@ impl ProviderTable {
                 .with_models_dev(vec![OPENROUTER_PROVIDER.to_string()]),
             ),
         ]);
-        Self { definitions }
+        Self {
+            definitions,
+            acp: BTreeMap::new(),
+        }
     }
 
     /// Builds the table from the raw `[providers]` table, applying the entry rules. An error names
@@ -452,8 +456,20 @@ impl ProviderTable {
             return Ok(table);
         };
         for (name, value) in raw {
-            let (provider, definition) = parse_entry(name, value)?;
-            table.definitions.insert(provider, definition);
+            let (provider, entry, key) = parse_entry(name, value)?;
+            match entry.get("type") {
+                None => {
+                    table
+                        .definitions
+                        .insert(provider, parse_http(name, entry, &key)?);
+                }
+                Some(kind) if kind.as_str() == Some("acp") => {
+                    table
+                        .acp
+                        .insert(provider.clone(), AcpProfile::parse(provider, entry)?);
+                }
+                Some(_) => return Err(format!("{key}.type: expected 'acp'")),
+            }
         }
         Ok(table)
     }
@@ -489,7 +505,15 @@ impl ProviderTable {
         self.definitions.get(provider)
     }
 
-    /// Every profile in the table, in name order.
+    pub fn acp(&self, provider: &ProviderId) -> Option<&AcpProfile> {
+        self.acp.get(provider)
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = &ProviderId> {
+        self.definitions.keys().chain(self.acp.keys())
+    }
+
+    /// Every HTTP profile in the table, in name order.
     pub fn iter(&self) -> impl Iterator<Item = (&ProviderId, &ProviderDefinition)> {
         self.definitions.iter()
     }
@@ -507,10 +531,10 @@ impl ProviderTable {
     }
 }
 
-fn parse_entry(
+fn parse_entry<'a>(
     name: &str,
-    value: &toml::Value,
-) -> Result<(ProviderId, ProviderDefinition), String> {
+    value: &'a toml::Value,
+) -> Result<(ProviderId, &'a toml::Table, String), String> {
     let key = if name.is_empty() {
         "providers".to_string()
     } else {
@@ -526,6 +550,10 @@ fn parse_entry(
     let table = value
         .as_table()
         .ok_or_else(|| format!("{key}: expected a table"))?;
+    Ok((provider, table, key))
+}
+
+fn parse_http(name: &str, table: &toml::Table, key: &str) -> Result<ProviderDefinition, String> {
     for name in table.keys() {
         if !PROVIDER_ENTRY_KEYS.contains(&name.as_str()) {
             return Err(format!("{key}.{name}: unknown key"));
@@ -545,10 +573,10 @@ fn parse_entry(
         .map_err(|err| format!("{key}.endpoint: {err}"))?;
     let endpoint = match endpoint {
         Endpoint::Responses => {
-            reject_chat_switches(table, &key)?;
+            reject_chat_switches(table, key)?;
             Endpoint::Responses
         }
-        Endpoint::ChatCompletions { .. } => parse_chat_switches(table, &key)?,
+        Endpoint::ChatCompletions { .. } => parse_chat_switches(table, key)?,
     };
     let credential = field("credential")?;
     // Never echo the value: a pasted token must not reach the log or the picker.
@@ -563,10 +591,10 @@ fn parse_entry(
         ));
     }
     let models_dev =
-        parse_string_list(table, &key, "models_dev")?.unwrap_or_else(|| vec![name.to_string()]);
-    let models = parse_string_list(table, &key, "models")?.unwrap_or_default();
-    let extra_headers = parse_headers(table, &key)?;
-    let extra_body = parse_body(table, &key, &endpoint)?;
+        parse_string_list(table, key, "models_dev")?.unwrap_or_else(|| vec![name.to_string()]);
+    let models = parse_string_list(table, key, "models")?.unwrap_or_default();
+    let extra_headers = parse_headers(table, key)?;
+    let extra_body = parse_body(table, key, &endpoint)?;
     let mut definition = ProviderDefinition::configured(url, endpoint, credential)
         .with_models_dev(models_dev)
         .with_models(models)
@@ -588,7 +616,7 @@ fn parse_entry(
         }
         definition = definition.with_credential_header(CredentialHeader::Named(header));
     }
-    Ok((provider, definition))
+    Ok(definition)
 }
 
 fn built_in_default_model(raw: &str) -> ModelId {

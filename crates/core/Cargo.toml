@@ -20,6 +20,7 @@ ignore = "0.4"
 imbl = { version = "7", features = ["serde"] }
 libc = "0.2"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "rustls", "stream"] }
+semver = "1"
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde-saphyr = "3.1.0"
 serde_json = { version = "1.0", features = ["raw_value"] }

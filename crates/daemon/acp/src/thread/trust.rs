@@ -73,7 +73,7 @@ pub(crate) async fn settle(
             match saved {
                 Ok(()) => trusted = answer == DirectoryTrust::Trusted,
                 Err(SaveFailure::Lost) => {
-                    return Err(refused(&ConnectError::Open("lost the daemon".into())));
+                    return Err(refused(&ConnectError::Lost("lost the daemon".into())));
                 }
                 Err(SaveFailure::Failed(why)) => {
                     said = Some(format!(
@@ -254,7 +254,7 @@ fn call(client: &mut Daemon, call: ClientCall) -> Result<ServerResult, ConnectEr
             RpcError::Server(ServerError::NotFound { message }) => ConnectError::NotFound(message),
             other => ConnectError::Open(other.to_string()),
         })),
-        Inbound::Disconnected(_) => Some(Err(ConnectError::Open("lost the daemon".into()))),
+        Inbound::Disconnected(_) => Some(Err(ConnectError::Lost("lost the daemon".into()))),
         _ => None,
     })
     .map_err(ConnectError::Open)?

@@ -66,7 +66,7 @@ async fn reasoning_summary_is_saved_and_tagged_with_its_provider() {
         .iter()
         .find_map(|item| match &**item {
             Item::Reasoning(reasoning) => Some(reasoning),
-            Item::Response(_) | Item::Tool(_) => None,
+            Item::External(_) | Item::Response(_) | Item::Tool(_) => None,
         })
         .expect("the reasoning summary is saved");
 

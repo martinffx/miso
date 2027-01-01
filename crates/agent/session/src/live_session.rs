@@ -10,7 +10,7 @@ use miso_core::types::RunOutcome;
 use miso_core::types::event::{
     ApplyError, DraftDelta, LiveDelta, SessionDraft, SessionEvent, SessionField,
 };
-use miso_core::types::{Session, SessionKind, TurnId};
+use miso_core::types::{Session, SessionKind, SessionRuntime, TurnId};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -49,6 +49,8 @@ pub enum StartupSessionMode {
     New,
     Continue,
     Resume(Uuid),
+    /// As `Resume` when the Session has a log, else a new Session under the id.
+    Empty(Uuid),
 }
 
 /// Where a Live Session's log stands.
@@ -169,6 +171,8 @@ impl From<LogError> for LiveSessionError {
 /// it was last saved with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartupTarget {
+    /// Only a new Session takes its runtime from the selected profile.
+    pub runtime: Option<SessionRuntime>,
     /// `None` for a new Session or a record saved before Model IDs were stored.
     pub model: Option<ModelId>,
     pub session: StartupSession,
@@ -177,6 +181,8 @@ pub struct StartupTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupSession {
     New,
+    /// A new Session under the id given, as a Client that lost one with no turns knows it.
+    Empty(Uuid),
     /// `continues`: whether opening it sets work going.
     Stored {
         id: Uuid,
@@ -198,6 +204,7 @@ impl LiveSession {
                 return Ok((
                     store.origin().clone(),
                     StartupTarget {
+                        runtime: None,
                         model: None,
                         session: StartupSession::New,
                     },
@@ -209,6 +216,19 @@ impl LiveSession {
                 }
             })?,
             StartupSessionMode::Resume(session_id) => store.read(session_id)?,
+            StartupSessionMode::Empty(session_id) => match store.read(session_id) {
+                Err(SessionStoreError::NotFound { .. }) => {
+                    return Ok((
+                        store.origin().clone(),
+                        StartupTarget {
+                            runtime: None,
+                            model: None,
+                            session: StartupSession::Empty(session_id),
+                        },
+                    ));
+                }
+                stored => stored?,
+            },
         };
         ensure_root(&record.session)?;
         let children = store.children_to_recover(&record.session)?;
@@ -218,6 +238,7 @@ impl LiveSession {
         Ok((
             record.origin.clone(),
             StartupTarget {
+                runtime: Some(record.session.runtime().clone()),
                 model: stored_model(&record.session).cloned(),
                 session: StartupSession::Stored {
                     id: record.id(),
@@ -245,6 +266,7 @@ impl LiveSession {
     pub fn start(store: SessionStore, session: StartupSession) -> Result<Self, LiveSessionError> {
         match session {
             StartupSession::New => Ok(Self::with_log(store, None, Session::default())),
+            StartupSession::Empty(id) => Ok(Self::with_log(store, None, Session::empty_root(id))),
             StartupSession::Stored { id, .. } => start_stored(store, id),
         }
     }
@@ -786,7 +808,7 @@ fn amend_log(
         .apply(events.clone())
         .map_err(SessionStoreError::from)?;
     let after = draft.session();
-    if after.is_root_without_turns() && after.pending_restorations().is_empty() {
+    if after.has_no_log() {
         log.delete()?;
         return Ok(());
     }

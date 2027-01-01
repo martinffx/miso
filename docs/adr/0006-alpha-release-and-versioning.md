@@ -6,6 +6,8 @@ Accepted. Amended 2026-12 to start at 0.1.0 and draft a GitHub Release on
 each push to `main`.
 Amended 2027-01-01: the committed version rises when `MIN_SUPPORTED` does (see
 the amendment below).
+Amended 2027-01-01: Miso updates itself from these releases (see the second
+amendment below).
 
 ## Context
 
@@ -66,3 +68,27 @@ and a build from source has the committed version.
 **Consequences.** The release that ships the change must be at least that
 version. During 0.x, mark the commit as breaking or `feat`, so that
 `scripts/release.sh` bumps the minor.
+
+## Amendment 2027-01-01: Miso updates itself
+
+**Decision.**
+
+- **Release marker.** The release workflow compiles `MISO_RELEASE_TARGET` into its
+  binaries. A build without it is a source build, which never checks or updates.
+  Versions alone cannot tell them apart, as the committed version is old.
+- **Updater.** A release build replaces its own binary with the latest GitHub
+  Release: the Daemon does it as `update` in `miso.toml` says, and `miso update`
+  does it on demand. The archive must match its checksum and the binary must say
+  it is that version before it is renamed into place.
+- **Config migrations.** A release that changes a config key ships a built-in
+  migration, kept for good, that backs up `miso.toml` and keeps its comments. The
+  code comes with the first such change.
+
+**Why.** Nothing told a user that a release existed. The kept migrations let an
+update go straight to the latest release, however many it skips.
+
+**Consequences.** Installed builds depend on the redirect of `releases/latest`,
+the names of the archive and its checksum, the `miso` entry in the archive and the
+output of `miso --version`, so these must not change. The checksum comes from the
+same release as the binary: it catches a corrupt download, not a compromised
+account. v0.1.0 cannot update itself.

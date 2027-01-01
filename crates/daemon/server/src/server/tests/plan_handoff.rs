@@ -232,6 +232,54 @@ async fn plan_handoff_failed_start_keeps_the_only_terminal_and_allows_retry() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn plan_handoff_refuses_an_external_default_before_launch() {
+    let f = Fixture::new(Script::Plan { fail_build: false }).await;
+    let (mut client, id) = terminal(&f, OpenStart::New).await;
+    client.submit(id, "plan this").await;
+    let original = f.probe(id).await;
+    let shown = until_session(&original, |s| s.plan_review().is_some()).await;
+    let review = shown.plan_review().unwrap();
+    let action = Action::PlanDecision {
+        session_id: id,
+        review_id: review.review_id,
+        decision: PlanDecision::Approve {
+            context: BuildContext::Clear,
+            note: None,
+        },
+    };
+    until_session(&original, |s| {
+        !s.has_active_assistant_turn() || s.is_parked()
+    })
+    .await;
+    let config: miso_core::config::Config = toml::from_str(
+        r#"
+        model = "script/default"
+        [providers.script]
+        type = "acp"
+        command = "/bin/sh"
+        args = ["build.sh"]
+        "#,
+    )
+    .unwrap();
+    std::fs::write(f.launch().join("build.sh"), "/usr/bin/touch launched").unwrap();
+    f.providers.reload(&config);
+    let owner = f.registry.config_owner_for_test();
+    let mut defaults = (*owner.follow().current().saved).clone();
+    defaults.model = config.model;
+    owner.save(miso_core::config::SettingKey::Model, |_, _| Ok(defaults));
+    let failure = client.request(id, action.clone()).await;
+    assert!(
+        matches!(&failure, Reply::Failed {message} if message.contains("native")),
+        "{failure:?}"
+    );
+    assert!(!f.launch().join("launched").exists());
+    assert_eq!(f.roots(), [id]);
+    drop(original);
+    client.leave().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn plan_handoff_that_cannot_save_the_build_runs_nothing_and_allows_retry() {
     let f = Fixture::new(Script::Plan { fail_build: false }).await;
     let (mut client, id) = terminal(&f, OpenStart::New).await;

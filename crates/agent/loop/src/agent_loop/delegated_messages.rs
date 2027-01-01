@@ -15,7 +15,7 @@ use crate::subagents::{ChildEvent, SubagentHandle};
 use miso_core::protocol::{Action, Message, Outcome, RequestId, Sender};
 use miso_core::types::event::Rejection;
 use miso_core::types::{DelegatedMessageStatus, MessageContent, Session};
-use miso_session::{LiveSession, SuspendedRequest};
+use miso_session::{ChildSession, LiveSession, SuspendedRequest};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::task::JoinSet;
@@ -157,6 +157,15 @@ impl Sending {
                 ),
             };
         }
+        if matches!(
+            message.from,
+            Sender::UserShellCall | Sender::User { skill: Some(_) }
+        ) && runs_external(live, child_id, child.as_ref())
+        {
+            return live.record_rejection(Rejection::DeliveryFailed(
+                "ACP Subagents accept plain text only. Shell commands and Miso Skills are unavailable.".into(),
+            ));
+        }
         // Put aside before anything is committed, so the record is written as it comes.
         let parked = live.suspend_request();
         if !live.change(|draft| {
@@ -260,6 +269,18 @@ pub(super) fn record_stop(live: &mut LiveSession, id: RequestId, child: &Session
             });
         }
     });
+}
+
+/// Whether an external agent runs Subagent `id`. One whose result main holds has no feed, so
+/// its log says.
+fn runs_external(live: &LiveSession, id: Uuid, child: Option<&ChildSession>) -> bool {
+    match child {
+        Some(child) => !child.session.runtime().is_native(),
+        None => live
+            .store()
+            .read_child(live.session().id(), id)
+            .is_ok_and(|stored| !stored.session.runtime().is_native()),
+    }
 }
 
 /// The Subagent a Cancel names the active work of, if its own feed says so.

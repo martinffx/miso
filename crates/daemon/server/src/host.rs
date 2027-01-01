@@ -16,7 +16,9 @@ use miso_agent::Command;
 use miso_agent::ConfigOwner;
 use miso_agent::RootSpec;
 use miso_client::{SandboxBackend, SandboxStatus};
-use miso_core::config::{Config, ConfigState, LoadedConfig, McpConfig, ModelNames, ProviderId};
+use miso_core::config::{
+    Config, ConfigState, LoadedConfig, McpConfig, ModelNames, ProviderId, Setting,
+};
 use miso_core::mcp_permissions::McpRules;
 use miso_core::model_catalog::ModelCatalog;
 use miso_core::project::ProjectContext;
@@ -227,6 +229,27 @@ impl Host {
         }
     }
 
+    /// Saves a `setting` that belongs to no Session, and publishes it to every root.
+    pub(crate) async fn save_setting(&self, setting: Setting) -> Result<(), String> {
+        let owner = self.config_owner.clone();
+        let save = move || {
+            let path = owner.follow().current().path.clone();
+            let mut saved = Err("the save failed unexpectedly, see the log".to_owned());
+            owner.save(setting.key(), |providers, model_names| {
+                let off = owner.disabled_servers();
+                let outcome =
+                    miso_core::config::save(&path, &setting, providers, model_names, &off)
+                        .map_err(|error| error.to_string());
+                saved = outcome.as_ref().map(|_| ()).map_err(String::clone);
+                outcome
+            });
+            saved
+        };
+        tokio::task::spawn_blocking(save)
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
     /// The config owner every root follows, for tests that save through it.
     #[cfg(test)]
     pub(crate) fn config_owner(&self) -> &ConfigOwner {
@@ -238,26 +261,50 @@ impl Host {
         &self.providers
     }
 
-    /// Starts a root in the Session `startup` resolved, publishing the shared config on its
-    /// first Session. Read roots expand `~` from that Session's Client Environment.
-    pub(crate) fn start_root(
-        &self,
-        startup: Startup,
-        settings: CallSettings,
-        provider: Arc<ActiveProvider>,
-    ) -> io::Result<Root> {
+    /// Take the writer lock before contacting a stored conversation.
+    pub(crate) fn open_root(&self, startup: Startup) -> io::Result<OpenedRoot> {
         let (session_store, target, context) = startup.into_parts();
         #[cfg(test)]
         let session_store = match &self.folder {
             Some(folder) => session_store.keeping(folder),
             None => session_store,
         };
-        miso_agent::start_root(RootSpec {
-            session_store,
+        let live = miso_session::LiveSession::start(session_store, target.session)
+            .map_err(miso_session::map_live_session_error)?;
+        Ok(OpenedRoot {
+            live,
             session: target.session,
             context,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_root(
+        &self,
+        startup: Startup,
+        settings: CallSettings,
+        provider: impl Into<miso_core::providers::SessionDriver<Arc<ActiveProvider>>>,
+    ) -> io::Result<Root> {
+        self.run_root(self.open_root(startup)?, settings, provider.into())
+    }
+
+    pub(crate) fn run_root(
+        &self,
+        opened: OpenedRoot,
+        settings: CallSettings,
+        driver: miso_core::providers::SessionDriver<Arc<ActiveProvider>>,
+    ) -> io::Result<Root> {
+        let OpenedRoot {
+            live,
+            session,
+            context,
+        } = opened;
+        miso_agent::start_root(RootSpec {
+            live_session: live,
+            session,
+            context,
             settings,
-            provider,
+            driver,
             providers: Arc::new(self.providers.clone()),
             config: &self.config_owner,
             config_mcp_rules: self.config_mcp_rules.clone(),
@@ -267,6 +314,12 @@ impl Host {
             auth_path: &self.auth_path,
         })
     }
+}
+
+pub(crate) struct OpenedRoot {
+    pub(crate) live: miso_session::LiveSession,
+    pub(crate) session: miso_session::StartupSession,
+    pub(crate) context: Arc<miso_core::project::ProjectContext>,
 }
 
 /// One started root, over the shared Provider pool's providers.

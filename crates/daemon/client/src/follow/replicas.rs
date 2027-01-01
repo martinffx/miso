@@ -521,6 +521,8 @@ impl Replicas {
                 self.unfinished.remove(session_id) || changed
             }
             LiveChange::Mode(_)
+            | LiveChange::ExternalPermissions(_)
+            | LiveChange::RuntimeCapabilities(_)
             | LiveChange::Config(_)
             | LiveChange::Error(_)
             | LiveChange::PreparationFailed { .. }
@@ -601,6 +603,6 @@ fn spawned(root: &Session) -> impl Iterator<Item = Uuid> + '_ {
                 let id = output.data.as_ref()?.get("agent_id")?.as_str()?;
                 Uuid::parse_str(id).ok()
             }
-            Item::Tool(_) | Item::Response(_) | Item::Reasoning(_) => None,
+            Item::External(_) | Item::Tool(_) | Item::Response(_) | Item::Reasoning(_) => None,
         })
 }

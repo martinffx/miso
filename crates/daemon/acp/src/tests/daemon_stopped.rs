@@ -361,25 +361,19 @@ async fn the_old_connections_end_does_not_reach_the_thread_after_a_wake() {
 // ---- A Session with no turns
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_turnless_session_wakes_as_a_new_one_under_the_editors_id() {
+async fn a_turnless_session_wakes_under_its_own_id() {
     let mut open = Open::new().await;
     stopped_with_no_log(&mut open).await;
     let before = open.id.clone();
 
     let prompted = open.editor.prompt(&open.id, "hello");
     let mut conn = open._daemon.seated();
+    let id = before.0.parse().unwrap();
     assert_eq!(
         conn.opened_with.start,
-        OpenStart::New,
-        "a root with no log is opened anew"
+        OpenStart::Empty { id },
+        "a root with no log is opened empty"
     );
-    let fresh = conn.session().id();
-    assert_ne!(
-        fresh.to_string(),
-        before.0.to_string(),
-        "the Daemon gave it another id"
-    );
-    // The prompt goes to the Session the Daemon holds now.
     let calls = conn.calls();
     let (request, text) = submission(&calls.recv_timeout(WAIT).expect("the prompt is submitted"));
     assert_eq!(text, "hello");
@@ -388,12 +382,7 @@ async fn a_turnless_session_wakes_as_a_new_one_under_the_editors_id() {
 
     assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
     assert_eq!(open.id, before, "the editor's id stays the thread's");
-    // The editor is told nothing of the id the Daemon gave it, and its own prompt is not echoed.
-    assert!(
-        open.threads
-            .get(&SessionId::new(fresh.to_string()))
-            .is_none()
-    );
+    // Its own prompt is not echoed.
     let echoed = until_sent(&mut open.editor, "hi back").await;
     assert!(
         echoed.iter().all(
@@ -564,6 +553,14 @@ impl Listing {
         self.daemon = None;
     }
 
+    /// A list asks for a Daemon to be started: its error is the launcher's own. The launches are
+    /// not counted, for a thread that lost its Daemon here asks for one too.
+    async fn list_asks_for_a_daemon(&self) {
+        let error = self.editor.list(None).await.unwrap_err();
+        assert!(error.message.contains("always listening"), "{error:?}");
+        assert!(self.launches() > 0);
+    }
+
     /// How often a Client asked for a Daemon to be started.
     fn launches(&self) -> usize {
         self.launches.load(Ordering::SeqCst)
@@ -613,14 +610,12 @@ async fn a_wake_lets_a_list_start_a_daemon_again() {
     // The editor's next prompt wakes the thread, which connects again.
     let next = listing.editor.prompt(&listing.id, "again");
     let mut conn = listing.daemon.as_ref().unwrap().seated();
-    assert_eq!(conn.opened_with.start, OpenStart::New, "no log to reopen");
+    let empty = matches!(conn.opened_with.start, OpenStart::Empty { .. });
+    assert!(empty, "no log to reopen: {:?}", conn.opened_with.start);
     let _ = conn.next_prompt();
     listing.gone();
 
-    let listed = listing.editor.list(None).await;
-
-    assert!(listed.is_err(), "the scripted launcher starts nothing");
-    assert_eq!(listing.launches(), 1, "a list may start one again");
+    listing.list_asks_for_a_daemon().await;
     drop(next);
 }
 
@@ -660,10 +655,7 @@ async fn a_session_opened_after_the_notice_lets_a_list_start_a_daemon_again() {
     let _ = listing.daemon.as_ref().unwrap().seated();
     listing.gone();
 
-    let listed = listing.editor.list(None).await;
-
-    assert!(listed.is_err(), "the scripted launcher starts nothing");
-    assert_eq!(listing.launches(), 1, "a list may start one again");
+    listing.list_asks_for_a_daemon().await;
 }
 
 // ---- The providers are read again after a wake

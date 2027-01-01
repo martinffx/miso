@@ -215,8 +215,9 @@ impl AgentStore {
     }
 
     /// Prepares a submission: wakes a stopped Daemon, so the request the submission sends has one
-    /// to go to. Does nothing when the Daemon can be reached already. A failed wake leaves the
-    /// store stopped, free to be tried again, and returns why.
+    /// to go to. Does nothing when the Daemon can be reached already. Returns why the submission
+    /// may not go out: the wake failed, and the store stays stopped, free to be tried again; or
+    /// another terminal changed the Mode or the Model that was showing.
     ///
     /// The Snapshot the wake opened replaces the copy and is published at once, while the pinned
     /// root stays the one the frame pinned: nothing reads a half-applied frame. A destination for
@@ -225,13 +226,15 @@ impl AgentStore {
         if !self.is_stopped() {
             return Ok(());
         }
-        self.remote.wake_for_submission()?;
-        // A Daemon answers again: the prompts the stop hid are its Session's now, and the
-        // refusal that kept the user's last attempt from going out is past. The root stays the
-        // one the frame pinned until it pins again; the wake published the new one.
-        self.state.link = AgentLink::Connected;
-        self.state.stopped = false;
-        Ok(())
+        let ready = self.remote.wake_for_submission();
+        // A Daemon answers again, whether or not the submission may go out: the prompts the stop
+        // hid are its Session's now. The root stays the one the frame pinned until it pins again;
+        // the wake published the new one.
+        if !self.is_stopped() {
+            self.state.link = AgentLink::Connected;
+            self.state.stopped = false;
+        }
+        ready
     }
 
     /// Records why the store refused what the user asked for: the refusal shows where the
@@ -375,6 +378,53 @@ impl AgentStore {
     /// sent.
     pub fn restart(&mut self) -> bool {
         self.remote.shutdown()
+    }
+
+    /// Takes what the last reconnect or wake reached, if one was made since the last call.
+    pub fn take_reached(&mut self) -> Option<remote::Reached> {
+        self.remote.take_reached()
+    }
+
+    /// Ends the store after a reconnect met a Daemon that refuses this build as too old, as any
+    /// other failed reconnect does. Nothing happens otherwise: a store whose wake was refused so
+    /// stays stopped.
+    pub fn give_up(&mut self) {
+        self.remote.give_up();
+    }
+
+    /// The Mode, and for a Session with no turns the Model, that a Miso taking over is to show.
+    pub fn shown_settings(&self) -> remote::ShownSettings {
+        self.remote.shown_settings()
+    }
+
+    /// Asks for what `shown` names, where the reload of the Session lost it.
+    pub fn restore_settings(&mut self, shown: remote::ShownSettings) {
+        self.remote.restore_settings(shown);
+    }
+
+    /// The root Session to open again, none for one with no turns, which has no log.
+    pub fn reopen_id(&self) -> Option<Uuid> {
+        self.remote.reopen_id()
+    }
+
+    /// Whether a prompt's reply was lost in a drop, with none sent since.
+    pub fn prompt_in_doubt(&self) -> bool {
+        self.remote.prompt_in_doubt()
+    }
+
+    /// Where the Daemon's Self-Update stands, `None` until it has said.
+    pub fn self_update(&self) -> Option<&remote::SelfUpdate> {
+        self.remote.self_update()
+    }
+
+    /// The release to ask the user about, once: the one at launch with `ask`, or `/update`'s.
+    pub fn take_update_offer(&mut self) -> Option<semver::Version> {
+        self.remote.take_update_offer()
+    }
+
+    /// Asks the Daemon to check for, install or skip a release. False when nothing was sent.
+    pub fn send_self_update(&mut self, params: remote::SelfUpdateParams) -> bool {
+        self.remote.send_self_update(params)
     }
 
     /// Takes the notice the Daemon left for the UI, if any.

@@ -9,7 +9,9 @@
 //! the caller asks for; nothing stops or replaces a Daemon on its own. `shutdown_daemon`,
 //! `stop_daemon` and `hello_if_running` greet a Daemon without judging its versions, so they reach
 //! any. A Daemon that closes the connection before it answers is one that was stopping as we
-//! connected, so the connect treats it as not running and starts over.
+//! connected, so the connect treats it as not running and starts over. One that says the user
+//! stopped it is not running either, but a connect that may launch a Daemon ends with
+//! `ConnectError::Stopped` and launches none.
 //!
 //! The ways to reach a Daemon without launching one live here too, beside the connect they layer
 //! on: greeting it (`hello_if_running`, `None` when none is), opening a Session on it
@@ -177,9 +179,10 @@ impl Client {
         let Some(mut client) = Self::dial(&target.socket)? else {
             return Ok(Found::None);
         };
-        match client.greet(&target.version, HELLO_PATIENCE)? {
-            Greeting::Answered(daemon) => Ok(Found::Greeted(client, daemon)),
-            Greeting::Closed => Ok(Found::Stopping),
+        match client.greet(&target.version, HELLO_PATIENCE) {
+            Ok(Greeting::Answered(daemon)) => Ok(Found::Greeted(client, daemon)),
+            Ok(Greeting::Closed) | Err(ConnectError::Stopped) => Ok(Found::Stopping),
+            Err(error) => Err(error),
         }
     }
 
@@ -282,7 +285,8 @@ impl Client {
         open: &OpenParams,
         plan_reviews: bool,
     ) -> Result<Seated, ConnectError> {
-        let ServerResult::Opened(opened) = client.call(ClientCall::Open(open.clone()))? else {
+        let result = client.call_open(open.clone())?;
+        let ServerResult::Opened(opened) = result else {
             return Err(ConnectError::Open(
                 "the daemon answered open with something else".into(),
             ));
@@ -329,7 +333,9 @@ impl Client {
                     thread::sleep(super::RETRY_INTERVAL);
                 }
                 Greeting::Closed => {
-                    return Err(ConnectError::Hello("the connection closed".into()));
+                    return Err(ConnectError::Lost(
+                        "the daemon closed the connection before it answered".into(),
+                    ));
                 }
             }
         }
@@ -354,7 +360,7 @@ impl Client {
             let inbound = match self.inbox.recv_timeout(left) {
                 Ok(inbound) => inbound,
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err(ConnectError::Hello("no answer".into()));
+                    return Err(ConnectError::Lost("the daemon did not answer".into()));
                 }
                 Err(RecvTimeoutError::Disconnected) => return Ok(Greeting::Closed),
             };
@@ -373,6 +379,9 @@ impl Client {
                     id: Some(answered),
                     error,
                 }) if answered == id => return Err(ConnectError::Hello(error.to_string())),
+                Inbound::Message(ServerMessage::DaemonStopped) => {
+                    return Err(ConnectError::Stopped);
+                }
                 Inbound::Disconnected(_) => return Ok(Greeting::Closed),
                 Inbound::Malformed(fault) if fault.id == Some(id) => {
                     return Err(ConnectError::Hello(fault.to_string()));

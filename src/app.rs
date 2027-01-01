@@ -13,7 +13,7 @@ use miso_core::prompt::ModeCatalogEntry;
 use miso_core::recent_models::RecentModels;
 use miso_core::shell_permissions::PermissionsOverview;
 use miso_core::skills::SkillCatalog;
-use miso_ui::{AtQuit, LoadWarning, Options, PickStores, StartupSelectionMetadata};
+use miso_ui::{AtQuit, LoadWarning, Options, PickStores, Relaunch, StartupSelectionMetadata};
 use miso_ui_store::AgentStore;
 
 /// The UI for a run: the theme, the Agent Catalog the Picker lists and what the banner and panels
@@ -22,6 +22,8 @@ pub struct MisoUi {
     theme: ThemeName,
     catalog: Arc<AgentCatalog>,
     selection_metadata: StartupSelectionMetadata,
+    /// What lets the UI replace itself with another build; set where it really runs.
+    relaunch: Option<Relaunch>,
 }
 
 /// What the UI shows at startup, from `config` and from what the Session resolved: the Modes, the
@@ -93,6 +95,7 @@ impl MisoUi {
             selection_metadata,
             catalog,
             quit,
+            relaunch: self.relaunch,
         };
         tokio::task::spawn_blocking(move || miso_ui::run(agent, options))
             .await

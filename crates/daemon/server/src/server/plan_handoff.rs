@@ -27,7 +27,7 @@ pub(super) async fn build(
     let Some((start, confirm)) = approved.recv().await else {
         return settled.await.unwrap_or_else(|_| failed());
     };
-    let fresh = match attached.fresh().await {
+    let fresh = match attached.fresh_build().await {
         Ok(fresh) if fresh.store().origin() == attached.store().origin() => fresh,
         Ok(_) => {
             confirm.send(Reply::Failed {

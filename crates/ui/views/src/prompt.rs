@@ -246,6 +246,12 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
         self.option_list.invalidate();
     }
 
+    /// Return to the ordinary prompt keys when a CLI request leaves the screen.
+    pub(crate) fn reset_footer(&mut self) {
+        self.footer_text = None;
+        self.scroll_footer = None;
+    }
+
     /// Replaces the footer text. With a footer set, Tab no longer opens the note editor.
     pub(crate) fn set_footer(&mut self, text: impl Into<String>) {
         self.footer_text = Some(text.into());
