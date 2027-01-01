@@ -143,7 +143,7 @@ Decisions made while the plan was carried out without the user. They override `p
 
 ## Merge of main: a stop while a client is connecting
 
-- **Answer:** A client that is connecting when the user stops the daemon does not start it again. A terminal shows `daemon stopped` and an editor thread waits, both for the next prompt. A `miso -p` run ends with exit code 1. A `miso` that is only starting ends with "the daemon was stopped".
+- **Answer:** A client that is connecting when the user stops the daemon does not start it again. A terminal shows `daemon stopped` and an editor thread waits, both for the next prompt. A `miso -p` run that is connecting again ends with exit code 1; one that is only starting runs in its own process. A `miso`, `miso start` or `miso restart` that is only starting ends with "the daemon was stopped".
 - **Why:** Only the user starts a stopped daemon. Such a client used to miss the notice, take the closed connection for a restart and start the daemon.
 - **Limit:** A client with no connection at that moment, as between two attempts, does not hear the notice and may still start the daemon. `miso stop` notices that and says to quit that miso first.
 - **Source:** `feat/autoupdate-clients`, merge of main (7ab7a160) and review round 4 (R4A-2)
@@ -175,5 +175,6 @@ Decisions made while the plan was carried out without the user. They override `p
 
 ## PR 1 review, round 4: left as it is
 
+- **A message refused although the Mode is the same:** another client logged another Mode meanwhile, and the Session is about to open in the configured Mode, which is the one shown. The draft stays and sending it again works.
 - **A wake that restores a Model of another provider** (R4T-2): the daemon may refuse the message because the switch is still in progress. The draft stays and sending it again works. This happens only in a Session with no turns, and waiting for the switch would need a second waiting state in the terminal.
 - **Source:** `feat/autoupdate-clients`, review round 4

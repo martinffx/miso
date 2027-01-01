@@ -9,7 +9,9 @@
 //! the caller asks for; nothing stops or replaces a Daemon on its own. `shutdown_daemon`,
 //! `stop_daemon` and `hello_if_running` greet a Daemon without judging its versions, so they reach
 //! any. A Daemon that closes the connection before it answers is one that was stopping as we
-//! connected, so the connect treats it as not running and starts over.
+//! connected, so the connect treats it as not running and starts over. One that says the user
+//! stopped it is not running either, but a connect that may launch a Daemon ends with
+//! `ConnectError::Stopped` and launches none.
 //!
 //! The ways to reach a Daemon without launching one live here too, beside the connect they layer
 //! on: greeting it (`hello_if_running`, `None` when none is), opening a Session on it

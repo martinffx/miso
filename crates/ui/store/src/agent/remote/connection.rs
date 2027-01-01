@@ -190,7 +190,7 @@ impl Remote {
                 // drains again, so it must see the root the wake opened. The pinned root stays as
                 // the frame pinned it, so no selector reads another Session mid-frame.
                 self.published = self.visible();
-                match self.changed_since(&shown, model.as_ref()) {
+                match self.changed_since(&shown, model.as_ref(), &modes) {
                     Some(changed) => changed,
                     None => {
                         // Only now, for what is restored is not the submission, whose own write

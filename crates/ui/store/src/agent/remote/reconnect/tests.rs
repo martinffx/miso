@@ -437,10 +437,10 @@ fn a_message_written_in_a_mode_the_daemon_no_longer_has_is_kept_once() {
     assert!(send(&mut store));
 }
 
-/// The loop that continues cut-off work says its Mode only after it has started.
-#[test]
-fn a_wake_that_continues_work_in_the_mode_shown_sends_the_message() {
-    let before = with_a_turn_in(root(Uuid::new_v4(), "plan"), "plan");
+/// A store that showed `mode`, whose next wake finds cut-off work logged in it. The loop that
+/// continues such work says its Mode only after it has started.
+fn waking_to_work_cut_off_in(mode: &str) -> (AgentStore, FakeConnection) {
+    let before = with_a_turn_in(root(Uuid::new_v4(), mode), mode);
     let (mut store, wire) = store(before.clone());
     stop_daemon(&mut store, &wire);
     let mut after = before.apply_live(&LiveChange::Mode(String::new()));
@@ -453,11 +453,27 @@ fn a_wake_that_continues_work_in_the_mode_shown_sends_the_message() {
             UserTurnStatus::Ready,
         )));
     wire.wakes_with(Ok(snapshot(after)));
+    (store, wire)
+}
+
+#[test]
+fn a_wake_that_continues_work_in_the_mode_shown_sends_the_message() {
+    let (mut store, wire) = waking_to_work_cut_off_in("plan");
 
     assert!(send(&mut store));
 
     let sent = actions(wire.sent());
     assert!(is_prompt(&sent[0]), "{sent:?}");
+}
+
+/// The loop ends such work and opens in the configured Mode.
+#[test]
+fn a_wake_onto_work_in_a_mode_the_daemon_no_longer_has_sends_nothing() {
+    let (mut store, wire) = waking_to_work_cut_off_in("deleted");
+
+    assert!(!send(&mut store));
+
+    assert_eq!(actions(wire.sent()), []);
 }
 
 // ---- the user stops the Daemon as the store connects to it

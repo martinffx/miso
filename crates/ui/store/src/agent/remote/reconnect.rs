@@ -94,10 +94,14 @@ impl Remote {
         &self,
         shown: &ShownSettings,
         model: Option<&ModelId>,
+        modes: &[String],
     ) -> Option<String> {
         let root = self.session();
         let mode = shown.mode.as_ref().map(|mode| mode.id.as_str());
-        let mode = mode.filter(|mode| self.shown.mode.is_none() && !goes_on_in(root, mode));
+        let mode = mode.filter(|mode| {
+            let exists = modes.iter().any(|id| id == mode);
+            !exists || (self.shown.mode.is_none() && !goes_on_in(root, mode))
+        });
         let model = model.filter(|model| {
             self.shown.model.is_none() && stored_model(root).is_some_and(|given| given != *model)
         });
