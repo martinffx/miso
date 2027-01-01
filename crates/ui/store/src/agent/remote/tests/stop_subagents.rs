@@ -40,8 +40,7 @@ fn attached(root: &Session, children: &[&Session]) -> (AgentStore, FakeConnectio
 }
 
 fn frame(store: &mut AgentStore) {
-    store.drain_inbound();
-    store.drain_inbound();
+    crate::test_support::drain_load(store);
     store.pin_root();
     store.observe_children();
     store.observe_listing();

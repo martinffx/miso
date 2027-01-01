@@ -92,8 +92,7 @@ impl<T: MisoTerminal> Runtime<T> {
     /// Folds what the Agent sent into the store and observes it, as a frame does for the Session
     /// (it skips the Phase and the Daemon's Git answer, `take_daemon_git`).
     pub(super) fn observe_sent(&mut self) {
-        self.agent.borrow_mut().drain_inbound();
-        self.agent.borrow_mut().drain_inbound();
+        miso_ui_store::test_support::drain_load(&mut self.agent.borrow_mut());
         self.read_terminal_size();
         self.observe_agent();
     }

@@ -2,8 +2,7 @@
 //! for them.
 
 use agent_client_protocol::v1::schema::{
-    SessionConfigKind, SessionConfigOption, SessionId, SessionNotification, SessionUpdate,
-    StopReason,
+    SessionId, SessionNotification, SessionUpdate, StopReason,
 };
 use uuid::Uuid;
 
@@ -12,6 +11,7 @@ use super::harness::{
     Daemon, Editor, Script, Seen, Stored, chunk_text, take_up, with_subagents, within,
 };
 use super::open::{Open, start_reply};
+use super::options::chosen;
 use crate::threads::Threads;
 use miso_client::{
     ChildSnapshot, ListedSubagent, RpcError, ServerError, ServerMessage, Snapshot, Update,
@@ -368,14 +368,6 @@ async fn a_stop_while_a_thread_loads_fails_the_load_and_it_can_be_loaded_again()
     );
 }
 
-fn mode_of_options(options: &[SessionConfigOption]) -> String {
-    let mode = options.iter().find(|option| &*option.id.0 == "mode");
-    match &mode.expect("a mode option").kind {
-        SessionConfigKind::Select(select) => select.current_value.to_string(),
-        _ => panic!("the mode is a choice"),
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_load_answers_with_the_options_as_they_are_once_the_subagents_are_in() {
     let root = Session::default();
@@ -401,14 +393,14 @@ async fn a_load_answers_with_the_options_as_they_are_once_the_subagents_are_in()
         if let Seen::Update(update) = editor.next().await
             && let SessionUpdate::ConfigOptionUpdate(update) = update.update
         {
-            assert_eq!(mode_of_options(&update.config_options), "plan");
+            assert_eq!(chosen(&update.config_options, "mode"), "plan");
             break;
         }
     }
     conn.answer_subagent(ask, done);
 
     let options = within("session/load", answered).await.unwrap();
-    assert_eq!(mode_of_options(&options), "plan");
+    assert_eq!(chosen(&options, "mode"), "plan");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

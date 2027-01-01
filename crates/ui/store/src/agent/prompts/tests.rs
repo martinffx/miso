@@ -53,8 +53,7 @@ fn publish(
             live.live_mut().put_child((*child).clone());
         }
     });
-    store.drain_inbound();
-    store.drain_inbound();
+    crate::test_support::drain_load(store);
     store.pin_root();
     store.observe_prompts();
     waiting(store) != before

@@ -277,7 +277,6 @@ impl Replicas {
             tracing::warn!(%session_id, "a loaded Subagent is not a delegated Session");
             return;
         };
-        self.seen.insert(session_id);
         let outcome = delegation.outcome().cloned();
         let running = self.unfinished.contains(&session_id);
         if let Some(child) = self.child_mut(session_id) {

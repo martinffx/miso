@@ -91,10 +91,7 @@ mod tests {
     use super::*;
     use crate::banner::{self, SandboxNotice};
     use crate::theme::UiTheme;
-    use miso_core::test_support::child_with_outcome;
-    use miso_core::types::{
-        CallCost, CallUsage, ContextFill, Turn, UserTurn, UserTurnStatus, apply_certain_decider,
-    };
+    use miso_core::types::{CallCost, CallUsage, ContextFill};
 
     const ID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
@@ -271,57 +268,11 @@ mod tests {
         );
     }
 
-    fn with_a_turn() -> Session {
-        let mut session = Session::default();
-        session
-            .turns_mut_for_test()
-            .push(Turn::User(UserTurn::for_test(
-                Uuid::new_v4(),
-                chrono::Utc::now(),
-                &["hi"],
-                UserTurnStatus::Done,
-            )));
-        session
-    }
-
-    /// Records one call, naming the provider's types only through a default `SessionUsage`.
-    fn record(session: &mut Session, input: u64, output: u64) {
-        let mut call = CallUsage {
-            tokens: SessionUsage::default().tokens,
-            cost: CallCost::Unknown,
-            context: ContextFill {
-                used: 0,
-                window: None,
-            },
-        };
-        call.tokens.input = input;
-        call.tokens.output = output;
-        apply_certain_decider(session, |session| {
-            session.record_usage(&"openai/gpt-a".parse().unwrap(), call)
-        });
-    }
-
     #[test]
     fn a_session_with_no_turns_cannot_be_resumed() {
         assert_eq!(
             ResumableSession::of(&Session::default(), SessionUsage::default()),
             None
         );
-    }
-
-    #[test]
-    fn a_resumable_session_carries_what_its_running_subagents_used_too() {
-        let mut root = with_a_turn();
-        record(&mut root, 500, 20);
-        let mut child = child_with_outcome(&root, "general", None);
-        record(&mut child, 1_000, 100);
-        root.live_mut().put_child(child);
-
-        let usage = root.usage_with_running_subagents();
-        let resumable = ResumableSession::of(&root, usage).unwrap();
-
-        assert_eq!(resumable.id, root.id());
-        assert_eq!(resumable.usage.tokens.input, 1_500);
-        assert_eq!(resumable.usage.tokens.output, 120);
     }
 }

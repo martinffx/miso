@@ -300,6 +300,13 @@ impl LiveFixture {
     }
 }
 
+/// Drains twice, for two frames: the first folds an attach and asks for its Subagents, which the
+/// fake Daemon answers at once, and the second folds the answers.
+pub fn drain_load(store: &mut AgentStore) {
+    store.drain_inbound();
+    store.drain_inbound();
+}
+
 /// A clone of `session` with its delegation outcome replaced, keeping the same session id: the
 /// shape a later published version of the same child arrives in.
 pub fn with_outcome(session: &Session, outcome: Option<RunOutcome>) -> Session {
@@ -315,8 +322,7 @@ pub fn with_outcome(session: &Session, outcome: Option<RunOutcome>) -> Session {
 /// the root and read its children. Reports whether the children slice moved, read through `children_slice`.
 pub fn publish_child(fixture: &mut LiveFixture, store: &mut AgentStore, child: Session) -> bool {
     fixture.edit(|root| root.live_mut().put_child(child));
-    store.drain_inbound();
-    store.drain_inbound();
+    drain_load(store);
     store.pin_root();
     let before = children_slice(store.state());
     store.observe_children();
@@ -327,8 +333,7 @@ pub fn publish_child(fixture: &mut LiveFixture, store: &mut AgentStore, child: S
 /// root and reconciles its children. Reports whether the children slice moved, read through `children_slice`.
 pub fn deliver(fixture: &mut LiveFixture, store: &mut AgentStore, settled: &Session) -> bool {
     assert!(fixture.edit(|root| apply_certain_decider(root, |s| s.import_child_result(settled))));
-    store.drain_inbound();
-    store.drain_inbound();
+    drain_load(store);
     store.pin_root();
     let before = children_slice(store.state());
     store.record_delivered_results();

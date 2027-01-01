@@ -55,8 +55,7 @@ impl World {
     /// The frame: drain, pin, and read the children the root lists.
     fn frame(&self) {
         let mut store = self.store.borrow_mut();
-        store.drain_inbound();
-        store.drain_inbound();
+        crate::test_support::drain_load(&mut store);
         store.pin_root();
         store.observe_children();
         store.record_delivered_results();

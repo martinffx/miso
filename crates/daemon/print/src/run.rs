@@ -342,11 +342,17 @@ impl<E: Write> Run<E> {
         if self.attaching.is_none()
             && let Some(subagent_id) = self.follow.replicas_mut().refused(id)
         {
-            // With no copy of it, what waits on the user in a running one is never seen.
+            // With no copy of it, what waits on the user in a running one is never seen. A Cancel
+            // on its way stops it.
             if self.follow.replicas().unfinished().contains(&subagent_id)
                 && !self.ownership.older_subagents().contains(&subagent_id)
+                && !self.interrupted
             {
-                return Err(format!("could not load a running Subagent: {reason}"));
+                return Err(format!(
+                    "could not load a running Subagent: {reason}\n\
+                     the prompt is still running; resume it with\n{}",
+                    self.resume_command()
+                ));
             }
             tracing::warn!(%subagent_id, reason, "leaving out a Subagent that did not load");
             return Ok(());

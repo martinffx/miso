@@ -311,15 +311,11 @@ impl Editor {
         cwd: &Path,
     ) -> oneshot::Receiver<Vec<SessionConfigOption>> {
         let (answer, answered) = oneshot::channel();
-        self.cx
-            .prepare_request(LoadSessionRequest::new(id.clone(), cwd))
-            .on_receiving_result(move |result| async move {
-                if let Ok(response) = result {
-                    let _ = answer.send(response.config_options.unwrap_or_default());
-                }
-                Ok(())
-            })
-            .unwrap();
+        let asked = id.clone();
+        self.start(LoadSessionRequest::new(id.clone(), cwd), move |response| {
+            let _ = answer.send(response.config_options.unwrap_or_default());
+            asked
+        });
         answered
     }
 

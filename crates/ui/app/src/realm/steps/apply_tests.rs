@@ -59,8 +59,7 @@ impl Rig {
     /// What a frame does with the Session: the steps, then the shown-prompt step that follows
     /// them when the keys are derived.
     pub(super) fn observe(&mut self) -> bool {
-        self.agent.borrow_mut().drain_inbound();
-        self.agent.borrow_mut().drain_inbound();
+        miso_ui_store::test_support::drain_load(&mut self.agent.borrow_mut());
         let refocus = observe(&mut self.observed, &self.agent, &self.ui, &self.composer).refocus;
         shown_prompt(&self.agent, &self.ui);
         refocus

@@ -51,3 +51,9 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 - **`Children::sync` copies each listed Subagent's outcome when a child changes.** The cost is small and unmeasured, and T8 and T18 replace this code.
 - **`subagent_error` and the unlisted-copy fallback in `Children::sync`** repeat or outlive their need. T15 deletes the first and T8 the second.
 - **Source:** `fix/resume-large-sessions`, review round 1.
+
+## PR 1, review round 2: fixed without a third review
+
+- **Answer:** Round 2 found one blocking issue: the exit summary test no longer proved that running Subagents are counted. It is fixed and tested, with the small findings beside it, and under the cap on rounds not reviewed again. One finding is left: if the Daemon refuses a load in the moment before that Subagent's end arrives, `miso -p` fails a run that would have finished.
+- **Why:** That needs a refused answer (over 64 MiB or a failed read) within milliseconds of the end, and T15 removes the reply.
+- **Source:** `fix/resume-large-sessions`, review round 2.

@@ -1,4 +1,12 @@
+use super::remote_transport::runtime_listing;
 use super::*;
+use miso_client::{
+    ChildSnapshot, ClientCall, Inbound, ListedSubagent, ServerMessage, ServerResult,
+};
+use miso_core::types::{CallCost, CallUsage, ContextFill};
+use miso_core::types::{SessionUsage, apply_certain_decider};
+use miso_ui_store::agent::remote::fake::FakeConnection;
+use miso_ui_store::test_support::child_with_outcome;
 
 #[test]
 fn validation_app_mounts_initial_components() {
@@ -179,6 +187,60 @@ fn a_root_without_turns_is_not_resumable_on_exit() {
     harness.root(Session::default());
 
     assert_eq!(harness.model.resumable_session(), None);
+}
+
+/// Records one call of `input` and `output` tokens on `session`.
+fn spend(session: &mut Session, input: u64, output: u64) {
+    let mut call = CallUsage {
+        tokens: SessionUsage::default().tokens,
+        cost: CallCost::Unknown,
+        context: ContextFill {
+            used: 0,
+            window: None,
+        },
+    };
+    call.tokens.input = input;
+    call.tokens.output = output;
+    apply_certain_decider(session, |session| {
+        session.record_usage(&"openai/gpt-a".parse().unwrap(), call)
+    });
+}
+
+#[test]
+fn the_exit_usage_counts_each_running_subagent_once_loaded_or_not() {
+    let mut root = Session::default();
+    root.turns_mut_for_test().push(user_turn("hello"));
+    spend(&mut root, 500, 20);
+    let mut loaded = child_with_outcome(&root, "general", None);
+    spend(&mut loaded, 1_000, 100);
+    let mut unloaded = child_with_outcome(&root, "general", None);
+    spend(&mut unloaded, 2_000, 200);
+    let listed = [&loaded, &unloaded].map(|child| ListedSubagent::of(child).expect("a Subagent"));
+    // Spent after the list was made, so only the loaded copy knows of it.
+    spend(&mut loaded, 10, 1);
+    let wire = FakeConnection::default();
+    wire.withholding_subagents();
+    let (mut runtime, wire) = runtime_listing(root, listed.into(), wire);
+    runtime.draw();
+    let ask = wire
+        .sent()
+        .into_iter()
+        .find_map(|message| match message.call {
+            ClientCall::Subagent(params) if params.subagent_id == loaded.id() => Some(message.id),
+            _ => None,
+        })
+        .expect("the running Subagent is asked for");
+    let snapshot = ChildSnapshot::of(loaded.id(), 1, loaded.clone(), loaded.live());
+    wire.arrive(Inbound::Message(ServerMessage::ok(
+        ask,
+        ServerResult::Subagent(Box::new(snapshot)),
+    )));
+    runtime.draw();
+
+    let usage = runtime.resumable_session().expect("resumable").usage;
+
+    assert_eq!(usage.tokens.input, 3_510);
+    assert_eq!(usage.tokens.output, 321);
 }
 
 #[test]

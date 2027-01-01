@@ -164,8 +164,7 @@ impl Waiting {
             }
         });
         let mut agent = self.agent.borrow_mut();
-        agent.drain_inbound();
-        agent.drain_inbound();
+        miso_ui_store::test_support::drain_load(&mut agent);
         agent.pin_root();
         agent.observe_children();
         agent.observe_prompts();

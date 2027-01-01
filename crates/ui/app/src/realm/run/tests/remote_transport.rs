@@ -69,7 +69,7 @@ fn runtime_over(root: Session) -> (Runtime<FakeTerminal>, FakeConnection) {
 }
 
 /// A Runtime over `wire`, attached to `root`, which lists `subagents`.
-fn runtime_listing(
+pub(super) fn runtime_listing(
     root: Session,
     subagents: Vec<ListedSubagent>,
     wire: FakeConnection,

@@ -1,7 +1,8 @@
 //! The Subagents a run loads after it attaches again: the running ones, which it waits for.
 
 use miso_client::{ClientCall, RpcError, ServerError};
-use miso_core::types::{LiveChange, RunOutcome};
+use miso_core::protocol::Action;
+use miso_core::types::{InterruptCause, LiveChange, RunOutcome};
 use serde_json::json;
 
 use super::harness::{Child, Daemon, Launch, launch, start_reply};
@@ -149,7 +150,40 @@ fn a_running_subagent_that_does_not_load_ends_the_run_with_the_reason() {
     assert_eq!(result.ended, Ended::Failed);
     assert!(
         result.stderr.contains("could not load a running Subagent")
-            && result.stderr.contains("over the line limit"),
+            && result.stderr.contains("over the line limit")
+            && result.stderr.contains("the prompt is still running")
+            && result.stderr.ends_with(&daemon.resume_line()),
+        "{}",
+        result.stderr
+    );
+}
+
+/// The Cancel on its way stops the Subagent too, so the run sees it settle.
+#[test]
+fn a_running_subagent_refused_while_a_cancel_is_in_flight_does_not_end_the_run() {
+    let (mut daemon, running) = launch(Default::default(), Vec::new(), Launch::default());
+    daemon.take_up_prompt();
+    daemon.lag();
+    let child = working(&mut daemon, "cargo test");
+    daemon.serve_listing(&[child.snapshot()]);
+    let (ask, _) = daemon.next_subagent();
+    running.interrupt();
+    let (cancel, action) = daemon.next_request();
+    assert!(matches!(action, Action::Cancel { .. }), "{action:?}");
+
+    daemon.refuse(ask, too_big());
+    running.goes_on();
+    end(&mut daemon, &child);
+    let from = daemon.seq();
+    daemon.commit(Some(cancel), |draft| {
+        draft.apply_certain_decider(|s| s.interrupt_assistant_turn(InterruptCause::UserStop));
+    });
+    daemon.accept_from(cancel, from);
+
+    let result = running.result();
+    assert_eq!(result.ended, Ended::Interrupted, "{}", result.stderr);
+    assert!(
+        !result.stderr.contains("could not load") && !result.stderr.contains("may still run"),
         "{}",
         result.stderr
     );

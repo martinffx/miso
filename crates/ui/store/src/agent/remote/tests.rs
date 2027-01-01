@@ -48,8 +48,7 @@ impl Rig {
     /// Delivers `inbound` and runs the frame's drain and pin.
     pub(super) fn receive(&mut self, inbound: Inbound) {
         self.wire.arrive(inbound);
-        self.store.drain_inbound();
-        self.store.drain_inbound();
+        crate::test_support::drain_load(&mut self.store);
         self.store.pin_root();
     }
 
