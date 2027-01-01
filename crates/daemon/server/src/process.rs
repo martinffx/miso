@@ -276,8 +276,20 @@ pub(crate) async fn run(
     };
     loop {
         tokio::select! {
-            // In order, so that a stop that is there wins over a restart that is due.
+            // In order: a stop wins over a restart that is due, and over an accept that keeps failing.
             biased;
+            Some(_) = connections.join_next(), if !connections.is_empty() => {}
+            kind = server.shutdown_requested() => {
+                tracing::info!(deliberate = kind == ShutdownKind::Deliberate,
+                    "a Client asked the daemon to shut down");
+                if kind == ShutdownKind::Deliberate {
+                    stop_deliberately(&server, listener).await;
+                }
+                return Ok(stopped_by(libc::SIGTERM, connections));
+            }
+            _ = interrupt.recv() => return Ok(stopped_by(libc::SIGINT, connections)),
+            _ = terminate.recv() => return Ok(stopped_by(libc::SIGTERM, connections)),
+            _ = hangup.recv() => return Ok(stopped_by(libc::SIGHUP, connections)),
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
                     let server = server.clone();
@@ -291,18 +303,6 @@ pub(crate) async fn run(
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
             },
-            Some(_) = connections.join_next(), if !connections.is_empty() => {}
-            kind = server.shutdown_requested() => {
-                tracing::info!(deliberate = kind == ShutdownKind::Deliberate,
-                    "a Client asked the daemon to shut down");
-                if kind == ShutdownKind::Deliberate {
-                    stop_deliberately(&server, listener).await;
-                }
-                return Ok(stopped_by(libc::SIGTERM, connections));
-            }
-            _ = interrupt.recv() => return Ok(stopped_by(libc::SIGINT, connections)),
-            _ = terminate.recv() => return Ok(stopped_by(libc::SIGTERM, connections)),
-            _ = hangup.recv() => return Ok(stopped_by(libc::SIGHUP, connections)),
             () = &mut restart_due => {
                 // As `/restart` does: no Client is told, so each connects again.
                 tracing::info!("restarting onto the installed update");

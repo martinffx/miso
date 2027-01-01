@@ -11,7 +11,7 @@ use flate2::read::GzDecoder;
 use miso_core::build::probe::{ProbeError, Probed, probe};
 use miso_core::fs_private::{StagedExecutable, flock_exclusive};
 use reqwest::header::LOCATION;
-use reqwest::{Client, ClientBuilder, redirect};
+use reqwest::{Client, redirect};
 use semver::Version;
 use sha2::{Digest, Sha256};
 
@@ -58,49 +58,25 @@ pub enum ReleaseError {
 /// The releases published at one place. Requests carry no identifiers.
 pub struct Releases {
     base: String,
-    check: Client,
-    download: Client,
     max_archive: u64,
     max_binary: u64,
 }
 
 impl Releases {
     /// `base` is [`RELEASES`], or a fake of it in a test.
-    pub fn new(base: &str) -> Result<Self, ReleaseError> {
-        let client = || -> ClientBuilder { Client::builder().user_agent("miso").referer(false) };
-        // An asset is served from another host, which only https may reach.
-        let https_only = redirect::Policy::custom(|attempt| {
-            if attempt.url().scheme() != "https" {
-                attempt.error("a redirect left https")
-            } else if attempt.previous().len() > MAX_REDIRECTS {
-                attempt.error("too many redirects")
-            } else {
-                attempt.follow()
-            }
-        });
-        Ok(Self {
+    pub fn new(base: &str) -> Self {
+        Self {
             base: base.into(),
-            check: client()
-                .redirect(redirect::Policy::none())
-                .timeout(CHECK_TIMEOUT)
-                .build()?,
-            download: client()
-                .redirect(https_only)
-                .timeout(DOWNLOAD_TIMEOUT)
-                .build()?,
             max_archive: MAX_ARCHIVE,
             max_binary: MAX_BINARY,
-        })
+        }
     }
 
     /// The version of the latest release, read from where `latest` redirects to. `None` when
     /// none is published.
     pub async fn latest(&self) -> Result<Option<Version>, ReleaseError> {
-        let response = self
-            .check
-            .get(format!("{}/latest", self.base))
-            .send()
-            .await?;
+        let client = client(redirect::Policy::none(), CHECK_TIMEOUT)?;
+        let response = client.get(format!("{}/latest", self.base)).send().await?;
         let location = response
             .status()
             .is_redirection()
@@ -148,8 +124,9 @@ impl Releases {
         }
 
         let url = format!("{}/download/v{version}/miso-{target}.tar.gz", self.base);
-        let archive = self.fetch(&url, self.max_archive).await?;
-        let checksum = self.fetch(&format!("{url}.sha256"), MAX_CHECKSUM).await?;
+        let client = client(https_only(), DOWNLOAD_TIMEOUT)?;
+        let archive = fetch(&client, &url, self.max_archive).await?;
+        let checksum = fetch(&client, &format!("{url}.sha256"), MAX_CHECKSUM).await?;
 
         let (version, max_binary) = (version.clone(), self.max_binary);
         tokio::task::spawn_blocking(move || {
@@ -161,18 +138,42 @@ impl Releases {
         })
         .await?
     }
+}
 
-    async fn fetch(&self, url: &str, max: u64) -> Result<Vec<u8>, ReleaseError> {
-        let mut response = self.download.get(url).send().await?.error_for_status()?;
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            if (body.len() + chunk.len()) as u64 > max {
-                return Err(ReleaseError::TooLarge(max));
-            }
-            body.extend_from_slice(&chunk);
+/// Made for each use: it fails where the system has no CA certificates, and that must fail a
+/// check, not the Daemon's start.
+fn client(redirect: redirect::Policy, timeout: Duration) -> reqwest::Result<Client> {
+    Client::builder()
+        .user_agent("miso")
+        .referer(false)
+        .redirect(redirect)
+        .timeout(timeout)
+        .build()
+}
+
+/// An asset is served from another host, which only https may reach.
+fn https_only() -> redirect::Policy {
+    redirect::Policy::custom(|attempt| {
+        if attempt.url().scheme() != "https" {
+            attempt.error("a redirect left https")
+        } else if attempt.previous().len() > MAX_REDIRECTS {
+            attempt.error("too many redirects")
+        } else {
+            attempt.follow()
         }
-        Ok(body)
+    })
+}
+
+async fn fetch(client: &Client, url: &str, max: u64) -> Result<Vec<u8>, ReleaseError> {
+    let mut response = client.get(url).send().await?.error_for_status()?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if (body.len() + chunk.len()) as u64 > max {
+            return Err(ReleaseError::TooLarge(max));
+        }
+        body.extend_from_slice(&chunk);
     }
+    Ok(body)
 }
 
 /// One install at a time in `dir`.

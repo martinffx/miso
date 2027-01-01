@@ -456,14 +456,14 @@ fn run() -> std::io::Result<()> {
 
 /// Where a Daemon looks for releases. A test build never asks the published ones: it asks
 /// `MISO_TEST_RELEASES`, and nowhere without one.
-fn releases() -> std::io::Result<miso_daemon::Releases> {
+fn releases() -> miso_daemon::Releases {
     let test = cfg!(debug_assertions) && std::env::var_os("MISO_TEST_BUILD").is_some();
     let base = if test {
         std::env::var("MISO_TEST_RELEASES").unwrap_or_default()
     } else {
         miso_daemon::RELEASES.into()
     };
-    miso_daemon::Releases::new(&base).map_err(std::io::Error::other)
+    miso_daemon::Releases::new(&base)
 }
 
 fn resolve_auth_path() -> std::io::Result<std::path::PathBuf> {
@@ -696,7 +696,7 @@ fn run_daemon(
     inputs: miso_daemon::DaemonInputs,
     build: &Build,
 ) -> std::io::Result<()> {
-    let releases = releases()?;
+    let releases = releases();
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
         startup_error(std::io::ErrorKind::Other, e)

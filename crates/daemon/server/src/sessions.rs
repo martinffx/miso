@@ -174,13 +174,13 @@ impl SessionRegistry {
         Duration::from_millis(saved.saved.file_reference_git_timeout_ms.get())
     }
 
-    /// Re-reads config, Modes, instruction files, skills, agent definitions and per-root
-    /// resources, then swaps them into every live root for future turns and tool calls.
     /// The `update` setting of the configuration in force.
     pub(crate) fn self_update_setting(&self) -> SelfUpdateSetting {
         self.0.host.config_state().saved.update
     }
 
+    /// Re-reads config, Modes, instruction files, skills, agent definitions and per-root
+    /// resources, then swaps them into every live root for future turns and tool calls.
     pub(crate) async fn reload(&self) -> Result<(), String> {
         let reload = self.0.host.load_reload().await?;
         self.apply_reload(reload).await

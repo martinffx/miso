@@ -79,7 +79,7 @@ async fn publish_script(script: &str) -> MockServer {
 }
 
 fn releases(server: &MockServer) -> Releases {
-    Releases::new(&format!("{}/releases", server.uri())).unwrap()
+    Releases::new(&format!("{}/releases", server.uri()))
 }
 
 /// A folder holding an installed `miso` that runs `script`.
