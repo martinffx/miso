@@ -3,7 +3,7 @@
 //! Composer edited the draft.
 
 use super::{Open, Picker};
-use crate::ranking::{Row, rank};
+use crate::ranking::{Row, matched, rank};
 use crate::slash::catalog::command_catalog;
 use crate::slash::{PickerItem, PickerState};
 use crate::submit::send_submission;
@@ -96,7 +96,17 @@ fn command_rows(catalog: &[PickerItem], query: &str, scores: &Scores) -> PickerS
         described.sort_by(|a, b| scores.of(&b.value).total_cmp(&scores.of(&a.value)));
         described
     } else {
-        named.into_iter().map(|at| catalog[at].clone()).collect()
+        let marked = |at: usize| {
+            let mut item = catalog[at].clone();
+            // The label is the name behind a `/`, and then any argument hint.
+            let slash = '/'.len_utf8();
+            item.marks = matched(query, &item.value)
+                .into_iter()
+                .map(|range| range.start + slash..range.end + slash)
+                .collect();
+            item
+        };
+        named.into_iter().map(marked).collect()
     };
     let mut state = PickerState::new(PickerKind::Commands, items);
     state.set_query(query);

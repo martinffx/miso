@@ -3,6 +3,7 @@
 
 use super::{Open, Picker};
 use crate::file_reference::{FileReference, rank_file_references};
+use crate::ranking::matched;
 use crate::slash::{PickerItem, PickerState};
 use chrono::Utc;
 use miso_core::definitions::AgentCatalog;
@@ -44,21 +45,20 @@ pub(super) fn file_items(
             item
         })
         .collect::<Vec<_>>();
+    let path_query = query.strip_prefix("./").unwrap_or(query);
     ranked.extend(
-        rank_file_references(
-            references,
-            query.strip_prefix("./").unwrap_or(query),
-            scores,
-        )
-        .into_iter()
-        .map(|file| {
-            let value = if is_agent_reference(&file.path, catalog) {
-                format!("./{}", file.path)
-            } else {
-                file.path.clone()
-            };
-            PickerItem::new(value, file.path, "file")
-        }),
+        rank_file_references(references, path_query, scores)
+            .into_iter()
+            .map(|file| {
+                let value = if is_agent_reference(&file.path, catalog) {
+                    format!("./{}", file.path)
+                } else {
+                    file.path.clone()
+                };
+                let mut item = PickerItem::new(value, file.path, "file");
+                item.marks = matched(path_query, &item.label);
+                item
+            }),
     );
     ranked
 }
