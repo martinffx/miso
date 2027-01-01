@@ -13,7 +13,7 @@ use miso_core::protocol::{
 };
 use miso_core::session_log::LOG_WRITE_FAILED;
 use miso_core::types::event::Rejection;
-use miso_core::types::{ItemId, LiveChange, Session, TurnId, UserMessage};
+use miso_core::types::{InterruptCause, ItemId, LiveChange, Session, TurnId, UserMessage};
 
 impl Open {
     /// Waits until the editor has been sent the agent's `text`, so that the thread has folded
@@ -78,7 +78,7 @@ impl Open {
             draft
                 .apply_decider(|s| s.settle_provider_tool(call, denied))
                 .unwrap();
-            draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
+            draft.apply_certain_decider(|s| s.interrupt_assistant_turn(InterruptCause::Steering));
         });
         self.conn.feed(updates);
     }

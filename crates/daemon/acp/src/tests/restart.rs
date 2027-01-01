@@ -554,7 +554,10 @@ async fn a_lost_reply_to_a_result_that_nothing_answers_again_ends_the_prompt() {
             // The loop reports nothing when all it abandons is a result, which then waits.
             let session = recovered_as(&stored, Held::NoMode);
             load(&mut open, Loaded::AfterAClose, session, Vec::new());
-            failed_with(prompted.answer().await, "restart cut off was ended");
+            failed_with(
+                prompted.answer().await,
+                "the Mode it ran in is not available",
+            );
         }
     }
 }

@@ -6,7 +6,7 @@ use super::tests::{Scene, accepted, completed, failed, finished, push_result};
 use super::*;
 use miso_core::protocol::PreparationFailureReason;
 use miso_core::types::event::Rejection;
-use miso_core::types::{ItemId, LiveChange, RunOutcome};
+use miso_core::types::{InterruptCause, ItemId, LiveChange, RunOutcome};
 
 fn cancelled(id: RequestId) -> Vec<(RequestId, Answer)> {
     vec![(id, Answer::Cancelled)]
@@ -74,7 +74,7 @@ impl Scene {
             draft
                 .apply_decider(|s| s.settle_provider_tool(call, denied))
                 .unwrap();
-            draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
+            draft.apply_certain_decider(|s| s.interrupt_assistant_turn(InterruptCause::Steering));
         });
     }
 
@@ -137,6 +137,28 @@ fn a_cancel_waits_for_the_end_of_its_commit() {
     assert!(scene.settle().is_empty(), "the rest of the commit follows");
 
     scene.prompts.committed(&[line(true)], &session, &session);
+    assert_eq!(scene.settle(), cancelled(id));
+}
+
+// ---- a stop after steering
+
+#[test]
+fn a_stop_before_the_steered_reply_begins_is_a_cancel() {
+    let mut scene = Scene::new();
+    let id = scene.begin();
+    scene.streaming(id);
+    let queued = scene.type_in(None, "also lint");
+    scene.commit(Some(Uuid::new_v4()), |draft| {
+        draft.apply_certain_decider(|s| s.interrupt_assistant_turn(InterruptCause::Steering));
+    });
+    scene.submit(queued);
+    scene.commit(None, |draft| {
+        draft.apply_certain_decider(Session::record_stop);
+    });
+    scene.commit(Some(Uuid::new_v4()), |draft| {
+        draft.apply_certain_decider(Session::restore_unsent_user_turns);
+    });
+
     assert_eq!(scene.settle(), cancelled(id));
 }
 

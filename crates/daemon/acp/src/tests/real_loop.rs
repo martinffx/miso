@@ -220,6 +220,20 @@ async fn the_editors_own_reject_with_a_prompt_queued_is_steering_and_not_a_cance
     assert_eq!(run.said(), "after the answer");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_client_sending_the_queued_messages_at_once_is_steering_and_not_a_cancel() {
+    let mut run = Run::start(Scenario::Held).await;
+    run.submit("first").await;
+    run.until(streaming).await;
+    run.submit("second").await;
+    run.until(Session::has_ready_user_turn).await;
+
+    run.another_client(Action::SendQueued);
+    run.until_answered(2).await;
+
+    assert_eq!(run.answers(), [Ended::Finished, Ended::Finished]);
+}
+
 // ---- errors that are not a prompt's
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
