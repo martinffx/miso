@@ -419,6 +419,19 @@ The line above the Composer reads `Continued after a restart` until the answer
 finishes. After five cut-offs it reads
 `Stopped after 5 restarts without progress.`
 
+### After an update
+
+The daemon started by an older Miso keeps running. If it is too old for the new
+one, `miso` asks before it restarts it. Restarting stops the work the daemon is
+doing and keeps finished turns. Work that Miso 0.1.0 was doing does not continue.
+
+To let that work finish first, answer no, then close every older `miso` and any
+editor using it. The daemon exits five minutes after its work ends, and each new
+`miso` you try starts the five minutes again.
+
+`miso -p` and `miso acp` do not ask. They fail and tell you to run `miso` in a
+terminal.
+
 ## One prompt from the shell
 
 Use `miso -p "prompt"` (or `--print`) to ask one question without opening the TUI.
