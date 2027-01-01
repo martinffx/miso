@@ -41,11 +41,9 @@ impl Main {
             .cloned()
             .ok_or_else(|| AgentError::Config(format!("unsupported mode '{}'", config.mode_id)))?;
         let scheduler = Scheduler::with_shared_admission_and_limits(
-            config
-                .wiring
-                .admission
-                .take()
-                .expect("Main shares execution capacity"),
+            config.wiring.admission.take().ok_or_else(|| {
+                AgentError::Config("Missing shared execution capacity for Main".into())
+            })?,
             &config.limits,
         );
         let work = Work::new(scheduler, config.live.session());
@@ -105,7 +103,21 @@ impl Main {
         work.and(drain)
     }
 
+    pub(super) fn reject_waiting_calls(&mut self) {
+        // Bound this pass to the calls queued at the prompt boundary. New arrivals
+        // are rejected by the idle loop or at the next prompt boundary.
+        if let Some(server) = self.server.as_mut() {
+            for _ in 0..server.calls.len() {
+                let Ok(call) = server.calls.try_recv() else {
+                    break;
+                };
+                let _ = call.reply.send(Err("No active Main prompt".into()));
+            }
+        }
+    }
+
     pub(super) async fn finish(&mut self, live: &mut LiveSession) -> Result<(), AgentError> {
+        self.reject_waiting_calls();
         if !self.work.is_idle() {
             self.work.drain(live).await?;
         }
@@ -187,8 +199,11 @@ impl Main {
             let _ = call.reply.send(Err(message));
             return;
         }
+        let Some(id) = self.assembly.item_id(&item) else {
+            let _ = call.reply.send(Err("Delegation call has no item".into()));
+            return;
+        };
         live.commit_or_report(draft);
-        let id = self.assembly.item_id(&item).expect("assembled call");
         self.replies.insert(id, call.reply);
         self.refresh(live);
         for invocation in self.assembly.take_admissible() {

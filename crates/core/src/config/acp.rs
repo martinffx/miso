@@ -27,9 +27,14 @@ impl AcpProfile {
         let command = entry
             .get("command")
             .and_then(toml::Value::as_str)
-            .filter(|s| !s.trim().is_empty() && !s.contains('\0'))
+            .filter(|s| {
+                let path = std::path::Path::new(s);
+                !s.trim().is_empty()
+                    && !s.contains('\0')
+                    && (path.is_absolute() || path.file_name() == Some(std::ffi::OsStr::new(s)))
+            })
             .ok_or_else(|| {
-                format!("{key}.command: expected a non-empty executable name without NUL")
+                format!("{key}.command: expected an executable name or absolute path without NUL")
             })?;
         let args = match entry.get("args") {
             None => Vec::new(),

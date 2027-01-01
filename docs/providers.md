@@ -9,7 +9,9 @@ Sources for the HTTP examples are at the end.
 Install the agent or adapter you have permission to use and sign in through
 its CLI. Check the command and arguments for your version. Miso starts the
 program in the workspace and speaks ACP v1 over standard input and output.
-The CLI runs its own tools with its own permissions.
+The CLI runs its own tools with its own permissions. Use a bare executable name
+from a trusted PATH or an absolute path for \`command\`. Relative paths could run
+a program supplied by the workspace.
 
 Add the profiles you want to [`miso.toml`](usage.md#misotoml). Set `model` above
 the first table to make one the default, or use `/model` to choose it later.

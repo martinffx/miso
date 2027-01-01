@@ -36,6 +36,7 @@ async fn a_follower_sees_the_provider_pause_a_subagent_began_before_it_was_joine
         ..Default::default()
     });
     let pending = std::sync::Arc::new(vec![miso_core::types::ExternalPermission {
+        call_id: "same".into(),
         id: Uuid::new_v4(),
         title: "Inspect?".into(),
         options: vec![miso_core::types::ExternalOption {

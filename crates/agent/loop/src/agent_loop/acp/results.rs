@@ -3,18 +3,8 @@
 use miso_core::config::ToolLimits;
 use miso_core::projection::delegated_result_input;
 use miso_core::protocol::{AgentError, Outcome};
-use miso_core::types::{
-    LiveChange, ResultDeliveryState, Session, SessionRuntime, Turn, UserMessage,
-};
+use miso_core::types::{LiveChange, ResultDeliveryState, Session, Turn, UserMessage};
 use miso_session::LiveSession;
-
-pub(in crate::agent_loop) fn wakes(session: &Session) -> bool {
-    session.delegation().is_none()
-        && matches!(session.runtime(), SessionRuntime::Acp { .. })
-        && !session.continuation().holds()
-        && !session.last_turn_interrupted()
-        && super::super::resume::has_waking_result(session)
-}
 
 /// Keep the selected results Submitting until the CLI finishes. A result that
 /// arrives during this prompt stays Pending for the following one.

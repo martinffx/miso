@@ -5,20 +5,23 @@ use miso_core::project::ProjectContext;
 use miso_core::providers::SessionDriver;
 use miso_core::types::SessionRuntime;
 use miso_provider_acp::AcpClient;
-use miso_session::{Startup, resolve_stored_model};
+use miso_session::resolve_stored_model;
 use std::sync::Arc;
 
 impl ProviderPool {
     pub(crate) async fn runtime(
         &self,
-        startup: &Startup,
+        startup: &crate::host::OpenedRoot,
         defaults: &ConfigState,
         selected: Option<ModelId>,
         opening: tokio::sync::watch::Sender<()>,
     ) -> Result<(ModelId, SessionDriver<Arc<ActiveProvider>>), String> {
         let table = self.table();
         let picked = selected.is_some();
-        let model = match (startup.runtime(), startup.model()) {
+        let session = startup.live.session();
+        let binding =
+            (startup.session != miso_session::StartupSession::New).then(|| session.runtime());
+        let model = match (binding, miso_core::session_log::stored_model(session)) {
             (Some(SessionRuntime::Acp { provider, .. }), stored) => stored
                 .cloned()
                 .unwrap_or_else(|| ModelId::from_legacy(provider.clone(), "default")),
@@ -28,17 +31,19 @@ impl ProviderPool {
             _ => selected.unwrap_or_else(|| defaults.effective_model()),
         };
         let provider = model.provider();
-        let driver = match (startup.runtime(), ProviderKind::resolve(&provider, &table)) {
-            (Some(SessionRuntime::Native), Some(ProviderKind::Acp(_))) => SessionDriver::Acp(Err(
-                "This native Session requires a native model. Open a new Session to use ACP."
-                    .into(),
-            )),
+        let driver = match (binding, ProviderKind::resolve(&provider, &table)) {
+            (Some(SessionRuntime::Native), Some(ProviderKind::Acp(_))) => {
+                SessionDriver::Native(Arc::new(ActiveProvider::Unavailable(
+                    "This native Session requires a native model. Open a new Session to use ACP."
+                        .into(),
+                )))
+            }
             (binding, Some(ProviderKind::Acp(profile))) => {
                 let recorded = match binding {
                     Some(SessionRuntime::Acp { session_id, .. }) => Some(session_id),
                     _ => None,
                 };
-                let context = startup.context();
+                let context = &startup.context;
                 // A disconnected Client can abandon a CLI launch before registration.
                 let client = tokio::select! {
                     result = AcpClient::main(

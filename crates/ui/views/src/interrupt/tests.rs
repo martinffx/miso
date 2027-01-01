@@ -492,6 +492,25 @@ fn calls_head(owner: Owner, calls: Vec<(ItemId, ItemState)>) -> PromptHead {
 }
 
 #[test]
+fn an_external_child_permission_only_interrupts_the_child() {
+    let child = uuid::Uuid::new_v4();
+    let mut head = calls_head(Owner::Child(child), vec![]);
+    head.external.push((
+        miso_core::types::ExternalPermission {
+            id: ItemId::new_v4(),
+            call_id: "call".into(),
+            title: "Try".into(),
+            options: vec![],
+        },
+        ItemState::Open,
+    ));
+    assert_eq!(
+        prompt_interrupt(Some(&head), true),
+        Some(InterruptAction::CancelViewed(child))
+    );
+}
+
+#[test]
 fn an_undrawn_prompt_leaves_the_interrupt_to_the_composer() {
     let head = calls_head(
         Owner::Root(uuid::Uuid::new_v4()),

@@ -33,7 +33,13 @@ while IFS= read -r line; do
       *'"session/load"'*)
         echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"external","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old history"}}}}'
         result='{}' ;;
-      *'"session/new"'*) result='{"sessionId":"external"}' ;;
+      *'"session/new"'*)
+        if [ -f stall ]; then
+            result='{"sessionId":"external","configOptions":[{"id":"picker","name":"Models","category":"model","type":"select","currentValue":"one","options":[{"value":"one","name":"One"},{"value":"two","name":"Two"}]}]}'
+        else
+            result='{"sessionId":"external"}'
+        fi ;;
+      *'"session/set_config_option"'*) exec /bin/sleep 120 ;;
       *'"session/prompt"'*)
         case "$line" in
             *'"first"'*) /bin/cat ../state/sessions/*/*.jsonl > before-send ;;
@@ -101,6 +107,49 @@ async fn acp_a_crash_during_approval_never_repeats_the_interrupted_request() {
     assert!(!requests.contains("ask"));
     drop(resumed);
     copy.settle().await;
+}
+
+#[tokio::test]
+async fn acp_a_locked_transcript_never_starts_another_cli() {
+    let f = acp_fixture().await;
+    let root = f.open_root(OpenStart::New).await;
+    let id = root.session_id();
+    acp_prompt(&root, "one", 2).await;
+    drop(root);
+    eventually("closed", || f.roots().is_empty()).await;
+    std::fs::write(f.launch().join("load"), "").unwrap();
+    let competing = Host::new(host::HostInputs {
+        config: &Default::default(),
+        prompt_modes: miso_core::prompt::PromptModeRegistry::built_in(),
+        auth_path: f.registry.0.host.auth_path().to_path_buf(),
+        config_state: (*f.registry.config_state_for_test()).clone(),
+        providers: f.providers.clone(),
+        model_names: Default::default(),
+        models: miso_core::model_catalog::ModelCatalog::empty(),
+        reload_log_filter: |_| {},
+    });
+    let second = SessionRegistry::new(
+        Serving::OneRun,
+        competing,
+        f.tmp.path().join("state"),
+        f.registry.0.user.clone(),
+    );
+    let owner = f.open_root(OpenStart::Resume { id }).await;
+    let path = f.launch().join("requests");
+    let before = std::fs::read(&path).unwrap();
+    let env = ClientEnv::from_vars([("SHELL", "/bin/sh")]);
+    assert!(
+        second
+            .open(OpenStart::Resume { id }, f.launch(), env)
+            .await
+            .is_err()
+    );
+    assert!(
+        std::fs::read(path).unwrap() == before,
+        "another writer contacted the CLI"
+    );
+    drop(owner);
+    f.settle().await;
 }
 
 #[tokio::test]
@@ -502,6 +551,31 @@ async fn acp_processes_are_private_to_their_root() {
 }
 
 #[tokio::test]
+async fn acp_default_still_allows_a_native_pick_on_a_missing_profile() {
+    let f = acp_fixture().await;
+    let store = store_for(f.tmp.path().join("state"), &f.launch()).unwrap();
+    let mut native = Session::default();
+    miso_core::types::apply_settings(
+        &mut native,
+        CallSettings::with_model("gone/model".parse().unwrap()),
+    );
+    miso_session::seed_log(&store, &native);
+    let root = f.open_root(OpenStart::Resume { id: native.id() }).await;
+    assert!(matches!(
+        queue(&root, Action::SetModel(o3_mini())).await.unwrap(),
+        Reply::Accepted { .. }
+    ));
+    assert!(matches!(
+        submit(&root, "native turn").await,
+        Reply::Accepted { .. }
+    ));
+    until_session(&root, |s| answered(s, "native")).await;
+    assert!(!f.launch().join("requests").exists());
+    drop(root);
+    f.settle().await;
+}
+
+#[tokio::test]
 async fn acp_default_does_not_change_the_runtime_of_a_stored_native_session() {
     let f = acp_fixture().await;
     let store = store_for(f.tmp.path().join("state"), &f.launch()).unwrap();
@@ -516,5 +590,29 @@ async fn acp_default_does_not_change_the_runtime_of_a_stored_native_session() {
     until_session(&reopened, |s| answered(s, "native")).await;
     assert!(!f.launch().join("requests").exists());
     drop(reopened);
+    f.settle().await;
+}
+
+#[tokio::test]
+async fn acp_model_timeout_leaves_no_prompt_on_an_uncertain_model() {
+    let f = acp_fixture().await;
+    std::fs::write(f.launch().join("stall"), "").unwrap();
+    let root = f.open_root(OpenStart::New).await;
+    let reply = queue(&root, Action::SetModel("script/two".parse().unwrap()))
+        .await
+        .unwrap();
+    assert!(
+        matches!(&reply, Reply::Failed {message} if message.contains("timed out")),
+        "{reply:?}"
+    );
+    assert!(matches!(
+        submit(&root, "ambiguous").await,
+        Reply::Failed { .. }
+    ));
+    let requests = std::fs::read_to_string(f.launch().join("requests")).unwrap();
+    assert!(requests.contains("session/set_config_option"));
+    assert!(!requests.contains("session/prompt"));
+    assert!(snapshot(&root).await.turns().is_empty());
+    drop(root);
     f.settle().await;
 }

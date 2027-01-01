@@ -395,6 +395,9 @@ impl SessionRegistry {
         {
             return Err(OpenError::Io(miso_client::busy_session(id)));
         }
+        let opener = host.clone();
+        let startup =
+            joined(tokio::task::spawn_blocking(move || opener.open_root(startup)).await)??;
         let (model, driver) = host
             .providers()
             .runtime(&startup, &defaults, selected, opening)
@@ -406,10 +409,8 @@ impl SessionRegistry {
         };
         let blocking_host = host.clone();
         let mut root = joined(
-            tokio::task::spawn_blocking(move || {
-                blocking_host.start_root(startup, settings, driver)
-            })
-            .await,
+            tokio::task::spawn_blocking(move || blocking_host.run_root(startup, settings, driver))
+                .await,
         )??;
 
         let id = root.live_session.session().id();
@@ -538,6 +539,16 @@ impl Attached {
     pub(crate) fn is_acp(&self, provider: &ProviderId) -> bool {
         let table = self.registry.0.host.providers().table();
         table.acp(provider).is_some()
+    }
+
+    pub(crate) async fn fresh_build(&self) -> Result<Self, OpenError> {
+        let model = self.registry.0.host.config_state().effective_model();
+        if self.is_acp(&model.provider()) {
+            return Err(OpenError::Io(
+                "Plan handoff needs a native default model.".into(),
+            ));
+        }
+        self.fresh_model(Some(model)).await
     }
 
     pub(crate) async fn fresh_model(&self, model: Option<ModelId>) -> Result<Self, OpenError> {

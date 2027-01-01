@@ -9,7 +9,7 @@ use crate::subagents::LaunchContext;
 use miso_core::prompt::PromptModeRegistry;
 use miso_core::protocol::AgentError;
 use miso_core::tool::ToolResult;
-use miso_core::types::{Item, ResultDeliveryState, Session, ToolItem, ToolItemStatus, Turn};
+use miso_core::types::{Item, Session, ToolItem, ToolItemStatus};
 use miso_session::LiveSession;
 use std::sync::Arc;
 
@@ -73,7 +73,7 @@ pub(super) fn continue_cut_off_turn<P>(
     }
     // A result still waiting arrived during this turn. Its wake signal was only in memory.
     if let Some(children) = role.root_subagents_mut()
-        && has_waking_result(live.session())
+        && live.session().has_waking_result()
     {
         children.raise_wake();
     }
@@ -150,16 +150,4 @@ pub(super) fn turn_calls(session: &Session) -> impl Iterator<Item = &ToolItem> {
             Item::Tool(tool) if tool.provider_item_id().is_some() => Some(tool),
             Item::External(_) | Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
         })
-}
-
-/// Whether a Delegated Result that starts a call by itself is waiting for one.
-pub(super) fn has_waking_result(session: &Session) -> bool {
-    session.turns().iter().any(|turn| match &**turn {
-        Turn::DelegatedResult(result) => {
-            let attribution = result.attribution();
-            attribution.delivery == ResultDeliveryState::Pending
-                && attribution.outcome.delivers_without_prompt()
-        }
-        Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => false,
-    })
 }

@@ -62,7 +62,10 @@ fn prompt_interrupt(head: Option<&PromptHead>, drawn: bool) -> Option<InterruptA
                 .iter()
                 .any(|(_, state)| *state == ItemState::Open)
             {
-                InterruptAction::CancelTurn(id)
+                match head.owner {
+                    Owner::Child(_) => InterruptAction::CancelViewed(id),
+                    Owner::Root(_) => InterruptAction::CancelTurn(id),
+                }
             } else {
                 InterruptAction::Nothing
             },

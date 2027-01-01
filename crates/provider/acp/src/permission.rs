@@ -9,6 +9,7 @@ use miso_core::types::{ExternalChoice, ExternalOption, ExternalPermission, ItemI
 use tokio::sync::oneshot;
 
 pub(super) struct Pending {
+    cancellation: agent_client_protocol::RequestCancellation,
     offered: Vec<String>,
     reply: oneshot::Sender<Option<String>>,
 }
@@ -19,15 +20,13 @@ impl Updates {
     pub(super) async fn permission(
         &self,
         request: RequestPermissionRequest,
-    ) -> oneshot::Receiver<Option<String>> {
+        cancellation: agent_client_protocol::RequestCancellation,
+    ) -> Option<(ItemId, oneshot::Receiver<Option<String>>)> {
         let (reply, result) = oneshot::channel();
         let mut active = self.0.lock().await;
-        let Some(prompt) = active
+        let prompt = active
             .as_mut()
-            .filter(|p| p.session == request.session_id.0.as_ref())
-        else {
-            return result;
-        };
+            .filter(|p| p.session == request.session_id.0.as_ref())?;
         let mut options = Vec::new();
         for offered in request.options {
             let kind = match offered.kind {
@@ -35,14 +34,14 @@ impl Updates {
                 PermissionOptionKind::AllowAlways => ExternalChoice::AllowAlways,
                 PermissionOptionKind::RejectOnce => ExternalChoice::RejectOnce,
                 PermissionOptionKind::RejectAlways => ExternalChoice::RejectAlways,
-                _ => return result,
+                _ => return None,
             };
             let id = offered.option_id.to_string();
             if id.is_empty()
                 || offered.name.trim().is_empty()
                 || options.iter().any(|o: &ExternalOption| o.id == id)
             {
-                return result;
+                return None;
             }
             options.push(ExternalOption {
                 id,
@@ -51,7 +50,7 @@ impl Updates {
             });
         }
         if options.is_empty() {
-            return result;
+            return None;
         }
         let id = ItemId::new_v4();
         let title = request
@@ -60,12 +59,35 @@ impl Updates {
             .title
             .unwrap_or_else(|| request.tool_call.tool_call_id.to_string());
         let offered = options.iter().map(|o| o.id.clone()).collect();
-        let update = Update::Permission(ExternalPermission { id, title, options });
+        let update = Update::Permission(ExternalPermission {
+            id,
+            call_id: request.tool_call.tool_call_id.to_string(),
+            title,
+            options,
+        });
         let sender = prompt.sender.clone();
-        prompt.permissions.insert(id, Pending { offered, reply });
+        prompt.permissions.insert(
+            id,
+            Pending {
+                cancellation,
+                offered,
+                reply,
+            },
+        );
         drop(active);
         let _ = sender.send(update).await;
-        result
+        Some((id, result))
+    }
+
+    pub(super) async fn withdraw(&self, id: ItemId) {
+        let mut active = self.0.lock().await;
+        if let Some(prompt) = active.as_mut()
+            && prompt.permissions.remove(&id).is_some()
+        {
+            let sender = prompt.sender.clone();
+            drop(active);
+            let _ = sender.send(Update::Withdraw(id)).await;
+        }
     }
 
     pub(super) async fn answer(&self, id: ItemId, option: Option<String>) -> bool {
@@ -77,9 +99,10 @@ impl Updates {
         else {
             return false;
         };
-        if option
-            .as_ref()
-            .is_some_and(|choice| !entry.get().offered.contains(choice))
+        if entry.get().cancellation.is_cancelled()
+            || option
+                .as_ref()
+                .is_some_and(|choice| !entry.get().offered.contains(choice))
         {
             return false;
         }

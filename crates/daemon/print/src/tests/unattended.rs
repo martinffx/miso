@@ -60,6 +60,7 @@ fn an_unattended_client_withdraws_even_a_cli_offer_to_allow_always() {
     let request_id = ItemId::new_v4();
     daemon.live(LiveChange::ExternalPermissions(std::sync::Arc::new(vec![
         ExternalPermission {
+            call_id: "same".into(),
             id: request_id,
             title: "Run tests".into(),
             options: vec![ExternalOption {

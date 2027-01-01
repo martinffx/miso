@@ -67,6 +67,30 @@ async fn run_external(
 ) -> Result<(), AgentError> {
     let skills = Default::default();
     loop {
+        // A Stop queued as the previous reply arrived owns the boundary before a follow-up.
+        if input.is_none() {
+            for _ in 0..commands.len() {
+                let Ok(command) = commands.try_recv() else {
+                    break;
+                };
+                match super::route_command(None, &skills, command, live).await {
+                    Some(
+                        super::Routed::Shutdown | super::Routed::Action(Action::Cancel { .. }),
+                    ) => {
+                        live.finish_request();
+                        return Ok(());
+                    }
+                    Some(super::Routed::Message(message)) => {
+                        accept_message(live, &message, None)?;
+                    }
+                    Some(super::Routed::Action(_)) => {
+                        live.record_rejection(miso_core::protocol::Rejection::NotIdle)
+                    }
+                    None => {}
+                }
+                live.finish_request();
+            }
+        }
         // Only a new conversation needs the definition and original Assignment.
         // A resumed CLI already has its context. Deliver only newly queued turns.
         let text = if let Some(first) = input.take() {
@@ -80,9 +104,9 @@ async fn run_external(
             }
             let text = ids
                 .into_iter()
-                .map(|id| draft.session().user_turn(id).expect("selected a User Turn"))
-                .map(|turn| turn.text())
-                .collect::<Vec<_>>()
+                .map(|id| draft.session().user_turn(id).map(|turn| turn.text()))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| AgentError::Other("Missing queued ACP message".into()))?
                 .join("\n\n");
             draft.accept_submitting_turn_on_first_provider_event()?;
             live.commit_or_report(draft);

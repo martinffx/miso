@@ -50,6 +50,7 @@ pub enum PromptEnd {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Update {
     Permission(crate::types::ExternalPermission),
+    Withdraw(crate::types::ItemId),
     Text(String),
     Thought(String),
     Activity(crate::types::ActivityUpdate),

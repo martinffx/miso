@@ -65,7 +65,7 @@ impl Owner {
                         RequestPermissionOutcome::Selected(selected) => {
                             Some(selected.option_id.to_string())
                         }
-                        _ => None,
+                        _ => return None,
                     };
                     Some(Action::ExternalPermission {
                         request_id,

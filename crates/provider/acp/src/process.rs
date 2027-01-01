@@ -52,11 +52,12 @@ impl Process {
                 )
             })?
         };
-        let stdin = child.stdin().take().expect("piped stdin");
-        let stdout = child.stdout().take().expect("piped stdout");
+        let stdin = child.stdin().take().ok_or("ACP agent missing stdin")?;
+        let stdout = child.stdout().take().ok_or("ACP agent missing stdout")?;
         let transport = ByteStreams::new(stdin.compat_write(), stdout.compat());
         let (ready, connected) = oneshot::channel();
         let (shutdown, shutdown_requested) = oneshot::channel::<()>();
+        let (stop, stopping) = oneshot::channel::<()>();
         let updates = Updates::default();
         let incoming = updates.clone();
         let requests = updates.clone();
@@ -67,9 +68,22 @@ impl Process {
                 .v1()
                 .on_receive_request(
                     async move |request: agent_client_protocol::v1::schema::RequestPermissionRequest, responder, cx| {
-                        let reply = requests.permission(request).await;
+                        let cancellation = responder.cancellation();
+                        let pending = requests.permission(request, cancellation.clone()).await;
+                        let owner = requests.clone();
                         cx.spawn(async move {
-                            responder.respond(super::permission::response(reply.await.ok().flatten()))
+                            let choice = match pending {
+                                Some((id, reply)) => tokio::select! {
+                                    biased;
+                                    () = cancellation.cancelled() => {
+                                        owner.withdraw(id).await;
+                                        None
+                                    }
+                                    result = reply => result.ok().flatten(),
+                                },
+                                None => None,
+                            };
+                            responder.respond(super::permission::response(choice))
                         })
                     },
                     agent_client_protocol::on_receive_request!(),
@@ -84,13 +98,19 @@ impl Process {
                 .connect_with(transport, async move |cx: ConnectionTo<Agent>| {
                     let _ = ready.send(cx.clone());
                     tokio::select! {
-                        _ = shutdown_requested => {},
+                        _ = stopping => {},
                         _ = cx.incoming_closed() => {},
                     }
                     Ok(())
                 });
             tokio::pin!(connection);
             tokio::select! {
+                _ = shutdown_requested => {
+                    let _ = stop.send(());
+                    // The SDK may be draining a write to a CLI that stopped reading.
+                    let _ = tokio::time::timeout(Duration::from_secs(1), &mut connection).await;
+                    drop(lease);
+                }
                 _ = &mut connection => drop(lease),
                 _ = child.wait() => {
                     drop(lease);
@@ -102,11 +122,12 @@ impl Process {
                 }
             }
             // EOF lets the agent save its conversation. Bound the wait for an unresponsive CLI.
-            if tokio::time::timeout(Duration::from_secs(1), child.wait())
+            let exited = tokio::time::timeout(Duration::from_secs(1), child.wait())
                 .await
-                .is_err()
-            {
-                let _ = child.start_kill();
+                .is_ok();
+            // Helpers may survive a clean exit with all pipes closed.
+            let _ = child.start_kill();
+            if !exited {
                 let _ = child.wait().await;
             }
         });

@@ -146,8 +146,19 @@ async fn cli_permissions_keep_their_opaque_choices_and_policy_owner() {
     open.working();
     let request_id = ItemId::new_v4();
     open.commit(|draft| {
+        let delta = draft
+            .session()
+            .external_activity_delta(miso_core::types::ActivityUpdate {
+                call_id: "same".into(),
+                title: Some("Attempt".into()),
+                status: None,
+                output: None,
+            })
+            .unwrap();
+        draft.stream(&delta).unwrap();
         draft.emit(LiveChange::ExternalPermissions(std::sync::Arc::new(vec![
             ExternalPermission {
+                call_id: "same".into(),
                 id: request_id,
                 title: "Run tests".into(),
                 options: vec![
@@ -166,6 +177,24 @@ async fn cli_permissions_keep_their_opaque_choices_and_policy_owner() {
         ])))
     });
     let asked = asked_about_one(&mut open).await;
+    let activity = open
+        .script
+        .session()
+        .turns()
+        .back()
+        .unwrap()
+        .as_assistant()
+        .unwrap()
+        .items()
+        .back()
+        .unwrap();
+    let miso_core::types::Item::External(activity) = &**activity else {
+        panic!("no activity")
+    };
+    assert_eq!(
+        asked.request.tool_call.tool_call_id.to_string(),
+        activity.id().to_string()
+    );
     let options = &asked.request.options;
     assert_eq!(options.len(), 2);
     assert_eq!(options[0].name, "Permit just now");
@@ -183,6 +212,20 @@ async fn cli_permissions_keep_their_opaque_choices_and_policy_owner() {
                 .to_string()
         )
     );
+    asked.answer(RequestPermissionOutcome::Cancelled);
+    open.nothing_decided().await;
+    // A second permission from the same CLI can still be decided.
+    let previous = open.script.session().live().external_permissions()[0].clone();
+    let request_id = ItemId::new_v4();
+    open.commit(|draft| {
+        draft.emit(LiveChange::ExternalPermissions(std::sync::Arc::new(vec![
+            ExternalPermission {
+                id: request_id,
+                ..previous
+            },
+        ])))
+    });
+    let asked = asked_about_one(&mut open).await;
     asked.select("cli-ok");
     let (_, action) = open.conn.next_request();
     assert_eq!(

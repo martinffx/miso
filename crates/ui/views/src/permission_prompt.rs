@@ -194,6 +194,7 @@ impl PermissionPrompt {
                 .map(|(request, state)| Self::external_tab(request, *state))
                 .collect();
             self.calls.clear();
+            self.arguments.clear();
             // The CLI accepts only its own option ids. No note or Miso rule is sent.
             self.panel.close_editor();
             self.panel

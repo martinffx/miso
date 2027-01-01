@@ -65,6 +65,7 @@ pub struct ExternalOption {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExternalPermission {
     pub id: super::ItemId,
+    pub call_id: String,
     pub title: String,
     pub options: Vec<ExternalOption>,
 }
