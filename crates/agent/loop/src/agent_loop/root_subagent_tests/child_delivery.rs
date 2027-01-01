@@ -2,6 +2,67 @@ use super::*;
 use miso_core::provider::types::ProviderEvent;
 use miso_core::types::Turn;
 
+#[tokio::test(start_paused = true)]
+async fn prolonged_exploration_nudges_only_the_child_and_only_once() {
+    use super::super::harness::turns::{inert_child, submit};
+    use miso_core::projection::ProgressNudge;
+    use std::time::Duration;
+
+    for child in [true, false] {
+        let read = Arc::new(HoldTool::new("read"));
+        let tools: Vec<Arc<dyn miso_core::tool::Tool>> =
+            vec![read.clone(), Arc::new(HoldTool::new("edit"))];
+        let (calls, mut prompts) = mpsc::unbounded_channel();
+        let provider = DeliveryProvider(calls);
+        let mut harness = if child {
+            LoopHarness::child("Fix the parser", provider, tools, ToolLimits::default())
+        } else {
+            let root = LoopHarness::root(provider, inert_child(), tools);
+            submit(&root, "Fix the parser");
+            root
+        };
+        for (index, minutes) in [20, 5, 0].into_iter().enumerate() {
+            let (prompt, stream) = tokio::time::timeout(Duration::from_secs(3), prompts.recv())
+                .await
+                .expect("the next provider call starts")
+                .unwrap();
+            assert_eq!(
+                prompt.progress_nudge(),
+                (child && index == 1).then_some(ProgressNudge::Exploration)
+            );
+            if minutes == 0 {
+                stream
+                    .send(ProviderEvent::TextDelta("done".into()))
+                    .unwrap();
+            } else {
+                tokio::time::advance(Duration::from_secs(minutes * 60)).await;
+                let item_id = format!("read-{index}");
+                stream
+                    .send(ProviderEvent::ToolCallStarted {
+                        item_id: item_id.clone(),
+                        call_id: format!("call-{index}"),
+                        name: "read".into(),
+                    })
+                    .unwrap();
+                stream
+                    .send(ProviderEvent::ToolCallArgumentsDone {
+                        item_id,
+                        arguments: r#"{"path":"parser.rs"}"#.into(),
+                    })
+                    .unwrap();
+                read.release.notify_one();
+            }
+            stream
+                .send(ProviderEvent::Done {
+                    stop_reason: StopReason::EndTurn,
+                })
+                .unwrap();
+        }
+        harness.close_commands();
+        harness.run_ended().await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn durable_child_delivery_wakes_once_and_preaccept_failure_waits_for_prompt() {
     for (outcome, scenario) in [

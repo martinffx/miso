@@ -47,13 +47,16 @@ impl PromptMode {
         })
     }
 
-    /// Replace the role prompt without changing the inherited execution mode.
+    /// Give every child the shared Subagent prompt and its role in the inherited execution mode.
     pub fn for_child(&self, custom_prompt: Option<&str>) -> Self {
-        let mut mode = self.clone();
-        if let Some(prompt) = custom_prompt {
-            mode.prompt = canonicalize_prompt_body(prompt);
-        } else if self.id == PLAN_MODE_ID || self.prompt == CODE_PROMPT {
-            mode.prompt = BASE.to_owned();
+        let mut mode = Self {
+            id: self.id.clone(),
+            label: self.label.clone(),
+            prompt: SUBAGENT.to_owned(),
+        };
+        if let Some(role) = custom_prompt.filter(|role| !role.trim().is_empty()) {
+            mode.prompt.push('\n');
+            mode.prompt.push_str(&canonicalize_prompt_body(role));
         }
         if self.id == PLAN_MODE_ID {
             mode.prompt.push_str("\nStay in planning-only mode. Investigate without editing or running tests. Return your findings to the parent agent.\n");
@@ -219,7 +222,7 @@ fn built_in_modes() -> Vec<PromptMode> {
     vec![built_in_code_mode(), built_in_plan_mode()]
 }
 
-const BASE: &str = include_str!("prompts/base.md");
+const SUBAGENT: &str = include_str!("prompts/subagent.md");
 const CODE_PROMPT: &str = concat!(
     include_str!("prompts/base.md"),
     "\n",
@@ -303,22 +306,29 @@ mod tests {
     }
 
     #[test]
-    fn children_inherit_restrictions_and_report_to_the_parent() {
-        let modes = PromptModeRegistry::built_in();
-        for mode in modes.modes() {
-            for role in [None, Some("Review carefully.")] {
+    fn children_share_one_base_before_their_role_and_plan_restriction() {
+        let configured = PromptModeRegistry::with_configured(vec![
+            PromptMode::new("code", "My code", "parent code").unwrap(),
+            PromptMode::new("plan", "My plan", "parent plan").unwrap(),
+            PromptMode::new("review", "Review", "parent review").unwrap(),
+        ]);
+        let built_in = PromptModeRegistry::built_in();
+        for mode in built_in.modes().iter().chain(configured.modes()) {
+            for role in [None, Some("  "), Some("Review carefully.\r\n\r\n")] {
                 let child = mode.for_child(role);
-                assert!(
-                    child
-                        .prompt()
-                        .starts_with(role.unwrap_or(include_str!("prompts/base.md")))
-                );
+                assert_eq!(child.id(), mode.id());
+                assert_eq!(child.label(), mode.label());
+                assert!(!mode.prompt().contains(SUBAGENT));
+                let mut expected = SUBAGENT.to_owned();
+                if role.is_some_and(|text| !text.trim().is_empty()) {
+                    expected.push_str("\nReview carefully.\n");
+                }
+                if mode.id() == PLAN_MODE_ID {
+                    expected.push_str("\nStay in planning-only mode. Investigate without editing or running tests. Return your findings to the parent agent.\n");
+                }
+                assert_eq!(child.prompt(), expected);
                 assert!(!child.prompt().contains("plan tool"));
                 assert!(!child.prompt().contains("approval"));
-                if mode.id() == PLAN_MODE_ID {
-                    assert!(child.prompt().contains("without editing or running tests"));
-                    assert!(child.prompt().contains("parent"));
-                }
             }
         }
     }

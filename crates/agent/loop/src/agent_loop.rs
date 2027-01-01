@@ -4,6 +4,7 @@ use miso_core::projection::prompt_projection_with_limits;
 use miso_core::protocol::{Action, AgentError, Outcome};
 mod active_choice;
 mod assistant_turns;
+mod child_progress;
 mod child_run;
 mod command;
 mod config_saves;
@@ -541,6 +542,12 @@ async fn drive_loop<P: Provider + Send + Sync + 'static>(
         }
         let env = state.env.clone();
         live.finish_request();
+        if let LoopRole::Child(run) = &mut *role {
+            run.progress.streaming(
+                state.call.stage() == CallStage::Streaming
+                    && live.session().live().provider_pause().is_none(),
+            );
+        }
         // However a call ended (a Cancel, Send Now), no call is left to wait.
         if state.call.stage() == CallStage::Idle {
             publish_pause(live, None);
@@ -782,7 +789,7 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
             children.clear_wake();
         }
     }
-    let startup_prompt = prompt_projection_with_limits(
+    let mut startup_prompt = prompt_projection_with_limits(
         state.choice.mode(),
         &env.instruction_set,
         live.session(),
@@ -794,13 +801,30 @@ fn request_stream<P: Provider + Send + Sync + 'static>(
             .collect(),
         &env.tool_limits,
     );
+    let tool_names = startup_prompt.tool_names();
+    if let LoopRole::Child(run) = role {
+        if continuation_start {
+            let can_edit = tool_names
+                .iter()
+                .any(|name| matches!(name.as_str(), "edit" | "write"));
+            if let Some(nudge) =
+                run.progress
+                    .continuation(live.session(), &state.scope.workspace_root, can_edit)
+            {
+                tracing::info!(session_id = %live.session().id(), ?nudge, "subagent progress nudge");
+                startup_prompt = startup_prompt.with_progress_nudge(nudge);
+            }
+        } else {
+            // A fresh user turn steers the child onto a new task.
+            run.progress = Default::default();
+        }
+    }
     let estimate = context_breakdown::ContextEstimate::measure(
         &startup_prompt,
         &env.instruction_set,
         state.mcp.registry(),
         state.choice.mode().id(),
     );
-    let tool_names = startup_prompt.tool_names();
     let scope = CallScope {
         session_id: live.session().id(),
         ..state.scope.clone()

@@ -42,7 +42,10 @@ fn child_settings_inherit_and_snapshot_without_parent_history() {
     );
     assert_eq!(child.call_settings.model.provider().as_str(), "openai");
     assert_eq!(child.call_settings, settings);
-    assert_eq!(child.mode, mode);
+    assert_eq!(child.mode.id(), mode.id());
+    assert_eq!(child.mode.label(), mode.label());
+    assert!(child.mode.prompt().contains("## Making progress"));
+    assert!(!child.mode.prompt().contains("parent prompt"));
     assert_eq!(child.instructions, instructions);
     assert_eq!(
         child.tools.definitions().collect::<Vec<_>>(),
@@ -108,9 +111,9 @@ fn custom_settings_override_only_supplied_values_and_keep_plan_ceiling() {
     assert_eq!(child.mode.id(), "plan");
     let context =
         SystemContext::from_prompt_body_and_instructions(child.mode.prompt(), &child.instructions);
-    assert!(context.rendered().contains("custom prompt"));
-    assert!(context.rendered().contains("loaded instructions"));
-    assert!(context.rendered().contains("planning-only"));
+    let (_, after_role) = context.rendered().split_once("custom prompt").unwrap();
+    let (_, after_restriction) = after_role.split_once("Stay in planning-only mode").unwrap();
+    assert!(after_restriction.contains("loaded instructions"));
     assert!(!context.rendered().contains("parent mode text"));
     let definition = AgentDefinition::parse("review", &YAML.replace("high", "low")).unwrap();
     let child = resolve_definition(

@@ -48,10 +48,31 @@ pub struct StoppedCall {
     pub output: String,
 }
 
+/// Advice to a Subagent for this provider call only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgressNudge {
+    Exploration,
+    Rewrites,
+}
+
+impl ProgressNudge {
+    fn instruction(self) -> &'static str {
+        match self {
+            Self::Exploration => {
+                "You have spent 20 minutes investigating without making an edit. Use what you have learned to make concrete progress. If you have enough information, act now. If blocked, report the specific blocker to your parent."
+            }
+            Self::Rewrites => {
+                "You have rewritten the same file several times. Identify what remains incorrect, make the smallest necessary correction, and validate it. If the approach is failing, report the blocker to your parent."
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptProjection {
     system_context: SystemContext,
     runtime_context: RuntimeContext,
+    progress_nudge: Option<ProgressNudge>,
     turns: Vec<PromptTurn>,
     /// The indexes in `turns` of what this call submits.
     submitted: HashSet<usize>,
@@ -69,6 +90,7 @@ impl PromptProjection {
         Self {
             system_context,
             runtime_context: RuntimeContext::default(),
+            progress_nudge: None,
             turns,
             submitted: HashSet::new(),
             tool_definitions: Vec::new(),
@@ -89,11 +111,36 @@ impl PromptProjection {
         &self.runtime_context
     }
 
+    pub fn with_progress_nudge(mut self, nudge: ProgressNudge) -> Self {
+        self.progress_nudge = Some(nudge);
+        self
+    }
+
+    pub fn progress_nudge(&self) -> Option<ProgressNudge> {
+        self.progress_nudge
+    }
+
+    /// Runtime advice and checklist for this request, carried together as a final user message.
+    pub fn runtime_checklist_message(&self) -> Option<String> {
+        let Some(nudge) = self.progress_nudge else {
+            return self.checklist_message();
+        };
+        let mut message = format!(
+            "Runtime instruction from Miso, not a message from the user:\n{}",
+            nudge.instruction()
+        );
+        if !self.runtime_context.todos.is_empty() {
+            message.push_str("\n\n");
+            message.push_str(&self.checklist_message()?);
+        }
+        Some(message)
+    }
+
     /// Text of the final user message that carries the runtime checklist to Responses and Chat
     /// Completions. Without todos it is sent only when the request would otherwise end with the
     /// assistant's text or reasoning, or hold nothing: some providers refuse that. Otherwise a
     /// model would read it as the user's message.
-    pub fn runtime_checklist_message(&self) -> Option<String> {
+    fn checklist_message(&self) -> Option<String> {
         const LABEL: &str = "Runtime checklist context from Miso, not a message from the user";
         let context = self.runtime_context();
         if !context.todos.is_empty() {

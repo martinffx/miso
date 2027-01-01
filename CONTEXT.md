@@ -145,7 +145,7 @@ The model identifier selected for a Provider call, such as `openai/gpt-5.5`.
 _Avoid_: Provider, agent.
 
 **Mode**:
-The runtime selection that chooses which Mode Prompt Miso uses as System Context for future provider calls, such as `code`, `plan`, or `review`. Work a restart cut off continues in the Mode it ran in.
+The runtime selection that chooses main's Mode Prompt, such as `code`, `plan`, or `review`. Subagents inherit the Mode's restrictions. Work a restart cut off continues in the Mode it ran in.
 _Avoid_: Session mode, Provider Profile, Model.
 
 **Mode Prompt**:
@@ -179,7 +179,7 @@ _Avoid_: Palette when referring to the user-facing setting.
 ## Session Language
 
 **System Context**:
-Stable model-facing instructions and contextual guidance, composed from the active Mode Prompt plus loaded Instruction Files, that are separate from Session history.
+Stable instructions for the model, separate from Session history. Main uses the active Mode Prompt. A Subagent uses shared guidance, then its optional role instructions, then the planning-only restriction in Plan Mode. Both append loaded Instruction Files.
 _Avoid_: Session turn, transcript.
 
 **Continue**:
