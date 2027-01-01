@@ -59,13 +59,13 @@ async fn delegation_relay_maps_stdio_and_exits_on_revocation_even_with_stdin_ope
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let rejected = launch.status().await.unwrap();
-    assert!(!rejected.success());
-    assert!(!*feed.available.borrow());
-    let mut child = launch.env(Relay::KEY, &relay.secret).spawn().unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
     let exercise = async {
+        let rejected = launch.status().await.unwrap();
+        assert!(!rejected.success());
+        assert!(!*feed.available.borrow());
+        let mut child = launch.env(Relay::KEY, &relay.secret).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
         let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
             "protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"scripted","version":"1"}
         }});

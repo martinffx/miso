@@ -9,7 +9,7 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
@@ -99,8 +99,20 @@ pub fn relay(path: &Path) -> io::Result<()> {
         let _ = io::copy(&mut io::stdin().lock(), &mut writer);
         let _ = writer.shutdown(std::net::Shutdown::Write);
     })?;
-    io::copy(&mut socket, &mut io::stdout().lock())?;
-    Ok(())
+    // On Linux, io::copy can splice from the socket while holding the stdout pipe lock.
+    // The client must be able to read a reply while we wait for the next one.
+    let mut output = io::stdout().lock();
+    let mut buffer = [0; 8192];
+    loop {
+        let n = match socket.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        output.write_all(&buffer[..n])?;
+        output.flush()?;
+    }
 }
 
 struct Main {
