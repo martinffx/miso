@@ -414,32 +414,28 @@ impl Remote {
         self.sandbox.take()
     }
 
-    /// Folds everything that arrived into the copy and republishes it. An attach reply sends the
-    /// `subagent` calls as it is folded, so what arrived meanwhile is read once more: never until
-    /// the Daemon is quiet, which would hold the frame. A stop or a lost connection ends the batch:
-    /// what follows in it belonged to the dead connection, an EOF on the socket included, and
-    /// nothing more is read from one either.
+    /// Folds everything that arrived into the copy and republishes it. A stop or a lost
+    /// connection ends the batch: what follows in it belonged to the dead connection, an EOF on
+    /// the socket included, and nothing more is read from one either.
     pub(super) fn drain(&mut self) {
-        for _ in 0..2 {
+        if !self.connection.reaches_daemon() {
+            return;
+        }
+        let arrived = self.daemon.drain();
+        if arrived.is_empty() {
+            return;
+        }
+        let (copy, entitled) = (self.session().clone(), self.entitled.len());
+        for inbound in arrived {
             if !self.connection.reaches_daemon() {
-                return;
+                break;
             }
-            let arrived = self.daemon.drain();
-            if arrived.is_empty() {
-                return;
-            }
-            let (copy, entitled) = (self.session().clone(), self.entitled.len());
-            for inbound in arrived {
-                if !self.connection.reaches_daemon() {
-                    break;
-                }
-                self.handle(inbound);
-            }
-            // `visible` builds a new Session when it hides a restoration, so a batch that changed
-            // nothing keeps what was published (ADR-0012: no-ops publish nothing).
-            if self.entitled.len() != entitled || !self.session().same(&copy) {
-                self.published = self.visible();
-            }
+            self.handle(inbound);
+        }
+        // `visible` builds a new Session when it hides a restoration, so a batch that changed
+        // nothing keeps what was published (ADR-0012: no-ops publish nothing).
+        if self.entitled.len() != entitled || !self.session().same(&copy) {
+            self.published = self.visible();
         }
     }
 
@@ -746,6 +742,8 @@ impl Remote {
     /// The connection is gone for good: nothing more is sent or answered.
     fn lose(&mut self, message: &str) {
         self.connection = ConnectionState::Lost;
+        // Nothing is re-attaching now: a Subagent viewed later says why it cannot load.
+        self.recovery = Recovery::Following;
         self.abandon_git();
         self.abandon_files();
         self.abandon_subagents("the daemon connection was lost");

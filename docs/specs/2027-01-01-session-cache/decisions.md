@@ -41,3 +41,13 @@ Decisions made while the plan was carried out. A resumed run reads this file bef
 - **Answer:** Viewing or choosing a Subagent does not wake a Daemon the user stopped. It shows "the daemon is stopped: send a message to start it", and is asked for again once a message wakes the Daemon. The automatic `subagent` requests never count as something the user sent. A stop interrupts a `subagent` read on the Server, so the stop notice still reaches the Client in time.
 - **Why:** `crates/ui/CONTEXT.md` says only a submission wakes a stopped Daemon. US-2 does not cover a stopped Daemon, which landed on main after the design.
 - **Source:** `fix/resume-large-sessions`, merge of `7ab7a160`.
+
+## PR 1, review round 1: findings left as they are
+
+Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a later entry says otherwise. The follow-up pass was folded into the same fixes, so that round 2, the last one allowed, reviews all of them. These five are left:
+
+- **Editor prompt stays open when a running Subagent cannot be loaded** (`replicas.rs`, `miso acp`). It needs a running Subagent whose Session alone is over 64 MiB. The editor can still cancel, and T15 removes this reply. Ending the thread instead would stop such a root from opening.
+- **Agent List row of a Subagent that failed to load** has no failure text. The same rare trigger applies, and opening the Subagent shows the reason.
+- **`Children::sync` copies each listed Subagent's outcome when a child changes.** The cost is small and unmeasured, and T8 and T18 replace this code.
+- **`subagent_error` and the unlisted-copy fallback in `Children::sync`** repeat or outlive their need. T15 deletes the first and T8 the second.
+- **Source:** `fix/resume-large-sessions`, review round 1.

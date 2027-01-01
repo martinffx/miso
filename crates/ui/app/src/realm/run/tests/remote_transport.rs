@@ -612,6 +612,8 @@ fn choosing_a_finished_subagent_in_the_context_tab_asks_for_it() {
         child.clone(),
         child.live(),
     ));
+    // The answer stays on its way, so the tab keeps saying so.
+    wire.withholding_subagents();
     let listed = ListedSubagent::of(&child).expect("a Subagent");
     let (mut runtime, wire) = runtime_listing(root, vec![listed], wire);
     runtime.draw();
@@ -626,5 +628,26 @@ fn choosing_a_finished_subagent_in_the_context_tab_asks_for_it() {
 
     let shown = screen(&runtime);
     assert!(shown.contains("▸ general label"), "{shown}");
+    assert!(shown.contains("Loading…"), "{shown}");
     assert_eq!(subagent_calls(&wire), 1);
+}
+
+#[test]
+fn a_subagent_chosen_in_the_context_tab_that_cannot_be_loaded_says_why_there() {
+    let root = Session::default();
+    let listed = ListedSubagent::of(&finished_subagent(&root)).expect("a Subagent");
+    let (mut runtime, _wire) = runtime_listing(root, vec![listed], FakeConnection::default());
+    runtime.draw();
+    runtime.submit_composer("/context".into());
+    runtime.draw();
+
+    for key in [Key::Enter, Key::Down, Key::Enter] {
+        press(&mut runtime, key);
+    }
+    runtime.draw();
+
+    let failed = screen(&runtime);
+    assert!(failed.contains("▸ general label"), "{failed}");
+    assert!(failed.contains("Could not load this Subagent"), "{failed}");
+    assert!(failed.contains("no such Subagent"), "{failed}");
 }

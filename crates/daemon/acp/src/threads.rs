@@ -270,7 +270,7 @@ impl Threads {
         opening: Opening,
         cwd: PathBuf,
         responder: Responder<R>,
-        answer: impl FnOnce(&SessionId, Vec<SessionConfigOption>) -> R,
+        answer: impl FnOnce(&SessionId, Vec<SessionConfigOption>) -> R + Send + 'static,
         cx: ConnectionTo<Client>,
     ) -> Result<(), Error> {
         let target = self.target.clone();
@@ -328,16 +328,17 @@ impl Threads {
         };
         // What the answer says of the options counts as sent, so it comes before the replay.
         let options = owner.options();
-        let answer = answer(&owner.id, options);
-        // A replay is answered by the owner, once every Subagent has been sent.
+        // A replay is answered by the owner, once every Subagent has been sent, with the options
+        // as they are then.
         if opening.replays() {
+            let id = owner.id.clone();
             let answering = move |replayed| match replayed {
-                Ok(()) => responder.respond(answer),
+                Ok(options) => responder.respond(answer(&id, options)),
                 Err(error) => responder.respond_with_error(error),
             };
             return owner.start(Some(Box::new(answering)));
         }
-        responder.respond(answer)?;
+        responder.respond(answer(&owner.id, options))?;
         owner.start(None)
     }
 }

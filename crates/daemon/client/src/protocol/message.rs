@@ -331,7 +331,6 @@ pub struct Snapshot {
     /// Applied to the Session in order with `Session::apply_live`.
     pub live: Vec<LiveChange>,
     /// The root's Subagents, without their Sessions: each is asked for with `subagent`.
-    #[serde(default)]
     pub subagents: Vec<ListedSubagent>,
     /// Kept out of `live` so older Clients can still read the Snapshot, as with `mcp`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -369,7 +368,6 @@ pub struct ListedSubagent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<AgentColor>,
     /// The Assignment the Subagent is on, from 0. A `ChildEnded` older than it is not this one's.
-    #[serde(default)]
     pub assignment_number: u32,
     pub state: ListedState,
 }

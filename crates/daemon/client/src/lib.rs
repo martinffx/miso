@@ -29,4 +29,4 @@ pub use protocol::{
 #[cfg(any(test, feature = "test-support"))]
 pub use protocol::test_build_id;
 #[cfg(any(test, feature = "test-support"))]
-pub use test_support::feed_commit;
+pub use test_support::{feed_commit, load_subagents};

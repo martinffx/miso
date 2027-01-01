@@ -3,15 +3,19 @@
 //! A Client says `hello`, `open`s a root through the Session Registry, then sends `request`s. Each
 //! `request` goes to the root's command channel with its JSON-RPC id as the Request Id, and the
 //! reply is written when the Agent settles it, so a request the Agent is slow to settle does not
-//! hold up the requests after it. `open`, `attach`, Build Fresh and `/clear` are answered inline: the Server
-//! reads no further message until each is done. A retry with the same id is answered by the
+//! hold up the requests after it. `open`, `attach`, `subagent`, Build Fresh and `/clear` are
+//! answered inline: the Server reads no further message until each is done. A retry with the same id is answered by the
 //! root's own index, so it never acts twice; `/clear` and Build Fresh move a Client and are
 //! deduplicated per stream.
 //!
-//! `attach` starts the Client on a snapshot of its root and the children the root lists, and then
-//! streams that root's updates and its children's as `session/update` notifications, in the order
-//! each Session produced them. It always answers with a snapshot, because Live Changes are never
-//! logged and a Client that missed some could not be brought up to date by lines alone.
+//! `attach` starts the Client on a snapshot of its root, which lists the root's Subagents without
+//! their Sessions, and then streams the root's updates and those of the Subagents it follows as
+//! `session/update` notifications, in the order each Session produced them. It always answers with
+//! a snapshot, because Live Changes are never logged and a Client that missed some could not be
+//! brought up to date by lines alone.
+//!
+//! `subagent` answers one Subagent's Session. One that is running is followed from then on, as is
+//! one the root starts after the `attach`; one that has finished is read from its log.
 //!
 //! `files` scans the root's Workspace Root and answers every file it found, unranked: ranking
 //! stays in the Client. The answer is owed like a request's reply, so a slow scan holds up nothing.
@@ -32,7 +36,8 @@
 //!
 //! A message over the line limit is not sent: an answer is replaced by an error for the same
 //! request, and an update by `Lagged` for the root, ending the follow. A Snapshot that is too big
-//! ends the follow as well, for the Client never got what the updates would apply to.
+//! ends the follow as well, for the Client never got what the updates would apply to; a
+//! `subagent` answer that is too big ends only that Subagent's follow.
 //!
 //! `/clear` and Build Fresh move only the caller: the root is shared, so resetting it in
 //! place would detach every Client. The caller moves to a fresh root instead (US-5a).
@@ -419,8 +424,8 @@ impl<'a> Serving<'a> {
 
     /// Answers `subagent`: one Subagent of the open root, in a message of its own. A Subagent
     /// listed as running is followed from now on; one that has finished is read from its log.
-    /// Handled inline with the follow, so no update the follow had ready goes out before the
-    /// answer, and any the Client's request takes over is sent after it.
+    /// Handled inline with the follow, so nothing more of that Subagent goes out before the
+    /// answer: its updates still queued are dropped, as the answer is newer than they are.
     async fn subagent(&mut self, params: SubagentParams) -> Result<ServerResult, RpcError> {
         let attached = match &self.stage {
             Stage::Open(attached) if attached.session_id() == params.session_id => attached,

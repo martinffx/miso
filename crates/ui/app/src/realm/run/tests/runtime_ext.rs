@@ -93,6 +93,7 @@ impl<T: MisoTerminal> Runtime<T> {
     /// (it skips the Phase and the Daemon's Git answer, `take_daemon_git`).
     pub(super) fn observe_sent(&mut self) {
         self.agent.borrow_mut().drain_inbound();
+        self.agent.borrow_mut().drain_inbound();
         self.read_terminal_size();
         self.observe_agent();
     }

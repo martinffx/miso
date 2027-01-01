@@ -49,6 +49,7 @@ impl Rig {
     pub(super) fn receive(&mut self, inbound: Inbound) {
         self.wire.arrive(inbound);
         self.store.drain_inbound();
+        self.store.drain_inbound();
         self.store.pin_root();
     }
 

@@ -189,7 +189,7 @@ async fn a_delayed_client_only_uses_the_last_replayed_assignments_breakdown() {
         Session::default().live(),
     );
     let mut attached = Replicas::new(Snapshot::of(0, root, vec![listed]));
-    attached.load(snapshot);
+    miso_client::load_subagents(&mut attached, [snapshot]);
     attached
         .apply(
             id,

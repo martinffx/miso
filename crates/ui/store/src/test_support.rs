@@ -316,6 +316,7 @@ pub fn with_outcome(session: &Session, outcome: Option<RunOutcome>) -> Session {
 pub fn publish_child(fixture: &mut LiveFixture, store: &mut AgentStore, child: Session) -> bool {
     fixture.edit(|root| root.live_mut().put_child(child));
     store.drain_inbound();
+    store.drain_inbound();
     store.pin_root();
     let before = children_slice(store.state());
     store.observe_children();
@@ -326,6 +327,7 @@ pub fn publish_child(fixture: &mut LiveFixture, store: &mut AgentStore, child: S
 /// root and reconciles its children. Reports whether the children slice moved, read through `children_slice`.
 pub fn deliver(fixture: &mut LiveFixture, store: &mut AgentStore, settled: &Session) -> bool {
     assert!(fixture.edit(|root| apply_certain_decider(root, |s| s.import_child_result(settled))));
+    store.drain_inbound();
     store.drain_inbound();
     store.pin_root();
     let before = children_slice(store.state());

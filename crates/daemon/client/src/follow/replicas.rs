@@ -123,16 +123,12 @@ impl Replicas {
             provider_pause,
         } = snapshot;
         let session = with_live(session, &live, provider_pause, context_breakdown);
-        let imported = imported_results(&session);
         let mut seen = HashSet::new();
         let mut unfinished = HashSet::new();
         let mut children = Vec::new();
         for listed in subagents {
             seen.insert(listed.session_id);
-            // A list can be ahead of the root: a Subagent whose Assignment the root has already
-            // imported a result for has ended, whatever the list says.
-            let ended = imported.contains(&(listed.session_id, listed.assignment_number));
-            if matches!(listed.state, ListedState::Running { .. }) && !ended {
+            if matches!(listed.state, ListedState::Running { .. }) {
                 unfinished.insert(listed.session_id);
             }
             children.push(Child {
@@ -264,10 +260,10 @@ impl Replicas {
         self.children.iter_mut().find(|child| child.id == id)
     }
 
-    /// Follows `child`, a Subagent's Session as the Daemon answered it: the assignment it is on,
-    /// and how its own log has it. A Subagent whose Session the Client already holds is replaced
-    /// by this one, which is newer.
-    pub fn load(&mut self, child: ChildSnapshot) {
+    /// Follows `child`, the Session of a listed Subagent as the Daemon answered it: the assignment
+    /// it is on, and how its own log has it. One whose Session the Client already holds is
+    /// replaced by this one, which is newer.
+    fn load(&mut self, child: ChildSnapshot) {
         let ChildSnapshot {
             session_id,
             seq,
@@ -282,27 +278,17 @@ impl Replicas {
             return;
         };
         self.seen.insert(session_id);
-        let assignment = delegation.assignment_number();
         let outcome = delegation.outcome().cloned();
         let running = self.unfinished.contains(&session_id);
-        let held = Held::Loaded(Box::new(Loaded {
-            delegation,
-            replica: Replica::new(seq, session),
-        }));
-        match self.child_mut(session_id) {
-            Some(child) => {
-                // A log can be behind the root, which has told how an ended one did.
-                if running || outcome.is_some() {
-                    child.outcome = outcome;
-                }
-                child.held = held;
+        if let Some(child) = self.child_mut(session_id) {
+            // A log can be behind the root, which has told how an ended one did.
+            if running || outcome.is_some() {
+                child.outcome = outcome;
             }
-            None => self.children.push(Child {
-                id: session_id,
-                assignment,
-                outcome,
-                held,
-            }),
+            child.held = Held::Loaded(Box::new(Loaded {
+                delegation,
+                replica: Replica::new(seq, session),
+            }));
         }
     }
 
@@ -411,7 +397,7 @@ impl Replicas {
 
     /// Folds an update of the feed of Session `id`, and whether anything the Client shows
     /// changed. A Subagent's feed that lags or does not fold is a gap like the root's, so the
-    /// Client attaches again and every Subagent is rebuilt from the Snapshot; a feed nobody
+    /// Client attaches again and asks for the running Subagents (`ask_running`); a feed nobody
     /// announced is ignored.
     pub fn apply(&mut self, id: Uuid, update: Update) -> Result<bool, Gap> {
         if id != self.root_id {

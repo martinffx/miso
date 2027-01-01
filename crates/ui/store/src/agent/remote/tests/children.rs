@@ -56,6 +56,7 @@ impl World {
     fn frame(&self) {
         let mut store = self.store.borrow_mut();
         store.drain_inbound();
+        store.drain_inbound();
         store.pin_root();
         store.observe_children();
         store.record_delivered_results();
@@ -732,40 +733,3 @@ fn a_store_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
 }
 
 mod restarted;
-
-use super::super::Unwritten;
-
-/// A Daemon that has sent something more every time it is read, for its first 100 reads.
-struct NeverQuiet(Arc<std::sync::atomic::AtomicUsize>);
-
-impl DaemonConnection for NeverQuiet {
-    fn send(&self, _: &ClientMessage) -> Result<(), Unwritten> {
-        Ok(())
-    }
-
-    fn drain(&self) -> Vec<Inbound> {
-        if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 100 {
-            return Vec::new();
-        }
-        vec![updated(Uuid::new_v4(), Update::Closed)]
-    }
-
-    fn reconnect(&self, _: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
-        Err(io::ErrorKind::NotConnected.into())
-    }
-
-    fn wake(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
-        self.reconnect(open)
-    }
-}
-
-#[test]
-fn a_frames_drain_ends_while_the_daemon_keeps_sending() {
-    let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let attached = snapshot(Session::default());
-    let mut store = AgentStore::remote(Box::new(NeverQuiet(reads.clone())), open(), attached);
-
-    store.drain_inbound();
-
-    assert!(reads.load(std::sync::atomic::Ordering::SeqCst) <= 2);
-}

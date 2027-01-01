@@ -94,6 +94,10 @@ async fn every_client_message_round_trips_through_the_codec() {
             session_id,
             action: Action::SetMode("plan".into()),
         })),
+        message(ClientCall::Subagent(SubagentParams {
+            session_id,
+            subagent_id: Uuid::new_v4(),
+        })),
         message(ClientCall::Files(FilesParams { session_id })),
         message(ClientCall::Git(GitParams { session_id })),
         message(ClientCall::Shutdown(ShutdownParams::default())),
@@ -577,6 +581,40 @@ fn messages_use_the_documented_json_rpc_shapes() {
     );
 }
 
+/// A Daemon from before `subagents` sends `children`: read as a root with no Subagents, its
+/// running ones would be invisible.
+#[test]
+fn a_snapshot_that_lacks_a_subagent_field_is_a_fault_that_names_it() {
+    let root = Session::default();
+    let child = miso_core::test_support::child_with_outcome(&root, "general", None);
+    let listed = ListedSubagent::of(&child).expect("a Subagent");
+    let snapshot = Snapshot::of(0, root, vec![listed]);
+    let result = ServerResult::Snapshot(Box::new(snapshot));
+    let sent = wire(&ServerMessage::ok(RequestId::nil(), result));
+    let fault = |edit: fn(&mut serde_json::Map<String, Value>)| {
+        let mut line = sent.clone();
+        edit(line["result"]["Snapshot"].as_object_mut().unwrap());
+        ServerMessage::parse(&line.to_string())
+            .expect_err("not read")
+            .to_string()
+    };
+
+    let renamed = fault(|snapshot| {
+        let subagents = snapshot.remove("subagents").unwrap();
+        snapshot.insert("children".into(), subagents);
+    });
+    let unnumbered = fault(|snapshot| {
+        let listed = snapshot["subagents"][0].as_object_mut().unwrap();
+        listed.remove("assignment_number").unwrap();
+    });
+
+    assert!(renamed.contains("missing field `subagents`"), "{renamed}");
+    assert!(
+        unnumbered.contains("missing field `assignment_number`"),
+        "{unnumbered}"
+    );
+}
+
 #[test]
 fn the_method_list_matches_the_calls() {
     let id = Uuid::nil();
@@ -594,6 +632,10 @@ fn the_method_list_matches_the_calls() {
         ClientCall::Request(RequestParams {
             session_id: id,
             action: Action::SetMode(String::new()),
+        }),
+        ClientCall::Subagent(SubagentParams {
+            session_id: id,
+            subagent_id: id,
         }),
         ClientCall::Files(FilesParams { session_id: id }),
         ClientCall::Git(GitParams { session_id: id }),

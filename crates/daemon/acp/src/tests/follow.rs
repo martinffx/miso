@@ -3,7 +3,7 @@
 use chrono::Utc;
 use uuid::Uuid;
 
-use miso_client::{ChildSnapshot, Gap, ListedSubagent, Replicas, Snapshot, Update};
+use miso_client::{ChildSnapshot, Gap, ListedSubagent, Replicas, Snapshot, Update, load_subagents};
 use miso_core::session_log::LogLine;
 use miso_core::types::event::{LiveDelta, SessionEvent};
 use miso_core::types::{
@@ -48,11 +48,8 @@ pub(super) fn snapshot(root: Session, children: Vec<ChildSnapshot>) -> Snapshot 
 
 /// The Replicas of `snapshot` with each Subagent's Session loaded.
 pub(super) fn replicas_with(root: Session, children: Vec<ChildSnapshot>) -> Replicas {
-    let mut replicas = Replicas::new(snapshot(root.clone(), children.clone()));
-    for child in children {
-        replicas.load(child);
-    }
-    let _ = root;
+    let mut replicas = Replicas::new(snapshot(root, children.clone()));
+    load_subagents(&mut replicas, children);
     replicas
 }
 

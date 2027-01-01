@@ -1,6 +1,6 @@
 //! The Subagents a run loads after it attaches again: the running ones, which it waits for.
 
-use miso_client::ClientCall;
+use miso_client::{ClientCall, RpcError, ServerError};
 use miso_core::types::{LiveChange, RunOutcome};
 use serde_json::json;
 
@@ -125,4 +125,67 @@ fn a_stop_while_a_subagent_loads_ends_the_run_and_sends_nothing_more() {
         result.stderr
     );
     assert!(daemon.rest().is_empty());
+}
+
+fn too_big() -> RpcError {
+    RpcError::Server(ServerError::Io {
+        message: "the message is over the line limit".into(),
+    })
+}
+
+/// With no copy of it, what waits on the user in it is never seen, so the run could wait forever.
+#[test]
+fn a_running_subagent_that_does_not_load_ends_the_run_with_the_reason() {
+    let (mut daemon, running) = launch(Default::default(), Vec::new(), Launch::default());
+    daemon.take_up_prompt();
+    daemon.lag();
+    let child = working(&mut daemon, "cargo test");
+    daemon.serve_listing(&[child.snapshot()]);
+    let (ask, _) = daemon.next_subagent();
+
+    daemon.refuse(ask, too_big());
+
+    let result = running.result();
+    assert_eq!(result.ended, Ended::Failed);
+    assert!(
+        result.stderr.contains("could not load a running Subagent")
+            && result.stderr.contains("over the line limit"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn a_subagent_that_ended_before_it_was_refused_does_not_fail_the_run() {
+    let (mut daemon, running) = launch(Default::default(), Vec::new(), Launch::default());
+    daemon.take_up_prompt();
+    daemon.lag();
+    let child = working(&mut daemon, "cargo test");
+    daemon.serve_listing(&[child.snapshot()]);
+    let (ask, _) = daemon.next_subagent();
+    end(&mut daemon, &child);
+
+    daemon.refuse(ask, too_big());
+    daemon.conclude("3.14");
+
+    assert_eq!(running.result().ended, Ended::Finished);
+}
+
+#[test]
+fn an_older_subagent_that_does_not_load_does_not_fail_the_run() {
+    let (mut daemon, running) = launch(Default::default(), Vec::new(), Launch::default());
+    let (id, _) = daemon.next_request();
+    daemon.accept(id);
+    // It runs while the prompt is still queued, so it is not this run's.
+    daemon.lag();
+    let child = working(&mut daemon, "cargo test");
+    daemon.serve_listing(&[child.snapshot()]);
+    let (ask, _) = daemon.next_subagent();
+
+    daemon.refuse(ask, too_big());
+    daemon.submit_queued();
+    daemon.first_event();
+    daemon.conclude("3.14");
+
+    assert_eq!(running.result().ended, Ended::Finished);
 }

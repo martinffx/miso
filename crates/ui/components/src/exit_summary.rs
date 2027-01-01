@@ -18,10 +18,10 @@ pub struct ResumableSession {
 
 impl ResumableSession {
     /// None for a root with no turns, as it then has no Session Log.
-    pub fn of(root: &Session) -> Option<Self> {
+    pub fn of(root: &Session, usage: SessionUsage) -> Option<Self> {
         (!root.is_root_without_turns()).then(|| Self {
             id: root.id(),
-            usage: root.usage_with_running_subagents(),
+            usage,
         })
     }
 }
@@ -303,7 +303,10 @@ mod tests {
 
     #[test]
     fn a_session_with_no_turns_cannot_be_resumed() {
-        assert_eq!(ResumableSession::of(&Session::default()), None);
+        assert_eq!(
+            ResumableSession::of(&Session::default(), SessionUsage::default()),
+            None
+        );
     }
 
     #[test]
@@ -314,7 +317,8 @@ mod tests {
         record(&mut child, 1_000, 100);
         root.live_mut().put_child(child);
 
-        let resumable = ResumableSession::of(&root).unwrap();
+        let usage = root.usage_with_running_subagents();
+        let resumable = ResumableSession::of(&root, usage).unwrap();
 
         assert_eq!(resumable.id, root.id());
         assert_eq!(resumable.usage.tokens.input, 1_500);

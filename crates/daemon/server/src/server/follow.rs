@@ -153,32 +153,22 @@ impl Follow {
         self.stopped
     }
 
-    /// Follows the feed `attachment` started, of the root or of a running Subagent.
+    /// Follows the feed `attachment` started, of the root.
     pub(super) fn watch(&mut self, attachment: Attachment) {
-        let generation = match attachment.session_id {
-            id if id == self.root => ROOT_GENERATION,
-            id => match self.running.get(&id) {
-                Some(following) => following.generation,
-                None => return,
-            },
-        };
-        self.follow(generation, attachment);
+        self.read(self.root, ROOT_GENERATION, attachment);
     }
 
-    /// Follows `attachment` as `generation` of its Session, recording the Assignment a
-    /// Subagent is on. An attachment of a generation the Server has left is dropped.
+    /// Follows `attachment` as `generation` of its Subagent, recording the Assignment it is on.
+    /// An attachment of a generation the Server has left is dropped.
     fn follow(&mut self, generation: Generation, attachment: Attachment) {
         let id = attachment.session_id;
-        if id != self.root {
-            let assignment = attachment.assignment_number;
-            match self.running.get_mut(&id) {
-                Some(following) if following.generation == generation => {
-                    following.assignment = assignment
-                }
-                _ => return,
+        match self.running.get_mut(&id) {
+            Some(following) if following.generation == generation => {
+                following.assignment = attachment.assignment_number
             }
-            self.release_end(id);
+            _ => return,
         }
+        self.release_end(id);
         self.read(id, generation, attachment);
     }
 
@@ -385,12 +375,6 @@ impl Follow {
         self.send(self.root, update);
     }
 
-    /// Test fixture: ends the follow as a lagging or closed feed does.
-    #[cfg(test)]
-    pub(super) fn stop_with_for_test(&mut self, update: Update) {
-        self.stop_with(update);
-    }
-
     /// Answers a Client's request for one Subagent `child` of the root, whose Session is `copy` as
     /// the root last held it; that is read only for a finished one. Takes the follow of that Subagent over: a fresh generation, the
     /// messages already queued for it dropped, its tool progress queued, and its feed read on from
@@ -408,7 +392,9 @@ impl Follow {
                 .await
                 .map_err(super::read::subagent_error)?;
             let snapshot = snapshot_of(child, seq, session, copy);
-            // Nothing is followed any more: a held end for it has nothing left to wait for.
+            // The answer is newer than what is queued, and nothing is followed any more: a held
+            // end for it has nothing left to wait for.
+            self.take_over(child);
             self.child_done(child);
             return Ok(snapshot);
         };

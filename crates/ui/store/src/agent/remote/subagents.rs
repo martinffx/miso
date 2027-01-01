@@ -133,13 +133,22 @@ impl Remote {
         }
     }
 
-    /// No answer is coming for what is on its way: one with no Session says `reason` instead of
-    /// loading, and one with a copy keeps it.
+    /// No answer is coming for what is on its way, or for what is viewed or chosen while the root
+    /// attaches: one with no Session says `reason` instead of loading, and one with a copy keeps
+    /// it.
     pub(super) fn abandon_subagents(&mut self, reason: &str) {
+        let (viewed, chosen) = (self.viewed, self.chosen);
         let waiting: Vec<Uuid> = self
             .subagents
             .iter()
-            .filter(|entry| matches!(entry.fetch, Fetch::Asking(_) | Fetch::Joining))
+            .filter(|entry| match entry.fetch {
+                Fetch::Asking(_) | Fetch::Joining => true,
+                Fetch::Idle => {
+                    let id = Some(entry.listed.session_id);
+                    viewed == id || chosen == id
+                }
+                Fetch::Failed(_) => false,
+            })
             .map(|entry| entry.listed.session_id)
             .collect();
         for id in waiting {

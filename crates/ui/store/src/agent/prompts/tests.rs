@@ -54,6 +54,7 @@ fn publish(
         }
     });
     store.drain_inbound();
+    store.drain_inbound();
     store.pin_root();
     store.observe_prompts();
     waiting(store) != before

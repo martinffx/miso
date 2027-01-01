@@ -2,8 +2,7 @@ use super::*;
 use crate::interrupt::Interrupter;
 use crate::prompt::test_support::{self, shows};
 use miso_core::config::ThemeName;
-use miso_core::protocol::Action;
-use miso_core::protocol::Decision;
+use miso_core::protocol::{Action, Decision};
 use miso_core::shell_permissions::PermissionRule;
 use miso_core::tool::{ApprovalRequest, ApprovalSubject, ShellApproval};
 use miso_core::types::ApprovalNote;
@@ -165,6 +164,7 @@ impl Waiting {
             }
         });
         let mut agent = self.agent.borrow_mut();
+        agent.drain_inbound();
         agent.drain_inbound();
         agent.pin_root();
         agent.observe_children();

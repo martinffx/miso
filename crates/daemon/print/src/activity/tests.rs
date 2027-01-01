@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use chrono::{TimeDelta, Utc};
-use miso_client::{ChildSnapshot, ListedSubagent, Replicas, Snapshot};
+use miso_client::{ChildSnapshot, ListedSubagent, Replicas, Snapshot, load_subagents};
 use miso_core::provider::types::{PauseReason, ProviderPause};
 use miso_core::tool::{ApprovalRequest, ApprovalSubject, ToolError, ToolOutput, ToolResult};
 use miso_core::types::{
@@ -73,9 +73,7 @@ fn child_of(root: &Session, turns: Vec<Turn>) -> Session {
 fn replicas(root: &Session, children: &[&Session]) -> Replicas {
     let (snapshot, loaded) = snapshot(root, children);
     let mut replicas = Replicas::new(snapshot);
-    for child in loaded {
-        replicas.load(child);
-    }
+    load_subagents(&mut replicas, loaded);
     replicas
 }
 
@@ -127,9 +125,7 @@ fn waiting(
     snapshot.provider_pause = root_pause;
     loaded[0].provider_pause = child_pause;
     let mut replicas = Replicas::new(snapshot);
-    for child in loaded {
-        replicas.load(child);
-    }
+    load_subagents(&mut replicas, loaded);
     replicas
 }
 

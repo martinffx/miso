@@ -2,6 +2,7 @@
 //! during or after the request, when it is on a later Assignment, and when the request repeats.
 
 use super::*;
+use crate::server::read::finished_lines;
 use futures::FutureExt;
 use miso_core::protocol::AgentError;
 use miso_core::types::{
@@ -126,6 +127,54 @@ fn is_of(message: &ServerMessage, child: Uuid) -> bool {
         message,
         ServerMessage::SessionUpdate { session_id, .. } if *session_id == child
     )
+}
+
+/// Has `child` set a Mode and end, announces its end and reads to it, by when everything it will
+/// send has arrived. Checks that it came once: every line after `seq`, in order, and one Mode.
+async fn assert_followed_once(
+    mut root: LiveSession,
+    follow: &mut Follow,
+    store: &SessionStore,
+    mut child: LiveSession,
+    seq: Seq,
+) {
+    let (root_id, child_id) = (root.session().id(), child.session().id());
+    child.change(|draft| draft.emit(LiveChange::Mode("plan".into())));
+    // Until it goes quiet, so a second follow has attached before the feed closes.
+    let mut seen = Vec::new();
+    let quiet = std::time::Duration::from_millis(100);
+    while let Ok(Some(message)) = tokio::time::timeout(quiet, follow.next()).await {
+        seen.push(message);
+    }
+    settle(&mut child, completed("first"));
+    child.flush().await.unwrap();
+    child.close().await.unwrap();
+    announce_ended(&mut root, child_id, completed("first"));
+    seen.extend(read_past(follow, |message| is_child_ended(message, child_id)).await);
+
+    let (mut lines, mut modes) = (Vec::new(), 0);
+    for message in &seen {
+        match message {
+            ServerMessage::SessionUpdate { session_id, update } if *session_id == child_id => {
+                match update {
+                    Update::Committed { lines: sent } => {
+                        lines.extend(sent.iter().map(|line| line.seq))
+                    }
+                    Update::Live {
+                        change: LiveChange::Mode(_),
+                        ..
+                    } => modes += 1,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    let log = finished_lines(store, root_id, child_id).await.unwrap();
+    let last = log.last().unwrap().seq;
+    assert!(last > seq, "the Subagent wrote after the answer");
+    assert_eq!(lines, (seq + 1..=last).collect::<Vec<_>>(), "{seen:?}");
+    assert_eq!(modes, 1, "{seen:?}");
 }
 
 #[tokio::test]
@@ -269,7 +318,7 @@ async fn a_request_during_an_automatic_join_follows_the_subagent_once() {
     let store = store(&dir);
     let (mut root, root_id, mut follow, children) = root_follow(store.clone()).await;
 
-    let mut child = LiveSession::start_child(store.clone(), child_of(root_id)).unwrap();
+    let child = LiveSession::start_child(store.clone(), child_of(root_id)).unwrap();
     let child_id = child.session().id();
     children.insert(child_id, child.feed_handle());
     announce_started(&mut root, &child);
@@ -281,47 +330,44 @@ async fn a_request_during_an_automatic_join_follows_the_subagent_once() {
     // The Client asks for the same Subagent before the join's step is polled.
     let snapshot = follow.subagent(child_id, None).await.unwrap();
     assert_eq!(snapshot.session_id, child_id);
-    // One line comes once, and the root's next update follows.
+
+    assert_followed_once(root, &mut follow, &store, child, snapshot.seq).await;
+}
+
+#[tokio::test]
+async fn a_request_answered_from_the_log_drops_the_subagents_queued_messages() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    let (mut root, root_id, mut follow, children) = root_follow(store.clone()).await;
+
+    let mut child = LiveSession::start_child(store.clone(), child_of(root_id)).unwrap();
+    let child_id = child.session().id();
+    let details = std::sync::Arc::new(ContextBreakdown {
+        model: "openai/gpt-test".parse().unwrap(),
+        fill: ContextFill {
+            used: 23,
+            window: Some(200),
+        },
+        items: Vec::new(),
+    });
+    child.change(|draft| draft.emit(LiveChange::ContextBreakdown(Some(details))));
+    children.insert(child_id, child.feed_handle());
+    announce_started(&mut root, &child);
+    // The join queues the Subagent's lines and its Context Breakdown: the lines go out first.
+    read_past(&mut follow, |message| is_of(message, child_id)).await;
+
     settle(&mut child, completed("first"));
     child.flush().await.unwrap();
-    root.change(|draft| draft.emit(LiveChange::Mode("plan".into())));
-    let seen = read_past(&mut follow, |message| {
-        matches!(
-            message,
-            ServerMessage::SessionUpdate {
-                update: Update::Live {
-                    change: LiveChange::Mode(_),
-                    ..
-                },
-                ..
-            }
-        )
-    })
-    .await;
+    let finished = child.session().clone();
+    child.close().await.unwrap();
+    children.remove(child_id);
+    follow.subagent(child_id, Some(&finished)).await.unwrap();
 
-    let mut held = std::collections::BTreeMap::new();
-    for message in &seen {
-        if let ServerMessage::SessionUpdate {
-            session_id,
-            update: Update::Committed { lines },
-        } = message
-            && *session_id == child_id
-        {
-            for line in lines {
-                let previous = held.insert(line.seq, line.clone());
-                assert!(
-                    previous.is_none_or(|previous| previous == *line),
-                    "line {} came twice",
-                    line.seq
-                );
-            }
-        }
-    }
-    let numbers: Vec<_> = held.keys().copied().collect();
-    assert_eq!(
-        numbers,
-        (1..=numbers.len() as u64).collect::<Vec<_>>(),
-        "no gap"
+    announce_ended(&mut root, child_id, completed("first"));
+    let seen = read_past(&mut follow, |message| is_child_ended(message, child_id)).await;
+    assert!(
+        !seen.iter().any(|m| is_of(m, child_id)),
+        "nothing older than the answer comes after it: {seen:?}"
     );
 }
 
@@ -440,45 +486,18 @@ async fn a_child_started_after_its_request_does_not_follow_it_again() {
 
     // Then the root announces it.
     announce_started(&mut root, &child);
-    root.change(|draft| draft.emit(LiveChange::Mode("plan".into())));
-    let seen = read_past(&mut follow, |message| {
-        matches!(
-            message,
-            ServerMessage::SessionUpdate {
-                update: Update::Live {
-                    change: LiveChange::Mode(_),
-                    ..
-                },
-                ..
-            }
-        )
-    })
-    .await;
+    read_past(&mut follow, |message| is_child_started(message, child_id)).await;
 
-    // One ask's worth of lines, no second copy.
-    let lines: Vec<_> = seen
-        .iter()
-        .filter_map(|message| match message {
-            ServerMessage::SessionUpdate {
-                session_id,
-                update: Update::Committed { lines },
-            } if *session_id == child_id => Some(lines.len()),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        lines.iter().sum::<usize>() <= 2,
-        "the Subagent's lines came once: {lines:?}"
-    );
+    assert_followed_once(root, &mut follow, &store, child, snapshot.seq).await;
 }
 
 #[tokio::test]
 async fn a_duplicate_request_is_answered_and_the_updates_continue_once() {
     let dir = tempfile::tempdir().unwrap();
     let store = store(&dir);
-    let (mut _root, root_id, mut follow, children) = root_follow(store.clone()).await;
+    let (root, root_id, mut follow, children) = root_follow(store.clone()).await;
 
-    let mut child = LiveSession::start_child(store.clone(), child_of(root_id)).unwrap();
+    let child = LiveSession::start_child(store.clone(), child_of(root_id)).unwrap();
     let child_id = child.session().id();
     children.insert(child_id, child.feed_handle());
 
@@ -487,75 +506,7 @@ async fn a_duplicate_request_is_answered_and_the_updates_continue_once() {
     assert_eq!(first.session_id, child_id);
     assert_eq!(second.session_id, child_id);
 
-    // One more update of the Subagent arrives, once.
-    child.change(|draft| draft.emit(LiveChange::Mode("plan".into())));
-    child.flush().await.unwrap();
-    let seen = read_past(&mut follow, |message| {
-        matches!(
-            message,
-            ServerMessage::SessionUpdate {
-                update: Update::Live {
-                    change: LiveChange::Mode(_),
-                    ..
-                },
-                ..
-            }
-        ) && is_of(message, child_id)
-    })
-    .await;
-    let modes = seen
-        .iter()
-        .filter(|message| {
-            matches!(
-                message,
-                ServerMessage::SessionUpdate {
-                    update: Update::Live {
-                        change: LiveChange::Mode(_),
-                        ..
-                    },
-                    ..
-                } if is_of(message, child_id)
-            )
-        })
-        .count();
-    assert_eq!(modes, 1, "one update, one message: {seen:?}");
-}
-
-#[tokio::test]
-async fn a_request_after_the_follow_lagged_is_refused_and_nothing_comes_after() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = store(&dir);
-    let (_root, root_id, mut follow, children) = root_follow(store.clone()).await;
-
-    let child = LiveSession::start_child(store.clone(), child_of(root_id)).unwrap();
-    let child_id = child.session().id();
-    children.insert(child_id, child.feed_handle());
-    // The follow ends with `Lagged` before the request is read.
-    follow.stop_with_for_test(Update::Lagged);
-    assert!(follow.stopped());
-    let seen = read_past(&mut follow, |message| {
-        matches!(
-            message,
-            ServerMessage::SessionUpdate {
-                update: Update::Lagged,
-                ..
-            }
-        )
-    })
-    .await;
-    assert!(seen.iter().any(|m| matches!(
-        m,
-        ServerMessage::SessionUpdate {
-            update: Update::Lagged,
-            ..
-        }
-    )));
-    // Nothing comes after `Lagged`: the follow has ended, so the Server stops polling it.
-    let next = tokio::time::timeout(std::time::Duration::from_millis(100), follow.next()).await;
-    assert!(
-        matches!(next, Ok(None)),
-        "nothing more is followed: {next:?}"
-    );
+    assert_followed_once(root, &mut follow, &store, child, second.seq).await;
 }
 
 #[tokio::test]

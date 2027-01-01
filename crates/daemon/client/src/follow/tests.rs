@@ -9,6 +9,7 @@ use uuid::Uuid;
 use super::*;
 use crate::feed_commit;
 use crate::protocol::{ChildSnapshot, ListedSubagent, Snapshot};
+use crate::test_support::load_subagents;
 use miso_core::protocol::{AgentError, RequestId};
 use miso_core::provider::types::{PauseReason, ProviderPause};
 use miso_core::session_log::Seq;
@@ -396,10 +397,10 @@ fn a_client_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
         &root.apply_live(&waiting),
         &child.apply_live(&waiting),
     ));
-    replicas.load(loaded(&child.apply_live(&waiting)));
+    load_subagents(&mut replicas, [loaded(&child.apply_live(&waiting))]);
     assert_eq!(waits(&replicas), (Some(pause), Some(pause)));
 
     replicas.reattach(snapshot(&root, &child));
-    replicas.load(loaded(&child));
+    load_subagents(&mut replicas, [loaded(&child)]);
     assert_eq!(waits(&replicas), (None, None));
 }

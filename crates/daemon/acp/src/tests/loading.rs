@@ -2,12 +2,15 @@
 //! for them.
 
 use agent_client_protocol::v1::schema::{
-    SessionId, SessionNotification, SessionUpdate, StopReason,
+    SessionConfigKind, SessionConfigOption, SessionId, SessionNotification, SessionUpdate,
+    StopReason,
 };
 use uuid::Uuid;
 
 use super::follow::{ended, started, subagent};
-use super::harness::{Daemon, Editor, Script, Seen, Stored, chunk_text, take_up, with_subagents};
+use super::harness::{
+    Daemon, Editor, Script, Seen, Stored, chunk_text, take_up, with_subagents, within,
+};
 use super::open::{Open, start_reply};
 use crate::threads::Threads;
 use miso_client::{
@@ -15,7 +18,7 @@ use miso_client::{
 };
 use miso_core::todo::{TodoItem, TodoStatus};
 use miso_core::types::event::SessionDraft;
-use miso_core::types::{RunOutcome, Session};
+use miso_core::types::{LiveChange, RunOutcome, Session};
 
 fn completed() -> RunOutcome {
     RunOutcome::Completed {
@@ -362,5 +365,108 @@ async fn a_stop_while_a_thread_loads_fails_the_load_and_it_can_be_loaded_again()
     assert!(
         texts(&replayed).contains(&(done.session_id.to_string(), "first".into())),
         "{replayed:?}"
+    );
+}
+
+fn mode_of_options(options: &[SessionConfigOption]) -> String {
+    let mode = options.iter().find(|option| &*option.id.0 == "mode");
+    match &mode.expect("a mode option").kind {
+        SessionConfigKind::Select(select) => select.current_value.to_string(),
+        _ => panic!("the mode is a choice"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_load_answers_with_the_options_as_they_are_once_the_subagents_are_in() {
+    let root = Session::default();
+    let done = child(&root, "first", true);
+    let daemon = Daemon::storing(vec![Stored {
+        session: root.clone(),
+        children: vec![done.clone()],
+    }])
+    .holding_subagents();
+    let mut editor = Editor::connect_with(&Threads::new(daemon.target()), with_subagents()).await;
+    let id = SessionId::new(root.id().to_string());
+    let cwd = tempfile::tempdir().unwrap();
+    let answered = editor.start_load_options(&id, cwd.path());
+    let mut conn = daemon.seated();
+    let (ask, _) = conn.next_subagent();
+
+    // Another Client picks a mode while the history is still coming.
+    let mut script = Script::new(&root);
+    conn.feed(script.commit(None, |draft| {
+        draft.emit(LiveChange::Mode("plan".into()));
+    }));
+    loop {
+        if let Seen::Update(update) = editor.next().await
+            && let SessionUpdate::ConfigOptionUpdate(update) = update.update
+        {
+            assert_eq!(mode_of_options(&update.config_options), "plan");
+            break;
+        }
+    }
+    conn.answer_subagent(ask, done);
+
+    let options = within("session/load", answered).await.unwrap();
+    assert_eq!(mode_of_options(&options), "plan");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lag_while_a_thread_loads_answers_once_and_sends_each_text_once() {
+    let root = Session::default();
+    let first = child(&root, "first", true);
+    let second = child(&root, "second", true);
+    let daemon = Daemon::storing(vec![Stored {
+        session: root.clone(),
+        children: vec![first.clone(), second.clone()],
+    }])
+    .holding_subagents();
+    let mut editor = Editor::connect_with(&Threads::new(daemon.target()), with_subagents()).await;
+    let id = SessionId::new(root.id().to_string());
+    let cwd = tempfile::tempdir().unwrap();
+    let mut opening = editor.start_load(&id, cwd.path());
+    let mut conn = daemon.seated();
+    let (ask, _) = conn.next_subagent();
+    conn.answer_subagent(ask, first.clone());
+    let mut replayed = until_said(&mut editor, first.session_id, "first").await;
+    conn.next_subagent();
+
+    conn.update(Update::Lagged);
+    let listed =
+        [&first, &second].map(|child| ListedSubagent::of(&child.session).expect("a Subagent"));
+    conn.serve_attach(Snapshot::of(0, root.clone(), listed.into()));
+    for child in [&first, &second] {
+        let (ask, asked) = conn.next_subagent();
+        assert_eq!(asked, child.session_id);
+        assert!(opening.still_open().await, "the history is not all sent");
+        conn.answer_subagent(ask, child.clone());
+    }
+
+    let (rest, answer) = editor.until_answer().await;
+    assert!(matches!(answer, Seen::Opened(_)), "{answer:?}");
+    replayed.extend(rest);
+    conn.tell("marker");
+    loop {
+        match editor.next().await {
+            Seen::Update(update) => {
+                let marker = chunk_text(&update.update) == Some("marker");
+                replayed.push(*update);
+                if marker {
+                    break;
+                }
+            }
+            seen => panic!("a second answer: {seen:?}"),
+        }
+    }
+    let of_subagents: Vec<_> = texts(&replayed)
+        .into_iter()
+        .filter(|(of, _)| *of != root.id().to_string())
+        .collect();
+    assert_eq!(
+        of_subagents,
+        [
+            (first.session_id.to_string(), "first".into()),
+            (second.session_id.to_string(), "second".into()),
+        ]
     );
 }

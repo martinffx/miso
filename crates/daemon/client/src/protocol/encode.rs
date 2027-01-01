@@ -121,6 +121,7 @@ pub fn progress(session: &Session, seq: Seq) -> Vec<Update> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::load_subagents;
     use chrono::Utc;
     use miso_core::provider::types::{PauseReason, ProviderPause};
     use miso_core::session_log::LogLine;
@@ -222,7 +223,7 @@ mod tests {
             after_seq,
             change: report(used),
         };
-        early.load(unreported);
+        load_subagents(&mut early, [unreported]);
         early.apply(root.id(), update(7, 42)).unwrap();
         early.apply(running.id(), update(3, 23)).unwrap();
         let root = early.root();
@@ -255,9 +256,7 @@ mod tests {
             assert_eq!(child["live"], serde_json::json!([]));
         }
         let mut late = Replicas::new(serde_json::from_value(wire).unwrap());
-        for child in loaded {
-            late.load(child);
-        }
+        load_subagents(&mut late, loaded);
         assert_eq!(
             late.root().live().context_breakdown(),
             root.live().context_breakdown()

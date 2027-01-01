@@ -75,6 +75,7 @@ fn attached(root: &Session, children: &[&Session]) -> (AgentStore, FakeConnectio
 /// The parts of a frame that read what arrived.
 fn frame(store: &mut AgentStore) {
     store.drain_inbound();
+    store.drain_inbound();
     store.pin_root();
     store.observe_children();
     store.observe_prompts();
@@ -360,4 +361,39 @@ fn a_held_copy_of_a_subagent_that_ended_while_away_is_not_counted_twice() {
     assert_eq!(asked(&wire), [running.id(), running.id()]);
 
     assert_eq!(store.usage_with_running_subagents(), *imported.usage());
+}
+
+#[test]
+fn a_finished_copy_nothing_looks_at_is_kept_over_an_attach_until_a_later_assignment() {
+    let root = Session::default();
+    let done = finished(&root, "general");
+    let (mut store, wire) = attached(&root, &[&done]);
+    store.view_subagent(Some(done.id()));
+    frame(&mut store);
+    frame(&mut store);
+    store.view_subagent(None);
+
+    let listed = ListedSubagent::of(&done).expect("a Subagent");
+    let later = ListedSubagent {
+        assignment_number: listed.assignment_number + 1,
+        ..listed.clone()
+    };
+    for (listed, kept) in [(listed, true), (later, false)] {
+        wire.arrive(updated(root.id(), Update::Lagged));
+        frame(&mut store);
+        let attach = wire.sent().last().expect("an attach").id;
+        wire.arrive(answer(
+            attach,
+            ServerResult::Snapshot(Box::new(Snapshot {
+                subagents: vec![listed],
+                ..snapshot(root.clone())
+            })),
+        ));
+        frame(&mut store);
+
+        let history = history(&store, done.id());
+        assert_eq!(matches!(history, History::Loaded(_)), kept, "{history:?}");
+        assert_eq!(matches!(history, History::Listed), !kept, "{history:?}");
+    }
+    assert_eq!(asked(&wire), [done.id()]);
 }

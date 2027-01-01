@@ -304,8 +304,9 @@ impl Thread {
     }
 }
 
-/// Answers the call that opened a thread, with its result or why it failed.
-pub(super) type Answering = Box<dyn FnOnce(Result<(), Error>) -> Result<(), Error> + Send>;
+/// Answers the call that opened a thread, with the options of its answer or why it failed.
+pub(super) type Answering =
+    Box<dyn FnOnce(Result<Vec<SessionConfigOption>, Error>) -> Result<(), Error> + Send>;
 
 /// The task that owns one thread's state.
 pub(super) struct Owner {
@@ -463,7 +464,7 @@ impl Owner {
             if !self.follow.replicas().is_loading()
                 && let Some(answering) = self.answering.take()
             {
-                answering(Ok(())).map_err(|_| Stop::Quiet)?;
+                answering(Ok(self.options())).map_err(|_| Stop::Quiet)?;
                 self.announce()?;
                 self.sync_requests();
                 self.read_providers();

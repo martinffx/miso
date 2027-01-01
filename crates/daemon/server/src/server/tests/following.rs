@@ -262,6 +262,12 @@ async fn a_lagged_follower_gets_lagged_and_attaches_again() {
     };
     assert_eq!(lagged, id);
     follower.assert_silent(Duration::from_millis(200)).await;
+    // The ended follow takes no new one.
+    let refused = follower.subagent(id, Uuid::new_v4()).await;
+    assert!(
+        matches!(refused, Err(RpcError::Server(ServerError::NotLive))),
+        "{refused:?}"
+    );
     let snapshot = follower.attach_snapshot(id).await;
     let reply_text = snapshot
         .session
@@ -543,6 +549,30 @@ async fn attach_needs_hello_and_the_open_root() {
     ));
     assert!(matches!(other, Err(RpcError::Server(ServerError::NotLive))));
     assert!(matches!(own, Ok(ServerResult::Snapshot(_))));
+    client.leave().await;
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subagent_needs_hello_and_the_attached_root() {
+    let f = Fixture::new(instant("hi")).await;
+    let mut client = f.connect();
+    let child = Uuid::new_v4();
+    let before_hello = client.subagent(Uuid::new_v4(), child).await;
+    client.hello().await;
+    let id = client.open(OpenStart::New).await;
+    let before_attach = client.subagent(id, child).await;
+    client.attach_snapshot(id).await;
+
+    let other = client.subagent(Uuid::new_v4(), child).await;
+
+    assert!(matches!(before_hello, Err(RpcError::InvalidRequest(_))));
+    for refused in [before_attach, other] {
+        assert!(
+            matches!(refused, Err(RpcError::Server(ServerError::NotLive))),
+            "{refused:?}"
+        );
+    }
     client.leave().await;
     f.settle().await;
 }

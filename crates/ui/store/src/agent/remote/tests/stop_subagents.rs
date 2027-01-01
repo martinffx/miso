@@ -4,7 +4,7 @@
 use super::*;
 use crate::agent::{DAEMON_STOPPED_REFUSAL, History, child};
 use crate::test_support::child_with_outcome;
-use miso_client::{ChildSnapshot, ListedSubagent};
+use miso_client::{ChildSnapshot, ListedSubagent, RpcError, ServerError};
 use miso_core::types::RunOutcome;
 
 fn finished(root: &Session) -> Session {
@@ -40,6 +40,7 @@ fn attached(root: &Session, children: &[&Session]) -> (AgentStore, FakeConnectio
 }
 
 fn frame(store: &mut AgentStore) {
+    store.drain_inbound();
     store.drain_inbound();
     store.pin_root();
     store.observe_children();
@@ -192,4 +193,49 @@ fn a_draft_for_a_listed_subagent_not_yet_loaded_goes_out_after_a_wake() {
         matches!(&last.call, ClientCall::Request(params) if params.session_id == done.id()),
         "{last:?}"
     );
+}
+
+/// Lags the root's feed and refuses the attach that follows, after `before_refusal`.
+fn lose_at_attach(
+    store: &mut AgentStore,
+    wire: &FakeConnection,
+    root: &Session,
+    before_refusal: impl FnOnce(&mut AgentStore),
+) {
+    wire.arrive(updated(root.id(), Update::Lagged));
+    frame(store);
+    let attach = wire.sent().last().expect("an attach").id;
+    before_refusal(store);
+    wire.arrive(Inbound::Message(ServerMessage::error(
+        Some(attach),
+        RpcError::Server(ServerError::NotFound {
+            message: "no log".into(),
+        }),
+    )));
+    frame(store);
+    assert!(store.is_closed());
+}
+
+#[test]
+fn a_subagent_viewed_after_a_refused_attach_says_why_and_reaches_nothing() {
+    let root = Session::default();
+    let (during, after) = (finished(&root), finished(&root));
+    let (mut store, wire) = attached(&root, &[&during, &after]);
+
+    lose_at_attach(&mut store, &wire, &root, |store| {
+        store.choose_subagent(Some(during.id()));
+    });
+    let sent = wire.sent().len();
+    store.view_subagent(Some(after.id()));
+    frame(&mut store);
+
+    for id in [during.id(), after.id()] {
+        assert!(
+            matches!(history(&store, id), History::Failed(_)),
+            "{:?}",
+            history(&store, id)
+        );
+    }
+    assert_eq!(wire.sent().len(), sent);
+    assert!(wire.woken().is_empty() && wire.reopened().is_empty());
 }
