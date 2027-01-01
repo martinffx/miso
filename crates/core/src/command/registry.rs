@@ -105,6 +105,12 @@ const BUILTIN_COMMANDS: &[SlashCommand] = &[
         description: "Reload config and workspace inputs",
     },
     SlashCommand {
+        id: SlashCommandId::Update,
+        name: "update",
+        aliases: &[],
+        description: "Check for a new release",
+    },
+    SlashCommand {
         id: SlashCommandId::Restart,
         name: "restart",
         aliases: &[],
@@ -141,6 +147,8 @@ pub enum SlashCommandId {
     Trust,
     /// Re-reads `miso.toml` and the config-driven inputs for the live Clients and roots.
     Reload,
+    /// Has the Daemon check for a newer release now.
+    Update,
     /// Daemon build only: the Client stops the Daemon and starts one from its own binary.
     Restart,
     /// Daemon build only: the Client quits and stops the Daemon.
@@ -163,7 +171,8 @@ impl SlashCommandId {
             | SlashCommandId::Yolo
             | SlashCommandId::Mcp
             | SlashCommandId::Trust
-            | SlashCommandId::Reload => Builtin::ClientOnly,
+            | SlashCommandId::Reload
+            | SlashCommandId::Update => Builtin::ClientOnly,
             SlashCommandId::Restart | SlashCommandId::Exit => Builtin::ClientOnly,
             SlashCommandId::Model => Builtin::ChooseModel,
             SlashCommandId::Config => Builtin::OpenConfig,
@@ -321,11 +330,12 @@ mod tests {
                 "mcp",
                 "trust",
                 "reload",
+                "update",
                 "restart",
                 "exit",
             ]
         );
-        assert_eq!(commands().len(), 19);
+        assert_eq!(commands().len(), 20);
     }
 
     #[test]

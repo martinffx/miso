@@ -407,6 +407,16 @@ impl AgentStore {
         self.remote.prompt_in_doubt()
     }
 
+    /// Where the Daemon's Self-Update stands, `None` until it has said.
+    pub fn self_update(&self) -> Option<&remote::SelfUpdate> {
+        self.remote.self_update()
+    }
+
+    /// Asks the Daemon to check for, install or skip a release. False when nothing was sent.
+    pub fn send_self_update(&mut self, params: remote::SelfUpdateParams) -> bool {
+        self.remote.send_self_update(params)
+    }
+
     /// Takes the notice the Daemon left for the UI, if any.
     pub fn take_notice(&mut self) -> Option<crate::turn::TurnSummary> {
         self.remote.take_notice()

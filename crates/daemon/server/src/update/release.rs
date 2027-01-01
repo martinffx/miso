@@ -47,7 +47,11 @@ pub enum ReleaseError {
     WrongVersion(Version),
     #[error("another miso is installing an update")]
     Busy,
-    #[error("cannot write to {dir}: {source}", dir = dir.display())]
+    #[error(
+        "cannot write to {dir}: {source}. Make it writable, or install again with: \
+         curl -LsSf {RELEASES}/latest/download/miso-installer.sh | sh",
+        dir = dir.display()
+    )]
     Unwritable { dir: PathBuf, source: io::Error },
     #[error(transparent)]
     Probe(#[from] ProbeError),

@@ -156,6 +156,7 @@ impl Remote {
         self.connection = ConnectionState::Stopped;
         self.refusal = None;
         self.recovery = Recovery::Following;
+        self.self_update.forget();
         // The Daemon is going: what the dead connection still holds — an EOF in this batch or a
         // later one included — is its own traffic, so read and drop it.
         let _ = self.daemon.drain();

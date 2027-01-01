@@ -46,11 +46,13 @@ mod children;
 /// Where the connection to the Daemon stands, and how it comes back.
 mod connection;
 mod reconnect;
+mod self_update;
 pub use connection::{
     ConnectionState, DAEMON_STOPPED, DAEMON_STOPPED_REFUSAL, DAEMON_STOPPED_TAKING, SUBAGENT_GONE,
 };
-pub use miso_client::ShownSettings;
+pub use miso_client::{SelfUpdateParams, SelfUpdateStatus, ShownSettings};
 pub use reconnect::{Reached, Reconnected};
+pub use self_update::{Heard, SelfUpdate};
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 #[cfg(test)]
@@ -195,6 +197,7 @@ pub(super) struct Remote {
     reloaded: Option<Reloaded>,
     /// The root's Sandbox as the latest Snapshot told it, waiting for the next frame.
     sandbox: Option<SandboxStatus>,
+    self_update: self_update::SelfUpdates,
 }
 
 impl std::fmt::Debug for Remote {
@@ -232,6 +235,7 @@ impl Remote {
             reloading: None,
             reloaded: None,
             sandbox: None,
+            self_update: Default::default(),
         };
         remote.fold_snapshot(snapshot);
         // review-decision: only restorations pending in the first Snapshot are entitled (crash
@@ -489,7 +493,7 @@ impl Remote {
             // The user asked the Daemon to stop (`miso stop`): stay disconnected, keeping the
             // Session and drafts, until the user next sends something.
             ServerMessage::DaemonStopped => self.stop(),
-            ServerMessage::SelfUpdateStatus(_) => {}
+            ServerMessage::SelfUpdateStatus(status) => self.self_update_told(status),
         }
     }
 
@@ -527,8 +531,8 @@ impl Remote {
             | ServerResult::Stopping { .. }
             | ServerResult::Files(_)
             | ServerResult::Git(_)
-            | ServerResult::Sessions(_)
-            | ServerResult::SelfUpdate(_) => {}
+            | ServerResult::Sessions(_) => {}
+            ServerResult::SelfUpdate(status) => self.self_update_answered(id, status),
         }
     }
 
@@ -593,6 +597,7 @@ impl Remote {
             // The search ends with nothing found, as a scan that finds nothing does.
             tracing::warn!(%error, "the daemon refused a file search");
             self.files = Files::Found(Vec::new());
+        } else if self.self_update_refused(id, error) {
         } else if let Some(sender) = self.replies.remove(&id) {
             tracing::warn!(%error, "the daemon refused a request");
             self.yolo_refused(id);

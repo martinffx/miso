@@ -170,10 +170,11 @@ async fn an_unwritable_folder_is_reported() {
     let result = install(&releases(&server), &exe).await;
 
     fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(
-        matches!(result, Err(ReleaseError::Unwritable { .. })),
-        "{result:?}"
-    );
+    let Err(error @ ReleaseError::Unwritable { .. }) = result else {
+        panic!("{result:?}");
+    };
+    let remedy = "curl -LsSf https://github.com/martinffx/miso/releases/latest/download/miso-installer.sh | sh";
+    assert!(error.to_string().ends_with(remedy), "{error}");
     assert_untouched(&exe, &before);
 }
 
