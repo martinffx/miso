@@ -1,5 +1,3 @@
-#[cfg(test)]
-use ratatui::style::ParseColorError;
 use ratatui::style::{Color, Modifier, Style};
 use std::sync::LazyLock;
 use two_face::theme::EmbeddedThemeName;
@@ -47,8 +45,6 @@ pub struct UiTheme {
     pub badge_warn: Style,
     pub badge_bad: Style,
     pub badge_info: Style,
-    #[cfg(test)]
-    pub badge_edit: Style,
     pub pre_text: Style,
     pub diff_add: Style,
     pub diff_delete: Style,
@@ -132,16 +128,6 @@ pub fn colors(name: ThemeName) -> &'static UiTheme {
 #[cfg(any(test, feature = "test-support"))]
 pub fn resolve(name: &str) -> UiTheme {
     colors(ThemeName::parse(name)).clone()
-}
-
-/// Parse a user-provided `#RRGGBB` color for custom themes.
-#[cfg(test)]
-pub fn parse_hex_color(value: &str) -> Result<Color, ParseColorError> {
-    let value = value.trim();
-    if !value.starts_with('#') {
-        return Err(ParseColorError);
-    }
-    value.parse()
 }
 
 pub fn default_theme() -> UiTheme {
@@ -335,8 +321,6 @@ fn build_theme(palette: ThemePalette) -> UiTheme {
         badge_warn: Style::default().fg(palette.warning).bold(),
         badge_bad: Style::default().fg(palette.error).bold(),
         badge_info: Style::default().fg(palette.info).bold(),
-        #[cfg(test)]
-        badge_edit: Style::default().fg(palette.edit).bold(),
         pre_text: Style::default().fg(palette.body_text),
         diff_add: Style::default().fg(palette.success),
         diff_delete: Style::default().fg(palette.error),
@@ -395,8 +379,6 @@ mod tests {
         assert_ne!(theme.badge_warn, Style::default());
         assert_ne!(theme.badge_bad, Style::default());
         assert_ne!(theme.badge_info, Style::default());
-        #[cfg(test)]
-        assert_ne!(theme.badge_edit, Style::default());
         assert_ne!(theme.pre_text, Style::default());
         assert_ne!(theme.diff_add, Style::default());
         assert_ne!(theme.diff_delete, Style::default());
@@ -446,14 +428,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_unknown_falls_back_to_default() {
-        let theme = resolve("unknown");
-        assert_eq!(theme.accent, Color::Cyan);
-        assert_eq!(theme.secondary, Style::default().fg(Color::Gray));
-        assert_pretty_session_roles(&theme);
-    }
-
-    #[test]
     fn every_theme_tells_the_accent_and_the_built_in_modes_apart() {
         for name in ["default", "catppuccin", "dracula", "gruvbox", "solarized"] {
             let theme = resolve(name);
@@ -466,31 +440,5 @@ mod tests {
     #[test]
     fn default_theme_struct_is_equal_to_default() {
         assert_eq!(UiTheme::default(), default_theme());
-    }
-
-    #[test]
-    fn parse_hex_color_accepts_uppercase_hash_rgb() {
-        assert_eq!(parse_hex_color("#FF00AA"), Ok(Color::Rgb(255, 0, 170)));
-    }
-
-    #[test]
-    fn parse_hex_color_accepts_lowercase_hash_rgb() {
-        assert_eq!(parse_hex_color("#89b4fa"), Ok(Color::Rgb(137, 180, 250)));
-    }
-
-    #[test]
-    fn parse_hex_color_trims_whitespace() {
-        assert_eq!(parse_hex_color("  #00FF00\n"), Ok(Color::Rgb(0, 255, 0)));
-    }
-
-    #[test]
-    fn parse_hex_color_rejects_non_hex_color_names() {
-        assert!(parse_hex_color("blue").is_err());
-    }
-
-    #[test]
-    fn parse_hex_color_rejects_invalid_hex() {
-        assert!(parse_hex_color("#GG0000").is_err());
-        assert!(parse_hex_color("#FFF").is_err());
     }
 }

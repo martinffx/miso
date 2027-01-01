@@ -121,6 +121,33 @@ pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// A new executable written beside the one it is to replace, synced and closed, so that it can
+/// be run before it takes that one's place. Dropping it removes it.
+pub struct StagedExecutable(tempfile::TempPath);
+
+impl StagedExecutable {
+    pub fn beside(target: &Path, bytes: &[u8]) -> io::Result<Self> {
+        let dir = target.parent().unwrap_or_else(|| Path::new("."));
+        let mut temp = tempfile::Builder::new()
+            .prefix(".miso-update-")
+            .tempfile_in(dir)?;
+        temp.write_all(bytes)?;
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o755))?;
+        temp.as_file().sync_all()?;
+        Ok(Self(temp.into_temp_path()))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Renames it over `target`, so the path holds the old file or this one, never a part.
+    pub fn replace(self, target: &Path) -> io::Result<()> {
+        self.0.persist(target).map_err(|error| error.error)
+    }
+}
+
 pub fn reject_symlink(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => Err(io::Error::new(
@@ -140,7 +167,7 @@ pub fn absolute(path: Option<PathBuf>) -> Option<PathBuf> {
 }
 
 /// Miso's state directory, as the environment gives it.
-pub(crate) fn state_dir() -> PathBuf {
+pub fn state_dir() -> PathBuf {
     state_dir_from(
         std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
         std::env::var_os("HOME").map(PathBuf::from),

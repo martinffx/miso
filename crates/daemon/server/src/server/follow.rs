@@ -233,6 +233,16 @@ impl Follow {
                             let change = LiveChange::ContextBreakdown(Some(details));
                             self.send(id, Update::Live { after_seq, change });
                         }
+                        if let Some(capabilities) = attachment.runtime_capabilities.take() {
+                            let change = LiveChange::RuntimeCapabilities(Some(capabilities));
+                            self.send(id, Update::Live { after_seq, change });
+                        }
+                        if !attachment.external_permissions.is_empty() {
+                            let change = LiveChange::ExternalPermissions(std::mem::take(
+                                &mut attachment.external_permissions,
+                            ));
+                            self.send(id, Update::Live { after_seq, change });
+                        }
                         self.follow(generation, attachment);
                     }
                     None => self.child_done(id),

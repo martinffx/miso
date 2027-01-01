@@ -227,6 +227,7 @@ pub(super) async fn dispatch_command<P: Provider>(
                 applied.settle(live, work);
             }
         }
+        Action::ExternalPermission { .. } => live.record_rejection(Rejection::NotWaiting),
         Action::Cancel { .. } => cancel(live, work, call, stage).await?,
         Action::SendQueued => send_queued(live, work, call).await?,
         Action::AddSessionShellRules(added) => {

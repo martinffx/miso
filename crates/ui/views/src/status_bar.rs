@@ -31,7 +31,22 @@ pub(crate) fn status_bar_props(
     let git = ui.borrow().select(|ui| ui.git.clone());
     let agent = agent.borrow();
     StatusBarProps {
-        model: model_name(&agent, startup_model, ModelId::to_string),
+        model: match agent.root().map(|session| session.runtime()) {
+            Some(miso_core::types::SessionRuntime::Acp { provider, .. }) => {
+                let caps = agent.root().and_then(|s| s.live().runtime_capabilities());
+                let name = caps
+                    .and_then(|c| c.current_model.as_deref())
+                    .unwrap_or("default");
+                let name = miso_ui_components::text::escaped_line(name);
+                let delegation = if caps.is_some_and(|c| c.delegation) {
+                    "available"
+                } else {
+                    "unavailable"
+                };
+                format!("{provider} CLI runs tools · {name} · delegation {delegation}")
+            }
+            _ => model_name(&agent, startup_model, ModelId::to_string),
+        },
         git,
         usage: agent.usage_with_running_subagents(),
         theme: theme.clone(),
@@ -212,6 +227,43 @@ mod tests {
             .collect::<String>()
             .trim_end()
             .to_string()
+    }
+
+    #[test]
+    fn the_cli_stays_in_control_until_it_confirms_a_model_change() {
+        let mut agent = agent();
+        agent._fixture.edit(|s| {
+            miso_core::types::apply_decider(s, |s| {
+                s.bind_acp(
+                    s.settings().model.provider(),
+                    String::from("external").try_into().unwrap(),
+                )
+            })
+            .unwrap();
+        });
+        agent
+            ._fixture
+            .live_change(miso_core::types::LiveChange::RuntimeCapabilities(Some(
+                Arc::new(miso_core::types::RuntimeCapabilities {
+                    current_model: Some("two".into()),
+                    ..Default::default()
+                }),
+            )));
+        let mut store = agent.store.borrow_mut();
+        store.drain_inbound();
+        store.pin_root();
+        store.set_model("openai/rejected".parse().unwrap(), None);
+        drop(store);
+        let mut bar = StatusBar::new(
+            agent.store,
+            Shared::new(UiStore::default()),
+            "startup".into(),
+        );
+        let shown = wide(&mut bar);
+        assert!(shown.contains("openai CLI runs tools"), "{shown}");
+        assert!(shown.contains("two"), "{shown}");
+        assert!(shown.contains("delegation unavailable"), "{shown}");
+        assert!(!shown.contains("rejected"), "{shown}");
     }
 
     #[test]

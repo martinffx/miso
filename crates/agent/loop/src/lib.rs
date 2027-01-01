@@ -37,3 +37,4 @@ pub use command::submission::{ResolvedSubmission, resolve_submission};
 pub use config_owner::ConfigOwner;
 pub use reload::RootReload;
 pub use root::{Root, RootSpec, start_root};
+pub use tools::subagent::delegation_definition;

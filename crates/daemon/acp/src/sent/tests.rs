@@ -260,6 +260,7 @@ fn piece_by_piece_and_all_at_once_give_the_same_content_and_ids() {
         .map(|item| match &**item {
             Item::Response(r) => r.id().to_string(),
             Item::Reasoning(r) => r.id().to_string(),
+            Item::External(a) => a.id().to_string(),
             Item::Tool(t) => t.id().to_string(),
         })
         .collect();

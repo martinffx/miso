@@ -40,7 +40,44 @@ impl Owner {
                 (session.id(), tool.id(), kind, request)
             })
             .collect();
+        let external: Vec<_> = self
+            .requests
+            .unasked_external(&waiting)
+            .into_iter()
+            .map(|(session, permission)| {
+                let on = self.children.asked_on(&self.id, root, session);
+                (
+                    session.id(),
+                    permission.id,
+                    convert::external_request(&on, session, permission),
+                )
+            })
+            .collect();
         let questions = self.requests.unasked_questions(&waiting);
+        // The CLI owns even a persistent choice. Its opaque id goes back
+        // through the original Session and never becomes a Miso rule.
+        for (session, request_id, request) in external {
+            use agent_client_protocol::v1::schema::RequestPermissionOutcome;
+            self.ask(
+                session,
+                request_id,
+                Kind::External,
+                request,
+                &feed,
+                move |response| {
+                    let option_id = match response.outcome {
+                        RequestPermissionOutcome::Selected(selected) => {
+                            Some(selected.option_id.to_string())
+                        }
+                        _ => return None,
+                    };
+                    Some(Action::ExternalPermission {
+                        request_id,
+                        option_id,
+                    })
+                },
+            );
+        }
         for (session, item, kind, request) in approvals {
             let Kind::Approval(approval) = &kind else {
                 continue;
@@ -106,8 +143,8 @@ impl Owner {
     /// An editor with no forms cannot answer. The questions of a turn that the loop took one of
     /// this thread's prompts up in are declined, so that the turn goes on and the model is told.
     /// Any other, such as one a TUI's turn asked and a loaded Session still holds, is left for
-    /// whoever shows it: declining it would take the answer from them. Decided once, when the
-    /// questions are first seen.
+    /// whoever shows it: declining it would take the answer from them. Decided when the questions
+    /// are first seen, and again after a lost connection, which may have taken the answer with it.
     fn leave_or_decline(&mut self, item: ItemId, request: ValidatedQuestionRequest) {
         if self.follow.running_ours() {
             let session_id = self.session();

@@ -174,7 +174,6 @@ impl Waiting {
         tap(&mut self.prompt, code)
     }
 }
-
 fn draw(prompt: &mut PermissionPrompt, width: u16, height: u16) -> Vec<String> {
     test_support::rows(width, height, |frame| {
         prompt.view(frame, frame.area());
@@ -997,3 +996,4 @@ fn a_tab_label_with_sound_marks_is_cut_between_kana_to_fit_its_cells() {
     let label = format!("□ {}…", "ｶﾞ ".repeat(11));
     assert!(shows(&screen, &label), "{screen:#?}");
 }
+mod external;

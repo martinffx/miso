@@ -20,7 +20,7 @@ fn host_start_root_initializes_auto_approval_and_writes_no_log_for_empty_session
     let provider = Arc::new(active_openai(
         OpenAiProvider::for_api_key(miso_provider_http::SecretValue::from("sk-test")).unwrap(),
     ));
-    let start_with = |auth: PathBuf, decision_model: Option<ModelId>| {
+    let start_with = |auth: PathBuf, decision_model: Option<ModelId>, mode: StartupSessionMode| {
         let mut cfg_state = ConfigState::for_test(Default::default(), &config_path);
         cfg_state.saved = Arc::new(SavedDefaults {
             auto_approval: true,
@@ -52,7 +52,7 @@ fn host_start_root_initializes_auto_approval_and_writes_no_log_for_empty_session
             &ToolLimits::default(),
             &miso_core::config::ProviderTable::built_in(),
             &launch,
-            StartupSessionMode::New,
+            mode,
         )
         .unwrap();
         host.start_root(startup, CallSettings::default(), provider.clone())
@@ -60,7 +60,13 @@ fn host_start_root_initializes_auto_approval_and_writes_no_log_for_empty_session
     };
 
     let or_model = Some(model_id("openrouter/moonshotai/kimi-k2.5"));
-    let root = start_with(auth_path, or_model.clone());
+    // A thread with no turns that comes back after a restart must not gain Auto Approval.
+    let empty = StartupSessionMode::Empty(uuid::Uuid::new_v4());
+    let reopened = start_with(auth_path.clone(), or_model.clone(), empty);
+    assert!(!reopened.live_session.session().auto_approval());
+    drop(reopened);
+
+    let root = start_with(auth_path, or_model.clone(), StartupSessionMode::New);
     assert!(root.live_session.session().auto_approval());
     assert!(
         !root
@@ -72,12 +78,20 @@ fn host_start_root_initializes_auto_approval_and_writes_no_log_for_empty_session
     );
     drop(root);
 
-    let root_no_model = start_with(tmp.path().join("empty_auth.json"), None);
+    let root_no_model = start_with(
+        tmp.path().join("empty_auth.json"),
+        None,
+        StartupSessionMode::New,
+    );
     assert!(!root_no_model.live_session.session().auto_approval());
     drop(root_no_model);
 
     if std::env::var("OPENROUTER_API_KEY").is_err() {
-        let root_missing_creds = start_with(tmp.path().join("empty_auth.json"), or_model);
+        let root_missing_creds = start_with(
+            tmp.path().join("empty_auth.json"),
+            or_model,
+            StartupSessionMode::New,
+        );
         assert!(!root_missing_creds.live_session.session().auto_approval());
         let err = root_missing_creds
             .live_session

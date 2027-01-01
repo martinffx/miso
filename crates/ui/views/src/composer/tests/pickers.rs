@@ -28,14 +28,35 @@ fn typing_slash_from_empty_types_it_and_asks_for_the_command_picker() {
 }
 
 #[test]
-fn typing_slash_inside_text_remains_normal_input() {
-    let mut composer = Composer::detached();
-    composer.on(&key(Key::Char('a')));
+fn picker_triggers_inside_a_word_stay_in_the_draft_and_leave_pickers_closed() {
+    for (prefix, trigger, suffix) in [
+        ("a", '/', ""),
+        ("a", '@', ""),
+        ("name", '@', "example.com"),
+        ("a", '?', ""),
+    ] {
+        let mut composer = Composer::detached();
+        for ch in prefix.chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
 
-    assert_eq!(composer.on(&key(Key::Char('/'))), None);
-    assert_in_step(&composer);
-    assert_eq!(composer_lines(&composer).len(), 1);
-    assert_eq!(composer_text(&composer), "a/");
+        assert_eq!(composer.on(&key(Key::Char(trigger))), None);
+        assert_eq!(
+            composer.ui.borrow().select(picker_open),
+            None,
+            "{prefix}{trigger}"
+        );
+        assert_in_step(&composer);
+        assert_eq!(composer_lines(&composer).len(), 1);
+
+        for ch in suffix.chars() {
+            composer.on(&key(Key::Char(ch)));
+        }
+        assert_eq!(
+            composer_text(&composer),
+            format!("{prefix}{trigger}{suffix}")
+        );
+    }
 }
 
 #[test]
@@ -145,34 +166,6 @@ fn rejected_vertical_move_preserves_file_reference_trigger_position() {
 }
 
 #[test]
-fn typing_at_inside_token_remains_normal_input() {
-    let mut composer = Composer::detached();
-    composer.on(&key(Key::Char('a')));
-
-    assert_eq!(composer.on(&key(Key::Char('@'))), None);
-    assert_in_step(&composer);
-    assert_eq!(composer_lines(&composer).len(), 1);
-    assert_eq!(composer_text(&composer), "a@");
-}
-
-#[test]
-fn typing_email_address_does_not_open_file_picker() {
-    let mut composer = Composer::detached();
-    for ch in "name".chars() {
-        composer.on(&key(Key::Char(ch)));
-    }
-
-    assert_eq!(composer.on(&key(Key::Char('@'))), None);
-    assert_in_step(&composer);
-    assert_eq!(composer_lines(&composer).len(), 1);
-    for ch in "example.com".chars() {
-        composer.on(&key(Key::Char(ch)));
-    }
-
-    assert_eq!(composer_text(&composer), "name@example.com");
-}
-
-#[test]
 fn modified_enter_still_inserts_newline_instead_of_selecting_file() {
     let mut composer = composer_with_file_picker();
 
@@ -235,17 +228,6 @@ fn typing_question_mark_from_empty_opens_help() {
         Some(PickerKind::Help)
     );
     assert!(composer_text(&composer).is_empty());
-}
-
-#[test]
-fn typing_question_mark_in_ordinary_text_remains_normal_input() {
-    let mut composer = Composer::detached();
-    composer.on(&key(Key::Char('a')));
-
-    assert_eq!(composer.on(&key(Key::Char('?'))), None);
-    assert_in_step(&composer);
-    assert_eq!(composer_lines(&composer).len(), 1);
-    assert_eq!(composer_text(&composer), "a?");
 }
 
 #[test]

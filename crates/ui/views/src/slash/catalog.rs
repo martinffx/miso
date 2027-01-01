@@ -77,6 +77,7 @@ pub(crate) fn profile_models(
 /// status is not blocked is listed, and the current one unless it is, even when there are no
 /// statuses; `current` always has a row.
 pub(crate) fn model_picker_items(
+    capabilities: Option<&miso_core::types::RuntimeCapabilities>,
     statuses: &[ProviderStatus],
     providers: &ProviderTable,
     model_names: &ModelNames,
@@ -99,6 +100,19 @@ pub(crate) fn model_picker_items(
         .flat_map(|provider| profile_models(provider, providers, model_names))
         .map(|model| (model.to_string(), model))
         .collect();
+    if let Some(caps) = capabilities {
+        for name in &caps.models {
+            if name.chars().any(char::is_control) {
+                continue;
+            }
+            let Ok(model) = format!("{own}/{name}").parse::<ModelId>() else {
+                continue;
+            };
+            if model.model() == name {
+                listed.insert(model.to_string(), model);
+            }
+        }
+    }
     listed.remove(&current.to_string());
 
     let mut rows = vec![(current.to_string(), "Current session model")];
@@ -112,7 +126,8 @@ pub(crate) fn model_picker_items(
     rows.into_iter()
         .enumerate()
         .map(|(row, (name, description))| {
-            PickerItem::new(name.clone(), name, description).current(row == 0)
+            let label = miso_ui_components::text::escaped_line(&name);
+            PickerItem::new(name, label, description).current(row == 0)
         })
         .collect()
 }

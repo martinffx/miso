@@ -5,7 +5,8 @@ use super::project_servers::ProjectServerDecisions;
 use super::{
     AgentsConfig, Config, ConfigError, DirectoryTrust, LoadedConfig, ModelId, ModelNames,
     ProjectServerDecision, Projects, ProviderId, ProviderKind, ProviderTable, SandboxMode,
-    ToolLimits, TrustKey, default_log_level, default_mode, effective_log_filter, resolve_model,
+    SelfUpdateSetting, ToolLimits, TrustKey, default_log_level, default_mode, effective_log_filter,
+    resolve_model,
 };
 use crate::identity::Same;
 use crate::mcp_permissions::ServerName;
@@ -36,6 +37,7 @@ pub enum SettingKey {
     Cursor,
     CursorBlink,
     FlushOnExit,
+    SelfUpdate,
     SandboxMode,
     ProjectTrust,
     McpServers,
@@ -119,6 +121,7 @@ impl std::fmt::Display for SettingKey {
             Self::Cursor => "cursor",
             Self::CursorBlink => "cursor_blink",
             Self::FlushOnExit => "flush_on_exit",
+            Self::SelfUpdate => "update",
             Self::SandboxMode => "sandbox.mode",
             Self::ProjectTrust => "projects",
             Self::McpServers => "mcp.servers",
@@ -166,6 +169,7 @@ pub enum Setting {
     Cursor(CursorShape),
     CursorBlink(bool),
     FlushOnExit(bool),
+    SelfUpdate(SelfUpdateSetting),
     SandboxMode(SandboxMode),
     /// `[projects."<root>"] trust`: the Directory Trust decision for one Workspace Root.
     ProjectTrust(TrustKey, DirectoryTrust),
@@ -195,6 +199,7 @@ impl Setting {
             Self::Cursor(_) => SettingKey::Cursor,
             Self::CursorBlink(_) => SettingKey::CursorBlink,
             Self::FlushOnExit(_) => SettingKey::FlushOnExit,
+            Self::SelfUpdate(_) => SettingKey::SelfUpdate,
             Self::SandboxMode(_) => SettingKey::SandboxMode,
             Self::ProjectTrust(..) | Self::ProjectServers(..) => SettingKey::ProjectTrust,
             Self::McpServerEnabled(..) => SettingKey::McpServers,
@@ -228,6 +233,9 @@ pub struct SavedDefaults {
     /// Whether quitting prints the transcript. Missing in an older Daemon's state.
     #[serde(default)]
     pub flush_on_exit: bool,
+    /// Missing in an older Daemon's state.
+    #[serde(default)]
+    pub update: SelfUpdateSetting,
     pub sandbox_mode: SandboxMode,
     /// The Directory Trust decisions; absent in an older Daemon's state.
     #[serde(default)]
@@ -361,6 +369,10 @@ impl SavedDefaults {
                     .unwrap_or_else(default_cursor_blink),
             },
             flush_on_exit,
+            update: table
+                .get("update")
+                .and_then(|value| super::self_update::read(value.clone()).ok())
+                .unwrap_or_default(),
             sandbox_mode,
             projects: super::trust::projects_from_file(table),
             project_servers: super::project_servers::decisions_from_file(table),
@@ -480,6 +492,7 @@ impl ConfigState {
             verbosity: Verbosity::default(),
             cursor: CursorStyle::default(),
             flush_on_exit: false,
+            update: SelfUpdateSetting::default(),
             sandbox_mode: SandboxMode::default(),
             projects: Projects::new(),
             project_servers: ProjectServerDecisions::new(),
@@ -676,6 +689,7 @@ mod wire_tests {
             Setting::Verbosity(Verbosity::Verbose),
             Setting::Cursor(CursorShape::Bar),
             Setting::CursorBlink(false),
+            Setting::SelfUpdate(SelfUpdateSetting::Off),
             Setting::SandboxMode(SandboxMode::Off),
             Setting::ProjectTrust(
                 TrustKey::new(Path::new("/work/app")).unwrap(),

@@ -180,7 +180,9 @@ async fn reasoning_done_records_the_session_models_provider() {
             miso_core::types::Item::Reasoning(reasoning) => {
                 reasoning.provider_profile().map(|p| p.as_str().to_string())
             }
-            miso_core::types::Item::Response(_) | miso_core::types::Item::Tool(_) => None,
+            miso_core::types::Item::External(_)
+            | miso_core::types::Item::Response(_)
+            | miso_core::types::Item::Tool(_) => None,
         });
     assert_eq!(reasoning_provider, Some("openrouter".to_string()));
 }

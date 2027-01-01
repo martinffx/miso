@@ -369,7 +369,7 @@ async fn attaching_again_gets_a_snapshot_with_the_live_state_missed_meanwhile() 
 }
 
 /// Saves, for the idle root of `probe`, a Subagent on an open Assignment that no loop works on.
-fn seed_open_child(probe: &Attached, model: ModelId) -> Uuid {
+pub(super) fn seed_open_child(probe: &Attached, model: ModelId) -> Uuid {
     let root = probe.session_id();
     let settings = CallSettings {
         model,

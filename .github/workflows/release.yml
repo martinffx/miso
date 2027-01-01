@@ -69,8 +69,21 @@ jobs:
           # Workspace members have no `source` line; claude-agent has its own version.
           perl -00 -pi -e 's/^version = "[^"]*"/version = "$ENV{VERSION}"/m if /^name = "miso(-[^"]*)?"$/m && !/^source = /m' Cargo.lock
 
+      # MISO_RELEASE_TARGET marks a release build, the only kind that updates itself.
       - name: Build
+        env:
+          MISO_RELEASE_TARGET: ${{ matrix.target }}
         run: cargo build --release --locked --target "$TARGET"
+
+      # A source build says `(source)`. Every runner can run what it built: x86_64-apple-darwin
+      # runs under Rosetta, and this step fails, rather than being skipped, if it cannot.
+      - name: Check the binary is this release
+        run: |
+          got=$("target/$TARGET/release/miso" --version)
+          if [ "$got" != "miso $VERSION" ]; then
+            echo "::error::the built binary reports '$got', not 'miso $VERSION'"
+            exit 1
+          fi
 
       - name: Package
         run: |

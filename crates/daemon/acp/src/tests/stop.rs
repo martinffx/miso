@@ -16,6 +16,13 @@ use miso_core::types::event::Rejection;
 use miso_core::types::{InterruptCause, ItemId, LiveChange, Session, TurnId, UserMessage};
 
 impl Open {
+    fn restore_unsent(&mut self, cancel: RequestId) {
+        let updates = self.script.commit(Some(cancel), |draft| {
+            draft.apply_certain_decider(Session::restore_unsent_user_turns);
+        });
+        self.conn.feed(updates);
+    }
+
     /// Waits until the editor has been sent the agent's `text`, so that the thread has folded
     /// everything the Daemon wrote before it.
     async fn heard(&mut self, text: &str) {
@@ -119,7 +126,7 @@ async fn stop_before_the_first_token_answers_cancelled() {
     let (cancel, named) = open.conn.next_cancel();
     assert_eq!(named, open.latest_turn(), "the latest turn it knows");
     open.accept_cancel(cancel);
-    open.revert(Some(cancel));
+    open.restore_unsent(cancel);
 
     assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
 }
@@ -156,7 +163,7 @@ async fn a_stop_sent_with_the_prompt_is_not_lost() {
     open.type_in(Some(request), "hi");
     open.submit();
     open.accept_cancel(cancel);
-    open.revert(Some(cancel));
+    open.restore_unsent(cancel);
     assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
 }
 
@@ -315,6 +322,7 @@ async fn a_stop_with_nothing_running_does_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_for_a_thread_that_has_ended_does_nothing() {
     let mut open = Open::new().await;
+    open._daemon.older();
     open.conn.hang_up();
     let thread = open.threads.get(&open.id).unwrap();
     eventually("the thread to end", || thread.failure().is_some()).await;
@@ -337,7 +345,7 @@ async fn a_stream_that_ends_empty_fails_the_prompt() {
     open.type_in(Some(request), "hi");
     open.submit();
 
-    open.revert(None);
+    open.revert();
 
     failed_with(prompted.answer().await, "failed before it started");
 }
@@ -349,7 +357,7 @@ async fn a_stopped_prompt_gives_up_waiting_for_a_reason_while_other_feeds_keep_t
     open.accept(request);
     open.type_in(Some(request), "hi");
     open.submit();
-    open.revert(None);
+    open.revert();
 
     // Updates of a feed this thread does not follow come every 50 ms and change nothing.
     let mut ticks = 0;

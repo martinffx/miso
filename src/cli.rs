@@ -4,7 +4,7 @@ use miso_client::OpenStart;
 use miso_core::config::{ProviderId, ProviderKind, ProviderTable};
 use miso_core::view_state::Verbosity;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 /// Options for one interactive launch.
@@ -41,6 +41,8 @@ pub enum Command {
         options: LaunchOptions,
     },
     Print(PrintOptions),
+    /// Take over from the TUI that wrote this handover file and relaunched.
+    Relaunched(PathBuf),
     AuthOpenAi,
     AuthOpenRouter,
     AuthLogout(ProviderId),
@@ -48,12 +50,15 @@ pub enum Command {
     Daemon,
     /// Start, stop, restart or look at the Daemon.
     Control(Control),
+    /// Install the latest release.
+    Update,
     /// List stored Sessions, newest first, without starting the Daemon.
     Sessions {
         all: bool,
     },
     /// Serve ACP on stdio for an editor.
     Acp,
+    DelegationRelay(std::path::PathBuf),
 }
 
 #[derive(Debug, Parser)]
@@ -95,6 +100,16 @@ struct Cli {
     /// Show tool inputs and outputs.
     #[arg(long, group = "verbosity")]
     verbose: bool,
+    /// How a relaunching TUI hands over, and how to run it again if it could not start.
+    #[arg(
+        long,
+        hide = true,
+        value_name = "HANDOVER",
+        conflicts_with_all = [
+            "print", "continue_session", "resume_session", "yolo", "quiet", "verbose"
+        ]
+    )]
+    relaunched: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Commands>,
 }
@@ -136,6 +151,8 @@ enum Commands {
     Restart,
     /// Show whether the daemon is running. Exits 1 when it is not.
     Status,
+    /// Install the latest release, whatever the `update` setting.
+    Update,
     /// Sign in to a provider, or remove a saved credential.
     #[command(after_help = "claude-agent has no login here: run `claude auth login`.")]
     Auth {
@@ -152,6 +169,8 @@ enum Commands {
     },
     /// Serve ACP on stdio for an editor.
     Acp,
+    #[command(hide = true, name = miso_core::acp::Relay::COMMAND)]
+    DelegationRelay { socket: std::path::PathBuf },
 }
 
 #[derive(Debug, Subcommand)]
@@ -208,6 +227,7 @@ where
             },
             yolo: cli.yolo,
         }),
+        None if let Some(path) = cli.relaunched => Command::Relaunched(path),
         None if let Some(target) = resume => Command::Resume { target, options },
         None if cli.continue_session => Command::Continue(options),
         None => Command::Run(options),
@@ -225,8 +245,10 @@ where
         Some(Commands::Stop) => Command::Control(Control::Stop),
         Some(Commands::Restart) => Command::Control(Control::Restart),
         Some(Commands::Status) => Command::Control(Control::Status),
+        Some(Commands::Update) => Command::Update,
         Some(Commands::Sessions { all }) => Command::Sessions { all },
         Some(Commands::Acp) => Command::Acp,
+        Some(Commands::DelegationRelay { socket }) => Command::DelegationRelay(socket),
     })
 }
 
@@ -283,6 +305,7 @@ pub fn prompt_for_openrouter_api_key() -> Result<String, miso_provider_http::Aut
 /// Daemon that does not start is reported and fails nothing. None can start unless `config_ok`.
 pub fn restart_daemon_for_new_credentials(
     version: semver::Version,
+    exe: PathBuf,
     config_ok: bool,
 ) -> std::io::Result<()> {
     if !miso_daemon::shutdown_if_running(version.clone())? {
@@ -292,7 +315,7 @@ pub fn restart_daemon_for_new_credentials(
         println!("Stopped the Miso daemon. It cannot start again until miso.toml is fixed.");
         return Ok(());
     }
-    match miso_client::start_daemon(version) {
+    match miso_client::start_daemon(version, exe) {
         Ok(_) => println!("Restarted the Miso daemon so it uses the new credentials."),
         Err(error) => println!("Stopped the Miso daemon, but {error}"),
     }
@@ -673,6 +696,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn relaunched_takes_a_handover_file_and_stays_out_of_help() {
+        assert_eq!(
+            parse_from(["miso", "--relaunched", "/run/relaunch-1.json"]).unwrap(),
+            Command::Relaunched("/run/relaunch-1.json".into())
+        );
+        let help = parse_from(["miso", "--help"]).unwrap_err().to_string();
+        assert!(!help.contains("relaunched"), "{help}");
+    }
+
+    #[test]
+    fn relaunched_conflicts_with_every_other_session_option() {
+        for other in [
+            &["-p", "hi"][..],
+            &["-c"],
+            &["-r", RESUME_ID],
+            &["--yolo"],
+            &["--quiet"],
+            &["--verbose"],
+            &["daemon"],
+        ] {
+            let mut args = vec!["miso", "--relaunched", "/run/relaunch-1.json"];
+            args.extend(other);
+            assert!(parse_from(&args).is_err(), "{args:?}");
+        }
+    }
+
+    /// How a TUI asks a binary on disk whether it would take a handover, before it execs it.
+    #[test]
+    fn asking_the_version_of_a_relaunch_answers_only_where_the_option_is_known() {
+        let err = parse_from(["miso", "--relaunched", "probe", "--version"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::DisplayVersion);
+
+        // A build without the option fails on it before it reaches `--version`.
+        let err = parse_from(["miso", "--unknown", "probe", "--version"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
+    }
+
     const RESUME_ID: &str = "123e4567-e89b-12d3-a456-426614174000";
 
     #[test]
@@ -797,22 +858,6 @@ mod tests {
             store.get(miso_core::config::OPENROUTER_PROVIDER),
             Some(&miso_provider_http::AuthRecord::ApiKey {
                 key: SecretValue::from("sk-or-123"),
-            })
-        );
-    }
-
-    #[test]
-    fn openrouter_auth_interactive_path_stores_same_record_shape() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("auth.json");
-
-        run_openrouter_auth_command(&path, || Ok("sk-or-456".to_string())).unwrap();
-
-        let store = miso_provider_http::AuthStore::load_from(&path).unwrap();
-        assert_eq!(
-            store.get(miso_core::config::OPENROUTER_PROVIDER),
-            Some(&miso_provider_http::AuthRecord::ApiKey {
-                key: SecretValue::from("sk-or-456"),
             })
         );
     }

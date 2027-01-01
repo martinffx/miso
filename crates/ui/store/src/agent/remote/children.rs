@@ -111,6 +111,8 @@ impl Remote {
                 self.settle_child(*session_id, outcome, ended, report);
             }
             LiveChange::Mode(_)
+            | LiveChange::ExternalPermissions(_)
+            | LiveChange::RuntimeCapabilities(_)
             | LiveChange::Config(_)
             | LiveChange::Error(_)
             | LiveChange::PreparationFailed { .. }

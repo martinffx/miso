@@ -3,13 +3,13 @@
 //! on an approval given before the restart. A root also starts its Subagents whose Assignment is
 //! still open.
 
-use super::root_subagents::launch_context;
 use super::tool_call_assembly::ToolCallAssembly;
 use super::{LoopRole, LoopState, send_error};
+use crate::subagents::LaunchContext;
 use miso_core::prompt::PromptModeRegistry;
 use miso_core::protocol::AgentError;
 use miso_core::tool::ToolResult;
-use miso_core::types::{Item, ResultDeliveryState, Session, ToolItem, ToolItemStatus, Turn};
+use miso_core::types::{Item, Session, ToolItem, ToolItemStatus};
 use miso_session::LiveSession;
 use std::sync::Arc;
 
@@ -41,7 +41,11 @@ pub(super) fn opening_mode(
 
 /// Runs once, when a root's loop starts: each Subagent whose Assignment is still open is started
 /// on it again, in its own logged Mode. One whose Mode is gone settles Interrupted.
-pub(super) fn continue_subagents<P>(role: &mut LoopRole, live: &LiveSession, state: &LoopState<P>) {
+pub(super) fn continue_subagents(
+    role: &mut LoopRole,
+    live: &LiveSession,
+    context_for: impl Fn(&str) -> Option<LaunchContext>,
+) {
     let Some(children) = role.root_subagents_mut() else {
         return;
     };
@@ -53,17 +57,7 @@ pub(super) fn continue_subagents<P>(role: &mut LoopRole, live: &LiveSession, sta
         .map(|(_, child)| child)
         .filter(|child| child.delegation().is_some_and(|run| !run.is_settled()));
     for child in open {
-        let context = child
-            .logged_mode()
-            .and_then(|mode| state.choice.mode_named(mode))
-            .map(|mode| {
-                launch_context(
-                    state.choice.settings(),
-                    mode,
-                    &state.env,
-                    state.mcp.registry(),
-                )
-            });
+        let context = child.logged_mode().and_then(&context_for);
         children.continue_assignment(child.clone(), context);
     }
 }
@@ -79,7 +73,7 @@ pub(super) fn continue_cut_off_turn<P>(
     }
     // A result still waiting arrived during this turn. Its wake signal was only in memory.
     if let Some(children) = role.root_subagents_mut()
-        && has_waking_result(live.session())
+        && live.session().has_waking_result()
     {
         children.raise_wake();
     }
@@ -154,18 +148,6 @@ pub(super) fn turn_calls(session: &Session) -> impl Iterator<Item = &ToolItem> {
         .flat_map(|turn| turn.items().iter())
         .filter_map(|item| match &**item {
             Item::Tool(tool) if tool.provider_item_id().is_some() => Some(tool),
-            Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+            Item::External(_) | Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
         })
-}
-
-/// Whether a Delegated Result that starts a call by itself is waiting for one.
-fn has_waking_result(session: &Session) -> bool {
-    session.turns().iter().any(|turn| match &**turn {
-        Turn::DelegatedResult(result) => {
-            let attribution = result.attribution();
-            attribution.delivery == ResultDeliveryState::Pending
-                && attribution.outcome.delivers_without_prompt()
-        }
-        Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => false,
-    })
 }

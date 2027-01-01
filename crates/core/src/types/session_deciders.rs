@@ -264,6 +264,14 @@ impl Session {
         )
     }
 
+    /// The external conversation gave no receipt for the active prompt.
+    pub fn interrupt_child_results(&self) -> Decided<bool> {
+        self.change_child_delivery(
+            ResultDeliveryState::Submitting,
+            ResultDeliveryState::Interrupted,
+        )
+    }
+
     /// Returns every Submitting delegated result to Pending.
     pub fn revert_child_results(&self) -> Decided<bool> {
         self.change_child_delivery(

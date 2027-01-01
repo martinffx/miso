@@ -230,7 +230,8 @@ impl Session {
             // Without a Mode it could be offered tools it was not to have.
             Some(self.interrupted_outcome())
         } else if self.has_assignment_work() {
-            None
+            // Reopening an external conversation gives no receipt for the last Assignment.
+            (!self.runtime().is_native()).then(|| self.interrupted_outcome())
         } else {
             Some(match self.assignment_answer() {
                 Some(response) => RunOutcome::Completed { response },
@@ -298,6 +299,17 @@ impl Session {
     pub fn recover_cut_off_work(&self) -> Decided<()> {
         let mut events = self.recover_running_user_shell_calls().events;
         let mut sends = self.unanswered_sends();
+        if !self.runtime().is_native() {
+            // The CLI may have finished even if Miso never saw its first update.
+            // Keep the input and partial answer together and wait for fresh input.
+            if self.has_active_assistant_turn()
+                || !sends.is_empty()
+                || self.is_unanswered_first_assignment()
+            {
+                events.extend(self.end_unanswered(&sends, self.continuation));
+            }
+            return Decided::new((), events);
+        }
         let Continuation::Allowed { cut_offs } = self.continuation else {
             events.extend(self.finished_stop(&sends));
             return Decided::new((), events);
@@ -354,6 +366,30 @@ impl Session {
         events
     }
 
+    /// Whether a Delegated Result that starts a call by itself is waiting for one.
+    pub fn has_waking_result(&self) -> bool {
+        self.turns().iter().any(|turn| match &**turn {
+            Turn::DelegatedResult(result) => {
+                let attribution = result.attribution();
+                attribution.delivery == ResultDeliveryState::Pending
+                    && attribution.outcome.delivers_without_prompt()
+            }
+            Turn::User(_) | Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {
+                false
+            }
+        })
+    }
+
+    /// A clean external Main can submit a durable result whose wake was lost.
+    pub fn wakes_for_external_result(&self) -> bool {
+        self.delegation().is_none()
+            && !self.runtime().is_native()
+            && !self.has_active_assistant_turn()
+            && !self.continuation().holds()
+            && !self.last_turn_interrupted()
+            && self.has_waking_result()
+    }
+
     /// Whether a root, or a Subagent in `children`, has work that nothing but loading it would
     /// continue. A parked Session waits for the user, and a held one for a message; a held
     /// root's Subagents go on unless it was stopped.
@@ -372,26 +408,27 @@ impl Session {
         // An open turn takes a result itself, a held root keeps it for the next message, and
         // without a logged Mode there is none to answer in.
         let answers = !held && !open && self.logged_mode().is_some();
-        own || children.into_iter().any(|child| {
-            let Some(run) = child.delegation() else {
-                return false;
-            };
-            if let Some(outcome) = run.outcome() {
-                return answers
-                    && outcome.delivers_without_prompt()
-                    && self.import_child_result(child).value;
-            }
-            match child.recovered_outcome(self) {
-                None => !child.is_parked(),
-                Some(outcome) => {
-                    answers
+        own || self.wakes_for_external_result()
+            || children.into_iter().any(|child| {
+                let Some(run) = child.delegation() else {
+                    return false;
+                };
+                if let Some(outcome) = run.outcome() {
+                    return answers
                         && outcome.delivers_without_prompt()
-                        && self
-                            .imported_outcome(child.id, run.assignment_number())
-                            .is_none()
+                        && self.import_child_result(child).value;
                 }
-            }
-        })
+                match child.recovered_outcome(self) {
+                    None => !child.is_parked(),
+                    Some(outcome) => {
+                        answers
+                            && outcome.delivers_without_prompt()
+                            && self
+                                .imported_outcome(child.id, run.assignment_number())
+                                .is_none()
+                    }
+                }
+            })
     }
 
     /// Whether opening this root would set work going: a cut-off or parked turn, its own or a
@@ -416,6 +453,9 @@ impl Session {
 
     /// Whether every open call of the turn waits for the user.
     pub fn is_parked(&self) -> bool {
+        if !self.live().external_permissions().is_empty() {
+            return true;
+        }
         let Some(turn) = self.awaiting_assistant_turn() else {
             return false;
         };
@@ -424,7 +464,7 @@ impl Session {
             .iter()
             .filter_map(|item| match &**item {
                 Item::Tool(tool) if tool.lifecycle.is_open() => Some(tool),
-                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                Item::External(_) | Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             })
             .peekable();
         open.peek().is_some()
@@ -563,7 +603,7 @@ impl Session {
                     continue;
                 }
                 Item::Tool(tool) if tool.lifecycle.is_open() && !tool.lifecycle.is_asked() => tool,
-                Item::Tool(_) | Item::Response(_) => continue,
+                Item::External(_) | Item::Tool(_) | Item::Response(_) => continue,
             };
             let running = tool.status() == ToolItemStatus::Running;
             if running && !tool.kind().reruns() {
@@ -617,7 +657,12 @@ impl Session {
                     events.push(user_header(self, user.with_status(UserTurnStatus::Done)));
                 }
                 Turn::DelegatedResult(result) => {
-                    events.push(self.delivery_set(result, ResultDeliveryState::Accepted));
+                    let state = if self.runtime().is_native() {
+                        ResultDeliveryState::Accepted
+                    } else {
+                        ResultDeliveryState::Interrupted
+                    };
+                    events.push(self.delivery_set(result, state));
                 }
                 Turn::Assistant(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => {}
             }

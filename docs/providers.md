@@ -2,7 +2,51 @@
 
 Miso reaches any provider that speaks the OpenAI Responses or OpenAI Chat Completions API by adding a `[providers.<name>]` table to `miso.toml`. The keys and rules are in [Providers and models](usage.md#providers-and-models). Replace `<model>` with a model the provider serves, and set the environment variable named by `credential` to your token.
 
-Sources are at the end.
+Sources for the HTTP examples are at the end.
+
+## External agents over ACP
+
+Install the agent or adapter you have permission to use and sign in through
+its CLI. Check the command and arguments for your version. Miso starts the
+program in the workspace and speaks ACP v1 over standard input and output.
+The CLI runs its own tools with its own permissions. Use a bare executable name
+from a trusted PATH or an absolute path for \`command\`. Relative paths could run
+a program supplied by the workspace.
+
+Add the profiles you want to [`miso.toml`](usage.md#misotoml). Set `model` above
+the first table to make one the default, or use `/model` to choose it later.
+
+```toml
+model = "codex/default"
+
+[providers.codex]
+type = "acp"
+command = "codex-acp"
+
+[providers.antigravity]
+type = "acp"
+command = "agy"
+args = ["acp"]
+
+[providers.cursor]
+type = "acp"
+command = "cursor-agent"
+args = ["acp"]
+```
+
+### Compatibility
+
+All three examples passed Miso's configuration tests. **Live compatibility
+is unverified** for Codex (`codex-acp`), Antigravity (`agy acp`) and Cursor
+(`cursor-agent acp`). No vendor CLI version was tested as Main or a Subagent.
+Model selection, streaming, approvals, cancellation, recovery and delegation
+depend on the installed agent.
+
+Scripted ACP v1 agents exercised model selection, streaming, permission
+choices, cancellation and reopening a conversation. A scripted Main used
+Miso's MCP server to delegate to both native and ACP Subagents.
+See [Running an external agent](usage.md#running-an-external-agent) for what
+to expect when a feature is unavailable.
 
 ## Cloudflare AI Gateway
 
