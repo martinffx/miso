@@ -26,10 +26,10 @@ const NEWER: Build = Build {
     version: "99.0.0+newer",
     min_supported: MIN_SUPPORTED,
 };
-/// A release older than this build's minimum.
+/// The v0.1.0 release, which is older than this build's minimum.
 const TOO_OLD: Build = Build {
-    version: "0.0.9+old",
-    min_supported: "0.0.1",
+    version: "0.1.0+old",
+    min_supported: "0.1.0",
 };
 /// A release whose minimum is above this build.
 const TOO_NEW: Build = Build {
@@ -140,6 +140,21 @@ fn this_build_below_the_daemons_minimum_is_too_old() {
         error.to_string(),
         "this miso is too old for the running daemon; update miso"
     );
+}
+
+#[test]
+fn a_v0_1_0_miso_is_too_old_for_a_daemon_of_this_release() {
+    let (_dir, target) = daemon_of(THIS_RELEASE);
+    let target = Target {
+        version: TOO_OLD.version.parse().unwrap(),
+        ..target
+    };
+
+    let error = Client::connect_greeted(&target)
+        .err()
+        .expect("v0.1.0 cannot read this release");
+
+    assert!(matches!(error, ConnectError::ClientTooOld), "{error}");
 }
 
 #[test]

@@ -40,8 +40,8 @@ leave a new Session running with the original draft still active.
 
 Older logs resume without an active draft. Older readers cannot replay new
 active-plan events or decode a pending review. Keep a compatible binary for
-these Sessions when downgrading. The first release with this change must raise
-`MIN_SUPPORTED` so Clients and Daemons agree on the new Session data and actions.
+these Sessions when downgrading. v0.1.0, the first release, has this change, so
+`MIN_SUPPORTED` is not raised for it.
 
 ## Amendment 2026-12-30: targeted edits, a fullscreen review and notes
 
@@ -75,8 +75,8 @@ rules, a block for Subagents, and approval made to wait for earlier edits.
 
 **Consequences.**
 
-- The new decisions break the Client protocol, so the release must raise
-  `MIN_SUPPORTED`.
+- The new decisions break the Client protocol, so `MIN_SUPPORTED` is 0.2.0
+  (ADR-0006).
 - Stored `start` and `update` calls stay in history and read as `WritePlan` and
   `UpdatePlan`.
 

@@ -507,7 +507,7 @@ fn daemon_of(version: &'static str, min_supported: &'static str) -> FakeDaemon {
 
 #[test]
 fn a_daemon_of_another_supported_version_is_served_and_the_store_shows_the_notice() {
-    let daemon = daemon_of("0.2.0+newer", "0.1.0");
+    let daemon = daemon_of("99.0.0+newer", "0.1.0");
 
     let app = connect(&daemon, StartupSessionMode::New).unwrap();
 
@@ -515,7 +515,7 @@ fn a_daemon_of_another_supported_version_is_served_and_the_store_shows_the_notic
         app.store
             .select(|session| session.live().error().map(ToString::to_string)),
         Some(Some(
-            "the daemon is from another miso (0.2.0+newer); /restart to update".into()
+            "the daemon is from another miso (99.0.0+newer); /restart to update".into()
         ))
     );
 }
@@ -852,7 +852,7 @@ fn a_daemon_that_refuses_set_yolo_shows_that_yolo_is_off() {
 
 #[test]
 fn a_daemon_from_another_build_adds_that_yolo_may_be_off() {
-    let daemon = daemon_of("0.2.0+newer", "0.1.0");
+    let daemon = daemon_of("99.0.0+newer", "0.1.0");
 
     let app = connect_yolo(
         &daemon,
@@ -866,7 +866,7 @@ fn a_daemon_from_another_build_adds_that_yolo_may_be_off() {
     assert_eq!(
         shown_error(&app).as_deref(),
         Some(
-            "the daemon is from another miso (0.2.0+newer); /restart to update; \
+            "the daemon is from another miso (99.0.0+newer); /restart to update; \
              yolo may be off until then"
         )
     );
