@@ -17,6 +17,8 @@ use uuid::Uuid;
 /// never logged. Children join as their writer converts.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum LiveChange {
+    /// Only while the original ACP prompt can still take an answer.
+    ExternalPermissions(Arc<Vec<super::ExternalPermission>>),
     /// Negotiated on connection, cleared on disconnect.
     RuntimeCapabilities(Option<Arc<super::RuntimeCapabilities>>),
     /// The loop's active mode id.
@@ -138,6 +140,7 @@ pub enum McpStatus {
 impl LiveState {
     pub(crate) fn apply(&mut self, change: &LiveChange) {
         match change {
+            LiveChange::ExternalPermissions(pending) => self.external_permissions = pending.clone(),
             LiveChange::RuntimeCapabilities(caps) => {
                 if self.runtime_capabilities != *caps {
                     self.runtime_capabilities = caps.clone();
@@ -164,6 +167,7 @@ impl LiveState {
 /// Live-only state carried by a Session in a `#[serde(skip)]` field.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LiveState {
+    external_permissions: Arc<Vec<super::ExternalPermission>>,
     runtime_capabilities: Option<Arc<super::RuntimeCapabilities>>,
     /// A copy of the loop's active mode id, set by the loop. Empty until the loop first publishes.
     mode: Arc<str>,
@@ -196,6 +200,7 @@ pub struct LiveState {
 impl Same for LiveState {
     fn same(&self, other: &Self) -> bool {
         let LiveState {
+            external_permissions,
             runtime_capabilities,
             mode,
             error,
@@ -210,6 +215,7 @@ impl Same for LiveState {
             project_servers,
         } = self;
         let LiveState {
+            external_permissions: other_external_permissions,
             runtime_capabilities: other_runtime_capabilities,
             mode: other_mode,
             error: other_error,
@@ -224,6 +230,7 @@ impl Same for LiveState {
             project_servers: other_project_servers,
         } = other;
         mode.same(other_mode)
+            && external_permissions.same(other_external_permissions)
             && runtime_capabilities.same(other_runtime_capabilities)
             && error.same(other_error)
             && match (preparation, other_preparation) {
@@ -247,6 +254,10 @@ impl Same for LiveState {
 }
 
 impl LiveState {
+    pub fn external_permissions(&self) -> &Arc<Vec<super::ExternalPermission>> {
+        &self.external_permissions
+    }
+
     pub fn runtime_capabilities(&self) -> Option<&Arc<super::RuntimeCapabilities>> {
         self.runtime_capabilities.as_ref()
     }

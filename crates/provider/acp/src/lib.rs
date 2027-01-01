@@ -1,5 +1,6 @@
 //! A client for external ACP agents.
 
+mod permission;
 mod process;
 mod updates;
 
@@ -11,7 +12,7 @@ use agent_client_protocol::v1::schema::{
     StopReason,
 };
 use agent_client_protocol::{Agent, ErrorCode};
-use miso_core::acp::Conversation;
+use miso_core::acp::{Conversation, PromptEnd};
 use miso_core::config::AcpProfile;
 use miso_core::project::ClientEnv;
 use miso_core::types::{AcpSessionId, RuntimeCapabilities};
@@ -66,10 +67,10 @@ impl miso_core::acp::AcpClient for AcpClient {
     }
 
     fn prompt(
-        &mut self,
+        &self,
         text: String,
         updates: tokio::sync::mpsc::Sender<miso_core::acp::Update>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<PromptEnd, String>> + Send + '_>> {
         Box::pin(async move {
             let request = PromptRequest::new(
                 self.conversation.session_id.as_str().to_owned(),
@@ -97,10 +98,29 @@ impl miso_core::acp::AcpClient for AcpClient {
                 .map_err(|_| "ACP agent disconnected")?
                 .map_err(prompt_error)?;
             match response.stop_reason {
-                StopReason::EndTurn => Ok(()),
-                StopReason::Cancelled => Err("ACP agent cancelled the prompt".into()),
+                StopReason::EndTurn => Ok(PromptEnd::Finished),
+                StopReason::Cancelled => Ok(PromptEnd::Cancelled),
                 _ => Err("ACP agent stopped before completing the prompt".into()),
             }
+        })
+    }
+
+    fn answer(
+        &self,
+        id: miso_core::types::ItemId,
+        option: Option<String>,
+    ) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+        Box::pin(self.process.updates.answer(id, option))
+    }
+
+    fn cancel(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        Box::pin(async move {
+            let _ = self.process.connection.send_notification(
+                agent_client_protocol::v1::schema::CancelNotification::new(
+                    self.conversation.session_id.as_str().to_owned(),
+                ),
+            );
+            self.process.updates.finish().await;
         })
     }
 

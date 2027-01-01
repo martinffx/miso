@@ -97,6 +97,44 @@ async fn reaps_an_agent_that_ignores_eof() {
 }
 
 #[tokio::test]
+async fn foreign_and_ambiguous_permissions_are_cancelled_before_the_user_can_choose() {
+    use miso_core::acp::{AcpClient as _, Update};
+    let agent = Agent::new();
+    let client = agent.start("permission", "default").await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let prompt = client.prompt("task".into(), tx);
+    let answer = async {
+        let Some(Update::Permission(request)) = rx.recv().await else {
+            panic!("expected a choice")
+        };
+        assert_eq!(request.title, "Try");
+        assert_eq!(request.options.len(), 1);
+        assert!(!client.answer(request.id, Some("forged".into())).await);
+        assert!(client.answer(request.id, Some("run".into())).await);
+        assert!(!client.answer(request.id, Some("run".into())).await);
+        assert_eq!(rx.recv().await, None);
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(prompt, answer)
+    })
+    .await
+    .unwrap();
+    result.unwrap();
+    client.close().await;
+    let sent = agent.requests();
+    for id in [70, 71] {
+        assert_eq!(
+            sent.iter().find(|line| line["id"] == id).unwrap()["result"]["outcome"]["outcome"],
+            "cancelled"
+        );
+    }
+    assert_eq!(
+        sent.iter().find(|line| line["id"] == 72).unwrap()["result"]["outcome"]["optionId"],
+        "run"
+    );
+}
+
+#[tokio::test]
 async fn identifies_a_missing_executable() {
     let agent = Agent::new();
     let error = AcpClient::start(
@@ -116,7 +154,7 @@ async fn only_the_prompted_conversation_streams_in_wire_order() {
     use miso_core::acp::{AcpClient as _, Update};
     use miso_core::types::{ActivityUpdate, ExternalStatus};
     let agent = Agent::new();
-    let mut client = agent.start("stream", "default").await.unwrap();
+    let client = agent.start("stream", "default").await.unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     client.prompt("task".into(), tx).await.unwrap();
     assert_eq!(rx.recv().await, Some(Update::Thought("thinking".into())));
@@ -147,7 +185,7 @@ async fn only_the_prompted_conversation_streams_in_wire_order() {
 async fn a_prompt_login_failure_names_the_cli_and_keeps_diagnostics_private() {
     use miso_core::acp::AcpClient as _;
     let agent = Agent::new();
-    let mut client = agent.start("prompt-login", "default").await.unwrap();
+    let client = agent.start("prompt-login", "default").await.unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
     let error = client.prompt("private task".into(), tx).await.unwrap_err();
     assert!(error.starts_with("sh: "), "{error}");
@@ -164,7 +202,7 @@ async fn a_helper_holding_stdout_open_cannot_delay_exit_or_hide_a_final_reply() 
     use miso_core::acp::AcpClient as _;
     for scenario in ["inherited-pipe", "final-reply"] {
         let agent = Agent::new();
-        let mut client = agent.start(scenario, "default").await.unwrap();
+        let client = agent.start(scenario, "default").await.unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             let result = client.prompt("task".into(), tx).await;
@@ -183,7 +221,7 @@ async fn a_failed_prompt_closes_its_stream() {
     use miso_core::acp::AcpClient as _;
     for scenario in ["die", "malformed-stop"] {
         let agent = Agent::new();
-        let mut client = agent.start(scenario, "default").await.unwrap();
+        let client = agent.start(scenario, "default").await.unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         tokio::time::timeout(
             std::time::Duration::from_secs(5),

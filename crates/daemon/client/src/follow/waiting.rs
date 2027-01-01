@@ -16,6 +16,21 @@ impl<'a> Waiting<'a> {
         Self { root, children }
     }
 
+    /// The CLI owns its policy even when Miso runs with Yolo or Auto Approval.
+    pub fn external_permissions(
+        &self,
+    ) -> impl Iterator<Item = (&'a Session, &'a miso_core::types::ExternalPermission)> {
+        std::iter::once(self.root)
+            .chain(self.children.iter().copied())
+            .flat_map(|session| {
+                session
+                    .live()
+                    .external_permissions()
+                    .iter()
+                    .map(move |request| (session, request))
+            })
+    }
+
     /// The calls that wait on the user, with the Session each is in; not those under Review, nor
     /// those the loop is about to put under it: with Auto Approval on, a call is committed waiting
     /// and `Manual`, and its review begins in the loop's next commit. Auto Approval is the root's:

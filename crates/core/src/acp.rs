@@ -11,22 +11,38 @@ pub struct Conversation {
     pub capabilities: RuntimeCapabilities,
 }
 
+/// An acknowledged cancellation leaves the conversation usable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptEnd {
+    Finished,
+    Cancelled,
+}
+
 /// Ordered, SDK-independent output of the current prompt.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Update {
+    Permission(crate::types::ExternalPermission),
     Text(String),
     Thought(String),
     Activity(crate::types::ActivityUpdate),
 }
 
 /// The Agent owns one client for the lifetime of an external Session.
-pub trait AcpClient: Send {
+pub trait AcpClient: Send + Sync {
     fn conversation(&self) -> &Conversation;
     /// Send only this turn's input on the bound conversation.
     fn prompt(
-        &mut self,
+        &self,
         text: String,
         updates: tokio::sync::mpsc::Sender<Update>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>>;
+    ) -> Pin<Box<dyn Future<Output = Result<PromptEnd, String>> + Send + '_>>;
+    /// Resolve only a still-live request on this conversation.
+    fn answer(
+        &self,
+        id: crate::types::ItemId,
+        option: Option<String>,
+    ) -> Pin<Box<dyn Future<Output = bool> + Send + '_>>;
+    /// Withdraw unanswered choices and ask the external agent to stop.
+    fn cancel(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>>;
     fn close(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 }

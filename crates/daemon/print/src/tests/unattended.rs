@@ -51,6 +51,45 @@ fn left_running(mut daemon: Daemon, running: Running) -> String {
 }
 
 #[test]
+fn an_unattended_client_withdraws_even_a_cli_offer_to_allow_always() {
+    use miso_core::types::{
+        ExternalChoice, ExternalOption, ExternalPermission, ItemId, LiveChange,
+    };
+    let (mut daemon, running) = begin();
+    daemon.take_up_prompt();
+    let request_id = ItemId::new_v4();
+    daemon.live(LiveChange::ExternalPermissions(std::sync::Arc::new(vec![
+        ExternalPermission {
+            id: request_id,
+            title: "Run tests".into(),
+            options: vec![ExternalOption {
+                id: "allow".into(),
+                name: "Allow".into(),
+                kind: ExternalChoice::AllowAlways,
+            }],
+        },
+    ])));
+    let (ticket, answer) = daemon.next_request();
+    assert_eq!(
+        answer,
+        Action::ExternalPermission {
+            request_id,
+            option_id: None
+        }
+    );
+    daemon.live(LiveChange::ExternalPermissions(Default::default()));
+    daemon.reply(
+        ticket,
+        miso_core::protocol::Reply::Accepted {
+            seqs: std::ops::RangeInclusive::new(1, 0),
+            outcome: None,
+        },
+    );
+    daemon.conclude("done");
+    finished(daemon, running);
+}
+
+#[test]
 fn a_call_on_the_root_is_denied_with_the_note_and_the_run_can_still_succeed() {
     let (mut daemon, running) = begin();
     daemon.take_up_prompt();

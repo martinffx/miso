@@ -139,6 +139,61 @@ async fn asked_about_one(open: &mut Open) -> Asked {
     asked
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_permissions_keep_their_opaque_choices_and_policy_owner() {
+    use miso_core::types::{ExternalChoice, ExternalOption, ExternalPermission, LiveChange};
+    let mut open = Open::new().await;
+    open.working();
+    let request_id = ItemId::new_v4();
+    open.commit(|draft| {
+        draft.emit(LiveChange::ExternalPermissions(std::sync::Arc::new(vec![
+            ExternalPermission {
+                id: request_id,
+                title: "Run tests".into(),
+                options: vec![
+                    ExternalOption {
+                        id: "cli-ok".into(),
+                        name: "Permit just now".into(),
+                        kind: ExternalChoice::AllowOnce,
+                    },
+                    ExternalOption {
+                        id: "cli-no".into(),
+                        name: "Never permit".into(),
+                        kind: ExternalChoice::RejectAlways,
+                    },
+                ],
+            },
+        ])))
+    });
+    let asked = asked_about_one(&mut open).await;
+    let options = &asked.request.options;
+    assert_eq!(options.len(), 2);
+    assert_eq!(options[0].name, "Permit just now");
+    assert_eq!(options[1].kind, PermissionOptionKind::RejectAlways);
+    let title = asked.request.tool_call.fields.title.as_deref().unwrap();
+    assert!(title.ends_with("Run tests"));
+    assert!(
+        title.starts_with(
+            &open
+                .script
+                .session()
+                .settings()
+                .model
+                .provider()
+                .to_string()
+        )
+    );
+    asked.select("cli-ok");
+    let (_, action) = open.conn.next_request();
+    assert_eq!(
+        action,
+        Action::ExternalPermission {
+            request_id,
+            option_id: Some("cli-ok".into())
+        }
+    );
+}
+
 // ---- Answers
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

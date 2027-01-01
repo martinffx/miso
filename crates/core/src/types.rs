@@ -56,7 +56,10 @@ pub use error::SessionValidationError;
 pub use note::normalize_note;
 pub use note::{ApprovalNote, NoteError};
 pub use piped_text::{PipedText, PipedTextError};
-pub use runtime::{AcpSessionId, RuntimeCapabilities, SessionRuntime};
+pub use runtime::{
+    AcpSessionId, ExternalChoice, ExternalOption, ExternalPermission, RuntimeCapabilities,
+    SessionRuntime,
+};
 
 pub use decider::apply_decider;
 #[cfg(any(test, feature = "test-support"))]
