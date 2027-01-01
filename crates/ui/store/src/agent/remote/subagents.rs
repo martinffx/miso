@@ -104,7 +104,7 @@ impl Remote {
         self.ask(id);
     }
 
-    fn ask(&mut self, subagent_id: Uuid) {
+    pub(super) fn ask(&mut self, subagent_id: Uuid) {
         let id = Uuid::new_v4();
         let call = ClientCall::Subagent(SubagentParams {
             session_id: self.root,
@@ -166,13 +166,6 @@ impl Remote {
             .filter(|entry| wanted(entry))
             .map(|entry| entry.listed.session_id)
             .collect()
-    }
-
-    /// Asks for each of `wanted`, which an attach listed.
-    pub(super) fn ask_all(&mut self, wanted: Vec<Uuid>) {
-        for id in wanted {
-            self.ask(id);
-        }
     }
 
     /// The answer to call `id`, if the store still asks under it: the Session becomes the

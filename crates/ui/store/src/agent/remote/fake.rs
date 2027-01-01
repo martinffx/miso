@@ -22,8 +22,6 @@ struct Wire {
     /// Each Subagent this fake Daemon holds, by id: a `subagent` call for one is answered at
     /// once, so a store that asks for the Subagents an attach listed never waits.
     subagents: std::collections::HashMap<Uuid, ChildSnapshot>,
-    /// The Subagents a `subagent` call named that this fake Daemon has none for.
-    unknown_subagents: Vec<Uuid>,
     /// Whether `subagent` calls are left unanswered.
     withholding: bool,
 }
@@ -84,11 +82,6 @@ impl FakeConnection {
     pub fn withholding_subagents(&self) {
         self.wire().withholding = true;
     }
-
-    /// The Subagents a `subagent` call named that this fake Daemon had none for, oldest first.
-    pub fn unknown_subagents(&self) -> Vec<Uuid> {
-        self.wire().unknown_subagents.clone()
-    }
 }
 
 impl DaemonConnection for FakeConnection {
@@ -106,15 +99,12 @@ impl DaemonConnection for FakeConnection {
                 Some(child) => {
                     ServerMessage::ok(message.id, ServerResult::Subagent(Box::new(child)))
                 }
-                None => {
-                    wire.unknown_subagents.push(params.subagent_id);
-                    ServerMessage::error(
-                        Some(message.id),
-                        RpcError::Server(ServerError::NotFound {
-                            message: "no such Subagent".into(),
-                        }),
-                    )
-                }
+                None => ServerMessage::error(
+                    Some(message.id),
+                    RpcError::Server(ServerError::NotFound {
+                        message: "no such Subagent".into(),
+                    }),
+                ),
             };
             wire.arriving.push_back(Inbound::Message(answer));
         }

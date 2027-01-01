@@ -58,7 +58,7 @@ fn hello(id: Uuid) -> ClientMessage {
     }
 }
 
-fn wait_for(client: &mut Client, wanted: usize) -> Vec<Inbound> {
+fn wait_for(client: &Client, wanted: usize) -> Vec<Inbound> {
     let mut got = Vec::new();
     let deadline = Instant::now() + PATIENCE;
     while got.len() < wanted && Instant::now() < deadline {
@@ -213,7 +213,7 @@ fn reads_server_messages_off_the_socket_and_writes_ours() {
     let mut client = Client::connect(&socket, &Idle::default(), PATIENCE).unwrap();
 
     client.send(&hello(request_id)).unwrap();
-    let got = wait_for(&mut client, 4);
+    let got = wait_for(&client, 4);
 
     let sent = server.join().unwrap();
     assert_eq!(
@@ -246,10 +246,10 @@ fn reports_the_end_of_the_stream_once() {
     let dir = tempfile::tempdir().unwrap();
     let socket = socket_in(&dir);
     let listener = UnixListener::bind(&socket).unwrap();
-    let mut client = Client::connect(&socket, &Idle::default(), PATIENCE).unwrap();
+    let client = Client::connect(&socket, &Idle::default(), PATIENCE).unwrap();
     drop(listener.accept().unwrap());
 
-    let got = wait_for(&mut client, 1);
+    let got = wait_for(&client, 1);
 
     assert!(
         matches!(got.as_slice(), [Inbound::Disconnected(None)]),
@@ -855,10 +855,10 @@ fn an_unsplit_clients_failed_write_ends_the_connection_too() {
         let _ = tx.send((failed, client));
     });
 
-    let (failed, mut client) = rx.recv_timeout(PATIENCE).expect("the send never returned");
+    let (failed, client) = rx.recv_timeout(PATIENCE).expect("the send never returned");
 
     assert!(failed);
-    let got = wait_for(&mut client, 1);
+    let got = wait_for(&client, 1);
     assert!(
         matches!(got.as_slice(), [Inbound::Disconnected(_)]),
         "{got:?}"
@@ -925,9 +925,9 @@ fn a_connection_the_daemon_already_closed_is_still_taken() {
     let (ours, daemon) = UnixStream::pair().unwrap();
     drop(daemon);
 
-    let mut client = Client::with_write_timeout(ours, SHORT_WRITE_TIMEOUT).unwrap();
+    let client = Client::with_write_timeout(ours, SHORT_WRITE_TIMEOUT).unwrap();
 
-    let got = wait_for(&mut client, 1);
+    let got = wait_for(&client, 1);
     assert!(
         matches!(got.as_slice(), [Inbound::Disconnected(None)]),
         "{got:?}"

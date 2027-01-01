@@ -445,18 +445,6 @@ impl Owner {
     }
 
     async fn daemon(&mut self, inbound: Inbound) -> Result<(), Stop> {
-        self.dispatch(inbound).await?;
-        // A refused Cancel waits for the lines that moved its turn, which may come after the
-        // refusal.
-        let again = RequestId::new_v4();
-        if let Some(turn_id) = self.follow.retry(again) {
-            self.send_cancel(again, turn_id);
-        }
-        self.answer()
-    }
-
-    /// Applies one message from the Daemon.
-    async fn dispatch(&mut self, inbound: Inbound) -> Result<(), Stop> {
         match inbound {
             // While a Snapshot is awaited, what arrives is older than it.
             Inbound::Message(ServerMessage::SessionUpdate { session_id, update }) => {
@@ -470,7 +458,6 @@ impl Owner {
             }) => self.subagent_answered(id, *child)?,
             Inbound::Message(ServerMessage::Result { id, result }) if self.recovering(id) => {
                 self.recovered(result)?;
-                self.send_updates()?;
             }
             Inbound::Message(ServerMessage::Result {
                 id,
@@ -506,7 +493,12 @@ impl Owner {
                 self.reconnect().await?;
             }
         }
-        Ok(())
+        // A refused Cancel waits for the lines that moved its turn, which may come after the refusal.
+        let again = RequestId::new_v4();
+        if let Some(turn_id) = self.follow.retry(again) {
+            self.send_cancel(again, turn_id);
+        }
+        self.answer()
     }
 
     /// An update of the feed of Session `session_id`: the root's, or a Subagent's.

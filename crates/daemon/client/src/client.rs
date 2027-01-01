@@ -316,12 +316,10 @@ impl Client {
     /// Connects to the Daemon at `target` as at startup (starting one when none is listening),
     /// greets it, opens the Session `open` names and attaches to it.
     pub fn open_session(target: &Target, open: &OpenParams) -> Result<Seated, ConnectError> {
-        let (client, standing, daemon_version) = Self::connect_greeted_with_version(target)?;
-        Self::seat(client, standing, daemon_version, open, false)
+        Self::open_with_plan_reviews(target, open, false)
     }
 
-    /// As `open_session`, for the terminal UI: it advertises review support only when it renders
-    /// the complete plan.
+    /// Advertise review support only for Clients that render the complete plan.
     pub fn open_with_plan_reviews(
         target: &Target,
         open: &OpenParams,

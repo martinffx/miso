@@ -261,7 +261,7 @@ fn call(client: &mut Daemon, call: ClientCall) -> Result<ServerResult, ConnectEr
 }
 
 /// Reads `client` until `read` is done with a message, for at most `PATIENCE`.
-fn wait<T>(client: &mut Daemon, mut read: impl FnMut(Inbound) -> Option<T>) -> Result<T, String> {
+fn wait<T>(client: &Daemon, mut read: impl FnMut(Inbound) -> Option<T>) -> Result<T, String> {
     let until = Instant::now() + PATIENCE;
     loop {
         for inbound in client.drain() {

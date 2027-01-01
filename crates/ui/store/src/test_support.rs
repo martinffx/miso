@@ -236,7 +236,6 @@ impl LiveFixture {
         self.live.publish_for_test(session);
         self.seq += 1;
         self.wire.reconnects_with(Ok(self.snapshot()));
-
         self.wire.arrive(Inbound::Disconnected(None));
         self.queue_progress();
     }

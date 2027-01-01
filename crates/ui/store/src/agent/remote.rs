@@ -693,7 +693,9 @@ impl Remote {
         self.appeared.clear();
         self.replica = Replica::new(seq, with_stored_settings(session));
         self.recovery = Recovery::Following;
-        self.ask_all(wanted);
+        for id in wanted {
+            self.ask(id);
+        }
     }
 
     /// Folds `update` into the copy, and notes the restorations committed lines added: a later

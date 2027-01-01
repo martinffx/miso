@@ -132,7 +132,6 @@ impl ClientApp {
             daemon_version: _,
             opened,
             mut snapshot,
-            ..
         } = open_asking(&target, &open, agree).map_err(io::Error::other)?;
         if let Standing::Other(version) = standing {
             // A notice, shown where the Agent's other one-line errors are.
