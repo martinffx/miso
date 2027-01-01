@@ -100,6 +100,9 @@ while IFS= read -r line; do
         result="{\"configOptions\":$models}" ;;
       *'"session/prompt"'*)
         case "$SCENARIO" in
+          prompt-login) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"private message\"}}"; continue ;;
+          inherited-pipe) sleep 5 & exit 7 ;;
+          final-reply) sleep 5 & echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"stopReason\":\"end_turn\"}}"; exit 0 ;;
           die) exit 7 ;;
           malformed-stop) result='{"stopReason":"unrecognised"}' ;;
           *)

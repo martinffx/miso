@@ -144,6 +144,41 @@ async fn only_the_prompted_conversation_streams_in_wire_order() {
 }
 
 #[tokio::test]
+async fn a_prompt_login_failure_names_the_cli_and_keeps_diagnostics_private() {
+    use miso_core::acp::AcpClient as _;
+    let agent = Agent::new();
+    let mut client = agent.start("prompt-login", "default").await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    let error = client.prompt("private task".into(), tx).await.unwrap_err();
+    assert!(error.starts_with("sh: "), "{error}");
+    assert!(error.contains("sign in"), "{error}");
+    assert!(!error.contains("private"), "{error}");
+    assert_eq!(rx.recv().await, None);
+    client.close().await;
+    assert_eq!(agent.requests().len(), 3);
+    agent.reaped();
+}
+
+#[tokio::test]
+async fn a_helper_holding_stdout_open_cannot_delay_exit_or_hide_a_final_reply() {
+    use miso_core::acp::AcpClient as _;
+    for scenario in ["inherited-pipe", "final-reply"] {
+        let agent = Agent::new();
+        let mut client = agent.start(scenario, "default").await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            let result = client.prompt("task".into(), tx).await;
+            assert_eq!(result.is_ok(), scenario == "final-reply", "{result:?}");
+            assert_eq!(rx.recv().await, None);
+            client.close().await;
+        })
+        .await
+        .expect("agent exit waited for its helper");
+        agent.reaped();
+    }
+}
+
+#[tokio::test]
 async fn a_failed_prompt_closes_its_stream() {
     use miso_core::acp::AcpClient as _;
     for scenario in ["die", "malformed-stop"] {
