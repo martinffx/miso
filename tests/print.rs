@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
@@ -520,24 +520,24 @@ fn claude_starts(home: &Home, turn: usize, text: &str) {
     std::fs::write(reply, started).expect("queue a part");
 }
 
-#[test]
-fn a_run_whose_daemon_is_killed_mid_answer_finishes_with_the_answer() {
-    let home = Home::new();
-    claude_starts(&home, 1, "cut off");
-    claude_says(&home, 2, "forty-two");
+/// The output of a `miso -p` started in `cwd` whose Daemon is killed mid-answer, and the Session's
+/// id. `before` runs just before the Daemon is.
+fn killed_mid_answer(home: &Home, cwd: &Path, before: impl FnOnce()) -> (Output, String) {
+    claude_starts(home, 1, "cut off");
+    claude_says(home, 2, "forty-two");
     // The login shell of a restarted Daemon must not find a real `claude`: failing, it leaves the
     // work until the Session is opened, with the run's own environment.
     let with_fake = |args: &[&str]| {
-        let mut command = on_claude(&home, args);
-        command.env("SHELL", "/usr/bin/false");
+        let mut command = on_claude(home, args);
+        command.env("SHELL", "/usr/bin/false").current_dir(cwd);
         command
     };
     let daemon = home.spawn(with_fake(&[]));
     let mut client = home.client();
-    let _launched = StopDaemon(&home);
-    let print = Print::spawn(&home, &mut with_fake(&["-p", "hi"]));
+    let _launched = StopDaemon(home);
+    let print = Print::spawn(home, &mut with_fake(&["-p", "hi"]));
     let opened = eventually("join the run", || {
-        match client.open(&home, json!("Continue")) {
+        match client.open(home, json!("Continue")) {
             Err(error) if error["data"].get("NotFound").is_some() => None,
             result => Some(result.expect("join the run")),
         }
@@ -552,12 +552,20 @@ fn a_run_whose_daemon_is_killed_mid_answer_finishes_with_the_answer() {
     });
     client.wait_until_stored(id);
 
+    before();
     drop(daemon);
-    let output = print.output();
+    (print.output(), id.to_string())
+}
+
+#[test]
+fn a_run_whose_daemon_is_killed_mid_answer_finishes_with_the_answer() {
+    let home = Home::new();
+
+    let (output, id) = killed_mid_answer(&home, &home.workspace, || {});
 
     assert_eq!(output.code, Some(0), "{}", output.stderr);
     assert_eq!(output.stdout, "forty-two");
-    assert_eq!(resumable(&output.stderr), id.to_string());
+    assert_eq!(resumable(&output.stderr), id);
 }
 
 /// The folder the run started in can become a repository of its own while it runs, such as after
@@ -565,7 +573,7 @@ fn a_run_whose_daemon_is_killed_mid_answer_finishes_with_the_answer() {
 #[test]
 fn a_run_whose_folder_became_a_repository_still_reopens_its_session() {
     let home = Home::new();
-    let git_init = |dir: &std::path::Path| {
+    let git_init = |dir: &Path| {
         let mut git = Command::new("git");
         let made = git.args(["init", "-q"]).current_dir(dir).status();
         assert!(made.expect("run git").success(), "git init");
@@ -573,36 +581,8 @@ fn a_run_whose_folder_became_a_repository_still_reopens_its_session() {
     git_init(&home.workspace);
     let nested = home.workspace.join("nested");
     std::fs::create_dir(&nested).expect("create the folder");
-    claude_starts(&home, 1, "cut off");
-    claude_says(&home, 2, "forty-two");
-    let with_fake = |args: &[&str]| {
-        let mut command = on_claude(&home, args);
-        command.env("SHELL", "/usr/bin/false").current_dir(&nested);
-        command
-    };
-    let daemon = home.spawn(with_fake(&[]));
-    let mut client = home.client();
-    let _launched = StopDaemon(&home);
-    let print = Print::spawn(&home, &mut with_fake(&["-p", "hi"]));
-    let opened = eventually("join the run", || {
-        match client.open(&home, json!("Continue")) {
-            Err(error) if error["data"].get("NotFound").is_some() => None,
-            result => Some(result.expect("join the run")),
-        }
-    });
-    let id = harness::session_id(&opened["Opened"]["session_id"]);
-    eventually("the answer has begun", || {
-        client
-            .attach(id)
-            .to_string()
-            .contains("cut off")
-            .then_some(())
-    });
-    client.wait_until_stored(id);
 
-    git_init(&nested);
-    drop(daemon);
-    let output = print.output();
+    let (output, _) = killed_mid_answer(&home, &nested, || git_init(&nested));
 
     assert_eq!(output.code, Some(0), "{}", output.stderr);
     assert_eq!(output.stdout, "forty-two");

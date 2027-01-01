@@ -268,8 +268,8 @@ pub(super) struct Owner {
     outbox: std_mpsc::Sender<ClientMessage>,
     /// How to connect to the Daemon again.
     reach: Reach,
-    /// The Session's Workspace Root, which it is resumed from: the folder it was opened in may
-    /// have become a repository of its own since.
+    /// The Session's Workspace Root, which it is resumed from: a folder inside it, where the thread
+    /// was opened, may have become a repository of its own since.
     workspace_root: PathBuf,
     recovery: Recovery,
     /// Set from a dropped connection until the thread is back.

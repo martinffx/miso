@@ -76,7 +76,8 @@ Decisions made while the plan was carried out without the user. They override `p
 ## PR 1 review, round 1: reconnecting from the Workspace Root
 
 - **Answer:** `miso -p`, `miso acp` and the TUI resume a Session from its Workspace Root, not from the folder they were started in. In a takeover the TUI still uses the folder it was started in.
-- **Why:** A run that turned its folder into a git repository was not found again after a restart, and `-p` did not warn that the prompt may still run.
+- **Why:** A run started in a folder inside its Workspace Root was not found again after a restart if that folder had become a git repository of its own, and `-p` did not warn that the prompt may still run.
+- **Limit:** If the Workspace Root itself becomes a repository, such as a plain folder after `git init`, the Session is still not found, as before this work (`miso-jbx7`). (Corrected in review round 2.)
 - **Source:** `feat/autoupdate-clients`, review round 1 (F1)
 
 ## PR 1 review, round 1: a lost approval answer
@@ -95,3 +96,23 @@ Decisions made while the plan was carried out without the user. They override `p
 - **The herdr pane status after a failed takeover** (F10, in part): cosmetic.
 - **A takeover whose start folder became a repository** (F1, in part): rare, the drafts are kept and the notice says so. Filed as an issue.
 - **Source:** `feat/autoupdate-clients`, follow-up pass
+
+## PR 1 review, round 2: a Session that `/clear` started
+
+- **Answer:** The TUI uses a Workspace Root only for the Session it was told it for. A Session that `/clear` or a plan build started is resumed from the folder the TUI was started in, as before round 1.
+- **Why:** The daemon does not say where such a Session is. After `git init` in the start folder and `/clear`, the old root belongs to another project, so the reconnect failed and the TUI was lost.
+- **Limit:** If the start folder becomes a repository after the `/clear`, the Session is not found, as before this work.
+- **Source:** `feat/autoupdate-clients`, review round 2 (R2R-1)
+
+## PR 1 review, round 2: a Stop while a Mode or Model is awaited
+
+- **Answer:** A Stop gives up the restore or pick that is waited for. A prompt sent after it runs in the Mode and Model the thread then has, even if the daemon refuses what was given up. Picks still held are waited for as before.
+- **Why:** Stop is the way out of a reply that never comes, and the editor shows the Mode and Model the thread has.
+- **Source:** `feat/autoupdate-clients`, review round 2 (R2A-1)
+
+## PR 1 review, round 2: left as they are
+
+- **A Session whose loop fails on a live connection** (R2A-3): an editor thread opens it again in the configured Mode, and shows that Mode. Older than this work, and a daemon that stops does not cause it.
+- **A reconnect in the moment between a Mode being logged and shown** (handoff, `restore.rs`): at worst a held prompt ends with an error. It never runs in another Mode.
+- **Filed as issues:** a test of a held prompt over a restart mid-answer on the real binary (R2B-1; a scratch version passed), and splitting `recover.rs` (R2C-4).
+- **Source:** `feat/autoupdate-clients`, review round 2

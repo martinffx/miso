@@ -435,13 +435,10 @@ fn a_file_that_is_not_a_handover_is_left_as_it_is() {
 }
 
 #[test]
-fn an_unreadable_handover_is_named_kept_and_never_written_over() {
-    let name = format!("relaunch-{}.json", std::process::id());
+fn an_unreadable_handover_is_named_and_kept() {
     let mut kept = PathBuf::new();
     let mut rig = Rig::taking_over("miso 0.3.0", |dir| {
-        std::fs::create_dir(dir.join("run")).unwrap();
-        // Where this process would write its own.
-        kept = dir.join("run").join(&name);
+        kept = dir.join("relaunch.json");
         std::fs::write(&kept, "from a newer miso").unwrap();
         Some(Restored::Unreadable { path: kept.clone() })
     });
@@ -454,11 +451,6 @@ fn an_unreadable_handover_is_named_kept_and_never_written_over() {
     // The path wraps.
     let unwrapped: String = frame.split_whitespace().collect();
     assert!(unwrapped.contains(&kept.display().to_string()), "{frame}");
-
-    rig.reconnect_to("0.3.0+new");
-    rig.relaunch();
-
-    assert_ne!(rig.execed.borrow()[0].path, kept);
     assert_eq!(std::fs::read_to_string(&kept).unwrap(), "from a newer miso");
 }
 

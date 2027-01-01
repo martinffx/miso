@@ -238,3 +238,29 @@ fn a_relaunched_tui_with_no_terminal_keeps_the_handover_and_says_how_to_run_it_a
     );
     assert!(stderr.contains(&expected), "{stderr}");
 }
+
+/// Ctrl-C at the question ends Miso, so the question says how to get the drafts back.
+#[test]
+fn a_takeover_asks_to_restart_a_too_old_daemon_with_the_command_that_restores_its_drafts() {
+    let home = Home::new();
+    let mut old = home.miso_command();
+    old.env("MISO_TEST_BUILD", "0.1.0");
+    let _daemon = home.spawn(old);
+    drop(home.client());
+    let file = home.scratch().join("drafts.json");
+    std::fs::write(&file, r#"{"miso_handover":1,"version":"0.1.0"}"#).expect("write a handover");
+    let mut command = home.miso_command();
+    command.env("TERM", "xterm-256color");
+    command.arg("--relaunched").arg(&file);
+    let mut tui = Pty::spawn(command);
+
+    let asked = tui.wait_for("Restart it? [y/N] ");
+
+    let miso = Path::new(env!("CARGO_BIN_EXE_miso")).canonicalize();
+    let expected = format!(
+        "{} --relaunched {}\r\n",
+        miso.expect("the binary").display(),
+        file.display()
+    );
+    assert!(asked.contains(&expected), "{asked:?}");
+}

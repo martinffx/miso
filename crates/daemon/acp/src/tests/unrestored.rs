@@ -362,3 +362,18 @@ async fn a_stop_while_the_model_is_restored_cancels_the_switch() {
     assert!(open.conn.next_cancel().1.is_nil());
     nothing_is_restored(&mut open);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_a_held_pick_of_a_mode_ends_the_wait_for_it() {
+    let (mut open, _) = waiting().await;
+    let _changed = open.editor.set_option(&open.id, "mode", "plan");
+    let prompted = open.editor.prompt(&open.id, "never sent");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    back(&mut open);
+    assert_eq!(open.conn.next_request().1, set_mode("plan"));
+
+    open.editor.cancel(&open.id);
+
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
+    nothing_is_restored(&mut open);
+}

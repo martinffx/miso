@@ -8,11 +8,13 @@
 //! root opens in the configured Mode unless it has work to continue, so the thread also asks for
 //! the Mode it was showing again, and holds the editor back until that is answered. A Session with
 //! no turns has no log to resume: it is reopened as an empty one under its id, on the Model it
-//! had. A Daemon that predates that refuses, and the thread ends and says to start a new thread.
+//! had. A Daemon that predates that refuses, and the thread ends and says to start a new thread. A
+//! root closed on a live connection, as when its loop fails, is opened again with nothing restored.
 //!
 //! A held prompt is sent only once every restore or pick of a Mode or Model ahead of it is
 //! accepted, and only into the Mode and Model the editor showed or picked. Otherwise it ends
-//! unsent, up to the next held pick of the same one, which then decides what follows it.
+//! unsent, up to the next held pick of the same one, which then decides what follows it. A Stop
+//! gives up what was waited for: a prompt sent after it runs in what the thread then has.
 
 use std::collections::HashMap;
 use std::io;
@@ -360,39 +362,30 @@ impl Owner {
 
     /// `value` of `part`, which the thread showed, cannot be restored.
     fn not_restored(&mut self, part: Part, value: &str) -> Result<(), Stop> {
-        let name = part.name();
-        self.end_prompts(
-            part,
-            &format!(
-                "{name} '{value}' could not be restored, so this prompt was not sent; check the \
-                 thread's {name} and send it again"
-            ),
-        )
+        self.end_prompts(part, &format!("'{value}' could not be restored"))
     }
 
     /// A held pick of `part` was refused, or its reply was lost.
     fn not_picked(&mut self, part: Part) -> Result<(), Stop> {
-        let name = part.name();
-        self.end_prompts(
-            part,
-            &format!(
-                "{name} could not be changed, so this prompt was not sent; check the thread's \
-                 {name} and send it again"
-            ),
-        )
+        self.end_prompts(part, "could not be changed")
     }
 
-    /// Ends the held prompts with `why`: they would run in another `part` than the user chose. One
-    /// behind a held pick of `part` runs in what that picks, and is kept.
-    fn end_prompts(&mut self, part: Part, why: &str) -> Result<(), Stop> {
+    /// Ends the held prompts, saying `what` happened to `part`: they would run in another than the
+    /// user chose. One behind a held pick of `part` runs in what that picks, and is kept.
+    fn end_prompts(&mut self, part: Part, what: &str) -> Result<(), Stop> {
         let Some(away) = &mut self.away else {
             return Ok(());
         };
+        let name = part.name();
+        let why = format!(
+            "{name} {what}, so this prompt was not sent; check the thread's {name} and send it \
+             again"
+        );
         let mut picked = false;
         for input in std::mem::take(&mut away.held) {
             match input {
                 Input::Prompt { responder, .. } if !picked => responder
-                    .respond_with_error(internal(why))
+                    .respond_with_error(internal(&why))
                     .map_err(|_| Stop::Quiet)?,
                 input => {
                     if let Input::Change { action, .. } = &input {
@@ -431,7 +424,7 @@ impl Owner {
         let Some(part) = self.restore.asked.remove(&id) else {
             return Ok(());
         };
-        // Past the wait, nothing is held for what this restores.
+        // After a Stop this is waited for no longer, and its refusal ends no prompt.
         let restoring = matches!(self.awaiting(), Some(Awaiting::Restore));
         if let Some(why) = refusal {
             tracing::warn!(why, session = %self.id, "could not restore what the thread showed");

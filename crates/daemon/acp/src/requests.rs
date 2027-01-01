@@ -27,8 +27,8 @@ enum Phase {
         handle: RequestCancellationHandle,
     },
     /// The editor answered, or the item was dealt with without asking it. Either way it is not
-    /// asked again, whatever the answer was, so a call that still waits while the Daemon applies
-    /// a decision is not asked twice.
+    /// asked again on this connection, whatever the answer was, so a call that still waits while
+    /// the Daemon applies a decision is not asked twice.
     Answered,
 }
 
@@ -102,7 +102,7 @@ impl Requests {
     }
 
     /// The questions `item` asks were dealt with without asking the editor: declined, or left to
-    /// whoever else may answer them. They are not looked at again while they wait.
+    /// whoever else may answer them. They are not looked at again on this connection.
     pub(super) fn dealt_with(&mut self, item: ItemId, request: ValidatedQuestionRequest) {
         self.open.insert(
             item,

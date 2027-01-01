@@ -274,7 +274,8 @@ fn the_daemon_is_started_in_a_session_of_its_own() {
 
     DetachedDaemon(daemon).launch().unwrap();
 
-    let deadline = Instant::now() + PATIENCE;
+    // A system may check a new executable before its first run, for longer than `PATIENCE`.
+    let deadline = Instant::now() + Duration::from_secs(40);
     while !pid_file.exists() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(5));
     }

@@ -175,15 +175,3 @@ fn the_verbosity_theme_and_directory_come_from_the_handover() {
     assert_eq!(app.ui.theme, ThemeName::Dracula);
     assert_eq!(daemon.calls()[1].1["cwd"], "/work/elsewhere");
 }
-
-/// Ctrl-C at the question ends Miso, so the question says how to get the drafts back.
-#[test]
-fn a_takeover_asks_to_restart_with_the_command_that_restores_its_drafts() {
-    let question = restart_question(Some("miso --relaunched /run/drafts.json"));
-
-    assert!(
-        question.contains("miso --relaunched /run/drafts.json\n"),
-        "{question}"
-    );
-    assert!(question.ends_with("Restart it? [y/N] "), "{question}");
-}

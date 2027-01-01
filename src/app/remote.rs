@@ -39,6 +39,7 @@ use miso_ui_store::AgentStore;
 use miso_ui_store::agent::remote::{DaemonConnection, Reconnected};
 use miso_ui_store::turn::TurnSummary;
 use ratatui::text::Line;
+use uuid::Uuid;
 
 /// What the daemon-build startup is given.
 pub struct ClientInputs<'a> {
@@ -140,26 +141,22 @@ fn open_asking(
     }
 }
 
-/// Asks whether to restart the too-old Daemon. No without a terminal to ask in.
+/// Asks whether to restart the too-old Daemon. No without a terminal to ask in. `restore` is the
+/// command that brings back the drafts of the TUI being taken over.
 fn ask_to_restart(restore: Option<&str>) -> bool {
     if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
         return false;
     }
-    eprint!("{}", restart_question(restore));
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer).is_ok() && says_yes(&answer)
-}
-
-/// `restore` is the command that brings back the drafts of the TUI being taken over.
-fn restart_question(restore: Option<&str>) -> String {
     let drafts = restore.map_or_else(String::new, |command| {
         format!("To get your drafts back if you stop here, run:\n  {command}\n")
     });
-    format!(
+    eprint!(
         "The running Miso daemon is too old for this miso.\n\
          Restarting it stops any work it is doing and closes any older miso still open.\n\
          {drafts}Restart it? [y/N] "
-    )
+    );
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer).is_ok() && says_yes(&answer)
 }
 
 fn says_yes(answer: &str) -> bool {
@@ -267,7 +264,10 @@ impl ClientApp {
         let ended = Ended::default();
         let link = Link {
             client: Mutex::new(client),
-            workspace_root: Mutex::new(opened.origin.workspace_root().to_path_buf()),
+            opened: Mutex::new((
+                opened.session_id,
+                opened.origin.workspace_root().to_path_buf(),
+            )),
             target,
             ended: ended.clone(),
         };
@@ -386,9 +386,10 @@ impl Ended {
 /// connect again, once, and it notes why when that fails, for `ClientApp::run` to say.
 struct Link {
     client: Mutex<Client>,
-    /// Where the Session is resumed from: the folder Miso was launched from may have become a
-    /// repository of its own since.
-    workspace_root: Mutex<PathBuf>,
+    /// The Session last opened and its Workspace Root, from which it is resumed: a launch folder
+    /// inside it may have become a repository of its own since. One that `/clear` started, whose
+    /// root the Client is not told, is resumed from the launch folder.
+    opened: Mutex<(Uuid, PathBuf)>,
     target: Target,
     ended: Ended,
 }
@@ -398,10 +399,8 @@ impl Link {
         self.client.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn workspace_root(&self) -> MutexGuard<'_, PathBuf> {
-        self.workspace_root
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn opened(&self) -> MutexGuard<'_, (Uuid, PathBuf)> {
+        self.opened.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -417,13 +416,17 @@ impl DaemonConnection for Link {
     /// Blocks the frame while it connects, starting a Daemon if none is listening.
     fn reconnect(&self, open: &OpenParams) -> Reconnected {
         let mut open = open.clone();
-        if matches!(open.start, OpenStart::Resume { .. }) {
-            open.cwd = self.workspace_root().clone();
+        let (opened, root) = self.opened().clone();
+        if matches!(open.start, OpenStart::Resume { id } if id == opened) {
+            open.cwd = root;
         }
         match Client::open_with_plan_reviews(&self.target, &open, true) {
             Ok(seated) => {
                 *self.client() = seated.client;
-                *self.workspace_root() = seated.opened.origin.workspace_root().to_path_buf();
+                *self.opened() = (
+                    seated.opened.session_id,
+                    seated.opened.origin.workspace_root().to_path_buf(),
+                );
                 Reconnected::Attached {
                     snapshot: seated.snapshot,
                     daemon: seated.daemon_version,

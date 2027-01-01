@@ -679,7 +679,7 @@ async fn an_approval_answered_while_the_daemon_is_gone_is_delivered_once() {
 
 impl Open {
     /// The Daemon stores the root as it has written it, for what a later resume opens.
-    fn store_script(&self) {
+    pub(super) fn store_script(&self) {
         self._daemon.store(vec![Stored {
             session: self.script.session().clone(),
             children: Vec::new(),
