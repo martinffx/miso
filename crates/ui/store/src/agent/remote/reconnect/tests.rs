@@ -3,8 +3,9 @@ use crate::agent::remote::fake::FakeConnection;
 use crate::agent::{AgentStore, SubmissionSource, agent_gone, mode};
 use crate::test_support::open_params;
 use miso_client::{ClientMessage, Inbound};
-use miso_core::config::{Config, ConfigState};
-use miso_core::types::LiveChange;
+use miso_core::config::{Config, ConfigState, ModelId};
+use miso_core::protocol::Action;
+use miso_core::types::{LiveChange, Session};
 use semver::Version;
 use std::sync::Arc;
 

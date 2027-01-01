@@ -27,7 +27,7 @@ pub use protocol::{
     SessionsParams, ShutdownParams, Snapshot, Unfollowable, Update, Writer, progress,
 };
 
-pub use restore::{reload_lost_mode, reload_lost_model};
+pub use restore::ShownSettings;
 
 #[cfg(any(test, feature = "test-support"))]
 pub use protocol::test_build_id;

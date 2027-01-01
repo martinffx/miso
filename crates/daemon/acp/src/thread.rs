@@ -419,7 +419,7 @@ impl Owner {
             Input::Prompt { text, responder } => self.prompt(text, responder)?,
             Input::Cancel => self.cancel(),
             Input::Change { action, responder } => {
-                self.restore.overridden_by(&action);
+                self.restore.shown.overridden_by(&action);
                 self.change(action, responder);
             }
             Input::Answered {
@@ -495,7 +495,7 @@ impl Owner {
             Err(gap) => return self.gap(gap),
         };
         if changed {
-            self.restore.shown_by(self.follow.replicas().root());
+            self.restore.shown.shown_by(self.follow.replicas().root());
             self.send_updates()?;
             self.acknowledge();
             self.sync_requests();

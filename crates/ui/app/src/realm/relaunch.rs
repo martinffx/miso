@@ -154,23 +154,16 @@ impl Handover {
     }
 }
 
-/// Why a relaunch is wanted.
-#[derive(Debug)]
-enum Trigger {
-    Build(Version),
-    /// A Daemon refused this TUI as too old.
-    Refused,
-}
-
 /// A relaunch on its way.
 #[derive(Default)]
 enum Pending {
     #[default]
     Idle,
     /// Waiting for nothing to hold it.
-    Wanted(Trigger),
+    /// For what the last reconnect reached.
+    Wanted(Reached),
     /// Asking the binary on disk what it is, off the frame loop.
-    Probing(Trigger, Receiver<Result<Probed, ProbeError>>),
+    Probing(Reached, Receiver<Result<Probed, ProbeError>>),
 }
 
 /// Replaces this process with the binary, given the handover file; returns only on failure.
@@ -295,15 +288,13 @@ impl<T: MisoTerminal> Runtime<T> {
 
     fn advance(&mut self, relauncher: &mut Relauncher, reached: Option<Reached>) -> io::Result<()> {
         match reached {
-            Some(Reached::Refused) => relauncher.pending = Pending::Wanted(Trigger::Refused),
-            Some(Reached::Daemon(build)) => {
-                let tried = relauncher.tried.contains(&Tried::Daemon(build.clone()));
-                relauncher.pending = if build == relauncher.ours || tried {
-                    Pending::Idle
-                } else {
-                    Pending::Wanted(Trigger::Build(build))
-                };
+            Some(Reached::Daemon(build))
+                if build == relauncher.ours
+                    || relauncher.tried.contains(&Tried::Daemon(build.clone())) =>
+            {
+                relauncher.pending = Pending::Idle;
             }
+            Some(reached) => relauncher.pending = Pending::Wanted(reached),
             None => {}
         }
         match std::mem::take(&mut relauncher.pending) {
@@ -332,10 +323,10 @@ impl<T: MisoTerminal> Runtime<T> {
     /// Whether the relaunch waits: a prompt holds typed text, which is no draft, and a submitted
     /// prompt's text is still in the draft, so it would come back unsent. A TUI refused as too
     /// old can do neither, so it does not wait.
-    fn holds(&self, trigger: &Trigger) -> bool {
+    fn holds(&self, trigger: &Reached) -> bool {
         match trigger {
-            Trigger::Refused => false,
-            Trigger::Build(_) => {
+            Reached::Refused => false,
+            Reached::Daemon(_) => {
                 waiting_prompt_kind(&self.agent).is_some()
                     || awaiting(self.agent.borrow().state()).is_some()
             }
@@ -344,11 +335,11 @@ impl<T: MisoTerminal> Runtime<T> {
 
     /// There will be no relaunch for `trigger`. A refused TUI ends as it does today; any other
     /// says why and goes on.
-    fn stay(&mut self, trigger: &Trigger, why: &str) {
+    fn stay(&mut self, trigger: &Reached, why: &str) {
         tracing::warn!(?trigger, why, "did not relaunch");
         match trigger {
-            Trigger::Refused => self.agent.borrow_mut().give_up(),
-            Trigger::Build(_) => {
+            Reached::Refused => self.agent.borrow_mut().give_up(),
+            Reached::Daemon(_) => {
                 let message = format!("could not relaunch on the new miso: {why}");
                 write_notice(&self.agent, &self.ui, TurnSummary::Error(message));
             }
@@ -359,15 +350,15 @@ impl<T: MisoTerminal> Runtime<T> {
     fn relaunch_onto(
         &mut self,
         relauncher: &mut Relauncher,
-        trigger: Trigger,
+        trigger: Reached,
         on_disk: Version,
     ) -> io::Result<()> {
         let tried = match &trigger {
-            Trigger::Build(build) => Tried::Daemon(build.clone()),
-            Trigger::Refused => Tried::Refused(on_disk.clone()),
+            Reached::Daemon(build) => Tried::Daemon(build.clone()),
+            Reached::Refused => Tried::Refused(on_disk.clone()),
         };
         // A binary no newer than this one would be refused again.
-        if matches!(trigger, Trigger::Refused)
+        if matches!(trigger, Reached::Refused)
             && (!on_disk.cmp_precedence(&relauncher.ours).is_gt()
                 || relauncher.tried.contains(&tried))
         {

@@ -105,7 +105,7 @@ pub async fn run(
         .and_then(TakeOver::cwd)
         .unwrap_or_else(|| inputs.cwd.clone());
     // Connecting is blocking IO, as the Client is: nothing else is running on this runtime yet.
-    let (mut app, restored) = ClientApp::connect_taking_over(
+    let (mut app, restored) = ClientApp::connect(
         Target::current(version.clone(), Arc::new(DetachedDaemon(exe.clone()))),
         inputs,
         take_over,
@@ -159,17 +159,16 @@ pub(crate) struct ClientApp {
     ui: MisoUi,
     store: AgentStore,
     ended: Ended,
-    /// The build of the Daemon connected to.
-    daemon: semver::Version,
-    /// That Daemon's package version is not this build's, which a line on the screen says.
-    other_miso: bool,
-    /// The Session named was not there, and a new one was opened.
-    replaced: bool,
 }
 
 impl ClientApp {
-    /// `connect`, as the TUI `take_over` names where there is one, and what the UI is to take over.
-    pub(crate) fn connect_taking_over(
+    /// Connects to `target` (starting the Daemon when none is listening), opens the Session
+    /// `inputs.start` names from `inputs.cwd` and `inputs.env`, and attaches to it. A Daemon too
+    /// old for this build is stopped first if `agree` says so, which is asked once.
+    ///
+    /// With `take_over`, connects as the TUI it names, opening a new Session where the one named
+    /// is not there, and also answers what the UI is to take over.
+    pub(crate) fn connect(
         target: Target,
         mut inputs: ClientInputs<'_>,
         take_over: Option<TakeOver>,
@@ -179,55 +178,6 @@ impl ClientApp {
             take_over.apply_to(&mut inputs);
         }
         let version = target.version.clone();
-        let mut app = Self::connect_as(target, inputs, agree, take_over.is_some())?;
-        let restored = take_over.map(|TakeOver { path, handover }| {
-            let Some(handover) = handover else {
-                return Restored::Unreadable { path };
-            };
-            let mut settings = handover.settings.clone();
-            let mut said = Vec::new();
-            // It would hide the line that says the Daemon is of another miso.
-            if !app.other_miso {
-                said.push(handover.notice(&version, &app.daemon));
-            }
-            if app.replaced {
-                settings = settings.for_new_session();
-                said.push(
-                    "the session could not be found, so this is a new one with your drafts".into(),
-                );
-            }
-            if handover.prompt_in_doubt {
-                said.push("your last prompt may already have been sent".into());
-            }
-            app.store.restore_settings(settings);
-            Restored::Drafts {
-                path,
-                handover: Box::new(handover),
-                notice: (!said.is_empty()).then(|| TurnSummary::Notice(said.join("; "))),
-            }
-        });
-        Ok((app, restored))
-    }
-
-    /// Connects to `target` (starting the Daemon when none is listening), opens the Session
-    /// `inputs.start` names from `inputs.cwd` and `inputs.env`, and attaches to it. A Daemon too
-    /// old for this build is stopped first if `agree` says so, which is asked once.
-    #[cfg(test)]
-    pub(crate) fn connect(
-        target: Target,
-        inputs: ClientInputs<'_>,
-        agree: impl Fn() -> bool,
-    ) -> io::Result<Self> {
-        Self::connect_as(target, inputs, agree, false)
-    }
-
-    /// `connect`, opening a new Session where `or_new` and the one named is not there.
-    fn connect_as(
-        target: Target,
-        inputs: ClientInputs<'_>,
-        agree: impl Fn() -> bool,
-        or_new: bool,
-    ) -> io::Result<Self> {
         let ClientInputs {
             theme,
             config,
@@ -251,7 +201,7 @@ impl ClientApp {
             mut snapshot,
         } = match open_asking(&target, &open, &agree) {
             // A drafts handover is no use without a Session to put it in.
-            Err(ConnectError::NotFound(_)) if or_new => {
+            Err(ConnectError::NotFound(_)) if take_over.is_some() => {
                 replaced = true;
                 open.start = OpenStart::New;
                 open_asking(&target, &open, &agree)
@@ -313,7 +263,7 @@ impl ClientApp {
             // A refusal shows as an error line in the store, as the Daemon's reply arrives.
             store.set_yolo(true);
         }
-        Ok(Self {
+        let mut app = Self {
             ui: MisoUi {
                 theme,
                 catalog: Arc::new(agents),
@@ -322,17 +272,39 @@ impl ClientApp {
             },
             store,
             ended,
-            daemon: daemon_version,
-            other_miso,
-            replaced,
-        })
+        };
+        let restored = take_over.map(|TakeOver { path, handover }| {
+            let Some(handover) = handover else {
+                return Restored::Unreadable { path };
+            };
+            let mut settings = handover.settings.clone();
+            let mut said = Vec::new();
+            // It would hide the line that says the Daemon is of another miso.
+            if !other_miso {
+                said.push(handover.notice(&version, &daemon_version));
+            }
+            if replaced {
+                settings = settings.for_new_session();
+                said.push(
+                    "the session could not be found, so this is a new one with your drafts".into(),
+                );
+            }
+            if handover.prompt_in_doubt {
+                said.push("your last prompt may already have been sent".into());
+            }
+            app.store.restore_settings(settings);
+            Restored::Drafts {
+                path,
+                handover: Box::new(handover),
+                notice: (!said.is_empty()).then(|| TurnSummary::Notice(said.join("; "))),
+            }
+        });
+        Ok((app, restored))
     }
 
     /// Runs the UI. The Session stays in the Daemon when it ends.
     pub(crate) async fn run(self) -> io::Result<()> {
-        let Self {
-            ui, store, ended, ..
-        } = self;
+        let Self { ui, store, ended } = self;
         let quit = Arc::new(AtomicBool::new(false));
         // Declared before anything that can fail, so an early way out still reports.
         let crash_reports = CrashReports::install();

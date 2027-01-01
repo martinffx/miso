@@ -30,11 +30,9 @@ use miso_client::{
 use miso_client::{
     Client as Daemon, ConnectError, Patience, Receiving, Reopening, RpcError, Seated,
 };
-use miso_client::{Gap, RootLoop, Target, reload_lost_mode, reload_lost_model};
-use miso_core::config::ModelId;
+use miso_client::{Gap, RootLoop, ShownSettings, Target};
 use miso_core::prompt::ModeCatalogEntry;
 use miso_core::protocol::{Action, RequestId};
-use miso_core::session_log::stored_model;
 use miso_core::types::Session;
 
 /// Why a thread ended.
@@ -87,18 +85,11 @@ enum Awaiting {
 /// gave for what the thread showed.
 #[derive(Default)]
 pub(super) struct Restore {
-    mode: Option<ShownMode>,
-    model: Option<ModelId>,
+    pub(super) shown: ShownSettings,
     /// The requests sent to restore them that are not answered yet.
     asked: HashMap<RequestId, Part>,
     /// The Modes of the Daemon the thread last came back to.
     catalogue: Vec<String>,
-}
-
-struct ShownMode {
-    id: String,
-    /// The Mode the Session had logged, which another one since was set on purpose.
-    logged: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -112,32 +103,7 @@ impl Restore {
     /// restored stands.
     fn remember(&mut self, root: &Session) {
         self.asked.clear();
-        let mode = root.live().mode();
-        if self.mode.is_none() && !mode.is_empty() {
-            self.mode = Some(ShownMode {
-                id: mode.to_owned(),
-                logged: root.logged_mode().map(str::to_owned),
-            });
-        }
-        if self.model.is_none() {
-            self.model = stored_model(root).cloned();
-        }
-    }
-
-    /// Forgets what `root` shows again.
-    pub(super) fn shown_by(&mut self, root: &Session) {
-        self.mode.take_if(|mode| mode.id == root.live().mode());
-        self.model
-            .take_if(|model| stored_model(root) == Some(model));
-    }
-
-    /// The editor asks for `action`, which replaces what was to be restored.
-    pub(super) fn overridden_by(&mut self, action: &Action) {
-        match action {
-            Action::SetMode(_) => self.mode = None,
-            Action::SetModel(_) => self.model = None,
-            _ => {}
-        }
+        self.shown = std::mem::take(&mut self.shown).or_of(root);
     }
 
     /// Whether `action` picks a value of `part` that the Daemon can take.
@@ -152,8 +118,8 @@ impl Restore {
     /// Gives up restoring `part`; the value that was to be restored, if any.
     fn forget(&mut self, part: Part) -> Option<String> {
         match part {
-            Part::Mode => self.mode.take().map(|mode| mode.id),
-            Part::Model => self.model.take().map(|model| model.to_string()),
+            Part::Mode => self.shown.mode.take().map(|mode| mode.id),
+            Part::Model => self.shown.model.take().map(|model| model.to_string()),
         }
     }
 }
@@ -340,7 +306,7 @@ impl Owner {
     /// keeps the one it was given. One the Daemon no longer has is not restored at all.
     fn restore_mode(&mut self, modes: &[ModeCatalogEntry]) -> Result<(), Stop> {
         self.restore.catalogue = modes.iter().map(|mode| mode.id.clone()).collect();
-        let Some(shown) = &self.restore.mode else {
+        let Some(shown) = &self.restore.shown.mode else {
             return Ok(());
         };
         if !self.restore.catalogue.contains(&shown.id) {
@@ -348,12 +314,9 @@ impl Owner {
             return self.not_restored(Part::Mode);
         }
         let root = self.follow.replicas().root();
-        if !reload_lost_mode(root, &shown.id, shown.logged.as_deref()) {
-            self.restore.forget(Part::Mode);
-            return Ok(());
+        if let Some(action) = self.restore.shown.ask_mode(root) {
+            self.ask_to_restore(Part::Mode, action);
         }
-        let action = Action::SetMode(shown.id.clone());
-        self.ask_to_restore(Part::Mode, action);
         Ok(())
     }
 
@@ -394,16 +357,10 @@ impl Owner {
     /// Asks for the Model the thread had before the drop, for a Session with no turns, which logs
     /// none. Only over the configured one, which is what a reload gives.
     fn restore_model(&mut self) {
-        let Some(shown) = &self.restore.model else {
-            return;
-        };
         let root = self.follow.replicas().root();
-        if !reload_lost_model(root, shown) {
-            self.restore.forget(Part::Model);
-            return;
+        if let Some(action) = self.restore.shown.ask_model(root) {
+            self.ask_to_restore(Part::Model, action);
         }
-        let action = Action::SetModel(shown.clone());
-        self.ask_to_restore(Part::Model, action);
     }
 
     fn ask_to_restore(&mut self, part: Part, action: Action) {
@@ -466,7 +423,7 @@ impl Owner {
                     action: action @ Action::SetModel(_),
                     responder,
                 } => {
-                    self.restore.overridden_by(&action);
+                    self.restore.shown.overridden_by(&action);
                     if let Some(id) = self.change(action, responder) {
                         self.away = Some(Away {
                             awaiting: Awaiting::Pick(id),
@@ -529,7 +486,7 @@ impl Owner {
     fn resnapshot(&mut self, snapshot: Snapshot, root_loop: RootLoop) -> Result<(), Stop> {
         self.follow.resnapshot_of(snapshot, root_loop);
         self.recovery = Recovery::Following;
-        self.restore.shown_by(self.follow.replicas().root());
+        self.restore.shown.shown_by(self.follow.replicas().root());
         self.send_updates()?;
         self.acknowledge();
         self.sync_requests();

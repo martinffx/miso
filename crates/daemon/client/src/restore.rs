@@ -3,13 +3,90 @@
 //! Client showed is asked for again only over what the reload gave: a Mode logged or picked since
 //! was set on purpose.
 
-use miso_core::config::ModelId;
+use miso_core::config::{ModelId, Setting};
+use miso_core::protocol::Action;
 use miso_core::session_log::stored_model;
 use miso_core::types::Session;
+use serde::{Deserialize, Serialize};
+
+/// The Mode a Client showed, and the Model of a Session with no turns, while they are still to be
+/// restored. A relaunch hands them to the Miso that takes over.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShownSettings {
+    pub mode: Option<ShownMode>,
+    pub model: Option<ModelId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShownMode {
+    pub id: String,
+    /// The Mode the Session had logged, which another one since was set on purpose.
+    #[serde(default)]
+    pub logged: Option<String>,
+}
+
+impl ShownSettings {
+    /// What is still to be restored, and for the rest what `root` shows. One that already waits
+    /// stands, so that a second drop does not take what a reload gave for what was shown.
+    pub fn or_of(mut self, root: &Session) -> Self {
+        let mode = root.live().mode();
+        if self.mode.is_none() && !mode.is_empty() {
+            self.mode = Some(ShownMode {
+                id: mode.to_owned(),
+                logged: root.logged_mode().map(str::to_owned),
+            });
+        }
+        // A root with no configuration yet has not opened, so its Model was never shown.
+        let opened = root.live().config().is_some();
+        if self.model.is_none() && opened && root.is_root_without_turns() {
+            self.model = stored_model(root).cloned();
+        }
+        self
+    }
+
+    /// For a Session opened in place of the one these were shown on, which has logged no Mode.
+    pub fn for_new_session(mut self) -> Self {
+        if let Some(mode) = &mut self.mode {
+            mode.logged = None;
+        }
+        self
+    }
+
+    /// Forgets what `root` shows again.
+    pub fn shown_by(&mut self, root: &Session) {
+        self.mode.take_if(|mode| mode.id == root.live().mode());
+        self.model
+            .take_if(|model| stored_model(root) == Some(model));
+    }
+
+    /// The user asks for `action`, which replaces what was to be restored.
+    pub fn overridden_by(&mut self, action: &Action) {
+        match action {
+            Action::SetMode(_) | Action::SetSetting(Setting::Mode(_)) => self.mode = None,
+            Action::SetModel(_) | Action::SetSetting(Setting::Model(_)) => self.model = None,
+            _ => {}
+        }
+    }
+
+    /// What asks for the Mode again on `root`; one the reload did not lose is forgotten.
+    pub fn ask_mode(&mut self, root: &Session) -> Option<Action> {
+        self.mode
+            .take_if(|mode| !reload_lost_mode(root, &mode.id, mode.logged.as_deref()));
+        let mode = self.mode.as_ref()?;
+        Some(Action::SetMode(mode.id.clone()))
+    }
+
+    /// `ask_mode`, for the Model.
+    pub fn ask_model(&mut self, root: &Session) -> Option<Action> {
+        self.model.take_if(|model| !reload_lost_model(root, model));
+        self.model.clone().map(Action::SetModel)
+    }
+}
 
 /// Whether the Mode a Client showed, `shown`, with `logged` the one the Session had logged then,
 /// is to be asked for again on `root`.
-pub fn reload_lost_mode(root: &Session, shown: &str, logged: Option<&str>) -> bool {
+fn reload_lost_mode(root: &Session, shown: &str, logged: Option<&str>) -> bool {
     let given = root.live().mode();
     // A root whose loop has not yet said its Mode is about to open in the configured one.
     let reloaded = given.is_empty()
@@ -22,7 +99,7 @@ pub fn reload_lost_mode(root: &Session, shown: &str, logged: Option<&str>) -> bo
 
 /// Whether the Model a Client showed for a Session with no turns is to be asked for again. Only
 /// over the configured one, which is what a reload gives.
-pub fn reload_lost_model(root: &Session, shown: &ModelId) -> bool {
+fn reload_lost_model(root: &Session, shown: &ModelId) -> bool {
     let given = stored_model(root);
     given != Some(shown)
         && root.is_root_without_turns()

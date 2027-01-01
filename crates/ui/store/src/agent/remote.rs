@@ -44,7 +44,8 @@ use uuid::Uuid;
 
 mod children;
 mod reconnect;
-pub use reconnect::{Reached, Reconnected, ShownSettings};
+pub use miso_client::ShownSettings;
+pub use reconnect::{Reached, Reconnected};
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 #[cfg(test)]

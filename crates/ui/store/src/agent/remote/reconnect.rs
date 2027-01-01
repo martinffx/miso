@@ -8,14 +8,9 @@
 
 use super::{Link, Remote};
 use crate::turn::TurnSummary;
-use miso_client::{ClientCall, OpenParams, OpenStart, RequestParams, Snapshot};
-use miso_client::{reload_lost_mode, reload_lost_model};
-use miso_core::config::{ModelId, Setting};
-use miso_core::protocol::{Action, Reply};
-use miso_core::session_log::stored_model;
-use miso_core::types::Session;
+use miso_client::{ClientCall, OpenParams, OpenStart, RequestParams, ShownSettings, Snapshot};
+use miso_core::protocol::Reply;
 use miso_core::types::event::Rejection;
-use serde::{Deserialize, Serialize};
 use std::io;
 use uuid::Uuid;
 
@@ -38,67 +33,6 @@ pub enum Reached {
     Daemon(semver::Version),
     /// A Daemon that refuses this build as too old.
     Refused,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct ShownMode {
-    id: String,
-    /// The Mode the Session had logged, which another one since was set on purpose.
-    #[serde(default)]
-    logged: Option<String>,
-}
-
-/// The Mode a Client showed, and the Model of a Session with no turns, while they are still to be
-/// restored. A relaunch hands them to the Miso that takes over.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ShownSettings {
-    mode: Option<ShownMode>,
-    model: Option<ModelId>,
-}
-
-impl ShownSettings {
-    /// What is still to be restored, and for the rest what `root` shows. One that already waits
-    /// stands, so that a second drop does not take what a reload gave for what was shown.
-    fn or_of(mut self, root: &Session) -> Self {
-        let mode = root.live().mode();
-        if self.mode.is_none() && !mode.is_empty() {
-            self.mode = Some(ShownMode {
-                id: mode.to_owned(),
-                logged: root.logged_mode().map(str::to_owned),
-            });
-        }
-        // A root with no configuration yet has not opened, so its Model was never shown.
-        let opened = root.live().config().is_some();
-        if self.model.is_none() && opened && root.is_root_without_turns() {
-            self.model = stored_model(root).cloned();
-        }
-        self
-    }
-
-    /// For a Session opened in place of the one these were shown on, which has logged no Mode.
-    pub fn for_new_session(mut self) -> Self {
-        if let Some(mode) = &mut self.mode {
-            mode.logged = None;
-        }
-        self
-    }
-
-    /// Forgets what `root` shows again.
-    pub(super) fn shown_by(&mut self, root: &Session) {
-        self.mode.take_if(|mode| mode.id == root.live().mode());
-        self.model
-            .take_if(|model| stored_model(root) == Some(model));
-    }
-
-    /// The user asks for `action`, which replaces what was to be restored.
-    pub(super) fn overridden_by(&mut self, action: &Action) {
-        match action {
-            Action::SetMode(_) | Action::SetSetting(Setting::Mode(_)) => self.mode = None,
-            Action::SetModel(_) | Action::SetSetting(Setting::Model(_)) => self.model = None,
-            _ => {}
-        }
-    }
 }
 
 impl Remote {
@@ -176,15 +110,7 @@ impl Remote {
 
     pub(in crate::agent) fn restore_settings(&mut self, mut shown: ShownSettings) {
         let root = self.replica.session();
-        shown
-            .mode
-            .take_if(|mode| !reload_lost_mode(root, &mode.id, mode.logged.as_deref()));
-        shown.model.take_if(|model| !reload_lost_model(root, model));
-        let mode = shown
-            .mode
-            .as_ref()
-            .map(|mode| Action::SetMode(mode.id.clone()));
-        let model = shown.model.clone().map(Action::SetModel);
+        let (mode, model) = (shown.ask_mode(root), shown.ask_model(root));
         for action in mode.into_iter().chain(model) {
             let session_id = self.root;
             let call = ClientCall::Request(RequestParams { session_id, action });

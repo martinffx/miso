@@ -26,7 +26,7 @@ fn run(daemon: &FakeDaemon, take_over: TakeOver) -> (ClientApp, Option<Restored>
         cwd: cwd(),
         env: ClientEnv::from_vars([("MISO_CLIENT_MARK", "kept")]),
     };
-    ClientApp::connect_taking_over(daemon.target(), inputs, Some(take_over), || false).unwrap()
+    ClientApp::connect(daemon.target(), inputs, Some(take_over), || false).unwrap()
 }
 
 fn said(restored: Option<Restored>) -> String {
