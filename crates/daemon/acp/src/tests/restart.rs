@@ -497,7 +497,39 @@ async fn a_result_the_new_loop_failed_to_send_again_fails_the_prompt() {
 
     load(&mut open, Loaded::AfterAClose, session, live);
 
-    failed_with(prompted.answer().await, "failed before it started");
+    failed_with(prompted.answer().await, "not signed in");
+}
+
+/// A held root sends a result no more, so the prompt that waits for it is not finished. The
+/// user's stop says so, also beside an error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_root_ends_the_prompt_waiting_for_a_result_it_will_not_send() {
+    for held in [Held::Stopped, Held::GivenUp, Held::NoMode] {
+        for how in [Loaded::ByANewDaemon, Loaded::AfterAClose] {
+            let mut open = Open::new().await;
+            let prompted = delivering_a_result(&mut open).await;
+            let session = recovered_as(open.script.session(), held);
+
+            // A loop that only abandons a result reports nothing.
+            load(&mut open, how, session, Vec::new());
+
+            ended_by_the_hold(prompted.answer().await, held, &format!("{held:?} {how:?}"));
+        }
+    }
+
+    let mut open = Open::new().await;
+    let prompted = delivering_a_result(&mut open).await;
+    let session = recovered_as(open.script.session(), Held::Stopped);
+    let error = AgentError::Other("not signed in".into());
+
+    let live = vec![LiveChange::Error(Some(error))];
+    load(&mut open, Loaded::AfterAClose, session, live);
+
+    ended_by_the_hold(
+        prompted.answer().await,
+        Held::Stopped,
+        "stopped, with an error",
+    );
 }
 
 /// The reply to a result had begun and was not logged, so nothing shows that it ever started.
@@ -517,12 +549,12 @@ async fn a_lost_reply_to_a_result_that_nothing_answers_again_ends_the_prompt() {
         if failed_call {
             let (session, live) = delivery_failed(&stored);
             load(&mut open, Loaded::AfterAClose, session, live);
-            failed_with(prompted.answer().await, "failed before it started");
+            failed_with(prompted.answer().await, "not signed in");
         } else {
             // The loop reports nothing when all it abandons is a result, which then waits.
             let session = recovered_as(&stored, Held::NoMode);
             load(&mut open, Loaded::AfterAClose, session, Vec::new());
-            assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
+            failed_with(prompted.answer().await, "restart cut off was ended");
         }
     }
 }
@@ -569,6 +601,28 @@ async fn a_held_root_finishes_the_answered_prompt_ahead_of_a_queued_turn() {
         draft
             .apply_decider(|s| s.mark_user_turn_ready(turn))
             .unwrap();
+    });
+    open.conn.feed(updates);
+    open.finish();
+    assert!(prompted.still_open().await);
+    let session = recovered_as(open.script.session(), Held::Stopped);
+
+    load(&mut open, Loaded::AfterAClose, session, Vec::new());
+
+    assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
+}
+
+/// A result that was never sent did not go back, so it takes nothing from an answered prompt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_root_finishes_the_answered_prompt_beside_a_result_no_call_has_taken() {
+    let mut open = Open::new().await;
+    let mut prompted = taken_up(&mut open).await;
+    let updates = open.script.commit(None, start_reply);
+    open.conn.feed(updates);
+    open.say("done");
+    let child = finished_subagent(open.script.session());
+    let updates = open.script.commit(None, |draft| {
+        draft.apply_certain_decider(|s| s.import_child_result(&child));
     });
     open.conn.feed(updates);
     open.finish();

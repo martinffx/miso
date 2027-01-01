@@ -37,9 +37,10 @@
 //! runs, so a turn that went back in it fell back as above. A root that was loaded again
 //! (`RootLoop::LoadedAgain`) has recovered: what was sent and not answered is queued to be sent
 //! again and an open reply stays open, so neither is a failure. A live error in the Snapshot says
-//! the new loop has already failed to send, and then what went back counts as above. A prompt also
-//! ends there when the new loop will not answer it (`loaded`): the root is held (the user's stop,
-//! too many cut-offs, or no Mode to go on in) or that error left it queued.
+//! the new loop has already failed to send, and a held root (the user's stop, too many cut-offs,
+//! or no Mode to go on in) will not send: then what went back counts as above. A prompt also ends
+//! there when the new loop will not answer it (`loaded`), for that hold, or because that error left
+//! it queued or left a result it waits for unsent.
 //!
 //! An accepted Cancel's answer waits for the lines it committed, which the Daemon may write after
 //! its reply.
@@ -262,7 +263,9 @@ impl PromptCalls {
             }
         }
         // A call can have failed and put its turns back while its lines were missed.
-        let gave_up = root_loop == RootLoop::Same || after.live().error().is_some();
+        let gave_up = root_loop == RootLoop::Same
+            || after.live().error().is_some()
+            || after.continuation().holds();
         self.stops(&[], true, gave_up, before, after);
         if root_loop == RootLoop::LoadedAgain {
             self.loaded(after);
@@ -308,6 +311,8 @@ impl PromptCalls {
                 continue;
             };
             let answer = match user_turn(root, first).map(UserTurn::status) {
+                // A result it waits for went back, and nothing sends it.
+                Some(UserTurnStatus::Done) if prompt.fell.is_some() => ended.clone(),
                 Some(UserTurnStatus::Done) if !continuation.holds() => continue,
                 Some(UserTurnStatus::Done) => match last_assistant_after(root, first) {
                     Some((_, TurnStatus::Interrupted)) => ended.clone(),
