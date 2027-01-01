@@ -377,3 +377,27 @@ async fn a_stop_during_a_held_pick_of_a_mode_ends_the_wait_for_it() {
     assert_eq!(prompted.answer().await.unwrap(), StopReason::Cancelled);
     nothing_is_restored(&mut open);
 }
+
+/// The Stop gave the restore up, so its refusal says nothing about a prompt sent after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restore_refused_after_a_stop_ends_no_later_prompt() {
+    let (mut open, planned) = planning().await;
+    restart(&mut open, planned, "code");
+    let calls = open.conn.calls();
+    let (restore, action) = next_of(&calls);
+    assert_eq!(action, set_mode("plan"));
+    let _changed = open
+        .editor
+        .set_option(&open.id, "model", "openai/gpt-other");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    open.editor.cancel(&open.id);
+    let (pick, action) = next_of(&calls);
+    assert_eq!(action, Action::SetModel(other_model()));
+    let _prompted = open.editor.prompt(&open.id, "go on");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+
+    open.conn.reply(restore, refused("plan"));
+    open.conn.reply(pick, accepted());
+
+    assert!(submits(&next_of(&calls).1, "go on"));
+}

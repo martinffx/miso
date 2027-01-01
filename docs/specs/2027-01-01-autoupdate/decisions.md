@@ -100,8 +100,8 @@ Decisions made while the plan was carried out without the user. They override `p
 ## PR 1 review, round 2: a Session that `/clear` started
 
 - **Answer:** The TUI uses a Workspace Root only for the Session it was told it for. A Session that `/clear` or a plan build started is resumed from the folder the TUI was started in, as before round 1.
-- **Why:** The daemon does not say where such a Session is. After `git init` in the start folder and `/clear`, the old root belongs to another project, so the reconnect failed and the TUI was lost.
-- **Limit:** If the start folder becomes a repository after the `/clear`, the Session is not found, as before this work.
+- **Why:** The daemon does not say where such a Session is. A plan build keeps the old root, but the client is told the same as for a `/clear` and cannot tell them apart. After `git init` in the start folder and `/clear`, the old root belongs to another project, so the reconnect failed and the TUI was lost.
+- **Limit:** If the start folder becomes a repository after the `/clear` or the plan build, the Session is not found, as before this work.
 - **Source:** `feat/autoupdate-clients`, review round 2 (R2R-1)
 
 ## PR 1 review, round 2: a Stop while a Mode or Model is awaited
