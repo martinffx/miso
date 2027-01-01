@@ -186,12 +186,13 @@ impl Replicas {
             .collect()
     }
 
-    /// The Subagents of which the Client holds nothing and has asked for nothing.
-    pub fn listed_only(&self) -> impl Iterator<Item = Uuid> + '_ {
+    /// The Subagents of which the Client holds nothing and has asked for nothing, each with the
+    /// Assignment the root last listed or announced for it.
+    pub fn listed_only(&self) -> impl Iterator<Item = (Uuid, u32)> + '_ {
         self.children
             .iter()
             .filter(|child| matches!(child.held, Held::Listed { stale: None }))
-            .map(|child| child.id)
+            .map(|child| (child.id, child.assignment))
     }
 
     /// Whether a `subagent` call waits for its answer.
@@ -230,8 +231,12 @@ impl Replicas {
         let unfinished = &self.unfinished;
         self.children
             .iter_mut()
+            // A copy on an Assignment the root has yet to announce is kept: the Daemon already
+            // follows it, so the announcement brings no lines to rebuild it from.
             .filter(|child| {
-                matches!(child.held, Held::Loaded(_)) && !unfinished.contains(&child.id)
+                matches!(&child.held, Held::Loaded(copy)
+                    if copy.delegation.assignment_number() <= child.assignment)
+                    && !unfinished.contains(&child.id)
             })
             .map(|child| {
                 child.held = Held::Listed { stale: None };

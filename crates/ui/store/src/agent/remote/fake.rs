@@ -24,6 +24,8 @@ struct Wire {
     subagents: std::collections::HashMap<Uuid, ChildSnapshot>,
     /// The Subagents a `subagent` call named that this fake Daemon has none for.
     unknown_subagents: Vec<Uuid>,
+    /// Whether `subagent` calls are left unanswered.
+    withholding: bool,
 }
 
 /// A handle the test keeps while the store owns a clone.
@@ -78,6 +80,11 @@ impl FakeConnection {
         self.wire().subagents.insert(child.session_id, child);
     }
 
+    /// Leaves every later `subagent` call unanswered, as while its answer is on the way.
+    pub fn withholding_subagents(&self) {
+        self.wire().withholding = true;
+    }
+
     /// The Subagents a `subagent` call named that this fake Daemon had none for, oldest first.
     pub fn unknown_subagents(&self) -> Vec<Uuid> {
         self.wire().unknown_subagents.clone()
@@ -92,7 +99,9 @@ impl DaemonConnection for FakeConnection {
         }
         wire.sent.push(message.clone());
         // A `subagent` call is answered at once, from what this fake Daemon holds.
-        if let ClientCall::Subagent(params) = &message.call {
+        if let ClientCall::Subagent(params) = &message.call
+            && !wire.withholding
+        {
             let answer = match wire.subagents.get(&params.subagent_id).cloned() {
                 Some(child) => {
                     ServerMessage::ok(message.id, ServerResult::Subagent(Box::new(child)))

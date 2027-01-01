@@ -295,7 +295,7 @@ impl DelegationMetadata {
     }
 
     /// How many Assistant Turns the Session held when the current Assignment began.
-    pub(crate) fn assistant_turns_at_start(&self) -> usize {
+    pub fn assistant_turns_at_start(&self) -> usize {
         self.start.assistant_turns
     }
 

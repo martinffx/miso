@@ -214,15 +214,19 @@ mod tests {
         ))
         .unwrap();
         assert!(old.get("context_breakdown").is_none());
+        let unreported = ChildSnapshot::of(running.id(), 3, running.clone(), running.live());
+        let old_child = serde_json::to_value(&unreported).unwrap();
+        assert!(old_child.get("context_breakdown").is_none());
         let mut early = Replicas::new(serde_json::from_value(old).unwrap());
         let update = |after_seq, used| Update::Live {
             after_seq,
             change: report(used),
         };
+        early.load(unreported);
         early.apply(root.id(), update(7, 42)).unwrap();
         early.apply(running.id(), update(3, 23)).unwrap();
         let root = early.root();
-        let running = child_with_outcome(root, "running", None).apply_live(&report(23));
+        let running = early.subagents().next().unwrap().session;
         let settled = child_with_outcome(
             root,
             "finished",
@@ -237,7 +241,7 @@ mod tests {
         let replayed = Session::try_from(stored).unwrap();
         assert!(replayed.live().context_breakdown().is_none());
         let listed = vec![
-            ListedSubagent::of(&running).expect("a Subagent"),
+            ListedSubagent::of(running).expect("a Subagent"),
             ListedSubagent::of(&settled).expect("a Subagent"),
         ];
         let loaded = vec![
@@ -246,6 +250,10 @@ mod tests {
         ];
         let wire = serde_json::to_value(Snapshot::of(7, root.clone(), listed)).unwrap();
         assert_eq!(wire["live"], serde_json::json!([]));
+        for child in &loaded {
+            let child = serde_json::to_value(child).unwrap();
+            assert_eq!(child["live"], serde_json::json!([]));
+        }
         let mut late = Replicas::new(serde_json::from_value(wire).unwrap());
         for child in loaded {
             late.load(child);

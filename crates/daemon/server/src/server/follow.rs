@@ -376,7 +376,7 @@ impl Follow {
     }
 
     /// Answers a Client's request for one Subagent `child` of the root, whose Session is `copy` as
-    /// the root last held it. Takes the follow of that Subagent over: a fresh generation, the
+    /// the root last held it; that is read only for a finished one. Takes the follow of that Subagent over: a fresh generation, the
     /// messages already queued for it dropped, its tool progress queued, and its feed read on from
     /// the snapshot. A finished Subagent's Session is read from its log, and any `ChildEnded` the
     /// root's feed was holding for it is sent.
@@ -401,7 +401,9 @@ impl Follow {
         for update in progress(&session, seq) {
             self.send(child, update);
         }
-        let snapshot = snapshot_of(child, seq, *session, copy);
+        // A running Subagent's live state is its own: the root's copy is older.
+        let live = session.live().clone();
+        let snapshot = ChildSnapshot::of(child, seq, *session, &live);
         self.follow(token, attachment);
         Ok(snapshot)
     }
@@ -427,9 +429,9 @@ impl Follow {
     }
 }
 
-/// A Subagent's Session as the Client is told it: its own, with the live state the root's copy
-/// holds when the two agree on the Assignment (the error, and the Context Breakdown of a finished
-/// one).
+/// A finished Subagent's Session as the Client is told it: the one its log holds, with the live
+/// state of the root's copy (its error, and its Context Breakdown when the two agree on the
+/// Assignment).
 fn snapshot_of(child: Uuid, seq: Seq, session: Session, copy: Option<&Session>) -> ChildSnapshot {
     let Some(copy) = copy else {
         let live = session.live().clone();

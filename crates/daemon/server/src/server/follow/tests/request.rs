@@ -3,7 +3,11 @@
 
 use super::*;
 use futures::FutureExt;
-use miso_core::types::{AgentColor, DelegatedAssignment, DelegationMetadata, RunOutcome, Session};
+use miso_core::protocol::AgentError;
+use miso_core::types::{
+    AgentColor, ContextBreakdown, ContextFill, DelegatedAssignment, DelegationMetadata, RunOutcome,
+    Session,
+};
 
 fn completed(response: &str) -> RunOutcome {
     RunOutcome::Completed {
@@ -551,5 +555,43 @@ async fn a_request_after_the_follow_lagged_is_refused_and_nothing_comes_after() 
     assert!(
         matches!(next, Ok(None)),
         "nothing more is followed: {next:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_running_subagents_answer_has_its_own_live_state_not_the_roots_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    let (_root, root_id, mut follow, children) = root_follow(store.clone()).await;
+
+    let mut child = LiveSession::start_child(store.clone(), child_of(root_id)).unwrap();
+    let child_id = child.session().id();
+    children.insert(child_id, child.feed_handle());
+    // The root's copy is from before the report: open, in another Mode, with an error.
+    let copy = child
+        .session()
+        .clone()
+        .apply_live(&LiveChange::Mode("plan".into()))
+        .apply_live(&LiveChange::Error(Some(AgentError::Other("stale".into()))));
+    let details = std::sync::Arc::new(ContextBreakdown {
+        model: "openai/gpt-test".parse().unwrap(),
+        fill: ContextFill {
+            used: 23,
+            window: Some(200),
+        },
+        items: Vec::new(),
+    });
+    child.change(|draft| {
+        draft.emit(LiveChange::Mode("code".into()));
+        draft.emit(LiveChange::ContextBreakdown(Some(details.clone())));
+    });
+
+    let snapshot = follow.subagent(child_id, Some(&copy)).await.unwrap();
+
+    assert_eq!(snapshot.context_breakdown, Some(details));
+    assert!(
+        matches!(snapshot.live.as_slice(), [LiveChange::Mode(mode)] if mode == "code"),
+        "{:?}",
+        snapshot.live
     );
 }

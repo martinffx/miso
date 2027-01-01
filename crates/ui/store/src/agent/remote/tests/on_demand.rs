@@ -32,6 +32,27 @@ fn subagent_reply(child: &Session) -> ChildSnapshot {
     ChildSnapshot::of(child.id(), 1, child.clone(), child.live())
 }
 
+/// `child` having spent 200 output tokens.
+fn spend(child: &mut Session) {
+    miso_core::types::apply_certain_decider(child, |s| {
+        s.record_usage(
+            &"openai/gpt-a".parse().unwrap(),
+            CallUsage {
+                tokens: miso_core::provider::types::TokenCounts {
+                    input: 1_000,
+                    cached: 0,
+                    output: 200,
+                },
+                cost: CallCost::Billed(miso_core::provider::types::MicroUsd(42)),
+                context: ContextFill {
+                    used: 10,
+                    window: None,
+                },
+            },
+        )
+    });
+}
+
 /// A store attached to `root`, which lists `children` with no Session of theirs. The fake Daemon
 /// holds none of them: a test answers with `holding_subagent` before the ask.
 fn attached(root: &Session, children: &[&Session]) -> (AgentStore, FakeConnection) {
@@ -247,23 +268,7 @@ fn a_question_of_an_unopened_running_subagent_can_be_answered() {
 fn usage_totals_are_the_same_before_and_after_a_running_subagent_loads() {
     let root = Session::default();
     let mut running = child_with_outcome(&root, "general", None);
-    miso_core::types::apply_certain_decider(&mut running, |s| {
-        s.record_usage(
-            &"openai/gpt-a".parse().unwrap(),
-            CallUsage {
-                tokens: miso_core::provider::types::TokenCounts {
-                    input: 1_000,
-                    cached: 0,
-                    output: 200,
-                },
-                cost: CallCost::Billed(miso_core::provider::types::MicroUsd(42)),
-                context: ContextFill {
-                    used: 10,
-                    window: None,
-                },
-            },
-        )
-    });
+    spend(&mut running);
     let (mut store, _wire) = attached(&root, &[&running]);
     let before: SessionUsage = store.usage_with_running_subagents();
     assert_eq!(before.tokens.output, 200, "from the listing");
@@ -315,4 +320,44 @@ fn a_failed_load_keeps_its_reason_and_viewing_again_retries() {
     frame(&mut store);
 
     assert!(matches!(history(&store, done.id()), History::Loaded(_)));
+}
+
+#[test]
+fn a_held_copy_of_a_subagent_that_ended_while_away_is_not_counted_twice() {
+    let root = Session::default();
+    let mut running = child_with_outcome(&root, "general", None);
+    spend(&mut running);
+    let (mut store, wire) = attached(&root, &[&running]);
+    store.view_subagent(Some(running.id()));
+    frame(&mut store);
+    assert!(matches!(history(&store, running.id()), History::Loaded(_)));
+
+    // It ended while the Client was away: the root's total now includes it.
+    let ended = with_outcome(
+        &running,
+        Some(RunOutcome::Completed {
+            response: "done".into(),
+        }),
+    );
+    let mut imported = root.clone();
+    assert!(miso_core::types::apply_certain_decider(
+        &mut imported,
+        |s| s.import_child_result(&ended)
+    ));
+    wire.withholding_subagents();
+    wire.arrive(updated(root.id(), Update::Lagged));
+    frame(&mut store);
+    let attach = wire.sent().last().expect("an attach").id;
+    wire.arrive(answer(
+        attach,
+        ServerResult::Snapshot(Box::new(Snapshot {
+            subagents: vec![ListedSubagent::of(&ended).expect("a Subagent")],
+            ..snapshot(imported.clone())
+        })),
+    ));
+    // The answer for the viewed Subagent is still on its way.
+    frame(&mut store);
+    assert_eq!(asked(&wire), [running.id(), running.id()]);
+
+    assert_eq!(store.usage_with_running_subagents(), *imported.usage());
 }

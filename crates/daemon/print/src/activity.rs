@@ -33,7 +33,7 @@ impl Printed {
                 .flat_map(Session::turns)
                 .map(|turn| turn.id())
                 .collect(),
-            unloaded: replicas.listed_only().map(|id| id.as_u128()).collect(),
+            unloaded: replicas.listed_only().map(|(id, _)| id.as_u128()).collect(),
             since: SystemTime::now(),
             items: HashSet::new(),
             waits: HashMap::new(),

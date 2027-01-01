@@ -60,9 +60,9 @@ pub(crate) struct Children {
     /// Makes the paths of a Subagent's `edit` and `write` absolute, as the root's are.
     root: PathBuf,
     known: HashMap<Uuid, Known>,
-    /// Those listed when the thread resumed and not seen since: what each holds when it is first
-    /// seen counts as sent.
-    resumed: HashSet<Uuid>,
+    /// Those listed when the thread resumed and not seen since, each with the Assignment it was
+    /// listed on: what it holds of that when it is first seen counts as sent.
+    resumed: HashMap<Uuid, u32>,
 }
 
 impl Children {
@@ -72,7 +72,7 @@ impl Children {
             support,
             root,
             known: HashMap::new(),
-            resumed: HashSet::new(),
+            resumed: HashMap::new(),
         }
     }
 
@@ -131,16 +131,20 @@ impl Children {
                 out.push((None, announcement(&child, true)));
                 known.told = now;
             }
-            if self.resumed.contains(&child.id) {
-                // One the Daemon is joining holds nothing yet.
-                if child.session.delegation().is_none() {
-                    continue;
+            // One the Daemon is joining holds nothing yet, which is not what it holds.
+            if let Some(delegation) = child.session.delegation() {
+                if let Some(listed) = self.resumed.remove(&child.id) {
+                    let root = self.root.clone();
+                    known.sent = if delegation.assignment_number() > listed {
+                        let before = delegation.assistant_turns_at_start();
+                        Sent::primed_before(root, child.session, before)
+                    } else {
+                        Sent::primed(root, child.session)
+                    };
                 }
-                self.resumed.remove(&child.id);
-                known.sent = Sent::primed(self.root.clone(), child.session);
+                let content = known.sent.compare(child.session, &HashSet::new());
+                out.extend(content.into_iter().map(|update| (Some(child.id), update)));
             }
-            let content = known.sent.compare(child.session, &HashSet::new());
-            out.extend(content.into_iter().map(|update| (Some(child.id), update)));
             if known.told != now {
                 out.push((None, announcement(&child, false)));
                 known.told = now;

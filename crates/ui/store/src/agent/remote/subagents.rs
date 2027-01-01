@@ -118,8 +118,9 @@ impl Remote {
 
     /// Takes the Subagents an attach listed, and puts into `session`, the new root, the copies
     /// among `held` that still stand. A running, viewed or chosen Subagent keeps its copy until
-    /// the answer replaces it; a finished one keeps a copy of the Assignment that ended, which
-    /// cannot have changed. Returns the ids still to ask for: the running, viewed and chosen.
+    /// the answer replaces it, settled if the list says it ended, since the root's total then
+    /// counts it; a finished one keeps a copy of the Assignment that ended, which cannot have
+    /// changed. Returns the ids still to ask for: the running, viewed and chosen.
     pub(super) fn list_subagents(
         &mut self,
         session: &mut Session,
@@ -154,7 +155,9 @@ impl Remote {
             } else {
                 continue;
             };
-            session.live_mut().put_child(copy);
+            session
+                .live_mut()
+                .put_child(children::settled_by_root(copy, &entry.listed));
             followed.insert(id, cursor);
         }
         self.children = followed;

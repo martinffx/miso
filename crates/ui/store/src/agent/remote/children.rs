@@ -66,13 +66,13 @@ pub(super) fn install_one(
     Some(Cursor::Following(seq))
 }
 
-/// `child` with the root's outcome for its Assignment, when the root has ended an Assignment the
-/// copy's own log still holds open. A copy that settled in its own log keeps its outcome.
-fn settled_by_root(child: Session, listed: &ListedSubagent) -> Session {
+/// `child` with the root's outcome, when the root has ended the Assignment the copy still holds
+/// open, or a later one. A copy that settled in its own log keeps its outcome.
+pub(super) fn settled_by_root(child: Session, listed: &ListedSubagent) -> Session {
     let Some(delegation) = child.delegation() else {
         return child;
     };
-    if delegation.is_settled() || listed.assignment_number != delegation.assignment_number() {
+    if delegation.is_settled() || listed.assignment_number < delegation.assignment_number() {
         return child;
     }
     let ListedState::Ended { outcome } = &listed.state else {

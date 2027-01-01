@@ -130,11 +130,37 @@ impl Sent {
     pub(super) fn primed(root: PathBuf, session: &Session) -> Self {
         let mut sent = Self::new(root);
         sent.compare(session, &HashSet::new());
-        sent.plan = Plan::new(Vec::new());
-        sent.usage = None;
-        sent.title = None;
-        sent.title_turn = None;
-        sent
+        sent.state_unsent()
+    }
+
+    /// As `primed`, for a Subagent on a later Assignment than the editor knew of: only the turns
+    /// up to Assistant Turn number `assistant_turns`, which precede it, count as sent.
+    pub(super) fn primed_before(root: PathBuf, session: &Session, assistant_turns: usize) -> Self {
+        let mut sent = Self::new(root);
+        let mut left = assistant_turns;
+        for turn in session.turns() {
+            if left == 0 {
+                break;
+            }
+            left -= usize::from(matches!(**turn, Turn::Assistant(_)));
+            sent.turn(
+                turn,
+                session,
+                &HashSet::new(),
+                &HashSet::new(),
+                &mut Vec::new(),
+            );
+        }
+        sent.state_unsent()
+    }
+
+    /// The plan, usage and title are still to be sent.
+    fn state_unsent(mut self) -> Self {
+        self.plan = Plan::new(Vec::new());
+        self.usage = None;
+        self.title = None;
+        self.title_turn = None;
+        self
     }
 
     /// The updates that bring the editor up to `session`, in transcript order, and the record
@@ -164,17 +190,7 @@ impl Sent {
             if shared && !dirty.contains(&id) {
                 continue;
             }
-            match &**turn {
-                Turn::User(user) => self.user_turn(user, session, ours, &mut out),
-                Turn::Assistant(assistant) => {
-                    for item in assistant.items() {
-                        self.assistant_item(id, item, session, &moved, &mut out);
-                    }
-                }
-                // The Subagent is its own thread, and the TUI shows no content for a summary.
-                Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => continue,
-            }
-            self.turns.insert(id, turn.clone());
+            self.turn(turn, session, ours, &moved, &mut out);
         }
         let plan = convert::plan(session.todos());
         if plan != self.plan {
@@ -197,6 +213,29 @@ impl Sent {
             }
         }
         out
+    }
+
+    /// The updates for one turn of `session`, whose live progress moved for `moved`.
+    fn turn(
+        &mut self,
+        turn: &Arc<Turn>,
+        session: &Session,
+        ours: &HashSet<UserKey>,
+        moved: &HashSet<ItemId>,
+        out: &mut Vec<SessionUpdate>,
+    ) {
+        let id = turn.id();
+        match &**turn {
+            Turn::User(user) => self.user_turn(user, session, ours, out),
+            Turn::Assistant(assistant) => {
+                for item in assistant.items() {
+                    self.assistant_item(id, item, session, moved, out);
+                }
+            }
+            // The Subagent is its own thread, and the TUI shows no content for a summary.
+            Turn::DelegatedResult(_) | Turn::DelegatedMessage(_) | Turn::Summary(_) => return,
+        }
+        self.turns.insert(id, turn.clone());
     }
 
     /// The first User Turn's title as one line, when it is known and changed.

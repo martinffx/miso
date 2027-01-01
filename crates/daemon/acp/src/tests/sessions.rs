@@ -3,7 +3,8 @@
 
 use agent_client_protocol::ErrorCode;
 use agent_client_protocol::v1::schema::{
-    ContentBlock, ContentChunk, SessionId, SessionNotification, SessionUpdate, StopReason,
+    ClientCapabilities, ContentBlock, ContentChunk, SessionId, SessionNotification, SessionUpdate,
+    StopReason,
 };
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -348,6 +349,16 @@ async fn opening_a_session_again_ends_the_first_thread_without_cancelling_its_wo
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_loaded_session_with_a_finished_subagent_answers_a_later_prompt() {
+    // An editor with child threads, so that the finished Subagent is loaded.
+    prompt_after_loading_a_finished_subagent(with_subagents()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_editor_without_child_threads_prompts_after_loading_a_finished_subagent() {
+    prompt_after_loading_a_finished_subagent(ClientCapabilities::new()).await;
+}
+
+async fn prompt_after_loading_a_finished_subagent(capabilities: ClientCapabilities) {
     let session = conversation();
     let id = asked_with(&session);
     let child = {
@@ -373,8 +384,12 @@ async fn a_loaded_session_with_a_finished_subagent_answers_a_later_prompt() {
             context_breakdown: None,
         }],
     }]);
-    // An editor with child threads, so that the finished Subagent is loaded.
-    let mut editor = Editor::connect_with(&Threads::new(stub.target()), with_subagents()).await;
+    // An editor without child threads asks for no finished Subagent, so none is served.
+    let stub = match capabilities.subagents {
+        Some(_) => stub,
+        None => stub.holding_subagents(),
+    };
+    let mut editor = Editor::connect_with(&Threads::new(stub.target()), capabilities).await;
     editor.load(&id, cwd().path()).await.unwrap();
     editor.until_answer().await;
     let mut seat = stub.seated();

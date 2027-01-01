@@ -217,7 +217,7 @@ fn only_a_finished_subagent_is_unloaded_and_stays_listed() {
     assert_eq!(replicas.unload_finished(), [done.id()]);
 
     assert_eq!(ids(&replicas), [live.id()]);
-    assert_eq!(replicas.listed_only().collect::<Vec<_>>(), [done.id()]);
+    assert_eq!(replicas.listed_only().collect::<Vec<_>>(), [(done.id(), 0)]);
 }
 
 #[test]
@@ -288,4 +288,25 @@ fn an_end_older_than_the_copys_assignment_does_not_retire_it() {
     replicas.apply(root.id(), started(&next)).unwrap();
     replicas.apply(root.id(), ended(&next)).unwrap();
     assert!(replicas.unfinished().is_empty());
+}
+
+#[test]
+fn an_answer_on_an_assignment_not_yet_announced_is_kept() {
+    let root = Session::default();
+    let done = finished_child(&root);
+    let mut draft = miso_core::types::event::SessionDraft::new(done.clone());
+    draft.apply_decider(Session::open_assignment).unwrap();
+    let next = draft.into_parts().0;
+    let mut replicas = replicas(&root, &[&done]);
+    let ask = replicas.ask_finished(done.id()).expect("listed");
+    // The Subagent started again before the Daemon read it, and the root has yet to say so.
+    replicas.answered(ask, answer(&next));
+
+    assert!(replicas.unload_finished().is_empty(), "it is not finished");
+    let mode = live(LiveChange::Mode("plan".into()));
+    assert!(replicas.apply(done.id(), mode).unwrap(), "and is folded");
+    replicas.apply(root.id(), started(&next)).unwrap();
+
+    assert!(replicas.unfinished().contains(&done.id()));
+    assert_eq!(mode_of(&replicas), "plan");
 }

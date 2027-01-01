@@ -1,14 +1,17 @@
 //! Loading Subagents: the running ones at once, the finished ones one after another, and what waits
 //! for them.
 
-use agent_client_protocol::v1::schema::{SessionId, SessionNotification, StopReason};
+use agent_client_protocol::v1::schema::{
+    SessionId, SessionNotification, SessionUpdate, StopReason,
+};
 use uuid::Uuid;
 
 use super::follow::{ended, started, subagent};
-use super::harness::{Daemon, Editor, Script, Seen, Stored, chunk_text, with_subagents};
+use super::harness::{Daemon, Editor, Script, Seen, Stored, chunk_text, take_up, with_subagents};
 use super::open::{Open, start_reply};
 use crate::threads::Threads;
 use miso_client::{ChildSnapshot, ListedSubagent, RpcError, ServerError, Snapshot, Update};
+use miso_core::todo::{TodoItem, TodoStatus};
 use miso_core::types::event::SessionDraft;
 use miso_core::types::{RunOutcome, Session};
 
@@ -228,4 +231,98 @@ async fn a_prompt_does_not_end_while_a_running_subagent_is_loading() {
     open.conn.answer_subagent(ask, running);
 
     assert_eq!(prompted.answer().await.unwrap(), StopReason::EndTurn);
+}
+
+/// The log of finished Subagent `done` as its next Assignment writes it: `again`, then "new".
+fn restarted(done: &ChildSnapshot) -> Script {
+    let mut script = Script::new(&done.session);
+    script.commit(None, |draft| {
+        draft.apply_decider(Session::open_assignment).unwrap();
+        take_up(draft, "again");
+        say(draft, "new");
+    });
+    script
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_subagent_that_starts_again_before_it_loads_sends_the_new_assignment() {
+    let root = Session::default();
+    let first = child(&root, "first", true);
+    let second = child(&root, "old", true);
+    let daemon = Daemon::storing(vec![Stored {
+        session: root.clone(),
+        children: vec![first, second.clone()],
+    }])
+    .holding_subagents();
+    let mut editor = Editor::connect_with(&Threads::new(daemon.target()), with_subagents()).await;
+    let id = SessionId::new(root.id().to_string());
+    let cwd = tempfile::tempdir().unwrap();
+    let _opening = editor.start_resume(&id, cwd.path());
+    let mut conn = daemon.seated();
+    conn.next_subagent();
+
+    // The second is not asked for yet: the Daemon joins it without being asked.
+    let mut script = restarted(&second);
+    conn.update(started(script.session()));
+    conn.update_of(second.session_id, script.created());
+
+    conn.tell("marker");
+
+    let after = until_said_by_user(&mut editor, "marker").await;
+    let id = second.session_id.to_string();
+    let of_second: Vec<_> = texts(&after)
+        .into_iter()
+        .filter(|(of, _)| *of == id)
+        .collect();
+    assert_eq!(
+        of_second,
+        [(id.clone(), "again".into()), (id, "new".into())]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subagent_being_joined_again_sends_no_empty_plan() {
+    let root = Session::default();
+    let mut script = Script::new(&subagent(&root));
+    script.commit(None, |draft| {
+        let todo = TodoItem {
+            content: "look".into(),
+            status: TodoStatus::InProgress,
+        };
+        draft
+            .apply_decider(|s| s.replace_todos(vec![todo]))
+            .unwrap();
+        say(draft, "old");
+        draft
+            .apply_decider(Session::finalize_assistant_turn)
+            .unwrap();
+        draft
+            .apply_decider(|s| s.settle_delegation(completed()))
+            .unwrap();
+    });
+    let done = snapshot_of(&script);
+    let daemon = Daemon::storing(vec![Stored {
+        session: root.clone(),
+        children: vec![done.clone()],
+    }]);
+    let mut editor = Editor::connect_with(&Threads::new(daemon.target()), with_subagents()).await;
+    let id = SessionId::new(root.id().to_string());
+    let cwd = tempfile::tempdir().unwrap();
+    editor.load(&id, cwd.path()).await.unwrap();
+    editor.until_answer().await;
+    let mut conn = daemon.seated();
+
+    // Announced, and its lines not here yet.
+    conn.update(started(restarted(&done).session()));
+    conn.tell("marker");
+
+    let seen = until_said_by_user(&mut editor, "marker").await;
+    let plans: Vec<_> = seen
+        .iter()
+        .filter(|update| {
+            update.session_id.to_string() == done.session_id.to_string()
+                && matches!(update.update, SessionUpdate::Plan(_))
+        })
+        .collect();
+    assert!(plans.is_empty(), "{plans:?}");
 }
