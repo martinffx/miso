@@ -55,7 +55,10 @@ impl Session {
                     .iter()
                     .filter_map(|item| match &**item {
                         Item::Tool(tool) if tool.status().is_open() => Some(tool),
-                        Item::Tool(_) | Item::Response(_) | Item::Reasoning(_) => None,
+                        Item::External(_)
+                        | Item::Tool(_)
+                        | Item::Response(_)
+                        | Item::Reasoning(_) => None,
                     })
                     .peekable();
                 // No open call: every result is in and the continuation is next.

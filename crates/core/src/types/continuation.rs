@@ -424,7 +424,7 @@ impl Session {
             .iter()
             .filter_map(|item| match &**item {
                 Item::Tool(tool) if tool.lifecycle.is_open() => Some(tool),
-                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                Item::External(_) | Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             })
             .peekable();
         open.peek().is_some()
@@ -563,7 +563,7 @@ impl Session {
                     continue;
                 }
                 Item::Tool(tool) if tool.lifecycle.is_open() && !tool.lifecycle.is_asked() => tool,
-                Item::Tool(_) | Item::Response(_) => continue,
+                Item::External(_) | Item::Tool(_) | Item::Response(_) => continue,
             };
             let running = tool.status() == ToolItemStatus::Running;
             if running && !tool.kind().reruns() {

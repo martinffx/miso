@@ -11,6 +11,14 @@ pub struct Conversation {
     pub capabilities: RuntimeCapabilities,
 }
 
+/// Ordered, SDK-independent output of the current prompt.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Update {
+    Text(String),
+    Thought(String),
+    Activity(crate::types::ActivityUpdate),
+}
+
 /// The Agent owns one client for the lifetime of an external Session.
 pub trait AcpClient: Send {
     fn conversation(&self) -> &Conversation;
@@ -18,6 +26,7 @@ pub trait AcpClient: Send {
     fn prompt(
         &mut self,
         text: String,
+        updates: tokio::sync::mpsc::Sender<Update>,
     ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>>;
     fn close(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 }

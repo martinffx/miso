@@ -367,6 +367,6 @@ fn spawned(root: &Session) -> impl Iterator<Item = Uuid> + '_ {
                 let id = output.data.as_ref()?.get("agent_id")?.as_str()?;
                 Uuid::parse_str(id).ok()
             }
-            Item::Tool(_) | Item::Response(_) | Item::Reasoning(_) => None,
+            Item::External(_) | Item::Tool(_) | Item::Response(_) | Item::Reasoning(_) => None,
         })
 }

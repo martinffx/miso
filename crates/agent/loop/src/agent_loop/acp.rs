@@ -1,10 +1,12 @@
 //! An external agent owns its tools and context. Each accepted prompt is a whole turn.
 use super::{Command, RootClose, Routed, assistant_turns, route_command};
 use crate::command::submission::{ResolvedSubmission, resolve_submission};
-use miso_core::acp::AcpClient;
+use miso_core::acp::{AcpClient, Update};
 use miso_core::protocol::{Action, AgentError, Builtin, Outcome};
 use miso_core::skills::SkillCatalog;
-use miso_core::types::{InterruptCause, LiveChange, Session, UserMessage};
+use miso_core::types::{
+    InterruptCause, Item, LiveChange, ReasoningItemStatus, Session, UserMessage,
+};
 use miso_session::LiveSession;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -66,9 +68,9 @@ async fn drive(
                 continue;
             }
         };
-        let prompt = submit(live, action, skills)?;
+        let input = submit(live, action, skills)?;
         live.finish_request();
-        if let Some(text) = prompt {
+        if let Some(text) = input {
             // The request is one batch. Only after finish_request has released it
             // can the writer confirm the binding and the turn about to leave Miso.
             if let Err(error) = live.last_saved().await {
@@ -77,7 +79,7 @@ async fn drive(
                 *client = Err("Cannot send an ACP prompt until the Session is saved".into());
                 continue;
             }
-            match agent.prompt(text).await {
+            match prompt(live, agent.as_mut(), text).await {
                 Ok(()) => live.change(assistant_turns::finalize)?,
                 Err(error) => {
                     live.change(|d| {
@@ -88,6 +90,53 @@ async fn drive(
                 }
             }
         }
+    }
+    Ok(())
+}
+
+async fn prompt(
+    live: &mut LiveSession,
+    agent: &mut dyn AcpClient,
+    text: String,
+) -> Result<(), String> {
+    let (tx, mut rx) = mpsc::channel(32);
+    let response = agent.prompt(text, tx);
+    tokio::pin!(response);
+    let result = loop {
+        tokio::select! {
+            Some(update) = rx.recv() => publish(live,update)?,
+            result = &mut response => break result,
+        }
+    };
+    // A final response can be ready at the same time as the last chunks.
+    while let Ok(update) = rx.try_recv() {
+        publish(live, update)?;
+    }
+    result
+}
+
+fn publish(live: &mut LiveSession, update: Update) -> Result<(), String> {
+    // ACP has no thought-completed message. The next answer or activity ends the thought.
+    let last = live
+        .session()
+        .turns()
+        .back()
+        .and_then(|turn| turn.as_assistant())
+        .and_then(|turn| turn.items().back())
+        .map(AsRef::as_ref);
+    if !matches!(update, Update::Thought(_))
+        && matches!(last,Some(Item::Reasoning(r)) if r.status()==ReasoningItemStatus::Running)
+    {
+        assistant_turns::complete_reasoning(live, None, vec![], vec![], None)
+            .map_err(|error| error.to_string())?;
+    }
+    let delta = match update {
+        Update::Text(text) => live.session().response_text_delta(&text),
+        Update::Activity(change) => live.session().external_activity_delta(change),
+        Update::Thought(text) => live.session().reasoning_summary_delta(None, &text),
+    };
+    if let Some(delta) = delta {
+        live.stream(delta).map_err(|error| error.to_string())?;
     }
     Ok(())
 }

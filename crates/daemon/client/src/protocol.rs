@@ -42,7 +42,7 @@ pub fn test_build_id() -> semver::Version {
 /// `BuildFresh` and `Feedback`. 0.1.0 cannot read `ToolResult::InterruptedByRestart`, or open a
 /// Session Log that records the Session's Mode or continuation, and it never shows the plan a
 /// User Item was approved with. It also cannot read an ACP runtime binding,
-/// negotiated capabilities or CLI-managed credential status.
+/// negotiated capabilities, external activity Items and deltas or CLI-managed credential status.
 pub(crate) const MIN_SUPPORTED: &str = "0.2.0";
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, SendError, Writer};
