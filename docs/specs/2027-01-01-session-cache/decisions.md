@@ -100,6 +100,12 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 - **Answer:** The marker holds the turn's header, not only its ID.
 - **Reason:** The prompt and ownership rules read its status.
 
+## PR 4: reviews and what was left
+
+- **Reviews:** one full review, which found one blocking bug: the UI attached again and again while a large running Subagent streamed. It is fixed with a test that failed before. The coordinator read that fix, a change to one function, instead of sending it to a second reviewer.
+- **Left:** a Subagent that starts while a Client is attached is still sent as its whole log, so T15's "no message carries a whole Session" does not fully hold. Over the line limit, the Client attaches again and loads it in parts.
+- **Filed, not fixed:** `miso-b86w.29`.
+
 ## T16: Find counts stored text, not drawn text
 
 - **Answer:** The Daemon's total counts matches in what the log stores, as `design.md` says. It can differ from the old on-screen count where the two texts differ: shell output, tool input drawn in both header and body, markdown syntax and the Assignment banner.

@@ -750,3 +750,137 @@ fn a_store_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
 }
 
 mod restarted;
+
+/// A store that held a running Subagent, lagged, and has taken the first reply of several for the
+/// Subagent's Session, which gained turns in the gap.
+struct Reloading {
+    world: World,
+    old: Session,
+    new: Session,
+}
+
+impl Reloading {
+    fn new() -> Self {
+        let root = Session::default();
+        let old = child_with_outcome(&root, "general", None);
+        let world = World::over(root.clone(), vec![(1, old.clone())]);
+        // Each turn is near the size of a reply, so each comes in a reply of its own.
+        let turns: Vec<_> = (0..3)
+            .map(|n| {
+                let summary = format!("{n}{}", "x".repeat(700 * 1024));
+                miso_core::types::Turn::Summary(miso_core::types::SummaryTurn::for_test(
+                    Utc::now(),
+                    &summary,
+                ))
+            })
+            .collect();
+        let mut new = Session::delegated_from(
+            Session::with_turns_for_test(turns),
+            old.delegation().expect("a child").clone(),
+        );
+        new.set_id_for_test(old.id());
+        miso_core::types::apply_start_assistant_turn(&mut new).unwrap();
+
+        world.wire.withholding_subagents();
+        world.root_update(Update::Lagged);
+        let attach = world.wire.sent().last().expect("an attach").id;
+        world.wire.arrive(answer(
+            attach,
+            ServerResult::Snapshot(Box::new(Snapshot {
+                subagents: vec![ListedSubagent::of(&old).expect("a Subagent")],
+                ..snapshot(root)
+            })),
+        ));
+        world.frame();
+        let reloading = Self { world, old, new };
+        assert!(reloading.reply(), "more replies are to come");
+        reloading
+    }
+
+    /// Answers the latest `turns` call for the Subagent, and says whether the store asked for
+    /// more.
+    fn reply(&self) -> bool {
+        let asked = || {
+            let sent = self.world.wire.sent();
+            sent.into_iter()
+                .rev()
+                .find_map(|message| match message.call {
+                    ClientCall::Turns(params) if params.session_id == self.new.id() => {
+                        Some((message.id, params))
+                    }
+                    _ => None,
+                })
+                .expect("the Subagent is asked for")
+        };
+        let (id, params) = asked();
+        self.world
+            .wire
+            .arrive(Inbound::Message(miso_client::turns_reply(
+                id, &params, 2, &self.new,
+            )));
+        self.world.frame();
+        asked().0 != id
+    }
+
+    fn attaches(&self) -> usize {
+        let sent = self.world.wire.sent();
+        sent.iter()
+            .filter(|message| matches!(message.call, ClientCall::Attach(_)))
+            .count()
+    }
+
+    fn turn_ids(session: &Session) -> Vec<TurnId> {
+        session.turns().iter().map(|turn| turn.id()).collect()
+    }
+}
+
+#[test]
+fn an_update_streamed_while_a_subagent_reloads_does_not_attach_again() {
+    let reloading = Reloading::new();
+    let id = reloading.new.id();
+
+    reloading.world.receive(
+        id,
+        Update::Delta {
+            after_seq: 2,
+            delta: LiveDelta::TextChunk {
+                item_id: Uuid::new_v4(),
+                text: "still going".into(),
+            },
+        },
+    );
+    assert!(
+        reloading.world.copy(id).same(&reloading.old),
+        "the old copy stays until the load completes"
+    );
+    let mut replies = 1;
+    while reloading.reply() {
+        replies += 1;
+    }
+
+    assert!(replies >= 2, "three or more replies in all");
+    assert_eq!(reloading.attaches(), 1);
+    let copy = reloading.world.copy(id);
+    assert_eq!(
+        Reloading::turn_ids(&copy),
+        Reloading::turn_ids(&reloading.new)
+    );
+    assert_eq!(streamed_text(&copy), "still going");
+}
+
+#[test]
+fn an_end_that_arrives_while_a_subagent_reloads_settles_it() {
+    let reloading = Reloading::new();
+    let id = reloading.new.id();
+
+    reloading.world.end(&reloading.old, completed());
+    assert_eq!(held_outcome(&reloading.world, id), Some(completed()));
+    while reloading.reply() {}
+
+    assert_eq!(reloading.attaches(), 1);
+    assert_eq!(held_outcome(&reloading.world, id), Some(completed()));
+    assert_eq!(
+        Reloading::turn_ids(&reloading.world.copy(id)),
+        Reloading::turn_ids(&reloading.new)
+    );
+}
