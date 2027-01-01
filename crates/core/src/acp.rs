@@ -3,6 +3,34 @@
 use crate::types::{AcpSessionId, RuntimeCapabilities};
 use std::future::Future;
 use std::pin::Pin;
+use tokio::sync::{mpsc, oneshot, watch};
+
+/// One private launch offer for a Main. Never log the relay's environment.
+pub struct Relay {
+    pub executable: std::path::PathBuf,
+    pub socket: std::path::PathBuf,
+    pub secret: String,
+    /// Dropping this sender revokes the listener and any authenticated connection.
+    pub lease: oneshot::Sender<()>,
+}
+
+impl Relay {
+    pub const COMMAND: &str = "delegation-relay";
+    pub const KEY: &str = "MISO_DELEGATION_KEY";
+}
+
+/// The MCP SDK stays in miso-tools. One channel addresses exactly one Main.
+pub struct Delegation {
+    pub available: watch::Receiver<bool>,
+    pub calls: mpsc::Receiver<DelegationCall>,
+}
+
+pub struct DelegationCall {
+    pub id: String,
+    pub arguments: serde_json::Value,
+    /// Closure before the reply indicates cancellation or loss of the peer.
+    pub reply: oneshot::Sender<Result<String, String>>,
+}
 
 /// What the external agent confirmed before the first prompt.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +57,10 @@ pub enum Update {
 
 /// The Agent owns one client for the lifetime of an external Session.
 pub trait AcpClient: Send + Sync {
+    fn take_delegation(&mut self) -> Option<Delegation> {
+        None
+    }
+
     fn conversation(&self) -> &Conversation;
     /// Change the model only after confirmation on this same conversation.
     fn select_model<'a>(
