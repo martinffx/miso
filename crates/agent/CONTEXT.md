@@ -4,6 +4,14 @@ This context defines the language for the Agent-owned session model: durable ses
 
 ## Language
 
+**ACP Session**:
+A Session whose external agent owns its conversation, tool execution and permissions. Continuing it requires access to the same conversation through its original ACP Profile.
+_Avoid_: Claude Process, editor connection.
+
+**Native Session**:
+A Session where Miso chooses the tools, drives the model and can reconstruct the conversation from its Session Log.
+_Avoid_: Native model, HTTP Session.
+
 **Agent Definition**:
 A startup-loaded name, description, prompt, optional identity color, and settings overrides used to launch a child. YAML frontmatter can supply the name; otherwise the filename supplies it. Built-in `general` inherits the delegating agent's settings.
 _Avoid_: Session, live configuration.

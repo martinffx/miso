@@ -2,7 +2,7 @@
 
 use super::{
     ConfigError, LoadedConfig, ModelNames, ProviderTable, SavedDefaults, Setting, TrustKey,
-    default_config_toml, known_model_provider,
+    default_config_toml, known_decision_model,
 };
 use crate::mcp_permissions::ServerName;
 use std::collections::HashSet;
@@ -50,7 +50,7 @@ pub fn save(
         .parse::<toml::Table>()
         .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e.into()))?;
     if let Setting::DecisionModel(Some(model)) = setting {
-        known_model_provider(model, providers).map_err(ConfigError::Validation)?;
+        known_decision_model(model, providers).map_err(ConfigError::Validation)?;
     }
     // Checked with no Env Lock in force. A file that already fails is still edited: an environment
     // override may be what makes it load, or this change its repair.
