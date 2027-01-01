@@ -220,7 +220,9 @@ async fn stopping_every_child_drains_and_allows_new_work_with_original_attributi
                 delegating_session_id,
                 ..
             } => assert_eq!(delegating_session_id, parent),
-            ChildEvent::RememberRules { .. } | ChildEvent::MessageSettled { .. } => {}
+            ChildEvent::RememberRules { .. }
+            | ChildEvent::MessageSettled { .. }
+            | ChildEvent::Released => {}
         }
     }
     assert!(handle.spawn(request(), context()).await.is_err());

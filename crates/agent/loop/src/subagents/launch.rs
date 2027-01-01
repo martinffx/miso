@@ -327,7 +327,8 @@ fn open_assignment(
     Ok(())
 }
 
-/// Runs a child's loop on `live` and forwards the rules it asks the root to store, until it ends.
+/// Runs a child's loop on `live` until it ends. Forwards the rules it asks the root to store, and
+/// wakes the root when it stops keeping the root open.
 async fn run_loop<P>(
     live: LiveSession,
     provider: P,
@@ -350,6 +351,10 @@ where
         .auto_approval
         .clone()
         .map(|child| child.into_auto_approval(Arc::clone(&wiring.providers)));
+    // Subscribed before the loop runs, so that no change is missed.
+    let feed = live.feed_handle();
+    let mut updates = feed.attach(None).await.ok();
+    let mut holds = true;
     // Boxed and typed, which keeps the compiler's `Send` proof of the coordinator's tasks within
     // its recursion limit.
     let mut task: Pin<Box<dyn Future<Output = Result<Session, AgentError>> + Send>> =
@@ -371,6 +376,18 @@ where
     let result = loop {
         tokio::select! {
             result = &mut task => break result,
+            update = async { updates.as_mut()?.recv().await.transpose() },
+                if updates.is_some() =>
+            {
+                // A lag only skips updates: the feed still says what holds now.
+                if update.is_none() {
+                    updates = None;
+                }
+                let held = std::mem::replace(&mut holds, feed.holds_root_open());
+                if held && !holds {
+                    let _ = events.send(ChildEvent::Released);
+                }
+            }
             Some(rules) = remember_rx.recv() => {
                 let _ = events.send(ChildEvent::RememberRules { delegating_session_id: parent, rules });
             }

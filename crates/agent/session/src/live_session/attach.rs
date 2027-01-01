@@ -140,6 +140,11 @@ impl FeedHandle {
             .has_work_to_wake(children.iter().map(|child| &child.session))
     }
 
+    /// Whether this Subagent's feed keeps its root open (`Session::holds_root_open`).
+    pub fn holds_root_open(&self) -> bool {
+        lock(&self.state).session.holds_root_open()
+    }
+
     /// The Session as of the last update.
     pub(super) fn written(&self) -> Session {
         lock(&self.state).session.clone()

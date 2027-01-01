@@ -591,6 +591,8 @@ pub(super) fn forward_child_event(
         }
         // Main settles the user's message in `Sending::settled`, before this.
         ChildEvent::MessageSettled { .. } => false,
+        // Only wakes the loop, which then checks whether it may close.
+        ChildEvent::Released => false,
         // A child asking the root to store the rules its user-approved call offered, shell or
         // MCP. The root is the only session that stores rules, and the UI never sees the request.
         // A refused add is reported as an error; the child's call stays approved.

@@ -141,6 +141,8 @@ pub(crate) enum ChildEvent {
         child_session_id: Uuid,
         result: Result<Session, AgentError>,
     },
+    /// A child stopped keeping its root open, so the root asks again whether it may close.
+    Released,
     /// A child asks the root to store the rules its user-approved call offered. The root is the
     /// only session that stores rules; the UI never sees this.
     RememberRules {

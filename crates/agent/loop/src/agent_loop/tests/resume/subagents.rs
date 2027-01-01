@@ -827,6 +827,37 @@ async fn a_subagent_parked_on_an_approval_survives_an_unattended_close() {
 }
 
 #[tokio::test]
+async fn a_root_closes_when_its_subagent_parks_after_the_last_client_left() {
+    let shell = shell_tool();
+    let (main, calls) = provider();
+    let (child, child_calls) = provider();
+    let (seats, held) = tokio::sync::watch::channel(1);
+    let first = LoopHarness::root_with_options(
+        main,
+        Arc::new(child),
+        tools(&[&shell]),
+        RootOptions {
+            close: Some(crate::agent_loop::RootClose::new(held, Box::new(|| true))),
+            ..RootOptions::default()
+        },
+    );
+    let mut delegated = delegate(first, calls, child_calls, 1, |_| {}).await;
+    let id = delegated.children[0];
+    // The last Client leaves while the Subagent still works.
+    seats.send(0).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // The Subagent then parks on an approval: nothing of the root executes.
+    call_tools(&delegated._open[0], &[("shell", "{}")]);
+    delegated
+        .first
+        .child_until(id, |child| {
+            statuses(child) == [ToolItemStatus::AwaitingApproval]
+        })
+        .await;
+    soon(delegated.first.run_ended()).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_running_subagent_that_is_closed_settles_cancelled() {
     let read = Arc::new(HoldTool::new("read"));
     let (main, calls) = provider();
