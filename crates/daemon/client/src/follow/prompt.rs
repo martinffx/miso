@@ -23,9 +23,10 @@
 //!
 //! How it ended is read from the last Assistant Turn once the Session has settled, because steering
 //! also leaves Interrupted turns: the turn's recorded cause tells a stop from steering. An
-//! Interrupted last turn is `cancelled` when a request that is none of our prompts (a Cancel, by
-//! us or another Client) interrupted it with the user's stop as the cause, or when steering did
-//! and the user stopped the Session before the next reply began. A stream that fails or ends after
+//! Interrupted last turn is `cancelled` when the user's stop is its cause (a Cancel by any Client,
+//! leaving Plan Mode, a Dismiss), or when the user stopped the Session while it was still the last
+//! one, as before a steered reply begins. That stop is noted when its line arrives, because leaving
+//! Plan Mode lifts it at once. A stream that fails or ends after
 //! it was taken up interrupts the turn with no request behind it, and reports its error, if any, in
 //! a later commit: that is a failure, and the error ends the prompts it stopped when it arrives
 //! (`errored`); with none, its reason is waited for until `quiet`. The same holds for a User Turn
@@ -50,8 +51,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use self::read::{
-    delivery, last_assistant_after, last_assistant_id, latest_turn, settled, stopped_between,
-    taken_up, took_up_between, user_turn, wording,
+    delivery, last_assistant, last_assistant_after, last_assistant_id, latest_turn, settled,
+    stopped_between, taken_up, took_up_between, user_turn, wording,
 };
 
 use super::UserKey;
@@ -389,7 +390,13 @@ impl PromptCalls {
             line.request_id
                 .is_some_and(|id| !self.requests.contains(&id))
         });
-        if cancel && let Some(turn) = stopped_between(before, after) {
+        // The stop may come after steering ended the turn, and be lifted again right after.
+        if after.continuation() == Continuation::Stopped
+            && let Some((turn, TurnStatus::Interrupted)) = last_assistant(after)
+        {
+            self.cancelled.insert(turn);
+        }
+        if let Some(turn) = stopped_between(before, after) {
             self.cancelled.insert(turn);
             // It stops the prompts that were taken up, and not those still queued behind.
             for prompt in &mut self.open {
@@ -740,12 +747,10 @@ impl PromptCalls {
             return Verdict::Open;
         }
         match last_assistant_after(root, first) {
+            // A Cancel if the user's stop interrupted it, or came while it was still the last
+            // Assistant Turn (see `stops`).
             Some((id, TurnStatus::Interrupted)) => {
-                // Or steering ended its turn, and the user stopped the Session before the next
-                // reply began.
-                let by_cancel =
-                    self.cancelled.contains(&id) || root.continuation() == Continuation::Stopped;
-                self.stopped(by_cancel, ENDED_EARLY)
+                self.stopped(self.cancelled.contains(&id), ENDED_EARLY)
             }
             _ => Verdict::Done(Answer::Finished),
         }

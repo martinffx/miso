@@ -22,7 +22,7 @@ Answers settled during the unattended run, for review. Where one differs from `p
 
 ## Follow-up pass, T3: a recorded cause tells steering from a Cancel
 
-- **Answer:** the Client reads the interrupted turn's recorded cause. `decided_between`, which T3 extended, is gone. A terminal that sends its queued messages at once no longer ends an editor's prompt as cancelled. A prompt whose turn was steered also ends as cancelled if the user stops the Session before the next reply begins.
+- **Answer:** the Client reads the interrupted turn's recorded cause. `decided_between`, which T3 extended, is gone. A terminal that sends its queued messages at once no longer ends an editor's prompt as cancelled. A prompt whose turn was steered also ends as cancelled if the user stops the Session before the next reply begins. Leaving Plan Mode counts as such a stop, also after steering and through `/reload`.
 - **Why:** the cause is in the line the Client folds, and v0.1.0 already recorded it. Without the last rule such a stop read as "the model's response ended early", which T3 had brought in for Approve and Revise. Replaces T3's description in `plan.json`; its acceptance is unchanged.
 - **Source:** Resolver, follow-up pass
 
