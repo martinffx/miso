@@ -31,7 +31,25 @@ async fn a_follower_sees_the_provider_pause_a_subagent_began_before_it_was_joine
     }))
     .unwrap();
 
-    running.change(|d| d.emit(LiveChange::ProviderPause(Some(pause))));
+    let capabilities = std::sync::Arc::new(miso_core::types::RuntimeCapabilities {
+        current_model: Some("review".into()),
+        ..Default::default()
+    });
+    let pending = std::sync::Arc::new(vec![miso_core::types::ExternalPermission {
+        call_id: "same".into(),
+        id: Uuid::new_v4(),
+        title: "Inspect?".into(),
+        options: vec![miso_core::types::ExternalOption {
+            id: "once".into(),
+            name: "Allow once".into(),
+            kind: miso_core::types::ExternalChoice::AllowOnce,
+        }],
+    }]);
+    running.change(|d| {
+        d.emit(LiveChange::ProviderPause(Some(pause)));
+        d.emit(LiveChange::RuntimeCapabilities(Some(capabilities.clone())));
+        d.emit(LiveChange::ExternalPermissions(pending.clone()));
+    });
     children.insert(child_id, running.feed_handle());
     let delegation = running.session().delegation().unwrap().clone();
     root.change(|d| {
@@ -68,6 +86,20 @@ async fn a_follower_sees_the_provider_pause_a_subagent_began_before_it_was_joine
         "{update:?}"
     );
 
+    let (id, update) = next_update(&mut follow).await;
+    assert!(
+        matches!(update, Update::Live {
+        after_seq, change: LiveChange::RuntimeCapabilities(Some(ref caps))
+    } if id == child_id && after_seq == last_seq && caps == &capabilities),
+        "{update:?}"
+    );
+    let (id, update) = next_update(&mut follow).await;
+    assert!(
+        matches!(update, Update::Live {
+        after_seq, change: LiveChange::ExternalPermissions(ref permissions)
+    } if id == child_id && after_seq == last_seq && permissions == &pending),
+        "{update:?}"
+    );
     running.change(|d| d.emit(LiveChange::ProviderPause(None)));
 
     let (id, update) = next_update(&mut follow).await;

@@ -1,3 +1,5 @@
+mod runtime;
+
 use futures::Stream;
 use miso_core::config::{
     Config, LEGACY_OPENAI_PROVIDER, OPENROUTER_PROVIDER, ProviderDefinition,
@@ -60,6 +62,8 @@ struct PoolState {
 pub(crate) struct ProviderPool {
     state: Arc<std::sync::Mutex<PoolState>>,
     auth_path: PathBuf,
+    /// The `miso` an ACP agent runs to reach the `subagent` tool.
+    exe: PathBuf,
 }
 
 impl ProviderPool {
@@ -81,11 +85,12 @@ impl ProviderPool {
                 cells: HashMap::from([(provider, Arc::new(cell))]),
             })),
             auth_path,
+            exe: "miso".into(),
         }
     }
 
     /// A pool that resolves each provider on first use, from the startup Config.
-    pub(crate) fn from_config(auth_path: PathBuf, config: &Config) -> Self {
+    pub(crate) fn from_config(auth_path: PathBuf, exe: PathBuf, config: &Config) -> Self {
         Self {
             state: Arc::new(std::sync::Mutex::new(PoolState {
                 config: Arc::new(config.clone()),
@@ -93,6 +98,7 @@ impl ProviderPool {
                 cells: HashMap::new(),
             })),
             auth_path,
+            exe,
         }
     }
 
@@ -108,19 +114,18 @@ impl ProviderPool {
     /// to `claude-agent`.
     pub(crate) fn reload(&self, config: &Config) -> Vec<ProviderId> {
         let mut state = self.state();
-        let mut changed: Vec<ProviderId> = state
-            .config
-            .providers
-            .iter()
-            .filter(|(id, definition)| config.providers.get(id) != Some(*definition))
-            .map(|(id, _)| id.clone())
+        let before = &state.config.providers;
+        let after = &config.providers;
+        let mut changed: Vec<ProviderId> = before
+            .ids()
+            .filter(|id| before.get(id) != after.get(id) || before.acp(id) != after.acp(id))
+            .cloned()
             .collect();
         changed.extend(
-            config
-                .providers
-                .iter()
-                .filter(|(id, _)| state.config.providers.get(id).is_none())
-                .map(|(id, _)| id.clone()),
+            after
+                .ids()
+                .filter(|id| ProviderKind::resolve(id, before).is_none())
+                .cloned(),
         );
         if state.config.claude_code_prompt != config.claude_code_prompt {
             changed.push(ProviderKind::ClaudeAgent.id());
@@ -141,8 +146,14 @@ impl ProviderPool {
     ) -> Result<Arc<ActiveProvider>, ProviderError> {
         let (cell, config) = {
             let mut state = self.state();
-            if ProviderKind::resolve(provider, &state.table).is_none() {
-                return Err(ProviderError::Configuration(missing_profile_hint(provider)));
+            match ProviderKind::resolve(provider, &state.table) {
+                None => return Err(ProviderError::Configuration(missing_profile_hint(provider))),
+                Some(ProviderKind::Acp(_)) => {
+                    return Err(ProviderError::Configuration(format!(
+                        "{provider} requires an ACP Session and cannot make native calls"
+                    )));
+                }
+                Some(ProviderKind::Http(_) | ProviderKind::ClaudeAgent) => {}
             }
             let cell = state.cells.entry(provider.clone()).or_default().clone();
             (cell, state.config.clone())
@@ -233,7 +244,7 @@ impl ProviderPool {
                 .get(provider)
                 .map(|definition| self.auth_store_for(definition))
                 .unwrap_or_default(),
-            ProviderKind::ClaudeAgent => Default::default(),
+            ProviderKind::ClaudeAgent | ProviderKind::Acp(_) => Default::default(),
         };
         credential_status(kind, table, &store, get_env)
     }
@@ -314,6 +325,7 @@ pub(crate) fn credential_status(
     get_env: impl FnMut(&str) -> Option<String>,
 ) -> CredentialStatus {
     match kind {
+        ProviderKind::Acp(_) => CredentialStatus::CliManaged,
         ProviderKind::ClaudeAgent => miso_provider_claude::credential_status(get_env),
         ProviderKind::Http(provider) => {
             miso_provider_http::credential_status(provider, table, store, get_env)
@@ -323,6 +335,29 @@ pub(crate) fn credential_status(
 
 impl Providers for ProviderPool {
     type Provider = Arc<ActiveProvider>;
+
+    fn start_acp_child(
+        &self,
+        model: &miso_core::config::ModelId,
+        workspace: &Path,
+        env: &miso_core::project::ClientEnv,
+        resume: Option<&miso_core::types::AcpSessionId>,
+    ) -> Option<ProviderFuture<'_, Box<dyn miso_core::acp::AcpClient>>> {
+        let profile = self.table().acp(&model.provider())?.clone();
+        let workspace = workspace.to_owned();
+        let env = env.clone();
+        let model = model.model().to_owned();
+        let resume = resume.cloned();
+        Some(Box::pin(async move {
+            use miso_provider_acp::AcpClient;
+            let client = match resume {
+                Some(id) => AcpClient::reopen(&profile, &workspace, &env, &model, &id).await,
+                None => AcpClient::start(&profile, &workspace, &env, &model).await,
+            }
+            .map_err(ProviderError::Internal)?;
+            Ok(Box::new(client) as Box<dyn miso_core::acp::AcpClient>)
+        }))
+    }
 
     fn get(&self, provider: ProviderId) -> ProviderFuture<'_, Self::Provider> {
         Box::pin(async move { ProviderPool::get(self, &provider).await })
@@ -401,16 +436,24 @@ pub(crate) fn build_provider(
     let provider = config.model.provider();
     let kind = ProviderKind::resolve(&provider, &config.providers)
         .ok_or_else(|| ProviderError::Configuration(missing_profile_hint(&provider)))?;
-    let ProviderKind::Http(_) = kind else {
-        return match auth {
-            ResolvedAuth::ClaudeCode => Ok(ActiveProvider::ClaudeAgent(ClaudeAgentProvider::new(
-                config.claude_code_prompt,
-            ))),
-            _ => Err(ProviderError::Configuration(
-                "claude-agent takes no stored credential".to_string(),
-            )),
-        };
-    };
+    match kind {
+        ProviderKind::Acp(_) => {
+            return Err(ProviderError::Configuration(format!(
+                "{provider} requires an ACP Session and cannot make native calls"
+            )));
+        }
+        ProviderKind::ClaudeAgent => {
+            return match auth {
+                ResolvedAuth::ClaudeCode => Ok(ActiveProvider::ClaudeAgent(
+                    ClaudeAgentProvider::new(config.claude_code_prompt),
+                )),
+                _ => Err(ProviderError::Configuration(
+                    "claude-agent takes no stored credential".to_string(),
+                )),
+            };
+        }
+        ProviderKind::Http(_) => {}
+    }
     let definition = config
         .providers
         .get(&provider)
@@ -539,6 +582,29 @@ impl Provider for ActiveProvider {
             ActiveProvider::Configured(provider) => provider.decide(model, request).await,
             ActiveProvider::Unavailable(reason) => Err(ProviderError::Credential(reason.clone())),
         }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn acp_readiness_and_reload_use_the_profile_without_auth_or_cli_access() {
+    let config: Config = toml::from_str(
+        "model = 'codex/default'\n[providers.codex]\ntype = 'acp'\ncommand = 'missing-cli'",
+    )
+    .unwrap();
+    let id = config.model.provider();
+    let dir = tempfile::tempdir().unwrap();
+    let pool = ProviderPool::from_config(dir.path().to_owned(), "miso".into(), &config);
+    assert_eq!(pool.credential_status(&id), CredentialStatus::CliManaged);
+    assert!(
+        matches!(pool.get(&id).await, Err(ProviderError::Configuration(reason)) if reason.contains("ACP"))
+    );
+    assert!(pool.reload(&config).is_empty());
+    let updated: Config =
+        toml::from_str("[providers.codex]\ntype = 'acp'\ncommand = 'missing-cli'\nargs = ['acp']")
+            .unwrap();
+    for next in [&updated, &Config::default(), &config] {
+        assert_eq!(pool.reload(next), std::slice::from_ref(&id));
     }
 }
 

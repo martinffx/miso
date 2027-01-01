@@ -304,6 +304,10 @@ impl Work {
         self.scheduler.next_event().await
     }
 
+    pub(super) fn withdraw(&mut self, item_id: ItemId) {
+        self.scheduler.cancel_item(item_id);
+    }
+
     /// Releases a call that waited for approval: an approved call starts at once, a denied one
     /// never runs.
     pub(super) fn release_approval(&mut self, tool_item_id: ItemId, approved: bool) {

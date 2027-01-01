@@ -248,6 +248,7 @@ const COMMAND_KEYS: &[(SlashCommandId, &[&str])] = &[
     (SlashCommandId::Mcp, &["<leader>i"]),
     (SlashCommandId::Trust, &["<leader>d"]),
     (SlashCommandId::Reload, &["<leader>e"]),
+    (SlashCommandId::Update, &["<leader>g"]),
     (SlashCommandId::Restart, &["<leader>r"]),
     (SlashCommandId::Exit, &["<leader>x"]),
 ];

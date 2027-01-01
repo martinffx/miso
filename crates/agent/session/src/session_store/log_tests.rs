@@ -13,6 +13,78 @@ use tokio::sync::watch;
 #[path = "log_tests/import.rs"]
 mod import;
 
+#[test]
+fn root_and_child_logs_keep_the_external_conversation_and_default_to_native() {
+    use miso_core::types::{
+        AssignmentProvenance, DelegatedAssignment, DelegationMetadata, SessionRuntime,
+    };
+    let root = Session::default();
+    let child = Session::delegated(
+        Default::default(),
+        DelegationMetadata::new(
+            root.id(),
+            "spawn".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Inspect".into(),
+            },
+            "Inspection".into(),
+        ),
+    );
+    for session in [child, root] {
+        let f = fixture();
+        let open_session =
+            || SessionLog::open_writer(&f.path, session.id(), &test_origin()).unwrap();
+        let (mut log, _) = open_session();
+        let initial = created(&session);
+        assert!(
+            !serde_json::to_value(&session)
+                .unwrap()
+                .as_object()
+                .unwrap()
+                .contains_key("runtime")
+        );
+        log.append(None, vec![initial]).unwrap();
+        log.flush().unwrap();
+        drop(log);
+        let (mut log, native) = open_session();
+        assert_eq!(native.unwrap().runtime(), &SessionRuntime::Native);
+        let binding = session
+            .bind_acp(
+                miso_core::config::ProviderId::new("codex").unwrap(),
+                "opaque #1".to_owned().try_into().unwrap(),
+            )
+            .unwrap();
+        let bound = session.update(&binding.events()[0]).unwrap();
+        log.append(None, binding.events().to_vec()).unwrap();
+        log.flush().unwrap();
+        drop(log);
+        let (_, replayed) = open_session();
+        let replayed = replayed.unwrap();
+        assert_eq!(replayed.runtime(), bound.runtime());
+        if replayed.delegation().is_some() {
+            let mut invalid = serde_json::to_value(&replayed).unwrap();
+            invalid["kind"]["Delegated"]["model"] = "elsewhere/another".into();
+            assert!(Session::from_value_for_test(invalid).is_err());
+        }
+        assert_eq!(
+            replay(&[LogLine {
+                seq: 1,
+                at: Utc::now(),
+                request_id: None,
+                event: created(&bound),
+                end: true
+            }])
+            .unwrap()
+            .unwrap()
+            .runtime(),
+            bound.runtime()
+        );
+    }
+}
+
 fn created(session: &Session) -> SessionEvent {
     SessionEvent::Created {
         id: session.id(),

@@ -26,7 +26,7 @@ use miso_agent::Command;
 use miso_agent::RootClose;
 use miso_agent::RootReload;
 use miso_client::{Catalogs, OpenStart, SandboxStatus, SessionEntry};
-use miso_core::config::{TrustStanding, home_of};
+use miso_core::config::{ModelId, ProviderId, SelfUpdateSetting, Setting, TrustStanding, home_of};
 use miso_core::project::{
     ClientEnv, Project, ProjectContext, ProjectError, SessionOrigin, UserPaths,
 };
@@ -35,11 +35,12 @@ use miso_core::shell_permissions::ShellRules;
 use miso_core::types::CallSettings;
 use miso_core::workspace_scope::ReadRoot;
 use miso_session::FeedHandle;
-use miso_session::{LiveSessionError, StartupSessionMode, resolve_stored_model};
+use miso_session::{LiveSessionError, StartupSessionMode};
 use miso_session::{SessionStore, SessionStoreError};
 use miso_session::{Startup, StartupError, resolve_startup};
 use miso_tools::ShellSandbox;
 
+mod running;
 mod wake;
 use wake::Markers;
 pub(crate) use wake::wake_cut_off;
@@ -142,7 +143,7 @@ impl SessionRegistry {
         cwd: PathBuf,
         env: ClientEnv,
     ) -> Result<Attached, OpenError> {
-        let seat = self.seat(start, &cwd, &env).await?;
+        let seat = self.seat(start, &cwd, &env, None).await?;
         Ok(Attached {
             seat,
             registry: self.clone(),
@@ -171,6 +172,16 @@ impl SessionRegistry {
     fn git_timeout(&self) -> Duration {
         let saved = self.0.host.config_state();
         Duration::from_millis(saved.saved.file_reference_git_timeout_ms.get())
+    }
+
+    /// The `update` setting of the configuration in force.
+    pub(crate) fn self_update_setting(&self) -> SelfUpdateSetting {
+        self.0.host.config_state().saved.update
+    }
+
+    /// Saves the `update` setting, whatever the open Sessions run on.
+    pub(crate) async fn save_self_update(&self, update: SelfUpdateSetting) -> Result<(), String> {
+        self.0.host.save_setting(Setting::SelfUpdate(update)).await
     }
 
     /// Re-reads config, Modes, instruction files, skills, agent definitions and per-root
@@ -256,24 +267,27 @@ impl SessionRegistry {
     /// it. A root that only waits for an approval or an answer has none. The feeds are taken under
     /// the lock and read after it, so no root's loop is held up by the count.
     pub(crate) fn unfinished_sessions(&self) -> usize {
-        let feeds: Vec<FeedHandle> = self
-            .0
-            .roots
-            .lock()
-            .values()
-            .filter_map(|slot| match slot {
-                Slot::Live(root) => Some(root.feed.clone()),
-                Slot::Starting(_) | Slot::Closing(_) => None,
-            })
-            .collect();
+        let feeds = self.live_feeds();
         feeds.iter().filter(|feed| feed.has_work_to_wake()).count()
     }
 
     /// The seat for a root, found or started on a task of its own: a Client that stops waiting
     /// cannot leave a root half started. A root nobody then holds is stopped like any other.
-    async fn seat(&self, start: OpenStart, cwd: &Path, env: &ClientEnv) -> Result<Seat, OpenError> {
+    async fn seat(
+        &self,
+        start: OpenStart,
+        cwd: &Path,
+        env: &ClientEnv,
+        selected: Option<ModelId>,
+    ) -> Result<Seat, OpenError> {
         let (registry, cwd, env) = (self.clone(), cwd.to_path_buf(), env.clone());
-        joined(tokio::spawn(async move { registry.open_root(start, cwd, env).await }).await)?
+        let (opening, _waiting) = watch::channel(());
+        joined(
+            tokio::spawn(
+                async move { registry.open_root(start, cwd, env, opening, selected).await },
+            )
+            .await,
+        )?
     }
 
     async fn open_root(
@@ -281,11 +295,13 @@ impl SessionRegistry {
         start: OpenStart,
         cwd: PathBuf,
         env: ClientEnv,
+        opening: watch::Sender<()>,
+        selected: Option<ModelId>,
     ) -> Result<Seat, OpenError> {
         loop {
             let target = match &start {
                 OpenStart::New => None,
-                OpenStart::Resume { id } => Some(*id),
+                OpenStart::Resume { id } | OpenStart::Empty { id } => Some(*id),
                 OpenStart::Continue => Some(self.latest(&cwd).await?),
             };
             let (pending, mode) = match target {
@@ -296,10 +312,15 @@ impl SessionRegistry {
                         wait(done).await;
                         continue;
                     }
+                    Claim::Vacant(pending) if matches!(start, OpenStart::Empty { .. }) => {
+                        (Some(pending), StartupSessionMode::Empty(id))
+                    }
                     Claim::Vacant(pending) => (Some(pending), StartupSessionMode::Resume(id)),
                 },
             };
-            return self.start_root(pending, mode, &cwd, env).await;
+            return self
+                .start_root(pending, mode, &cwd, env, opening, selected)
+                .await;
         }
     }
 
@@ -352,6 +373,8 @@ impl SessionRegistry {
         mode: StartupSessionMode,
         cwd: &Path,
         env: ClientEnv,
+        opening: watch::Sender<()>,
+        selected: Option<ModelId>,
     ) -> Result<Seat, OpenError> {
         let host = &self.0.host;
         let (store_root, user, cwd) = (
@@ -377,31 +400,22 @@ impl SessionRegistry {
         {
             return Err(OpenError::Io(miso_client::busy_session(id)));
         }
-        let model = match startup.model() {
-            Some(stored) => resolve_stored_model(
-                stored,
-                defaults.effective_model(),
-                &host.providers().table(),
-            ),
-            None => defaults.effective_model(),
-        };
-        // A missing credential must not keep the Session closed: it opens, shows why, and
-        // `/model` can switch away.
-        let provider = host
+        let opener = host.clone();
+        let startup =
+            joined(tokio::task::spawn_blocking(move || opener.open_root(startup)).await)??;
+        let (model, driver) = host
             .providers()
-            .get_or_unavailable(&model.provider())
+            .runtime(&startup, &defaults, selected, opening)
             .await
-            .map_err(|error| OpenError::Io(error.to_string()))?;
+            .map_err(OpenError::Io)?;
         let settings = CallSettings {
             model,
             reasoning_effort: defaults.effective_reasoning_effort(),
         };
         let blocking_host = host.clone();
         let mut root = joined(
-            tokio::task::spawn_blocking(move || {
-                blocking_host.start_root(startup, settings, provider)
-            })
-            .await,
+            tokio::task::spawn_blocking(move || blocking_host.run_root(startup, settings, driver))
+                .await,
         )??;
 
         let id = root.live_session.session().id();
@@ -527,11 +541,36 @@ impl Attached {
         Ok(())
     }
 
-    pub(crate) async fn fresh(&self) -> Result<Self, OpenError> {
-        let launch = self.context().origin.launch_directory().to_path_buf();
-        self.registry
-            .open(OpenStart::New, launch, self.env.clone())
-            .await
+    pub(crate) fn is_acp(&self, provider: &ProviderId) -> bool {
+        let table = self.registry.0.host.providers().table();
+        table.acp(provider).is_some()
+    }
+
+    pub(crate) async fn fresh_build(&self) -> Result<Self, OpenError> {
+        let model = self.registry.0.host.config_state().effective_model();
+        if self.is_acp(&model.provider()) {
+            return Err(OpenError::Io(
+                "Plan handoff needs a native default model.".into(),
+            ));
+        }
+        self.fresh_model(Some(model)).await
+    }
+
+    pub(crate) async fn fresh_model(&self, model: Option<ModelId>) -> Result<Self, OpenError> {
+        let cwd = self.context().origin.launch_directory().to_path_buf();
+        let seat = self
+            .registry
+            .seat(OpenStart::New, &cwd, &self.env, model)
+            .await?;
+        Ok(Self {
+            seat,
+            registry: self.registry.clone(),
+            env: self.env.clone(),
+        })
+    }
+
+    pub(crate) fn fresh(&self) -> impl Future<Output = Result<Self, OpenError>> + '_ {
+        self.fresh_model(None)
     }
 
     pub(crate) fn move_to(&mut self, fresh: Self) {
@@ -869,114 +908,4 @@ mod tests;
 mod wake_tests;
 
 #[cfg(test)]
-mod stored_model_fallback_tests {
-    use super::*;
-    use crate::test_support::{Fixture, instant, snapshot};
-    use miso_core::config::{EnvLock, SettingKey};
-    use std::collections::BTreeMap;
-
-    #[derive(Clone)]
-    pub(super) struct LogWriter(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for LogWriter {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    pub(super) fn capture_warnings() -> (
-        LogWriter,
-        tracing::subscriber::DefaultGuard,
-        tracing::Dispatch,
-    ) {
-        let logs = LogWriter(Arc::new(Mutex::new(Vec::new())));
-        let writer = logs.clone();
-        let subscriber = tracing_subscriber::fmt()
-            .without_time()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
-            .with_writer(move || writer.clone())
-            .finish();
-        let guard = tracing::subscriber::set_default(subscriber);
-        let second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-        (logs, guard, second)
-    }
-
-    pub(super) fn output(logs: &LogWriter) -> String {
-        String::from_utf8(logs.0.lock().unwrap().clone()).unwrap()
-    }
-
-    /// Seeds a stored root Session whose last saved Model ID names `gone/model`.
-    async fn seed_stored_model(f: &Fixture) -> (Uuid, PathBuf) {
-        let launch = f.launch();
-        let origin = miso_core::project::SessionOrigin::from_launch(&launch).unwrap();
-        let project = miso_core::project::Project::from_origin(&origin).unwrap();
-        let store = miso_session::SessionStore::from_config_root(
-            f.tmp.path().join("state"),
-            project,
-            origin,
-        );
-        let mut session = miso_core::types::Session::default();
-        miso_core::types::apply_settings(
-            &mut session,
-            CallSettings::with_model("gone/model".parse().unwrap()),
-        );
-        miso_session::seed_log(&store, &session);
-        (session.id(), launch)
-    }
-
-    #[tokio::test]
-    async fn a_stored_model_whose_provider_is_gone_opens_on_the_default_model_with_a_warning() {
-        let f = Fixture::new(instant("ok")).await;
-        let (id, launch) = seed_stored_model(&f).await;
-        let env = ClientEnv::from_vars([("SHELL", "/bin/sh")]);
-
-        let (logs, _guard, _second) = capture_warnings();
-        let attached = f
-            .registry
-            .open(OpenStart::Resume { id }, launch, env)
-            .await
-            .unwrap();
-        let session = snapshot(&attached).await;
-        let logs = output(&logs);
-
-        assert_eq!(
-            session.settings().model,
-            "openai/gpt-6.2-sol".parse().unwrap()
-        );
-        assert!(logs.contains("WARN"), "{logs}");
-        assert!(logs.contains("gone/model"), "{logs}");
-        assert!(logs.contains("openai/gpt-6.2-sol"), "{logs}");
-        drop(attached);
-        f.settle().await;
-    }
-
-    #[tokio::test]
-    async fn the_default_for_a_gone_stored_provider_respects_the_environment_lock() {
-        let locks = BTreeMap::from([(
-            SettingKey::Model,
-            EnvLock {
-                var: "MISO_MODEL",
-                value: "openai/gpt-5".into(),
-            },
-        )]);
-        let f = Fixture::with_env_locks(instant("ok"), locks).await;
-        let (id, launch) = seed_stored_model(&f).await;
-        let env = ClientEnv::from_vars([("SHELL", "/bin/sh")]);
-
-        let attached = f
-            .registry
-            .open(OpenStart::Resume { id }, launch, env)
-            .await
-            .unwrap();
-        let session = snapshot(&attached).await;
-
-        assert_eq!(session.settings().model, "openai/gpt-5".parse().unwrap());
-        drop(attached);
-        f.settle().await;
-    }
-}
+mod stored_model_fallback_tests;

@@ -213,6 +213,43 @@ fn a_refused_call_decides_no_events() {
 }
 
 #[test]
+fn an_external_call_completed_after_a_delegation_replays_its_last_update() {
+    use crate::types::{ActivityUpdate, ExternalStatus};
+    let mut live = streaming();
+    let mut replayed = Session::default();
+    replayed.set_id_for_test(live.id);
+    let status_change = |s: &Session, status| {
+        s.external_activity_delta(ActivityUpdate {
+            call_id: "read".into(),
+            title: None,
+            status: Some(status),
+            output: None,
+        })
+        .unwrap()
+    };
+    live = live
+        .stream(&status_change(&live, ExternalStatus::InProgress))
+        .unwrap();
+    let (_, mut live, mut log) = append(&live, "mcp");
+    live = live
+        .stream(&status_change(&live, ExternalStatus::Completed))
+        .unwrap();
+    let (_, live, events) = decide(&live, |s| {
+        Ok::<_, AssistantTurnUpdateError>(s.interrupt_assistant_turn(Default::default()))
+    })
+    .unwrap();
+    log.extend(events);
+    for event in &log {
+        replayed = replayed.fold(event).unwrap();
+    }
+    replayed.validate_folded().unwrap();
+    assert_eq!(turn(&replayed), turn(&live));
+    assert!(
+        matches!(&*turn(&replayed).items()[0], Item::External(a) if a.status()==ExternalStatus::Completed)
+    );
+}
+
+#[test]
 fn a_reasoning_response_tool_response_tool_turn_replays_to_the_live_session_by_value() {
     let mut live = streaming();
     let mut log: Vec<SessionEvent> = Vec::new();

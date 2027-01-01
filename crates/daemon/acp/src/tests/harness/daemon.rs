@@ -1,7 +1,9 @@
 //! The scripted Daemon. Each Client that connects is greeted and asked what it wants: `sessions`
 //! is answered with what the test listed, an `open` with the Session the test stored or queued
 //! (an unknown stored one is refused), and an `attach` with its Snapshot, then each `subagent` call
-//! with that Subagent's Session. A Client that attached is then the test's, as a `Conn`.
+//! with that Subagent's Session. A Client that attached is then the test's, as a `Conn`. The test can
+//! have it turn Clients away, as while it restarts, or refuse the starts an older Daemon does not
+//! know.
 
 use miso_client::test_build_id;
 use std::collections::VecDeque;
@@ -70,6 +72,14 @@ struct State {
     live: Mutex<Vec<LiveChange>>,
     /// Whether the test answers the `subagent` calls itself.
     holding_subagents: AtomicBool,
+    /// Whether a Client that connects is dropped at once, as while the Daemon restarts.
+    away: AtomicBool,
+    /// How many Clients were dropped so.
+    turned_away: AtomicUsize,
+    /// Whether the user stops it as the next Client connects, which hears that and nothing else.
+    stops: AtomicBool,
+    /// What an `open` of an empty Session is refused with, if it is.
+    refuses_empty: Mutex<Option<RpcError>>,
 }
 
 fn held<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -103,6 +113,10 @@ impl Daemon {
             asked: Mutex::default(),
             live: Mutex::default(),
             holding_subagents: AtomicBool::new(false),
+            away: AtomicBool::new(false),
+            turned_away: AtomicUsize::new(0),
+            stops: AtomicBool::new(false),
+            refuses_empty: Mutex::default(),
         });
         let stopped = Arc::new(AtomicBool::new(false));
         let (seat, seated) = mpsc::channel();
@@ -113,6 +127,10 @@ impl Daemon {
                     let Ok(stream) = stream else { break };
                     if stopped.load(Ordering::SeqCst) {
                         break;
+                    }
+                    if state.away.load(Ordering::SeqCst) {
+                        state.turned_away.fetch_add(1, Ordering::SeqCst);
+                        continue;
                     }
                     let (state, seat) = (state.clone(), seat.clone());
                     thread::spawn(move || {
@@ -157,8 +175,38 @@ impl Daemon {
 
     /// This Daemon, whose Snapshots also carry `live`: the state of a Session that is already live.
     pub(crate) fn showing(self, live: Vec<LiveChange>) -> Self {
-        *held(&self.state.live) = live;
+        self.show(live);
         self
+    }
+
+    /// Its Snapshots carry `live` from now on.
+    pub(crate) fn show(&self, live: Vec<LiveChange>) {
+        *held(&self.state.live) = live;
+    }
+
+    /// Whether Clients that connect from now on are dropped.
+    pub(crate) fn away(&self, away: bool) {
+        self.state.away.store(away, Ordering::SeqCst);
+    }
+
+    /// How many Clients were dropped while it was away.
+    pub(crate) fn turned_away(&self) -> usize {
+        self.state.turned_away.load(Ordering::SeqCst)
+    }
+
+    /// The user stops it as the next Client connects (`miso stop`).
+    pub(crate) fn stops_at_the_next_client(&self) {
+        self.state.stops.store(true, Ordering::SeqCst);
+    }
+
+    /// It predates the start that reopens an empty Session.
+    pub(crate) fn older(&self) {
+        self.refuse_empty(RpcError::InvalidParams("no such start".into()));
+    }
+
+    /// It refuses to reopen an empty Session with `error`.
+    pub(crate) fn refuse_empty(&self, error: RpcError) {
+        *held(&self.state.refuses_empty) = Some(error);
     }
 
     /// A Daemon that lists `entries`.
@@ -295,10 +343,20 @@ impl Conn {
             if !matches!(call, ClientCall::Hello(_)) {
                 held(&state.asked).push(call.clone());
             }
+            if state.stops.swap(false, Ordering::SeqCst) {
+                conn.send(&ServerMessage::DaemonStopped);
+                return None;
+            }
             let answer = match call {
                 ClientCall::Hello(_) => Ok(ServerResult::Hello(HelloResult::ours(test_build_id()))),
                 ClientCall::Sessions(_) => {
                     held(&state.sessions).clone().map(ServerResult::Sessions)
+                }
+                ClientCall::Open(OpenParams {
+                    start: OpenStart::Empty { .. },
+                    ..
+                }) if held(&state.refuses_empty).is_some() => {
+                    Err(held(&state.refuses_empty).clone().expect("checked"))
                 }
                 ClientCall::Open(params) => match state.open(&params.start) {
                     Some(stored) => {
@@ -752,13 +810,24 @@ impl Conn {
 
 impl State {
     /// What an `open` of `start` gives: the stored Session a `resume` names, else the next one
-    /// queued (an empty root when none is) for a new or continued one.
+    /// queued (an empty root when none is) for a new or continued one. An empty start takes the
+    /// stored Session of its id, else an empty root under it.
     fn open(&self, start: &OpenStart) -> Option<Stored> {
         match start {
             OpenStart::Resume { id } => held(&self.stored)
                 .iter()
                 .find(|stored| stored.session.id() == *id)
                 .cloned(),
+            OpenStart::Empty { id } => Some(
+                held(&self.stored)
+                    .iter()
+                    .find(|stored| stored.session.id() == *id)
+                    .cloned()
+                    .unwrap_or_else(|| Stored {
+                        session: Session::empty_root(*id),
+                        children: Vec::new(),
+                    }),
+            ),
             OpenStart::New | OpenStart::Continue => Some(Stored {
                 session: held(&self.next).pop_front().unwrap_or_default(),
                 children: Vec::new(),

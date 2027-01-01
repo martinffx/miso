@@ -9,9 +9,9 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 /// Has one copy to report, and says when it is let go.
-struct Fake {
-    finished: Vec<Delivery>,
-    dropped: Rc<Cell<bool>>,
+pub(super) struct Fake {
+    pub(super) finished: Vec<Delivery>,
+    pub(super) dropped: Rc<Cell<bool>>,
 }
 
 impl Clipboard for Fake {

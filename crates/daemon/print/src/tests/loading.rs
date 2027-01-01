@@ -104,8 +104,8 @@ fn a_run_does_not_end_while_a_running_subagent_is_loading() {
     );
 }
 
-/// `miso stop` while a running Subagent is loading: the run ends as one that lost its Daemon, and
-/// asks for nothing more of the one that is going.
+/// `miso stop` while a running Subagent is loading: the run ends saying the Daemon was stopped,
+/// and asks for nothing more of the one that is going.
 #[test]
 fn a_stop_while_a_subagent_loads_ends_the_run_and_sends_nothing_more() {
     let (mut daemon, running) = launch(Default::default(), Vec::new(), Launch::default());
@@ -121,7 +121,7 @@ fn a_stop_while_a_subagent_loads_ends_the_run_and_sends_nothing_more() {
     let result = running.result();
     assert_eq!(result.ended, Ended::Failed);
     assert!(
-        result.stderr.contains("lost the connection to the daemon"),
+        result.stderr.contains("the daemon was stopped"),
         "{}",
         result.stderr
     );

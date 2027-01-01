@@ -861,3 +861,39 @@ async fn a_credential_made_after_the_open_is_picked_up_by_the_next_pick() {
     drop(resumed);
     f.settle().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_empty_opens_of_one_id_join_one_root() {
+    let f = Fixture::new(instant("answer")).await;
+    let id = Uuid::new_v4();
+
+    let (first, second) = {
+        let open = || f.try_open(OpenStart::Empty { id });
+        let (first, second) = tokio::join!(open(), open());
+        (first.unwrap(), second.unwrap())
+    };
+
+    assert_eq!((first.session_id(), second.session_id()), (id, id));
+    assert_eq!(f.roots(), [id]);
+    drop((first, second));
+    f.settle().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_open_of_a_stored_session_resumes_it() {
+    let f = Fixture::new(instant("answer")).await;
+    let root = f.open_root(OpenStart::New).await;
+    let id = root.session_id();
+    assert!(matches!(submit(&root, "hi").await, Reply::Accepted { .. }));
+    until_session(&root, |session| session.turns().len() == 2).await;
+    drop(root);
+    eventually("the root to close", || f.roots().is_empty()).await;
+
+    let reopened = f.open_root(OpenStart::Empty { id }).await;
+
+    assert_eq!(snapshot(&reopened).await.turns().len(), 2);
+    drop(reopened);
+    f.settle().await;
+}
+
+mod acp;

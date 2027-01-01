@@ -23,11 +23,14 @@ use crate::inbox::{Inbox, Input};
 use crate::output::{Output, print_answer};
 use crate::ownership::{Ownership, Standing};
 
+mod reconnect;
 mod stop;
 
+pub use reconnect::Reach;
 use stop::Cancel;
 
 const LOST: &str = "lost the connection to the daemon";
+const DAEMON_STOPPED: &str = "the daemon was stopped";
 const NO_ANSWER: &str = "the model gave no answer";
 const MISSING: &str =
     "the prompt is no longer in the session; another client may have taken it back";
@@ -53,6 +56,7 @@ pub fn run(
     seated: Seated,
     text: &str,
     piped: Option<PipedText>,
+    reach: Option<Reach>,
     inbox: &Inbox,
     output: Output<impl Write, impl Write>,
 ) -> Ended {
@@ -74,6 +78,7 @@ pub fn run(
         decided: HashSet::new(),
         follow: Follow::new(replicas),
         sending,
+        reach,
         piped: piped.is_some(),
         stderr,
     };
@@ -120,6 +125,7 @@ struct Run<E> {
     decided: HashSet<ItemId>,
     /// Dropping it closes the connection, which ends the thread that reads.
     sending: Sending,
+    reach: Option<Reach>,
     /// Whether the prompt has piped text, which an older Daemon refuses.
     piped: bool,
     stderr: E,
@@ -236,8 +242,17 @@ impl<E: Write> Run<E> {
                 inbox.inputs.recv().map_err(|_| LOST)?
             };
             match input {
-                Input::Daemon(inbound) => self.receive(*inbound)?,
+                Input::Daemon(inbound) => match *inbound {
+                    Inbound::Disconnected(error) if self.reach.is_some() => {
+                        tracing::warn!(?error, "lost the daemon; connecting again");
+                        self.reconnect(inbox)?;
+                        deadline = None;
+                    }
+                    inbound => self.receive(inbound)?,
+                },
                 Input::Interrupt => self.interrupt()?,
+                // Only a wait for the Daemon asks for one, and it takes it.
+                Input::Reopened(_) => {}
             }
         }
     }
@@ -298,6 +313,11 @@ impl<E: Write> Run<E> {
                 };
                 self.refused(id, reason)?;
             }
+            // The user stopped it (`miso stop`): connecting again would start it, and the work it
+            // stopped, without being asked. This run has no next prompt to wake it with.
+            Inbound::Message(ServerMessage::DaemonStopped) => return Err(self.daemon_stopped()),
+            // A run leaves updates to the Daemon and the Clients that stay.
+            Inbound::Message(ServerMessage::SelfUpdateStatus(_)) => {}
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");
@@ -319,17 +339,22 @@ impl<E: Write> Run<E> {
         if self.follow.resnapshot(snapshot) {
             self.ownership.ambiguous_prompt();
         }
+        self.load_running()?;
+        self.changed()
+    }
+
+    /// Asks for each running Subagent the latest Snapshot listed.
+    fn load_running(&mut self) -> Result<(), String> {
         let session_id = self.root().id();
         for (id, subagent_id) in self.follow.replicas_mut().ask_running() {
             let call = ClientCall::Subagent(SubagentParams {
                 session_id,
                 subagent_id,
             });
-            self.sending
-                .send(&ClientMessage { id, call })
-                .map_err(|_| LOST.to_string())?;
+            let sent = self.sending.send(&ClientMessage { id, call });
+            self.unless_reachable(sent).map_err(|_| LOST.to_string())?;
         }
-        self.changed()
+        Ok(())
     }
 
     /// The Daemon could not take call `id`, which the run cannot go on without when it is an attach
@@ -369,9 +394,8 @@ impl<E: Write> Run<E> {
             plan_reviews: false,
             session_id: self.root().id(),
         });
-        self.sending
-            .send(&ClientMessage { id, call })
-            .map_err(|_| LOST.into())
+        let sent = self.sending.send(&ClientMessage { id, call });
+        self.unless_reachable(sent).map_err(|_| LOST.into())
     }
 
     /// The Sessions changed: says what is new, acknowledges the Pending Restorations that hold only
@@ -424,6 +448,16 @@ impl<E: Write> Run<E> {
         }
     }
 
+    /// Why a run whose Daemon the user stopped fails.
+    fn daemon_stopped(&mut self) -> String {
+        let resume = self.resume_command();
+        if self.may_still_run() {
+            format!("{DAEMON_STOPPED}\n{MAY_STILL_RUN}\n{resume}")
+        } else {
+            format!("{DAEMON_STOPPED}\n{resume}")
+        }
+    }
+
     /// Why a run whose root works for someone else fails.
     fn taken_over(&self, prompt_taken_up: bool) -> String {
         let work = "other work started in this session; it was left running";
@@ -432,6 +466,15 @@ impl<E: Write> Run<E> {
             format!("{work}\n{resume}")
         } else {
             format!("{work}\n{MAY_STILL_RUN}\n{resume}")
+        }
+    }
+
+    /// A write that fails closes the connection, so a Daemon that can be reached again is about
+    /// to be, and what was being sent is sent again where it is still due.
+    fn unless_reachable(&self, sent: io::Result<()>) -> io::Result<()> {
+        match sent {
+            Err(error) if self.reach.is_none() => Err(error),
+            _ => Ok(()),
         }
     }
 

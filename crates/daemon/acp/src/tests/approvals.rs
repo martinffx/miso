@@ -7,8 +7,9 @@ use agent_client_protocol::v1::schema::{
 };
 use serde_json::json;
 
-use super::harness::{Asked, Daemon, Editor, Stored, submitted};
+use super::harness::{Asked, Daemon, Editor, Stored, eventually, submitted};
 use super::open::{Open, start_reply};
+use super::reopen::back;
 use crate::threads::Threads;
 use miso_core::protocol::{Action, Decision, Reply};
 use miso_core::shell::Justification;
@@ -137,6 +138,104 @@ fn approve(item: ItemId, decision: Decision) -> Action {
 async fn asked_about_one(open: &mut Open) -> Asked {
     let (_, asked) = open.editor.asked().await;
     asked
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cli_permissions_keep_their_opaque_choices_and_policy_owner() {
+    use miso_core::types::{ExternalChoice, ExternalOption, ExternalPermission, LiveChange};
+    let mut open = Open::new().await;
+    open.working();
+    let request_id = ItemId::new_v4();
+    open.commit(|draft| {
+        let delta = draft
+            .session()
+            .external_activity_delta(miso_core::types::ActivityUpdate {
+                call_id: "same".into(),
+                title: Some("Attempt".into()),
+                status: None,
+                output: None,
+            })
+            .unwrap();
+        draft.stream(&delta).unwrap();
+        draft.emit(LiveChange::ExternalPermissions(std::sync::Arc::new(vec![
+            ExternalPermission {
+                call_id: "same".into(),
+                id: request_id,
+                title: "Run tests".into(),
+                options: vec![
+                    ExternalOption {
+                        id: "cli-ok".into(),
+                        name: "Permit just now".into(),
+                        kind: ExternalChoice::AllowOnce,
+                    },
+                    ExternalOption {
+                        id: "cli-no".into(),
+                        name: "Never permit".into(),
+                        kind: ExternalChoice::RejectAlways,
+                    },
+                ],
+            },
+        ])))
+    });
+    let asked = asked_about_one(&mut open).await;
+    let activity = open
+        .script
+        .session()
+        .turns()
+        .back()
+        .unwrap()
+        .as_assistant()
+        .unwrap()
+        .items()
+        .back()
+        .unwrap();
+    let miso_core::types::Item::External(activity) = &**activity else {
+        panic!("no activity")
+    };
+    assert_eq!(
+        asked.request.tool_call.tool_call_id.to_string(),
+        activity.id().to_string()
+    );
+    let options = &asked.request.options;
+    assert_eq!(options.len(), 2);
+    assert_eq!(options[0].name, "Permit just now");
+    assert_eq!(options[1].kind, PermissionOptionKind::RejectAlways);
+    let title = asked.request.tool_call.fields.title.as_deref().unwrap();
+    assert!(title.ends_with("Run tests"));
+    assert!(
+        title.starts_with(
+            &open
+                .script
+                .session()
+                .settings()
+                .model
+                .provider()
+                .to_string()
+        )
+    );
+    asked.answer(RequestPermissionOutcome::Cancelled);
+    open.nothing_decided().await;
+    // A second permission from the same CLI can still be decided.
+    let previous = open.script.session().live().external_permissions()[0].clone();
+    let request_id = ItemId::new_v4();
+    open.commit(|draft| {
+        draft.emit(LiveChange::ExternalPermissions(std::sync::Arc::new(vec![
+            ExternalPermission {
+                id: request_id,
+                ..previous
+            },
+        ])))
+    });
+    let asked = asked_about_one(&mut open).await;
+    asked.select("cli-ok");
+    let (_, action) = open.conn.next_request();
+    assert_eq!(
+        action,
+        Action::ExternalPermission {
+            request_id,
+            option_id: Some("cli-ok".into())
+        }
+    );
 }
 
 // ---- Answers
@@ -634,6 +733,56 @@ async fn a_late_answer_to_an_earlier_request_does_not_decide_the_call_asked_agai
     second.select("reject_once");
     let (_, action) = open.conn.next_request();
     assert_eq!(action, approve(ids[0], Decision::Deny { note: None }));
+}
+
+// ---- Answers and a Daemon that goes away
+
+/// The answer may not have been read before the connection dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_that_still_waits_after_a_reconnect_is_asked_again() {
+    let mut open = Open::new().await;
+    open.working();
+    let ids = open.wait(vec![("a", shell_approval("cargo build", &[], None))]);
+    asked_about_one(&mut open).await.select("allow_once");
+    open.conn.next_request();
+
+    open.store_script();
+    open.conn.hang_up();
+    open.conn = open._daemon.seated();
+
+    asked_about_one(&mut open).await.select("allow_once");
+    let (_, action) = open.conn.next_request();
+    assert_eq!(action, approve(ids[0], Decision::Approve { note: None }));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approval_answered_while_the_daemon_is_gone_is_delivered_once() {
+    let mut open = Open::new().await;
+    open.working();
+    let ids = open.wait(vec![("a", shell_approval("cargo build", &[], None))]);
+    let asked = asked_about_one(&mut open).await;
+    open.store_script();
+    open._daemon.away(true);
+    open.conn.hang_up();
+    eventually("the thread to try again", || open._daemon.turned_away() > 0).await;
+
+    asked.select("allow_once");
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    back(&mut open);
+
+    let (_, action) = open.conn.next_request();
+    assert_eq!(action, approve(ids[0], Decision::Approve { note: None }));
+    open.nothing_decided().await;
+}
+
+impl Open {
+    /// The Daemon stores the root as it has written it, for what a later resume opens.
+    pub(super) fn store_script(&self) {
+        self._daemon.store(vec![Stored {
+            session: self.script.session().clone(),
+            children: Vec::new(),
+        }]);
+    }
 }
 
 // ---- Attaching to a Session that waits

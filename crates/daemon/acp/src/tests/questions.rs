@@ -357,6 +357,23 @@ async fn an_editor_without_forms_declines_a_question_asked_while_its_prompt_runs
     open.no_form().await;
 }
 
+/// The decline may not have been read before the connection dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_declined_question_that_still_waits_after_a_reconnect_is_declined_again() {
+    let mut open = Open::new().await;
+    open.prompt_taken_up();
+    let item = open.asks(ONE);
+    open.response();
+
+    open.store_script();
+    open.conn.hang_up();
+    open.conn = open._daemon.seated();
+
+    let response = open.response();
+    assert_eq!(response.id, open.id(item));
+    assert_eq!(response.reply, QuestionReply::Declined {});
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prompt_queued_behind_another_clients_turn_does_not_make_its_question_ours_to_decline() {
     let mut open = Open::new().await;

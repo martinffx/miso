@@ -39,7 +39,7 @@ All are *must* unless marked.
   - With one running, `-p` uses it and leaves it running.
 - **US-7 Stop and fail clearly.** As a script author, I want reliable exit codes.
   - Ctrl-C cancels the work, Subagents included, and exits 130. A second Ctrl-C exits at once.
-  - A failed model call, missing login or lost Daemon exits 1 with the reason on stderr and nothing on stdout.
+  - A failed model call, missing login or a lost Daemon that does not come back exits 1 with the reason on stderr and nothing on stdout.
 - **US-8 Closed pipes (should).** When stdout closes early, as with `| head -1`, the run ends quietly without a crash report.
 
 ## Constraints
@@ -112,7 +112,7 @@ src/main.rs: reads the prompt and stdin, picks a connection, maps the exit code
 - **Ctrl-C** always exits 130, whatever follows. It sends nothing before the prompt is submitted or after a takeover is seen. Otherwise it cancels the root's work, as Stop does in the TUI. If the prompt has not been stopped once the Cancel is answered and its updates have arrived, stderr says the same as at a takeover.
 - **Denials** carry a note that nobody is available to approve, so the model does not read them as an objection.
 - **Lag.** If `-p` falls behind while connected, it attaches again for a fresh Snapshot, as `miso acp` does.
-- **Lost Daemon.** The run fails. It does not reconnect or resend.
+- **Lost Daemon.** The run reconnects for up to 60 seconds, starting a Daemon if none listens, resumes the same Session and follows it to its end. It answers waiting calls and questions again and sends a Cancel that was in flight again. It never sends the prompt again: if the new Snapshot does not show it, the run fails and says that it may still run. A refusal ends the run at once, Ctrl-C ends the wait, and a run whose Server is in its own process has nothing to reconnect to. A Daemon the user stopped (`miso stop`) ends the run with exit code 1 and no reconnect, which would start it again; the run says if its prompt may still run. Amended 2027-01-01 by `docs/specs/2027-01-01-autoupdate/design.md`.
 - **Restorations.** `-p` acknowledges Pending Restorations that hold only its own input, by the same rule as `miso acp`.
 
 ### Existing modules that grow
@@ -205,7 +205,7 @@ Four PRs, in order:
 
 - **`follow`:** the existing ACP tests move with it and keep their meaning. The remaining ACP tests still pass.
 - **Piped Text:** a diff with `@@` and `/clear` lines arrives unchanged and loads nothing. Also cover the size limit, a log round trip, an old log, and projection order.
-- **`miso-print`:** a scripted Daemon, asserting on stdout, stderr, sent requests and the result. Cover denial on the root and a Subagent, a question, a busy Session, Ctrl-C, failure, lag, a lost Daemon and closed stdout.
+- **`miso-print`:** a scripted Daemon, asserting on stdout, stderr, sent requests and the result. Cover denial on the root and a Subagent, a question, a busy Session, Ctrl-C, failure, lag, a lost Daemon that does and does not come back, and closed stdout.
 - **`hosted`:** the real Server with a fake provider, from prompt to answer, including the saved Session and stopped MCP servers.
 - **The binary (`tests/`):** arguments, exit codes, Ctrl-C, using a running Daemon, and leaving none behind. A scripted `claude` gives a full answer and handles follow-ups.
 - **In PR 4:** confirm that a real `claude` process ends on normal exit and on a second Ctrl-C with a `claude-agent` model.

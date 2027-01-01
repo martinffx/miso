@@ -220,7 +220,7 @@ fn a_daemon_that_only_ever_closes_is_given_up_on_at_the_patience() {
         .err()
         .expect("never answered");
 
-    assert!(matches!(error, ConnectError::Hello(_)), "{error}");
+    assert!(matches!(error, ConnectError::Lost(_)), "{error}");
 }
 
 /// Each launch starts a Daemon that is gone, socket and all, when it closes its first
@@ -802,6 +802,29 @@ fn hello_if_running_answers_none_when_a_daemon_closes_during_hello_and_is_then_g
         drop(listener.accept());
         drop(listener);
         std::fs::remove_file(path).unwrap();
+    });
+
+    let greeted = Client::hello_if_running(&target_at(socket)).unwrap();
+
+    assert_eq!(greeted, None);
+}
+
+#[test]
+fn hello_if_running_answers_none_when_the_daemon_says_the_user_stopped_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("daemon.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let path = socket.clone();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        drop(listener);
+        std::fs::remove_file(path).unwrap();
+        let mut hello = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut hello)
+            .unwrap();
+        let notice = ServerMessage::DaemonStopped;
+        writeln!(stream, "{}", serde_json::to_string(&notice).unwrap()).unwrap();
     });
 
     let greeted = Client::hello_if_running(&target_at(socket)).unwrap();

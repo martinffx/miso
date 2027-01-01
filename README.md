@@ -31,6 +31,10 @@ Or build from source with a recent Rust toolchain:
 cargo install --locked --git https://github.com/martinffx/miso
 ```
 
+An installed release asks before it updates itself; set `update` to `"auto"` or
+`"off"`, or run `miso update` ([Updates](docs/usage.md#updates)). Source builds do
+not update. If you have v0.1.0, run the installer once more.
+
 Binaries are not signed yet. If macOS blocks one you downloaded in a browser, run
 `xattr -d com.apple.quarantine miso`.
 
@@ -108,6 +112,12 @@ for Cloudflare AI Gateway, Modal, Fireworks, Together, Groq, DeepInfra, Cerebras
 Nebius Token Factory, Baseten, OpenCode Go and OpenCode Zen are in
 [docs/providers.md](docs/providers.md). The keys and rules are in
 [docs/usage.md](docs/usage.md#configured-providers).
+
+To run a signed-in coding CLI as Main or a Subagent, add an
+[ACP profile](docs/providers.md#external-agents-over-acp) and pick
+`<profile>/default` with `/model` for Main. The CLI controls its tools and
+permissions. See [running an external agent](docs/usage.md#running-an-external-agent)
+for delegation, recovery and compatibility limits.
 
 MCP servers run outside the shell sandbox with your full authority. `/mcp` lists them and lets
 you reconnect, disable or enable one, and answer a repo's `.mcp.json`, which starts nothing until

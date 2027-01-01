@@ -2,7 +2,7 @@
 
 use super::{
     ConfigError, LoadedConfig, ModelNames, ProviderTable, SavedDefaults, Setting, TrustKey,
-    default_config_toml, known_model_provider,
+    default_config_toml, known_decision_model,
 };
 use crate::mcp_permissions::ServerName;
 use std::collections::HashSet;
@@ -50,7 +50,7 @@ pub fn save(
         .parse::<toml::Table>()
         .map_err(|e| ConfigError::ParseError(path.to_path_buf(), e.into()))?;
     if let Setting::DecisionModel(Some(model)) = setting {
-        known_model_provider(model, providers).map_err(ConfigError::Validation)?;
+        known_decision_model(model, providers).map_err(ConfigError::Validation)?;
     }
     // Checked with no Env Lock in force. A file that already fails is still edited: an environment
     // override may be what makes it load, or this change its repair.
@@ -293,6 +293,7 @@ pub(super) fn set(doc: &str, setting: &Setting) -> Result<String, ConfigError> {
         Setting::Cursor(shape) => assign(root, "cursor", shape.as_str()),
         Setting::CursorBlink(blinks) => assign(root, "cursor_blink", *blinks),
         Setting::FlushOnExit(enabled) => assign(root, "flush_on_exit", *enabled),
+        Setting::SelfUpdate(v) => assign(root, "update", v.as_str()),
         Setting::SandboxMode(mode) => assign_in(root, &["sandbox"], "mode", mode.as_str())?,
         Setting::ProjectTrust(key, trust) => {
             assign_in_project(root, key, "trust", trust.as_str())?;

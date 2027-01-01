@@ -90,6 +90,27 @@ impl ComposerHistory {
         }
     }
 
+    /// The entries, oldest first.
+    pub(super) fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter()
+    }
+
+    /// The draft set aside, while the Composer still shows the entry being browsed: `text` of
+    /// `kind`.
+    pub(super) fn set_aside(&self, kind: DraftKind, text: &str) -> Option<&Entry> {
+        match &self.position {
+            HistoryPosition::Browsing { index, draft }
+                if self
+                    .entries
+                    .get(*index)
+                    .is_some_and(|(shown_kind, shown)| *shown_kind == kind && shown == text) =>
+            {
+                Some(draft)
+            }
+            _ => None,
+        }
+    }
+
     /// Leaves browsing when `text` of `kind` is no longer the entry being shown, so an
     /// edited entry is an ordinary draft.
     pub(super) fn reconcile(&mut self, kind: DraftKind, text: &str) {

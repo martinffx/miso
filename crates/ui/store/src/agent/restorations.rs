@@ -14,6 +14,9 @@ use uuid::Uuid;
 pub(super) struct Restorations {
     buffered: Vec<(Uuid, Vec<RestoredUserTurn>)>,
     inserted: HashSet<(Uuid, TurnId)>,
+    /// Inserted by the Miso this one replaced, and perhaps still pending: taken for their
+    /// acknowledgement only.
+    handed: HashSet<(Uuid, TurnId)>,
 }
 
 /// What `take_restorations` handed out: the text to put in the Composer and the turn ids to
@@ -33,6 +36,22 @@ impl AgentStore {
             session_id,
             turn_ids,
         })
+    }
+
+    /// The restored turns put in the Composer so far.
+    pub fn inserted_restorations(&self) -> Vec<(Uuid, TurnId)> {
+        let restorations = &self.state.restorations;
+        restorations
+            .inserted
+            .union(&restorations.handed)
+            .copied()
+            .collect()
+    }
+
+    /// Takes `turns` as put in the Composer by the Miso this one replaced: they are acknowledged
+    /// without inserting them again.
+    pub fn skip_restorations(&mut self, turns: Vec<(Uuid, TurnId)>) {
+        self.state.restorations.handed.extend(turns);
     }
 
     /// Buffers the restored turns of `session_id` that are neither buffered nor inserted yet.
@@ -69,7 +88,9 @@ impl AgentStore {
         let mut text = Vec::new();
         for (session_id, turns) in &batches {
             for turn in turns {
-                if restorations.inserted.insert((*session_id, turn.turn_id)) {
+                let turn_of = (*session_id, turn.turn_id);
+                if restorations.inserted.insert(turn_of) && !restorations.handed.contains(&turn_of)
+                {
                     text.extend(turn.items.iter().cloned());
                 }
             }
@@ -110,6 +131,23 @@ mod tests {
         assert_eq!(taken.acknowledgements, [(session, vec![a.turn_id])]);
         store.offer_restorations(session, std::slice::from_ref(&a));
         assert_eq!(store.take_restorations(), TakenRestorations::default());
+    }
+
+    #[test]
+    fn a_restoration_the_replaced_miso_inserted_is_only_acknowledged() {
+        let mut old = crate::test_support::detached();
+        let (session, a) = (Uuid::new_v4(), restored("a"));
+        old.offer_restorations(session, std::slice::from_ref(&a));
+        old.take_restorations();
+        let mut store = crate::test_support::detached();
+        store.skip_restorations(old.inserted_restorations());
+
+        store.offer_restorations(session, std::slice::from_ref(&a));
+        let taken = store.take_restorations();
+
+        assert_eq!(taken.text, Vec::<String>::new());
+        assert_eq!(taken.acknowledgements, [(session, vec![a.turn_id])]);
+        assert_eq!(store.inserted_restorations(), [(session, a.turn_id)]);
     }
 
     #[test]

@@ -13,4 +13,4 @@ mod tests;
 
 pub use inbox::{Inbox, Interrupter};
 pub use output::Output;
-pub use run::{Ended, run};
+pub use run::{Ended, Reach, run};

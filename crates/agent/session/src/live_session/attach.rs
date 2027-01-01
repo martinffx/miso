@@ -130,24 +130,24 @@ impl FeedHandle {
         self.children.clone()
     }
 
+    /// The Session as of the last written line.
+    pub fn session(&self) -> Session {
+        lock(&self.state).session.clone()
+    }
+
     /// Whether this feed's Session, or a Subagent of its root, has work that loading it would
     /// continue (`Session::has_work_to_wake`): a turn or message that is executing, its own or a
     /// Subagent's. A Session that only waits for an approval or an answer has none. It reads the
     /// Session as of the last written line, under the feed's lock, and sends no command.
     pub fn has_work_to_wake(&self) -> bool {
         let children = self.children.sessions();
-        self.written()
+        self.session()
             .has_work_to_wake(children.iter().map(|child| &child.session))
     }
 
     /// Whether this Subagent's feed keeps its root open (`Session::holds_root_open`).
     pub fn holds_root_open(&self) -> bool {
         lock(&self.state).session.holds_root_open()
-    }
-
-    /// The Session as of the last update.
-    pub(super) fn written(&self) -> Session {
-        lock(&self.state).session.clone()
     }
 
     /// Subscribes first, then starts the client: a snapshot when `since` is `None` or beyond the
@@ -170,6 +170,8 @@ impl FeedHandle {
         };
         let session_id = session.id();
         let context_breakdown = session.live().context_breakdown().cloned();
+        let runtime_capabilities = session.live().runtime_capabilities().cloned();
+        let external_permissions = session.live().external_permissions().clone();
         let start = match since {
             Some(since) if since <= current => {
                 Start::Events(self.lines_after(since, current, path).await?)
@@ -190,6 +192,8 @@ impl FeedHandle {
             provider_pause,
             context_breakdown,
             assignment_number,
+            runtime_capabilities,
+            external_permissions,
             seen,
         })
     }
@@ -251,6 +255,9 @@ pub struct Attachment {
     /// The Assignment `session_id` was on at the subscription point, `None` for a root: the number
     /// its `ChildEnded` names, which an end of an older Assignment is not.
     pub assignment_number: Option<u32>,
+    /// A follower joining a running Subagent needs the CLI's choices at the same sequence.
+    pub runtime_capabilities: Option<Arc<miso_core::types::RuntimeCapabilities>>,
+    pub external_permissions: Arc<Vec<miso_core::types::ExternalPermission>>,
     /// The last seq the start covered: lines at or below it are the overlap.
     seen: Seq,
 }
@@ -423,6 +430,8 @@ mod tests {
             provider_pause: None,
             context_breakdown: None,
             assignment_number: None,
+            runtime_capabilities: None,
+            external_permissions: Arc::default(),
             seen: 2,
         };
 

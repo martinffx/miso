@@ -25,6 +25,7 @@ use miso_ui_views::PermissionPrompt;
 use miso_ui_views::Picker;
 use miso_ui_views::ProjectServersPrompt;
 use miso_ui_views::TrustPrompt;
+use miso_ui_views::UpdatePrompt;
 use miso_ui_views::WhichKey;
 use miso_ui_views::{Id, RealmApp};
 use miso_ui_views::{PlanReviewView, QuestionPrompt};
@@ -57,6 +58,7 @@ pub(super) fn prompt_id(kind: PromptKind) -> Id {
         PromptKind::Config => Id::Config,
         PromptKind::Trust => Id::Trust,
         PromptKind::ProjectServers => Id::ProjectServers,
+        PromptKind::Update => Id::Update,
     }
 }
 
@@ -94,6 +96,7 @@ pub(super) fn prompt_rows(
         PromptKind::ProjectServers => {
             rows_of::<ProjectServersPrompt>(app, Id::ProjectServers, width)
         }
+        PromptKind::Update => rows_of::<UpdatePrompt>(app, Id::Update, width),
     })
 }
 

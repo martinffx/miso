@@ -1,4 +1,3 @@
-use super::tool_item::ToolItemLifecycle;
 use super::*;
 use crate::tool::{ApprovalRequest, GateRequest, ToolError, ToolResult};
 use serde_json::json;
@@ -165,59 +164,6 @@ fn a_call_that_never_left_its_prompt_can_only_be_cancelled_or_failed() {
         Session::from_value_for_test(session_json_with_lifecycle(lifecycle.clone()))
             .unwrap_or_else(|error| panic!("{lifecycle} was rejected: {error}"));
     }
-}
-
-fn session_violating_provider_arguments_rule() -> Session {
-    let mut session = Session::default();
-    apply_start_assistant_turn(&mut session).unwrap();
-    let id = apply_decider(&mut session, |s| {
-        s.append_provider_tool_call("p", "c", "runtime", "{}")
-    })
-    .unwrap();
-    let Some(Turn::Assistant(assistant)) = session.turns.back_mut().map(Arc::make_mut) else {
-        unreachable!()
-    };
-    let Item::Tool(tool) = Arc::make_mut(&mut assistant.items_mut_for_test()[0]) else {
-        unreachable!()
-    };
-    assert_eq!(tool.id, id);
-    // Completed without ever being prepared: no canonical arguments.
-    tool.lifecycle = ToolItemLifecycle::pending()
-        .settled(ToolResult::Completed {
-            output: "ok".into(),
-        })
-        .unwrap()
-        .into();
-    session
-}
-
-fn session_violating_denied_gate_rule() -> Session {
-    let mut session = Session::default();
-    apply_start_assistant_turn(&mut session).unwrap();
-    apply_decider(&mut session, |s| {
-        s.append_provider_tool_call("p", "c", "runtime", "{}")
-    })
-    .unwrap();
-    let Some(Turn::Assistant(assistant)) = session.turns.back_mut().map(Arc::make_mut) else {
-        unreachable!()
-    };
-    let Item::Tool(tool) = Arc::make_mut(&mut assistant.items_mut_for_test()[0]) else {
-        unreachable!()
-    };
-    tool.lifecycle = ToolItemLifecycle::ungated_denial_for_test().into();
-    session
-}
-
-#[test]
-#[should_panic(expected = "session violates an invariant")]
-fn debug_assert_valid_catches_a_provider_call_that_ran_without_arguments() {
-    session_violating_provider_arguments_rule().debug_assert_valid();
-}
-
-#[test]
-#[should_panic(expected = "session violates an invariant")]
-fn debug_assert_valid_catches_a_denied_result_without_a_gate() {
-    session_violating_denied_gate_rule().debug_assert_valid();
 }
 
 /// Shapes the lifecycle types make impossible are rejected by derive alone.

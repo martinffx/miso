@@ -44,3 +44,26 @@ fn a_stopped_daemon_stays_disconnected_and_a_failed_wake_ends_nothing() {
         "a failed wake leaves the app running"
     );
 }
+
+/// The user stops the Daemon that a restart brought back, just as the Client connects to it.
+#[test]
+fn a_daemon_stopped_while_the_client_reconnects_is_not_started_again() {
+    let daemon = FakeDaemon::start(|index, conn| {
+        if index == 0 {
+            // The script returns, which drops the connection.
+            return conn.seat();
+        }
+        conn.greet();
+        conn.read();
+        conn.send(&ServerMessage::DaemonStopped);
+    });
+    let mut app = connect(&daemon, StartupSessionMode::New).unwrap();
+
+    drain_until(&mut app, |app| app.store.is_stopped());
+
+    assert!(app.store.is_stopped());
+    assert_eq!(app.ended.reason(), None, "nothing ends the app");
+    let hellos = daemon.calls();
+    let hellos = hellos.iter().filter(|(method, _)| method == "hello");
+    assert_eq!(hellos.count(), 2, "it did not connect once more");
+}

@@ -4,6 +4,7 @@ use crate::test_support::{
 };
 use miso_core::protocol::AgentError;
 use miso_core::protocol::Reply;
+use miso_core::question::QuestionSelection;
 use miso_core::types::Session;
 use miso_core::types::apply_decider;
 use miso_core::types::event::Rejection;
@@ -231,38 +232,48 @@ fn decide_to_a_gone_agent_marks_nothing_sent() {
     );
 }
 
+fn yes() -> QuestionReply {
+    QuestionReply::Answered {
+        answers: [(
+            "q".into(),
+            QuestionSelection::Option {
+                option_index: 0,
+                note: None,
+            },
+        )]
+        .into(),
+    }
+}
+
 #[test]
 fn a_reply_is_sent_only_for_the_open_question_on_screen() {
     let (mut store, mut rx, mut fixture) = store();
     let (mut root, ids) = asking(2);
     root.set_id_for_test(fixture.live.session().id());
     publish(&mut fixture, &mut store, &root, &[]);
-    let reply = || QuestionReply::Answered {
-        answers: Default::default(),
-    };
 
     // The second question is not the one on screen.
     assert_eq!(
-        store.reply(answer(&root, ids[1], reply())),
+        store.reply(answer(&root, ids[1], yes())),
         ReplyOutcome::Refused
     );
     assert_eq!(
-        store.reply(answer(&root, Uuid::new_v4(), reply())),
+        store.reply(answer(&root, Uuid::new_v4(), yes())),
         ReplyOutcome::Refused
     );
     assert!(rx.try_recv().is_err());
 
     assert_eq!(
-        store.reply(answer(&root, ids[0], reply())),
+        store.reply(answer(&root, ids[0], yes())),
         ReplyOutcome::Sent
     );
-    assert!(matches!(
+    assert_eq!(
         rx.try_recv().unwrap(),
-        Action::QuestionResponse(_)
-    ));
+        Action::QuestionResponse(answer(&root, ids[0], yes()))
+    );
     // Sent, so it is no longer the open one; the next question is shown.
     assert_eq!(
-        store.reply(answer(&root, ids[0], reply())),
+        store.reply(answer(&root, ids[0], yes())),
         ReplyOutcome::Refused
     );
     let head = prompt_head(store.state()).unwrap();
@@ -278,13 +289,7 @@ fn a_reply_that_cannot_be_sent_offers_the_question_again_with_the_error() {
     publish(&mut fixture, &mut store, &root, &[]);
     disconnect(&fixture.wire, &mut store);
 
-    let outcome = store.reply(answer(
-        &root,
-        ids[0],
-        QuestionReply::Answered {
-            answers: Default::default(),
-        },
-    ));
+    let outcome = store.reply(answer(&root, ids[0], yes()));
 
     assert_eq!(outcome, ReplyOutcome::Failed { declined: false });
     assert_eq!(

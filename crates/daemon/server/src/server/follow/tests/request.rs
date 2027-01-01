@@ -8,6 +8,7 @@ use miso_core::types::{
     AgentColor, ContextBreakdown, ContextFill, DelegatedAssignment, DelegationMetadata, RunOutcome,
     Session,
 };
+use std::sync::Arc;
 
 fn completed(response: &str) -> RunOutcome {
     RunOutcome::Completed {
@@ -340,7 +341,7 @@ async fn a_request_answered_from_the_log_drops_the_subagents_queued_messages() {
 
     let mut child = LiveSession::start_child(store.clone(), child_of(root_id)).unwrap();
     let child_id = child.session().id();
-    let details = std::sync::Arc::new(ContextBreakdown {
+    let details = Arc::new(ContextBreakdown {
         model: "openai/gpt-test".parse().unwrap(),
         fill: ContextFill {
             used: 23,
@@ -535,4 +536,85 @@ async fn a_running_subagents_answer_has_its_own_live_state_not_the_roots_copy() 
         "{:?}",
         snapshot.live
     );
+}
+
+#[tokio::test]
+async fn an_acp_subagent_is_listed_loaded_followed_and_loaded_again_once_it_ends() {
+    use miso_core::types::{ExternalPermission, RuntimeCapabilities, SessionRuntime};
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    let (_root, root_id, mut follow, children) = root_follow(store.clone()).await;
+
+    let mut draft = miso_core::types::event::SessionDraft::new(child_of(root_id));
+    draft
+        .apply_decider(|session| {
+            session.bind_acp(
+                miso_core::config::ProviderId::new("cursor").unwrap(),
+                "conversation".to_owned().try_into().unwrap(),
+            )
+        })
+        .unwrap();
+    let mut child = LiveSession::start_child(store.clone(), draft.into_parts().0).unwrap();
+    let child_id = child.session().id();
+    let capabilities = Arc::new(RuntimeCapabilities {
+        resume: true,
+        ..Default::default()
+    });
+    let permission = ExternalPermission {
+        id: miso_core::types::ItemId::new_v4(),
+        call_id: "call".into(),
+        title: "Run a command".into(),
+        options: Vec::new(),
+    };
+    child.change(|draft| {
+        draft.emit(LiveChange::RuntimeCapabilities(Some(capabilities.clone())));
+        draft.emit(LiveChange::ExternalPermissions(Arc::new(vec![
+            permission.clone(),
+        ])));
+    });
+    children.insert(child_id, child.feed_handle());
+    let listed = miso_client::ListedSubagent::of(child.session()).expect("it is listed");
+    assert!(matches!(
+        listed.state,
+        miso_client::ListedState::Running { .. }
+    ));
+    follow.listed([(child_id, listed.assignment_number)]);
+
+    let loaded = follow.subagent(child_id).await.unwrap();
+
+    assert!(matches!(
+        loaded.session.runtime(),
+        SessionRuntime::Acp { .. }
+    ));
+    let shown = loaded
+        .live
+        .iter()
+        .fold(loaded.session.clone(), |session, change| {
+            session.apply_live(change)
+        });
+    assert_eq!(shown.live().runtime_capabilities(), Some(&capabilities));
+    assert_eq!(**shown.live().external_permissions(), vec![permission]);
+
+    // It is followed: the answered permission reaches the Client.
+    child.change(|draft| draft.emit(LiveChange::ExternalPermissions(Arc::default())));
+    read_past(&mut follow, |message| {
+        matches!(
+            message,
+            ServerMessage::SessionUpdate {
+                session_id,
+                update: Update::Live { change: LiveChange::ExternalPermissions(pending), .. },
+            } if *session_id == child_id && pending.is_empty()
+        )
+    })
+    .await;
+
+    settle(&mut child, completed("done"));
+    child.flush().await.unwrap();
+    let finished = child.session().clone();
+    child.close().await.unwrap();
+    children.remove(child_id);
+
+    // Loaded from its log, it keeps the conversation a resume reopens.
+    let reloaded = follow.subagent(child_id).await.unwrap();
+    assert_eq!(reloaded.session.runtime(), finished.runtime());
 }

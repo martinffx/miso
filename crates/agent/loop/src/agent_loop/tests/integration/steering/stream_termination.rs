@@ -2,221 +2,37 @@ use super::*;
 
 #[tokio::test]
 async fn assistant_terminal_state_promotes_pending_steering() {
-    struct BoundaryProvider {
-        observations: ProviderObservations,
-        release_first: Arc<Notify>,
-        calls: Arc<Mutex<usize>>,
-    }
-
-    impl Provider for BoundaryProvider {
-        #[allow(clippy::manual_async_fn)]
-        fn stream(
-            &self,
-            scope: &miso_core::provider::types::CallScope,
-            projection: &PromptProjection,
-            settings: &CallSettings,
-        ) -> impl std::future::Future<
-            Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
-        > + Send {
-            self.observations
-                .prompts
-                .lock()
-                .unwrap()
-                .push(projection.turns().to_vec());
-            self.observations
-                .system_contexts
-                .lock()
-                .unwrap()
-                .push(projection.system_context().rendered().to_string());
-            self.observations
-                .session_ids
-                .lock()
-                .unwrap()
-                .push(scope.session_id);
-            self.observations
-                .settings
-                .lock()
-                .unwrap()
-                .push(settings.clone());
-            let call = {
-                let mut calls = self.calls.lock().unwrap();
-                *calls += 1;
-                *calls
-            };
-            let release_first = self.release_first.clone();
-
-            async move {
-                if call == 1 {
-                    Box::pin(async_stream! {
-                        yield ProviderEvent::TextDelta("partial".to_string());
-                        release_first.notified().await;
-                        yield ProviderEvent::Done { stop_reason: StopReason::EndTurn };
-                    })
-                        as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
-                } else {
-                    Box::pin(futures::stream::pending())
-                        as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
-                }
-            }
-        }
-    }
-
-    let observations = ProviderObservations::default();
-    let release_first = Arc::new(Notify::new());
-    let provider = BoundaryProvider {
-        observations: observations.clone(),
-        release_first: release_first.clone(),
-        calls: Arc::new(Mutex::new(0)),
-    };
-    let settings = CallSettings::default();
-    let dir = tempfile::tempdir().unwrap();
-    let store = session_store(dir.path());
-    let (runtime, _session) =
-        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
-    let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
-
-    let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
-
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "first".into(),
-        })
-        .unwrap();
-    wait_for_snapshot(500, |session| {
-        session.turns().len() == 2
-            && session
-                .turns()
-                .get(1)
-                .map(|turn| &**turn)
-                .and_then(assistant_turn_text)
-                .as_deref()
-                == Some("partial")
-    })
+    steering_after_stream_end(
+        Some(ProviderEvent::Done {
+            stop_reason: StopReason::EndTurn,
+        }),
+        TurnStatus::Finalized,
+    )
     .await;
-
-    cmd_tx
-        .send(Action::SubmitComposer {
-            submission_id: Uuid::new_v4(),
-            text: "second".into(),
-        })
-        .unwrap();
-    let terminal = wait_for_snapshot(500, |session| {
-        session.turns().len() == 3 && has_unanswered_user_turn(session)
-    })
-    .await;
-
-    release_first.notify_waiters();
-
-    let finalized = wait_for_snapshot(500, |session| {
-        session
-            .turns()
-            .get(1)
-            .map(|turn| &**turn)
-            .and_then(assistant_turn_status)
-            == Some(TurnStatus::Finalized)
-            && has_unanswered_user_turn(session)
-    })
-    .await;
-
-    wait_for_prompt_count(&observations, 2).await;
-
-    drop(cmd_tx);
-    handle.abort();
-    let _ = handle.await;
-
-    assert_eq!(terminal.turns().len(), 3);
-    assert_eq!(finalized.turns().len(), 3);
-    let prompts = observations.prompts.lock().unwrap().clone();
-    assert_eq!(prompts.len(), 2);
-    assert_eq!(
-        prompts[1],
-        vec![
-            PromptTurn::User {
-                content: "first".to_string(),
-            },
-            PromptTurn::Assistant {
-                content: "partial".to_string(),
-            },
-            PromptTurn::User {
-                content: "second".to_string(),
-            },
-        ]
-    );
 }
 
 #[tokio::test]
 async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pending_steering() {
-    struct BoundaryProvider {
-        observations: ProviderObservations,
-        release_first: Arc<Notify>,
-        calls: Arc<Mutex<usize>>,
-    }
+    steering_after_stream_end(None, TurnStatus::Interrupted).await;
+}
 
-    impl Provider for BoundaryProvider {
-        #[allow(clippy::manual_async_fn)]
-        fn stream(
-            &self,
-            scope: &miso_core::provider::types::CallScope,
-            projection: &PromptProjection,
-            settings: &CallSettings,
-        ) -> impl std::future::Future<
-            Output = Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>,
-        > + Send {
-            self.observations
-                .prompts
-                .lock()
-                .unwrap()
-                .push(projection.turns().to_vec());
-            self.observations
-                .system_contexts
-                .lock()
-                .unwrap()
-                .push(projection.system_context().rendered().to_string());
-            self.observations
-                .session_ids
-                .lock()
-                .unwrap()
-                .push(scope.session_id);
-            self.observations
-                .settings
-                .lock()
-                .unwrap()
-                .push(settings.clone());
-            let call = {
-                let mut calls = self.calls.lock().unwrap();
-                *calls += 1;
-                *calls
-            };
-            let release_first = self.release_first.clone();
-
-            async move {
-                if call == 1 {
-                    Box::pin(async_stream! {
-                        yield ProviderEvent::TextDelta("partial".to_string());
-                        release_first.notified().await;
-                    })
-                        as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
-                } else {
-                    Box::pin(futures::stream::pending())
-                        as Pin<Box<dyn futures::Stream<Item = ProviderEvent> + Send>>
-                }
-            }
-        }
-    }
-
+async fn steering_after_stream_end(last: Option<ProviderEvent>, expected_status: TurnStatus) {
     let observations = ProviderObservations::default();
     let release_first = Arc::new(Notify::new());
-    let provider = BoundaryProvider {
-        observations: observations.clone(),
-        release_first: release_first.clone(),
-        calls: Arc::new(Mutex::new(0)),
+    let partial = vec![ProviderEvent::TextDelta("partial".into())];
+    let first = match last {
+        Some(event) => StreamScript::Gated(partial, release_first.clone(), event),
+        None => StreamScript::GatedEof(partial, release_first.clone()),
     };
+    let provider = ScriptedProvider::new(
+        vec![first, StreamScript::Hanging(vec![])],
+        observations.clone(),
+    );
     let settings = CallSettings::default();
     let dir = tempfile::tempdir().unwrap();
     let store = session_store(dir.path());
     let (runtime, _session) =
-        start_runtime_with_settings(store.clone(), StartupSessionMode::New, settings.clone());
+        start_runtime_with_settings(store, StartupSessionMode::New, settings.clone());
     let (cmd_tx, cmd_rx) = root_channel(runtime.session().id());
 
     let handle = tokio::spawn(agent_task(cmd_rx, provider, settings, runtime));
@@ -250,15 +66,15 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
     })
     .await;
 
-    release_first.notify_waiters();
+    release_first.notify_one();
 
-    let interrupted = wait_for_snapshot(500, |session| {
+    let ended = wait_for_snapshot(500, |session| {
         session
             .turns()
             .get(1)
             .map(|turn| &**turn)
             .and_then(assistant_turn_status)
-            == Some(TurnStatus::Interrupted)
+            == Some(expected_status)
             && has_unanswered_user_turn(session)
     })
     .await;
@@ -269,8 +85,9 @@ async fn abnormal_stream_end_preserves_interrupted_assistant_and_promotes_pendin
     handle.abort();
     let _ = handle.await;
 
+    assert_eq!(ended.turns().len(), 3);
     assert_eq!(
-        assistant_turn_text(&interrupted.turns()[1]).as_deref(),
+        assistant_turn_text(&ended.turns()[1]).as_deref(),
         Some("partial")
     );
     let prompts = observations.prompts.lock().unwrap().clone();

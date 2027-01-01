@@ -5,6 +5,7 @@
 use miso_client::{HelloResult, Started, StopOutcome};
 use semver::Version;
 use std::io::{self, Write as _};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// What to do with the Daemon.
@@ -21,18 +22,20 @@ pub enum Control {
 const RETURN_WATCH: Duration = Duration::from_secs(1);
 const RETURN_POLL: Duration = Duration::from_millis(50);
 
-/// Runs `control` and returns the exit code.
-pub fn run(control: Control, version: Version) -> io::Result<i32> {
+/// Runs `control` and returns the exit code. `exe` is the recorded path of this binary, which a
+/// Daemon is started from.
+pub fn run(control: Control, version: Version, exe: PathBuf) -> io::Result<i32> {
     match control {
-        Control::Start => start(version),
+        Control::Start => start(version, exe),
         Control::Stop => stop(version),
-        Control::Restart => restart(version),
+        Control::Restart => restart(version, exe),
         Control::Status => status(version),
     }
 }
 
-fn start(version: Version) -> io::Result<i32> {
-    let (started, daemon) = miso_client::start_daemon(version.clone()).map_err(io::Error::other)?;
+fn start(version: Version, exe: PathBuf) -> io::Result<i32> {
+    let (started, daemon) =
+        miso_client::start_daemon(version.clone(), exe).map_err(io::Error::other)?;
     say(match started {
         Started::Launched => "Started the miso daemon.",
         Started::AlreadyRunning => "The miso daemon is already running.",
@@ -68,10 +71,10 @@ fn stop(version: Version) -> io::Result<i32> {
     Ok(0)
 }
 
-fn restart(version: Version) -> io::Result<i32> {
+fn restart(version: Version, exe: PathBuf) -> io::Result<i32> {
     let was_running = miso_daemon::shutdown_if_running(version.clone())?;
     // An open miso may have started the new one already; either will do.
-    let (_, daemon) = miso_client::start_daemon(version.clone()).map_err(io::Error::other)?;
+    let (_, daemon) = miso_client::start_daemon(version.clone(), exe).map_err(io::Error::other)?;
     say(if was_running {
         "Restarted the miso daemon."
     } else {
