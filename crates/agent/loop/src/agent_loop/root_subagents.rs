@@ -1,8 +1,9 @@
 use super::delegated_messages::{Sending, UserInput, record_stop, stopped_child};
+use super::history::History;
 use super::provider_call::ProviderCall;
 use super::work::log_stop;
 use super::{LoopEnv, LoopRole, SessionRuleChange, apply_session_rule_change, send_error};
-use crate::command::Command;
+use crate::command::{Command, ReadReply};
 use crate::subagents::{
     ChildCommand, ChildEnd, ChildEvent, ChildHandoff, Confirmation, CoordinatorUpdate,
     LaunchContext, SubagentCoordinator,
@@ -88,6 +89,8 @@ pub(super) struct RootSubagents {
     /// The user's messages to Subagents that main has not yet answered. Boxed to keep `LoopRole`'s
     /// variants close in size.
     sending: Box<Sending>,
+    /// Boxed for the same reason.
+    history: Box<History>,
 }
 impl RootSubagents {
     pub(super) fn new(
@@ -100,6 +103,7 @@ impl RootSubagents {
             binding: Arc::new(RwLock::new(None)),
             signal: ChildSignal::Idle,
             sending: Box::default(),
+            history: Box::default(),
         }
     }
 
@@ -130,11 +134,36 @@ impl RootSubagents {
         self.owner.handle().continue_assignment(child, context);
     }
     /// Next child event. A closed channel (the coordinator task
-    /// exited) never resolves, so it cannot win a `select!` arm forever.
+    /// exited) never resolves, so it cannot win a `select!` arm forever. Loads of finished
+    /// Subagents are taken in while it waits.
     pub(super) async fn recv_event(&mut self) -> ChildEvent {
-        match self.events.recv().await {
-            Some(event) => event,
-            None => std::future::pending().await,
+        loop {
+            tokio::select! {
+                biased;
+                Some(event) = self.events.recv() => return event,
+                () = self.history.step() => {}
+            }
+        }
+    }
+    /// Answers with Subagent `id`'s whole Session: the one its loop publishes, or, once the root
+    /// holds its result, the one in its log.
+    fn read(&mut self, live: &LiveSession, id: uuid::Uuid, reply: ReadReply) {
+        if let Some(child) = live.feed_handle().children().session(id) {
+            let _ = reply.send(Ok(Arc::new(child.session)));
+            return;
+        }
+        let (store, root) = (live.store().clone(), live.session().id());
+        self.history.read(id, reply, move || {
+            store
+                .read_child(root, id)
+                .map(|stored| stored.session)
+                .map_err(|error| AgentError::Other(error.to_string()))
+        });
+    }
+    /// A Subagent that started again is no longer what its log held.
+    fn forget_restarted(&mut self, event: &ChildEvent) {
+        if let ChildEvent::Started { session, .. } = event {
+            self.history.restarted(session);
         }
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -250,6 +279,7 @@ pub(super) async fn drain_children(
     while let Ok(event) = children.events.try_recv() {
         let ended = finished_child(&event, live);
         children.sending.settled(&event, live);
+        children.forget_restarted(&event);
         // The Wake signal `forward_child_event` reports here is intentionally
         // discarded: the signal was just reset above as part of quiescing
         // after a cancellation, and re-raising Wake for an event flushed
@@ -361,6 +391,12 @@ pub(super) async fn route_command(
         | Command::BuildFresh { .. }
         | Command::StartPlan { .. }
         | Command::PlanReviews(_) => return None,
+        Command::Read { session_id, reply } => {
+            if let Some(children) = subagents {
+                children.read(live, session_id, reply);
+            }
+            return None;
+        }
         Command::Deliver(message) => return Some(Routed::Message(message)),
     };
     if session_id == live.session().id() {
@@ -497,6 +533,7 @@ pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Opti
         | Command::BuildFresh { .. }
         | Command::StartPlan { .. }
         | Command::PlanReviews(_)
+        | Command::Read { .. }
         | Command::Reload(_) => return,
     };
     let settled = handoff
@@ -692,6 +729,7 @@ pub(super) fn forward_and_wake(
     let finished = finished_child(&event, live);
     if let Some(children) = role.root_subagents_mut() {
         children.sending.settled(&event, live);
+        children.forget_restarted(&event);
     }
     let wake = forward_child_event(event, live, rules);
     let Some(children) = role.root_subagents_mut() else {

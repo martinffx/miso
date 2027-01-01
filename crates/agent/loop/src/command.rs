@@ -3,8 +3,13 @@
 
 pub(crate) mod submission;
 
-use miso_core::protocol::{Action, Message, ReplySender, RequestId};
+use miso_core::protocol::{Action, AgentError, Message, ReplySender, RequestId};
+use miso_core::types::Session;
+use std::sync::Arc;
 use uuid::Uuid;
+
+/// Where `Command::Read` is answered.
+pub(crate) type ReadReply = tokio::sync::mpsc::UnboundedSender<Result<Arc<Session>, AgentError>>;
 
 /// What a new Session needs to build an approved plan: the plan, and the settings of the
 /// planning Session as they were at the approval.
@@ -66,6 +71,9 @@ pub enum Command {
     Clear,
     /// A terminal follow owns the strong reference until it disconnects.
     PlanReviews(std::sync::Weak<()>),
+    /// Asks the root for the whole Session of Subagent `session_id`. It is dropped unanswered by
+    /// a loop that ends first, and by one with no Subagents.
+    Read { session_id: Uuid, reply: ReadReply },
 }
 
 impl Command {

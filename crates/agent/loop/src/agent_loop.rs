@@ -10,6 +10,7 @@ mod command;
 mod config_saves;
 mod context_breakdown;
 mod delegated_messages;
+mod history;
 mod mcp_servers;
 mod plan;
 mod prompt_decisions;

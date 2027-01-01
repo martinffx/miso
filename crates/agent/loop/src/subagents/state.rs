@@ -156,6 +156,7 @@ pub(super) fn deliver_child_command(
         | Command::BuildFresh { .. }
         | Command::StartPlan { .. }
         | Command::PlanReviews(_)
+        | Command::Read { .. }
         | Command::Reload(_)
         | Command::Deliver(_) => {
             return ChildCommand::Unknown;
