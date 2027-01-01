@@ -535,9 +535,9 @@ impl Composer {
     }
 
     /// Forwards the keys the open Composer Picker takes to it as UI Store requests: Up, Down,
-    /// Enter, Esc, Ctrl-N, Ctrl-P and Ctrl-C. Returns whether `key` was one.
+    /// Enter, Esc, Ctrl-N, Ctrl-P, Ctrl-C, Tab and Shift+Tab. Returns whether `key` was one.
     fn forward_picker_key(&mut self, key: &KeyEvent) -> bool {
-        let Some(forwarded) = picker_key(key) else {
+        let Some(forwarded) = picker_key(key).or_else(|| tab_key(key)) else {
             return false;
         };
         if matches!(forwarded, PickerKey::Select | PickerKey::Close) {
@@ -584,6 +584,17 @@ impl Composer {
         };
         let result = self.editor.edit(&edit);
         self.edited(result);
+    }
+}
+
+/// The keys only a Composer Picker takes, so not among those `picker_key` shares with Modals:
+/// Tab completes and Shift+Tab, however the terminal reports it, goes back.
+fn tab_key(key: &KeyEvent) -> Option<PickerKey> {
+    match (key.code, key.modifiers) {
+        (Key::Tab, KeyModifiers::NONE) => Some(PickerKey::Complete),
+        (Key::Tab, KeyModifiers::SHIFT)
+        | (Key::BackTab, KeyModifiers::NONE | KeyModifiers::SHIFT) => Some(PickerKey::Previous),
+        _ => None,
     }
 }
 

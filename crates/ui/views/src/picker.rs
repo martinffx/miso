@@ -6,8 +6,8 @@
 //! itself. The two below are Composer Pickers and leave the keys with the Composer.
 //!
 //! The Command Picker (`/`) and the File Reference picker (`@`) are Composer Pickers. The
-//! Composer keeps the keyboard and edits the draft; it forwards Up, Down, Enter, Esc, Ctrl-N and
-//! Ctrl-P as UI Store requests. The Command Picker reads its query from the draft token at the
+//! Composer keeps the keyboard and edits the draft; it forwards Up, Down, Enter, Esc, Ctrl-N,
+//! Ctrl-P, Tab and Shift+Tab as UI Store requests. The Command Picker reads its query from the draft token at the
 //! Composer Store's cursor, and shows what it is browsing by writing the token back, ahead of
 //! what the user had in the draft. The File Reference picker reads its query from what follows
 //! its `@`, and writes the chosen reference over it. The Agent Store has the Daemon scan the
@@ -200,6 +200,7 @@ impl Picker {
             PickerKey::Previous => self.step(PickerState::select_previous),
             PickerKey::Select => self.select(),
             PickerKey::Close => self.close(),
+            PickerKey::Complete => self.complete(),
         }
     }
 
@@ -215,6 +216,13 @@ impl Picker {
             Some(Open::Files(picker)) => move_selection(&mut picker.state),
             Some(Open::Modal(modal)) => modal.step(move_selection),
             None => {}
+        }
+    }
+
+    /// Tab, which only the Command Picker acts on.
+    fn complete(&mut self) {
+        if matches!(self.open, Some(Open::Commands(_))) {
+            self.complete_command();
         }
     }
 
@@ -330,6 +338,7 @@ impl AppComponent<UiMsg, NoUserEvent> for Picker {
     }
 }
 
+mod complete;
 mod composer_picker;
 mod file_picker;
 mod modal;
