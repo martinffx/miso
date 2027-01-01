@@ -71,6 +71,8 @@ impl Gate {
 pub(super) enum Script {
     /// A reply after `delay`, so a turn is still running while the test acts.
     Text { text: &'static str, delay: Duration },
+    /// A reply that waits until the gate opens, so a turn is executing until the test lets it end.
+    HeldTurn(Gate),
     /// A shell call that needs the user's approval.
     ShellCall,
     /// The first request asks to run a command that prints, then waits until a file named
@@ -287,6 +289,10 @@ pub(super) async fn model(script: Script) -> MockServer {
                     Duration::ZERO,
                 ),
                 Script::Text { text: said, delay } => (text(said), *delay),
+                Script::HeldTurn(gate) => {
+                    gate.wait();
+                    (text("done"), Duration::ZERO)
+                }
                 Script::ShellCall => (
                     function_call(
                         "call",
@@ -744,12 +750,41 @@ impl Exchange {
         }
     }
 
+    /// The next message, or `None` when the Daemon closes the connection.
+    pub(super) async fn next_message(&mut self) -> Option<ServerMessage> {
+        let read = tokio::time::timeout(ANSWER_DEADLINE, self.reader.next())
+            .await
+            .expect("the Daemon answers, or closes, within the deadline");
+        read.expect("the connection is readable")
+            .map(|line| line.expect("the Daemon's line parses"))
+    }
+
+    /// Whether the Daemon has closed the connection: an ended stream, or a read that fails
+    /// because the peer is gone.
+    pub(super) async fn ended(&mut self, quiet: Duration) -> bool {
+        let read = tokio::time::timeout(quiet, self.reader.next()).await;
+        match read {
+            Err(_) => false,
+            Ok(Ok(None)) | Ok(Err(_)) => true,
+            Ok(Ok(Some(_))) => false,
+        }
+    }
+
     /// Asks the Daemon to shut down, and reads the answer it gives before it goes.
     pub(super) async fn shut_down(&mut self) {
         let call = ClientCall::Shutdown(ShutdownParams::default());
         match self.call(Uuid::new_v4(), call).await {
             ServerResult::Shutdown => {}
             other => panic!("shutdown was answered with {other:?}"),
+        }
+    }
+
+    /// Asks the Daemon to stop deliberately, and reads the answer it gives before it goes.
+    pub(super) async fn stop_deliberately(&mut self) -> usize {
+        let call = ClientCall::Shutdown(ShutdownParams { deliberate: true });
+        match self.call(Uuid::new_v4(), call).await {
+            ServerResult::Stopping { unfinished } => unfinished,
+            other => panic!("a deliberate stop was answered with {other:?}"),
         }
     }
 }

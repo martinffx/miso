@@ -251,6 +251,24 @@ impl SessionRegistry {
         self.0.roots.every_saved()
     }
 
+    /// How many live root Sessions have work that loading them would continue: a turn or a
+    /// message that is executing, its own or a Subagent's, as `Session::has_work_to_wake` reads
+    /// it. A root that only waits for an approval or an answer has none. The feeds are taken under
+    /// the lock and read after it, so no root's loop is held up by the count.
+    pub(crate) fn unfinished_sessions(&self) -> usize {
+        let feeds: Vec<FeedHandle> = self
+            .0
+            .roots
+            .lock()
+            .values()
+            .filter_map(|slot| match slot {
+                Slot::Live(root) => Some(root.feed.clone()),
+                Slot::Starting(_) | Slot::Closing(_) => None,
+            })
+            .collect();
+        feeds.iter().filter(|feed| feed.has_work_to_wake()).count()
+    }
+
     /// The seat for a root, found or started on a task of its own: a Client that stops waiting
     /// cannot leave a root half started. A root nobody then holds is stopped like any other.
     async fn seat(&self, start: OpenStart, cwd: &Path, env: &ClientEnv) -> Result<Seat, OpenError> {
@@ -841,6 +859,8 @@ fn joined<T>(result: Result<T, tokio::task::JoinError>) -> Result<T, OpenError> 
     })
 }
 
+#[cfg(test)]
+mod count_tests;
 #[cfg(test)]
 mod reload_tests;
 #[cfg(test)]

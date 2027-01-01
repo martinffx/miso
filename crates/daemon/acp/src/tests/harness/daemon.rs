@@ -405,6 +405,14 @@ impl Conn {
         self.reply(call.id, Reply::Rejected { reason });
     }
 
+    /// Reads the next call, which must be the thread's `/config` read, and leaves it unanswered:
+    /// the Daemon stopped as it was asked. Returns the request id nothing answers.
+    pub(crate) fn unanswered_config_read(&mut self) -> RequestId {
+        let call = self.next_raw();
+        assert!(is_config_read(&call), "the Client reads the providers");
+        call.id
+    }
+
     /// How many `/config` reads were answered while the test read other calls.
     pub(crate) fn config_reads(&self) -> usize {
         self.config_reads.load(Ordering::SeqCst)

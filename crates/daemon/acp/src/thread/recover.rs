@@ -21,8 +21,7 @@ use std::thread;
 
 use tokio::sync::mpsc;
 
-use super::options::Read;
-use super::{Input, Owner, Stop};
+use super::{Input, Owner, Stop, Stopped};
 use crate::threads::off_thread;
 use miso_client::{
     AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, ServerMessage, ServerResult,
@@ -54,10 +53,12 @@ pub(crate) struct Reach {
     pub(crate) open: OpenParams,
 }
 
-/// A Daemon connection, and how to make another.
+/// A Daemon connection, and how to make another, and what this editor connection's threads last
+/// heard of the Daemon: that it is stopping.
 pub(crate) struct Link {
     pub(crate) client: Daemon,
     pub(crate) reach: Reach,
+    pub(crate) stopped: Stopped,
 }
 
 /// Whether the root's feed is followed. Updates that arrive while a Snapshot is awaited are older
@@ -82,8 +83,10 @@ impl Owner {
     /// after its notice.
     pub(super) fn stopped(&mut self, reason: &str) {
         self.recovery = Recovery::Stopped;
+        self.stopped.heard();
         self.fail_running(reason);
         self.requests.withdraw_all();
+        self.read_providers_again();
     }
 
     /// The thread waits for the editor's next prompt, with nothing open on the Daemon.
@@ -111,13 +114,15 @@ impl Owner {
 
     /// Connects to the Daemon at the thread's target and opens `open` on it, which answers with
     /// the Session as the Daemon holds it now. The reader and the writer of the connection are
-    /// replaced: dropping the old outbox closes it.
+    /// replaced: dropping the old outbox closes it. A Daemon answered, so whatever this process
+    /// last heard of one saying it is stopping is no longer the last word.
     async fn connect_again(&mut self, open: OpenParams) -> Result<Snapshot, Stop> {
         let target = self.reach.target.clone();
         let seated = off_thread(move || miso_client::Client::open_session(&target, &open))
             .await
             .map_err(|error| Failure::Reconnect(error.message))?
             .map_err(|error| Failure::Reconnect(error.to_string()))?;
+        self.stopped.ended();
         let feed = self.feed.upgrade().ok_or(Stop::Quiet)?;
         let (sending, receiving) = seated.client.split();
         read_daemon(receiving, feed).map_err(|error| Failure::Reconnect(error.to_string()))?;
@@ -217,9 +222,7 @@ impl Owner {
         let lost = Failure::Lost.to_string();
         self.fail_changes(&lost);
         self.recovery = Recovery::Following;
-        if matches!(self.providers, Read::Asked(_)) {
-            self.providers = Read::Wanted;
-        }
+        self.read_providers_again();
         self.resumable()?;
         let open = self.resume();
         let snapshot = self.connect_again(open).await?;

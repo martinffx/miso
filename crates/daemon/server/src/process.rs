@@ -20,7 +20,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::JoinSet;
 
 use super::host::{Host, HostInputs};
-use super::server::Server;
+use super::server::{Server, ShutdownKind, StopNotice};
 use super::sessions::{Serving, SessionRegistry, wake_cut_off};
 use crate::factory::ProviderPool;
 use miso_core::config::{Config, ConfigState, ModelNames};
@@ -230,7 +230,10 @@ pub(crate) async fn run(
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
                     let server = server.clone();
-                    connections.spawn(serve_connection(server, stream));
+                    // The notice is taken before the task starts, so a stop announced from here
+                    // on reaches this connection too.
+                    let notice = server.notice();
+                    connections.spawn(serve_connection(server, notice, stream));
                 }
                 Err(error) => {
                     tracing::warn!(%error, "accept failed");
@@ -238,8 +241,12 @@ pub(crate) async fn run(
                 }
             },
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
-            _ = server.shutdown_requested() => {
-                tracing::info!("a Client asked the daemon to shut down");
+            kind = server.shutdown_requested() => {
+                tracing::info!(deliberate = kind == ShutdownKind::Deliberate,
+                    "a Client asked the daemon to shut down");
+                if kind == ShutdownKind::Deliberate {
+                    stop_deliberately(&server, listener).await;
+                }
                 return Ok(stopped_by(libc::SIGTERM, connections));
             }
             _ = interrupt.recv() => return Ok(stopped_by(libc::SIGINT, connections)),
@@ -249,6 +256,16 @@ pub(crate) async fn run(
     }
 }
 
+/// A stop the user asked for: the listener goes first, so a Client that wakes on the notice cannot
+/// connect to the dying Daemon, and then every connection is told. The notices share one deadline,
+/// so a Client that does not read holds nothing up. Each connection keeps its stream and its seat
+/// and parks, as under any stop, until the process exits.
+async fn stop_deliberately(server: &Server, listener: UnixListener) {
+    drop(listener);
+    server.announce_stop();
+    server.notices_written().await;
+}
+
 /// The connections go with the process, not before it: a root must not see its Clients leave.
 fn stopped_by(signal: i32, mut connections: JoinSet<()>) -> Stop {
     connections.detach_all();
@@ -256,7 +273,18 @@ fn stopped_by(signal: i32, mut connections: JoinSet<()>) -> Stop {
     Stop::Signal(signal)
 }
 
-pub(crate) async fn serve_connection(server: Server, stream: UnixStream) {
+/// Serves one connection, holding the notice `notice` that the accept loop took for it before
+/// spawning this task.
+async fn serve_connection(server: Server, notice: StopNotice, stream: UnixStream) {
+    let (reader, writer) = stream.into_split();
+    if let Err(error) = server.serve_with(reader, writer, notice).await {
+        tracing::debug!(%error, "client stream failed");
+    }
+}
+
+/// Serves one connection on a stream nobody accepted, taking the notice itself: `Hosted` has one
+/// Client, no listener and no deliberate stop.
+pub(crate) async fn serve_one_connection(server: Server, stream: UnixStream) {
     let (reader, writer) = stream.into_split();
     if let Err(error) = server.serve(reader, writer).await {
         tracing::debug!(%error, "client stream failed");

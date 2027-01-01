@@ -15,7 +15,7 @@ use std::time::Duration;
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
-use super::process::{DaemonInputs, cut_off, end_runtime_within, registry, serve_connection};
+use super::process::{DaemonInputs, cut_off, end_runtime_within, registry, serve_one_connection};
 use super::server::Server;
 use super::sessions::{Serving, SessionRegistry};
 
@@ -54,7 +54,7 @@ impl Hosted {
         let connection = runtime.block_on(async {
             miso_core::model_catalog::fetch::spawn_refresh(models);
             let stream = tokio::net::UnixStream::from_std(stream)?;
-            io::Result::Ok(tokio::spawn(serve_connection(server, stream)))
+            io::Result::Ok(tokio::spawn(serve_one_connection(server, stream)))
         })?;
         let hosted = Self {
             runtime,

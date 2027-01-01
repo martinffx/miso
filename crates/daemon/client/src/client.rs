@@ -11,9 +11,10 @@
 //! and `open_session` adds the Session: the one path a Client takes to a Daemon, at startup and
 //! again, once, when the connection drops (US-6'). The Agent Store's use of it layers on top
 //! (`app::remote` connects it). `open_session_if_running` and `open_session_on_stream` are the same
-//! path without a launch, so a caller can host a Server in process instead. A Daemon is stopped,
-//! never launched, by `shutdown_daemon` (any version) and `stop_if_too_old` (only one this build
-//! cannot talk to).
+//! path without a launch, so a caller can host a Server in process instead. `hello_if_running`
+//! greets a Daemon and stops there, for a caller that only asks whether one is up; `start_daemon`
+//! starts one without opening a Session. A Daemon is stopped, never launched, by `shutdown_daemon`
+//! and `stop_daemon` (any version) and by `stop_if_too_old` (only one this build cannot talk to).
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -27,11 +28,11 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use self::hello::{Standing, Target};
+use self::hello::{Standing, Started, StopOutcome, Target};
 use crate::protocol::{
-    ClientCall, ClientMessage, Fault, Incoming, MAX_LINE_BYTES, OpenParams, Opened, RpcError,
-    ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams, ShutdownParams,
-    Snapshot,
+    ClientCall, ClientMessage, Fault, HelloResult, Incoming, MAX_LINE_BYTES, OpenParams, Opened,
+    RpcError, ServerError, ServerMessage, ServerResult, SessionEntry, SessionsParams,
+    ShutdownParams, Snapshot,
 };
 use miso_core::fs_private::runtime_dir;
 use semver::Version;
@@ -301,6 +302,37 @@ fn shutdown_daemon_at(target: &Target) -> Result<(), ConnectError> {
     client.shut_down()
 }
 
+/// Stops the running Daemon deliberately, as `miso stop` does, and never starts one. It does so
+/// whatever the Daemon's version and judges no version, and returns once the Daemon has closed the
+/// connection. `NotRunning` when nothing answers.
+pub fn stop_daemon(version: Version) -> Result<StopOutcome, ConnectError> {
+    stop_daemon_at(&Target::current(version, Arc::new(NoLaunch)))
+}
+
+fn stop_daemon_at(target: &Target) -> Result<StopOutcome, ConnectError> {
+    Client::stop_daemon(target)
+}
+
+/// Greets the running Daemon, and never starts one: `None` when nothing answers, which includes a
+/// Daemon that holds the Instance Lock and has not bound its socket yet. It judges no version.
+pub fn hello_if_running(version: Version) -> Result<Option<HelloResult>, ConnectError> {
+    hello_if_running_at(&Target::current(version, Arc::new(NoLaunch)))
+}
+
+fn hello_if_running_at(target: &Target) -> Result<Option<HelloResult>, ConnectError> {
+    Client::hello_if_running(target)
+}
+
+/// Connects to the Daemon, starting one when none is running, and greets it without opening a
+/// Session or judging its version. It says whether this call launched it.
+pub fn start_daemon(version: Version) -> Result<(Started, HelloResult), ConnectError> {
+    start_daemon_at(&Target::current(version, Arc::new(DetachedDaemon)))
+}
+
+fn start_daemon_at(target: &Target) -> Result<(Started, HelloResult), ConnectError> {
+    Client::start_daemon(target)
+}
+
 /// A Client with its Session open and attached.
 pub struct Seated {
     pub client: Client,
@@ -375,7 +407,35 @@ impl Client {
                 "the daemon answered shutdown with something else".into(),
             ));
         };
-        let deadline = Instant::now() + CALL_PATIENCE;
+        self.wait_for_close(CALL_PATIENCE)
+    }
+
+    /// Asks a greeted Daemon to stop deliberately, whatever its version, and waits until it closes
+    /// the connection. A Daemon that knows the deliberate stop answers `Stopping` with the count
+    /// of unfinished work; an older one answers a plain `Shutdown`, and the count is unknown.
+    /// `patience` is how long it has to close.
+    pub(super) fn stop_deliberately(
+        mut self,
+        patience: Duration,
+    ) -> Result<StopOutcome, ConnectError> {
+        let call = ClientCall::Shutdown(ShutdownParams { deliberate: true });
+        let unfinished = match self.call(call)? {
+            ServerResult::Stopping { unfinished } => Some(unfinished),
+            ServerResult::Shutdown => None,
+            _ => {
+                return Err(ConnectError::Open(
+                    "the daemon answered shutdown with something else".into(),
+                ));
+            }
+        };
+        self.wait_for_close(patience)?;
+        Ok(StopOutcome::Stopped { unfinished })
+    }
+
+    /// Waits until the Daemon closes the connection it stopped on, which it does by exiting, so a
+    /// connect after this does not reach it. `patience` is how long it has to go.
+    pub(super) fn wait_for_close(self, patience: Duration) -> Result<(), ConnectError> {
+        let deadline = Instant::now() + patience;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match self.inbox.recv_timeout(left) {

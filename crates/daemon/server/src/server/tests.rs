@@ -209,6 +209,7 @@ mod following;
 mod limits;
 mod plan_handoff;
 mod sessions;
+mod stop;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_submit_is_accepted_as_a_user_turn() {
@@ -410,7 +411,10 @@ async fn shutdown_needs_hello_then_answers_and_only_then_asks_the_daemon_to_stop
         matches!(answered, Ok(ServerResult::Shutdown)),
         "{answered:?}"
     );
-    stopping().await.expect("the Daemon is told to stop");
+    assert_eq!(
+        stopping().await.expect("the Daemon is told to stop"),
+        ShutdownKind::Restart
+    );
     client.hang_up().await;
 }
 

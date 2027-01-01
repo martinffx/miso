@@ -36,6 +36,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, OnceLock};
 
@@ -67,6 +68,36 @@ const REPLACED: &str = "this session was opened again";
 /// What the editor is told of a request the Daemon stopped answering: the Daemon said it is
 /// stopping (`miso stop`), so the thread waits for the editor's next prompt.
 const DAEMON_STOPPED: &str = "the daemon stopped";
+/// What the editor is told of a call that needs a Daemon to be running when the last one it had
+/// said it is stopping: only a prompt or opening a Session starts one again.
+pub(super) const STOPPED_HINT: &str = "the daemon stopped; send a prompt to start it again";
+
+/// Whether a Daemon this editor connection's threads follow said it is stopping (`miso stop`),
+/// as the last thing this process heard of a Daemon.
+///
+/// A thread's notice sets it; a thread that wakes or a Session that opens ends it, because a
+/// Daemon is running again. While it is held, a call the editor makes for a list only asks a
+/// Daemon that is already running: refreshing a list is not the user asking for one to be
+/// started.
+#[derive(Clone, Default)]
+pub(super) struct Stopped(Arc<AtomicBool>);
+
+impl Stopped {
+    /// A thread heard the Daemon say it is stopping.
+    pub(super) fn heard(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    /// A Daemon answered this process again: a thread woke, or a Session opened.
+    pub(super) fn ended(&self) {
+        self.0.store(false, Ordering::Release);
+    }
+
+    /// Whether the last word of the Daemon was that it is stopping.
+    pub(super) fn held(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
 
 mod children;
 mod editor;
@@ -299,6 +330,8 @@ pub(super) struct Owner {
     /// The editor's open `session/prompt` calls, by the request that submitted each.
     answers: HashMap<RequestId, Responder<PromptResponse>>,
     failure: Arc<OnceLock<String>>,
+    /// What this editor connection's threads last heard of the Daemon: that it is stopping.
+    stopped: Stopped,
 }
 
 impl Owner {
@@ -320,7 +353,11 @@ impl Owner {
             children,
             notice,
         } = editor;
-        let Link { client, reach } = link;
+        let Link {
+            client,
+            reach,
+            stopped,
+        } = link;
         let (sending, receiving) = client.split();
         let (feed, inputs) = mpsc::unbounded_channel();
         read_daemon(receiving, feed.clone()).map_err(Error::into_internal_error)?;
@@ -345,6 +382,7 @@ impl Owner {
             feed: feed.downgrade(),
             answers: HashMap::new(),
             failure: failure.clone(),
+            stopped,
         };
         let thread = Thread {
             workspace: Arc::new(workspace),

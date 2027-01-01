@@ -22,6 +22,8 @@
 mod acp;
 #[path = "daemon/harness.rs"]
 mod harness;
+#[path = "daemon/stop.rs"]
+mod stop;
 #[path = "daemon/wake.rs"]
 mod wake;
 
