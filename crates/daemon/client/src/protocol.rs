@@ -21,6 +21,7 @@ mod codec;
 mod encode;
 mod error;
 mod message;
+mod turns;
 
 /// A build id for tests. The real one is the binary's (`main.rs`), so that no library code
 /// depends on the git commit.
@@ -55,6 +56,7 @@ pub use message::{
     ReloadParams, RequestParams, SandboxBackend, SandboxStatus, ServerMessage, ServerResult,
     SessionEntry, SessionsParams, ShutdownParams, Snapshot, SubagentParams, Update,
 };
+pub use turns::{TurnRange, TurnsParams, TurnsReply};
 
 #[cfg(test)]
 mod tests;

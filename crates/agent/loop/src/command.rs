@@ -3,13 +3,75 @@
 
 pub(crate) mod submission;
 
-use miso_core::protocol::{Action, AgentError, Message, ReplySender, RequestId};
-use miso_core::types::Session;
+use miso_core::protocol::{Action, Message, ReplySender, RequestId};
+use miso_core::session_log::LogLine;
+use miso_core::session_log::Seq;
+use miso_core::types::{LiveState, Session};
+use miso_session::{Attachment, LogError, SessionStoreError};
 use std::sync::Arc;
+use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
 /// Where `Command::Read` is answered.
-pub(crate) type ReadReply = tokio::sync::mpsc::UnboundedSender<Result<Arc<Session>, AgentError>>;
+pub type ReadReply = UnboundedSender<Result<Read, ReadError>>;
+
+/// Where `Command::Lines` is answered.
+pub type LinesReply = UnboundedSender<Result<Vec<LogLine>, ReadError>>;
+
+/// A Session as the loop that owns it gives it out.
+pub enum Read {
+    /// A Session with a loop: its updates, started on a snapshot of it (`Start::Snapshot`).
+    Followed(Followed),
+    /// A Subagent with none: what its log holds as of `seq`, and the live state beside it.
+    Stored {
+        seq: Seq,
+        session: Arc<Session>,
+        live: Box<LiveState>,
+    },
+}
+
+/// An `Attachment` behind a trait object, so that `Send` for a loop's futures is not derived
+/// through `SessionUpdate`'s whole Session graph, which overflows the compiler's recursion limit.
+pub struct Followed(Box<dyn FnOnce() -> Attachment + Send>);
+
+impl Followed {
+    pub fn new(attachment: Attachment) -> Self {
+        Self(Box::new(move || attachment))
+    }
+
+    pub fn attachment(self) -> Attachment {
+        (self.0)()
+    }
+}
+
+/// Why a Session could not be read, with what failed.
+#[derive(Debug, Clone)]
+pub enum ReadError {
+    NotFound(String),
+    /// Its log cannot be parsed or validated.
+    Corrupt(String),
+    Io(String),
+}
+
+impl From<SessionStoreError> for ReadError {
+    fn from(error: SessionStoreError) -> Self {
+        let message = error.to_string();
+        match error {
+            SessionStoreError::NotFound { .. } => Self::NotFound(message),
+            SessionStoreError::Parse(_)
+            | SessionStoreError::Validation(_)
+            | SessionStoreError::UnsupportedFormat { .. }
+            | SessionStoreError::OnlyUnsupportedSessions { .. } => Self::Corrupt(message),
+            SessionStoreError::Io(_) => Self::Io(message),
+        }
+    }
+}
+
+impl From<LogError> for ReadError {
+    fn from(error: LogError) -> Self {
+        SessionStoreError::from(error).into()
+    }
+}
 
 /// What a new Session needs to build an approved plan: the plan, and the settings of the
 /// planning Session as they were at the approval.
@@ -71,9 +133,12 @@ pub enum Command {
     Clear,
     /// A terminal follow owns the strong reference until it disconnects.
     PlanReviews(std::sync::Weak<()>),
-    /// Asks the root for the whole Session of Subagent `session_id`. It is dropped unanswered by
-    /// a loop that ends first, and by one with no Subagents.
+    /// Asks a root for Session `session_id`, its own or a Subagent's: the loop that owns it takes
+    /// what it holds and the start of its updates in one step. A loop that ends first may drop it
+    /// unanswered.
     Read { session_id: Uuid, reply: ReadReply },
+    /// Asks a root for every line the log of its finished Subagent `session_id` holds.
+    Lines { session_id: Uuid, reply: LinesReply },
 }
 
 impl Command {

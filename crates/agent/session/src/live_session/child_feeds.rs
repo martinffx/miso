@@ -5,7 +5,7 @@
 use super::attach::FeedHandle;
 use super::lock;
 use miso_core::protocol::AgentError;
-use miso_core::types::{ContextBreakdown, RunOutcome, Session, apply_decider};
+use miso_core::types::{ContextBreakdown, LiveState, RunOutcome, Session, apply_decider};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -109,6 +109,40 @@ impl ChildFeeds {
     /// The Assignment a retired child's last report was of, with the report.
     pub fn report(&self, id: Uuid) -> Option<(u32, Arc<ContextBreakdown>)> {
         lock(&self.0).reports.get(&id).cloned()
+    }
+
+    /// The live state of Subagent `id`, which has no feed, beside the `session` its log holds.
+    /// A finished one has the error of its outcome and the report its loop left, when that is of
+    /// the same Assignment. One the root still holds may be ahead of its log, so it has the held
+    /// live state.
+    pub fn stored_live(&self, id: Uuid, session: &Session) -> LiveState {
+        if let Some(held) = self.unfollowed(id) {
+            let mut live = held.live().clone();
+            // The Subagent's log can advance between the held Session and its own read.
+            let matching =
+                held.delegation()
+                    .zip(session.delegation())
+                    .is_some_and(|(previous, latest)| {
+                        previous.is_settled()
+                            && previous.assignment_number() == latest.assignment_number()
+                    });
+            if !matching {
+                live.set_context_breakdown(None);
+            }
+            return live;
+        }
+        let mut live = session.live().clone();
+        if let Some(run) = session.delegation() {
+            if let Some(RunOutcome::Failed { error, .. }) = run.outcome() {
+                live.set_error(AgentError::Other(error.clone()));
+            }
+            if let Some((number, breakdown)) = self.report(id)
+                && number == run.assignment_number()
+            {
+                live.set_context_breakdown(breakdown);
+            }
+        }
+        live
     }
 
     /// Settles child `id` as Failed with `error` and stops following it. An outcome it settled

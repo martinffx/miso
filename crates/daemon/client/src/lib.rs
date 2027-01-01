@@ -22,8 +22,8 @@ pub use protocol::{
     GitParams, HelloParams, HelloResult, Incoming, ListedState, ListedSubagent, MAX_LINE_BYTES,
     MAX_TITLE_CHARS, OpenParams, OpenStart, Opened, Reader, ReloadParams, RequestParams, RpcError,
     SandboxBackend, SandboxStatus, SendError, ServerError, ServerMessage, ServerResult,
-    SessionEntry, SessionsParams, ShutdownParams, Snapshot, SubagentParams, Unfollowable, Update,
-    Writer, progress,
+    SessionEntry, SessionsParams, ShutdownParams, Snapshot, SubagentParams, TurnRange, TurnsParams,
+    TurnsReply, Unfollowable, Update, Writer, progress,
 };
 
 #[cfg(any(test, feature = "test-support"))]

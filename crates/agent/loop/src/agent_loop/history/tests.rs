@@ -1,11 +1,14 @@
 use super::super::harness::{ChannelProvider, LoopHarness, turns::terminal_child};
 use super::super::root_subagent_tests::{CompletingChild, RootProvider};
 use super::*;
-use crate::command::Command;
+use crate::command::{Command, Read, ReadError};
+use miso_core::project::Project;
 use miso_core::protocol::{Action, Reply};
 use miso_core::provider::types::{ProviderEvent, StopReason};
-use miso_core::types::{RunOutcome, Turn};
-use miso_session::LiveSession;
+use miso_core::session_log::SessionUpdate;
+use miso_core::types::event::LiveDelta;
+use miso_core::types::{Item, RunOutcome, Turn};
+use miso_session::{Attachment, ChildFeeds, LiveSession, SessionStore, Start};
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
@@ -13,7 +16,7 @@ use tokio::sync::mpsc;
 
 const WAIT: Duration = Duration::from_secs(5);
 
-type Answers = mpsc::UnboundedReceiver<Result<Arc<Session>, AgentError>>;
+type Answers = mpsc::UnboundedReceiver<Result<Read, ReadError>>;
 
 fn read(harness: &LoopHarness, id: Uuid) -> Answers {
     let (reply, answers) = mpsc::unbounded_channel();
@@ -24,11 +27,22 @@ fn read(harness: &LoopHarness, id: Uuid) -> Answers {
     answers
 }
 
-async fn answer(mut answers: Answers) -> Result<Arc<Session>, AgentError> {
-    tokio::time::timeout(WAIT, answers.recv())
+async fn answer(mut answers: Answers) -> Result<Arc<Session>, ReadError> {
+    let read = tokio::time::timeout(WAIT, answers.recv())
         .await
         .expect("the read is answered in time")
-        .expect("the read is answered")
+        .expect("the read is answered");
+    read.map(session_of)
+}
+
+fn session_of(read: Read) -> Arc<Session> {
+    match read {
+        Read::Stored { session, .. } => session,
+        Read::Followed(followed) => match followed.attachment().start {
+            Start::Snapshot { session, .. } => Arc::new(*session),
+            Start::Events(_) => panic!("a read starts on a snapshot"),
+        },
+    }
 }
 
 fn root() -> (
@@ -211,24 +225,125 @@ async fn a_load_overtaken_by_a_message_is_neither_cached_nor_answered() {
     let old = session("old");
     let (id, new) = (old.id(), old.clone());
     let mut history = History::default();
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(
+        dir.path().join("state"),
+        Project::from_cwd(dir.path()).unwrap(),
+    );
+    let running = LiveSession::start_child(store, new).unwrap();
+    let (none, children) = (ChildFeeds::default(), ChildFeeds::default());
+    children.insert(id, running.feed_handle());
     let (release, held) = std::sync::mpsc::channel::<()>();
     let (reply, mut answers) = mpsc::unbounded_channel();
     let stale = old.clone();
-    history.read(id, reply, move || {
+    history.read(&none, id, reply, move || {
         held.recv_timeout(WAIT).ok();
-        Ok(stale)
+        Ok((1, stale))
     });
 
-    history.restarted(&new);
+    history.restarted(&children, id);
     release.send(()).unwrap();
-    assert_eq!(answers.recv().await.unwrap().unwrap().id(), id);
+    let answered = answers.recv().await.unwrap();
+    assert!(matches!(answered, Ok(Read::Followed(_))));
     let _ = tokio::time::timeout(Duration::from_millis(200), history.step()).await;
 
     let (reply, answers) = mpsc::unbounded_channel();
-    history.read(id, reply, || Err(AgentError::Other("read again".into())));
+    history.read(&none, id, reply, || Err(ReadError::Io("read again".into())));
     let _ = tokio::time::timeout(Duration::from_millis(200), history.step()).await;
     assert!(
         answer(answers).await.is_err(),
         "the stale copy is not cached"
     );
+}
+
+/// The text of every assistant item of `session`.
+fn said(session: &Session) -> String {
+    session
+        .turns()
+        .iter()
+        .filter_map(|turn| turn.as_assistant())
+        .flat_map(|turn| turn.items())
+        .filter_map(|item| match &**item {
+            Item::Response(response) => Some(response.text().into_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_read_while_a_call_streams_holds_each_piece_or_is_followed_by_it() {
+    let (harness, mut calls) = root();
+    harness.send(Action::SubmitComposer {
+        submission_id: Uuid::new_v4(),
+        text: "go".into(),
+    });
+    let stream = tokio::time::timeout(WAIT, calls.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let piece = |text: &str| stream.send(ProviderEvent::TextDelta(text.into())).unwrap();
+    let mut earlier = followed(&harness).await;
+    piece("a");
+    piece("b");
+    // Both pieces are in: the next read is between them and the rest.
+    let mut streamed = String::new();
+    while streamed != "ab" {
+        streamed.push_str(&chunk(&mut earlier).await);
+    }
+    let mut reply = followed(&harness).await;
+    let Start::Snapshot { session, .. } = &reply.start else {
+        panic!("a read starts on a snapshot");
+    };
+    let mut got = said(session);
+    assert_eq!(got, "ab");
+
+    piece("c");
+    piece("d");
+    while got.len() < 4 {
+        got.push_str(&chunk(&mut reply).await);
+    }
+    assert_eq!(got, "abcd");
+}
+
+async fn followed(harness: &LoopHarness) -> Attachment {
+    let mut answers = read(harness, harness.root);
+    match tokio::time::timeout(WAIT, answers.recv()).await.unwrap() {
+        Some(Ok(Read::Followed(followed))) => followed.attachment(),
+        _ => panic!("the root is followed"),
+    }
+}
+
+/// The text of the next streamed piece of `attachment`.
+async fn chunk(attachment: &mut Attachment) -> String {
+    loop {
+        let update = tokio::time::timeout(WAIT, attachment.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .expect("the feed is open");
+        if let SessionUpdate::Delta {
+            delta: LiveDelta::TextChunk { text, .. },
+            ..
+        } = update
+        {
+            return text;
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_finished_subagents_read_makes_its_log_private_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let (harness, _calls) = root();
+    let child = child_of(&harness);
+    let id = child.id();
+    miso_session::seed_log(&harness.store, &child);
+    let path = harness.store.child_log_path(harness.root, id);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    assert_eq!(*answer(read(&harness, id)).await.unwrap(), child);
+
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
 }

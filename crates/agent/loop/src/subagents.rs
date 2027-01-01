@@ -4,7 +4,7 @@ mod state;
 
 use crate::agent_loop::ChildAutoApproval;
 use crate::child_settings::resolve_definition;
-use crate::command::Command;
+use crate::command::{Command, ReadReply};
 use delivery::{Answer, Deliveries, End, Lookup, Restart, TaskEnd, follow, read_settled};
 pub(crate) use delivery::{Confirmation, Received, Settlement};
 use launch::{LaunchWiring, launch};
@@ -28,7 +28,9 @@ use miso_session::SessionStore;
 use miso_session::SharedReplies;
 use miso_tools::{SharedAdmission, ToolRegistry};
 pub(crate) use state::ChildHandoff;
-use state::{ActiveChild, Settled, SubagentState, deliver_child_command, settled_reply};
+use state::{
+    ActiveChild, Settled, SubagentState, deliver_child_command, deliver_read, settled_reply,
+};
 use std::collections::HashMap;
 #[cfg(any(test, feature = "test-support"))]
 use std::future::Future;
@@ -360,6 +362,20 @@ impl SubagentCoordinator {
             .map_err(|_| closed())?;
         rx.await.map_err(|_| closed())?
     }
+    /// Hands a request to read child `id` to its loop. Whether that loop took it: if not, it
+    /// is left for the caller to answer.
+    pub(crate) async fn read(&self, id: Uuid, reply: ReadReply) -> bool {
+        let read = Command::Read {
+            session_id: id,
+            reply,
+        };
+        let (tx, rx) = oneshot::channel();
+        let sent = self
+            .handle
+            .tx
+            .send(Request::Command(id, Box::new(read), tx));
+        sent.is_ok() && matches!(rx.await, Ok(Ok(ChildCommand::Delivered)))
+    }
     /// The reply child `id` already gave `request_id`, if any. Unlike `command`, never hands the
     /// child anything to act on.
     pub(crate) async fn settled_reply(
@@ -662,7 +678,16 @@ async fn coordinate<P: Provider + Send + Sync + 'static>(
                 Some(Request::Command(id, command, reply)) => {
                     let client_reply = match &*command {
                         Command::Request { reply, .. } => reply.clone(),
-                        Command::Shutdown | Command::Clear | Command::BuildFresh { .. } | Command::StartPlan { .. } | Command::PlanReviews(_) | Command::Read { .. } | Command::Reload(_) | Command::Deliver(_) => {
+                        Command::Read { .. } => {
+                            let outcome = if deliver_read(&states, id, *command) {
+                                ChildCommand::Delivered
+                            } else {
+                                ChildCommand::Unknown
+                            };
+                            let _ = reply.send(Ok(outcome));
+                            continue;
+                        }
+                        Command::Shutdown | Command::Clear | Command::BuildFresh { .. } | Command::StartPlan { .. } | Command::PlanReviews(_) | Command::Lines { .. } | Command::Reload(_) | Command::Deliver(_) => {
                             let _ = reply.send(Ok(ChildCommand::Unknown));
                             continue;
                         }

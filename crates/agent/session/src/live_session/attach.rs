@@ -11,6 +11,7 @@ pub(crate) use miso_core::session_log::SessionUpdate;
 use miso_core::types::event::{DraftDelta, DraftUpdate};
 use miso_core::types::{ContextBreakdown, Session};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
@@ -30,25 +31,39 @@ pub(super) trait Followers: Send + Sync {
 
 /// The subscribing half of a feed's broadcast: it never keeps the feed open.
 pub(super) trait Subscribe: Send + Sync {
-    fn subscribe(&self) -> broadcast::Receiver<SessionUpdate>;
+    /// A receiver of the feed, and how many updates were sent before it. It is called under the
+    /// lock every update is sent under, so the two agree.
+    fn subscribe(&self) -> (broadcast::Receiver<SessionUpdate>, u64);
 }
 
-impl Followers for broadcast::Sender<SessionUpdate> {
+struct Sending {
+    sender: broadcast::Sender<SessionUpdate>,
+    sent: Arc<AtomicU64>,
+}
+
+impl Followers for Sending {
     fn send(&self, update: SessionUpdate) {
-        let _ = broadcast::Sender::send(self, update);
+        self.sent.fetch_add(1, Ordering::Relaxed);
+        let _ = self.sender.send(update);
     }
     fn count(&self) -> usize {
-        self.receiver_count()
+        self.sender.receiver_count()
     }
 }
 
-impl Subscribe for broadcast::WeakSender<SessionUpdate> {
-    /// A receiver of the feed; once the feed has ended, one that is already closed.
-    fn subscribe(&self) -> broadcast::Receiver<SessionUpdate> {
-        self.upgrade().map_or_else(
+struct Subscribing {
+    sender: broadcast::WeakSender<SessionUpdate>,
+    sent: Arc<AtomicU64>,
+}
+
+impl Subscribe for Subscribing {
+    /// Once the feed has ended, a receiver that is already closed.
+    fn subscribe(&self) -> (broadcast::Receiver<SessionUpdate>, u64) {
+        let updates = self.sender.upgrade().map_or_else(
             || broadcast::channel::<SessionUpdate>(1).1,
             |sender| sender.subscribe(),
-        )
+        );
+        (updates, self.sent.load(Ordering::Relaxed))
     }
 }
 
@@ -56,8 +71,12 @@ impl Subscribe for broadcast::WeakSender<SessionUpdate> {
 /// subscribes.
 pub(super) fn followers() -> (Box<dyn Followers>, Box<dyn Subscribe>) {
     let sender = broadcast::channel::<SessionUpdate>(UPDATE_CAPACITY).0;
-    let weak = sender.downgrade();
-    (Box::new(sender), Box::new(weak))
+    let sent = Arc::new(AtomicU64::new(0));
+    let subscribing = Subscribing {
+        sender: sender.downgrade(),
+        sent: Arc::clone(&sent),
+    };
+    (Box::new(Sending { sender, sent }), Box::new(subscribing))
 }
 
 /// What a Live Session holds of its feed: the sending half, whose drop ends the feed, and the
@@ -150,48 +169,46 @@ impl FeedHandle {
         lock(&self.state).session.clone()
     }
 
+    /// A client started on a snapshot: the subscription and the Session are taken in one step,
+    /// so each update is either in the Session or is still to come.
+    pub fn follow(&self) -> Attachment {
+        self.subscribe().0
+    }
+
+    /// `follow`, with the path of the open log.
+    fn subscribe(&self) -> (Attachment, Option<PathBuf>) {
+        let state = lock(&self.state);
+        let (updates, position) = state.followers.subscribe();
+        let attachment = Attachment {
+            session_id: state.session.id(),
+            start: Start::Snapshot {
+                seq: state.seq,
+                session: Box::new(state.session.clone()),
+            },
+            updates,
+            provider_pause: state.session.live().provider_pause(),
+            context_breakdown: state.session.live().context_breakdown().cloned(),
+            assignment_number: state
+                .session
+                .delegation()
+                .map(|delegation| delegation.assignment_number()),
+            position,
+            seen: state.seq,
+        };
+        (attachment, state.path.clone())
+    }
+
     /// Subscribes first, then starts the client: a snapshot when `since` is `None` or beyond the
     /// last written seq (a client of an older log), else the lines after `since`, read off the
     /// runtime's threads. Lines the receiver also carries are dropped by `Attachment::recv`.
     pub async fn attach(&self, since: Option<Seq>) -> Result<Attachment, LogError> {
-        let (updates, current, session, path, provider_pause, assignment_number) = {
-            let state = lock(&self.state);
-            (
-                state.followers.subscribe(),
-                state.seq,
-                state.session.clone(),
-                state.path.clone(),
-                state.session.live().provider_pause(),
-                state
-                    .session
-                    .delegation()
-                    .map(|delegation| delegation.assignment_number()),
-            )
-        };
-        let session_id = session.id();
-        let context_breakdown = session.live().context_breakdown().cloned();
-        let start = match since {
-            Some(since) if since <= current => {
-                Start::Events(self.lines_after(since, current, path).await?)
-            }
-            _ => Start::Snapshot {
-                seq: current,
-                session: Box::new(session),
-            },
-        };
-        let seen = match &start {
-            Start::Snapshot { seq, .. } => *seq,
-            Start::Events(lines) => lines.last().map_or(since.unwrap_or(0), |line| line.seq),
-        };
-        Ok(Attachment {
-            session_id,
-            start,
-            updates,
-            provider_pause,
-            context_breakdown,
-            assignment_number,
-            seen,
-        })
+        let (mut attachment, path) = self.subscribe();
+        if let Some(since) = since.filter(|since| *since <= attachment.seen) {
+            let lines = self.lines_after(since, attachment.seen, path).await?;
+            attachment.seen = lines.last().map_or(since, |line| line.seq);
+            attachment.start = Start::Events(lines);
+        }
+        Ok(attachment)
     }
 
     /// The written lines after `since`, which is at most the last written seq `current`.
@@ -251,6 +268,9 @@ pub struct Attachment {
     /// The Assignment `session_id` was on at the subscription point, `None` for a root: the number
     /// its `ChildEnded` names, which an end of an older Assignment is not.
     pub assignment_number: Option<u32>,
+    /// How many updates of this feed came before `updates`, and then before its next one: a
+    /// place in the feed that another attachment of it can be compared with.
+    pub position: u64,
     /// The last seq the start covered: lines at or below it are the overlap.
     seen: Seq,
 }
@@ -263,7 +283,11 @@ impl Attachment {
     /// changed.
     pub async fn recv(&mut self) -> Result<Option<SessionUpdate>, Lagged> {
         loop {
-            match self.updates.recv().await {
+            let received = self.updates.recv().await;
+            if received.is_ok() {
+                self.position += 1;
+            }
+            match received {
                 Ok(SessionUpdate::Committed(mut lines)) => {
                     lines.retain(|line| line.seq > self.seen);
                     if let Some(last) = lines.last() {
@@ -423,6 +447,7 @@ mod tests {
             provider_pause: None,
             context_breakdown: None,
             assignment_number: None,
+            position: 0,
             seen: 2,
         };
 

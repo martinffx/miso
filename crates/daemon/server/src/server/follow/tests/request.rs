@@ -2,12 +2,12 @@
 //! during or after the request, when it is on a later Assignment, and when the request repeats.
 
 use super::*;
-use crate::server::read::finished_lines;
 use futures::FutureExt;
 use miso_core::types::{
     AgentColor, ContextBreakdown, ContextFill, DelegatedAssignment, DelegationMetadata, RunOutcome,
     Session,
 };
+use miso_session::SessionStore;
 
 fn completed(response: &str) -> RunOutcome {
     RunOutcome::Completed {
@@ -38,7 +38,7 @@ async fn root_follow(store: SessionStore) -> (LiveSession, Uuid, Follow, ChildFe
     let root = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let root_id = root.session().id();
     let children = ChildFeeds::default();
-    let mut follow = Follow::new(root_id, children.clone(), store);
+    let mut follow = follow_of(store, root_id, children.clone());
     follow.watch(root.attach(None).await.unwrap());
     (root, root_id, follow, children)
 }
@@ -169,7 +169,7 @@ async fn assert_followed_once(
             _ => {}
         }
     }
-    let log = finished_lines(store, root_id, child_id).await.unwrap();
+    let log = finished_lines(store, root_id, child_id).unwrap();
     let last = log.last().unwrap().seq;
     assert!(last > seq, "the Subagent wrote after the answer");
     assert_eq!(lines, (seq + 1..=last).collect::<Vec<_>>(), "{seen:?}");

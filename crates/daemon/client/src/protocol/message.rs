@@ -4,6 +4,7 @@
 use super::MIN_SUPPORTED;
 use super::codec::Incoming;
 use super::error::{Fault, RpcError};
+use super::turns::{TurnsParams, TurnsReply};
 use miso_core::config::{ModelId, ProjectServersSummary};
 use miso_core::definitions::AgentCatalog;
 use miso_core::file_search::FileReference;
@@ -144,6 +145,7 @@ pub enum ClientCall {
     Open(OpenParams),
     Attach(AttachParams),
     Subagent(SubagentParams),
+    Turns(TurnsParams),
     Request(RequestParams),
     Files(FilesParams),
     Git(GitParams),
@@ -153,9 +155,9 @@ pub enum ClientCall {
 }
 
 impl ClientCall {
-    const METHODS: [&'static str; 10] = [
-        "hello", "open", "attach", "subagent", "request", "files", "git", "shutdown", "sessions",
-        "reload",
+    const METHODS: [&'static str; 11] = [
+        "hello", "open", "attach", "subagent", "turns", "request", "files", "git", "shutdown",
+        "sessions", "reload",
     ];
 }
 
@@ -488,6 +490,8 @@ pub enum ServerResult {
     Snapshot(Box<Snapshot>),
     /// The answer to `subagent`: one Subagent of the attached root, in a message of its own.
     Subagent(Box<ChildSnapshot>),
+    /// The answer to `turns`.
+    Turns(Box<TurnsReply>),
     Reply(Reply),
     /// The files of the open root's Workspace Root, unranked: the Client ranks them.
     Files(Vec<FileReference>),

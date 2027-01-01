@@ -525,7 +525,8 @@ impl Remote {
             | ServerResult::Stopping { .. }
             | ServerResult::Files(_)
             | ServerResult::Git(_)
-            | ServerResult::Sessions(_) => {}
+            | ServerResult::Sessions(_)
+            | ServerResult::Turns(_) => {}
         }
     }
 

@@ -3,7 +3,7 @@ use super::history::History;
 use super::provider_call::ProviderCall;
 use super::work::log_stop;
 use super::{LoopEnv, LoopRole, SessionRuleChange, apply_session_rule_change, send_error};
-use crate::command::{Command, ReadReply};
+use crate::command::{Command, Followed, LinesReply, Read, ReadReply};
 use crate::subagents::{
     ChildCommand, ChildEnd, ChildEvent, ChildHandoff, Confirmation, CoordinatorUpdate,
     LaunchContext, SubagentCoordinator,
@@ -17,7 +17,7 @@ use miso_core::types::event::Rejection;
 use miso_core::types::{
     CallSettings, ItemId, LiveChange, RunOutcome, Session, SessionKind, Turn, TurnId,
 };
-use miso_session::{FlushHandle, LiveSession};
+use miso_session::{FlushHandle, LiveSession, read_log};
 use miso_tools::ToolRegistry;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
@@ -145,25 +145,35 @@ impl RootSubagents {
             }
         }
     }
-    /// Answers with Subagent `id`'s whole Session: the one its loop publishes, or, once the root
-    /// holds its result, the one in its log.
-    fn read(&mut self, live: &LiveSession, id: uuid::Uuid, reply: ReadReply) {
-        if let Some(child) = live.feed_handle().children().session(id) {
-            let _ = reply.send(Ok(Arc::new(child.session)));
+    /// Answers with Subagent `id`: a running one's loop takes the request, and one with no loop
+    /// is answered from its log.
+    async fn read(&mut self, live: &LiveSession, id: uuid::Uuid, reply: ReadReply) {
+        let children = live.feed_handle().children();
+        if let Some(feed) = children.get(id) {
+            // A loop that no longer reads, or is not ready to, leaves it to its feed.
+            if !self.owner.read(id, reply.clone()).await {
+                let _ = reply.send(Ok(Read::Followed(Followed::new(feed.follow()))));
+            }
             return;
         }
         let (store, root) = (live.store().clone(), live.session().id());
-        self.history.read(id, reply, move || {
-            store
-                .read_child(root, id)
-                .map(|stored| stored.session)
-                .map_err(|error| AgentError::Other(error.to_string()))
+        self.history.read(&children, id, reply, move || {
+            let (seq, stored) = store.read_child_with_seq(root, id)?;
+            Ok((seq, stored.session))
+        });
+    }
+    /// Answers with the lines of finished Subagent `id`'s log, read off the runtime's threads.
+    fn lines(&self, live: &LiveSession, id: uuid::Uuid, reply: LinesReply) {
+        let path = live.store().child_log_path(live.session().id(), id);
+        tokio::task::spawn_blocking(move || {
+            let _ = reply.send(read_log(&path).map_err(Into::into));
         });
     }
     /// A Subagent that started again is no longer what its log held.
-    fn forget_restarted(&mut self, event: &ChildEvent) {
+    fn forget_restarted(&mut self, live: &LiveSession, event: &ChildEvent) {
         if let ChildEvent::Started { session, .. } = event {
-            self.history.restarted(session);
+            self.history
+                .restarted(&live.feed_handle().children(), session.id());
         }
     }
     #[cfg(any(test, feature = "test-support"))]
@@ -279,7 +289,7 @@ pub(super) async fn drain_children(
     while let Ok(event) = children.events.try_recv() {
         let ended = finished_child(&event, live);
         children.sending.settled(&event, live);
-        children.forget_restarted(&event);
+        children.forget_restarted(live, &event);
         // The Wake signal `forward_child_event` reports here is intentionally
         // discarded: the signal was just reset above as part of quiescing
         // after a cancellation, and re-raising Wake for an event flushed
@@ -392,8 +402,18 @@ pub(super) async fn route_command(
         | Command::StartPlan { .. }
         | Command::PlanReviews(_) => return None,
         Command::Read { session_id, reply } => {
+            if session_id == live.session().id() {
+                let _ = reply.send(Ok(Read::Followed(Followed::new(
+                    live.feed_handle().follow(),
+                ))));
+            } else if let Some(children) = subagents {
+                children.read(live, session_id, reply).await;
+            }
+            return None;
+        }
+        Command::Lines { session_id, reply } => {
             if let Some(children) = subagents {
-                children.read(live, session_id, reply);
+                children.lines(live, session_id, reply);
             }
             return None;
         }
@@ -533,8 +553,17 @@ pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Opti
         | Command::BuildFresh { .. }
         | Command::StartPlan { .. }
         | Command::PlanReviews(_)
-        | Command::Read { .. }
+        | Command::Lines { .. }
         | Command::Reload(_) => return,
+        // One passed to a Subagent's loop as it ended: its Live Session still holds it.
+        Command::Read { session_id, reply } => {
+            if session_id == live.session().id() {
+                let _ = reply.send(Ok(Read::Followed(Followed::new(
+                    live.feed_handle().follow(),
+                ))));
+            }
+            return;
+        }
     };
     let settled = handoff
         .and_then(|handoff| {
@@ -729,7 +758,7 @@ pub(super) fn forward_and_wake(
     let finished = finished_child(&event, live);
     if let Some(children) = role.root_subagents_mut() {
         children.sending.settled(&event, live);
-        children.forget_restarted(&event);
+        children.forget_restarted(live, &event);
     }
     let wake = forward_child_event(event, live, rules);
     let Some(children) = role.root_subagents_mut() else {

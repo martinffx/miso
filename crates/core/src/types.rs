@@ -320,6 +320,14 @@ impl Session {
         &self.turns
     }
 
+    /// This Session with no turns: its state, as a `turns` reply carries it.
+    pub fn without_turns(&self) -> Self {
+        Self {
+            turns: imbl::Vector::new(),
+            ..self.clone()
+        }
+    }
+
     /// The latest turn's id, or the nil id (which no turn has) while the Session has no turns.
     pub fn current_turn_id(&self) -> TurnId {
         self.turns.back().map(|turn| turn.id()).unwrap_or_default()

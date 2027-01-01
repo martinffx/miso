@@ -513,6 +513,11 @@ impl Attached {
 
     /// Sends `command` to the root's loop. If the loop has ended the command is dropped, with its
     /// reply sender, so whoever waits on the reply sees it closed.
+    /// The root's command channel, for a task that sends to it later.
+    pub(crate) fn commands(&self) -> mpsc::UnboundedSender<Command> {
+        self.seat.0.commands.clone()
+    }
+
     pub(crate) fn send(&self, command: Command) -> Result<(), RootEnded> {
         self.seat.0.commands.send(command).map_err(|_| RootEnded)
     }

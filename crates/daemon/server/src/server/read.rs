@@ -1,15 +1,14 @@
-//! Reads the Server makes to start or catch up a Client: the start an `Attachment` holds, and a
-//! finished child's Session Log. The log layout and the blocking IO are known here and nowhere
-//! else in the Server.
+//! Reads the Server makes to start or catch up a Client. Each is asked of the root's loop, which
+//! owns the Sessions: the Server reads no Session Log.
 
+use tokio::sync::mpsc::{self, UnboundedSender};
 use uuid::Uuid;
 
+use miso_agent::{Command, Read, ReadError};
 use miso_client::{RpcError, ServerError};
 use miso_core::session_log::{LogLine, Seq};
 use miso_core::types::Session;
 use miso_session::{Attachment, Start};
-use miso_session::{LogError, read_log};
-use miso_session::{SessionStore, SessionStoreError};
 
 /// Takes the start out of `attachment`, leaving it to stream only. The start is read once, to
 /// answer the Client, so it is moved out rather than cloned.
@@ -17,43 +16,50 @@ pub(super) fn take_start(attachment: &mut Attachment) -> Start {
     std::mem::replace(&mut attachment.start, Start::Events(Vec::new()))
 }
 
-/// Every line a finished child wrote, in order. A child stored as a record not yet imported into
-/// a log has no file to read, and that is an error: callers say what they do without it.
-pub(super) async fn finished_lines(
-    store: &SessionStore,
-    root: Uuid,
-    child: Uuid,
-) -> Result<Vec<LogLine>, LogError> {
-    let path = store.child_log_path(root, child);
-    tokio::task::spawn_blocking(move || read_log(&path))
-        .await
-        .map_err(|error| LogError::Io(std::io::Error::other(error)))?
+/// The snapshot `attachment` started on, which every read of the loop's starts on.
+pub(super) fn take_snapshot(attachment: &mut Attachment) -> Result<(Seq, Box<Session>), RpcError> {
+    match take_start(attachment) {
+        Start::Snapshot { seq, session } => Ok((seq, session)),
+        Start::Events(_) => {
+            tracing::error!("a read of the loop's did not start on a snapshot");
+            Err(RpcError::Server(ServerError::Io {
+                message: "the Session store failed".into(),
+            }))
+        }
+    }
 }
 
-/// A finished child's Session and the seq of its last line.
-pub(super) async fn finished_session(
-    store: &SessionStore,
-    root: Uuid,
-    child: Uuid,
-) -> Result<(Seq, Session), SessionStoreError> {
-    let store = store.clone();
-    tokio::task::spawn_blocking(move || store.read_child_with_seq(root, child))
-        .await
-        .map_err(|error| SessionStoreError::Io(std::io::Error::other(error)))?
-        .map(|(seq, stored)| (seq, stored.session))
+/// Session `session_id` of the root whose loop reads `commands`.
+pub(super) async fn ask(
+    commands: &UnboundedSender<Command>,
+    session_id: Uuid,
+) -> Result<Read, RpcError> {
+    let (reply, mut answer) = mpsc::unbounded_channel();
+    let sent = commands.send(Command::Read { session_id, reply });
+    answered(sent.is_ok(), answer.recv().await)
 }
 
-/// What the Server refuses a `subagent` request with, from the failure to read its log: a
-/// Subagent there is no log for is `NotFound`, one whose log cannot be parsed or validated is
-/// `Corrupt`, and any other read failure is `Io`.
-pub(super) fn subagent_error(error: SessionStoreError) -> RpcError {
-    let message = error.to_string();
-    RpcError::Server(match error {
-        SessionStoreError::NotFound { .. } => ServerError::NotFound { message },
-        SessionStoreError::Parse(_)
-        | SessionStoreError::Validation(_)
-        | SessionStoreError::UnsupportedFormat { .. }
-        | SessionStoreError::OnlyUnsupportedSessions { .. } => ServerError::Corrupt { message },
-        SessionStoreError::Io(_) => ServerError::Io { message },
-    })
+/// Every line the log of the root's finished Subagent `child` holds, in order.
+pub(super) async fn lines(
+    commands: &UnboundedSender<Command>,
+    child: Uuid,
+) -> Result<Vec<LogLine>, RpcError> {
+    let (reply, mut answer) = mpsc::unbounded_channel();
+    let sent = commands.send(Command::Lines {
+        session_id: child,
+        reply,
+    });
+    answered(sent.is_ok(), answer.recv().await)
+}
+
+/// A request the loop did not take, or dropped unanswered, found no live root.
+fn answered<T>(sent: bool, answer: Option<Result<T, ReadError>>) -> Result<T, RpcError> {
+    let error = match answer.filter(|_| sent) {
+        Some(Ok(read)) => return Ok(read),
+        Some(Err(ReadError::NotFound(message))) => ServerError::NotFound { message },
+        Some(Err(ReadError::Corrupt(message))) => ServerError::Corrupt { message },
+        Some(Err(ReadError::Io(message))) => ServerError::Io { message },
+        None => ServerError::NotLive,
+    };
+    Err(RpcError::Server(error))
 }

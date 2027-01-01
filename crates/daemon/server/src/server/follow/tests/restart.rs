@@ -46,7 +46,7 @@ async fn child_snapshot_only_uses_the_matching_settled_copy() {
     let store = store(&dir);
     let id = Uuid::new_v4();
     let children = ChildFeeds::default();
-    let mut follow = Follow::new(id, children.clone(), store.clone());
+    let mut follow = follow_of(store.clone(), id, children.clone());
     let mut child = LiveSession::start_child(store.clone(), child_of(id)).unwrap();
     let child_id = child.session().id();
     report_as(&mut child, 53, "openai/previous");
@@ -134,7 +134,7 @@ async fn a_delayed_client_only_uses_the_last_replayed_assignments_breakdown() {
     let finished = child.session().clone();
     child.close().await.unwrap();
 
-    let lines = finished_lines(&store, id, child_id).await.unwrap();
+    let lines = finished_lines(&store, id, child_id).unwrap();
     // A restart whose write failed can leave only the first Assignment on disk.
     let mut behind = Replicas::new(Snapshot::of(0, root.clone(), vec![]));
     let failure = RunOutcome::Failed {
@@ -283,7 +283,7 @@ async fn child_catch_up_sends_the_breakdown_at_join_before_later_usage() {
     let root = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let id = root.session().id();
     let children = ChildFeeds::default();
-    let mut follow = Follow::new(id, children.clone(), store.clone());
+    let mut follow = follow_of(store.clone(), id, children.clone());
     follow.watch(root.attach(None).await.unwrap());
     let mut child = LiveSession::start_child(store, child_of(id)).unwrap();
     let child_id = child.session().id();
@@ -341,7 +341,7 @@ async fn a_child_finished_before_join_matches_its_snapshot_after_lag() {
     let mut root = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let id = root.session().id();
     let children = ChildFeeds::default();
-    let mut follow = Follow::new(id, children.clone(), store.clone());
+    let mut follow = follow_of(store.clone(), id, children.clone());
     follow.watch(root.attach(None).await.unwrap());
     let mut replicas = Replicas::new(Snapshot::of(0, root.session().clone(), vec![]));
     let mut child = LiveSession::start_child(store, child_of(id)).unwrap();
@@ -461,7 +461,7 @@ async fn a_follower_sees_both_assignments_of_a_subagent_that_restarts() {
     let mut root = LiveSession::start_mode(store.clone(), StartupSessionMode::New).unwrap();
     let root_id = root.session().id();
     let children = ChildFeeds::default();
-    let mut follow = Follow::new(root_id, children.clone(), store.clone());
+    let mut follow = follow_of(store.clone(), root_id, children.clone());
     follow.watch(root.attach(None).await.unwrap());
     let completed = |response: &str| RunOutcome::Completed {
         response: response.into(),
