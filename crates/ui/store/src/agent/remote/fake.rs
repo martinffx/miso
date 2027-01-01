@@ -15,6 +15,9 @@ struct Wire {
     /// What the next reconnects answer, and the opens they were asked for.
     reconnecting: VecDeque<Result<(Snapshot, Option<semver::Version>), String>>,
     reopened: Vec<OpenParams>,
+    /// What the next wakes answer, and the opens they were asked for.
+    waking: VecDeque<Result<Snapshot, String>>,
+    woken: Vec<OpenParams>,
 }
 
 /// A handle the test keeps while the store owns a clone.
@@ -63,6 +66,16 @@ impl FakeConnection {
     pub fn stop(&self) {
         self.wire().stopped = true;
     }
+
+    /// Makes the next wake answer `answer`.
+    pub fn wakes_with(&self, answer: Result<Snapshot, String>) {
+        self.wire().waking.push_back(answer);
+    }
+
+    /// The opens each wake was asked for, oldest first.
+    pub fn woken(&self) -> Vec<OpenParams> {
+        self.wire().woken.clone()
+    }
 }
 
 impl DaemonConnection for FakeConnection {
@@ -88,6 +101,20 @@ impl DaemonConnection for FakeConnection {
                 answer.map_err(io::Error::other)
             }
             None => Err(io::ErrorKind::NotConnected.into()),
+        }
+    }
+
+    fn wake(&self, open: &OpenParams) -> io::Result<(Snapshot, Option<semver::Version>)> {
+        let mut wire = self.wire();
+        wire.woken.push(open.clone());
+        match wire.waking.pop_front() {
+            Some(answer) => {
+                wire.stopped = false;
+                answer
+                    .map(|snapshot| (snapshot, None))
+                    .map_err(io::Error::other)
+            }
+            None => Err(io::Error::other("the daemon would not start")),
         }
     }
 }

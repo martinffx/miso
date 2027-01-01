@@ -369,7 +369,8 @@ impl Client {
     /// Asks a greeted Daemon to shut down and waits until it closes the connection, which it does
     /// by exiting: a connect after this does not reach it.
     fn shut_down(mut self) -> Result<(), ConnectError> {
-        let ServerResult::Shutdown = self.call(ClientCall::Shutdown(ShutdownParams {}))? else {
+        let ServerResult::Shutdown = self.call(ClientCall::Shutdown(ShutdownParams::default()))?
+        else {
             return Err(ConnectError::Open(
                 "the daemon answered shutdown with something else".into(),
             ));

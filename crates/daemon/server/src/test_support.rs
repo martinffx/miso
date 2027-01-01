@@ -746,7 +746,7 @@ impl Exchange {
 
     /// Asks the Daemon to shut down, and reads the answer it gives before it goes.
     pub(super) async fn shut_down(&mut self) {
-        let call = ClientCall::Shutdown(ShutdownParams {});
+        let call = ClientCall::Shutdown(ShutdownParams::default());
         match self.call(Uuid::new_v4(), call).await {
             ServerResult::Shutdown => {}
             other => panic!("shutdown was answered with {other:?}"),

@@ -91,6 +91,17 @@ impl Scene {
         self
     }
 
+    /// The Daemon said it is stopping because the user asked it to (`miso stop`).
+    fn stopped(self) -> Self {
+        self._live.wire.arrive(miso_client::Inbound::Message(
+            miso_client::ServerMessage::DaemonStopped,
+        ));
+        self.agent.borrow_mut().drain_inbound();
+        self.agent.borrow_mut().pin_root();
+        assert!(self.agent.borrow().is_stopped(), "the store is stopped");
+        self
+    }
+
     fn armed(self) -> Self {
         let draft = self.composer.borrow().draft().clone();
         self.ui.borrow_mut().dispatch(UiAction::ArmExit {
@@ -798,4 +809,67 @@ fn a_delivery_that_was_not_refused_is_no_work_to_cancel() {
     assert_eq!(delivering().press(Esc, false), Nothing);
     assert_eq!(delivering().drafting("keep").press(Esc, false), ClearDraft);
     assert_eq!(delivering().press(CtrlC, false), ArmExit);
+}
+
+/// A stopped Daemon runs nothing: the work left on the Session is stale, so Ctrl-C never tries to
+/// cancel it, clears the draft instead and reaches the Exit Confirmation on an empty Composer.
+#[test]
+fn while_the_daemon_is_stopped_ctrl_c_clears_the_draft_then_arms_the_exit_and_never_cancels() {
+    let mut scene = Scene::over(streaming()).stopped().drafting("kept");
+
+    assert_eq!(scene.press(CtrlC, false), ClearDraft);
+    scene.interrupter().press(CtrlC, false);
+    assert_eq!(&**scene.composer.borrow().draft(), "");
+    assert!(scene.requests().is_empty(), "no Cancel was sent");
+
+    // An empty Composer arms the Exit Confirmation, and a second press inside the window quits.
+    let scene = Scene::over(streaming()).stopped();
+    assert_eq!(scene.press(CtrlC, false), ArmExit);
+    scene.interrupter().press(CtrlC, false);
+    assert!(!scene.ui.borrow().select(quit));
+    scene.interrupter().press(CtrlC, false);
+    assert!(scene.ui.borrow().select(quit));
+    assert!(
+        scene._live.wire.reopened().is_empty(),
+        "nothing woke a Daemon"
+    );
+    assert!(scene._live.wire.woken().is_empty());
+}
+
+/// Esc on a stopped Daemon cancels no stale work: an empty Composer does nothing, and a draft
+/// takes the key as it does on any idle turn.
+#[test]
+fn while_the_daemon_is_stopped_esc_cancels_no_stale_work() {
+    for (draft, expected) in [("", Nothing), ("kept", ClearDraft)] {
+        let mut scene = Scene::over(streaming()).stopped().drafting(draft);
+
+        assert_eq!(scene.press(Esc, false), expected, "{draft:?}");
+        scene.interrupter().press(Esc, false);
+        assert!(scene.requests().is_empty(), "{draft:?}: no Cancel was sent");
+    }
+}
+
+/// A stopped Daemon runs no Subagent either: Ctrl-C in its view cancels nothing, and clears the
+/// child's draft first.
+#[test]
+fn while_the_daemon_is_stopped_ctrl_c_in_a_subagents_view_cancels_nothing() {
+    let mut scene = Scene::over(settled());
+    let root = scene.agent.borrow().root().unwrap().clone();
+    let child = test_support::child_with_outcome(&root, "general", None);
+    let child_id = child.id();
+    scene._live.edit(|root| root.live_mut().put_child(child));
+    scene.agent.borrow_mut().drain_inbound();
+    scene.agent.borrow_mut().pin_root();
+    scene = scene.stopped();
+    scene
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::Inspect(Some(child_id)));
+    scene.composer.borrow_mut().view(Some(child_id));
+    scene.composer.borrow_mut().edit("kept", "kept".len());
+
+    assert_eq!(scene.press(CtrlC, false), ClearDraft);
+    scene.interrupter().press(CtrlC, false);
+    assert_eq!(&**scene.composer.borrow().draft(), "");
+    assert!(scene.requests().is_empty(), "no Cancel went to the child");
 }

@@ -29,6 +29,9 @@ use uuid::Uuid;
 
 const JSONRPC: &str = "2.0";
 const UPDATE_METHOD: &str = "session/update";
+/// The notice the Daemon sends every connected Client before it stops, when the user asked it to
+/// (`miso stop`): those Clients wait for the user to send something before they connect again.
+const STOPPED_METHOD: &str = "daemon/stopped";
 
 // ---- Client to daemon ----
 
@@ -105,9 +108,16 @@ pub struct SessionsParams {
     pub cwd: Option<PathBuf>,
 }
 
-/// Asks the Daemon to stop. It has no fields, and a peer's extra ones are ignored.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ShutdownParams {}
+/// Asks the Daemon to stop. A peer's extra fields are ignored.
+///
+/// `deliberate` marks the stop the user asked for (`miso stop`): the Daemon then tells every
+/// connected Client, which wait for the user to send something before connecting again. It is left
+/// out when false, so the bytes of a plain shutdown are what they always were.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShutdownParams {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deliberate: bool,
+}
 
 /// Asks the Daemon to re-read config and project inputs for its live roots. `session_id` names
 /// the root the requesting Client has open.
@@ -407,8 +417,16 @@ pub enum ServerResult {
     /// The Git Snapshot of the open root's Workspace Root; `None` when the probe timed out or
     /// could not run, so the Client keeps the one it has.
     Git(Option<GitSnapshot>),
-    /// The answer to `shutdown`, sent before the Daemon exits.
+    /// The answer to `shutdown`, sent before the Daemon exits. A deliberate `shutdown` gets
+    /// `Stopping` instead, from a Daemon that knows it; a Daemon that predates `deliberate`
+    /// answers this, and the count of unfinished work is then unknown.
     Shutdown,
+    /// The answer to a deliberate `shutdown` (`miso stop`), sent before the Daemon exits, with
+    /// how many live root Sessions had unfinished work. A Daemon sends it only when the Client
+    /// set `deliberate`, because an older Client cannot read a result variant it does not know.
+    Stopping {
+        unfinished: usize,
+    },
     /// The answer to `sessions`: root Sessions with a turn, newest first.
     Sessions(Vec<SessionEntry>),
     /// The answer to `reload`: the open root's freshly read catalogs.
@@ -448,6 +466,10 @@ pub enum ServerMessage {
     },
     /// The `session/update` notification.
     SessionUpdate { session_id: Uuid, update: Update },
+    /// The `daemon/stopped` notice: the Daemon is exiting because the user asked it to
+    /// (`miso stop`). It belongs to the connection, not to a Session, so it is no `Update`: a
+    /// Client waits for the user to send something before connecting again.
+    DaemonStopped,
 }
 
 impl ServerMessage {
@@ -480,6 +502,9 @@ impl Serialize for ServerMessage {
             session_id: Uuid,
             update: &'a Update,
         }
+        /// A notice carries no fields; its `params` is an empty object.
+        #[derive(Serialize)]
+        struct NoParams {}
         #[derive(Serialize)]
         #[serde(untagged)]
         enum Wire<'a> {
@@ -497,6 +522,11 @@ impl Serialize for ServerMessage {
                 jsonrpc: &'static str,
                 method: &'static str,
                 params: UpdateParamsRef<'a>,
+            },
+            Notice {
+                jsonrpc: &'static str,
+                method: &'static str,
+                params: NoParams,
             },
         }
         match self {
@@ -517,6 +547,11 @@ impl Serialize for ServerMessage {
                     session_id: *session_id,
                     update,
                 },
+            },
+            Self::DaemonStopped => Wire::Notice {
+                jsonrpc: JSONRPC,
+                method: STOPPED_METHOD,
+                params: NoParams {},
             },
         }
         .serialize(serializer)
@@ -559,6 +594,10 @@ impl Incoming for ServerMessage {
                 params,
                 ..
             } => {
+                // A notice carries nothing: a peer's params, or none, are both fine.
+                if method == STOPPED_METHOD {
+                    return Ok(Self::DaemonStopped);
+                }
                 if method != UPDATE_METHOD {
                     return Err(Fault::new(named, RpcError::MethodNotFound(method)));
                 }

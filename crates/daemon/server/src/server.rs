@@ -502,6 +502,8 @@ fn stand_in(message: ServerMessage, root: Option<Uuid>) -> ServerMessage {
                 update: Update::Lagged,
             }
         }
+        // The notice has an empty params, so it cannot be over the limit.
+        ServerMessage::DaemonStopped => ServerMessage::DaemonStopped,
     }
 }
 

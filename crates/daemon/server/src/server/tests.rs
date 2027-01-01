@@ -96,6 +96,8 @@ impl Client {
                 ServerMessage::SessionUpdate { session_id, update } => {
                     self.updates.push_back((session_id, update));
                 }
+                // About the connection, not an answer to a call.
+                ServerMessage::DaemonStopped => {}
             }
         }
     }
@@ -387,7 +389,9 @@ async fn shutdown_needs_hello_then_answers_and_only_then_asks_the_daemon_to_stop
     let mut client = f.connect_to(server.clone(), 1 << 20);
     let stopping = || tokio::time::timeout(Duration::from_millis(300), server.shutdown_requested());
 
-    let early = client.call(ClientCall::Shutdown(ShutdownParams {})).await;
+    let early = client
+        .call(ClientCall::Shutdown(ShutdownParams::default()))
+        .await;
     assert!(
         matches!(early, Err(RpcError::InvalidRequest(_))),
         "{early:?}"
@@ -398,7 +402,9 @@ async fn shutdown_needs_hello_then_answers_and_only_then_asks_the_daemon_to_stop
     );
 
     client.hello().await;
-    let answered = client.call(ClientCall::Shutdown(ShutdownParams {})).await;
+    let answered = client
+        .call(ClientCall::Shutdown(ShutdownParams::default()))
+        .await;
 
     assert!(
         matches!(answered, Ok(ServerResult::Shutdown)),

@@ -612,6 +612,12 @@ impl Conn {
         self.stream.shutdown(std::net::Shutdown::Both).unwrap();
     }
 
+    /// The socket itself, for a test that closes it as a Daemon that is stopping does: the notice
+    /// goes first, and the read end of the Client's connection ends while its write end stays.
+    pub(crate) fn handle(&self) -> UnixStream {
+        self.stream.try_clone().unwrap()
+    }
+
     /// Reads until the Client closes the connection, and returns what it sent meanwhile.
     pub(crate) fn until_closed(&mut self) -> Vec<ClientMessage> {
         let mut sent = Vec::new();
