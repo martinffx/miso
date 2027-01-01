@@ -8,12 +8,24 @@ use crate::ranking::{Row, rank};
 
 const MAX_RANKED_MATCHES: usize = 50;
 
-/// The best files for `query`, best first.
+/// The best files for `query`, best first: as many as are listed.
 pub(crate) fn rank_file_references(
     files: &[FileReference],
     query: &str,
     scores: &Scores,
 ) -> Vec<FileReference> {
+    matching_file_references(files, query, scores)
+        .take(MAX_RANKED_MATCHES)
+        .cloned()
+        .collect()
+}
+
+/// Every file that matches `query`, best first.
+pub(crate) fn matching_file_references<'a>(
+    files: &'a [FileReference],
+    query: &str,
+    scores: &Scores,
+) -> impl Iterator<Item = &'a FileReference> {
     let query = query.trim();
     let hide_hidden_paths = !query.starts_with('.');
     let lowercase_query = query.to_lowercase();
@@ -33,9 +45,7 @@ pub(crate) fn rank_file_references(
         |left, right| compare_file_reference_metadata(&files[left], &files[right]),
     )
     .into_iter()
-    .take(MAX_RANKED_MATCHES)
-    .map(|index| files[index].clone())
-    .collect()
+    .map(|index| &files[index])
 }
 
 fn compare_file_reference_metadata(left: &FileReference, right: &FileReference) -> Ordering {

@@ -242,7 +242,7 @@ impl Picker {
                 self.read_command_edit(&draft, cursor);
             }
             Some(Open::Files(picker)) if !Arc::ptr_eq(&draft, &picker.synced) => {
-                self.read_file_edit(&draft, cursor);
+                self.read_file_edit();
             }
             _ => {}
         }

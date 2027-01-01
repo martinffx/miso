@@ -309,6 +309,10 @@ Tab extends the typed query to the start its best matches share, and otherwise p
 A space after `/plan` or the name of a Skill, typed or previewed, accepts it: the Command Picker closes, so its arguments are ordinary Composer text. After or over any other built-in, a space is part of the typed query. Backspace on an empty query dismisses the Command Picker and restores the draft.
 _Avoid_: Persistent menu, transcript view.
 
+**File Reference Picker**:
+The Composer Picker opened by `@` that lists Agents, then files, and inserts the chosen one as an Agent Reference or File Reference. Every move of the highlight previews the row in the draft; Shift+Tab previews the previous one. Tab accepts an only match, extends the typed query to the start its best matches share, and otherwise previews a row, then each next one; while files are still being scanned it only previews Agents. Over a preview, a space accepts the row, a typed character or Backspace edits the typed query, Esc puts that query back, and any other edit keeps the draft and closes the picker, which is a Pick of the row. While the draft shows the query, a space is part of it.
+_Avoid_: File browser, autocomplete.
+
 **Help Menu**:
 The Modal that presents shortcut and command help. `?` and `/help` open the same surface. Esc, Enter, `q` and `?` close it.
 _Avoid_: External documentation, session output.

@@ -240,18 +240,16 @@ fn tab_does_nothing_without_a_match() {
 }
 
 #[test]
-fn tab_does_nothing_in_the_file_reference_picker_or_a_modal() {
+fn tab_does_nothing_in_a_modal() {
     let mut fixture = fixture();
-    fixture.opens_files_after("");
-    fixture.finds(&["a.rs"]);
-    assert_eq!(tab(&mut fixture), "@");
-    assert!(fixture.is_open());
-
+    fixture.edits("@", 1);
     fixture
         .ui
         .borrow_mut()
         .dispatch(UiAction::OpenPicker(PickerRequest::Themes));
     fixture.event();
+
     assert_eq!(tab(&mut fixture), "@");
+
     assert!(fixture.is_open());
 }

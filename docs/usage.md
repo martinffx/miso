@@ -44,9 +44,19 @@ differently. See [The fullscreen transcript](#the-fullscreen-transcript).
 ### Slash commands
 
 Type `/` in an empty Composer to pick a command. Arrow keys preview each one and
-Enter runs it. Esc restores your draft. Typing narrows the list to commands whose
-name or description contains the text, with an exact name first, then names that start
-with it, then the rest.
+Enter runs it, or inserts a Skill. Esc restores your draft. Typing searches the
+names: words match in any order, and letters may have gaps (`/cmt` finds
+`/code-commit`). An exact name comes first, then matches at the start of a word,
+then inside a word, then with gaps. Descriptions are searched only when no name
+matches.
+
+Tab fills in as much of the name as the best matches share, then shows each match
+in your draft in turn; Shift+Tab goes back. If only one command matches, Tab
+accepts a Skill, and only previews a built-in: Tab never runs or sends anything.
+Typing after a preview continues what you had typed.
+
+What you pick [often and recently](#picks) is listed first among matches of the
+same kind.
 
 | Command | What it does |
 | --- | --- |
@@ -74,6 +84,7 @@ Built-ins take no arguments, except `/plan <task>` (`/clear x` is an error and k
 `/something` text is sent to the assistant as an ordinary message. Skills also
 appear in the picker; see [Skills](#skills). A space after `/plan` or the name of a Skill closes the
 picker and keeps the text, so Enter sends what you typed, arguments included.
+After any other command, a space is part of the search.
 
 ### Composer keys
 
@@ -92,6 +103,7 @@ picker and keeps the text, so Enter sends what you typed, arguments included.
 | Ctrl+T | Show or hide the full [checklist](#checklist) |
 | Ctrl+O | [Toggle detail](#how-much-detail-to-show) and press again to return to the starting level |
 | `@` | Open the [file picker](#file-references) |
+| Tab / Shift+Tab, in the [command](#slash-commands) or [file](#file-references) picker | Complete, then next / previous match |
 | Ctrl+Space | [Select text with the keyboard](#the-fullscreen-transcript) in the fullscreen transcript |
 | F3 | [Find text](#the-fullscreen-transcript) in the fullscreen transcript |
 
@@ -1016,11 +1028,33 @@ starts again only on a message from you or the assistant.
 ## File references
 
 Type `@` at the start of the text or after whitespace to pick a file (or an agent
-name). Matches are fuzzy, with filename matches boosted. A bare `@` lists visible
-files first, then Git-changed or untracked files, then recent ones. The picker
-respects `.gitignore`, includes hidden files (ranked last unless the query starts
-with `.`), and does not follow symlinks. Paths with spaces insert as `@"a b.rs"`.
-Esc closes the picker and leaves `@query` in place.
+name). It searches every file it scanned and lists the best 50. Words match in any
+order (`@picker tests`), and letters may have gaps. An exact path comes first, then
+matches at the start of a word, then inside a word, then with gaps. Within each,
+your [Picks](#picks) lead, then filename matches, then Git-changed or untracked
+files, then recent ones. Agents are listed above files, and `@./` searches files
+only. The picker respects `.gitignore`, includes hidden files (ranked after others
+unless the query starts with `.` or you have picked them), and does not follow
+symlinks. Paths with spaces insert as `@"a b.rs"`.
+
+Up and Down show the highlighted row in your draft. Tab fills in as much as the
+best matches share, then shows each match in turn; Shift+Tab goes back. If only one
+row matches, Tab accepts it. While files are still being scanned, Tab only shows
+agents. Enter or a space accepts the row shown. Typing or Backspace continues what
+you had typed, and Esc closes the picker and puts that back. Any other change, such
+as a paste or a new line, keeps the row shown and closes the picker.
+
+### Picks
+
+Miso remembers what you accept in the `/` and `@` pickers, and lists what you use
+often and recently first. A Pick is Enter on a row, Tab on the only match, or a
+space that accepts a row or follows a Skill name or `/plan` you typed. In `@`, a
+paste or new line over a shown row counts too. Agents are not remembered, nor are
+`/clear`, `/quit`, `/exit`, `/restart` and `/yolo`.
+
+Picks are kept in `command-picks.json` and `file-picks.json` in the state directory
+(`$XDG_STATE_HOME/miso`, or `~/.local/state/miso`) and shared by every repository.
+Delete a file to forget them.
 
 On submit, each valid `@path` sends that file's contents with your message (up to
 2,000 lines). The text you see is unchanged. Total file content per turn is capped

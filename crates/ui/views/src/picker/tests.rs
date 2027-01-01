@@ -186,6 +186,8 @@ impl Fixture {
 }
 
 mod commands;
+mod file_preview;
+mod file_tab;
 mod files;
 mod highlight;
 mod modal;
