@@ -288,6 +288,8 @@ impl Transcript {
         };
         let mut reveal = find.search.step(&find.query.text(), layout, width);
         let mut answered = false;
+        // A match has come where the answer had none.
+        let mut appeared = false;
         match &mut find.daemon {
             Daemon::Unasked(Some(since)) if now.saturating_duration_since(*since) >= PAUSE => {
                 // A query too long for the Daemon matches nothing here either.
@@ -332,8 +334,10 @@ impl Transcript {
                 session: merged,
             } => {
                 if !merged.same(&session) {
+                    let none = results.current().is_none();
                     results.merge(&session, &find.search.outside_turns());
                     **merged = session;
+                    appeared = none && results.current().is_some();
                 }
             }
             Daemon::Unasked(_) | Daemon::Unreachable => {}
@@ -343,6 +347,10 @@ impl Transcript {
         } else if let Daemon::Answered { results, .. } = &find.daemon {
             if let Some(hit) = results.current() {
                 find.search.point(hit, layout, width);
+                // It is shown if it is drawn: text arriving opens nothing.
+                if appeared && find.search.number().is_some() {
+                    self.reveal_match();
+                }
             }
         } else if reveal {
             self.reveal_match();

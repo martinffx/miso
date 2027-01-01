@@ -120,3 +120,8 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 
 - **Answer:** The Daemon's answer counts for a turn that was settled when Find asked and has not changed since. Every other turn is counted in the UI with the same counting code. So no match counts twice and no further request is needed.
 - **Cancel:** The protocol has no cancel message. On leaving, the UI sends a `find` for a nil Session ID, which ends the running search and is refused without reading anything.
+
+## PR 5: reviews and what was left
+
+- **Reviews:** one full review, which found one blocking bug: Find stayed on "no matches" when the word streamed in after an empty answer. It is fixed with a test that failed before. The coordinator read that fix instead of sending it to a second reviewer.
+- **Filed, not fixed:** `miso-b86w.30`.

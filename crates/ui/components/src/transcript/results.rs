@@ -134,14 +134,14 @@ impl Results {
         hits.truncate(MAX_MATCHES);
         self.hits = hits;
         self.total = total;
-        // A match that went leaves the one now in its place.
-        self.current = self.current.and_then(|(hit, at)| {
-            let at = self
-                .place(hit)
-                .unwrap_or(at)
-                .min(self.hits.len().checked_sub(1)?);
-            Some((self.hits[at], at))
-        });
+        // A match that went leaves the one now in its place. With none before, the newest.
+        self.current = match self.current {
+            Some((hit, at)) => self.hits.len().checked_sub(1).map(|last| {
+                let at = self.place(hit).unwrap_or(at).min(last);
+                (self.hits[at], at)
+            }),
+            None => self.hits.first().map(|&hit| (hit, 0)),
+        };
     }
 
     /// Makes `hit` current if it is listed, and otherwise the newest match.
