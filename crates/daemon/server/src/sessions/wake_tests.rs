@@ -156,6 +156,7 @@ async fn only_a_daemons_registry_writes_markers() {
             model_names: ModelNames::default(),
             models: ModelCatalog::empty(),
             version: Version::new(0, 1, 0),
+            exe: "miso".into(),
             reload_log_filter: |_| {},
         };
         let registry = registry(inputs, serving).unwrap();

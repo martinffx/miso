@@ -62,6 +62,8 @@ struct PoolState {
 pub(crate) struct ProviderPool {
     state: Arc<std::sync::Mutex<PoolState>>,
     auth_path: PathBuf,
+    /// The `miso` an ACP agent runs to reach the `subagent` tool.
+    exe: PathBuf,
 }
 
 impl ProviderPool {
@@ -83,11 +85,12 @@ impl ProviderPool {
                 cells: HashMap::from([(provider, Arc::new(cell))]),
             })),
             auth_path,
+            exe: "miso".into(),
         }
     }
 
     /// A pool that resolves each provider on first use, from the startup Config.
-    pub(crate) fn from_config(auth_path: PathBuf, config: &Config) -> Self {
+    pub(crate) fn from_config(auth_path: PathBuf, exe: PathBuf, config: &Config) -> Self {
         Self {
             state: Arc::new(std::sync::Mutex::new(PoolState {
                 config: Arc::new(config.clone()),
@@ -95,6 +98,7 @@ impl ProviderPool {
                 cells: HashMap::new(),
             })),
             auth_path,
+            exe,
         }
     }
 
@@ -590,7 +594,7 @@ async fn acp_readiness_and_reload_use_the_profile_without_auth_or_cli_access() {
     .unwrap();
     let id = config.model.provider();
     let dir = tempfile::tempdir().unwrap();
-    let pool = ProviderPool::from_config(dir.path().to_owned(), &config);
+    let pool = ProviderPool::from_config(dir.path().to_owned(), "miso".into(), &config);
     assert_eq!(pool.credential_status(&id), CredentialStatus::CliManaged);
     assert!(
         matches!(pool.get(&id).await, Err(ProviderError::Configuration(reason)) if reason.contains("ACP"))

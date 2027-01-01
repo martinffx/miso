@@ -38,7 +38,7 @@ fn pool_on(server: &MockServer) -> ProviderPool {
         ProviderId::new("local").unwrap(),
         ProviderDefinition::configured(server.uri(), Endpoint::Responses, "PATH"),
     );
-    ProviderPool::from_config("unused".into(), &config)
+    ProviderPool::from_config("unused".into(), "miso".into(), &config)
 }
 
 async fn local(pool: &ProviderPool) -> Arc<ActiveProvider> {
