@@ -348,6 +348,7 @@ impl Sent {
         out: &mut Vec<SessionUpdate>,
     ) {
         let id = match &**held {
+            Item::External(activity) => activity.id(),
             Item::Response(response) => response.id(),
             Item::Reasoning(reasoning) => reasoning.id(),
             Item::Tool(tool) => tool.id(),
@@ -367,6 +368,28 @@ impl Sent {
             // What the TUI shows as Thinking: the summary, never the raw content.
             Item::Reasoning(reasoning) => {
                 self.text(id, held, &reasoning.text(), Chunk::Thought, out);
+            }
+            Item::External(activity) => {
+                use agent_client_protocol::v1::schema::{
+                    ContentBlock, ToolCallContent, ToolCallStatus,
+                };
+                use miso_core::types::ExternalStatus;
+                let status = match activity.status() {
+                    ExternalStatus::Pending => ToolCallStatus::Pending,
+                    ExternalStatus::InProgress => ToolCallStatus::InProgress,
+                    ExternalStatus::Completed => ToolCallStatus::Completed,
+                    ExternalStatus::Failed | ExternalStatus::Interrupted => ToolCallStatus::Failed,
+                };
+                let mut call = ToolCall::new(id.to_string(), format!("ACP · {}", activity.title()))
+                    .status(status);
+                if !activity.output().is_empty() {
+                    call = call.content(vec![ToolCallContent::Content(
+                        agent_client_protocol::v1::schema::Content::new(ContentBlock::from(
+                            activity.output().to_owned(),
+                        )),
+                    )]);
+                }
+                self.send_call(id, turn, Some(held.clone()), call, out);
             }
             Item::Tool(tool) => self.tool(id, turn, Some(held.clone()), tool, session, out),
         }
@@ -425,6 +448,17 @@ impl Sent {
     ) {
         let progress = session.live().tool_progress().get(&id).map(|p| &**p);
         let call = convert::tool_call(tool, &self.root, progress);
+        self.send_call(id, turn, from, call, out);
+    }
+
+    fn send_call(
+        &mut self,
+        id: ItemId,
+        turn: TurnId,
+        from: Option<Arc<Item>>,
+        call: ToolCall,
+        out: &mut Vec<SessionUpdate>,
+    ) {
         match self.items.get_mut(&id) {
             Some(ItemSent {
                 from: held,

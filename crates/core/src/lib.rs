@@ -1,6 +1,8 @@
 //! The vocabulary every Miso crate shares: Session types and rules, permission rules, Prompt
 //! Projection, config and project discovery. It depends on no other Miso crate.
 
+pub mod acp;
+pub mod build;
 pub mod command;
 pub mod config;
 pub mod credentials;

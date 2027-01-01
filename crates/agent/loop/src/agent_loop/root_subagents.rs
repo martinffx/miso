@@ -339,7 +339,8 @@ fn finished_child(event: &ChildEvent, live: &LiveSession) -> Option<(uuid::Uuid,
 
 /// Whether a Cancel naming `turn_id` stops `session`'s active work: the named turn is the latest,
 /// or only work the Client had not seen followed it (User Turns, Delegated Messages and a running
-/// Assistant Turn). A nil id says the Client saw no turns. A coordinator-driven Cancel for a
+/// Assistant Turn). A result that arrives during an ACP prompt also leaves that prompt
+/// running. A nil id says the Client saw no turns. A coordinator-driven Cancel for a
 /// child names no turn, so it stops the child regardless; a client-addressed one is checked
 /// against the child's own Session.
 pub(super) fn names_active_work(session: &Session, turn_id: TurnId) -> bool {
@@ -357,10 +358,22 @@ pub(super) fn names_active_work(session: &Session, turn_id: TurnId) -> bool {
             None => return false,
         }
     };
+    let external_prompt = matches!(
+        session.runtime(),
+        miso_core::types::SessionRuntime::Acp { .. }
+    ) && session.delegation().is_none()
+        && !turn_id.is_nil()
+        && turns
+            .iter()
+            .take(after)
+            .rev()
+            .find_map(|turn| turn.as_assistant())
+            .is_some_and(|t| t.ended_at().is_none());
     turns.iter().skip(after).all(|turn| match &**turn {
         Turn::User(_) | Turn::DelegatedMessage(_) => true,
         Turn::Assistant(assistant) => assistant.ended_at().is_none(),
-        Turn::DelegatedResult(_) | Turn::Summary(_) => false,
+        Turn::DelegatedResult(_) => external_prompt,
+        Turn::Summary(_) => false,
     })
 }
 
@@ -599,11 +612,16 @@ pub(super) fn answer_drained(command: Command, live: &LiveSession, handoff: Opti
 /// `end_children` for the user's stop, which is saved first: the Subagents are cancelled before
 /// the loop takes the command. A Subagent's own loop has none, and saves its stop as it takes it.
 async fn stop_children(mut subagents: Option<&mut RootSubagents>, live: &mut LiveSession) {
-    if let Some(children) = subagents.as_deref_mut()
-        && (live.session().has_work_to_stop() || live.feed_handle().children().any_open())
+    // A settled child can already have released its slot while its result
+    // waits for the automatic prompt. Keep this stop across a daemon restart.
+    if (subagents.is_some()
+        && (live.session().has_work_to_stop() || live.feed_handle().children().any_open()))
+        || live.session().wakes_for_external_result()
     {
         // Shut first: a message waiting on main's log must not be handed over during the save.
-        children.sending.shut();
+        if let Some(children) = subagents.as_deref_mut() {
+            children.sending.shut();
+        }
         log_stop(live).await;
     }
     end_children(subagents, live, ChildEnd::Stop);

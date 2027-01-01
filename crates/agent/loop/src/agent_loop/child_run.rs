@@ -25,6 +25,106 @@ use miso_tools::{SharedAdmission, ToolRegistry};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
+/// One external Assignment. The CLI keeps its instructions and tools. Main sees the
+/// same streamed Session, durable result and request replies as for a native child.
+pub(crate) async fn external_child(
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    client: Box<dyn miso_core::acp::AcpClient>,
+    mut live: LiveSession,
+    prompt: Option<String>,
+    handoff: ChildHandoff,
+) -> Result<Session, AgentError> {
+    let result = run_external(&mut live, &*client, prompt, &mut commands).await;
+    live.finish_request();
+    handoff
+        .servicing
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    commands.close();
+    while let Some(command) = commands.recv().await {
+        super::root_subagents::answer_drained(command, &live, Some(&handoff));
+    }
+    live.change(|draft| {
+        draft.emit(miso_core::types::LiveChange::ExternalPermissions(
+            Arc::default(),
+        ))
+    });
+    let saved = ChildRun::default()
+        .commit_outcome(&mut live, result.as_ref().err())
+        .await;
+    client.close().await;
+    let session = live.session().clone();
+    let closed = live.close().await;
+    saved?;
+    closed.map_err(|error| AgentError::Other(error.to_string()))?;
+    Ok(session)
+}
+
+async fn run_external(
+    live: &mut LiveSession,
+    client: &dyn miso_core::acp::AcpClient,
+    mut input: Option<String>,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+) -> Result<(), AgentError> {
+    let skills = Default::default();
+    loop {
+        // A Stop queued as the previous reply arrived owns the boundary before a follow-up.
+        if input.is_none() {
+            for _ in 0..commands.len() {
+                let Ok(command) = commands.try_recv() else {
+                    break;
+                };
+                match super::route_command(None, &skills, command, live).await {
+                    Some(
+                        super::Routed::Shutdown | super::Routed::Action(Action::Cancel { .. }),
+                    ) => {
+                        live.finish_request();
+                        return Ok(());
+                    }
+                    Some(super::Routed::Message(message)) => {
+                        accept_message(live, &message, None)?;
+                    }
+                    Some(super::Routed::Action(_)) => {
+                        live.record_rejection(miso_core::protocol::Rejection::NotIdle)
+                    }
+                    None => {}
+                }
+                live.finish_request();
+            }
+        }
+        // Only a new conversation needs the definition and original Assignment.
+        // A resumed CLI already has its context. Deliver only newly queued turns.
+        let text = if let Some(first) = input.take() {
+            live.change(SessionDraft::start_assistant_turn)?;
+            first
+        } else {
+            let mut draft = live.draft();
+            let ids = draft.apply_certain_decider(Session::select_ready_user_turns);
+            if ids.is_empty() {
+                return Ok(());
+            }
+            let text = ids
+                .into_iter()
+                .map(|id| draft.session().user_turn(id).map(|turn| turn.text()))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| AgentError::Other("Missing queued ACP message".into()))?
+                .join("\n\n");
+            draft.accept_submitting_turn_on_first_provider_event()?;
+            live.commit_or_report(draft);
+            text
+        };
+        live.last_saved()
+            .await
+            .map_err(|error| AgentError::Other(error.to_string()))?;
+        let end = super::acp::prompt(live, client, text, &skills, commands, &mut None, None)
+            .await
+            .map_err(AgentError::Other)?;
+        if !matches!(end, super::acp::End::Finished) {
+            return Ok(());
+        }
+        live.change(super::assistant_turns::finalize)?;
+    }
+}
+
 /// Starts one fresh delegated assignment and returns only after its terminal outcome is applied
 /// to its Session. The child's record is saved by its Live Session, last when that is dropped.
 /// Test support: production goes through `child_task_with_handoff`.
@@ -64,7 +164,10 @@ pub(super) fn child_action_allowed(session: &Session, action: &Action) -> bool {
     matches!(session.kind(), SessionKind::Root { .. })
         || matches!(
             action,
-            Action::Cancel { .. } | Action::ToolApproval { .. } | Action::ToolResponse { .. }
+            Action::Cancel { .. }
+                | Action::ExternalPermission { .. }
+                | Action::ToolApproval { .. }
+                | Action::ToolResponse { .. }
         )
 }
 
@@ -97,7 +200,11 @@ pub(crate) fn queue_message(
                 piped: None,
                 plan: None,
             };
-            let loads = message_needs_preparation(&text, catalog);
+            // The CLI resolves file mentions. Miso sends the user's literal text.
+            let loads = matches!(
+                draft.session().runtime(),
+                miso_core::types::SessionRuntime::Native
+            ) && message_needs_preparation(&text, catalog);
             (text, loads)
         }
         Sender::UserShellCall => {
@@ -315,6 +422,14 @@ impl ChildRun {
         }
         let drained = work.drain(live).await;
         let failure = result.as_ref().err().or(drained.as_ref().err());
+        self.commit_outcome(live, failure).await
+    }
+
+    async fn commit_outcome(
+        &self,
+        live: &mut LiveSession,
+        failure: Option<&AgentError>,
+    ) -> Result<(), AgentError> {
         let outcome = self.settle(live.session(), failure);
         let cause = if failure.is_some() || self.provider_failure.is_some() {
             InterruptCause::ProviderFailure

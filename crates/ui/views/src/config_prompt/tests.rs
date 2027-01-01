@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use tuirealm::event::KeyModifiers;
 
 mod cursor;
+mod self_update;
 mod verbosity;
 
 pub(super) struct Rig {

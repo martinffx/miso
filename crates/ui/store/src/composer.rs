@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use history::ComposerHistory;
@@ -12,7 +13,10 @@ use miso_core::command::registry::{SkillLookup, skill_named_by};
 use miso_core::skills::SkillCatalog;
 use miso_core::text::one_line;
 
+mod handover;
 mod history;
+
+pub use handover::ComposerHandover;
 
 /// Where the cursor goes when the draft's text is replaced. `Start` and `AfterToken` are only
 /// honoured for single-line text; multi-line text always ends with the cursor at the end.
@@ -40,7 +44,8 @@ impl CursorPlacement {
 }
 
 /// What the draft runs as: sent to the model, or run as a User Shell Call.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DraftKind {
     #[default]
     Prompt,

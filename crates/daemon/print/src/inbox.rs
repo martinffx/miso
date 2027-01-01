@@ -4,11 +4,13 @@ use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 
-use miso_client::{Inbound, Receiving};
+use miso_client::{ConnectError, Inbound, Receiving, Seated};
 
 pub(crate) enum Input {
     Daemon(Box<Inbound>),
     Interrupt,
+    /// The wait for a dropped Daemon is over.
+    Reopened(Box<Result<Seated, ConnectError>>),
 }
 
 /// Tells a run that the user pressed Ctrl-C: from any thread, before the run starts or during it.
@@ -25,7 +27,7 @@ impl Interrupter {
 
 /// What one run waits on.
 pub struct Inbox {
-    feed: Sender<Input>,
+    pub(crate) feed: Sender<Input>,
     pub(crate) inputs: Receiver<Input>,
 }
 

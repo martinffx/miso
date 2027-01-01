@@ -117,6 +117,39 @@ fn an_item_logged_several_times_matches_once_in_its_latest_version() {
 }
 
 #[test]
+fn an_external_activity_matches_in_its_title_and_output_only() {
+    let assistant = Turn::Assistant(AssistantTurn::for_test(
+        TurnStatus::Finalized,
+        Utc::now(),
+        Vec::new(),
+    ));
+    let id = Uuid::new_v4();
+    let activity = serde_json::json!({
+        "id": id,
+        "call_id": "needle",
+        "title": "Read the needle",
+        "status": "Completed",
+        "output": "a needle",
+    });
+    let item = Item::External(serde_json::from_value(activity).unwrap());
+    let upserted = SessionEvent::ItemUpserted {
+        turn_id: assistant.id(),
+        after: None,
+        item: Box::new(item),
+    };
+    let log = log_of(vec![vec![upsert(&assistant, None)], vec![upserted]], "");
+
+    let found = found(&log, "needle");
+
+    let at = |occurrence| Match {
+        turn_id: assistant.id(),
+        item_id: Some(id),
+        occurrence,
+    };
+    assert_eq!((found.total, found.matches), (2, vec![at(1), at(0)]));
+}
+
+#[test]
 fn a_removed_turn_does_not_match() {
     let (kept, removed) = (user("needle kept"), user("needle removed"));
     let log = log_of(

@@ -291,6 +291,38 @@ fn project_assistant_item_block(
     quiet: bool,
 ) -> Option<ProjectedAssistantBlock> {
     match item {
+        Item::External(activity) => Some(ProjectedAssistantBlock {
+            item: activity.id(),
+            work: None,
+            block: RenderBlock::ItemCard(ItemCard {
+                marker: CardMarker::Item,
+                kind: ItemKind::Unknown,
+                title: format!("ACP · {}", sanitize_terminal_text(activity.title())),
+                summary: Some(
+                    match activity.status() {
+                        miso_core::types::ExternalStatus::Pending => "pending",
+                        miso_core::types::ExternalStatus::InProgress => "running",
+                        miso_core::types::ExternalStatus::Completed => "completed",
+                        miso_core::types::ExternalStatus::Failed => "failed",
+                        miso_core::types::ExternalStatus::Interrupted => "interrupted",
+                    }
+                    .into(),
+                ),
+                badge: None,
+                body: if activity.output().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![RenderedContentBlock::Pre(pre_block(
+                        activity.output(),
+                        false,
+                    ))]
+                },
+                tail: None,
+                body_in_normal: false,
+                repeat: Repeat::Single,
+            }),
+            answer: None,
+        }),
         Item::Response(_) => None,
         Item::Reasoning(thinking) => {
             // What shows decides emptiness: a Thought may be nothing but a comment.

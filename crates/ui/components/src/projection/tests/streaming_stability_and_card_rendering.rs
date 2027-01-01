@@ -203,44 +203,6 @@ fn pre_blocks_preserve_line_order() {
 }
 
 #[test]
-fn diff_add_and_delete_lines_receive_expected_styles() {
-    let theme = default_theme();
-    let blocks = RenderedBlocks {
-        blocks: vec![RenderBlock::ItemCard(ItemCard {
-            marker: CardMarker::Item,
-            tail: None,
-            kind: ItemKind::Edit,
-            title: "edit".to_string(),
-            summary: None,
-            badge: Some(BadgeRender::new("completed", BadgeTone::Edit)),
-            body: vec![RenderedContentBlock::Pre(PreBlock {
-                lines: vec![
-                    RenderedPreLine {
-                        text: "+added".to_string(),
-                        kind: RenderedPreLineKind::Add,
-                    },
-                    RenderedPreLine {
-                        text: "-removed".to_string(),
-                        kind: RenderedPreLineKind::Delete,
-                    },
-                    RenderedPreLine {
-                        text: " context".to_string(),
-                        kind: RenderedPreLineKind::Context,
-                    },
-                ],
-            })],
-            body_in_normal: false,
-            repeat: Repeat::Single,
-        })],
-    };
-
-    let lines = render_blocks_to_lines(&blocks, &theme, 20, Verbosity::Verbose);
-
-    assert_eq!(first_span_style(&lines[1]), theme.diff_add);
-    assert_eq!(first_span_style(&lines[2]), theme.diff_delete);
-}
-
-#[test]
 fn rendered_output_strips_or_neutralizes_terminal_control_characters() {
     let blocks = RenderedBlocks {
         blocks: vec![RenderBlock::AnswerBlock(AnswerBlock {
@@ -453,4 +415,23 @@ fn representative_session_renders_user_cards_and_answer_in_order() {
     assert_eq!(line_background(&rendered.to_vec()[20]), None);
     assert_eq!(first_span_style(&rendered.to_vec()[20]), theme.diff_delete);
     assert_eq!(first_span_style(&rendered.to_vec()[21]), theme.diff_add);
+}
+
+#[test]
+fn external_activity_is_identified_even_when_it_names_a_native_tool() {
+    use miso_core::types::{ActivityUpdate, ExternalStatus};
+    let mut session = Session::default();
+    miso_core::types::apply_start_assistant_turn(&mut session).unwrap();
+    let delta = session
+        .external_activity_delta(ActivityUpdate {
+            call_id: "wire".into(),
+            title: Some("subagent".into()),
+            status: Some(ExternalStatus::InProgress),
+            output: None,
+        })
+        .unwrap();
+    let session = session.stream(&delta).unwrap();
+    let lines = line_texts(&render_session_lines(&(&session).into()).to_vec()).join("\n");
+    assert!(lines.contains("ACP · subagent"), "{lines}");
+    assert!(lines.contains("running"), "{lines}");
 }

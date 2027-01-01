@@ -49,7 +49,10 @@ pub(crate) fn activity(replicas: &Replicas, printed: &mut Printed) -> Vec<String
     let mut lines = new_lines(replicas, printed, |items| {
         items
             .iter()
-            .rposition(|item| matches!(item, Item::Tool(tool) if has_begun(tool)))
+            .rposition(|item| {
+                matches!(item, Item::External(_))
+                    || matches!(item, Item::Tool(tool) if has_begun(tool))
+            })
             .map_or(0, |last| last + 1)
     });
     lines.extend(new_waits(replicas, printed));
@@ -95,6 +98,10 @@ fn new_lines(
             let (id, line) = match item {
                 Item::Tool(tool) if has_begun(tool) => (tool.id(), call_line(tool)),
                 Item::Response(response) => (response.id(), one_line(&response.text())),
+                Item::External(activity) => (
+                    activity.id(),
+                    format!("ACP · {}", one_line(activity.title())),
+                ),
                 Item::Tool(_) | Item::Reasoning(_) => continue,
             };
             if printed.items.insert(id) && !line.trim().is_empty() {

@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use miso_core::types::{Excerpt, ItemId};
+use miso_core::types::{Excerpt, ExternalPermission, ItemId};
 
 /// Which session a prompt belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -39,6 +39,7 @@ pub struct WaitingQuestion {
 pub(crate) struct WaitingSession {
     pub owner: Owner,
     pub calls: WaitingCalls,
+    pub external: Vec<ExternalPermission>,
     pub questions: Vec<WaitingQuestion>,
     review: Option<uuid::Uuid>,
 }
@@ -46,7 +47,7 @@ pub(crate) struct WaitingSession {
 impl WaitingSession {
     /// What the session shows first: its calls come before its questions.
     fn kind(&self) -> WaitingKind {
-        if !self.calls.is_empty() {
+        if !self.calls.is_empty() || !self.external.is_empty() {
             WaitingKind::Approval
         } else if !self.questions.is_empty() {
             WaitingKind::Question
@@ -61,7 +62,10 @@ impl WaitingSession {
             .questions
             .iter()
             .map(|question| question.id.tool_item_id);
-        calls.chain(questions).chain(self.review)
+        calls
+            .chain(self.external.iter().map(|p| p.id))
+            .chain(questions)
+            .chain(self.review)
     }
 }
 
@@ -96,12 +100,15 @@ fn waiting_session(owner: Owner, session: &Excerpt) -> Option<WaitingSession> {
         Owner::Root(_) => session.plan_review().map(|plan| plan.review_id),
         Owner::Child(_) => None,
     };
-    (!calls.is_empty() || !questions.is_empty() || review.is_some()).then_some(WaitingSession {
-        review,
-        owner,
-        calls,
-        questions,
-    })
+    let external = session.live().external_permissions();
+    (!external.is_empty() || !calls.is_empty() || !questions.is_empty() || review.is_some())
+        .then_some(WaitingSession {
+            review,
+            owner,
+            calls,
+            external: external.as_ref().clone(),
+            questions,
+        })
 }
 
 /// The sessions with something waiting: the root first, then each child in the order given.
@@ -139,6 +146,7 @@ pub enum WaitingKind {
 pub struct PromptHead {
     pub owner: Owner,
     pub calls: Vec<(ApprovalCall, ItemState)>,
+    pub external: Vec<(ExternalPermission, ItemState)>,
     pub questions: Vec<(WaitingQuestion, ItemState)>,
 }
 
@@ -146,7 +154,7 @@ impl PromptHead {
     /// The question the prompt shows once the head has no call waiting: the first one still
     /// open, else the first. The head's calls come first.
     pub fn shown_question(&self) -> Option<&(WaitingQuestion, ItemState)> {
-        if !self.calls.is_empty() {
+        if !self.calls.is_empty() || !self.external.is_empty() {
             return None;
         }
         self.questions
@@ -160,6 +168,10 @@ impl PromptHead {
         self.calls
             .iter()
             .any(|(_, state)| *state == ItemState::Sent)
+            || self
+                .external
+                .iter()
+                .any(|(_, state)| *state == ItemState::Sent)
             || self
                 .questions
                 .iter()
@@ -261,6 +273,11 @@ impl PromptQueue {
         };
         Some(PromptHead {
             owner: session.owner,
+            external: session
+                .external
+                .iter()
+                .map(|p| (p.clone(), state(p.id)))
+                .collect(),
             calls: session
                 .calls
                 .iter()

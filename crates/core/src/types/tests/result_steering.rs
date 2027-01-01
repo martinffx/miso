@@ -104,6 +104,7 @@ fn kinds(session: &Session) -> Vec<&'static str> {
                 ResultDeliveryState::Pending => "pending",
                 ResultDeliveryState::Submitting => "submitting",
                 ResultDeliveryState::Accepted => "accepted",
+                ResultDeliveryState::Interrupted => "interrupted",
             },
             Turn::DelegatedMessage(_) | Turn::Summary(_) => "other",
         })

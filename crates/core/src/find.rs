@@ -242,6 +242,11 @@ impl ItemMatches {
                 (reasoning.id(), Kind::Reasoning, count)
             }
             Item::Tool(tool) => return Self::of_tool(tool, pattern),
+            // A card as a tool's is: its title stands where a tool's input does.
+            Item::External(activity) => {
+                let count = pattern.count(activity.title()) + pattern.count(activity.output());
+                (activity.id(), Kind::OtherCall, count)
+            }
         };
         Self { id, kind, count }
     }

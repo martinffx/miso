@@ -304,7 +304,7 @@ impl Session {
                     cancelled.cancel();
                     Some(upsert(turn, cancelled))
                 }
-                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                Item::External(_) | Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             })
             .collect()
     }

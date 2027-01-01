@@ -31,7 +31,11 @@ impl Open {
 
     /// As `new`, with an editor that says it has `capabilities`.
     pub(super) async fn with_capabilities(capabilities: ClientCapabilities) -> Self {
-        let daemon = Daemon::start();
+        Self::on(Daemon::start(), capabilities).await
+    }
+
+    /// A thread on `daemon`.
+    pub(super) async fn on(daemon: Daemon, capabilities: ClientCapabilities) -> Self {
         let threads = Threads::new(daemon.target());
         let editor = Editor::connect_with(&threads, capabilities).await;
         let id = editor

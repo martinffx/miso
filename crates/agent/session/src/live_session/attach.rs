@@ -156,24 +156,24 @@ impl FeedHandle {
         self.children.clone()
     }
 
+    /// The Session as of the last written line.
+    pub fn session(&self) -> Session {
+        lock(&self.state).session.clone()
+    }
+
     /// Whether this feed's Session, or a Subagent of its root, has work that loading it would
     /// continue (`Session::has_work_to_wake`): a turn or message that is executing, its own or a
     /// Subagent's. A Session that only waits for an approval or an answer has none. It reads the
     /// Session as of the last written line, under the feed's lock, and sends no command.
     pub fn has_work_to_wake(&self) -> bool {
         let children = self.children.sessions();
-        self.written()
+        self.session()
             .has_work_to_wake(children.iter().map(|child| &child.session))
     }
 
     /// Whether this Subagent's feed keeps its root open (`Session::holds_root_open`).
     pub fn holds_root_open(&self) -> bool {
         lock(&self.state).session.holds_root_open()
-    }
-
-    /// The Session as of the last update.
-    pub(super) fn written(&self) -> Session {
-        lock(&self.state).session.clone()
     }
 
     /// A client started on a snapshot: the subscription and the Session are taken in one step,
@@ -199,6 +199,8 @@ impl FeedHandle {
                 .session
                 .delegation()
                 .map(|delegation| delegation.assignment_number()),
+            runtime_capabilities: state.session.live().runtime_capabilities().cloned(),
+            external_permissions: state.session.live().external_permissions().clone(),
             position,
             seen: state.seq,
         };
@@ -278,6 +280,9 @@ pub struct Attachment {
     /// How many updates of this feed came before `updates`, and then before its next one: a
     /// place in the feed that another attachment of it can be compared with.
     pub position: u64,
+    /// A follower joining a running Subagent needs the CLI's choices at the same sequence.
+    pub runtime_capabilities: Option<Arc<miso_core::types::RuntimeCapabilities>>,
+    pub external_permissions: Arc<Vec<miso_core::types::ExternalPermission>>,
     /// The last seq the start covered: lines at or below it are the overlap.
     seen: Seq,
 }
@@ -455,6 +460,8 @@ mod tests {
             context_breakdown: None,
             assignment_number: None,
             position: 0,
+            runtime_capabilities: None,
+            external_permissions: Arc::default(),
             seen: 2,
         };
 

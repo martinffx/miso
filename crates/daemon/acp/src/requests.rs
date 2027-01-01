@@ -16,6 +16,7 @@ use miso_core::types::{ItemId, Session, ToolItem};
 
 /// What was asked, as it was when the editor was asked.
 pub(super) enum Kind {
+    External,
     Approval(Box<ApprovalRequest>),
     Questions(Box<ValidatedQuestionRequest>),
 }
@@ -27,8 +28,8 @@ enum Phase {
         handle: RequestCancellationHandle,
     },
     /// The editor answered, or the item was dealt with without asking it. Either way it is not
-    /// asked again, whatever the answer was, so a call that still waits while the Daemon applies
-    /// a decision is not asked twice.
+    /// asked again on this connection, whatever the answer was, so a call that still waits while
+    /// the Daemon applies a decision is not asked twice.
     Answered,
 }
 
@@ -52,6 +53,9 @@ impl Requests {
         let questions = waiting.questions();
         self.open.retain(|id, asked| {
             let keep = match &asked.kind {
+                Kind::External => waiting
+                    .external_permissions()
+                    .any(|(_, request)| request.id == *id),
                 Kind::Approval(was) => approvals.get(id).is_some_and(|now| *now == &**was),
                 Kind::Questions(was) => holds(&questions, *id, was),
             };
@@ -60,6 +64,16 @@ impl Requests {
             }
             keep
         });
+    }
+
+    pub(super) fn unasked_external<'a>(
+        &self,
+        waiting: &Waiting<'a>,
+    ) -> Vec<(&'a Session, &'a miso_core::types::ExternalPermission)> {
+        waiting
+            .external_permissions()
+            .filter(|(_, r)| !self.open.contains_key(&r.id))
+            .collect()
     }
 
     /// The calls that wait on the user and that the editor has not been asked about, with the
@@ -102,7 +116,7 @@ impl Requests {
     }
 
     /// The questions `item` asks were dealt with without asking the editor: declined, or left to
-    /// whoever else may answer them. They are not looked at again while they wait.
+    /// whoever else may answer them. They are not looked at again on this connection.
     pub(super) fn dealt_with(&mut self, item: ItemId, request: ValidatedQuestionRequest) {
         self.open.insert(
             item,
@@ -125,11 +139,21 @@ impl Requests {
         }
         asked.phase = Phase::Answered;
         match &asked.kind {
+            Kind::External => waiting
+                .external_permissions()
+                .any(|(_, request)| request.id == item),
             Kind::Approval(approval) => waiting
                 .approvals()
                 .any(|(_, tool, now)| tool.id() == item && now == &**approval),
             Kind::Questions(request) => holds(&waiting.questions(), item, request),
         }
+    }
+
+    /// The connection dropped, which may have taken an answer with it: a call or question that
+    /// still waits is asked again. A request that is open keeps its answer, held while away.
+    pub(super) fn forget_answered(&mut self) {
+        self.open
+            .retain(|_, asked| matches!(asked.phase, Phase::Open { .. }));
     }
 
     /// Withdraws every open request, as when the thread ends.

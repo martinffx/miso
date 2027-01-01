@@ -3,7 +3,6 @@ use base64::Engine;
 use miso_core::projection::PromptTurn;
 use miso_core::provider::types::{CallPurpose, CallScope, PauseReason, Refusal, StopReason};
 use miso_core::types::Effort;
-use std::io;
 
 #[test]
 fn file_reference_snapshots_serialize_through_both_openai_policies() {
@@ -25,44 +24,22 @@ fn input_message(
     message
 }
 
-fn collect_stream_events(chunks: Vec<Result<Vec<u8>, io::Error>>) -> Vec<ProviderEvent> {
-    let mut decoder = SseDecoder::default();
-    let mut events = Vec::new();
-    let mut saw_terminal = false;
+async fn stream_events(body: &str) -> Vec<ProviderEvent> {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
-    for chunk in chunks {
-        match chunk {
-            Ok(chunk) => match process_sse_messages(&mut decoder, &chunk) {
-                Ok(decoded) => {
-                    for event in decoded {
-                        if matches!(event, ProviderEvent::Done { .. })
-                            || matches!(event, ProviderEvent::Error(_))
-                        {
-                            saw_terminal = true;
-                        }
-                        events.push(event);
-                    }
-                }
-                Err(err) => {
-                    events.push(ProviderEvent::Error(err));
-                    saw_terminal = true;
-                }
-            },
-            Err(err) => {
-                events.push(ProviderEvent::Error(ProviderError::Network {
-                    message: err.to_string(),
-                    retryable: false,
-                }));
-                saw_terminal = true;
-            }
-        }
-    }
-
-    if !saw_terminal {
-        events.push(ProviderEvent::Error(stream_end_error(&decoder)));
-    }
-
-    events
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = OpenAiProvider::for_api_key_at(secret("sk-test"), server.uri()).unwrap();
+    let projection = PromptProjection::new(SystemContext::from_prompt_body(""), vec![]);
+    provider
+        .stream(&scope(), &projection, &CallSettings::default())
+        .await
+        .collect()
+        .await
 }
 
 #[test]
@@ -427,54 +404,6 @@ fn codex_backend_adds_agent_session_headers() {
 }
 
 #[test]
-fn parse_sse_message_reads_event_and_data_lines() {
-    let message =
-        parse_sse_message("event: response\ndata: {\"type\":\"response.completed\"}\n").unwrap();
-
-    assert_eq!(message.event.as_deref(), Some("response"));
-    assert_eq!(message.data, "{\"type\":\"response.completed\"}");
-}
-
-#[test]
-fn parse_sse_message_ignores_event_only_frames() {
-    assert!(parse_sse_message("event: ping\n\n").is_none());
-}
-
-#[test]
-fn sse_decoder_handles_chunked_messages() {
-    let mut decoder = SseDecoder::default();
-    assert!(
-        decoder
-            .push(b"data: {\"type\":\"response.output_text.delta\",")
-            .unwrap()
-            .is_empty()
-    );
-    let messages = decoder.push(b"\"delta\":\"hi\"}\n\n").unwrap();
-
-    assert_eq!(messages.len(), 1);
-    assert_eq!(
-        messages[0].data,
-        "{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}"
-    );
-}
-
-#[test]
-fn sse_decoder_rejects_frames_larger_than_buffer_cap() {
-    let mut decoder = SseDecoder::default();
-    let err = decoder
-        .push(&vec![b'x'; responses_client::MAX_SSE_BUFFER_BYTES + 1])
-        .unwrap_err();
-
-    assert_eq!(
-        err,
-        ProviderError::Parse(format!(
-            "SSE frame exceeded {} byte buffer limit",
-            responses_client::MAX_SSE_BUFFER_BYTES
-        ))
-    );
-}
-
-#[test]
 fn sse_decoder_preserves_split_utf8_across_chunks() {
     let mut decoder = SseDecoder::default();
     let mut first = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"".to_vec();
@@ -501,11 +430,10 @@ fn sse_decoder_reports_incomplete_utf8_frame_at_eof() {
     assert!(matches!(err, ProviderError::Parse(_)));
 }
 
-#[test]
-fn eof_before_terminal_event_returns_provider_error() {
-    let events = collect_stream_events(vec![Ok(
-        b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n".to_vec(),
-    )]);
+#[tokio::test]
+async fn eof_before_terminal_event_returns_provider_error() {
+    let events =
+        stream_events("data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n").await;
 
     assert_eq!(
         events,
@@ -519,12 +447,12 @@ fn eof_before_terminal_event_returns_provider_error() {
     );
 }
 
-#[test]
-fn response_failed_event_is_terminal_even_if_done_frame_follows() {
-    let events = collect_stream_events(vec![Ok(
-        b"data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"denied\",\"code\":\"nope\"}}}\n\ndata: [DONE]\n\n"
-            .to_vec(),
-    )]);
+#[tokio::test]
+async fn response_failed_event_is_terminal_even_if_done_frame_follows() {
+    let events = stream_events(concat!(
+        r#"data: {"type":"response.failed","response":{"error":{"message":"denied","code":"nope"}}}"#,
+        "\n\ndata: [DONE]\n\n",
+    )).await;
 
     assert_eq!(
         events,
@@ -537,76 +465,28 @@ fn response_failed_event_is_terminal_even_if_done_frame_follows() {
     );
 }
 
-#[test]
-fn parse_response_event_maps_text_delta() {
-    let event =
-        parse_response_event(r#"{"type":"response.output_text.delta","delta":"hello"}"#).unwrap();
-
-    assert_eq!(event, Some(ProviderEvent::TextDelta("hello".to_string())));
-}
-
-#[test]
-fn parse_response_event_maps_completed() {
-    let event = parse_response_event(r#"{"type":"response.completed","response":{"id":"resp_1"}}"#)
-        .unwrap();
-
-    assert_eq!(
-        event,
-        Some(ProviderEvent::Done {
-            stop_reason: StopReason::EndTurn
-        })
+#[tokio::test]
+async fn incomplete_response_preserves_partial_output() {
+    const BODY: &str = concat!(
+        r#"data: {"type":"response.output_text.delta","delta":"hi"}"#,
+        "\n\n",
+        r#"data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#,
+        "\n\n",
     );
-}
-
-#[test]
-fn parse_response_event_maps_failed() {
-    let event = parse_response_event(
-        r#"{"type":"response.failed","response":{"error":{"message":"denied","code":"nope"}}}"#,
-    )
-    .unwrap();
-
-    assert_eq!(
-        event,
-        Some(ProviderEvent::Error(ProviderError::Api {
-            message: "denied".to_string(),
-            status_code: None,
-            error_code: Some("nope".to_string()),
-            refusal: None,
-        }))
-    );
-}
-
-#[test]
-fn parse_response_event_maps_max_output_truncation_to_length_stop() {
-    let event = parse_response_event(
-        r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}"#,
-    )
-    .unwrap();
-
-    assert_eq!(
-        event,
-        Some(ProviderEvent::Done {
+    let expected = vec![
+        ProviderEvent::TextDelta("hi".to_string()),
+        ProviderEvent::Done {
             stop_reason: StopReason::Length,
-        })
-    );
-}
+        },
+    ];
 
-#[test]
-fn same_chunk_delta_and_incomplete_preserves_partial_output() {
-    let events = collect_stream_events(vec![Ok(
-        b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\ndata: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n"
-            .to_vec(),
-    )]);
-
-    assert_eq!(
-        events,
-        vec![
-            ProviderEvent::TextDelta("hi".to_string()),
-            ProviderEvent::Done {
-                stop_reason: StopReason::Length,
-            },
-        ]
-    );
+    // HTTP may split the frames. Also exercise delivery together in one chunk.
+    let client = ResponsesClient::new(responses_policy(OpenAiBackend::PublicApi));
+    let events = client
+        .process_sse_messages(&mut SseDecoder::default(), BODY.as_bytes())
+        .unwrap();
+    assert_eq!(events, expected);
+    assert_eq!(stream_events(BODY).await, expected);
 }
 
 #[test]

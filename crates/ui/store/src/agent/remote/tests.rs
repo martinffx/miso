@@ -190,6 +190,7 @@ fn saved(model: &str, effort: Option<Effort>) -> Arc<ConfigState> {
         verbosity: Default::default(),
         cursor: Default::default(),
         flush_on_exit: false,
+        update: Default::default(),
         sandbox_mode: Default::default(),
         projects: Default::default(),
         project_servers: Default::default(),

@@ -5,7 +5,7 @@ use agent_client_protocol::v1::schema::SessionId;
 
 use super::harness::{Conn, Daemon, Editor, chunk_text, eventually, submitted};
 use crate::threads::Threads;
-use miso_client::{ClientCall, Update};
+use miso_client::{ClientCall, OpenStart, RpcError, ServerError, Update};
 
 /// An editor with one thread open on a scripted Daemon.
 struct Open {
@@ -41,38 +41,77 @@ impl Open {
         eventually("the thread to end", || thread.failure().is_some()).await;
         thread.failure().unwrap().to_owned()
     }
-
-    /// The calls the Daemon was asked: the open and the attach of the thread, and nothing since.
-    fn asked_only_to_open(&self) -> bool {
-        matches!(
-            self.daemon.asked().as_slice(),
-            [ClientCall::Open(_), ClientCall::Attach(_)]
-        )
-    }
 }
 
-/// Makes `cause` happen to the Daemon's end of a thread whose Session has no turns, and checks
-/// that the thread ends saying to start a new thread, without asking the Daemon to open anything.
-async fn a_session_without_turns_cannot_come_back(cause: impl FnOnce(&mut Conn)) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_daemon_ends_a_lost_session_without_turns_at_once() {
     let mut open = Open::new().await;
+    open.daemon.older();
 
-    cause(&mut open.conn);
+    open.conn.hang_up();
 
     let failure = open.failure_of(&open.id).await;
     assert!(failure.contains("start a new thread"), "{failure}");
-    assert!(open.asked_only_to_open());
-    assert!(open.daemon.none_seated());
+    // Refused once, and not asked again.
+    assert!(matches!(
+        open.daemon.asked().as_slice(),
+        [
+            ClientCall::Open(_),
+            ClientCall::Attach(_),
+            ClientCall::Open(_)
+        ]
+    ));
+}
+
+/// A damaged log, or a project that no longer loads: the Daemon says so, and so does the thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_without_turns_that_cannot_be_reopened_says_why() {
+    let mut open = Open::new().await;
+    open.daemon
+        .refuse_empty(RpcError::Server(ServerError::Corrupt {
+            message: "the log is damaged".into(),
+        }));
+
+    open.conn.hang_up();
+
+    let failure = open.failure_of(&open.id).await;
+    assert!(failure.contains("the log is damaged"), "{failure}");
+    assert!(!failure.contains("before it had any turns"), "{failure}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_session_without_turns_that_cannot_be_reopened_says_why() {
+    let mut open = Open::new().await;
+
+    open.conn.update(Update::Closed);
+    let refused = open.conn.next_call();
+    open.conn.refuse(
+        refused.id,
+        RpcError::Server(ServerError::Corrupt {
+            message: "the log is damaged".into(),
+        }),
+    );
+
+    let failure = open.failure_of(&open.id).await;
+    assert!(failure.contains("the log is damaged"), "{failure}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_daemon_that_closes_a_session_without_turns_ends_the_thread() {
+    let mut open = Open::new().await;
+
+    open.conn.update(Update::Closed);
+    let refused = open.conn.next_call();
+    assert!(matches!(
+        refused.call,
+        ClientCall::Open(ref params) if matches!(params.start, OpenStart::Empty { .. })
+    ));
+    open.conn
+        .refuse(refused.id, RpcError::InvalidParams("no such start".into()));
+
+    let failure = open.failure_of(&open.id).await;
+    assert!(failure.contains("start a new thread"), "{failure}");
     assert!(open.conn.until_closed().is_empty());
-}
-
-#[tokio::test]
-async fn a_lost_daemon_ends_a_session_without_turns() {
-    a_session_without_turns_cannot_come_back(Conn::hang_up).await;
-}
-
-#[tokio::test]
-async fn a_closed_session_without_turns_ends_the_thread() {
-    a_session_without_turns_cannot_come_back(|conn| conn.update(Update::Closed)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -99,7 +138,8 @@ async fn a_failed_thread_leaves_the_others_going() {
         .await;
     let mut other_conn = open.daemon.seated();
 
-    open.conn.update(Update::Closed);
+    open.daemon.older();
+    open.conn.hang_up();
     open.failure_of(&open.id).await;
     let (_, lines) = submitted(other_conn.session(), 0, "still here");
     other_conn.update(Update::Committed { lines });

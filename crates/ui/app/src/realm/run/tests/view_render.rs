@@ -83,7 +83,11 @@ fn a_long_draft_still_fills_only_the_terminal_height() {
 #[test]
 fn a_signal_quits_the_run_loop_despite_an_unsent_draft_and_an_open_question() {
     let (mut model, _rx) = sink_model();
-    paste_text(&mut model, "a draft the signal must not wait for");
+    paste_text(&mut model, "unsent draft");
+    present_question(&mut model);
+    assert_eq!(model.app.focus(), Some(&Id::Question));
+    assert_eq!(model.composer_text(), "unsent draft");
+
     let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
     model.set_external_quit(flag.clone());
     flag.store(true, std::sync::atomic::Ordering::SeqCst);

@@ -8,12 +8,12 @@
 #[path = "daemon/harness.rs"]
 mod harness;
 
-use harness::{Home, eventually};
+use harness::{Home, StopDaemon, eventually};
 use serde_json::{Value, json};
 use std::io::{ErrorKind, Read};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
@@ -505,4 +505,109 @@ fn a_closed_stderr_changes_neither_the_answer_nor_the_exit_code() {
         assert_eq!(output.code, Some(code));
         assert_eq!(output.stdout, answer);
     }
+}
+
+/// Queues the start of an answer that the scripted `claude` never finishes.
+fn claude_starts(home: &Home, turn: usize, text: &str) {
+    claude_says(home, turn, text);
+    let reply = home.scratch().join(format!("reply-{turn}"));
+    let whole = std::fs::read_to_string(&reply).expect("the reply");
+    let started: String = whole
+        .lines()
+        .take(3)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(reply, started).expect("queue a part");
+}
+
+/// The output of a `miso -p` started in `cwd` whose Daemon is killed mid-answer, and the Session's
+/// id. `before` runs just before the Daemon is.
+fn killed_mid_answer(home: &Home, cwd: &Path, before: impl FnOnce()) -> (Output, String) {
+    claude_starts(home, 1, "cut off");
+    claude_says(home, 2, "forty-two");
+    // The login shell of a restarted Daemon must not find a real `claude`: failing, it leaves the
+    // work until the Session is opened, with the run's own environment.
+    let with_fake = |args: &[&str]| {
+        let mut command = on_claude(home, args);
+        command.env("SHELL", "/usr/bin/false").current_dir(cwd);
+        command
+    };
+    let daemon = home.spawn(with_fake(&[]));
+    let mut client = home.client();
+    let _launched = StopDaemon(home);
+    let print = Print::spawn(home, &mut with_fake(&["-p", "hi"]));
+    let opened = eventually("join the run", || {
+        match client.open(home, json!("Continue")) {
+            Err(error) if error["data"].get("NotFound").is_some() => None,
+            result => Some(result.expect("join the run")),
+        }
+    });
+    let id = harness::session_id(&opened["Opened"]["session_id"]);
+    eventually("the answer has begun", || {
+        client
+            .attach(id)
+            .to_string()
+            .contains("cut off")
+            .then_some(())
+    });
+    client.wait_until_stored(id);
+
+    before();
+    drop(daemon);
+    (print.output(), id.to_string())
+}
+
+#[test]
+fn a_run_whose_daemon_is_killed_mid_answer_finishes_with_the_answer() {
+    let home = Home::new();
+
+    let (output, id) = killed_mid_answer(&home, &home.workspace, || {});
+
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    assert_eq!(output.stdout, "forty-two");
+    assert_eq!(resumable(&output.stderr), id);
+}
+
+/// The folder the run started in can become a repository of its own while it runs, such as after
+/// the model runs `git init` there. The Session is still resumed from its Workspace Root.
+#[test]
+fn a_run_whose_folder_became_a_repository_still_reopens_its_session() {
+    let home = Home::new();
+    let git_init = |dir: &Path| {
+        let mut git = Command::new("git");
+        let made = git.args(["init", "-q"]).current_dir(dir).status();
+        assert!(made.expect("run git").success(), "git init");
+    };
+    git_init(&home.workspace);
+    let nested = home.workspace.join("nested");
+    std::fs::create_dir(&nested).expect("create the folder");
+
+    let (output, _) = killed_mid_answer(&home, &nested, || git_init(&nested));
+
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    assert_eq!(output.stdout, "forty-two");
+}
+
+/// Connecting again would start the Daemon, and the work, that the user stopped.
+#[test]
+fn miso_stop_ends_a_run_and_the_daemon_stays_stopped() {
+    let home = Home::new();
+    let _daemon = home.spawn_daemon();
+    drop(home.client());
+    let print = Print::spawn(&home, &mut miso(&home, &["-p", "hi"]));
+    home.proxy.wait_for_connections(1);
+
+    let stopped = run(&home, &["stop"]);
+    let output = print.output();
+
+    assert_eq!(stopped.code, Some(0), "{}", stopped.stderr);
+    assert_eq!(output.code, Some(1), "{}", output.stderr);
+    assert!(
+        output.stderr.contains("the daemon was stopped"),
+        "{}",
+        output.stderr
+    );
+    resumable(&output.stderr);
+    let status = run(&home, &["status"]);
+    assert!(status.stdout.contains("stopped"), "{}", status.stdout);
 }

@@ -129,7 +129,7 @@ impl Session {
             .iter()
             .find_map(|item| match &**item {
                 Item::Tool(tool) if tool.provider_item_id() == Some(provider_item_id) => Some(tool),
-                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                Item::External(_) | Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             })
     }
 }

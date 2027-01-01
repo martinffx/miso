@@ -218,3 +218,46 @@ fn a_resumed_session_whose_origin_was_replaced_logs_the_replacement_once() {
     assert_eq!(replaced.read(record.id()).unwrap().origin, origin("here"));
     assert_eq!(replaced.latest().unwrap().unwrap().origin, origin("here"));
 }
+
+#[test]
+fn an_empty_start_with_no_log_makes_a_session_under_the_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), project());
+    let id = Uuid::new_v4();
+
+    let live = LiveSession::start_mode(store, StartupSessionMode::Empty(id)).unwrap();
+
+    assert_eq!(live.session().id(), id);
+    assert!(live.session().is_root_without_turns());
+    assert!(!dir.path().join("sessions").exists());
+}
+
+#[test]
+fn an_empty_start_resumes_the_log_under_the_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), project());
+    let record = record_for(finalized_session("kept"), Utc::now());
+    seed_record(&store, &record);
+
+    let live = LiveSession::start_mode(store, StartupSessionMode::Empty(record.id())).unwrap();
+
+    assert_eq!(live.session().turns().len(), record.session.turns().len());
+}
+
+/// As a resume, which finds nothing of another Project's: its log is neither read nor written.
+#[test]
+fn an_empty_start_does_not_open_the_log_of_another_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let store = SessionStore::for_test(dir.path().into(), project());
+    let record = record_for(finalized_session("theirs"), Utc::now());
+    seed_record(&store, &record);
+    let other = SessionStore::for_test(
+        dir.path().into(),
+        Project::from_cwd(elsewhere.path()).unwrap(),
+    );
+
+    let live = LiveSession::start_mode(other, StartupSessionMode::Empty(record.id())).unwrap();
+
+    assert!(live.session().turns().is_empty());
+}

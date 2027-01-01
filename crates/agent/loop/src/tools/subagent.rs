@@ -29,6 +29,20 @@ pub(crate) fn delegation_tools(
     catalog: &AgentCatalog,
     binding: SharedSpawnBinding,
 ) -> Vec<Arc<dyn Tool>> {
+    let (definition, listings) = subagent_definition(catalog);
+    vec![Arc::new(SubagentTool {
+        definition,
+        listings,
+        binding,
+    })]
+}
+
+/// The MCP client can ask for the schema before the root begins accepting commands.
+pub fn delegation_definition(catalog: &AgentCatalog) -> ToolDefinition {
+    subagent_definition(catalog).0
+}
+
+fn subagent_definition(catalog: &AgentCatalog) -> (ToolDefinition, Vec<AgentListing>) {
     let mut listings = Vec::new();
     let agents = catalog
         .definitions()
@@ -42,9 +56,8 @@ pub(crate) fn delegation_tools(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    vec![Arc::new(SubagentTool {
-        listings,
-        definition: ToolDefinition {
+    (
+        ToolDefinition {
             name: "subagent".into(),
             description: format!(
                 "Manage subagents. `start` begins an asynchronous assignment in a new subagent and \
@@ -72,8 +85,8 @@ pub(crate) fn delegation_tools(
             eligibility: ToolEligibility::AllModes,
             scope: ToolScope::RootOnly,
         },
-        binding,
-    })]
+        listings,
+    )
 }
 
 #[cfg(test)]

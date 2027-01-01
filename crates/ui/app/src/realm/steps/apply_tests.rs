@@ -17,6 +17,7 @@ use miso_ui_store::turn::{HeldTurn, TurnAction, TurnSummary};
 use miso_ui_store::ui::{PickerRequest, UiAction, config_open, pending, picker_open, quit};
 use miso_ui_views::send_submission;
 
+mod handover;
 mod plan_retry;
 
 pub(super) struct Rig {

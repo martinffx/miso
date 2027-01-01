@@ -9,9 +9,10 @@ use uuid::Uuid;
 
 use super::{
     CallSettings, Continuation, DelegationMetadata, ItemId, LiveState, McpRules, PlanReview,
-    Restorations, Session, SessionKind, SessionUsage, ShellRules, Todos, ToolItem, Turn, TurnId,
-    Turns,
+    Restorations, Session, SessionKind, SessionRuntime, SessionUsage, ShellRules, Todos, ToolItem,
+    Turn, TurnId, Turns,
 };
+use crate::config::ModelId;
 use crate::identity::Same;
 use crate::question::ValidatedQuestionRequest;
 use crate::turn::{SessionTurn, SessionTurns, is_settled_delegation};
@@ -184,7 +185,30 @@ impl Excerpt {
         !self.missing_before() && self.held.is_root_without_turns()
     }
 
+    pub fn runtime(&self) -> &SessionRuntime {
+        self.held.runtime()
+    }
+
+    pub fn logged_mode(&self) -> Option<&str> {
+        self.held.logged_mode()
+    }
+
+    /// The Model a root stored.
+    pub fn stored_model(&self) -> Option<&ModelId> {
+        crate::session_log::stored_model(&self.held)
+    }
+
+    /// Whether this is a root with no turns and no Pending Restorations, which has no Session Log.
+    pub fn has_no_log(&self) -> bool {
+        !self.missing_before() && self.held.has_no_log()
+    }
+
     // What the live end says, which a Window always holds.
+
+    /// See `Session::has_work_to_continue`.
+    pub fn has_work_to_continue(&self, open_subagent: bool) -> bool {
+        self.held.has_work_to_continue(open_subagent)
+    }
 
     pub fn is_oversized(&self, turn: TurnId) -> bool {
         self.held.is_oversized(turn)

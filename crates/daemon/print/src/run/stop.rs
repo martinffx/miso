@@ -56,10 +56,25 @@ impl<E: Write> Run<E> {
         self.cancel()
     }
 
-    fn cancel(&mut self) -> Result<(), String> {
+    pub(super) fn cancel(&mut self) -> Result<(), String> {
         let prompt_queued = !self.follow.running_ours();
         let id = RequestId::new_v4();
         let turn_id = self.follow.cancelling(id);
+        self.send_cancel(id, prompt_queued, Action::Cancel { turn_id })
+    }
+
+    /// Sends a Cancel the lost connection never answered again, under its own id, so that it acts
+    /// once (`PromptCalls::resend_cancels`). None is due when the Session shows the stop.
+    pub(super) fn resend_cancel(&mut self) -> Result<(), String> {
+        let resent = self.follow.resend_cancels().pop();
+        let Some(cancel) = &mut self.cancel else {
+            return Ok(());
+        };
+        let Some((id, turn_id)) = resent else {
+            cancel.answer = CancelAnswer::Accepted(0);
+            return Ok(());
+        };
+        let prompt_queued = cancel.prompt_queued;
         self.send_cancel(id, prompt_queued, Action::Cancel { turn_id })
     }
 
@@ -74,7 +89,8 @@ impl<E: Write> Run<E> {
             prompt_queued,
             answer: CancelAnswer::Awaited,
         });
-        self.send(id, action)
+        let sent = self.send(id, action);
+        self.unless_reachable(sent)
             .map_err(|error| format!("could not send the cancel: {error}"))
     }
 

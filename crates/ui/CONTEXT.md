@@ -40,7 +40,7 @@ _Avoid_: page break, placeholder.
 Whether the UI can still reach the Agent: connected, or gone because a Command could not be sent or the connection to the Daemon was lost and could not be made again. It never returns to connected.
 
 **Stopped Daemon**:
-The Daemon the user asked to stop (`miso stop`). The UI stays disconnected: it keeps its Session and its drafts and shows that the Daemon is stopped, but it is not the gone Agent. A submission wakes a Daemon and goes out once, while every other action the Agent answers is refused, wakes nothing, and leaves the draft. What waits on the user is hidden until a Snapshot shows it again. Viewing a Subagent is not a submission: one whose Session is not held says why it could not load, and is asked for again once a Daemon answers.
+The Daemon the user asked to stop (`miso stop`). The UI stays disconnected: it keeps its Session and its drafts and shows that the Daemon is stopped, but it is not the gone Agent. A submission wakes a Daemon and goes out once, in the Mode and on the Model that were showing; if the Session now has others, it stays a draft. Every other action the Agent answers is refused, wakes nothing, and leaves the draft. What waits on the user is hidden until a Snapshot shows it again. Viewing a Subagent is not a submission: one whose Session is not held says why it could not load, and is asked for again once a Daemon answers.
 _Avoid_: gone Agent, Agent Link.
 
 **Agent Store**:
@@ -51,8 +51,16 @@ _Avoid_: Session Store (durable storage, defined in the root `CONTEXT.md`), Agen
 The Store of the drafts the user is writing: for each agent (main and each Subagent) its text, cursor, kind (prompt or Shell Draft) and the hint for a Skill's arguments (shown after the text while the Skill has none, and never part of it), and, for main only, Composer History. The Viewed Agent's draft is the one shown, so leaving a view parks that agent's draft and brings back main's; an agent with nothing written keeps no draft. Every writer of a draft goes through it, and it decides when an accepted submission clears the draft it was written for, even after the view changed, and when restored text goes ahead of main's draft.
 _Avoid_: Composer state, input buffer.
 
+**Relaunch**:
+The TUI replacing itself, in the same terminal, with the Miso binary installed at its path, when the Daemon it reconnects to or wakes is another build or refuses it as too old. It waits while the Daemon is stopped. It hands over the Session, the Composer Handover, the Mode, the Model of a Session with no turns, the verbosity and the theme.
+_Avoid_: restart, which is the Daemon's.
+
+**Composer Handover**:
+What the Composer Store gives the Miso that replaces this one: every unsent draft, with its cursor and kind, and Composer History.
+_Avoid_: saved drafts, draft file.
+
 **UI Store**:
-The Store of the UI facts the layout or several Views share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart) and whether it has a selection or is in Select Mode or Find, how the last copy ended, the active Theme Name, what was asked of the pickers (the picker to open, the providers the Model Picker lists models from, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It holds no colours: those are resolved from the Theme Name where they are drawn. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or a View. Its other facts change only by dispatching an action.
+The Store of the UI facts the layout or several Views share, such as the terminal size, whether the Checklist is expanded, the frame's animation phase, whether Miso is to quit, the child being viewed, the Transcript's Position (main's and the Viewed Subagent's apart) and whether it has a selection or is in Select Mode or Find, how the last copy ended, the active Theme Name, what was asked of the pickers (the picker to open, the providers the Model Picker lists models from, and the keys the Composer forwarded to a Composer Picker), whether the Config Prompt is open, the Tab it opens on and the providers it lists, whether the Trust Prompt and the Project Servers Prompt are open, the release the Update Prompt asks about, whether the permissions panel is open, each Provider Profile's list of models from its models.dev Mapping, and the models.dev model names. It holds no colours: those are resolved from the Theme Name where they are drawn. Each other fact has one owner and is written by the event that changes it, never copied in from the Runtime or a View. Its other facts change only by dispatching an action.
 _Avoid_: Session Store, Model, config.
 
 **Selector**:
@@ -76,7 +84,7 @@ The pure function that lays out the Views for the Screen and draws them: it meas
 _Avoid_: Layout manager, root component.
 
 **Screen**:
-What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's Transcript, the permissions panel or the Usage and Context Panel) with at most one prompt band. The Composer has the keys over the root layout and over a Viewed Agent's Transcript alike, unless the Agent List has asked for them (List Focus) or the Transcript is in Select Mode or Find. A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. A Plan Review takes the whole frame, over any base. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question or Plan Review), then the Config Prompt when it is open, then the Trust Prompt, then the Project Servers Prompt.
+What the UI is showing and where keys go, derived from the Stores and never stored: a base (the root layout, a Viewed Agent's Transcript, the permissions panel or the Usage and Context Panel) with at most one prompt band. The Composer has the keys over the root layout and over a Viewed Agent's Transcript alike, unless the Agent List has asked for them (List Focus) or the Transcript is in Select Mode or Find. A prompt band has the keys and replaces the Composer while shown, over any base. A Modal that is open has the keys, and hides the Composer, unless a prompt is shown. A Plan Review takes the whole frame, over any base. The shown prompt is derived, never stored: what the Agent waits on (the head Waiting Session's approvals first, then its question or Plan Review), then the Config Prompt when it is open, then the Trust Prompt, then the Project Servers Prompt, then the Update Prompt.
 _Avoid_: Page, mode.
 
 **Viewed Agent**:
@@ -293,7 +301,7 @@ The UI projection-only content block rendered inside an ItemCard or AnswerBlock,
 _Avoid_: Agent Content Block when the UI-derived form matters.
 
 **Slash Command**:
-Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/theme`, `/mode`, `/plan`, `/agents`, `/usage`, `/context`, `/permissions`, `/auto`, `/yolo`, `/mcp`, a bare `/`, `/reload`, `/restart`, which stops the Daemon so the Client starts one from its own build, and `/exit`, which stops the Daemon and quits) itself and submits only text the Agent acts on (`/model`, `/clear`, `/config`, `/quit`, a Skill). `/reload` re-reads `miso.toml` (including `[providers]` and URL overrides), Modes, instruction files, skills and agent definitions for the Client and every live root, showing `Reloaded` or an error notice and keeping the old inputs when either read fails. A built-in creates no User Turn, except that `/plan <task>` submits its task.
+Composer text with a leading `/`: a built-in or a Skill. The Client resolves the pure-UI built-ins (`/help`, `/theme`, `/mode`, `/plan`, `/agents`, `/usage`, `/context`, `/permissions`, `/auto`, `/yolo`, `/mcp`, a bare `/`, `/reload`, `/restart`, which stops the Daemon so the Client starts one from the binary at its recorded path, and `/exit`, which stops the Daemon and quits) itself and submits only text the Agent acts on (`/model`, `/clear`, `/config`, `/quit`, a Skill). `/reload` re-reads `miso.toml` (including `[providers]` and URL overrides), Modes, instruction files, skills and agent definitions for the Client and every live root, showing `Reloaded` or an error notice and keeping the old inputs when either read fails. A built-in creates no User Turn, except that `/plan <task>` submits its task.
 _Avoid_: UI control, session history, prompt text.
 
 **Command Registry**:
@@ -352,6 +360,10 @@ _Avoid_: Trust dialog, onboarding screen.
 **Project Servers Prompt**:
 The prompt in the prompt band that asks whether to start the MCP servers a repo's `.mcp.json` defines, listing each server's command or URL and the names it reads or sets. It comes after the Trust Prompt, opens for each root whose Daemon says the question applies, and is a Project Server Decision's question. Its answer starts or stops the servers in the running Session. Esc saves nothing, so the next Session asks again.
 _Avoid_: MCP dialog, server approval.
+
+**Update Prompt**:
+The prompt in the prompt band that asks whether to install a newer release ([Self-Update](../../CONTEXT.md)): Update, Always update automatically, or Skip this version. It opens by itself only for a release known when Miso starts and only when the user has chosen to be asked; `/update` opens it for any newer release. It comes after every other prompt. Esc sends nothing, so the next launch asks again, and an answer in another Client closes it.
+_Avoid_: Update dialog, upgrade notification.
 
 **Tab**:
 One of the titled parts of the Usage and Context Panel or Config Prompt, shown one at a time: usage totals, a context breakdown, a form over `miso.toml`, or the list of MCP Servers. It is not a Screen and not a Modal.

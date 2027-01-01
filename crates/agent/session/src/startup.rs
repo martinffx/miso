@@ -58,6 +58,11 @@ pub struct Startup {
 }
 
 impl Startup {
+    /// Consult the stored binding before resolving a default model.
+    pub fn runtime(&self) -> Option<&miso_core::types::SessionRuntime> {
+        self.target.runtime.as_ref()
+    }
+
     /// The Model ID the Session was last saved with, if any.
     pub fn model(&self) -> Option<&ModelId> {
         self.target.model.as_ref()
@@ -70,7 +75,7 @@ impl Startup {
                 id,
                 continues: true,
             } => Some(id),
-            StartupSession::Stored { .. } | StartupSession::New => None,
+            StartupSession::Stored { .. } | StartupSession::New | StartupSession::Empty(_) => None,
         }
     }
 
@@ -105,7 +110,7 @@ pub fn resolve_startup(
     let context = ProjectContext::resolve(origin, env, user, limits, providers, launch_directory)?;
     let target_label = match target.session {
         StartupSession::New => "new".to_string(),
-        StartupSession::Stored { id, .. } => id.to_string(),
+        StartupSession::Empty(id) | StartupSession::Stored { id, .. } => id.to_string(),
     };
     tracing::info!(
         session = %target_label,
@@ -172,6 +177,35 @@ mod tests {
         live.change(|draft| add_turn(draft, "hello"));
         live.flush().await.unwrap();
         live.session().id()
+    }
+
+    #[tokio::test]
+    async fn startup_distinguishes_new_saved_native_and_bound_acp_before_model_selection() {
+        use miso_core::types::SessionRuntime;
+        let f = fixture();
+        let new = start(&f, &f.a, StartupSessionMode::New).unwrap();
+        assert_eq!(new.runtime(), None);
+        let mut live = LiveSession::start(new.store, new.target.session).unwrap();
+        live.change(|draft| {
+            draft
+                .apply_decider(|s| {
+                    s.bind_acp(
+                        miso_core::config::ProviderId::new("cursor").unwrap(),
+                        "opaque/one".to_owned().try_into().unwrap(),
+                    )
+                })
+                .unwrap();
+            add_turn(draft, "hello");
+        });
+        let id = live.session().id();
+        let expected = live.session().runtime().clone();
+        live.close().await.unwrap();
+        let resumed = start(&f, &f.a, StartupSessionMode::Resume(id)).unwrap();
+        assert_eq!(resumed.runtime(), Some(&expected));
+        assert_eq!(resumed.model(), None);
+        let native = create_session(&f, &f.a).await;
+        let resumed = start(&f, &f.a, StartupSessionMode::Resume(native)).unwrap();
+        assert_eq!(resumed.runtime(), Some(&SessionRuntime::Native));
     }
 
     #[tokio::test]

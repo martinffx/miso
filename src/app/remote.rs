@@ -11,6 +11,9 @@
 //!
 //! A Daemon too old for this build is restarted only if the user says so, asked in the terminal
 //! before the UI takes it.
+//!
+//! `miso --relaunched <file>` takes over from the TUI that wrote the file: it opens that TUI's
+//! Session from its directory, and hands the UI its drafts.
 
 use std::io::{self, IsTerminal};
 use std::path::PathBuf;
@@ -19,21 +22,24 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{MisoUi, exit_flush, hard_exit, selection_metadata, shutdown_on_signals};
 use crate::cli::LaunchOptions;
-use miso_client::{Attached, Catalogs, ClientMessage, OpenParams, OpenStart};
-use miso_client::{Client, ConnectError, DetachedDaemon, Inbound, Seated};
+use miso_client::{Attached, Client, ConnectError, DetachedDaemon, Inbound, Seated};
+use miso_client::{Catalogs, ClientMessage, OpenParams, OpenStart};
 use miso_client::{Standing, Target};
 use miso_core::config::ThemeName;
 use miso_core::config::{Config, ModelNames, home_of};
+use miso_core::fs_private::runtime_dir;
 use miso_core::project::ClientEnv;
 use miso_core::protocol::AgentError;
 use miso_core::session_log::stored_model;
 use miso_core::types::LiveChange;
 use miso_session::StartupSessionMode;
 use miso_ui::exit_summary::{self, ResumableSession};
-use miso_ui::{CrashReports, LoadWarning};
+use miso_ui::{CrashReports, Handover, LoadWarning, Relaunch, Restored};
 use miso_ui_store::AgentStore;
-use miso_ui_store::agent::remote::{DaemonConnection, Unwritten};
+use miso_ui_store::agent::remote::{DaemonConnection, Reconnected, Unwritten};
+use miso_ui_store::turn::TurnSummary;
 use ratatui::text::Line;
+use uuid::Uuid;
 
 /// What the daemon-build startup is given.
 pub struct ClientInputs<'a> {
@@ -49,18 +55,75 @@ pub struct ClientInputs<'a> {
     pub env: ClientEnv,
 }
 
+/// The handover file `miso --relaunched` was given, and what it holds: none when it cannot be
+/// read.
+pub struct TakeOver {
+    path: PathBuf,
+    handover: Option<Handover>,
+}
+
+impl TakeOver {
+    pub fn read(path: PathBuf) -> Self {
+        let handover = Handover::read(&path);
+        Self { path, handover }
+    }
+
+    /// The directory a new Session opens in, as the TUI that handed over had it.
+    fn cwd(&self) -> Option<PathBuf> {
+        self.handover.as_ref()?.cwd.clone()
+    }
+
+    /// Makes `inputs` those of the TUI that handed over.
+    fn apply_to(&self, inputs: &mut ClientInputs<'_>) {
+        let Some(handover) = &self.handover else {
+            return;
+        };
+        inputs.start = handover
+            .session
+            .map_or(StartupSessionMode::New, StartupSessionMode::Resume);
+        if let Some(cwd) = &handover.cwd {
+            inputs.cwd = cwd.clone();
+        }
+        inputs.options.verbosity = Some(handover.verbosity);
+        if let Some(theme) = handover.theme {
+            inputs.theme = theme;
+        }
+    }
+}
+
 /// Connects to the Daemon, opens the Session and runs the UI until the user quits. When the
 /// connection drops and connecting again fails, the UI ends and the reason is printed to stderr
-/// once the terminal is back.
-pub async fn run(inputs: ClientInputs<'_>, version: semver::Version) -> io::Result<()> {
+/// once the terminal is back. `exe` is the recorded path of this binary, which a Daemon is
+/// started from and a relaunch execs.
+pub async fn run(
+    inputs: ClientInputs<'_>,
+    version: semver::Version,
+    exe: PathBuf,
+    take_over: Option<TakeOver>,
+) -> io::Result<()> {
+    let cwd = take_over
+        .as_ref()
+        .and_then(TakeOver::cwd)
+        .unwrap_or_else(|| inputs.cwd.clone());
+    // A takeover that ends at the question must not lose where the drafts are.
+    let restore = take_over
+        .as_ref()
+        .map(|take_over| miso_ui::resume_command(&exe, &take_over.path));
     // Connecting is blocking IO, as the Client is: nothing else is running on this runtime yet.
-    ClientApp::connect(
-        Target::current(version, Arc::new(DetachedDaemon)),
+    let (mut app, restored) = ClientApp::connect(
+        Target::current(version.clone(), Arc::new(DetachedDaemon(exe.clone()))),
         inputs,
-        ask_to_restart,
-    )?
-    .run()
-    .await
+        take_over,
+        || ask_to_restart(restore.as_deref()),
+    )?;
+    app.ui.relaunch = Some(Relaunch {
+        ours: version,
+        exe,
+        dir: runtime_dir(),
+        cwd,
+        restored,
+    });
+    app.run().await
 }
 
 fn open_asking(
@@ -78,15 +141,19 @@ fn open_asking(
     }
 }
 
-/// Asks whether to restart the too-old Daemon. No without a terminal to ask in.
-fn ask_to_restart() -> bool {
+/// Asks whether to restart the too-old Daemon. No without a terminal to ask in. `restore` is the
+/// command that brings back the drafts of the TUI being taken over.
+fn ask_to_restart(restore: Option<&str>) -> bool {
     if !(io::stdin().is_terminal() && io::stderr().is_terminal()) {
         return false;
     }
+    let drafts = restore.map_or_else(String::new, |command| {
+        format!("To get your drafts back if you stop here, run:\n  {command}\n")
+    });
     eprint!(
         "The running Miso daemon is too old for this miso.\n\
          Restarting it stops any work it is doing and closes any older miso still open.\n\
-         Restart it? [y/N] "
+         {drafts}Restart it? [y/N] "
     );
     let mut answer = String::new();
     io::stdin().read_line(&mut answer).is_ok() && says_yes(&answer)
@@ -107,11 +174,19 @@ impl ClientApp {
     /// Connects to `target` (starting the Daemon when none is listening), opens the Session
     /// `inputs.start` names from `inputs.cwd` and `inputs.env`, and attaches to it. A Daemon too
     /// old for this build is stopped first if `agree` says so, which is asked once.
+    ///
+    /// With `take_over`, connects as the TUI it names, opening a new Session where the one named
+    /// is not there, and also answers what the UI is to take over.
     pub(crate) fn connect(
         target: Target,
-        inputs: ClientInputs<'_>,
+        mut inputs: ClientInputs<'_>,
+        take_over: Option<TakeOver>,
         agree: impl Fn() -> bool,
-    ) -> io::Result<Self> {
+    ) -> io::Result<(Self, Option<Restored>)> {
+        if let Some(take_over) = &take_over {
+            take_over.apply_to(&mut inputs);
+        }
+        let version = target.version.clone();
         let ClientInputs {
             theme,
             config,
@@ -121,18 +196,29 @@ impl ClientApp {
             cwd,
             env,
         } = inputs;
-        let open = OpenParams {
+        let mut open = OpenParams {
             start: open_start(start),
             cwd,
             env: env.utf8_vars(),
         };
+        let mut replaced = false;
         let Seated {
             client,
             standing,
-            daemon_version: _,
+            daemon_version,
             opened,
             mut snapshot,
-        } = open_asking(&target, &open, agree).map_err(io::Error::other)?;
+        } = match open_asking(&target, &open, &agree) {
+            // A drafts handover is no use without a Session to put it in.
+            Err(ConnectError::NotFound(_)) if take_over.is_some() => {
+                replaced = true;
+                open.start = OpenStart::New;
+                open_asking(&target, &open, &agree)
+            }
+            seated => seated,
+        }
+        .map_err(io::Error::other)?;
+        let other_miso = matches!(standing, Standing::Other(_));
         if let Standing::Other(version) = standing {
             // A notice, shown where the Agent's other one-line errors are.
             let off = if yolo {
@@ -182,6 +268,10 @@ impl ClientApp {
         let ended = Ended::default();
         let link = Link {
             client: Mutex::new(client),
+            opened: Mutex::new((
+                opened.session_id,
+                opened.origin.workspace_root().to_path_buf(),
+            )),
             target,
             ended: ended.clone(),
         };
@@ -190,15 +280,43 @@ impl ClientApp {
             // A refusal shows as an error line in the store, as the Daemon's reply arrives.
             store.set_yolo(true);
         }
-        Ok(Self {
+        let mut app = Self {
             ui: MisoUi {
                 theme,
                 catalog: Arc::new(agents),
                 selection_metadata: metadata,
+                relaunch: None,
             },
             store,
             ended,
-        })
+        };
+        let restored = take_over.map(|TakeOver { path, handover }| {
+            let Some(handover) = handover else {
+                return Restored::Unreadable { path };
+            };
+            let mut settings = handover.settings.clone();
+            let mut said = Vec::new();
+            // It would hide the line that says the Daemon is of another miso.
+            if !other_miso {
+                said.push(handover.notice(&version, &daemon_version));
+            }
+            if replaced {
+                settings = settings.for_new_session();
+                said.push(
+                    "the session could not be found, so this is a new one with your drafts".into(),
+                );
+            }
+            if handover.prompt_in_doubt {
+                said.push("your last prompt may already have been sent".into());
+            }
+            app.store.restore_settings(settings);
+            Restored::Drafts {
+                path,
+                handover: Box::new(handover),
+                notice: (!said.is_empty()).then(|| TurnSummary::Notice(said.join("; "))),
+            }
+        });
+        Ok((app, restored))
     }
 
     /// Runs the UI. The Session stays in the Daemon when it ends.
@@ -249,6 +367,7 @@ fn open_start(mode: StartupSessionMode) -> OpenStart {
         StartupSessionMode::New => OpenStart::New,
         StartupSessionMode::Continue => OpenStart::Continue,
         StartupSessionMode::Resume(id) => OpenStart::Resume { id },
+        StartupSessionMode::Empty(id) => OpenStart::Empty { id },
     }
 }
 
@@ -276,6 +395,10 @@ impl Ended {
 /// store stays stopped and the user can send again.
 struct Link {
     client: Mutex<Client>,
+    /// The Session last opened and its Workspace Root, from which it is resumed: a launch folder
+    /// inside it may have become a repository of its own since. One that `/clear` started, whose
+    /// root the Client is not told, is resumed from the launch folder.
+    opened: Mutex<(Uuid, PathBuf)>,
     target: Target,
     ended: Ended,
 }
@@ -285,24 +408,45 @@ impl Link {
         self.client.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn opened(&self) -> MutexGuard<'_, (Uuid, PathBuf)> {
+        self.opened.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Blocks while it connects to the Daemon, starting one if none is listening, and seats the
-    /// Client it opened `open` on. Its error says why it could not, and whether that ended the
-    /// Client: `ending` notes the reason for `ClientApp::run` to print.
-    fn connect(
-        &self,
-        open: &OpenParams,
-        ending: bool,
-    ) -> io::Result<(Attached, Option<semver::Version>)> {
-        match Client::open_window(&self.target, open) {
+    /// Client on the Session `open` names. With `ending`, a failure ends the Client, and why is
+    /// noted for `ClientApp::run` to print.
+    fn connect(&self, open: &OpenParams, ending: bool) -> Reconnected {
+        let mut open = open.clone();
+        let (opened, root) = self.opened().clone();
+        if matches!(open.start, OpenStart::Resume { id } if id == opened) {
+            open.cwd = root;
+        }
+        match Client::open_window(&self.target, &open) {
             Ok(seated) => {
                 *self.client() = seated.client;
-                Ok((seated.snapshot, Some(seated.daemon_version)))
-            }
-            Err(error) => {
-                if ending {
-                    self.ended.note(error.to_string());
+                *self.opened() = (
+                    seated.opened.session_id,
+                    seated.opened.origin.workspace_root().to_path_buf(),
+                );
+                let modes = seated.opened.catalogs.modes.into_iter();
+                Reconnected::Attached {
+                    attached: Box::new(seated.snapshot),
+                    daemon: seated.daemon_version,
+                    modes: modes.map(|mode| mode.id).collect(),
                 }
-                Err(io::Error::other(error))
+            }
+            // The user stopped the Daemon, which ends nothing: the store waits for them to send.
+            Err(ConnectError::Stopped) => Reconnected::Stopped,
+            Err(error) => {
+                let why = error.to_string();
+                if ending {
+                    // Said at quit, unless the UI relaunches past it, which ends this process.
+                    self.ended.note(why.clone());
+                }
+                match error {
+                    ConnectError::ClientTooOld => Reconnected::TooOld(why),
+                    error => Reconnected::Failed(io::Error::other(error)),
+                }
             }
         }
     }
@@ -327,14 +471,15 @@ impl DaemonConnection for Link {
     }
 
     /// Blocks the frame while it connects, starting a Daemon if none is listening. A failure is
-    /// the end of the Client: nothing can be sent again, and `ClientApp::run` says why.
-    fn reconnect(&self, open: &OpenParams) -> io::Result<(Attached, Option<semver::Version>)> {
+    /// the end of the Client, unless it relaunches: nothing can be sent again, and
+    /// `ClientApp::run` says why.
+    fn reconnect(&self, open: &OpenParams) -> Reconnected {
         self.connect(open, true)
     }
 
     /// A wake for the submission that follows it. A failure ends nothing: the store is stopped
     /// again and the user can send, which wakes a Daemon once more.
-    fn wake(&self, open: &OpenParams) -> io::Result<(Attached, Option<semver::Version>)> {
+    fn wake(&self, open: &OpenParams) -> Reconnected {
         self.connect(open, false)
     }
 }

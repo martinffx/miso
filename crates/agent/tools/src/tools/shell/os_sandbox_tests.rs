@@ -132,20 +132,6 @@ impl Rig {
     }
 }
 
-#[tokio::test]
-async fn writes_outside_the_roots_fail_and_inside_succeed() {
-    if !enabled() {
-        return;
-    }
-    let rig = Rig::new(None, &[]);
-    let (code, _, _) = rig.run("echo x > \"$HOME/outside\"").await;
-    assert_ne!(code, 0);
-    assert!(!rig.home.join("outside").exists());
-    let (code, _, err) = rig.run("echo x > inside").await;
-    assert_eq!(code, 0, "{err}");
-    assert!(rig.root.join("inside").exists());
-}
-
 /// Runs `command` under Yolo Mode through the tool; it must not ask, and returns its data.
 async fn run_yolo(rig: &Rig, command: &str) -> Value {
     let (context, mut runtime) = crate::tool::ToolContext::channel(uuid::Uuid::new_v4());

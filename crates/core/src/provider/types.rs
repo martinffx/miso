@@ -248,57 +248,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn provider_event_variants_exist() {
-        let _ = ProviderEvent::TextDelta("hello".to_string());
-        let _ = ProviderEvent::ReasoningSummaryDelta {
-            provider_id: None,
-            delta: "thinking".to_string(),
-        };
-        let _ = ProviderEvent::ReasoningTextDelta {
-            provider_id: Some("rs_1".to_string()),
-            delta: "raw reasoning".to_string(),
-        };
-        let _ = ProviderEvent::ReasoningStarted {
-            provider_id: Some("rs_1".to_string()),
-        };
-        let _ = ProviderEvent::ReasoningDone(ProviderReasoningItem {
-            provider_id: Some("rs_1".to_string()),
-            summaries: vec!["summary".to_string()],
-            content: Vec::new(),
-            encrypted_content: Some("encrypted".to_string()),
-        });
-        let _ = ProviderEvent::ToolCallStarted {
-            item_id: "fc_1".to_string(),
-            call_id: "call_1".to_string(),
-            name: "read_file".to_string(),
-        };
-        let _ = ProviderEvent::ToolCallArgumentsDelta {
-            item_id: "fc_1".to_string(),
-            delta: "{\"path\":\"".to_string(),
-        };
-        let _ = ProviderEvent::ToolCallArgumentsDone {
-            item_id: "fc_1".to_string(),
-            arguments: "{\"path\":\"README.md\"}".to_string(),
-        };
-        let _ = ProviderEvent::Done {
-            stop_reason: StopReason::EndTurn,
-        };
-        let _ = ProviderEvent::Error(ProviderError::Api {
-            message: "test".to_string(),
-            status_code: None,
-            error_code: None,
-            refusal: None,
-        });
-    }
-
-    #[test]
-    fn stop_reason_variants_exist() {
-        let _ = StopReason::EndTurn;
-        let _ = StopReason::Length;
-        let _ = StopReason::Other;
-    }
-
-    #[test]
     fn provider_error_display() {
         let err = ProviderError::Network {
             message: "timeout".to_string(),

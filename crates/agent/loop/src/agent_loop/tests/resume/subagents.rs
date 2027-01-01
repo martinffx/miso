@@ -900,3 +900,56 @@ async fn a_subagent_whose_coordinator_is_gone_settles_nothing() {
     assert_eq!(statuses(&child), [ToolItemStatus::Running]);
     assert_eq!(last_answer(&child), Some(TurnStatus::AwaitingToolResponse));
 }
+
+#[tokio::test]
+async fn a_crash_interrupts_an_external_assignment_once_under_native_main() {
+    use miso_core::types::{AssignmentProvenance, DelegatedAssignment};
+    let (main, mut calls) = provider();
+    let mut first = root(main, Vec::new(), RootOptions::default());
+    submit(&first, "go");
+    answer(&next_call(&mut calls).await.1, "ready");
+    first
+        .session_until(|s| last_answer(s) == Some(TurnStatus::Finalized))
+        .await;
+    let mut child = SessionDraft::new(Session::delegated(
+        CallSettings::on_openai(),
+        DelegationMetadata::new(
+            first.root,
+            "spawn".into(),
+            "general".into(),
+            None,
+            DelegatedAssignment {
+                provenance: AssignmentProvenance::DelegatingAssistant,
+                text: "Inspect".into(),
+            },
+            "Inspector".into(),
+        ),
+    ));
+    child
+        .apply_decider(|s| {
+            s.bind_acp(
+                CallSettings::on_openai().model.provider(),
+                "external".to_owned().try_into().unwrap(),
+            )
+        })
+        .unwrap();
+    child.apply_certain_decider(|s| s.record_mode("code"));
+    let child = child.into_parts().0;
+    let id = child.id();
+    let mut log = LiveSession::start_child(first.store.clone(), child).unwrap();
+    log.change(|d| d.start_assistant_turn()).unwrap();
+    log.close().await.unwrap();
+    let restart = Restart::of(&first).await;
+    let mut second = run(&restart, Vec::new(), RootOptions::default());
+    let result = second.answer_result().await;
+    assert_eq!(times(&result, RESULT), 1);
+    assert!(matches!(
+        delegation(&stored(&second.harness, id)).outcome(),
+        Some(RunOutcome::Interrupted { .. })
+    ));
+    assert!(second.child_calls.try_recv().is_err());
+    let again = Restart::of(&second.harness).await;
+    let root =
+        LiveSession::start_mode(again.store.clone(), StartupSessionMode::Resume(again.id)).unwrap();
+    assert_eq!(results(root.session()), [ResultDeliveryState::Accepted]);
+}

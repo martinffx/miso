@@ -31,9 +31,9 @@ impl Open {
         );
     }
 
-    /// The Daemon puts the Submitting turns back in the queue, as a failure or a Cancel does.
-    pub(super) fn revert(&mut self, request: Option<RequestId>) {
-        let updates = self.script.commit(request, |draft| {
+    /// The Daemon puts the Submitting turns back in the queue, as a failed start does.
+    pub(super) fn revert(&mut self) {
+        let updates = self.script.commit(None, |draft| {
             let submitting = draft.session().submitting_user_turn_ids();
             draft
                 .apply_decider(|s| s.revert_submitting_user_turns_to_ready(&submitting))
@@ -144,7 +144,7 @@ async fn a_turn_ahead_that_goes_back_leaves_a_prompt_still_loading_open() {
             open.conn.feed(updates);
         }
 
-        open.revert(None);
+        open.revert();
         assert!(
             prompted.still_open().await,
             "materializing: {materializing}"
@@ -171,7 +171,7 @@ async fn a_tuis_turn_that_goes_back_ends_the_prompt_ready_behind_it() {
     open.type_in(Some(ours), "mine");
     open.ready();
 
-    open.revert(None);
+    open.revert();
 
     failed_with(prompted.answer().await, "failed before it started");
 }
@@ -212,7 +212,7 @@ async fn a_turn_ahead_that_goes_back_to_recorded_ends_the_prompt_ready_behind_it
         open.type_in(Some(ours), "mine");
         open.ready();
 
-        open.revert(None);
+        open.revert();
         let status = open.script.session().user_turn(turn).unwrap().status();
         assert_eq!(status, UserTurnStatus::Recorded, "shell: {shell}");
 

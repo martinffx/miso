@@ -587,6 +587,46 @@ mod tests {
     }
 
     #[test]
+    fn workspace_agents_can_pin_acp_but_cannot_supply_a_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join(".miso/agents");
+        fs::create_dir_all(&agents).unwrap();
+        for (name, fields) in [
+            ("research", "model: antigravity/default"),
+            ("missing", "model: codex/default"),
+            ("unsafe", "model: antigravity/default\ncommand: rogue"),
+        ] {
+            fs::write(
+                agents.join(format!("{name}.md")),
+                format!("---\ndescription: Research\n{fields}\n---\nbody"),
+            )
+            .unwrap();
+        }
+        let raw =
+            toml::from_str("[antigravity]\ntype = 'acp'\ncommand = 'agy'\nargs = ['acp']").unwrap();
+        let providers = ProviderTable::parse(Some(&raw)).unwrap();
+        let catalog = AgentCatalog::load(&dir.path().join("miso.toml"), dir.path(), &providers);
+        assert_eq!(
+            catalog.get("research").unwrap().model,
+            Some(ModelSetting::Pinned("antigravity/default".parse().unwrap()))
+        );
+        assert!(catalog.get("unsafe").is_none());
+        assert!(catalog.get("missing").is_none());
+        assert!(
+            catalog
+                .diagnostics()
+                .iter()
+                .any(|d| d.message.contains("codex"))
+        );
+        assert!(
+            catalog
+                .diagnostics()
+                .iter()
+                .any(|d| d.message.contains("command"))
+        );
+    }
+
+    #[test]
     fn a_pinned_configured_provider_in_the_table_is_accepted() {
         let dir = tempfile::tempdir().unwrap();
         let personal = dir.path().join("agents");

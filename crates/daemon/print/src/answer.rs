@@ -20,13 +20,17 @@ pub(crate) fn answer_items(session: &Session) -> impl Iterator<Item = &ResponseI
         .rev()
         .find_map(|turn| turn.as_assistant());
     turn.into_iter().flat_map(|turn| {
-        let start = turn.last_tool_position().map_or(0, |last| last + 1);
+        let start = turn
+            .items()
+            .iter()
+            .rposition(|item| matches!(&**item, Item::External(_) | Item::Tool(_)))
+            .map_or(0, |last| last + 1);
         turn.items()
             .iter()
             .skip(start)
             .filter_map(|item| match &**item {
                 Item::Response(response) => Some(response),
-                Item::Tool(_) | Item::Reasoning(_) => None,
+                Item::External(_) | Item::Tool(_) | Item::Reasoning(_) => None,
             })
     })
 }

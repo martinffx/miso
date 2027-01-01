@@ -186,6 +186,35 @@ impl AgentStore {
         }
     }
 
+    /// Recheck the request on the current head. Either a remote decision or a
+    /// cancelled prompt can invalidate the option the last frame showed.
+    pub fn answer_external(&mut self, id: ItemId, option_id: Option<String>) -> bool {
+        let Some(head) = self.state.prompts.head() else {
+            return false;
+        };
+        if !head.external.iter().any(|(request, state)| {
+            request.id == id
+                && *state == ItemState::Open
+                && option_id
+                    .as_ref()
+                    .is_none_or(|id| request.options.iter().any(|option| &option.id == id))
+        }) {
+            return false;
+        }
+        let (Owner::Root(session_id) | Owner::Child(session_id)) = head.owner;
+        let sent = self.dispatch_to(
+            session_id,
+            Action::ExternalPermission {
+                request_id: id,
+                option_id,
+            },
+        );
+        if sent {
+            self.state.prompts.queue.mark_sent(id);
+        }
+        sent
+    }
+
     /// Sends the user's `decision` for call `id`, scoped to the session that owns the head, and
     /// marks it sent. Refused (false) unless `id` is an open call of the head, or when the Agent
     /// cannot be reached.

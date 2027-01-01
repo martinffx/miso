@@ -6,8 +6,8 @@ use crate::agent::WaitingKind;
 use crate::test_support::{ask, ask_plan_review, gate_request};
 use miso_client::{OPENING_TURNS, TurnRange};
 use miso_core::types::{
-    SummaryTurn, Turn, UserMessage, apply_certain_decider, apply_decider,
-    apply_start_assistant_turn,
+    ExternalPermission, RuntimeCapabilities, SummaryTurn, Turn, TurnHeader, UserMessage,
+    apply_certain_decider, apply_decider, apply_start_assistant_turn,
 };
 
 /// Two lines that give one turn two kinds, which no Session takes.
@@ -198,4 +198,101 @@ fn a_reconnect_without_the_turn_being_read_opens_on_the_last_turns() {
         before + 2,
         "around the turn, then the last"
     );
+}
+
+/// A long root bound to an ACP agent, with its capabilities and a permission it waits on.
+fn acp_session() -> Session {
+    let mut session = Session::default();
+    apply_decider(&mut session, |s| {
+        let id = "external".to_owned().try_into().expect("an ID");
+        s.bind_acp(s.settings().model.provider(), id)
+    })
+    .unwrap();
+    let mut after = None;
+    for turn in long_session(100).turns() {
+        let Turn::Summary(summary) = &**turn else {
+            unreachable!("only summaries");
+        };
+        let upsert = SessionEvent::TurnUpserted {
+            turn: TurnHeader::Summary(summary.clone()),
+            after,
+        };
+        session = session.fold(&upsert).unwrap();
+        after = Some(turn.id());
+    }
+    apply_start_assistant_turn(&mut session).unwrap();
+    session
+        .apply_live(&capabilities("one"))
+        .apply_live(&LiveChange::ExternalPermissions(Arc::new(vec![
+            ExternalPermission {
+                id: Uuid::new_v4(),
+                call_id: "call".into(),
+                title: "write a file".into(),
+                options: Vec::new(),
+            },
+        ])))
+}
+
+fn capabilities(model: &str) -> LiveChange {
+    LiveChange::RuntimeCapabilities(Some(Arc::new(RuntimeCapabilities {
+        current_model: Some(model.into()),
+        ..Default::default()
+    })))
+}
+
+#[track_caller]
+fn shows_the_agent(rig: &mut Rig, session: &Session, model: &str) {
+    rig.store.observe_prompts();
+    let held = rig.session();
+    assert_eq!(held.runtime(), session.runtime());
+    assert_eq!(
+        held.live()
+            .runtime_capabilities()
+            .and_then(|caps| caps.current_model.as_deref()),
+        Some(model)
+    );
+    assert_eq!(
+        held.live().external_permissions(),
+        session.live().external_permissions()
+    );
+    assert_eq!(
+        crate::agent::waiting_kind(rig.store.state()),
+        Some(WaitingKind::Approval)
+    );
+}
+
+#[test]
+fn an_acp_agents_binding_capabilities_and_permissions_stay_with_the_window() {
+    let session = acp_session();
+    let attach_answer = |session: &Session| Snapshot::of(0, session.clone(), Vec::new());
+
+    let mut rig = over(session.clone());
+    shows_the_agent(&mut rig, &session, "one");
+    assert!(rig.session().missing_before());
+
+    rig.update(Update::Live {
+        after_seq: 0,
+        change: capabilities("two"),
+    });
+    shows_the_agent(&mut rig, &session, "two");
+
+    load_older(&mut rig);
+    shows_the_agent(&mut rig, &session, "two");
+
+    let session = session.apply_live(&capabilities("two"));
+    rig.update(Update::Lagged);
+    let attach = rig.calls().last().expect("an attach").id;
+    rig.receive(answer(
+        attach,
+        ServerResult::Snapshot(Box::new(attach_answer(&session))),
+    ));
+    shows_the_agent(&mut rig, &session, "two");
+
+    load_older(&mut rig);
+    let anchor = rig.session().turns()[0].id();
+    rig.store.view_from(Some(anchor));
+    rig.wire.reconnects_with(Ok(attach_answer(&session)));
+    rig.receive(Inbound::Disconnected(None));
+    assert!(turn_ids(&rig.session()).contains(&anchor));
+    shows_the_agent(&mut rig, &session, "two");
 }

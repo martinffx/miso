@@ -61,6 +61,59 @@ fn identity_color_survives_import_and_legacy_records_default_to_automatic() {
 }
 
 #[test]
+fn acp_restart_keeps_an_unsent_result_and_leaves_an_uncertain_one_for_inspection() {
+    let mut parent = Session::new();
+    super::apply_decider(&mut parent, |s| {
+        s.bind_acp(
+            crate::config::ProviderId::new("script").unwrap(),
+            "conversation".to_string().try_into().unwrap(),
+        )
+    })
+    .unwrap();
+    let first = child(
+        &parent,
+        RunOutcome::Completed {
+            response: "uncertain".into(),
+        },
+    );
+    let next = child(
+        &parent,
+        RunOutcome::Completed {
+            response: "safe".into(),
+        },
+    );
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&first));
+    apply_certain_decider(&mut parent, Session::select_child_results);
+    apply_certain_decider(&mut parent, |s| s.import_child_result(&next));
+    for _ in 0..2 {
+        apply_certain_decider(&mut parent, Session::recover_cut_off_work);
+        assert!(parent.last_turn_interrupted());
+        assert_eq!(parent.turns().len(), 3);
+        assert!(!parent.has_submitting_child_results());
+        assert!(parent.has_pending_child_results());
+        assert!(!apply_certain_decider(&mut parent, |s| s.import_child_result(&first)));
+        assert!(!apply_certain_decider(&mut parent, |s| s.import_child_result(&next)));
+        parent = Session::from_value_for_test(serde_json::to_value(&parent).unwrap()).unwrap();
+    }
+    apply_certain_decider(&mut parent, Session::select_child_results);
+    let deliveries: Vec<_> = parent
+        .turns()
+        .iter()
+        .filter_map(|turn| {
+            turn.as_delegated_result()
+                .map(|t| (t.attribution().child_session_id, t.attribution().delivery))
+        })
+        .collect();
+    assert_eq!(
+        deliveries,
+        [
+            (first.id(), ResultDeliveryState::Interrupted),
+            (next.id(), ResultDeliveryState::Submitting)
+        ]
+    );
+}
+
+#[test]
 fn child_delivery_selects_only_pending_and_accepts_only_selected() {
     let mut parent = Session::new();
     let first = child(
@@ -161,6 +214,7 @@ fn delegation_metadata_and_delivery_round_trip() {
             ResultDeliveryState::Pending,
             ResultDeliveryState::Submitting,
             ResultDeliveryState::Accepted,
+            ResultDeliveryState::Interrupted,
         ] {
             let Turn::DelegatedResult(turn) = Arc::make_mut(&mut parent.turns[0]) else {
                 panic!()
@@ -323,6 +377,8 @@ fn a_delegated_result_being_submitted_is_executing_and_a_pending_one_is_not() {
 
 #[test]
 fn an_unsettled_child_holds_its_parent_unless_it_is_parked() {
+    use crate::types::{ExternalPermission, LiveChange};
+
     let parent = Session::new();
 
     // Its turns have all ended, but it has not settled: its answer is still to be delivered.
@@ -335,6 +391,24 @@ fn an_unsettled_child_holds_its_parent_unless_it_is_parked() {
     let mut parked = child_with(&parent, None, None);
     parked_on_shell_approval(&mut parked);
     assert!(!parked.holds_root_open());
+
+    // An ACP agent parks on its own permission request, until it is answered.
+    let mut external = child_with(&parent, None, None);
+    apply_start_assistant_turn(&mut external).unwrap();
+    let waiting = external.apply_live(&LiveChange::ExternalPermissions(Arc::new(vec![
+        ExternalPermission {
+            id: uuid::Uuid::new_v4(),
+            call_id: "call".into(),
+            title: "Run".into(),
+            options: Vec::new(),
+        },
+    ])));
+    assert!(!waiting.holds_root_open());
+    assert!(
+        waiting
+            .apply_live(&LiveChange::ExternalPermissions(Default::default()))
+            .holds_root_open()
+    );
 
     let settled = child(
         &parent,

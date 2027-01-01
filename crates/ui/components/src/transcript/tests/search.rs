@@ -573,6 +573,18 @@ fn a_width_that_redraws_a_table_keeps_the_current_match_on_its_line() {
     assert_eq!(finding.count(), (Some(3), 3));
 }
 
+/// An external agent's completed activity, as a Session Log holds it.
+fn external(call_id: &str, title: &str, output: &str) -> Item {
+    let activity = serde_json::json!({
+        "id": uuid::Uuid::new_v4(),
+        "call_id": call_id,
+        "title": title,
+        "status": "Completed",
+        "output": output,
+    });
+    Item::External(serde_json::from_value(activity).unwrap())
+}
+
 /// The Daemon's Find counts a Session's stored text, so where all that is drawn once, the two
 /// agree.
 #[test]
@@ -607,6 +619,8 @@ fn counts_every_kind_of_item_as_the_daemons_find_does() {
                 tool("shell", r#"{"command":"echo needle"}"#, done("")),
                 tool("probe", "{}", done("needle needle")),
                 tool("plan", "{}", approved),
+                // Its title and output count, not the agent's id for the call.
+                external("needle call", "Read the needle", "a needle"),
             ],
         ),
         result("needle", ResultDeliveryState::Accepted),
@@ -623,5 +637,5 @@ fn counts_every_kind_of_item_as_the_daemons_find_does() {
     finding.view.verbosity = Verbosity::Verbose;
     finding.finish();
 
-    assert_eq!((finding.count().1, daemon.total), (12, 12));
+    assert_eq!((finding.count().1, daemon.total), (14, 14));
 }
