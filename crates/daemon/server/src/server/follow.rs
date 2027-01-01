@@ -463,36 +463,45 @@ impl Follow {
     /// A failed read leaves the follow of `child` as it was.
     pub(super) async fn subagent(&mut self, child: Uuid) -> Result<ChildSnapshot, RpcError> {
         let read = ask(&self.commands, child).await?;
-        let (seq, session) = self.start(child, read)?;
-        let live = session.live().clone();
-        Ok(ChildSnapshot::of(child, seq, session, &live))
+        self.start(child, read, |seq, session| {
+            let live = session.live().clone();
+            Ok(ChildSnapshot::of(child, seq, session, &live))
+        })
     }
 
-    /// Starts following Subagent `child` from `read`, whose Session the caller answers with.
-    /// Takes the follow of that Subagent over: a fresh generation, the messages already queued
-    /// for it dropped, its tool progress queued, and its feed read on from the snapshot. With no
-    /// feed there is nothing to follow, and any `ChildEnded` the root's feed was holding for it
-    /// is sent.
-    pub(super) fn start(&mut self, child: Uuid, read: Read) -> Result<(Seq, Session), RpcError> {
+    /// Starts following Subagent `child` from `read`, whose Session `answer` makes the caller's
+    /// answer from; an `answer` that fails leaves the follow as it was. Takes the follow of that
+    /// Subagent over: a fresh generation, the messages already queued for it dropped, its tool
+    /// progress queued, and its feed read on from the snapshot. With no feed there is nothing to
+    /// follow, and any `ChildEnded` the root's feed was holding for it is sent.
+    pub(super) fn start<T>(
+        &mut self,
+        child: Uuid,
+        read: Read,
+        answer: impl FnOnce(Seq, Session) -> Result<T, RpcError>,
+    ) -> Result<T, RpcError> {
         match read {
             Read::Followed(followed) => {
                 let mut attachment = followed.attachment();
                 let (seq, session) = take_snapshot(&mut attachment)?;
+                let updates = progress(&session, seq);
+                let answer = answer(seq, *session)?;
                 let generation = self.take_over(child);
-                for update in progress(&session, seq) {
+                for update in updates {
                     self.send(child, update);
                 }
                 self.follow(generation, attachment);
-                Ok((seq, *session))
+                Ok(answer)
             }
             Read::Stored { seq, session, live } => {
                 let mut session = (*session).clone();
                 *session.live_mut() = *live;
+                let answer = answer(seq, session)?;
                 // The answer is newer than what is queued, and nothing is followed any more: a
                 // held end for it has nothing left to wait for.
                 self.take_over(child);
                 self.child_done(child);
-                Ok((seq, session))
+                Ok(answer)
             }
         }
     }

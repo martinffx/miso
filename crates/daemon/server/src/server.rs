@@ -19,7 +19,8 @@
 //!
 //! `turns` answers some turns of the root or of a Subagent, with the Session's state without
 //! turns. The last turns of a running Session also start its updates. A reply about a followed
-//! Session goes out after every update it holds and before any later one.
+//! Session goes out after every update it holds and before any later one. It is made to fit in a
+//! line: it holds about 1 MiB of turns, and a turn too big for any line is a marker.
 //!
 //! The Sessions are the root's loop's to read: `attach`, `subagent` and `turns` each ask it.
 //!
@@ -183,7 +184,7 @@ impl Server {
     {
         let mut reader = Reader::<R, ClientMessage>::new(reader);
         let mut writer = Writer::with_max_line(writer, self.max_line);
-        let mut serving = Serving::new(&self.registry, &self.version);
+        let mut serving = Serving::new(&self.registry, &self.version, self.max_line);
         loop {
             let accepting = serving.pending.len() < MAX_IN_FLIGHT;
             let response = tokio::select! {
@@ -256,6 +257,8 @@ type Answer = Pin<Box<dyn Future<Output = ServerMessage> + Send>>;
 struct Serving<'a> {
     registry: &'a SessionRegistry,
     version: &'a Version,
+    /// The line limit of this stream, which a `turns` reply is made to fit.
+    max_line: usize,
     stage: Stage,
     /// Replies that move this stream between roots. A retry gets the same
     /// destination without moving the Client again.
@@ -268,10 +271,11 @@ struct Serving<'a> {
 }
 
 impl<'a> Serving<'a> {
-    fn new(registry: &'a SessionRegistry, version: &'a Version) -> Self {
+    fn new(registry: &'a SessionRegistry, version: &'a Version, max_line: usize) -> Self {
         Self {
             registry,
             version,
+            max_line,
             stage: Stage::Fresh,
             answered: HashMap::new(),
             pending: FuturesUnordered::new(),
@@ -486,7 +490,8 @@ impl<'a> Serving<'a> {
             return Err(RpcError::Server(ServerError::NotLive));
         }
         let read = read::ask(&attached.commands(), params.session_id).await?;
-        turns::answer(follow, attached.session_id(), id, params, read)
+        let root = attached.session_id();
+        turns::answer(follow, root, id, params, read, self.max_line)
     }
 
     /// The Workspace Root `files` and `git` read: the open root's, not the Client's directory,

@@ -6,11 +6,9 @@ use super::follow::Follow;
 use super::read::take_snapshot;
 use miso_agent::Read;
 use miso_client::{
-    RpcError, ServerError, ServerMessage, ServerResult, TurnRange, TurnsParams, TurnsReply,
-    progress,
+    RpcError, ServerMessage, ServerResult, TurnRange, TurnsParams, TurnsReply, progress,
 };
 use miso_core::protocol::RequestId;
-use miso_core::session_log::Seq;
 use miso_core::types::Session;
 use uuid::Uuid;
 
@@ -23,17 +21,21 @@ pub(super) fn answer(
     id: RequestId,
     TurnsParams { session_id, range }: TurnsParams,
     read: Read,
+    max_line: usize,
 ) -> Result<Option<ServerResult>, RpcError> {
+    let result = |seq, session: &Session| {
+        TurnsReply::of(id, seq, session, range, max_line)
+            .map(|reply| ServerResult::Turns(Box::new(reply)))
+    };
     let last = matches!(range, TurnRange::Last { .. });
     match (follow, read) {
-        (Some(follow), read) if last && session_id != root => {
-            let (seq, session) = follow.start(session_id, read)?;
-            result(seq, &session, range).map(Some)
-        }
+        (Some(follow), read) if last && session_id != root => follow
+            .start(session_id, read, |seq, session| result(seq, &session))
+            .map(Some),
         (follow, Read::Followed(followed)) => {
             let mut attachment = followed.attachment();
             let (seq, session) = take_snapshot(&mut attachment)?;
-            let result = result(seq, &session, range)?;
+            let result = result(seq, &session)?;
             let Some(follow) = follow else {
                 return Ok(Some(result));
             };
@@ -45,7 +47,7 @@ pub(super) fn answer(
         (follow, Read::Stored { seq, session, live }) => {
             let mut session = (*session).clone();
             *session.live_mut() = *live;
-            let result = result(seq, &session, range)?;
+            let result = result(seq, &session)?;
             let Some(follow) = follow else {
                 return Ok(Some(result));
             };
@@ -55,14 +57,4 @@ pub(super) fn answer(
             Ok(None)
         }
     }
-}
-
-fn result(seq: Seq, session: &Session, range: TurnRange) -> Result<ServerResult, RpcError> {
-    TurnsReply::of(seq, session, range)
-        .map(|reply| ServerResult::Turns(Box::new(reply)))
-        .ok_or_else(|| {
-            RpcError::Server(ServerError::NotFound {
-                message: "the Session has no such turn".into(),
-            })
-        })
 }

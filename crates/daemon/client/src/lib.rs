@@ -20,8 +20,8 @@ pub use follow::{
 pub use protocol::{
     AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, Fault, FilesParams,
     GitParams, HelloParams, HelloResult, Incoming, ListedState, ListedSubagent, MAX_LINE_BYTES,
-    MAX_TITLE_CHARS, OpenParams, OpenStart, Opened, Reader, ReloadParams, RequestParams, RpcError,
-    SandboxBackend, SandboxStatus, SendError, ServerError, ServerMessage, ServerResult,
+    MAX_TITLE_CHARS, OpenParams, OpenStart, Opened, Reader, ReloadParams, ReplyTurn, RequestParams,
+    RpcError, SandboxBackend, SandboxStatus, SendError, ServerError, ServerMessage, ServerResult,
     SessionEntry, SessionsParams, ShutdownParams, Snapshot, SubagentParams, TurnRange, TurnsParams,
     TurnsReply, Unfollowable, Update, Writer, progress,
 };

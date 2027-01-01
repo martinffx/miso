@@ -4,9 +4,10 @@ use super::*;
 use crate::test_support::{McpSetup, child_running};
 use miso_client::{TurnRange, TurnsParams, TurnsReply};
 use miso_core::types::{McpStatus, Turn};
+use std::num::NonZeroUsize;
 
 impl Client {
-    async fn turns(&mut self, session_id: Uuid, range: TurnRange) -> TurnsReply {
+    pub(super) async fn turns(&mut self, session_id: Uuid, range: TurnRange) -> TurnsReply {
         let params = TurnsParams { session_id, range };
         match self.call(ClientCall::Turns(params)).await {
             Ok(ServerResult::Turns(reply)) => *reply,
@@ -15,7 +16,9 @@ impl Client {
     }
 }
 
-const LAST: TurnRange = TurnRange::Last { n: 30 };
+pub(super) const LAST: TurnRange = TurnRange::Last {
+    n: NonZeroUsize::new(30).unwrap(),
+};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_running_and_a_finished_subagent_answer_the_same_request() {
@@ -47,7 +50,14 @@ async fn a_running_and_a_finished_subagent_answer_the_same_request() {
     assert!(settled(&finished));
     assert!(!finished.turns.is_empty());
     assert!(!finished.more_before && !finished.more_after);
-    let first = client.turns(child, TurnRange::First { n: 1 }).await;
+    let first = client
+        .turns(
+            child,
+            TurnRange::First {
+                n: NonZeroUsize::MIN,
+            },
+        )
+        .await;
     assert_eq!(first.turns, finished.turns[..1]);
 
     drop(probe);
@@ -78,7 +88,7 @@ async fn attach_and_turns_are_answered_while_a_tool_runs() {
         reply
             .turns
             .iter()
-            .any(|turn| matches!(**turn, Turn::Assistant(_))),
+            .any(|turn| matches!(turn.whole(), Some(Turn::Assistant(_)))),
         "{:?}",
         reply.turns
     );

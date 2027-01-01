@@ -56,7 +56,7 @@ pub use message::{
     ReloadParams, RequestParams, SandboxBackend, SandboxStatus, ServerMessage, ServerResult,
     SessionEntry, SessionsParams, ShutdownParams, Snapshot, SubagentParams, Update,
 };
-pub use turns::{TurnRange, TurnsParams, TurnsReply};
+pub use turns::{ReplyTurn, TurnRange, TurnsParams, TurnsReply};
 
 #[cfg(test)]
 mod tests;

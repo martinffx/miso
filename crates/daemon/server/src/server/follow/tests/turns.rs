@@ -3,8 +3,13 @@
 use super::*;
 use crate::server::turns::answer;
 use futures::FutureExt;
-use miso_client::{ServerResult, TurnRange, TurnsParams, TurnsReply};
+use miso_client::{MAX_LINE_BYTES, ReplyTurn, ServerResult, TurnRange, TurnsParams, TurnsReply};
 use miso_core::types::event::LiveDelta;
+use std::num::NonZeroUsize;
+
+const LAST: TurnRange = TurnRange::Last {
+    n: NonZeroUsize::new(30).unwrap(),
+};
 
 /// A root with an open assistant turn, followed as `attach` follows it.
 async fn streaming_root(dir: &tempfile::TempDir) -> (LiveSession, Uuid, Follow) {
@@ -37,17 +42,17 @@ fn ask_last(follow: &mut Follow, root: &LiveSession, id: Uuid) -> Uuid {
     let read = Read::Followed(Followed::new(root.feed_handle().follow()));
     let params = TurnsParams {
         session_id: id,
-        range: TurnRange::Last { n: 30 },
+        range: LAST,
     };
-    let direct = answer(Some(follow), id, request, params, read).unwrap();
+    let direct = answer(Some(follow), id, request, params, read, MAX_LINE_BYTES).unwrap();
     assert!(direct.is_none(), "the follow sends it");
     request
 }
 
-fn said(session_turns: &[std::sync::Arc<miso_core::types::Turn>]) -> String {
+fn said(session_turns: &[ReplyTurn]) -> String {
     session_turns
         .iter()
-        .filter_map(|turn| turn.as_assistant())
+        .filter_map(|turn| turn.whole()?.as_assistant())
         .flat_map(|turn| turn.items())
         .filter_map(|item| match &**item {
             miso_core::types::Item::Response(response) => Some(response.text().into_owned()),
@@ -128,9 +133,10 @@ async fn overlapping_requests_for_one_session_lose_and_repeat_nothing() {
     for read in [first, second] {
         let params = TurnsParams {
             session_id: id,
-            range: TurnRange::Last { n: 30 },
+            range: LAST,
         };
-        answer(Some(&mut follow), id, Uuid::new_v4(), params, read).unwrap();
+        let request = Uuid::new_v4();
+        answer(Some(&mut follow), id, request, params, read, MAX_LINE_BYTES).unwrap();
     }
 
     let mut text = String::new();
