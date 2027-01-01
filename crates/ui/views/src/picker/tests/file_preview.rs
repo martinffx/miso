@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::PickStores;
-use chrono::Utc;
+use chrono::DateTime;
 use miso_core::definitions::AgentCatalog;
 use miso_core::frecency::Frecency;
 use std::path::Path;
@@ -32,7 +32,7 @@ pub(super) fn previewing(dir: &Path, agents: bool) -> Fixture {
 }
 
 pub(super) fn picked(dir: &Path, name: &str) -> f64 {
-    picks_in(dir).files.scores(Utc::now()).of(name)
+    picks_in(dir).files.scores(DateTime::UNIX_EPOCH).of(name)
 }
 
 impl Fixture {
@@ -216,7 +216,7 @@ fn a_prompt_taking_the_screen_puts_the_typed_query_back() {
 /// The score of a file picked once just now.
 fn picked_once() -> f64 {
     let dir = tempfile::tempdir().unwrap();
-    picks_in(dir.path()).files.record("x", Utc::now());
+    picks_in(dir.path()).files.record("x", DateTime::UNIX_EPOCH);
     picked(dir.path(), "x")
 }
 

@@ -4,7 +4,7 @@ use super::commands::types;
 use super::ranking::{offered, with_skills};
 use super::*;
 use crate::PickStores;
-use chrono::Utc;
+use chrono::{DateTime, TimeDelta};
 use miso_core::frecency::Frecency;
 use std::path::Path;
 
@@ -17,7 +17,7 @@ fn file_picks(dir: &Path) -> Frecency {
 }
 
 fn score(picks: &Frecency, name: &str) -> f64 {
-    picks.scores(Utc::now()).of(name)
+    picks.scores(DateTime::UNIX_EPOCH).of(name)
 }
 
 fn remembering(dir: &Path) -> StartupSelectionMetadata {
@@ -104,7 +104,7 @@ fn a_picked_built_in_leads_too() {
 #[test]
 fn rows_found_by_description_are_ordered_by_their_picks() {
     let dir = tempfile::tempdir().unwrap();
-    command_picks(dir.path()).record("spec-plan", Utc::now());
+    command_picks(dir.path()).record("spec-plan", DateTime::UNIX_EPOCH);
     let mut fixture = picking(dir.path());
     fixture.opens_after("/");
 
@@ -114,12 +114,46 @@ fn rows_found_by_description_are_ordered_by_their_picks() {
 }
 
 #[test]
+fn picks_are_scored_and_dated_by_the_frames_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = DateTime::UNIX_EPOCH + TimeDelta::days(30);
+    let before = now - TimeDelta::days(2);
+    command_picks(dir.path()).record("spec-plan", now);
+    file_picks(dir.path()).record("b.rs", now);
+    for _ in 0..2 {
+        command_picks(dir.path()).record("spec-loop", before);
+        file_picks(dir.path()).record("a.rs", before);
+    }
+    let mut fixture = picking(dir.path());
+    fixture
+        .ui
+        .borrow_mut()
+        .dispatch(UiAction::Phase { phase: 0, now });
+
+    fixture.opens_after("/");
+    types(&mut fixture, "sp");
+    assert_eq!(offered(&mut fixture)[..2], ["/spec-plan", "/spec-loop"]);
+    fixture.forwards(PickerKey::Select);
+    fixture.edits("", 0);
+
+    opens_files(&mut fixture, &["a.rs", "b.rs"]);
+    assert_eq!(listed(&mut fixture), ["general", "b.rs", "a.rs"]);
+    fixture.forwards(PickerKey::Next);
+    fixture.forwards(PickerKey::Select);
+
+    // Two Picks each, the last one more than a week old.
+    let later = now + TimeDelta::days(8);
+    assert_eq!(command_picks(dir.path()).scores(later).of("spec-plan"), 0.5);
+    assert_eq!(file_picks(dir.path()).scores(later).of("b.rs"), 0.5);
+}
+
+#[test]
 fn scores_are_read_when_the_picker_opens() {
     let dir = tempfile::tempdir().unwrap();
     let mut fixture = picking(dir.path());
     fixture.opens_after("/");
 
-    command_picks(dir.path()).record("spec-plan", Utc::now());
+    command_picks(dir.path()).record("spec-plan", DateTime::UNIX_EPOCH);
     types(&mut fixture, "sp");
 
     assert_eq!(offered(&mut fixture)[..2], ["/spec-loop", "/spec-plan"]);
@@ -186,7 +220,7 @@ fn a_picked_file_leads_the_next_open_and_survives_a_reload() {
 #[test]
 fn a_picked_file_the_scan_lacks_is_not_listed() {
     let dir = tempfile::tempdir().unwrap();
-    file_picks(dir.path()).record("gone.rs", Utc::now());
+    file_picks(dir.path()).record("gone.rs", DateTime::UNIX_EPOCH);
     let mut fixture = picking(dir.path());
 
     opens_files(&mut fixture, &["a.rs"]);
@@ -200,7 +234,7 @@ fn file_scores_are_read_at_open_not_when_the_scan_lands() {
     let mut fixture = picking(dir.path());
     fixture.opens_files_after("");
 
-    file_picks(dir.path()).record("b.rs", Utc::now());
+    file_picks(dir.path()).record("b.rs", DateTime::UNIX_EPOCH);
     fixture.finds(&["a.rs", "b.rs"]);
 
     assert_eq!(listed(&mut fixture), ["general", "a.rs", "b.rs"]);
@@ -209,7 +243,7 @@ fn file_scores_are_read_at_open_not_when_the_scan_lands() {
 #[test]
 fn a_hidden_picked_file_is_not_held_back() {
     let dir = tempfile::tempdir().unwrap();
-    file_picks(dir.path()).record(".env", Utc::now());
+    file_picks(dir.path()).record(".env", DateTime::UNIX_EPOCH);
     let mut fixture = picking(dir.path());
     opens_files(&mut fixture, &["src/env.rs", ".env"]);
 

@@ -9,7 +9,6 @@ use crate::file_reference::{
     FileReference, file_items, matching_agents, matching_file_references, reference_token,
 };
 use crate::slash::{PickerItem, PickerState};
-use chrono::Utc;
 use miso_core::definitions::AgentCatalog;
 use miso_core::frecency::Scores;
 use miso_core::input_limits::input_fits;
@@ -395,7 +394,7 @@ impl Picker {
         // The Daemon scans the root's Workspace Root.
         self.agent.borrow_mut().search_files();
         let scores = match &self.startup.picks {
-            Some(picks) => picks.files.scores(Utc::now()),
+            Some(picks) => picks.files.scores(self.now()),
             None => Scores::default(),
         };
         self.open = Some(Open::Files(FilePicker::new(
@@ -460,7 +459,7 @@ impl Picker {
         if let Some(picks) = &self.startup.picks
             && row.agent_badge.is_none()
         {
-            picks.files.record(&row.label, Utc::now());
+            picks.files.record(&row.label, self.now());
         }
     }
 }

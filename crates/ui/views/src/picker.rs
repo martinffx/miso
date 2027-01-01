@@ -20,6 +20,7 @@ use crate::layout::Measure;
 use crate::slash::{PickerState, render_list, render_modal};
 use crate::theme;
 use crate::types::UiMsg;
+use chrono::{DateTime, Utc};
 use composer_picker::{CommandPicker, Preview};
 use file_picker::{FilePicker, is_loading};
 use miso_core::definitions::AgentCatalog;
@@ -138,6 +139,11 @@ impl Picker {
         self.skills = skills;
         self.startup = startup;
         self.catalog = Some(catalog);
+    }
+
+    /// The frame's wall-clock time, by which Picks are scored and dated.
+    fn now(&self) -> DateTime<Utc> {
+        self.ui.borrow().select(|ui| ui.now)
     }
 
     /// The open picker, unless the UI Store no longer asks for it (a prompt took the screen, or
