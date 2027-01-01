@@ -322,6 +322,7 @@ impl Picker {
             self.record_command_pick(&name);
         }
         // The typed space and the one that starts the draft behind it are one too many.
+        // Insert even when nothing is stripped: an edit sets the argument hint, a preview does not.
         let token = match typed.strip_suffix(' ') {
             Some(token) if picker.rest.starts_with(char::is_whitespace) => token,
             _ => &typed,

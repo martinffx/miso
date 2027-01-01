@@ -70,7 +70,7 @@ What changed from the approved design and plan, and why.
 
 ## Follow-up pass: the Mode Line says "shift+tab to cycle" while a Composer Picker is open
 
-- **Answer:** Left, and filed as an issue.
+- **Answer:** Left, and filed as `miso-igj2`.
 - **Why:** It was already wrong on `main`, where Shift+Tab did nothing in these pickers. The fix gives the Mode Line the picker's state, which is outside this feature.
 - **Source:** Resolver, in bounds: follow-up pass.
 
@@ -79,3 +79,9 @@ What changed from the approved design and plan, and why.
 - **Answer:** No change for these. Restored text that begins like the draft up to the `@` reads as typing. A Skill's argument hint is not searched, and `^ $ ! '` are literal in `@`. Enter on a built-in is a Pick even if its submission then fails. `ranking.rs`, `composer.rs` and `tests/file_preview.rs` stay over 500 lines. `log_path` keeps its own lookup of the state directory. The test that draws a highlighted list twice stays.
 - **Why:** The first has a `shortcut:` comment that says when to revisit it. The design asks for the next three. The files are under the 1,000 limit, and length alone is no reason to split one. The log path tests call `log_path_from` directly. The project's testing checklist asks each draw for a "draw twice gives the same buffer" check.
 - **Source:** Resolver, in bounds: follow-up pass.
+
+## Follow-up pass: names that start with `/` in a Modal
+
+- **Answer:** `name_rank` keeps dropping a leading `/`, and a test now covers it. The pass had removed that step.
+- **Why:** The Resolver took it for unused, but `/agents` lists descriptions the model writes, and one can start with `/`. Removing the step changed the order of that list.
+- **Source:** Review round 5, which overrides the follow-up pass.
