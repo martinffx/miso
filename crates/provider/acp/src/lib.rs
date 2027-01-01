@@ -2,6 +2,7 @@
 
 mod permission;
 mod process;
+mod reopen;
 mod updates;
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -36,8 +37,31 @@ impl AcpClient {
         env: &ClientEnv,
         model: &str,
     ) -> Result<Self, String> {
+        Self::connect(profile, cwd, env, model, None).await
+    }
+
+    /// Only the agent that owns the recorded conversation may continue it.
+    pub async fn reopen(
+        profile: &AcpProfile,
+        cwd: &Path,
+        env: &ClientEnv,
+        model: &str,
+        session_id: &AcpSessionId,
+    ) -> Result<Self, String> {
+        Self::connect(profile, cwd, env, model, Some(session_id))
+            .await
+            .map_err(|why| format!("Could not reopen the recorded ACP conversation. {why}"))
+    }
+
+    async fn connect(
+        profile: &AcpProfile,
+        cwd: &Path,
+        env: &ClientEnv,
+        model: &str,
+        recorded: Option<&AcpSessionId>,
+    ) -> Result<Self, String> {
         let process = Process::start(profile, cwd, env).await?;
-        let startup = negotiate(&process.connection, cwd, model);
+        let startup = negotiate(&process.connection, cwd, model, recorded);
         let result = tokio::time::timeout(Duration::from_secs(30), startup)
             .await
             .unwrap_or(Err("ACP startup timed out"));
@@ -168,6 +192,9 @@ impl miso_core::acp::AcpClient for AcpClient {
 fn failure(error: agent_client_protocol::Error) -> &'static str {
     match error.code {
         ErrorCode::AUTH_REQUIRED => "sign in to this CLI and try again",
+        ErrorCode::RESOURCE_NOT_FOUND => {
+            "the requested ACP resource has expired or cannot be found"
+        }
         _ => "ACP agent exited or returned an invalid response",
     }
 }
@@ -176,6 +203,7 @@ async fn negotiate(
     cx: &ConnectionTo<Agent>,
     cwd: &Path,
     model: &str,
+    recorded: Option<&AcpSessionId>,
 ) -> Result<(Conversation, Option<String>, Option<String>), &'static str> {
     let init = cx
         .send_request(InitializeRequest::new(ProtocolVersion::V1))
@@ -194,13 +222,23 @@ async fn negotiate(
             .is_some(),
         ..Default::default()
     };
-    let new = cx
-        .send_request(NewSessionRequest::new(cwd))
-        .block_task()
-        .await
-        .map_err(failure)?;
-    let session_id = AcpSessionId::try_from(new.session_id.to_string())?;
-    let options = new.config_options.unwrap_or_default();
+    let (session_id, options) = match recorded {
+        Some(id) => (
+            id.clone(),
+            reopen::restore(cx, cwd, id, &capabilities).await?,
+        ),
+        None => {
+            let new = cx
+                .send_request(NewSessionRequest::new(cwd))
+                .block_task()
+                .await
+                .map_err(failure)?;
+            (
+                AcpSessionId::try_from(new.session_id.to_string())?,
+                new.config_options.unwrap_or_default(),
+            )
+        }
+    };
     let selector = read_models(&options, &mut capabilities).map(|o| o.id.to_string());
     let default_model = capabilities.current_model.clone();
     if model != "default" {

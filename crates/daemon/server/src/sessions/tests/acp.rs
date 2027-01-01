@@ -21,7 +21,15 @@ while IFS= read -r line; do
     echo "$line" >> requests
     id=$(printf '%s\n' "$line" | /usr/bin/sed -E 's/.*"id":("?[[:alnum:]-]+"?).*/\1/')
     case "$line" in
-      *'"initialize"'*) result='{"protocolVersion":1,"agentCapabilities":{}}' ;;
+      *'"initialize"'*)
+        if [ -f load ]; then
+            result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}'
+        else
+            result='{"protocolVersion":1,"agentCapabilities":{}}'
+        fi ;;
+      *'"session/load"'*)
+        echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"external","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old history"}}}}'
+        result='{}' ;;
       *'"session/new"'*) result='{"sessionId":"external"}' ;;
       *'"session/prompt"'*)
         case "$line" in
@@ -62,6 +70,112 @@ done
     )
     .unwrap();
     f
+}
+
+#[tokio::test]
+async fn acp_a_crash_during_approval_never_repeats_the_interrupted_request() {
+    let f = acp_fixture().await;
+    let root = f.open_root(OpenStart::New).await;
+    let id = root.session_id();
+    submit(&root, "ask").await;
+    let interrupted = until_session(&root, |s| !s.live().external_permissions().is_empty()).await;
+    // Take the log before any orderly shutdown can withdraw the request.
+    let copy = acp_fixture().await;
+    let store = store_for(copy.tmp.path().join("state"), &copy.launch()).unwrap();
+    miso_session::seed_log(&store, &interrupted);
+    drop(root);
+    f.settle().await;
+    std::fs::write(copy.launch().join("load"), "").unwrap();
+    let resumed = copy.open_root(OpenStart::Resume { id }).await;
+    let transcript = snapshot(&resumed).await;
+    assert!(transcript.live().external_permissions().is_empty());
+    assert!(transcript.last_turn_interrupted());
+    assert_eq!(transcript.turns().len(), 2);
+    acp_prompt(&resumed, "new input", 4).await;
+    let requests = std::fs::read_to_string(copy.launch().join("requests")).unwrap();
+    assert_eq!(requests.matches("session/prompt").count(), 1);
+    assert!(requests.contains("new input"));
+    assert!(!requests.contains("ask"));
+    drop(resumed);
+    copy.settle().await;
+}
+
+#[tokio::test]
+async fn acp_without_restore_support_stays_readable_and_refuses_a_fresh_conversation() {
+    let f = acp_fixture().await;
+    let root = f.open_root(OpenStart::New).await;
+    let id = root.session_id();
+    acp_prompt(&root, "once", 2).await;
+    let original = snapshot(&root).await;
+    drop(root);
+    eventually("closed", || f.roots().is_empty()).await;
+    let resumed = f.open_root(OpenStart::Resume { id }).await;
+    let transcript = snapshot(&resumed).await;
+    assert_eq!(transcript.turns(), original.turns());
+    assert!(
+        transcript
+            .live()
+            .error()
+            .unwrap()
+            .to_string()
+            .contains("reopen")
+    );
+    assert!(matches!(
+        submit(&resumed, "next").await,
+        Reply::Failed { .. }
+    ));
+    let requests = std::fs::read_to_string(f.launch().join("requests")).unwrap();
+    assert_eq!(requests.matches("session/new").count(), 1);
+    assert_eq!(requests.matches("session/prompt").count(), 1);
+    drop(resumed);
+    f.settle().await;
+}
+
+#[tokio::test]
+async fn acp_loading_after_a_timeout_preserves_history_and_waits_for_explicit_input() {
+    let f = acp_fixture().await;
+    std::fs::write(f.launch().join("load"), "").unwrap();
+    let root = f.open_root(OpenStart::New).await;
+    let id = root.session_id();
+    submit(&root, "refuse").await;
+    let waiting = until_session(&root, |s| !s.live().external_permissions().is_empty()).await;
+    queue(
+        &root,
+        Action::Cancel {
+            turn_id: waiting.current_turn_id(),
+        },
+    )
+    .await
+    .unwrap();
+    let stopped = until_session(&root, |s| !working(s)).await;
+    drop(root);
+    eventually("closed", || f.roots().is_empty()).await;
+    let resumed = f.open_root(OpenStart::Resume { id }).await;
+    let loaded = snapshot(&resumed).await;
+    assert_eq!(loaded.turns(), stopped.turns());
+    assert!(
+        loaded.live().error().is_none(),
+        "{:?}",
+        loaded.live().error()
+    );
+    assert!(loaded.live().external_permissions().is_empty());
+    acp_prompt(&resumed, "continue here", 4).await;
+    let finished = snapshot(&resumed).await;
+    assert!(
+        finished.turns()[3]
+            .as_assistant()
+            .unwrap()
+            .response_text()
+            .is_empty()
+    );
+    let wire = std::fs::read_to_string(f.launch().join("requests")).unwrap();
+    assert_eq!(wire.matches("session/new").count(), 1);
+    assert_eq!(wire.matches("session/load").count(), 1);
+    assert_eq!(wire.matches("session/prompt").count(), 2);
+    assert_eq!(wire.matches("refuse").count(), 1);
+    assert!(wire.contains("continue here"));
+    drop(resumed);
+    f.settle().await;
 }
 
 #[tokio::test]

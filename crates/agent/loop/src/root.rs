@@ -113,11 +113,19 @@ pub fn start_root<P: Provider + Send + Sync + 'static>(
         }
         SessionDriver::Acp(Ok(client)) => {
             let conversation = client.conversation();
-            initial
-                .apply_decider(|s| {
-                    s.bind_acp(settings.model.provider(), conversation.session_id.clone())
-                })
-                .map_err(io::Error::other)?;
+            if session == StartupSession::New {
+                initial
+                    .apply_decider(|s| {
+                        s.bind_acp(settings.model.provider(), conversation.session_id.clone())
+                    })
+                    .map_err(io::Error::other)?;
+            } else if !matches!(
+                initial.session().runtime(),
+                miso_core::types::SessionRuntime::Acp { provider, session_id }
+                    if *provider == settings.model.provider() && session_id == &conversation.session_id
+            ) {
+                return Err(io::Error::other("ACP conversation changed during startup"));
+            }
             initial.emit(LiveChange::RuntimeCapabilities(Some(Arc::new(
                 conversation.capabilities.clone(),
             ))));

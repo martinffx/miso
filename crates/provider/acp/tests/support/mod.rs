@@ -84,8 +84,15 @@ while IFS= read -r line; do
           wrong-id) echo '{"jsonrpc":"2.0","id":"foreign","result":{"protocolVersion":1,"agentCapabilities":{}}}'; exit 0 ;;
           malformed) result='{"protocolVersion":"private message"}' ;;
           version) result='{"protocolVersion":7,"agentCapabilities":{}}' ;;
+          unsupported) result='{"protocolVersion":1,"agentCapabilities":{}}' ;;
           *) result='{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}}' ;;
         esac ;;
+      *'"session/resume"'*)
+        if [ "$SCENARIO" = expired ]; then
+            echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32002,\"message\":\"private conversation\"}}"
+            continue
+        fi
+        result="{\"configOptions\":$models}" ;;
       *'"session/new"'*)
         case "$SCENARIO" in
           login) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32000,\"message\":\"private message\"}}"; continue ;;

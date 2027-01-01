@@ -6,6 +6,40 @@ use std::fs;
 use support::Agent;
 
 #[tokio::test]
+async fn recovery_prefers_resume_and_never_opens_a_replacement() {
+    let id = miso_core::types::AcpSessionId::try_from("opaque 42".to_owned()).unwrap();
+    for scenario in ["ok", "expired", "unsupported"] {
+        let agent = Agent::new();
+        let env = ClientEnv::from_vars([("SCENARIO", scenario), ("PATH", "/usr/bin:/bin")]);
+        let result =
+            AcpClient::reopen(&agent.profile("sh"), agent.cwd(), &env, "default", &id).await;
+        if scenario == "ok" {
+            let client = result.unwrap();
+            assert_eq!(client.conversation().session_id, id);
+            assert_eq!(client.conversation().capabilities.models, ["one", "two"]);
+            client.close().await;
+        } else {
+            let error = result.err().unwrap();
+            assert!(error.contains("sh") && error.contains("reopen"), "{error}");
+            if scenario == "expired" {
+                assert!(error.contains("expired"), "{error}");
+            }
+            assert!(!error.contains("private") && !error.contains("opaque"));
+        }
+        let requests = agent.requests();
+        if scenario == "unsupported" {
+            assert_eq!(requests.len(), 1);
+        } else {
+            assert_eq!(requests.len(), 2);
+            assert_eq!(requests[1]["method"], "session/resume");
+            assert_eq!(requests[1]["params"]["sessionId"], "opaque 42");
+            assert_eq!(requests[1]["params"]["cwd"], agent.cwd().to_str().unwrap());
+        }
+        agent.reaped();
+    }
+}
+
+#[tokio::test]
 async fn launches_in_the_workspace_and_leaves_default_to_the_agent() {
     let agent = Agent::new();
     let client = agent.start("ok", "default").await.unwrap();

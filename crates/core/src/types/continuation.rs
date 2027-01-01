@@ -230,7 +230,8 @@ impl Session {
             // Without a Mode it could be offered tools it was not to have.
             Some(self.interrupted_outcome())
         } else if self.has_assignment_work() {
-            None
+            // Reopening an external conversation gives no receipt for the last Assignment.
+            (!self.runtime().is_native()).then(|| self.interrupted_outcome())
         } else {
             Some(match self.assignment_answer() {
                 Some(response) => RunOutcome::Completed { response },
@@ -298,6 +299,17 @@ impl Session {
     pub fn recover_cut_off_work(&self) -> Decided<()> {
         let mut events = self.recover_running_user_shell_calls().events;
         let mut sends = self.unanswered_sends();
+        if !self.runtime().is_native() {
+            // The CLI may have finished even if Miso never saw its first update.
+            // Keep the input and partial answer together and wait for fresh input.
+            if self.has_active_assistant_turn()
+                || !sends.is_empty()
+                || self.is_unanswered_first_assignment()
+            {
+                events.extend(self.end_unanswered(&sends, self.continuation));
+            }
+            return Decided::new((), events);
+        }
         let Continuation::Allowed { cut_offs } = self.continuation else {
             events.extend(self.finished_stop(&sends));
             return Decided::new((), events);
