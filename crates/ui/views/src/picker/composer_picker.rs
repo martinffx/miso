@@ -10,7 +10,8 @@ use crate::slash::{PickerItem, PickerState};
 use crate::submit::send_submission;
 use chrono::Utc;
 use miso_core::command::registry::{
-    RecognizedSlash, SkillLookup, SlashCommandId, lookup, recognize, skill_named_by,
+    RecognizedSlash, SkillLookup, SlashCommandId, lookup, recognize, skill_command_name,
+    skill_named_by,
 };
 use miso_core::frecency::Scores;
 use miso_ui_store::agent::SubmissionSource;
@@ -67,6 +68,12 @@ impl CommandPicker {
             }
             _ => Choice::Insert(self.committed_token()),
         }
+    }
+
+    /// Whether text may follow `row`'s name: it is a Skill, or `/plan`.
+    fn takes_arguments(&self, row: &PickerItem) -> bool {
+        !self.builtins.contains(&row.value)
+            || lookup(&row.value).is_some_and(|command| command.id == SlashCommandId::Plan)
     }
 }
 
@@ -255,6 +262,14 @@ impl Picker {
                     Some(query)
                 } else {
                     match single_edit(&picker.synced, draft, cursor) {
+                        Some(SingleEdit::Insert(' '))
+                            if picker
+                                .state
+                                .selected_item()
+                                .is_some_and(|row| picker.takes_arguments(row)) =>
+                        {
+                            return self.accept_previewed();
+                        }
                         Some(SingleEdit::Insert(ch)) => {
                             query.push(ch);
                             Some(query)
@@ -269,7 +284,9 @@ impl Picker {
             self.close();
             return;
         };
+        let mut space_typed = false;
         if let Some(Open::Commands(picker)) = self.open.as_mut() {
+            space_typed = query.strip_suffix(' ') == Some(picker.state.query());
             // The same query keeps the rows, and so the highlight.
             if query != picker.state.query() {
                 picker.state = command_rows(&picker.catalog, &query, &picker.scores);
@@ -281,13 +298,62 @@ impl Picker {
         // text stays. `close` would put the earlier draft back over it. Other built-ins take no
         // arguments and keep the picker, which runs them and restores that draft.
         let typed = format!("/{query}");
-        if query.contains(char::is_whitespace)
-            && (matches!(recognize(&typed), RecognizedSlash::Command(resolved) if resolved.command.id == SlashCommandId::Plan)
-                || skill_named_by(&typed, &self.skills) != SkillLookup::None)
-        {
-            self.open = None;
-            self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
+        let plan = match recognize(&typed) {
+            RecognizedSlash::Command(resolved) if resolved.command.id == SlashCommandId::Plan => {
+                Some(resolved.command.name)
+            }
+            _ => None,
+        };
+        let skill = skill_named_by(&typed, &self.skills);
+        if !query.contains(char::is_whitespace) || (plan.is_none() && skill == SkillLookup::None) {
+            return;
         }
+        let Some(Open::Commands(picker)) = self.open.take() else {
+            return;
+        };
+        self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
+        // A name typed in full is a Pick only when the space after it was typed: a paste is not.
+        // A blocked Skill has no row, so none is recorded.
+        let name = match skill {
+            SkillLookup::Invocable { name, .. } => Some(skill_command_name(name)),
+            _ => plan.map(str::to_owned),
+        };
+        if space_typed
+            && let Some(row) = picker
+                .catalog
+                .iter()
+                .find(|row| Some(&row.value) == name.as_ref())
+        {
+            self.record_command_pick(row);
+        }
+    }
+
+    /// Accepts the previewed row as a space does: the name, one space, then what followed the
+    /// command.
+    fn accept_previewed(&mut self) {
+        let Some(Open::Commands(picker)) = self.open.take() else {
+            return;
+        };
+        self.ui.borrow_mut().dispatch(UiAction::ClosePicker);
+        if let Some(row) = picker.state.selected_item() {
+            self.record_command_pick(row);
+            // What follows the command may bring the space itself.
+            let space = if picker.rest.starts_with(char::is_whitespace) {
+                ""
+            } else {
+                " "
+            };
+            self.insert_command(&format!("/{}{space}", row.value), &picker.rest);
+        }
+    }
+
+    /// Writes `token` ahead of `rest` as the user's own text, the cursor where an argument goes.
+    fn insert_command(&mut self, token: &str, rest: &str) {
+        let (text, _) = compose(token, rest);
+        let cursor = after_separator(token, rest);
+        self.composer
+            .borrow_mut()
+            .edit(&text, CursorPlacement::AfterToken(cursor).offset(&text));
     }
 
     /// Tab: a lone Skill is accepted as Enter would, the query is extended, or a row is shown.
@@ -337,13 +403,7 @@ impl Picker {
             self.record_command_pick(row);
         }
         match picker.choice() {
-            Choice::Insert(token) => {
-                let (text, _) = compose(&token, &picker.rest);
-                let cursor = after_separator(&token, &picker.rest);
-                self.composer
-                    .borrow_mut()
-                    .edit(&text, CursorPlacement::AfterToken(cursor).offset(&text));
-            }
+            Choice::Insert(token) => self.insert_command(&token, &picker.rest),
             Choice::RunBuiltin(text) => {
                 self.put_back(&picker.rest);
                 send_submission(

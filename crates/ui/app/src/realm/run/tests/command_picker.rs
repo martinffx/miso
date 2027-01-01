@@ -58,3 +58,45 @@ fn every_modal_is_titled_and_hides_the_composer() {
         assert!(frame_text(&mut model).contains("my draft"), "{title}");
     }
 }
+
+/// The space after the name closes the Command Picker, so the Enter that follows is the
+/// Composer's.
+#[test]
+fn one_enter_sends_a_skill_or_plan_with_the_arguments_typed_after_it() {
+    use tuirealm::event::Key;
+    for (typed, sent_text) in [
+        ("/spec-plan add search", "/spec-plan add search"),
+        ("/plan add search", "add search"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let skills = std::sync::Arc::new(miso_ui_store::test_support::skill_catalog(
+            root.path(),
+            &[("spec-plan", "")],
+        ));
+        let clock = FakeClock::new();
+        let terminal = FakeTerminal {
+            screen_height: Some(24),
+            ..Default::default()
+        };
+        let mut harness = UiHarness::build_with(terminal, clock.clock(), |mut opts| {
+            opts.selection_metadata.skills = skills;
+            opts
+        });
+        harness.root(Session::default());
+        for ch in typed.chars() {
+            harness.key(Key::Char(ch));
+        }
+
+        harness.key(Key::Enter);
+
+        let submitted: Vec<_> = harness
+            .commands()
+            .into_iter()
+            .filter_map(|action| match action {
+                Action::SubmitComposer { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(submitted, [sent_text], "{typed}");
+    }
+}

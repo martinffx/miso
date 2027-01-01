@@ -433,7 +433,7 @@ fn a_space_after_plan_keeps_the_draft_that_followed_the_command() {
 }
 
 #[test]
-fn a_space_after_plan_over_another_previewed_row_writes_plan_and_closes() {
+fn a_space_over_a_previewed_planner_accepts_planner() {
     let mut fixture = fixture();
     let skills =
         miso_ui_store::test_support::skill_catalog(fixture._root.path(), &[("planner", "")]);
@@ -448,8 +448,8 @@ fn a_space_after_plan_over_another_previewed_row_writes_plan_and_closes() {
     types(&mut fixture, " ");
 
     assert!(!fixture.is_open());
-    assert_eq!(fixture.draft(), "/plan ");
-    assert_eq!(fixture.cursor(), 6);
+    assert_eq!(fixture.draft(), "/planner ");
+    assert_eq!(fixture.cursor(), 9);
 }
 
 #[test]
