@@ -440,3 +440,13 @@ fn a_note_keeps_the_ui_stores_cursor_over_a_theme_change() {
         assert_eq!(underlined, 1, "{theme:?}");
     }
 }
+
+#[test]
+fn the_selected_tab_stays_in_view_after_labels_with_sound_marks() {
+    let mut panel = PromptPanel::new(ThemeName::default(), system_clock()).without_dwell();
+    panel.set_tabs("chip", open(&["ｶﾞｶﾞｶﾞｶﾞｶﾞ", "last"]));
+    panel.arm();
+    tap(&mut panel, Key::Right);
+    let screen = screen(&mut panel, 26, 20);
+    assert!(shows(&screen, "□ last"), "{screen:#?}");
+}

@@ -132,7 +132,7 @@ impl AsRef<str> for SafeText {
 
 /// The terminal cells `ch` is drawn in. ratatui gives each halfwidth katakana sound mark a cell,
 /// which its Unicode width of zero leaves out.
-pub(crate) fn cells(ch: char) -> usize {
+pub fn cells(ch: char) -> usize {
     match ch {
         '\u{ff9e}' | '\u{ff9f}' => 1,
         _ => ch.width().unwrap_or(0),
@@ -141,7 +141,7 @@ pub(crate) fn cells(ch: char) -> usize {
 
 /// The terminal cells `text` is drawn in: each grapheme's, as ratatui draws them in a
 /// `Paragraph`. `Span::width` and `Line::width` leave the sound marks out.
-pub(crate) fn width(text: &str) -> usize {
+pub fn width(text: &str) -> usize {
     let marks = |grapheme: &str| grapheme.matches(['\u{ff9e}', '\u{ff9f}']).count();
     text.graphemes(true)
         .map(|grapheme| grapheme.width() + marks(grapheme))

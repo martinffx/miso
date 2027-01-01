@@ -9,7 +9,7 @@ use crate::prompt::{Clock, system_clock};
 use miso_core::input_limits::{INPUT_LIMIT_ERROR, MAX_USER_INPUT_CHARS, input_fits};
 use miso_core::keymap::{Chord, EditCommand, KeyAction, Keymap, Resolution};
 use miso_core::view_state::{CursorShape, CursorStyle};
-use miso_ui_components::text::sanitize_terminal_text;
+use miso_ui_components::text::{self, sanitize_terminal_text};
 use miso_ui_components::theme::UiTheme;
 use std::ops::Range;
 use std::sync::Arc;
@@ -191,19 +191,18 @@ impl TextEditor {
 
     fn added_chars(&self, action: &EditAction) -> Option<usize> {
         match action {
-            EditAction::Type('\t') => {
-                let (row, col) = self.widget.cursor();
-                let column = self.widget.lines()[row]
-                    .chars()
-                    .take(col)
-                    .fold(0, |column, ch| {
-                        column + unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0)
-                    });
-                Some(4 - column % 4)
-            }
+            EditAction::Type('\t') => Some(self.tab_spaces()),
             EditAction::Type(_) | EditAction::Newline => Some(1),
             _ => None,
         }
+    }
+
+    /// The spaces from the cursor to the next Tab stop, counted in the cells the line is drawn in.
+    /// The widget's own Tab leaves out halfwidth katakana sound marks.
+    fn tab_spaces(&self) -> usize {
+        let (row, col) = self.widget.cursor();
+        let before: String = self.widget.lines()[row].chars().take(col).collect();
+        4 - text::width(&before) % 4
     }
 
     /// Moves the cursor: `Visual` when it moved, else `NoChange`.
@@ -232,7 +231,7 @@ impl TextEditor {
             EditAction::MoveWordBack => return self.step(CursorMove::WordBack),
             EditAction::MoveWordForward => return self.step(CursorMove::WordForward),
             EditAction::GoTo(Position::At(_)) => return CmdResult::NoChange,
-            EditAction::Type('\t') => self.widget.insert_tab(),
+            EditAction::Type('\t') => self.widget.insert_str(" ".repeat(self.tab_spaces())),
             EditAction::Type(ch) => {
                 self.widget.insert_char(*ch);
                 true

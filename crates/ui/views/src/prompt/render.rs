@@ -1,6 +1,6 @@
 use super::wrap::{wrap_to_width, wrapped_lines};
 use super::{Arming, DETAIL_INDENT, PromptPanel, TabState, Tone};
-use miso_ui_components::text::sanitize_terminal_text;
+use miso_ui_components::text::{self, sanitize_terminal_text};
 use miso_ui_components::theme::colors;
 use ratatui::style::Style;
 use ratatui::{
@@ -60,12 +60,11 @@ impl<K: Copy + Eq + Hash> PromptPanel<K> {
             })
             .collect();
         // Drop leading tabs until the selected one fits, so it is never scrolled off.
-        let cell_width = |text: &String| unicode_width::UnicodeWidthStr::width(text.as_str());
         let mut start = 0;
         while start < selected
             && cells[start..=selected]
                 .iter()
-                .map(cell_width)
+                .map(|cell| text::width(cell))
                 .sum::<usize>()
                 + (selected - start)
                 > width

@@ -5,7 +5,7 @@ use crate::agents::agent_rows;
 use miso_core::view_state::ListCursor;
 use miso_ui_components::agent_header::identity_color;
 use miso_ui_components::projection::truncate_to_display_width;
-use miso_ui_components::text::one_line;
+use miso_ui_components::text::{self, one_line};
 use miso_ui_components::theme::UiTheme;
 use miso_ui_store::agent::{AgentState, child};
 use miso_ui_store::screen::{Keys, current, highlighted};
@@ -122,7 +122,7 @@ impl ViewedAgent {
     pub(crate) fn border(&self, width: u16, border: Style) -> Line<'static> {
         let width = usize::from(width);
         let label = truncate_to_display_width(&self.label, width.saturating_sub(4));
-        let used = 3 + Span::raw(label.as_str()).width();
+        let used = 3 + text::width(&label);
         Line::from(vec![
             Span::styled("─ ", border),
             Span::styled(label, self.style),

@@ -5,7 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, ListState, Paragraph};
 
 use crate::slash::{PickerItem, PickerState};
-use miso_ui_components::text::sanitize_terminal_text;
+use miso_ui_components::text::{self, sanitize_terminal_text};
 use miso_ui_components::theme::UiTheme;
 use miso_ui_store::ui::PickerKind;
 
@@ -72,7 +72,7 @@ pub(crate) fn render_modal(
             theme.accent_bold,
         ));
     }
-    let used: usize = left.iter().map(Span::width).sum();
+    let used: usize = left.iter().map(|span| text::width(&span.content)).sum();
     let gap = usize::from(area.width)
         .saturating_sub(used + MODAL_CLOSE_HINT.len())
         .max(1);
