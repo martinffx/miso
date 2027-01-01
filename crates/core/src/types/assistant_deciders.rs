@@ -37,7 +37,7 @@ impl Session {
         }
         let item_id = match self.streaming_assistant_turn()?.items.back().map(|i| &**i) {
             Some(Item::Response(response)) => response.id,
-            Some(Item::Reasoning(_) | Item::Tool(_)) | None => Uuid::new_v4(),
+            Some(Item::External(_) | Item::Reasoning(_) | Item::Tool(_)) | None => Uuid::new_v4(),
         };
         Some(LiveDelta::TextChunk {
             item_id,
@@ -61,7 +61,10 @@ impl Session {
         let item_id = existing
             .or_else(|| match turn.items.back().map(|i| &**i) {
                 Some(Item::Reasoning(r)) if r.status == ReasoningItemStatus::Running => Some(r.id),
-                Some(Item::Response(_) | Item::Reasoning(_) | Item::Tool(_)) | None => None,
+                Some(
+                    Item::External(_) | Item::Response(_) | Item::Reasoning(_) | Item::Tool(_),
+                )
+                | None => None,
             })
             .unwrap_or_else(Uuid::new_v4);
         Some(LiveDelta::ReasoningChunk {
@@ -100,7 +103,9 @@ impl Session {
             .or_else(|| {
                 turn.items.iter().rev().find_map(|item| match &**item {
                     Item::Reasoning(r) if r.status == ReasoningItemStatus::Running => Some(r.id),
-                    Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                    Item::External(_) | Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => {
+                        None
+                    }
                 })
             })
             .unwrap_or_else(Uuid::new_v4);
@@ -208,7 +213,7 @@ fn running_reasoning_of(turn: &AssistantTurn, provider_id: &Option<String>) -> O
         {
             Some(r.id)
         }
-        Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+        Item::External(_) | Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
     })
 }
 

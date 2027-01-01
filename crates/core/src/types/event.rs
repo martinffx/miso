@@ -124,7 +124,10 @@ pub enum LiveDelta {
         started_at: DateTime<Utc>,
     },
     /// Extends the response item `item_id`, creating it when it is new.
-    TextChunk { item_id: ItemId, text: String },
+    TextChunk {
+        item_id: ItemId,
+        text: String,
+    },
     /// Extends the running reasoning item `item_id`, creating it when it is new. `started_at` is
     /// the caller's clock, used only when the item is new; `provider_id` is adopted when the
     /// item has none.
@@ -146,6 +149,7 @@ pub enum LiveDelta {
         started_at: SystemTime,
         ended_at: SystemTime,
     },
+    External(super::ExternalActivity),
     ToolProgress {
         item_id: ItemId,
         progress: ToolProgress,
@@ -195,6 +199,7 @@ fn session_from_raw<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Box<Se
 
 pub(super) fn item_id(item: &Item) -> ItemId {
     match item {
+        Item::External(activity) => activity.id(),
         Item::Response(response) => response.id,
         Item::Reasoning(reasoning) => reasoning.id,
         Item::Tool(tool) => tool.id,
@@ -231,7 +236,7 @@ fn running_reasoning(
         Item::Reasoning(reasoning) if reasoning.status == ReasoningItemStatus::Running => {
             Ok(Some(position))
         }
-        Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => {
+        Item::External(_) | Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => {
             Err(ApplyError::WrongItemKind(item_id))
         }
     }
@@ -393,6 +398,25 @@ impl Session {
                     })),
                 );
                 next.live.start_turn_output(*turn_id);
+            }
+            LiveDelta::External(activity) => {
+                let assistant = next
+                    .streaming_assistant_turn_mut()
+                    .ok_or(ApplyError::NoStreamingTurn)?;
+                let updated = Arc::new(Item::External(activity.clone()));
+                if let Some(position) = assistant
+                    .items
+                    .iter()
+                    .position(|item| item_id(item) == activity.id())
+                {
+                    if !matches!(&*assistant.items[position],Item::External(old) if old.call_id()==activity.call_id())
+                    {
+                        return Err(ApplyError::WrongItemKind(activity.id()));
+                    }
+                    assistant.items.set(position, updated);
+                } else {
+                    assistant.items.push_back(updated);
+                }
             }
             LiveDelta::TextChunk { item_id, text } => {
                 if text.is_empty() {

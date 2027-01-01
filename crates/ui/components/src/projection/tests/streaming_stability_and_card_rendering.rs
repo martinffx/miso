@@ -454,3 +454,22 @@ fn representative_session_renders_user_cards_and_answer_in_order() {
     assert_eq!(first_span_style(&rendered.to_vec()[20]), theme.diff_delete);
     assert_eq!(first_span_style(&rendered.to_vec()[21]), theme.diff_add);
 }
+
+#[test]
+fn external_activity_is_identified_even_when_it_names_a_native_tool() {
+    use miso_core::types::{ActivityUpdate, ExternalStatus};
+    let mut session = Session::default();
+    miso_core::types::apply_start_assistant_turn(&mut session).unwrap();
+    let delta = session
+        .external_activity_delta(ActivityUpdate {
+            call_id: "wire".into(),
+            title: Some("subagent".into()),
+            status: Some(ExternalStatus::InProgress),
+            output: None,
+        })
+        .unwrap();
+    let session = session.stream(&delta).unwrap();
+    let lines = line_texts(&render_session_lines(&session).to_vec()).join("\n");
+    assert!(lines.contains("ACP · subagent"), "{lines}");
+    assert!(lines.contains("running"), "{lines}");
+}

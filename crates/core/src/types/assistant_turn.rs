@@ -131,14 +131,14 @@ impl AssistantTurn {
         let after_last_tool = self
             .items
             .iter()
-            .rposition(|item| matches!(&**item, Item::Tool(_)))
+            .rposition(|item| matches!(&**item, Item::Tool(_) | Item::External(_)))
             .map(|index| {
                 self.items
                     .iter()
                     .skip(index + 1)
                     .filter_map(|item| match &**item {
                         Item::Response(response) => Some(response.text()),
-                        Item::Reasoning(_) | Item::Tool(_) => None,
+                        Item::External(_) | Item::Reasoning(_) | Item::Tool(_) => None,
                     })
                     .collect::<String>()
             });
@@ -156,9 +156,14 @@ impl AssistantTurn {
     /// would draw its thinking spinner forever.
     pub(super) fn settle_open_items(&mut self) {
         self.cancel_open_tools();
-        for index in 0..self.items.len() {
-            if matches!(&*self.items[index], Item::Reasoning(r) if r.status == ReasoningItemStatus::Running)
-                && let Item::Reasoning(reasoning) = Arc::make_mut(&mut self.items[index])
+        for item in &mut self.items {
+            if matches!(&**item, Item::External(activity) if activity.is_open())
+                && let Item::External(activity) = Arc::make_mut(item)
+            {
+                activity.interrupt();
+            }
+            if matches!(&**item, Item::Reasoning(r) if r.status == ReasoningItemStatus::Running)
+                && let Item::Reasoning(reasoning) = Arc::make_mut(item)
             {
                 reasoning.status = ReasoningItemStatus::Completed;
                 reasoning.ended_at.get_or_insert_with(SystemTime::now);
@@ -181,7 +186,7 @@ impl AssistantTurn {
     pub(super) fn tool(&self, pred: impl Fn(&ToolItem) -> bool) -> Option<&ToolItem> {
         self.items.iter().find_map(|item| match &**item {
             Item::Tool(tool) if pred(tool) => Some(tool),
-            Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+            Item::External(_) | Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
         })
     }
 
@@ -197,7 +202,7 @@ impl AssistantTurn {
             .iter()
             .filter_map(|item| match &**item {
                 Item::Tool(tool) if tool.origin.is_provider() => Some(tool),
-                Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                Item::External(_) | Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             })
             .collect();
         if tools.iter().any(|tool| {
@@ -241,7 +246,7 @@ impl AssistantTurn {
             .iter()
             .filter_map(|item| match &**item {
                 Item::Response(response) => Some(response.text.to_string()),
-                Item::Reasoning(_) | Item::Tool(_) => None,
+                Item::External(_) | Item::Reasoning(_) | Item::Tool(_) => None,
             })
             .collect()
     }
@@ -275,6 +280,7 @@ impl AssistantTurn {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Item {
     Response(ResponseItem),
+    External(super::ExternalActivity),
     Reasoning(ReasoningItem),
     Tool(ToolItem),
 }

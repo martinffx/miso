@@ -98,6 +98,18 @@ while IFS= read -r line; do
             models=$(printf '%s' "$models" | sed 's/"currentValue":"one"/"currentValue":"two"/')
         fi
         result="{\"configOptions\":$models}" ;;
+      *'"session/prompt"'*)
+        case "$SCENARIO" in
+          die) exit 7 ;;
+          malformed-stop) result='{"stopReason":"unrecognised"}' ;;
+          *)
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"wrong","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"unrelated"}}}}'
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"external","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking"}}}}'
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"external","update":{"sessionUpdate":"tool_call","title":"subagent","toolCallId":"1","rawInput":{"action":"start","agent":"spy"}}}}'
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"external","update":{"sessionUpdate":"tool_call_update","toolCallId":"1","status":"completed","content":[{"type":"content","content":{"type":"text","text":"output"}}]}}}'
+            echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"external","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"done"}}}}'
+            result='{"stopReason":"end_turn"}' ;;
+        esac ;;
       *) exit 5 ;;
     esac
     echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"

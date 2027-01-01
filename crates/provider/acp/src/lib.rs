@@ -1,6 +1,7 @@
 //! A client for external ACP agents.
 
 mod process;
+mod updates;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::ConnectionTo;
@@ -65,18 +66,32 @@ impl miso_core::acp::AcpClient for AcpClient {
     fn prompt(
         &mut self,
         text: String,
+        updates: tokio::sync::mpsc::Sender<miso_core::acp::Update>,
     ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async move {
             let request = PromptRequest::new(
                 self.conversation.session_id.as_str().to_owned(),
                 vec![text.into()],
             );
-            let response = self
-                .process
+            let stream = self.process.updates.clone();
+            stream
+                .begin(self.conversation.session_id.as_str().to_owned(), updates)
+                .await;
+            let (done, response) = tokio::sync::oneshot::channel();
+            // The dispatch barrier drains preceding notifications and detaches the
+            // prompt before the next notification can reach a Client.
+            self.process
                 .connection
-                .send_request(request)
-                .block_task()
+                .prepare_request(request)
+                .on_receiving_result(async move |reply| {
+                    stream.finish().await;
+                    let _ = done.send(reply);
+                    Ok(())
+                })
+                .map_err(failure)?;
+            let response = response
                 .await
+                .map_err(|_| "ACP agent disconnected")?
                 .map_err(failure)?;
             match response.stop_reason {
                 StopReason::EndTurn => Ok(()),

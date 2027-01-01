@@ -157,7 +157,9 @@ fn root_session_with_turns_round_trips() {
         .iter()
         .map(|item| match &***item {
             Item::Tool(tool) => tool.status(),
-            Item::Response(_) | Item::Reasoning(_) => panic!("expected only tool items"),
+            Item::External(_) | Item::Response(_) | Item::Reasoning(_) => {
+                panic!("expected only tool items")
+            }
         })
         .collect();
     assert_eq!(
@@ -173,7 +175,7 @@ fn root_session_with_turns_round_trips() {
         .iter()
         .map(|item| match &***item {
             Item::Tool(tool) => tool,
-            Item::Response(_) | Item::Reasoning(_) => unreachable!(),
+            Item::External(_) | Item::Response(_) | Item::Reasoning(_) => unreachable!(),
         })
         .collect();
     assert_eq!(
@@ -203,7 +205,7 @@ fn root_session_with_turns_round_trips() {
         .iter()
         .filter_map(|item| match &**item {
             Item::Tool(tool) => Some(tool.name()),
-            Item::Response(_) | Item::Reasoning(_) => None,
+            Item::External(_) | Item::Response(_) | Item::Reasoning(_) => None,
         })
         .collect();
     assert_eq!(
@@ -230,7 +232,9 @@ fn root_session_with_turns_round_trips() {
         .iter()
         .map(|item| match &**item {
             Item::Tool(tool) => tool.status(),
-            Item::Response(_) | Item::Reasoning(_) => panic!("expected only tool items"),
+            Item::External(_) | Item::Response(_) | Item::Reasoning(_) => {
+                panic!("expected only tool items")
+            }
         })
         .collect();
     assert_eq!(
@@ -549,7 +553,7 @@ fn assert_legacy_reasoning_tag_loads_as_openai_and_replays(tag: &str) {
         .and_then(|assistant| {
             assistant.items().iter().find_map(|item| match &**item {
                 Item::Reasoning(reasoning) => Some(reasoning.clone()),
-                Item::Response(_) | Item::Tool(_) => None,
+                Item::External(_) | Item::Response(_) | Item::Tool(_) => None,
             })
         })
         .expect("a reasoning item");

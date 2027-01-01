@@ -110,3 +110,54 @@ async fn identifies_a_missing_executable() {
     .unwrap();
     assert!(error.contains("missing-cli"), "{error}");
 }
+
+#[tokio::test]
+async fn only_the_prompted_conversation_streams_in_wire_order() {
+    use miso_core::acp::{AcpClient as _, Update};
+    use miso_core::types::{ActivityUpdate, ExternalStatus};
+    let agent = Agent::new();
+    let mut client = agent.start("stream", "default").await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    client.prompt("task".into(), tx).await.unwrap();
+    assert_eq!(rx.recv().await, Some(Update::Thought("thinking".into())));
+    assert_eq!(
+        rx.recv().await,
+        Some(Update::Activity(ActivityUpdate {
+            call_id: "1".into(),
+            title: Some("subagent".into()),
+            status: Some(ExternalStatus::Pending),
+            output: Some(String::new())
+        }))
+    );
+    assert_eq!(
+        rx.recv().await,
+        Some(Update::Activity(ActivityUpdate {
+            call_id: "1".into(),
+            title: None,
+            status: Some(ExternalStatus::Completed),
+            output: Some("output".into())
+        }))
+    );
+    assert_eq!(rx.recv().await, Some(Update::Text("done".into())));
+    assert_eq!(rx.recv().await, None);
+    client.close().await;
+}
+
+#[tokio::test]
+async fn a_failed_prompt_closes_its_stream() {
+    use miso_core::acp::AcpClient as _;
+    for scenario in ["die", "malformed-stop"] {
+        let agent = Agent::new();
+        let mut client = agent.start(scenario, "default").await.unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.prompt("task".into(), tx),
+        )
+        .await
+        .expect("prompt hung")
+        .unwrap_err();
+        assert_eq!(rx.recv().await, None);
+        client.close().await;
+    }
+}

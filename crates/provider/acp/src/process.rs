@@ -1,6 +1,8 @@
 //! One stdio transport per external conversation.
 
+use super::updates::Updates;
 use agent_client_protocol::v1::ConnectionTo;
+use agent_client_protocol::v1::schema::SessionNotification;
 use agent_client_protocol::{Agent, ByteStreams, Client};
 use miso_core::config::AcpProfile;
 use miso_core::project::ClientEnv;
@@ -16,6 +18,7 @@ use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
 
 pub(crate) struct Process {
     pub(crate) connection: ConnectionTo<Agent>,
+    pub(crate) updates: Updates,
     shutdown: oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
@@ -52,10 +55,19 @@ impl Process {
         let transport = ByteStreams::new(stdin.compat_write(), stdout.compat());
         let (ready, connected) = oneshot::channel();
         let (shutdown, shutdown_requested) = oneshot::channel::<()>();
+        let updates = Updates::default();
+        let incoming = updates.clone();
         // Dropping the owner, including a cancelled startup, also releases this task.
         let task = tokio::spawn(async move {
             let _ = Client
                 .v1()
+                .on_receive_notification(
+                    async move |notification: SessionNotification, _cx| {
+                        incoming.receive(notification).await;
+                        Ok(())
+                    },
+                    agent_client_protocol::on_receive_notification!(),
+                )
                 .connect_with(transport, async move |cx: ConnectionTo<Agent>| {
                     let _ = ready.send(cx.clone());
                     tokio::select! {
@@ -79,6 +91,7 @@ impl Process {
             .map_err(|_| format!("{}: ACP connection closed", profile.command()))?;
         Ok(Self {
             connection,
+            updates,
             shutdown,
             task,
         })

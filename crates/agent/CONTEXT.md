@@ -191,6 +191,9 @@ A durable assistant Item that captures provider-native reasoning continuity data
 It is tagged with the Provider Profile that produced it. Prompt Projection replays a Reasoning Item only to that profile, so switching Provider does not send one provider's encrypted reasoning to another; an untagged item (from a Session saved before tagging) replays to any.
 _Avoid_: Raw chain-of-thought, hidden chain-of-thought, raw reasoning tokens, ordinary assistant response text.
 
+**External Activity**:
+An Item that shows a tool operation reported by an external agent. The report can change as the operation progresses. The external agent owns its execution.
+
 **Tool Item**:
 A durable record of one tool interaction, including request, status, and result,
 owned by the Turn that requested it. User-requested File Reference reads, Skill Invocations and User

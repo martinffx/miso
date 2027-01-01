@@ -26,6 +26,16 @@ while IFS= read -r line; do
       *'"session/prompt"'*)
         case "$line" in
             *'"first"'*) /bin/cat ../state/sessions/*/*.jsonl > before-send ;;
+            *'"stream"'*)
+              echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"other","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"wrong"}}}}'
+              echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"external","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"checking"}}}}'
+              echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"external","update":{"sessionUpdate":"tool_call","toolCallId":"a","title":"subagent","status":"in_progress","rawInput":{"action":"start","agent":"spy"}}}}'
+              echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"external","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hel"}}}}'
+              while [ ! -f finish ]; do /bin/sleep 0.02; done
+              echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"external","update":{"sessionUpdate":"tool_call_update","toolCallId":"a","status":"completed"}}}'
+              echo '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"external","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"lo"}}}}' ;;
+            *'"die"'*) exit 7 ;;
+            *'"bad"'*) result='{"stopReason":33}'; echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"; continue ;;
         esac
         result='{"stopReason":"end_turn"}' ;;
       *) exit 5 ;;
@@ -36,6 +46,67 @@ done
     )
     .unwrap();
     f
+}
+
+#[tokio::test]
+async fn acp_activity_survives_attachment_and_replay_without_executing_a_call() {
+    use miso_core::types::{ExternalStatus, Item};
+    let f = acp_fixture().await;
+    let first = f.open_root(OpenStart::New).await;
+    let id = first.session_id();
+    assert!(matches!(
+        submit(&first, "stream").await,
+        Reply::Accepted { .. }
+    ));
+    until_session(&first, |s| {
+        s.turns()
+            .back()
+            .and_then(|turn| turn.as_assistant())
+            .is_some_and(|turn| turn.response_text() == "hel")
+    })
+    .await;
+    let second = f.open_root(OpenStart::Resume { id }).await;
+    let midway = snapshot(&second).await;
+    let turn = midway.turns()[1].as_assistant().unwrap();
+    assert!(working(&midway));
+    assert!(matches!(&*turn.items()[0], Item::Reasoning(r) if r.text()=="checking"));
+    let Item::External(activity) = &*turn.items()[1] else {
+        panic!("missing external activity")
+    };
+    assert_eq!(activity.title(), "subagent");
+    assert_eq!(activity.status(), ExternalStatus::InProgress);
+    let item_id = activity.id();
+    std::fs::write(f.launch().join("finish"), "").unwrap();
+    until_session(&second, |s| !working(s)).await;
+    let settled = snapshot(&second).await;
+    let settled_turn = settled.turns()[1].as_assistant().unwrap();
+    assert_eq!(settled_turn.response_text(), "hello");
+    assert_eq!(settled_turn.items().len(), 3);
+    assert!(
+        matches!(&*settled_turn.items()[1],Item::External(a) if a.id()==item_id && a.title()=="subagent" && a.status()==ExternalStatus::Completed)
+    );
+    drop((first, second));
+    eventually("closed", || f.roots().is_empty()).await;
+    let reopened = f.open_root(OpenStart::Resume { id }).await;
+    assert_eq!(snapshot(&reopened).await.turns(), settled.turns());
+    drop(reopened);
+    f.settle().await;
+}
+
+#[tokio::test]
+async fn acp_process_exit_and_malformed_reply_interrupt_the_turn_once() {
+    for prompt in ["die", "bad"] {
+        let f = acp_fixture().await;
+        let first = f.open_root(OpenStart::New).await;
+        acp_prompt(&first, prompt, 2).await;
+        let session = snapshot(&first).await;
+        assert!(session.last_turn_interrupted());
+        assert!(session.live().error().is_some());
+        assert!(matches!(submit(&first, "next").await, Reply::Failed { .. }));
+        assert_eq!(snapshot(&first).await.turns(), session.turns());
+        drop(first);
+        f.settle().await;
+    }
 }
 
 async fn acp_prompt(attached: &Attached, message: &str, turns: usize) {

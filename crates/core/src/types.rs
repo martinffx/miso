@@ -22,6 +22,8 @@ mod durable;
 mod error;
 pub mod event;
 mod executing;
+mod external_activity;
+pub use external_activity::{ActivityUpdate, ExternalActivity, ExternalStatus};
 mod live;
 mod note;
 mod piped_text;
@@ -467,7 +469,9 @@ impl Session {
                     Item::Tool(tool) if tool.id == tool_item_id && tool.origin.is_provider() => {
                         Some(tool)
                     }
-                    Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                    Item::External(_) | Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => {
+                        None
+                    }
                 })
         })
     }
@@ -489,7 +493,10 @@ impl Session {
                     .iter()
                     .find_map(|item| match &**item {
                         Item::Tool(tool) if tool.id == tool_item_id => Some(tool.status()),
-                        Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+                        Item::External(_)
+                        | Item::Response(_)
+                        | Item::Reasoning(_)
+                        | Item::Tool(_) => None,
                     })
             })
         })

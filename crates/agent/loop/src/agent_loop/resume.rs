@@ -154,7 +154,7 @@ pub(super) fn turn_calls(session: &Session) -> impl Iterator<Item = &ToolItem> {
         .flat_map(|turn| turn.items().iter())
         .filter_map(|item| match &**item {
             Item::Tool(tool) if tool.provider_item_id().is_some() => Some(tool),
-            Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
+            Item::External(_) | Item::Response(_) | Item::Reasoning(_) | Item::Tool(_) => None,
         })
 }
 
