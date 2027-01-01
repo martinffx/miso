@@ -23,6 +23,8 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often the timer looks at the clock. A sleep of a day would not count the time the machine
 /// was asleep.
 const TICK: Duration = Duration::from_secs(60 * 60);
+/// How often a Daemon with a release installed looks for a moment to restart.
+const LOOK: Duration = Duration::from_secs(1);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Clock = Box<dyn Fn() -> SystemTime + Send + Sync>;
@@ -210,12 +212,16 @@ impl SelfUpdate {
     }
 
     /// The release to restart onto, whatever has been announced since it was installed.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Daemon's restart is the caller")
-    )]
     pub(crate) fn installed(&self) -> Option<Version> {
         self.memory().installed.clone()
+    }
+
+    /// Completes once a release is installed and nothing `blocked` a restart onto it at the
+    /// last look.
+    pub(crate) async fn restart_due(&self, blocked: impl Fn() -> bool) {
+        while self.installed().is_none() || blocked() {
+            tokio::time::sleep(LOOK).await;
+        }
     }
 
     /// The timer. Never returns.

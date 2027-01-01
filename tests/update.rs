@@ -12,6 +12,8 @@ mod harness;
 mod pty;
 #[path = "update/relaunch.rs"]
 mod relaunch;
+#[path = "update/restart.rs"]
+mod restart;
 
 use harness::{Arrival, Conn, Home, StopDaemon, WAIT};
 use miso_core::test_support::write_script;
@@ -99,11 +101,16 @@ impl Drop for KillOnDrop {
     }
 }
 
-/// Copies a file with `cp`, so that no test thread ever holds it open for writing: a process
-/// another test forks meanwhile would inherit that and make running the copy fail (`ETXTBSY`).
-fn copy(from: &Path, to: &Path) {
-    let copied = Command::new("cp").arg(from).arg(to).status().expect("cp");
+/// Installs a copy of `miso` at `to`, with `cp`, so that no test thread ever holds it open for
+/// writing: a process another test forks meanwhile would inherit that and make running the copy
+/// fail (`ETXTBSY`). A system may check a new executable before its first run, for longer than a
+/// test waits for a Daemon, so the copy is run once here.
+fn copy(home: &Home, to: &Path) {
+    let miso = env!("CARGO_BIN_EXE_miso");
+    let copied = Command::new("cp").arg(miso).arg(to).status().expect("cp");
     assert!(copied.success());
+    let first = home.command_for(to).arg("--version").output();
+    assert!(first.expect("run it").status.success());
 }
 
 /// On Linux `current_exe()` reads `miso (deleted)` once the file is replaced, so a launcher that
@@ -113,7 +120,7 @@ fn the_launcher_starts_a_daemon_after_its_file_was_replaced() {
     let home = Home::new();
     let _stop = StopDaemon(&home);
     let installed = home.scratch().join("miso");
-    copy(Path::new(env!("CARGO_BIN_EXE_miso")), &installed);
+    copy(&home, &installed);
     let mut acp = KillOnDrop(
         home.command_for(&installed)
             .arg("acp")

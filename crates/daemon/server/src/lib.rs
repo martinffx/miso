@@ -23,7 +23,8 @@ use process::LOCK_FILE;
 pub use hosted::{FAST_WAIT, Hosted, NotSaved, SAVE_WAIT};
 pub use log_tag::Tagged;
 pub use process::{
-    DaemonInputs, InstanceLock, Stop, acquire_lock, cut_off, end_runtime, run_foreground,
+    DaemonInputs, InstanceLock, Stop, acquire_lock, cut_off, end_runtime, exec_daemon,
+    run_foreground,
 };
 pub use update::{RELEASES, ReleaseError, Releases};
 

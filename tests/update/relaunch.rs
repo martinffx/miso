@@ -20,7 +20,7 @@ impl Install {
             home.workspace.display()
         ));
         let path = home.scratch().join("miso");
-        copy(Path::new(env!("CARGO_BIN_EXE_miso")), &path);
+        copy(&home, &path);
         Self { home, path }
     }
 

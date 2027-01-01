@@ -710,6 +710,13 @@ fn run_daemon(
         flush_tracing();
         std::process::exit(128 + signal);
     }
+    if let Ok(miso_daemon::Stop::Update) = stopped {
+        miso_daemon::cut_off();
+        flush_tracing();
+        miso_daemon::exec_daemon(build.exe());
+        // The next Client starts a Daemon.
+        std::process::exit(1);
+    }
     let stopped = stopped.inspect_err(|e| tracing::error!(error = %e, "daemon failed"));
     // A failure: the Daemon no longer serves, so free the lock now for the next one rather than
     // after the runtime ends. The sweep goes last, when no task can start a process.

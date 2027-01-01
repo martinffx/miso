@@ -19,10 +19,6 @@ impl SessionRegistry {
     }
 
     /// Whether any root or Subagent is running a command (`Session::is_running_command`).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the Self-Update restart is its caller")
-    )]
     pub(crate) fn is_running_command(&self) -> bool {
         self.live_feeds().into_iter().any(|root| {
             let children = root.children().all();
