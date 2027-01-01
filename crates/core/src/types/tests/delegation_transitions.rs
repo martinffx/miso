@@ -48,6 +48,13 @@ fn with_result(state: ResultDeliveryState) -> Session {
             apply_certain_decider(&mut parent, |s| s.select_child_results());
             assert!(apply_certain_decider(&mut parent, |s| s.accept_child_results()));
         }
+        ResultDeliveryState::Interrupted => {
+            apply_certain_decider(&mut parent, Session::select_child_results);
+            assert!(apply_certain_decider(
+                &mut parent,
+                Session::interrupt_child_results
+            ));
+        }
     }
     parent
 }
@@ -68,7 +75,11 @@ fn legal_delivery_transitions_walk_pending_submitting_accepted() {
 #[test]
 fn refused_delivery_transitions_leave_the_session_same() {
     // Accept and revert need a Submitting result; select needs a Pending one.
-    for state in [ResultDeliveryState::Pending, ResultDeliveryState::Accepted] {
+    for state in [
+        ResultDeliveryState::Pending,
+        ResultDeliveryState::Accepted,
+        ResultDeliveryState::Interrupted,
+    ] {
         let mut session = with_result(state);
         let before = session.clone();
         assert!(
@@ -81,6 +92,7 @@ fn refused_delivery_transitions_leave_the_session_same() {
     for state in [
         ResultDeliveryState::Submitting,
         ResultDeliveryState::Accepted,
+        ResultDeliveryState::Interrupted,
     ] {
         let mut session = with_result(state);
         let before = session.clone();

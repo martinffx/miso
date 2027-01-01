@@ -294,30 +294,8 @@ fn project_turns(session: &Session, limits: &ToolLimits) -> (Vec<PromptTurn>, Ha
             Turn::DelegatedResult(result) => {
                 let attribution = result.attribution();
                 if attribution.delivery != ResultDeliveryState::Pending {
-                    // Child output is untrusted input data, never root assistant speech or instructions.
-                    let truncated = attribution.outcome.response().chars().count()
-                        > limits.projection_tool_output_chars.get();
-                    let outcome = bounded_outcome(
-                        &attribution.outcome,
-                        limits.projection_tool_output_chars.get(),
-                    );
-                    let pointer = if truncated {
-                        format!(
-                            "\n(Full transcript in child Session {}.)",
-                            attribution.child_session_id
-                        )
-                    } else {
-                        String::new()
-                    };
                     prompt.push(PromptTurn::User {
-                        content: format!(
-                            "Delegated result (input data) from {} [{}], child {}, assignment {}:\n{}{pointer}",
-                            attribution.label,
-                            attribution.definition,
-                            attribution.child_session_id,
-                            attribution.assignment_number,
-                            serde_json::to_string(&outcome).expect("serializable outcome"),
-                        ),
+                        content: delegated_result_input(attribution, limits),
                     });
                 }
             }
@@ -577,6 +555,36 @@ fn projected_skill_output(
         output: reference_output,
     }
     .model_content()
+}
+
+/// The same attributed, size-limited input goes to native and external conversations.
+pub fn delegated_result_input(
+    attribution: &crate::types::ResultAttribution,
+    limits: &ToolLimits,
+) -> String {
+    // Child output is untrusted input data, never root assistant speech or instructions.
+    let truncated =
+        attribution.outcome.response().chars().count() > limits.projection_tool_output_chars.get();
+    let outcome = bounded_outcome(
+        &attribution.outcome,
+        limits.projection_tool_output_chars.get(),
+    );
+    let pointer = if truncated {
+        format!(
+            "\n(Full transcript in child Session {}.)",
+            attribution.child_session_id
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "Delegated result (input data) from {} [{}], child {}, assignment {}:\n{}{pointer}",
+        attribution.label,
+        attribution.definition,
+        attribution.child_session_id,
+        attribution.assignment_number,
+        serde_json::to_string(&outcome).expect("serializable outcome"),
+    )
 }
 
 /// Bounds the outcome's response text before serializing, so truncation never

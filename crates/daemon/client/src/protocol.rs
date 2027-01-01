@@ -43,7 +43,8 @@ pub fn test_build_id() -> semver::Version {
 /// Session Log that records the Session's Mode or continuation, and it never shows the plan a
 /// User Item was approved with. It also cannot read an ACP runtime binding,
 /// negotiated capabilities, external activity Items and deltas, CLI-managed credential status
-/// or external permission requests and their Session-addressed replies.
+/// or external permission requests and their Session-addressed replies. An interrupted
+/// result submission can also carry `ResultDeliveryState::Interrupted`.
 pub(crate) const MIN_SUPPORTED: &str = "0.2.0";
 
 pub use codec::{Incoming, MAX_LINE_BYTES, Reader, SendError, Writer};

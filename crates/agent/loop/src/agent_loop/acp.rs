@@ -13,10 +13,12 @@ use tokio::sync::mpsc;
 
 use super::config_saves::{self, SaveQueue};
 mod delegation;
+mod results;
 use delegation::Main;
 use miso_core::config::Setting;
 use miso_core::protocol::ProviderStatus;
 use miso_core::providers::SharedProviders;
+pub(super) use results::wakes;
 
 pub(crate) async fn run<P: Send + Sync + 'static>(
     mut config: super::LoopConfig<P, Result<Box<dyn AcpClient>, String>>,
@@ -70,14 +72,32 @@ async fn drive<P>(
     providers: &SharedProviders<P>,
     main: &mut Main,
 ) -> Result<(), AgentError> {
+    // A crash can lose the coordinator's signal before a safe result was selected.
+    if wakes(live.session())
+        && let Some(children) = main.role.root_subagents_mut()
+    {
+        children.raise_wake();
+    }
     loop {
+        let wake = client.is_ok()
+            && main
+                .role
+                .root_subagents()
+                .is_some_and(|children| children.signal() == super::ChildSignal::Wake)
+            && wakes(live.session());
         if close
             .as_mut()
-            .is_some_and(|c| c.ready(!live.session().is_executing(), commands))
+            .is_some_and(|c| c.ready(!wake && !live.session().is_executing(), commands))
         {
             return Ok(());
         }
         let command = tokio::select! {
+            // A queued stop or close takes priority over an automatic prompt.
+            biased;
+            command = commands.recv() => match command {
+                Some(command) => Some(command),
+                None => return Ok(()),
+            },
             event = main.next(live, false) => {
                 if let Some(event) = event { main.execute(live, event).await?; }
                 continue;
@@ -86,99 +106,105 @@ async fn drive<P>(
                 live.change(|draft| draft.emit(LiveChange::Config(config)));
                 continue;
             }
-            command = commands.recv() => match command {
-                Some(command) => command,
-                None => return Ok(()),
-            },
+            () = std::future::ready(()), if wake => None,
             () = RootClose::seats_changed(close) => continue,
         };
-        let routed = route_command(
-            main.role.root_subagents_mut(),
-            &main.env.skills,
-            command,
-            live,
-        )
-        .await;
-        let action = match routed {
-            Some(Routed::Shutdown) => break,
-            Some(Routed::Action(action)) => action,
-            _ => {
-                live.finish_request();
-                continue;
-            }
-        };
-        if matches!(action, Action::Cancel { .. }) {
-            main.stop(live).await?;
-            live.finish_request();
-            continue;
-        }
-        if matches!(action, Action::ExternalPermission { .. }) {
-            live.record_rejection(Rejection::NotWaiting);
-            live.finish_request();
-            continue;
-        }
-        let save = matches!(action, Action::SetSetting(_));
-        match action {
-            Action::SetModel(model) | Action::SetSetting(Setting::Model(model)) => {
-                let agent = match client {
-                    Ok(agent) => agent,
-                    Err(reason) => {
-                        live.fail_request(reason.clone());
-                        continue;
-                    }
-                };
-                let request = if save {
-                    let Some(request) = config_saves::request(Setting::Model(model.clone()), live)
-                    else {
-                        live.finish_request();
-                        continue;
-                    };
-                    Some(request)
-                } else {
-                    None
-                };
-                if model.provider() != live.session().settings().model.provider() {
-                    live.fail_request("Open a new Session to change ACP profiles");
+        let message = if let Some(command) = command {
+            let routed = route_command(
+                main.role.root_subagents_mut(),
+                &main.env.skills,
+                command,
+                live,
+            )
+            .await;
+            let action = match routed {
+                Some(Routed::Shutdown) => break,
+                Some(Routed::Action(action)) => action,
+                _ => {
+                    live.finish_request();
                     continue;
                 }
-                if live.session().settings().model != model {
-                    if let Err(message) = agent.select_model(model.model()).await {
-                        live.fail_request(message);
-                        continue;
-                    }
-                    live.change(|draft| {
-                        draft.set_model(model);
-                        let mut caps = agent.conversation().capabilities.clone();
-                        caps.delegation = main.available();
-                        draft.emit(LiveChange::RuntimeCapabilities(Some(Arc::new(caps))));
-                    });
-                }
-                if let Some(request) = request {
-                    saves.commit(request);
-                }
+            };
+            if matches!(action, Action::Cancel { .. }) {
+                main.stop(live).await?;
                 live.finish_request();
                 continue;
             }
-            _ => {}
-        }
-        let Some(message) = resolve_input(live, action, &main.env.skills, providers) else {
-            live.finish_request();
-            continue;
-        };
-        let agent = match client {
-            Ok(agent) => agent,
-            Err(reason) => {
+            if matches!(action, Action::ExternalPermission { .. }) {
+                live.record_rejection(Rejection::NotWaiting);
+                live.finish_request();
+                continue;
+            }
+            let save = matches!(action, Action::SetSetting(_));
+            match action {
+                Action::SetModel(model) | Action::SetSetting(Setting::Model(model)) => {
+                    let agent = match client {
+                        Ok(agent) => agent,
+                        Err(reason) => {
+                            live.fail_request(reason.clone());
+                            continue;
+                        }
+                    };
+                    let request = if save {
+                        let Some(request) =
+                            config_saves::request(Setting::Model(model.clone()), live)
+                        else {
+                            live.finish_request();
+                            continue;
+                        };
+                        Some(request)
+                    } else {
+                        None
+                    };
+                    if model.provider() != live.session().settings().model.provider() {
+                        live.fail_request("Open a new Session to change ACP profiles");
+                        continue;
+                    }
+                    if live.session().settings().model != model {
+                        if let Err(message) = agent.select_model(model.model()).await {
+                            live.fail_request(message);
+                            continue;
+                        }
+                        live.change(|draft| {
+                            draft.set_model(model);
+                            let mut caps = agent.conversation().capabilities.clone();
+                            caps.delegation = main.available();
+                            draft.emit(LiveChange::RuntimeCapabilities(Some(Arc::new(caps))));
+                        });
+                    }
+                    if let Some(request) = request {
+                        saves.commit(request);
+                    }
+                    live.finish_request();
+                    continue;
+                }
+                _ => {}
+            }
+            let Some(message) = resolve_input(live, action, &main.env.skills, providers) else {
+                live.finish_request();
+                continue;
+            };
+            if let Err(reason) = client {
                 live.fail_request(reason.clone());
                 continue;
             }
+            Some(message)
+        } else {
+            None
         };
-        let text = begin_turn(live, message)?;
-        live.finish_request();
-        // The request is one batch. Only after finish_request has released it
-        // can the writer confirm the binding and the turn about to leave Miso.
+        let Ok(agent) = client else {
+            continue;
+        };
+        if let Some(children) = main.role.root_subagents_mut() {
+            children.clear_wake();
+        }
+        let text = results::begin(live, message, &main.env.tool_limits)?;
         if let Err(error) = live.last_saved().await {
             live.report_write_failure(&error);
-            live.change(|d| d.interrupt_assistant_turn(InterruptCause::ProviderFailure));
+            live.change(|d| {
+                d.apply_certain_decider(Session::revert_child_results);
+                d.interrupt_assistant_turn(InterruptCause::ProviderFailure);
+            });
             *client = Err("Cannot send an ACP prompt until the Session is saved".into());
             continue;
         }
@@ -198,7 +224,10 @@ async fn drive<P>(
             live.change(|d| d.emit(LiveChange::ExternalPermissions(Arc::default())));
         }
         match result {
-            Ok(End::Finished) => live.change(assistant_turns::finalize)?,
+            Ok(End::Finished) => live.change(|d| {
+                d.apply_certain_decider(Session::accept_child_results);
+                assistant_turns::finalize(d)
+            })?,
             Ok(End::Stopped { shutdown, settled }) => {
                 if !settled
                     && let Ok(agent) = std::mem::replace(
@@ -215,6 +244,7 @@ async fn drive<P>(
             Err(error) => {
                 main.finish(live).await?;
                 live.change(|d| {
+                    d.apply_certain_decider(Session::interrupt_child_results);
                     d.interrupt_assistant_turn(InterruptCause::ProviderFailure);
                     d.emit(LiveChange::Error(Some(AgentError::Other(error.clone()))));
                 });
@@ -317,6 +347,7 @@ pub(super) async fn prompt(
         }
         live.change(|draft| {
             draft.emit(LiveChange::ExternalPermissions(Arc::default()));
+            draft.apply_certain_decider(Session::interrupt_child_results);
             draft.interrupt_assistant_turn(InterruptCause::UserStop);
         });
         live.finish_request();
@@ -338,7 +369,13 @@ pub(super) async fn prompt(
     match result? {
         PromptEnd::Finished => Ok(End::Finished),
         PromptEnd::Cancelled => {
-            live.change(|d| d.interrupt_assistant_turn(InterruptCause::UserStop));
+            live.change(|d| {
+                d.apply_certain_decider(Session::interrupt_child_results);
+                d.interrupt_assistant_turn(InterruptCause::UserStop);
+                if d.session().delegation().is_none() {
+                    d.apply_certain_decider(Session::record_stop);
+                }
+            });
             Ok(End::Stopped {
                 shutdown: false,
                 settled: true,
@@ -447,20 +484,4 @@ fn resolve_input<P>(
     };
     message.piped = piped;
     Some(message)
-}
-
-fn begin_turn(live: &mut LiveSession, message: UserMessage) -> Result<String, AgentError> {
-    let input = match &message.piped {
-        Some(piped) => format!("{}\n\n{}", message.content, piped.as_str()),
-        None => message.content.clone(),
-    };
-    let mut draft = live.draft();
-    draft.emit(LiveChange::Error(None));
-    let id = draft.apply_decider(|s| s.create_pending_user_turn(message))?;
-    draft.apply_decider(|s| s.mark_user_turn_ready(id))?;
-    draft.apply_certain_decider(Session::select_ready_user_turns);
-    draft.accept_submitting_turn_on_first_provider_event()?;
-    live.commit_or_report(draft);
-    live.record_outcome(Outcome::UserTurn);
-    Ok(input)
 }

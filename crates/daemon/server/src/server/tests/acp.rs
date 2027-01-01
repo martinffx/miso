@@ -250,9 +250,7 @@ done
     f.settle().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn acp_main_uses_real_mcp_calls_for_session_scoped_delegation() {
-    use crate::test_support::until_session;
+async fn delegating_main() -> Fixture {
     let f = Fixture::new(instant("local answer")).await;
     let config: miso_core::config::Config = toml::from_str(
         r#"
@@ -298,6 +296,8 @@ def start(agent):
     return dict(action="start", agent=agent, prompt="Inspect", description="Check")
 for line in sys.stdin:
     frame = json.loads(line)
+    if "method" not in frame:
+        continue
     op = frame["method"]
     if op == "initialize":
         result = dict(protocolVersion=1,agentCapabilities={})
@@ -314,10 +314,35 @@ for line in sys.stdin:
             send(dict(id=2,method="tools/list"))
         result = dict(sessionId="conversation")
     elif op == "session/prompt":
+        frame_id = frame["id"]
+        text = frame["params"]["prompt"][0]["text"]
         if not servers:
             Path("child-started").touch()
-            continue
-        if not Path("receipt").exists():
+            if not Path("delivery").exists() or Path("stop").exists():
+                continue
+            import time
+            while not Path("release-child").exists():
+                time.sleep(.01)
+            print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId="conversation",update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text",text="external report"))))))
+        elif text in ("busy", "idle", "stop", "close", "cancel"):
+            Path("delivery").touch()
+            Path(text).touch()
+            for i, name in enumerate(["external", "local"], 3):
+                call(i, start(name))
+            if text in ("busy", "stop"):
+                import time
+                while not Path("release-main").exists():
+                    time.sleep(.01)
+                if text == "stop":
+                    continue
+        elif Path("delivery").exists():
+            with Path("deliveries").open("a") as out:
+                print(json.dumps(text),file=out)
+            if Path("close").exists() or Path("cancel").exists():
+                params = dict(sessionId="conversation", toolCall=dict(toolCallId="waiting",title="Review"),options=[dict(optionId="yes",kind="allow_once", name="Run")])
+                print(json.dumps(dict(jsonrpc="2.0",id=83,method="session/request_permission",params=params)))
+                continue
+        elif not Path("receipt").exists():
             call(3, dict(action="start"), True)
             call(4, start("restricted"), True)
             assert not Path("child-started").exists()
@@ -332,11 +357,169 @@ for line in sys.stdin:
             Path("foreign-refused").touch()
         result = dict(stopReason="end_turn")
     elif op == "session/cancel":
+        if Path("delivery").exists():
+            print(json.dumps(dict(jsonrpc="2.0",id=frame_id,result=dict(stopReason="cancelled"))))
         continue
     else:
         raise Exception(op)
     print(json.dumps(dict(jsonrpc="2.0", id=frame["id"], result=result)))
 "#).unwrap();
+    f
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_close_or_cancel_during_result_delivery_keeps_the_later_result_pending() {
+    use crate::test_support::until_session;
+    use miso_core::types::{ResultDeliveryState, Turn};
+    for mode in ["close", "cancel"] {
+        let f = delegating_main().await;
+        let (mut client, id) = f.open(OpenStart::New).await;
+        let main = f.probe(id).await;
+        client.submit(id, mode).await;
+        until_session(&main, |s| {
+            s.has_submitting_child_results() && !s.live().external_permissions().is_empty()
+        })
+        .await;
+        std::fs::write(f.launch().join("release-child"), "").unwrap();
+        let busy = until_session(&main, |s| s.has_pending_child_results()).await;
+        if mode == "cancel" {
+            let reply = client
+                .request(
+                    id,
+                    Action::Cancel {
+                        turn_id: busy.current_turn_id(),
+                    },
+                )
+                .await;
+            assert!(matches!(reply, Reply::Accepted { .. }));
+            until_session(&main, |s| s.last_turn_interrupted()).await;
+        }
+        drop(main);
+        client.leave().await;
+        eventually("the parked Main closes", || f.roots().is_empty()).await;
+        let (resumed, _) = f.open(OpenStart::Resume { id }).await;
+        let main = f.probe(id).await;
+        let root = until_session(&main, |s| s.last_turn_interrupted()).await;
+        let deliveries: Vec<_> = root
+            .turns()
+            .iter()
+            .filter_map(|t| match &**t {
+                Turn::DelegatedResult(result) => Some(result.attribution().delivery),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            deliveries,
+            [
+                ResultDeliveryState::Interrupted,
+                ResultDeliveryState::Pending
+            ]
+        );
+        let text = std::fs::read_to_string(f.launch().join("deliveries")).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.contains("local answer"));
+        assert!(!text.contains("external report"));
+        drop(main);
+        resumed.leave().await;
+        f.settle().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_results_wait_for_busy_main_and_wake_an_idle_one_once() {
+    use crate::test_support::until_session;
+    use miso_core::types::{ResultDeliveryState, Turn};
+    for mode in ["busy", "idle", "stop"] {
+        let f = delegating_main().await;
+        let (mut client, id) = f.open(OpenStart::New).await;
+        let main = f.probe(id).await;
+        client.submit(id, mode).await;
+        let deliveries = f.launch().join("deliveries");
+        let root = until_session(&main, |s| {
+            s.live().children().len() == 2
+                && if mode == "idle" {
+                    s.turns().len() == 4 && !s.has_active_assistant_turn()
+                } else {
+                    s.has_pending_child_results() && s.has_active_assistant_turn()
+                }
+        })
+        .await;
+        if mode == "stop" {
+            std::fs::write(f.launch().join("release-main"), "").unwrap();
+            let busy = root.turns()[1].id();
+            let reply = client.request(id, Action::Cancel { turn_id: busy }).await;
+            assert!(matches!(reply, Reply::Accepted { .. }), "{reply:?}");
+            until_session(&main, |s| {
+                s.last_turn_interrupted() && !s.has_work_to_stop()
+            })
+            .await;
+            assert!(!deliveries.exists());
+            client.submit(id, "continue explicitly").await;
+        } else {
+            assert!(!root.has_submitting_child_results());
+            std::fs::write(f.launch().join("release-child"), "").unwrap();
+            if mode == "busy" {
+                until_session(&main, |s| s.turns().len() == 4).await;
+                assert!(!deliveries.exists());
+                std::fs::write(f.launch().join("release-main"), "").unwrap();
+            }
+        }
+        let root = until_session(&main, |s| {
+            !s.has_pending_child_results()
+                && !s.has_submitting_child_results()
+                && !s.has_work_to_stop()
+        })
+        .await;
+        let text = std::fs::read_to_string(deliveries).unwrap();
+        let results: Vec<_> = root
+            .turns()
+            .iter()
+            .filter_map(|t| match &**t {
+                Turn::DelegatedResult(result) => Some(result.attribution()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results.len(), 2);
+        assert_eq!(text.lines().count(), if mode == "idle" { 2 } else { 1 });
+        for result in results {
+            assert_eq!(result.delivery, ResultDeliveryState::Accepted);
+            assert_eq!(
+                text.matches(&result.child_session_id.to_string()).count(),
+                1
+            );
+        }
+        assert_eq!(text.matches("local answer").count(), 1);
+        assert!(text.contains("assignment 0"));
+        if mode == "stop" {
+            assert!(text.contains("continue explicitly"));
+            let stale = client
+                .request(
+                    id,
+                    Action::Cancel {
+                        turn_id: root.turns()[1].id(),
+                    },
+                )
+                .await;
+            assert!(matches!(
+                stale,
+                Reply::Rejected {
+                    reason: miso_core::types::event::Rejection::TurnMoved
+                }
+            ));
+        } else {
+            assert_eq!(text.matches("external report").count(), 1);
+            assert!(text.find("local answer") < text.find("external report"));
+        }
+        drop(main);
+        client.leave().await;
+        f.settle().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn acp_main_uses_real_mcp_calls_for_session_scoped_delegation() {
+    use crate::test_support::until_session;
+    let f = delegating_main().await;
     let (mut client, id) = f.open(OpenStart::New).await;
     let main = f.probe(id).await;
     client.submit(id, "delegate").await;
