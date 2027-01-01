@@ -13,3 +13,9 @@ Decisions made while the plan was carried out without the user. They override `p
 - **Answer:** Split `output_with_timeout` so that the probe shares its wait. Its signature and behaviour are unchanged. The probe also says whether the binary is a release.
 - **Why:** A second copy of the wait loop would drift. Callers must not count a rebuilt source build as a newer release.
 - **Source:** `feat/autoupdate-clients`, batch 1
+
+## T3: what ends a reconnect, and documents amended early
+
+- **Answer:** A `miso -p` that could not write its prompt at all still fails at once, since the prompt provably never arrived. Each later drop gets its own 60 seconds. The `miso -p` design, `docs/usage.md` and ADR-0015 are amended with the code instead of in T17.
+- **Why:** The prompt must never be sent twice, and the documents would otherwise be wrong between pull requests.
+- **Source:** `feat/autoupdate-clients`, batch 1

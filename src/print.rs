@@ -15,8 +15,8 @@ use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 
 use miso_client::{
-    AttachParams, Client, ClientCall, DetachedDaemon, Follow, OpenParams, Replicas, RequestParams,
-    Seated, ServerResult, Target,
+    AttachParams, Client, ClientCall, DetachedDaemon, Follow, OpenParams, Patience, Replicas,
+    RequestParams, Seated, ServerResult, Target,
 };
 use miso_core::command::registry::{RecognizedSlash, recognize};
 use miso_core::input_limits::{MAX_PIPED_TEXT_BYTES, input_fits};
@@ -24,7 +24,7 @@ use miso_core::project::ClientEnv;
 use miso_core::protocol::{Action, SubmissionError};
 use miso_core::types::{PipedText, PipedTextError};
 use miso_daemon::{DaemonInputs, FAST_WAIT, Hosted, SAVE_WAIT};
-use miso_print::{Ended, Inbox, Output};
+use miso_print::{Ended, Inbox, Output, Reach};
 use tokio::signal::unix::{SignalKind, signal};
 
 use crate::cli::PrintOptions;
@@ -189,9 +189,21 @@ fn answer(
         env: ClientEnv::capture().utf8_vars(),
     };
     // Only looked for, never launched.
-    let target = Target::current(inputs.version.clone(), Arc::new(DetachedDaemon(exe)));
+    let target = Arc::new(Target::current(
+        inputs.version.clone(),
+        Arc::new(DetachedDaemon(exe)),
+    ));
+    // Only a Daemon can go away and come back, and then it may be started.
+    let mut reach = None;
     let mut seated = match Client::open_session_if_running(&target, &open)? {
-        Some(seated) => seated,
+        Some(seated) => {
+            reach = Some(Reach {
+                target: target.clone(),
+                open: open.clone(),
+                patience: Patience::default(),
+            });
+            seated
+        }
         None => {
             let (stream, hosted) = Hosted::start(inputs)?;
             if events.send(Event::Hosting(hosted)).is_err() {
@@ -217,6 +229,7 @@ fn answer(
         seated,
         &options.prompt,
         piped,
+        reach,
         inbox,
         output,
     ))

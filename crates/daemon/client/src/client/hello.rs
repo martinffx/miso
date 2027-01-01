@@ -229,7 +229,9 @@ impl Client {
                     thread::sleep(super::RETRY_INTERVAL);
                 }
                 Greeting::Closed => {
-                    return Err(ConnectError::Hello("the connection closed".into()));
+                    return Err(ConnectError::Lost(
+                        "the daemon closed the connection before it answered".into(),
+                    ));
                 }
             }
         }
@@ -254,7 +256,7 @@ impl Client {
             let inbound = match self.inbox.recv_timeout(left) {
                 Ok(inbound) => inbound,
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err(ConnectError::Hello("no answer".into()));
+                    return Err(ConnectError::Lost("the daemon did not answer".into()));
                 }
                 Err(RecvTimeoutError::Disconnected) => return Ok(Greeting::Closed),
             };

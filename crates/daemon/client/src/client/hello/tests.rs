@@ -220,7 +220,7 @@ fn a_daemon_that_only_ever_closes_is_given_up_on_at_the_patience() {
         .err()
         .expect("never answered");
 
-    assert!(matches!(error, ConnectError::Hello(_)), "{error}");
+    assert!(matches!(error, ConnectError::Lost(_)), "{error}");
 }
 
 /// Each launch starts a Daemon that is gone, socket and all, when it closes its first

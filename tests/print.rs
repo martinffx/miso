@@ -506,3 +506,70 @@ fn a_closed_stderr_changes_neither_the_answer_nor_the_exit_code() {
         assert_eq!(output.stdout, answer);
     }
 }
+
+/// Stops the Daemon a run started when this one was gone, which no guard of the test holds.
+struct Launched<'a>(&'a Home);
+
+impl Drop for Launched<'_> {
+    fn drop(&mut self) {
+        if std::os::unix::net::UnixStream::connect(self.0.socket()).is_ok() {
+            // Caught: this may run while a failed test unwinds.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.0.client().call("shutdown", json!({}))
+            }));
+        }
+    }
+}
+
+/// Queues the start of an answer that the scripted `claude` never finishes.
+fn claude_starts(home: &Home, turn: usize, text: &str) {
+    claude_says(home, turn, text);
+    let reply = home.scratch().join(format!("reply-{turn}"));
+    let whole = std::fs::read_to_string(&reply).expect("the reply");
+    let started: String = whole
+        .lines()
+        .take(3)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(reply, started).expect("queue a part");
+}
+
+#[test]
+fn a_run_whose_daemon_is_killed_mid_answer_finishes_with_the_answer() {
+    let home = Home::new();
+    claude_starts(&home, 1, "cut off");
+    claude_says(&home, 2, "forty-two");
+    // The login shell of a restarted Daemon must not find a real `claude`: failing, it leaves the
+    // work until the Session is opened, with the run's own environment.
+    let with_fake = |args: &[&str]| {
+        let mut command = on_claude(&home, args);
+        command.env("SHELL", "/usr/bin/false");
+        command
+    };
+    let daemon = home.spawn(with_fake(&[]));
+    let mut client = home.client();
+    let print = Print::spawn(&home, &mut with_fake(&["-p", "hi"]));
+    let _launched = Launched(&home);
+    let opened = eventually("join the run", || {
+        match client.open(&home, json!("Continue")) {
+            Err(error) if error["data"].get("NotFound").is_some() => None,
+            result => Some(result.expect("join the run")),
+        }
+    });
+    let id = harness::session_id(&opened["Opened"]["session_id"]);
+    eventually("the answer has begun", || {
+        client
+            .attach(id)
+            .to_string()
+            .contains("cut off")
+            .then_some(())
+    });
+    client.wait_until_stored(id);
+
+    drop(daemon);
+    let output = print.output();
+
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    assert_eq!(output.stdout, "forty-two");
+    assert_eq!(resumable(&output.stderr), id.to_string());
+}

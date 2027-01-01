@@ -110,6 +110,10 @@ pub enum ConnectError {
         waited: Duration,
         log: PathBuf,
     },
+    /// The Daemon closed the connection or did not answer, as one that stops does: not a refusal,
+    /// so asking again may work.
+    #[error("{0}")]
+    Lost(String),
     #[error("hello failed: {0}")]
     Hello(String),
     #[error("could not open the session: {0}")]
@@ -338,11 +342,13 @@ impl Client {
         cwd: Option<PathBuf>,
     ) -> Result<Vec<SessionEntry>, ConnectError> {
         let (mut client, _) = Self::connect_greeted(target)?;
-        // `ask` reports a Daemon that was lost or did not answer as an `Open` failure.
+        // `ask` also fails for a Daemon that was lost or did not answer.
         let answer = client
             .ask(ClientCall::Sessions(SessionsParams { cwd }))
             .map_err(|error| match error {
-                ConnectError::Open(reason) => ConnectError::Sessions(reason),
+                ConnectError::Open(reason) | ConnectError::Lost(reason) => {
+                    ConnectError::Sessions(reason)
+                }
                 other => other,
             })?;
         match answer {
@@ -389,11 +395,15 @@ impl Client {
     }
 
     /// Like `call`, but keeps a refusal as the inner error. An unreadable reply fails at once
-    /// with `Open`.
+    /// with `Open`, and a Daemon that is gone or silent with `Lost`.
     fn ask(&mut self, call: ClientCall) -> Result<Result<ServerResult, RpcError>, ConnectError> {
         let id = Uuid::new_v4();
         self.send(&ClientMessage { id, call })
-            .map_err(|error| ConnectError::Open(error.to_string()))?;
+            .map_err(|error| match error.kind() {
+                // Nothing was written: the call itself cannot be sent.
+                io::ErrorKind::InvalidInput => ConnectError::Open(error.to_string()),
+                _ => ConnectError::Lost(error.to_string()),
+            })?;
         let deadline = Instant::now() + CALL_PATIENCE;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -410,10 +420,10 @@ impl Client {
                     return Err(ConnectError::Open(fault.to_string()));
                 }
                 Ok(Inbound::Disconnected(_)) | Err(RecvTimeoutError::Disconnected) => {
-                    return Err(ConnectError::Open("lost the daemon".into()));
+                    return Err(ConnectError::Lost("lost the daemon".into()));
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    return Err(ConnectError::Open("the daemon did not answer".into()));
+                    return Err(ConnectError::Lost("the daemon did not answer".into()));
                 }
                 Ok(_) => {}
             }
@@ -495,5 +505,6 @@ fn read_line(reader: &mut impl BufRead) -> io::Result<Option<String>> {
 }
 
 pub(crate) mod hello;
+pub(crate) mod reopen;
 #[cfg(test)]
 mod tests;

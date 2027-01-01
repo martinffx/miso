@@ -3,16 +3,18 @@
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::ops::RangeInclusive;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use miso_client::{
     AttachParams, ChildSnapshot, Client, ClientCall, ClientMessage, HelloResult, Incoming,
-    OpenParams, OpenStart, Opened, RpcError, ServerMessage, ServerResult, Snapshot, Update,
-    feed_commit, test_build_id,
+    Launcher, OpenParams, OpenStart, Opened, Patience, RpcError, ServerMessage, ServerResult,
+    Snapshot, Target, Update, feed_commit, test_build_id,
 };
 use miso_core::project::SessionOrigin;
 use miso_core::protocol::{Action, AgentError, Decision, Outcome, Reply, RequestId};
@@ -27,7 +29,7 @@ use miso_core::types::{
 };
 use serde_json::Value;
 
-use crate::{Ended, Inbox, Interrupter, Output, run};
+use crate::{Ended, Inbox, Interrupter, Output, Reach, run};
 
 const WAIT: Duration = Duration::from_secs(10);
 
@@ -89,6 +91,46 @@ pub(super) struct Launch {
     pub(super) stdout_error: Option<io::ErrorKind>,
     /// Ctrl-C was pressed before the run began.
     pub(super) interrupted_before: bool,
+    /// The run can reach the Daemon again, and gives it this long; without it the Server is in
+    /// the run's own process.
+    pub(super) comes_back: Option<Duration>,
+}
+
+/// Where a Daemon that comes back listens.
+struct Socket {
+    path: PathBuf,
+    listener: UnixListener,
+}
+
+impl Socket {
+    fn new() -> Self {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        // Under /tmp, not $TMPDIR: a Unix socket path is limited to about 100 bytes.
+        let name = format!(
+            "/tmp/mp-{}-{}.sock",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::SeqCst)
+        );
+        let path = PathBuf::from(name);
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        Self { path, listener }
+    }
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// The socket stands for a Daemon that is already listening.
+struct NoLaunch;
+
+impl Launcher for NoLaunch {
+    fn launch(&self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 pub(super) struct Daemon {
@@ -98,6 +140,7 @@ pub(super) struct Daemon {
     stream: UnixStream,
     /// The Client gets no updates, until it has a fresh Snapshot.
     lagged: bool,
+    socket: Option<Socket>,
 }
 
 /// Runs the prompt "go" on `session`, up to the point where the Client has its Snapshot.
@@ -113,6 +156,27 @@ pub(super) fn launch(
     if launch.interrupted_before {
         interrupter.interrupt();
     }
+    let socket = launch.comes_back.map(|_| Socket::new());
+    let reach = socket
+        .as_ref()
+        .zip(launch.comes_back)
+        .map(|(socket, within)| Reach {
+            target: Arc::new(Target {
+                socket: socket.path.clone(),
+                launcher: Arc::new(NoLaunch),
+                patience: WAIT,
+                version: test_build_id(),
+            }),
+            open: OpenParams {
+                start: OpenStart::New,
+                cwd: PathBuf::from("/project"),
+                env: Default::default(),
+            },
+            patience: Patience {
+                within,
+                pause: Duration::from_millis(5),
+            },
+        });
     thread::spawn(move || {
         let open = OpenParams {
             start: OpenStart::New,
@@ -129,6 +193,7 @@ pub(super) fn launch(
             seated,
             "go",
             launch.piped,
+            reach,
             &inbox,
             Output {
                 stdout: &mut stdout,
@@ -148,6 +213,7 @@ pub(super) fn launch(
         lines: BufReader::new(stream.try_clone().unwrap()),
         stream,
         lagged: false,
+        socket,
     };
     daemon.seat(children);
     let running = Running {
@@ -158,24 +224,80 @@ pub(super) fn launch(
 }
 
 impl Daemon {
-    fn seat(&mut self, children: Vec<ChildSnapshot>) {
+    /// The connection drops, and what the Daemon does from here never reaches the Client.
+    pub(super) fn drop_connection(&mut self) {
+        self.stream.shutdown(std::net::Shutdown::Both).unwrap();
+        self.lagged = true;
+    }
+
+    /// Takes the Client's next connection and answers its `hello`.
+    pub(super) fn accept_again(&mut self) {
+        let listener = &self.socket.as_ref().expect("a socket").listener;
+        listener.set_nonblocking(true).unwrap();
+        let started = std::time::Instant::now();
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(started.elapsed() < WAIT, "the Client did not connect again");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("accept: {error}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(WAIT)).unwrap();
+        self.lines = BufReader::new(stream.try_clone().unwrap());
+        self.stream = stream;
+        self.lagged = false;
+        self.greet();
+    }
+
+    /// The Client connects again, resumes the Session and gets it as it is now.
+    pub(super) fn come_back(&mut self) {
+        self.accept_again();
+        let open = self.next_open();
+        let start = OpenStart::Resume {
+            id: self.session.id(),
+        };
+        assert_eq!(open.1.start, start);
+        self.opened(open.0);
+        self.serve_attach(Vec::new());
+    }
+
+    fn greet(&mut self) {
         let hello = self.next_call().expect("the Client says hello");
         assert!(matches!(hello.call, ClientCall::Hello(_)));
         self.answer(
             hello.id,
             ServerResult::Hello(HelloResult::ours(test_build_id())),
         );
+    }
+
+    pub(super) fn next_open(&mut self) -> (RequestId, OpenParams) {
         let open = self.next_call().expect("the Client opens a Session");
-        assert!(matches!(open.call, ClientCall::Open(_)));
+        let ClientCall::Open(params) = open.call else {
+            panic!("not an open: {:?}", open.call);
+        };
+        (open.id, params)
+    }
+
+    fn opened(&mut self, id: RequestId) {
         let project = PathBuf::from("/project");
         self.answer(
-            open.id,
+            id,
             ServerResult::Opened(Opened {
                 session_id: self.session.id(),
                 origin: SessionOrigin::new(project.clone(), project).unwrap(),
                 catalogs: Box::default(),
             }),
         );
+    }
+
+    fn seat(&mut self, children: Vec<ChildSnapshot>) {
+        self.greet();
+        let (id, _) = self.next_open();
+        self.opened(id);
         self.serve_attach(children);
     }
 

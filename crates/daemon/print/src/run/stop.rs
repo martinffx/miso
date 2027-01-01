@@ -56,7 +56,7 @@ impl<E: Write> Run<E> {
         self.cancel()
     }
 
-    fn cancel(&mut self) -> Result<(), String> {
+    pub(super) fn cancel(&mut self) -> Result<(), String> {
         let prompt_queued = !self.follow.running_ours();
         let id = RequestId::new_v4();
         let turn_id = self.follow.cancelling(id);
@@ -74,7 +74,8 @@ impl<E: Write> Run<E> {
             prompt_queued,
             answer: CancelAnswer::Awaited,
         });
-        self.send(id, action)
+        let sent = self.send(id, action);
+        self.unless_reachable(sent)
             .map_err(|error| format!("could not send the cancel: {error}"))
     }
 

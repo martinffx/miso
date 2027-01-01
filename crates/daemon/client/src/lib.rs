@@ -9,6 +9,7 @@ mod protocol;
 mod test_support;
 
 pub use client::hello::{Standing, Target};
+pub use client::reopen::{Patience, Reopening, reopen};
 pub use client::{
     Client, ConnectError, DetachedDaemon, Inbound, Launcher, Receiving, SOCKET_FILE, Seated,
     Sending, shutdown_daemon,

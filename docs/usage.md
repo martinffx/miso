@@ -403,7 +403,8 @@ Miso does not continue:
 To stop work for good, cancel it before you stop Miso.
 
 Nothing runs until something starts the daemon again: an open terminal does when it
-reconnects, otherwise the next `miso` you start. `miso -p` does not start it. A
+reconnects, otherwise the next `miso` you start. A [`miso -p` run](#one-prompt-from-the-shell)
+that was using the daemon also starts it; a new `miso -p` does not. A
 shell command that was running when Miso crashed may still be running when the work
 continues.
 
@@ -471,6 +472,13 @@ one line on stderr, such as `rate limited · retrying in 12s`.
 | `0` | Miso printed an answer. It may be cut short by the model's token limit. |
 | `1` | Invalid arguments or input, a busy Session, no answer, cancellation by another Client or another failure. |
 | `130` | You pressed Ctrl-C. A second Ctrl-C exits immediately. |
+
+If the daemon stops during a run, as on `/restart`, `miso -p` reconnects for up
+to 60 seconds, starting the daemon if needed, and carries on in the same Session.
+It never sends the prompt again. If the reopened Session does not show the
+prompt, or the daemon does not come back or no longer supports this `miso`, the
+run exits 1 and says the prompt may still run. Ctrl-C ends the wait. With no
+daemon running, `miso -p` runs on its own and has nothing to reconnect to.
 
 ### Running unattended
 
