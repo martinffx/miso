@@ -2,13 +2,12 @@
 //! `Update`s and back, the live state as the Live Changes that rebuild it, and a Snapshot built
 //! from a Session. Pure, so the Server and anything that stands in for it share them.
 
-use super::message::{ChildSnapshot, ListedSubagent, Snapshot, Update};
+use super::message::{ListedSubagent, Snapshot, Update};
 use miso_core::session_log::Seq;
 use miso_core::session_log::SessionUpdate;
 use miso_core::types::event::LiveDelta;
 use miso_core::types::{LiveChange, LiveState, Session, TurnOutput};
 use std::sync::Arc;
-use uuid::Uuid;
 
 impl From<SessionUpdate> for Update {
     fn from(update: SessionUpdate) -> Self {
@@ -59,20 +58,22 @@ impl Snapshot {
             subagents,
         }
     }
-}
 
-impl ChildSnapshot {
-    /// A child `session` as of `seq`, with the Live Changes of `live`. Config is the root's
-    /// alone, so none is carried.
-    pub fn of(session_id: Uuid, seq: Seq, session: Session, live: &LiveState) -> Self {
-        Self {
-            session_id,
-            seq,
-            session,
-            live: live_changes(live, false),
-            provider_pause: live.provider_pause(),
-            context_breakdown: live.context_breakdown().cloned(),
+    /// The Session with the live state sent beside it.
+    pub fn into_session(self) -> Session {
+        let mut session = self
+            .live
+            .iter()
+            .fold(self.session, |session, change| session.apply_live(change))
+            .apply_live(&LiveChange::ProviderPause(self.provider_pause))
+            .apply_live(&LiveChange::ContextBreakdown(self.context_breakdown));
+        if let Some(mcp) = self.mcp {
+            session = session.apply_live(&LiveChange::Mcp(mcp));
         }
+        if let Some(summary) = self.project_servers {
+            session = session.apply_live(&LiveChange::ProjectServers(Some(summary)));
+        }
+        session
     }
 }
 
@@ -215,15 +216,14 @@ mod tests {
         ))
         .unwrap();
         assert!(old.get("context_breakdown").is_none());
-        let unreported = ChildSnapshot::of(running.id(), 3, running.clone(), running.live());
-        let old_child = serde_json::to_value(&unreported).unwrap();
+        let old_child = serde_json::to_value(Snapshot::of(3, running.clone(), Vec::new())).unwrap();
         assert!(old_child.get("context_breakdown").is_none());
         let mut early = Replicas::new(serde_json::from_value(old).unwrap());
         let update = |after_seq, used| Update::Live {
             after_seq,
             change: report(used),
         };
-        load_subagents(&mut early, [unreported]);
+        load_subagents(&mut early, [(3, running.clone())]);
         early.apply(root.id(), update(7, 42)).unwrap();
         early.apply(running.id(), update(3, 23)).unwrap();
         let root = early.root();
@@ -246,8 +246,8 @@ mod tests {
             ListedSubagent::of(&settled).expect("a Subagent"),
         ];
         let loaded = vec![
-            ChildSnapshot::of(running.id(), 3, running.clone(), running.live()),
-            ChildSnapshot::of(settled.id(), 5, replayed, settled.live()),
+            Snapshot::of(3, running.clone(), Vec::new()),
+            Snapshot::of(5, replayed.apply_live(&report(17)), Vec::new()),
         ];
         let wire = serde_json::to_value(Snapshot::of(7, root.clone(), listed)).unwrap();
         assert_eq!(wire["live"], serde_json::json!([]));
@@ -256,7 +256,12 @@ mod tests {
             assert_eq!(child["live"], serde_json::json!([]));
         }
         let mut late = Replicas::new(serde_json::from_value(wire).unwrap());
-        load_subagents(&mut late, loaded);
+        load_subagents(
+            &mut late,
+            loaded
+                .into_iter()
+                .map(|child| (child.seq, child.into_session())),
+        );
         assert_eq!(
             late.root().live().context_breakdown(),
             root.live().context_breakdown()
@@ -333,34 +338,24 @@ mod tests {
     #[test]
     fn a_snapshot_carries_the_wait_in_a_field_of_its_own() {
         let (pause, session) = paused();
-        let child = ChildSnapshot::of(Uuid::new_v4(), 2, Session::default(), session.live());
 
         let snapshot = Snapshot::of(5, session, Vec::new());
 
         assert!(
-            snapshot.live.is_empty() && child.live.is_empty(),
+            snapshot.live.is_empty(),
             "a peer that reads `live` meets no new variant"
         );
         let wire = serde_json::to_string(&snapshot).unwrap();
         let received: Snapshot = serde_json::from_str(&wire).unwrap();
         assert_eq!(received.provider_pause, Some(pause));
-        let child: ChildSnapshot =
-            serde_json::from_str(&serde_json::to_string(&child).unwrap()).unwrap();
-        assert_eq!(child.provider_pause, Some(pause));
     }
 
     #[test]
     fn a_snapshot_with_no_wait_leaves_the_field_out_and_one_without_it_decodes() {
-        let child = ChildSnapshot::of(Uuid::new_v4(), 2, Session::default(), &Default::default());
-
         let wire = serde_json::to_value(Snapshot::of(5, Session::default(), Vec::new())).unwrap();
 
         assert!(wire.get("provider_pause").is_none());
-        let child = serde_json::to_value(&child).unwrap();
-        assert!(child.get("provider_pause").is_none());
         let decoded: Snapshot = serde_json::from_value(wire).unwrap();
-        assert_eq!(decoded.provider_pause, None);
-        let decoded: ChildSnapshot = serde_json::from_value(child).unwrap();
         assert_eq!(decoded.provider_pause, None);
     }
 

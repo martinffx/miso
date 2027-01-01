@@ -511,6 +511,15 @@ fn daemon_on_pair(session_id: Uuid) -> (UnixStream, thread::JoinHandle<Vec<Clien
             &ServerMessage::ok(attach.id, ServerResult::Snapshot(Box::new(snapshot))),
         );
         asked.push(attach.call);
+        let turns = next();
+        let ClientCall::Turns(params) = &turns.call else {
+            panic!("the root's turns are asked for, got {:?}", turns.call);
+        };
+        say(
+            &mut stream,
+            &crate::turns_reply(turns.id, params, 0, &Session::default()),
+        );
+        asked.push(turns.call);
         // Stay connected until the Client leaves.
         let _ = lines.read_line(&mut String::new());
         asked
@@ -547,6 +556,7 @@ fn a_session_opens_and_attaches_over_one_end_of_a_stream_pair() {
                     plan_reviews: false,
                     session_id: attached,
                 }),
+                ClientCall::Turns(_),
             ] if *attached == session_id
         ),
         "{asked:?}"

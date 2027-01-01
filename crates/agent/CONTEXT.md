@@ -134,6 +134,10 @@ _Avoid_: Submitting User Turn, model-requested tool work.
 A prepared User Turn that does not by itself call for a Provider Call: one holding a User Shell Call, or an Approved Plan's turn that did not reach the model, because the user stopped the build or its first call failed. A build a restart cut off is not one: it is sent again, as any message the model had not answered. The next Provider call takes one holding a User Shell Call with any Ready User Turns, in Session order, and during an Assistant Turn that one ends the turn at a tool boundary like Steering. A User Shell Call that ran to its end starts that Provider call. One the user cancelled, or a restart interrupted, starts none and goes with the next one. A User Shell Call's turn becomes a Ready User Turn, without its command running again, when a restart cut off the answer to it, when it ran to its end and ended a turn at a tool boundary, but a restart came before any call took it, or when it is all a Subagent's first Assignment has to start on. A recorded Approved Plan goes only with a call that also takes a Ready User Turn, so only the user's next message sends it, and it ends no Assistant Turn.
 _Avoid_: Ready User Turn, silent turn.
 
+**Oversized Turn**:
+A turn too large to be sent to a Client in any one message. The Client holds a marker in its place, which has the turn's status when that fits and none of its content, and tells the user it is too large to show.
+_Avoid_: Truncated turn, placeholder, stub.
+
 **Ready User Turn**:
 A durably prepared User Turn eligible for inclusion in the next Provider call.
 _Avoid_: Pending User Turn, Submitting User Turn.

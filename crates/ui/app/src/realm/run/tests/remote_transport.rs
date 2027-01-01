@@ -3,8 +3,8 @@
 use super::*;
 use miso_client::Inbound;
 use miso_client::{
-    ChildSnapshot, ClientCall, ListedSubagent, OpenParams, OpenStart, SandboxBackend,
-    SandboxStatus, ServerMessage, ServerResult, Snapshot, Update,
+    ClientCall, ListedSubagent, OpenParams, OpenStart, SandboxBackend, SandboxStatus,
+    ServerMessage, ServerResult, Snapshot, Update,
 };
 use miso_core::git_snapshot::GitSnapshot;
 use miso_core::project::SessionOrigin;
@@ -526,7 +526,8 @@ fn finished_subagent(root: &Session) -> Session {
 fn subagent_calls(wire: &FakeConnection) -> usize {
     wire.sent()
         .iter()
-        .filter(|message| matches!(message.call, ClientCall::Subagent(_)))
+        // The root here is never attached again, so every `turns` call is for a Subagent.
+        .filter(|message| matches!(message.call, ClientCall::Turns(_)))
         .count()
 }
 
@@ -551,12 +552,7 @@ fn viewing_a_finished_subagent_asks_once_shows_loading_then_its_transcript() {
     let root = Session::default();
     let child = finished_subagent(&root);
     let wire = FakeConnection::default();
-    wire.holding_subagent(ChildSnapshot::of(
-        child.id(),
-        1,
-        child.clone(),
-        child.live(),
-    ));
+    wire.holding_subagent(1, child.clone());
     let listed = ListedSubagent::of(&child).expect("a Subagent");
     let (mut runtime, wire) = runtime_listing(root, vec![listed], wire);
     runtime.draw();
@@ -606,12 +602,7 @@ fn choosing_a_finished_subagent_in_the_context_tab_asks_for_it() {
     let root = Session::default();
     let child = finished_subagent(&root);
     let wire = FakeConnection::default();
-    wire.holding_subagent(ChildSnapshot::of(
-        child.id(),
-        1,
-        child.clone(),
-        child.live(),
-    ));
+    wire.holding_subagent(1, child.clone());
     // The answer stays on its way, so the tab keeps saying so.
     wire.withholding_subagents();
     let listed = ListedSubagent::of(&child).expect("a Subagent");

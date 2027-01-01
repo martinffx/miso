@@ -1,4 +1,4 @@
-//! A Client asking for one Subagent with `subagent`: what it gets when the Subagent ended before,
+//! A Client loading one Subagent with `turns`: what it gets when the Subagent ended before,
 //! during or after the request, when it is on a later Assignment, and when the request repeats.
 
 use super::*;
@@ -196,9 +196,9 @@ async fn a_subagent_that_ended_before_its_request_answers_from_its_log_with_no_f
     child.close().await.unwrap();
     children.retire(&finished);
 
-    let snapshot = follow.subagent(child_id).await.unwrap();
+    let snapshot = load(&mut follow, child_id).await.unwrap();
 
-    assert_eq!(snapshot.session_id, child_id);
+    assert_eq!(snapshot.session.id(), child_id);
     assert!(
         snapshot.session.delegation().unwrap().is_settled(),
         "its log holds the outcome"
@@ -236,9 +236,9 @@ async fn a_subagent_whose_feed_closed_before_its_request_still_answers_its_last_
     settle(&mut child, completed("first"));
     child.flush().await.unwrap();
     child.close().await.unwrap();
-    let snapshot = follow.subagent(child_id).await.unwrap();
+    let snapshot = load(&mut follow, child_id).await.unwrap();
 
-    assert_eq!(snapshot.session_id, child_id);
+    assert_eq!(snapshot.session.id(), child_id);
     assert!(
         snapshot.session.delegation().unwrap().is_settled(),
         "the answer is the last Session the feed began"
@@ -261,8 +261,8 @@ async fn a_subagent_that_ends_after_its_request_sends_its_updates_then_the_roots
     announce_started(&mut root, &child);
     read_past(&mut follow, |message| is_child_started(message, child_id)).await;
 
-    let snapshot = follow.subagent(child_id).await.unwrap();
-    assert_eq!(snapshot.session_id, child_id);
+    let snapshot = load(&mut follow, child_id).await.unwrap();
+    assert_eq!(snapshot.session.id(), child_id);
     assert!(!snapshot.session.delegation().unwrap().is_settled());
 
     settle(&mut child, completed("first"));
@@ -326,8 +326,8 @@ async fn a_request_during_an_automatic_join_follows_the_subagent_once() {
     assert!(started.iter().any(|m| is_child_started(m, child_id)));
 
     // The Client asks for the same Subagent before the join's step is polled.
-    let snapshot = follow.subagent(child_id).await.unwrap();
-    assert_eq!(snapshot.session_id, child_id);
+    let snapshot = load(&mut follow, child_id).await.unwrap();
+    assert_eq!(snapshot.session.id(), child_id);
 
     assert_followed_once(root, &mut follow, &store, child, snapshot.seq).await;
 }
@@ -359,7 +359,7 @@ async fn a_request_answered_from_the_log_drops_the_subagents_queued_messages() {
     let finished = child.session().clone();
     child.close().await.unwrap();
     children.retire(&finished);
-    follow.subagent(child_id).await.unwrap();
+    load(&mut follow, child_id).await.unwrap();
 
     announce_ended(&mut root, child_id, completed("first"));
     let seen = read_past(&mut follow, |message| is_child_ended(message, child_id)).await;
@@ -397,8 +397,8 @@ async fn a_request_while_the_roots_end_is_held_releases_it_once_the_subagent_end
 
     // The feed closes, then the Client asks for the Subagent.
     child.close().await.unwrap();
-    let snapshot = follow.subagent(child_id).await.unwrap();
-    assert_eq!(snapshot.session_id, child_id);
+    let snapshot = load(&mut follow, child_id).await.unwrap();
+    assert_eq!(snapshot.session.id(), child_id);
 
     let seen = read_past(&mut follow, |message| is_child_ended(message, child_id)).await;
     assert!(
@@ -435,7 +435,7 @@ async fn a_request_on_the_next_assignment_passes_the_old_end_and_follows_the_new
     });
     child.flush().await.unwrap();
     children.insert(child_id, child.feed_handle());
-    let snapshot = follow.subagent(child_id).await.unwrap();
+    let snapshot = load(&mut follow, child_id).await.unwrap();
     assert_eq!(
         snapshot.session.delegation().unwrap().assignment_number(),
         1,
@@ -477,8 +477,8 @@ async fn a_child_started_after_its_request_does_not_follow_it_again() {
     let child_id = child.session().id();
     children.insert(child_id, child.feed_handle());
     // The Client asks for a Subagent the root has not announced yet.
-    let snapshot = follow.subagent(child_id).await.unwrap();
-    assert_eq!(snapshot.session_id, child_id);
+    let snapshot = load(&mut follow, child_id).await.unwrap();
+    assert_eq!(snapshot.session.id(), child_id);
 
     // Then the root announces it.
     announce_started(&mut root, &child);
@@ -497,10 +497,10 @@ async fn a_duplicate_request_is_answered_and_the_updates_continue_once() {
     let child_id = child.session().id();
     children.insert(child_id, child.feed_handle());
 
-    let first = follow.subagent(child_id).await.unwrap();
-    let second = follow.subagent(child_id).await.unwrap();
-    assert_eq!(first.session_id, child_id);
-    assert_eq!(second.session_id, child_id);
+    let first = load(&mut follow, child_id).await.unwrap();
+    let second = load(&mut follow, child_id).await.unwrap();
+    assert_eq!(first.session.id(), child_id);
+    assert_eq!(second.session.id(), child_id);
 
     assert_followed_once(root, &mut follow, &store, child, second.seq).await;
 }
@@ -527,7 +527,7 @@ async fn a_running_subagents_answer_has_its_own_live_state_not_the_roots_copy() 
         draft.emit(LiveChange::ContextBreakdown(Some(details.clone())));
     });
 
-    let snapshot = follow.subagent(child_id).await.unwrap();
+    let snapshot = load(&mut follow, child_id).await.unwrap();
 
     assert_eq!(snapshot.context_breakdown, Some(details));
     assert!(

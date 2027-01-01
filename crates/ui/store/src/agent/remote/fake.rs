@@ -3,9 +3,12 @@
 use super::{DaemonConnection, Unwritten};
 use miso_client::Inbound;
 use miso_client::{
-    ChildSnapshot, ClientCall, ClientMessage, OpenParams, RpcError, ServerError, ServerMessage,
-    ServerResult, Snapshot,
+    ClientCall, ClientMessage, OpenParams, RpcError, ServerError, ServerMessage, ServerResult,
+    Snapshot, Update, turns_reply, without_turns,
 };
+use miso_core::session_log::Seq;
+use miso_core::types::Session;
+use miso_core::types::event::LiveDelta;
 use std::collections::VecDeque;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -19,10 +22,15 @@ struct Wire {
     /// What the next reconnects answer, and the opens they were asked for.
     reconnecting: VecDeque<Result<(Snapshot, Option<semver::Version>), String>>,
     reopened: Vec<OpenParams>,
-    /// Each Subagent this fake Daemon holds, by id: a `subagent` call for one is answered at
+    /// The root of the latest `attach` answer, whose turns the store asks for.
+    root: Option<(Seq, Session)>,
+    /// The tool progress that followed that answer. As the Daemon does, the fake sends it again
+    /// after each `turns` reply for the root.
+    progress: Vec<ServerMessage>,
+    /// Each Subagent this fake Daemon holds, by id: a `turns` call for one is answered at
     /// once, so a store that asks for the Subagents an attach listed never waits.
-    subagents: std::collections::HashMap<Uuid, ChildSnapshot>,
-    /// Whether `subagent` calls are left unanswered.
+    subagents: std::collections::HashMap<Uuid, (Seq, Session)>,
+    /// Whether `turns` calls for Subagents are left unanswered.
     withholding: bool,
     /// What the next wakes answer, and the opens they were asked for.
     waking: VecDeque<Result<Snapshot, String>>,
@@ -44,9 +52,47 @@ impl FakeConnection {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Makes `inbound` arrive at the next drain.
-    pub fn arrive(&self, inbound: Inbound) {
-        self.wire().arriving.push_back(inbound);
+    /// Makes `inbound` arrive at the next drain. A Snapshot that answers `attach` may be given
+    /// with its turns: it arrives without them, and they are what `turns` then answers.
+    pub fn arrive(&self, mut inbound: Inbound) {
+        let mut wire = self.wire();
+        if let Inbound::Message(ServerMessage::Result {
+            result: ServerResult::Snapshot(snapshot),
+            ..
+        }) = &mut inbound
+        {
+            wire.root = Some((snapshot.seq, (**snapshot).clone().into_session()));
+            **snapshot = without_turns((**snapshot).clone());
+            wire.progress.clear();
+        }
+        if let Inbound::Message(
+            message @ ServerMessage::SessionUpdate {
+                session_id,
+                update:
+                    Update::Delta {
+                        delta: LiveDelta::ToolProgress { .. },
+                        ..
+                    },
+            },
+        ) = &inbound
+            && wire
+                .root
+                .as_ref()
+                .is_some_and(|(_, root)| root.id() == *session_id)
+        {
+            wire.progress.push(message.clone());
+        }
+        // What the root says after its `attach` answer is in the `turns` replies that follow.
+        if let Inbound::Message(ServerMessage::SessionUpdate {
+            session_id,
+            update: Update::Live { change, .. },
+        }) = &inbound
+            && let Some((_, root)) = &mut wire.root
+            && root.id() == *session_id
+        {
+            *root = root.apply_live(change);
+        }
+        wire.arriving.push_back(inbound);
     }
 
     /// Everything the store sent, oldest first.
@@ -82,12 +128,13 @@ impl FakeConnection {
         self.wire().stopped = true;
     }
 
-    /// Has this fake Daemon answer a `subagent` call for `child` with its Session.
-    pub fn holding_subagent(&self, child: ChildSnapshot) {
-        self.wire().subagents.insert(child.session_id, child);
+    /// Has this fake Daemon answer `turns` calls for `child`, as of line `seq`.
+    pub fn holding_subagent(&self, seq: Seq, child: Session) {
+        self.wire().subagents.insert(child.id(), (seq, child));
     }
 
-    /// Leaves every later `subagent` call unanswered, as while its answer is on the way.
+    /// Leaves every later `turns` call for a Subagent unanswered, as while its answer is on the
+    /// way.
     pub fn withholding_subagents(&self) {
         self.wire().withholding = true;
     }
@@ -155,22 +202,29 @@ impl DaemonConnection for FakeConnection {
             None => {}
         }
         wire.sent.push(message.clone());
-        // A `subagent` call is answered at once, from what this fake Daemon holds.
-        if let ClientCall::Subagent(params) = &message.call
-            && !wire.withholding
-        {
-            let answer = match wire.subagents.get(&params.subagent_id).cloned() {
-                Some(child) => {
-                    ServerMessage::ok(message.id, ServerResult::Subagent(Box::new(child)))
-                }
-                None => ServerMessage::error(
-                    Some(message.id),
-                    RpcError::Server(ServerError::NotFound {
-                        message: "no such Subagent".into(),
-                    }),
-                ),
+        // A `turns` call is answered at once, from what this fake Daemon holds.
+        if let ClientCall::Turns(params) = &message.call {
+            let root = wire
+                .root
+                .as_ref()
+                .filter(|(_, root)| root.id() == params.session_id);
+            let answer = match root {
+                Some((seq, root)) => Some(turns_reply(message.id, params, *seq, root)),
+                None if wire.withholding => None,
+                None => Some(match wire.subagents.get(&params.session_id) {
+                    Some((seq, child)) => turns_reply(message.id, params, *seq, child),
+                    None => ServerMessage::error(
+                        Some(message.id),
+                        RpcError::Server(ServerError::NotFound {
+                            message: "no such Subagent".into(),
+                        }),
+                    ),
+                }),
             };
-            wire.arriving.push_back(Inbound::Message(answer));
+            let progress = root.is_some().then(|| wire.progress.clone());
+            wire.arriving.extend(answer.map(Inbound::Message));
+            wire.arriving
+                .extend(progress.into_iter().flatten().map(Inbound::Message));
         }
         Ok(())
     }

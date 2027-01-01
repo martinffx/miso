@@ -15,7 +15,7 @@
 //! ends. Its approvals are asked on it. Without child threads, nothing of it is shown, and its
 //! approvals are asked on the root's thread, though the decision still goes to the Subagent.
 //!
-//! An attach only lists the Subagents; their Sessions are asked for after it (`loads`). `load`
+//! An attach only lists the Subagents; their turns are asked for after it (`loads`). `load`
 //! is answered once the editor was sent them all.
 //!
 //! A lag, a closed feed and an update that does not fold are recovered by asking the Daemon for a
@@ -58,8 +58,8 @@ use super::error::internal;
 use super::requests::Requests;
 use super::sent::Sent;
 use miso_client::{
-    Answer, ClientCall, ClientMessage, Follow, Inbound, REASON_GRACE, Replicas, RequestParams,
-    ServerMessage, ServerResult, Update, running,
+    Answer, Assembly, ClientCall, ClientMessage, Follow, Inbound, REASON_GRACE, Replicas,
+    RequestParams, ServerMessage, ServerResult, Update, running,
 };
 use miso_core::definitions::AgentCatalog;
 use miso_core::protocol::{Action, RequestId};
@@ -323,6 +323,8 @@ pub(super) struct Owner {
     /// How to connect to the Daemon again.
     reach: Reach,
     recovery: Recovery,
+    /// The root that is being put together, while `recovery` is `Assembling`.
+    assembly: Option<Assembly>,
     /// The finished Subagents still to load, one at a time.
     finished: loads::Finished,
     /// The call that opened the thread, while it waits for the Subagents it replays.
@@ -383,6 +385,7 @@ impl Owner {
             outbox,
             reach,
             recovery: Recovery::Following,
+            assembly: None,
             finished: loads::Finished::default(),
             answering: None,
             inputs,
@@ -469,7 +472,8 @@ impl Owner {
                 self.sync_requests();
                 self.read_providers();
             }
-            let input = if self.follow.prompts().awaiting_reason() {
+            let whole = !matches!(self.recovery, Recovery::Assembling(_));
+            let input = if whole && self.follow.prompts().awaiting_reason() {
                 let at =
                     *deadline.get_or_insert_with(|| tokio::time::Instant::now() + REASON_GRACE);
                 let Ok(input) = tokio::time::timeout_at(at, self.inputs.recv()).await else {
@@ -509,14 +513,16 @@ impl Owner {
         match inbound {
             // While a Snapshot is awaited, what arrives is older than it.
             Inbound::Message(ServerMessage::SessionUpdate { session_id, update }) => {
-                if self.recovery == Recovery::Following {
-                    self.session_update(session_id, update)?;
+                match self.recovery {
+                    Recovery::Following => self.session_update(session_id, update)?,
+                    Recovery::Assembling(_) => self.assembling(session_id, update)?,
+                    Recovery::Opening(_) | Recovery::Attaching(..) | Recovery::Stopped => {}
                 }
             }
             Inbound::Message(ServerMessage::Result {
                 id,
-                result: ServerResult::Subagent(child),
-            }) => self.subagent_answered(id, *child)?,
+                result: ServerResult::Turns(reply),
+            }) => self.turns_answered(id, *reply)?,
             Inbound::Message(ServerMessage::Result { id, result }) if self.recovering(id) => {
                 self.recovered(result)?;
             }
@@ -534,7 +540,7 @@ impl Owner {
                 id: Some(id),
                 error,
             }) => {
-                if !self.subagent_refused(id, &error.to_string()) {
+                if !self.turns_refused(id, &error)? {
                     self.recovery_refused(id, &error.to_string())?;
                     self.refused(id, error.to_string());
                 }
@@ -547,7 +553,7 @@ impl Owner {
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");
                 if let Some(id) = fault.id
-                    && !self.subagent_refused(id, &fault.to_string())
+                    && !self.turns_refused(id, &fault.error)?
                 {
                     self.recovery_refused(id, &fault.to_string())?;
                     self.refused(id, fault.to_string());
@@ -557,6 +563,10 @@ impl Owner {
                 tracing::warn!(?error, "lost the daemon");
                 self.reconnect().await?;
             }
+        }
+        // Nothing is judged by a root that is not whole.
+        if matches!(self.recovery, Recovery::Assembling(_)) {
+            return Ok(());
         }
         // A refused Cancel waits for the lines that moved its turn, which may come after the refusal.
         let again = RequestId::new_v4();

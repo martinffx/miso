@@ -1,7 +1,7 @@
 //! What the Server does with a message over the line limit, through a Server with a small one.
 
 use super::*;
-use miso_client::{AttachParams, Snapshot};
+use miso_client::{AttachParams, ReplyTurn, TurnRange};
 
 async fn attach(client: &mut Client, session_id: Uuid) -> Response {
     client
@@ -19,7 +19,7 @@ fn over_the_limit(response: &Response) -> bool {
     )
 }
 
-/// A prompt whose committed line, and every Snapshot holding it, is over `LIMIT`.
+/// A prompt whose committed line, and its turn, is over `LIMIT`.
 /// Four bytes a character, to stay under the cap on a prompt's characters.
 fn long_prompt() -> String {
     "\u{1F980}".repeat(miso_core::input_limits::MAX_USER_INPUT_CHARS)
@@ -45,16 +45,16 @@ async fn an_answer_over_the_limit_is_an_error_naming_the_request() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_snapshot_over_the_limit_leaves_nothing_followed() {
     let f = Fixture::new(instant("answer")).await;
-    let (mut driver, id) = f.open(OpenStart::New).await;
-    let reply = driver.submit(id, &long_prompt()).await;
-    assert_eq!(outcome(&reply), Some(&Outcome::UserTurn), "{reply:?}");
+    // A Snapshot holds no turns, but names each Subagent: with this many it is over the limit.
+    let (id, _) = large_sessions::stored_root_with_results(&f, 400, 1).await;
+    let (mut driver, _) = f.open(OpenStart::Resume { id }).await;
     let probe = f.probe(id).await;
-    until_session(&probe, |session| answered(session, "answer")).await;
+    let before = until_session(&probe, |_| true).await.turns().len();
     let (mut follower, _) = f.open_limited(OpenStart::Resume { id }).await;
 
     let attached = attach(&mut follower, id).await;
     driver.submit(id, "more").await;
-    until_session(&probe, |session| session.turns().len() == 4).await;
+    until_session(&probe, |session| session.turns().len() == before + 2).await;
 
     assert!(over_the_limit(&attached), "{attached:?}");
     follower.assert_silent(Duration::from_millis(200)).await;
@@ -85,15 +85,18 @@ async fn an_update_over_the_limit_is_lagged_for_the_root_and_the_client_can_atta
 
     assert_eq!(lagged, id);
     follower.assert_silent(Duration::from_millis(200)).await;
-    // The Snapshot now holds the prompt too: an error, once, rather than a loop.
+    // The Snapshot holds no turns, so the prompt does not stop the re-attach, and it comes as a
+    // marker of a turn too large to send.
     let again = attach(&mut follower, id).await;
-    assert!(over_the_limit(&again), "{again:?}");
-    let fresh = follower.open(OpenStart::New).await;
-    let attached = attach(&mut follower, fresh).await;
+    assert!(matches!(again, Ok(ServerResult::Snapshot(_))), "{again:?}");
+    let first = TurnRange::First {
+        n: std::num::NonZeroUsize::MIN,
+    };
+    let reply = follower.turns(id, first).await;
     assert!(
-        matches!(&attached, Ok(ServerResult::Snapshot(snapshot))
-            if matches!(&**snapshot, Snapshot { session, .. } if session.id() == fresh)),
-        "{attached:?}"
+        matches!(reply.turns.as_slice(), [ReplyTurn::TooLarge { .. }]),
+        "{:?}",
+        reply.turns.len()
     );
     follower.leave().await;
     driver.hang_up().await;

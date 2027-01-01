@@ -24,11 +24,11 @@ use tokio::sync::mpsc;
 use super::{Input, Owner, Stop, Stopped};
 use crate::error::internal;
 use crate::threads::off_thread;
+use miso_client::{Assembling, Assembly, Client as Daemon, Inbound, Receiving};
 use miso_client::{
-    AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, ServerMessage, ServerResult,
-    Snapshot,
+    AttachParams, ClientCall, ClientMessage, OpenParams, OpenStart, RpcError, ServerMessage,
+    ServerResult, Snapshot, TurnsReply, Update,
 };
-use miso_client::{Client as Daemon, Inbound, Receiving};
 use miso_client::{Gap, RootLoop, Target};
 use miso_core::protocol::RequestId;
 
@@ -63,13 +63,16 @@ pub(crate) struct Link {
 }
 
 /// Whether the root's feed is followed. Updates that arrive while a Snapshot is awaited are older
-/// than it, so they are dropped.
+/// than it, so they are dropped; those that arrive while its turns are (`Assembling`) go to the
+/// `Assembly`. Until the root is whole again nothing is judged by it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Recovery {
     Following,
     /// `open` is out under this id; the `attach` follows its answer.
     Opening(RequestId),
     Attaching(RequestId, RootLoop),
+    /// The Snapshot came and the root's turns are on the way (`Owner::assembly`).
+    Assembling(RootLoop),
     /// The Daemon said it is stopping (`miso stop`), and the thread waits for the editor's next
     /// prompt with nothing open on the Daemon. The notice ends every running prompt and change of an
     /// option: a new Daemon would not answer them. No call of this thread is outstanding, and an
@@ -154,6 +157,60 @@ impl Owner {
         matches!(self.recovery, Recovery::Opening(asked) | Recovery::Attaching(asked, _) if asked == id)
     }
 
+    /// An update that arrived while the root's turns are on the way.
+    pub(super) fn assembling(
+        &mut self,
+        session_id: uuid::Uuid,
+        update: Update,
+    ) -> Result<(), Stop> {
+        let Some(assembly) = &mut self.assembly else {
+            return Ok(());
+        };
+        match assembly.apply(session_id, update) {
+            Ok(()) => Ok(()),
+            Err(gap) => self.gap(gap),
+        }
+    }
+
+    /// The Daemon answered `turns` call `id`, about the root that is being put together or about
+    /// a Subagent.
+    pub(super) fn turns_answered(&mut self, id: RequestId, reply: TurnsReply) -> Result<(), Stop> {
+        let Recovery::Assembling(root_loop) = self.recovery else {
+            return self.subagent_answered(id, reply);
+        };
+        match self.assembly.as_mut().and_then(|a| a.answered(id, reply)) {
+            Some(Assembling::Ask(call)) => {
+                self.send_call(call.id, call.call);
+            }
+            Some(Assembling::Done { snapshot, later }) => {
+                self.assembly = None;
+                self.resnapshot(*snapshot, root_loop)?;
+                for (session_id, update) in later {
+                    self.session_update(session_id, update)?;
+                }
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    /// The Daemon refused call `id`; whether it was a `turns` call, which is then dealt with.
+    pub(super) fn turns_refused(&mut self, id: RequestId, error: &RpcError) -> Result<bool, Stop> {
+        let Recovery::Assembling(_) = self.recovery else {
+            return Ok(self.subagent_refused(id, error));
+        };
+        let Some(assembly) = self.assembly.as_mut().filter(|a| a.asked() == id) else {
+            return Ok(false);
+        };
+        match assembly.refused(error) {
+            Some(call) => {
+                self.send_call(call.id, call.call);
+                Ok(true)
+            }
+            None => Err(Failure::Reopen(error.to_string()).into()),
+        }
+    }
+
     /// The Daemon refused call `id`: if recovery waited on it, the thread cannot recover.
     pub(super) fn recovery_refused(&self, id: RequestId, why: &str) -> Result<(), Stop> {
         if self.recovering(id) {
@@ -170,7 +227,12 @@ impl Owner {
                 Ok(())
             }
             (Recovery::Attaching(_, root_loop), ServerResult::Snapshot(snapshot)) => {
-                self.resnapshot(*snapshot, root_loop)
+                let (assembly, call) = Assembly::new(snapshot);
+                self.assembly = Some(assembly);
+                // A write that fails is followed by the drop, which reconnects.
+                self.recovery = Recovery::Assembling(root_loop);
+                self.send_call(call.id, call.call);
+                Ok(())
             }
             (_, other) => {
                 Err(Failure::Reopen(format!("it answered with {other:?} instead")).into())
@@ -254,6 +316,7 @@ impl Owner {
     fn resnapshot(&mut self, snapshot: Snapshot, root_loop: RootLoop) -> Result<(), Stop> {
         self.follow.resnapshot_of(snapshot, root_loop);
         self.recovery = Recovery::Following;
+        self.assembly = None;
         self.load_listed();
         self.settle_updates()
     }

@@ -431,12 +431,20 @@ impl Conn {
         self.open(home, json!({ "Resume": { "id": id } }))
     }
 
-    /// Attaches to `id` and returns the Snapshot.
+    /// Attaches to `id` and returns the Snapshot, with the turns `turns` then answers, as few as
+    /// these Sessions have.
     pub(crate) fn attach(&mut self, id: Uuid) -> Value {
-        let snapshot = self
+        let mut snapshot = self
             .call("attach", json!({ "session_id": id }))
-            .expect("attach");
-        snapshot["Snapshot"].clone()
+            .expect("attach")["Snapshot"]
+            .take();
+        let range = json!({ "Last": { "n": 100 } });
+        let reply = self
+            .call("turns", json!({ "session_id": id, "range": range }))
+            .expect("turns");
+        let turns = reply["Turns"]["turns"].as_array().expect("turns");
+        snapshot["session"]["turns"] = turns.iter().map(|turn| turn["Whole"].clone()).collect();
+        snapshot
     }
 
     /// Waits until the Session is on disk. Its log is written in the background, so a daemon

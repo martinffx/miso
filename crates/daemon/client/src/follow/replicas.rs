@@ -2,22 +2,22 @@
 //! No IO: what a failure means is the owner's.
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use uuid::Uuid;
 
+use super::assemble::{Paged, Pages};
 use super::waiting::Waiting;
-use crate::protocol::{ChildSnapshot, ListedState, Snapshot, Unfollowable, Update};
+use crate::protocol::{
+    ClientMessage, ListedState, RpcError, Snapshot, TurnsReply, Unfollowable, Update,
+};
 use miso_core::identity::Same;
 use miso_core::protocol::RequestId;
-use miso_core::provider::types::ProviderPause;
 use miso_core::replica::{NeedsAttach, Replica};
 use miso_core::session_log::Seq;
 use miso_core::session_log::SessionUpdate;
 use miso_core::tool::ToolResult;
 use miso_core::types::{
-    ContextBreakdown, DelegationMetadata, Item, LiveChange, RunOutcome, Session, ToolItemStatus,
-    Turn,
+    DelegationMetadata, Item, LiveChange, RunOutcome, Session, ToolItemStatus, Turn,
 };
 
 /// What a Subagent is doing: running, or ended with how it did when that is known.
@@ -56,9 +56,9 @@ enum Held {
     /// not asked for, and anything still on its way is older than a later answer. `stale` is the
     /// copy from before the Client attached again, shown until an answer replaces it.
     Listed { stale: Option<Box<Loaded>> },
-    /// `subagent` is out under `ask`. Updates that arrive before the answer are older than it.
+    /// Its turns are on the way (`assemble`).
     Loading {
-        ask: RequestId,
+        pages: Pages,
         stale: Option<Box<Loaded>>,
     },
     /// Its updates are folded. One the root has just announced is still filling: the Daemon
@@ -80,6 +80,16 @@ impl Held {
             Self::Loaded(loaded) => Some(loaded),
         }
     }
+}
+
+/// What a reply about a Subagent's turns led to.
+pub enum Answered {
+    /// It is not a call this waits on.
+    Not,
+    /// More is to be sent for.
+    Ask(ClientMessage),
+    /// The Session of this Subagent is whole, or did not turn out to be its.
+    Loaded(Uuid),
 }
 
 /// A Subagent as the Client shows it.
@@ -122,7 +132,11 @@ impl Replicas {
             sandbox: _,
             provider_pause,
         } = snapshot;
-        let session = with_live(session, &live, provider_pause, context_breakdown);
+        let session = live
+            .iter()
+            .fold(session, |session, change| session.apply_live(change))
+            .apply_live(&LiveChange::ProviderPause(provider_pause))
+            .apply_live(&LiveChange::ContextBreakdown(context_breakdown));
         let mut seen = HashSet::new();
         let mut unfinished = HashSet::new();
         let mut children = Vec::new();
@@ -151,22 +165,22 @@ impl Replicas {
         }
     }
 
-    /// Asks for each running Subagent that is not already on its way, and returns the request id
-    /// and Subagent of each `subagent` call to send. Call it only after attaching: one announced
-    /// later is joined by the Daemon unasked.
-    pub fn ask_running(&mut self) -> Vec<(RequestId, Uuid)> {
+    /// Asks for each running Subagent that is not already on its way, and returns each Subagent
+    /// with the `turns` call to send. Call it only after attaching: one announced later is joined
+    /// by the Daemon unasked.
+    pub fn ask_running(&mut self) -> Vec<(Uuid, ClientMessage)> {
         let unfinished = &self.unfinished;
         self.children
             .iter_mut()
             .filter(|child| unfinished.contains(&child.id))
             .filter(|child| matches!(child.held, Held::Listed { .. }))
-            .filter_map(|child| child.ask().map(|ask| (ask, child.id)))
+            .filter_map(|child| child.ask().map(|call| (child.id, call)))
             .collect()
     }
 
-    /// Asks for Subagent `id`, which has finished: the request id of the `subagent` call to send,
-    /// or `None` when it runs or is already on its way.
-    pub fn ask_finished(&mut self, id: Uuid) -> Option<RequestId> {
+    /// Asks for Subagent `id`, which has finished: the `turns` call to send, or `None` when it runs
+    /// or is already on its way.
+    pub fn ask_finished(&mut self, id: Uuid) -> Option<ClientMessage> {
         if self.unfinished.contains(&id) {
             return None;
         }
@@ -191,34 +205,53 @@ impl Replicas {
             .map(|child| (child.id, child.assignment))
     }
 
-    /// Whether a `subagent` call waits for its answer.
+    /// Whether a Subagent's turns are on the way.
     pub fn is_loading(&self) -> bool {
         self.children
             .iter()
             .any(|child| matches!(child.held, Held::Loading { .. }))
     }
 
-    /// The Daemon answered the `subagent` call `ask`. Whether it was one this waits on.
-    pub fn answered(&mut self, ask: RequestId, snapshot: ChildSnapshot) -> bool {
+    /// The Daemon answered the `turns` call `ask`.
+    pub fn answered(&mut self, ask: RequestId, reply: TurnsReply) -> Answered {
         let Some(id) = self.asked(ask) else {
-            return false;
+            return Answered::Not;
         };
-        if snapshot.session_id == id {
-            self.load(snapshot);
+        let paged = self.pages(id).map(|pages| pages.answered(reply));
+        match paged {
+            Some(Paged::Ask(call)) => return Answered::Ask(call),
+            Some(Paged::Whole(snapshot)) => self.load(id, *snapshot),
+            None => {}
         }
         // An answer that is not that Subagent's Session leaves it listed.
-        if self.asked(ask).is_some() {
+        if self.pages(id).is_some() {
             self.unload(id);
         }
-        true
+        Answered::Loaded(id)
     }
 
-    /// The Daemon would not load what `ask` asked for, which stays listed: its id, or `None` when
-    /// `ask` is not one this waits on.
-    pub fn refused(&mut self, ask: RequestId) -> Option<Uuid> {
+    /// The Daemon refused call `ask`: its Subagent and, when its turns only moved, the call that
+    /// starts it again. Without one it stays listed, with nothing held. `None` when `ask` is not
+    /// one this waits on.
+    pub fn refused(
+        &mut self,
+        ask: RequestId,
+        error: &RpcError,
+    ) -> Option<(Uuid, Option<ClientMessage>)> {
         let id = self.asked(ask)?;
-        self.unload(id);
-        Some(id)
+        let again = self.pages(id).and_then(|pages| pages.refused(error));
+        if again.is_none() {
+            self.unload(id);
+        }
+        Some((id, again))
+    }
+
+    /// The assembly of Subagent `id`, while its turns are on the way.
+    fn pages(&mut self, id: Uuid) -> Option<&mut Pages> {
+        match &mut self.child_mut(id)?.held {
+            Held::Loading { pages, .. } => Some(pages),
+            Held::Listed { .. } | Held::Loaded(_) => None,
+        }
     }
 
     /// Drops the Session of each loaded Subagent that has finished, which stays listed, and
@@ -252,7 +285,9 @@ impl Replicas {
     fn asked(&self, ask: RequestId) -> Option<Uuid> {
         self.children
             .iter()
-            .find(|child| matches!(child.held, Held::Loading { ask: out, .. } if out == ask))
+            .find(
+                |child| matches!(&child.held, Held::Loading { pages, .. } if pages.asked() == ask),
+            )
             .map(|child| child.id)
     }
 
@@ -260,26 +295,23 @@ impl Replicas {
         self.children.iter_mut().find(|child| child.id == id)
     }
 
-    /// Follows `child`, the Session of a listed Subagent as the Daemon answered it: the assignment
-    /// it is on, and how its own log has it. One whose Session the Client already holds is
-    /// replaced by this one, which is newer.
-    fn load(&mut self, child: ChildSnapshot) {
-        let ChildSnapshot {
-            session_id,
-            seq,
-            session,
-            live,
-            provider_pause,
-            context_breakdown,
-        } = child;
-        let session = with_live(session, &live, provider_pause, context_breakdown);
+    /// Follows the whole Session of listed Subagent `id`, as its last reply had it: the
+    /// assignment it is on, and how its own log has it. One whose Session the Client already holds
+    /// is replaced by this one, which is newer.
+    fn load(&mut self, id: Uuid, snapshot: Snapshot) {
+        let seq = snapshot.seq;
+        let session = snapshot.into_session();
         let Some(delegation) = session.delegation().cloned() else {
-            tracing::warn!(%session_id, "a loaded Subagent is not a delegated Session");
+            tracing::warn!(%id, "a loaded Subagent is not a delegated Session");
             return;
         };
+        if session.id() != id {
+            tracing::warn!(%id, "the daemon sent another Session");
+            return;
+        }
         let outcome = delegation.outcome().cloned();
-        let running = self.unfinished.contains(&session_id);
-        if let Some(child) = self.child_mut(session_id) {
+        let running = self.unfinished.contains(&id);
+        if let Some(child) = self.child_mut(id) {
             // A log can be behind the root, which has told how an ended one did.
             if running || outcome.is_some() {
                 child.outcome = outcome;
@@ -417,7 +449,16 @@ impl Replicas {
     }
 
     fn apply_to_child(&mut self, id: Uuid, update: Update) -> Result<bool, Gap> {
-        let Some(Held::Loaded(child)) = self.child_mut(id).map(|child| &mut child.held) else {
+        let held = self.child_mut(id).map(|child| &mut child.held);
+        if let Some(Held::Loading { pages, .. }) = held {
+            match SessionUpdate::try_from(update) {
+                Ok(update) => pages.apply(&update)?,
+                Err(Unfollowable::Closed) => {}
+                Err(Unfollowable::Lagged) => return Err(Gap::Lagged),
+            }
+            return Ok(false);
+        }
+        let Some(Held::Loaded(child)) = held else {
             return Ok(false);
         };
         // A feed that closes is told by the root's `ChildEnded`.
@@ -534,8 +575,8 @@ impl Replicas {
 }
 
 impl Child {
-    /// Marks the Subagent asked for, and returns the request id; `None` if it is already.
-    fn ask(&mut self) -> Option<RequestId> {
+    /// Marks the Subagent asked for, and returns the call; `None` if it is already.
+    fn ask(&mut self) -> Option<ClientMessage> {
         let stale = match std::mem::replace(&mut self.held, Held::Listed { stale: None }) {
             Held::Listed { stale } => stale,
             Held::Loaded(copy) => Some(copy),
@@ -544,23 +585,10 @@ impl Child {
                 return None;
             }
         };
-        let ask = RequestId::new_v4();
-        self.held = Held::Loading { ask, stale };
-        Some(ask)
+        let (pages, call) = Pages::of(self.id);
+        self.held = Held::Loading { pages, stale };
+        Some(call)
     }
-}
-
-/// A Snapshot's `session` with the live state sent beside it.
-fn with_live(
-    session: Session,
-    live: &[LiveChange],
-    pause: Option<ProviderPause>,
-    context_breakdown: Option<Arc<ContextBreakdown>>,
-) -> Session {
-    live.iter()
-        .fold(session, |session, change| session.apply_live(change))
-        .apply_live(&LiveChange::ProviderPause(pause))
-        .apply_live(&LiveChange::ContextBreakdown(context_breakdown))
 }
 
 /// The Subagent Assignments whose Delegated Results the root holds.

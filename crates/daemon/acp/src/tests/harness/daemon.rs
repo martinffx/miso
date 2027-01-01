@@ -1,7 +1,7 @@
 //! The scripted Daemon. Each Client that connects is greeted and asked what it wants: `sessions`
 //! is answered with what the test listed, an `open` with the Session the test stored or queued
-//! (an unknown stored one is refused), and an `attach` with its Snapshot, then each `subagent` call
-//! with that Subagent's Session. A Client that attached is then the test's, as a `Conn`.
+//! (an unknown stored one is refused), and an `attach` with its Snapshot, then each `turns` call
+//! with the turns of the Session it names, as many to a reply as a Daemon gives. A Client that attached is then the test's, as a `Conn`.
 
 use miso_client::test_build_id;
 use std::collections::VecDeque;
@@ -19,15 +19,17 @@ use super::WAIT;
 use miso_client::Launcher;
 use miso_client::Target;
 use miso_client::{
-    AttachParams, Catalogs, ChildSnapshot, ClientCall, ClientMessage, HelloResult, Incoming,
-    ListedSubagent, OpenParams, OpenStart, Opened, RpcError, ServerError, ServerMessage,
-    ServerResult, SessionEntry, Snapshot, Update,
+    AttachParams, Catalogs, ClientCall, ClientMessage, HelloResult, Incoming, ListedSubagent,
+    OpenParams, OpenStart, Opened, RpcError, ServerError, ServerMessage, ServerResult,
+    SessionEntry, Snapshot, TurnRange, TurnsParams, Update, turns_reply, without_turns,
 };
 use miso_core::config::ProviderId;
 use miso_core::credentials::CredentialStatus;
 use miso_core::project::SessionOrigin;
 use miso_core::protocol::{Action, Outcome, ProviderStatus, Reply, RequestId};
-use miso_core::types::{LiveChange, Session, TurnId};
+use miso_core::provider::types::ProviderPause;
+use miso_core::session_log::Seq;
+use miso_core::types::{ContextBreakdown, LiveChange, Session, TurnId};
 
 /// Starts nothing, as a Daemon that cannot come up.
 pub(crate) struct Silent;
@@ -47,11 +49,47 @@ impl Launcher for Listening {
     }
 }
 
+/// A Subagent's Session as the Daemon answers with it, its last line and its live state.
+#[derive(Clone)]
+pub(crate) struct HeldChild {
+    pub(crate) session_id: Uuid,
+    pub(crate) seq: Seq,
+    pub(crate) session: Session,
+    pub(crate) live: Vec<LiveChange>,
+    pub(crate) provider_pause: Option<ProviderPause>,
+    pub(crate) context_breakdown: Option<Arc<ContextBreakdown>>,
+}
+
+impl HeldChild {
+    fn into_session(self) -> Session {
+        Snapshot {
+            seq: self.seq,
+            session: self.session,
+            live: self.live,
+            context_breakdown: self.context_breakdown,
+            subagents: Vec::new(),
+            mcp: None,
+            project_servers: None,
+            sandbox: None,
+            provider_pause: self.provider_pause,
+        }
+        .into_session()
+    }
+}
+
+/// Whether the Client has more turns to ask for after `reply`.
+fn more_before(reply: &ServerMessage) -> bool {
+    matches!(
+        reply,
+        ServerMessage::Result { result: ServerResult::Turns(turns), .. } if turns.more_before
+    )
+}
+
 /// A Session the Daemon stores, with the Subagents its Snapshot lists.
 #[derive(Clone)]
 pub(crate) struct Stored {
     pub(crate) session: Session,
-    pub(crate) children: Vec<ChildSnapshot>,
+    pub(crate) children: Vec<HeldChild>,
 }
 
 /// What the Daemon holds, which the test sets and the connections read.
@@ -68,7 +106,7 @@ struct State {
     asked: Mutex<Vec<ClientCall>>,
     /// The live state every Snapshot carries, which a Session's own serde skips.
     live: Mutex<Vec<LiveChange>>,
-    /// Whether the test answers the `subagent` calls itself.
+    /// Whether the test answers the Subagents' `turns` calls itself.
     holding_subagents: AtomicBool,
 }
 
@@ -138,7 +176,7 @@ impl Daemon {
         daemon
     }
 
-    /// This Daemon, which leaves each `subagent` call for the test to answer.
+    /// This Daemon, which leaves each `turns` call for a Subagent for the test to answer.
     pub(crate) fn holding_subagents(self) -> Self {
         self.state.holding_subagents.store(true, Ordering::SeqCst);
         self
@@ -331,10 +369,7 @@ impl Conn {
                         sandbox: None,
                         provider_pause: None,
                     };
-                    conn.send(&ServerMessage::ok(
-                        id,
-                        ServerResult::Snapshot(Box::new(snapshot)),
-                    ));
+                    conn.answer_attach(id, snapshot)?;
                     if !state.holding_subagents.load(Ordering::SeqCst) {
                         conn.serve_subagents(state, std::mem::take(&mut children))?;
                     }
@@ -349,31 +384,72 @@ impl Conn {
         }
     }
 
-    /// Answers the `subagent` call for each of `children`, in whatever order the Client asks. Any
-    /// other call that comes meanwhile is kept for the test to read. `None` if the Client leaves.
-    fn serve_subagents(&mut self, state: &State, mut children: Vec<ChildSnapshot>) -> Option<()> {
-        while !children.is_empty() {
-            let mut line = String::new();
-            if self.lines.read_line(&mut line).unwrap_or(0) == 0 {
-                return None;
+    /// Answers the `attach` call `id` with `snapshot`, and then the `turns` call for the root with
+    /// its turns. Any other call that comes meanwhile is kept for the test to read. `None` if the
+    /// Client leaves.
+    fn answer_attach(&mut self, id: RequestId, snapshot: Snapshot) -> Option<()> {
+        let (seq, root) = (snapshot.seq, snapshot.clone().into_session());
+        self.send(&ServerMessage::ok(
+            id,
+            ServerResult::Snapshot(Box::new(without_turns(snapshot))),
+        ));
+        let mut others = Vec::new();
+        loop {
+            let (id, params, before) = self.take_turns(|of| of == root.id())?;
+            others.extend(before);
+            let reply = turns_reply(id, &params, seq, &root);
+            self.send(&reply);
+            if !more_before(&reply) {
+                break;
+            }
+        }
+        self.unread.extend(others);
+        Some(())
+    }
+
+    /// Reads calls until a `turns` call for a Session `wanted` takes, with the lines that came
+    /// before it.
+    fn take_turns(
+        &mut self,
+        wanted: impl Fn(Uuid) -> bool,
+    ) -> Option<(RequestId, TurnsParams, Vec<String>)> {
+        let mut before = Vec::new();
+        loop {
+            let mut line = self.unread.pop_front().unwrap_or_default();
+            if line.is_empty() {
+                let read = match tokio::runtime::Handle::try_current() {
+                    Ok(_) => tokio::task::block_in_place(|| self.lines.read_line(&mut line)),
+                    Err(_) => self.lines.read_line(&mut line),
+                };
+                if read.unwrap_or(0) == 0 {
+                    return None;
+                }
             }
             let ClientMessage { id, call } =
                 ClientMessage::parse(&line).unwrap_or_else(|fault| panic!("{fault}: {line}"));
-            let ClientCall::Subagent(params) = &call else {
-                self.unread.push_back(line);
-                continue;
-            };
-            held(&state.asked).push(call.clone());
-            assert_eq!(params.session_id, self.session.id());
+            match call {
+                ClientCall::Turns(params) if wanted(params.session_id) => {
+                    return Some((id, params, before));
+                }
+                _ => before.push(line),
+            }
+        }
+    }
+
+    /// Answers the `turns` call for each of `children`, in whatever order the Client asks. `None`
+    /// if the Client leaves.
+    fn serve_subagents(&mut self, state: &State, mut children: Vec<HeldChild>) -> Option<()> {
+        while !children.is_empty() {
+            let (id, params, before) =
+                self.take_turns(|of| children.iter().any(|child| child.session_id == of))?;
+            held(&state.asked).push(ClientCall::Turns(params));
             let index = children
                 .iter()
-                .position(|child| child.session_id == params.subagent_id)
+                .position(|child| child.session_id == params.session_id)
                 .expect("the Client asks for a Subagent it was listed");
             let child = children.remove(index);
-            self.send(&ServerMessage::ok(
-                id,
-                ServerResult::Subagent(Box::new(child)),
-            ));
+            self.answer_subagent(id, child);
+            self.unread.extend(before);
         }
         Some(())
     }
@@ -470,9 +546,9 @@ impl Conn {
     }
 
     /// Reads the next call, which must be an `attach` of the root, and answers it with `snapshot`,
-    /// then each `subagent` call the Client sends for a Subagent the Snapshot listed, with its
+    /// then each `turns` call the Client sends for a Subagent the Snapshot listed, with its
     /// Session from `loaded`. A listed Subagent with no Session in `loaded` is refused `NotFound`.
-    pub(crate) fn serve_attach_loaded(&mut self, snapshot: Snapshot, loaded: Vec<ChildSnapshot>) {
+    pub(crate) fn serve_attach_loaded(&mut self, snapshot: Snapshot, loaded: Vec<HeldChild>) {
         let listed: Vec<Uuid> = snapshot
             .subagents
             .iter()
@@ -508,18 +584,22 @@ impl Conn {
     /// The next call, which must ask for a Subagent, as its Request Id and the Subagent's id.
     pub(crate) fn next_subagent(&mut self) -> (RequestId, Uuid) {
         let ClientMessage { id, call } = self.next_call();
-        let ClientCall::Subagent(params) = call else {
+        let ClientCall::Turns(params) = call else {
             panic!("the Client asks for a Subagent: {call:?}");
         };
-        assert_eq!(params.session_id, self.session.id());
-        (id, params.subagent_id)
+        assert_ne!(params.session_id, self.session.id());
+        (id, params.session_id)
     }
 
-    pub(crate) fn answer_subagent(&mut self, id: RequestId, child: ChildSnapshot) {
-        self.send(&ServerMessage::ok(
-            id,
-            ServerResult::Subagent(Box::new(child)),
-        ));
+    pub(crate) fn answer_subagent(&mut self, id: RequestId, child: HeldChild) {
+        let params = TurnsParams {
+            session_id: child.session_id,
+            range: TurnRange::Last {
+                n: std::num::NonZeroUsize::MAX,
+            },
+        };
+        let seq = child.seq;
+        self.send(&turns_reply(id, &params, seq, &child.into_session()));
     }
 
     /// Reads the next call, which must be an `attach` of the root, and answers it with `snapshot`.
@@ -532,10 +612,8 @@ impl Conn {
                 session_id: self.session.id()
             })
         );
-        self.send(&ServerMessage::ok(
-            id,
-            ServerResult::Snapshot(Box::new(snapshot)),
-        ));
+        self.answer_attach(id, snapshot)
+            .expect("the Client asks for the root's turns");
     }
 
     /// Reads the next call, which must be an `open` that resumes the root, and answers it.

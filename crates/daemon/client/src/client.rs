@@ -16,6 +16,7 @@
 //! starts one without opening a Session. A Daemon is stopped, never launched, by `shutdown_daemon`
 //! and `stop_daemon` (any version) and by `stop_if_too_old` (only one this build cannot talk to).
 
+use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -29,6 +30,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use self::hello::{Standing, Started, StopOutcome, Target};
+use crate::follow::{Assembling, Assembly, Gap};
 use crate::protocol::{
     AttachParams, ClientCall, ClientMessage, Fault, HelloResult, Incoming, MAX_LINE_BYTES,
     OpenParams, Opened, RpcError, ServerError, ServerMessage, ServerResult, SessionEntry,
@@ -181,6 +183,8 @@ impl Drop for Socket {
 pub struct Client {
     writer: Socket,
     inbox: Receiver<Inbound>,
+    /// What arrived while `attach` put the root together, and is still to be read.
+    earlier: Mutex<VecDeque<Inbound>>,
 }
 
 /// Whether a failed connect means no Daemon is listening, as against a real error.
@@ -259,6 +263,7 @@ impl Client {
         Ok(Self {
             writer: Socket { stream, max_line },
             inbox,
+            earlier: Mutex::default(),
         })
     }
 
@@ -272,13 +277,21 @@ impl Client {
     pub fn split(self) -> (Sending, Receiving) {
         (
             Sending(Arc::new(Mutex::new(self.writer))),
-            Receiving(self.inbox),
+            Receiving {
+                earlier: self
+                    .earlier
+                    .into_inner()
+                    .unwrap_or_else(PoisonError::into_inner),
+                inbox: self.inbox,
+            },
         )
     }
 
     /// What has arrived since the last call, without waiting: the Runtime's per-frame drain.
     pub fn drain(&self) -> impl Iterator<Item = Inbound> + '_ {
-        self.inbox.try_iter()
+        let earlier =
+            std::mem::take(&mut *self.earlier.lock().unwrap_or_else(PoisonError::into_inner));
+        earlier.into_iter().chain(self.inbox.try_iter())
     }
 }
 
@@ -480,13 +493,79 @@ impl Client {
         }
     }
 
-    /// Attaches to `params.session_id`. The Snapshot lists its Subagents without their Sessions.
+    /// Attaches to `params.session_id` and asks for its turns until the root is whole. The
+    /// Snapshot lists its Subagents without their Sessions. What arrived meanwhile and is not
+    /// the root's turns is kept for `drain` and `split`.
     pub fn attach(&mut self, params: AttachParams) -> Result<Box<Snapshot>, ConnectError> {
-        match self.call(ClientCall::Attach(params))? {
-            ServerResult::Snapshot(snapshot) => Ok(snapshot),
-            _ => Err(ConnectError::Open(
-                "the daemon answered attach with something else".into(),
-            )),
+        'attach: loop {
+            let ServerResult::Snapshot(attached) = self.call(ClientCall::Attach(params.clone()))?
+            else {
+                return Err(ConnectError::Open(
+                    "the daemon answered attach with something else".into(),
+                ));
+            };
+            let (mut assembly, call) = Assembly::new(attached);
+            let mut outgoing = Some(call);
+            let mut deadline = Instant::now();
+            loop {
+                if let Some(call) = outgoing.take() {
+                    self.send(&call)
+                        .map_err(|error| ConnectError::Open(error.to_string()))?;
+                    deadline = Instant::now() + CALL_PATIENCE;
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                match self.inbox.recv_timeout(left) {
+                    Ok(Inbound::Message(ServerMessage::SessionUpdate { session_id, update })) => {
+                        match assembly.apply(session_id, update) {
+                            Ok(()) => {}
+                            Err(Gap::Closed) => {
+                                return Err(ConnectError::Open(Gap::Closed.to_string()));
+                            }
+                            Err(Gap::Lagged | Gap::Fold(_)) => continue 'attach,
+                        }
+                    }
+                    Ok(Inbound::Message(ServerMessage::Result {
+                        id,
+                        result: ServerResult::Turns(reply),
+                    })) => match assembly.answered(id, *reply) {
+                        Some(Assembling::Ask(call)) => outgoing = Some(call),
+                        Some(Assembling::Done { snapshot, later }) => {
+                            self.earlier
+                                .get_mut()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .extend(later.into_iter().map(|(session_id, update)| {
+                                    Inbound::Message(ServerMessage::SessionUpdate {
+                                        session_id,
+                                        update,
+                                    })
+                                }));
+                            return Ok(snapshot);
+                        }
+                        None => {}
+                    },
+                    Ok(Inbound::Message(ServerMessage::Error {
+                        id: Some(id),
+                        error,
+                    })) if id == assembly.asked() => match assembly.refused(&error) {
+                        Some(call) => outgoing = Some(call),
+                        None => return Err(ConnectError::Open(error.to_string())),
+                    },
+                    Ok(Inbound::Malformed(fault)) if fault.id == Some(assembly.asked()) => {
+                        return Err(ConnectError::Open(fault.to_string()));
+                    }
+                    Ok(Inbound::Disconnected(_)) | Err(RecvTimeoutError::Disconnected) => {
+                        return Err(ConnectError::Open("lost the daemon".into()));
+                    }
+                    Err(RecvTimeoutError::Timeout) => {
+                        return Err(ConnectError::Open("the daemon did not answer".into()));
+                    }
+                    Ok(other) => self
+                        .earlier
+                        .get_mut()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push_back(other),
+                }
+            }
         }
     }
 }
@@ -506,14 +585,17 @@ impl Sending {
 }
 
 /// The receiving half of a split `Client`: one thread blocks on it while others send.
-pub struct Receiving(Receiver<Inbound>);
+pub struct Receiving {
+    earlier: VecDeque<Inbound>,
+    inbox: Receiver<Inbound>,
+}
 
 impl Receiving {
     /// Waits for the next message. Messages that arrived before the connection ended come first, in
     /// order, then `Disconnected` once, then `None` for good. The connection ends when the Daemon
     /// closes it or the last `Sending` clone drops, which wakes a waiting caller.
     pub fn recv(&mut self) -> Option<Inbound> {
-        self.0.recv().ok()
+        self.earlier.pop_front().or_else(|| self.inbox.recv().ok())
     }
 }
 

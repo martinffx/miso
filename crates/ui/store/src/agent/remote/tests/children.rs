@@ -6,9 +6,13 @@ use super::*;
 use crate::Shared;
 use crate::agent::{child, children_in_launch_order, children_slice};
 use crate::test_support::child_with_outcome;
-use miso_client::{ChildSnapshot, ListedSubagent};
+use miso_client::ListedSubagent;
 use miso_core::provider::types::{PauseReason, ProviderPause};
+use miso_core::session_log::Seq;
 use miso_core::types::RunOutcome;
+
+/// A Subagent as the fake Daemon holds it: its last line and its Session.
+type HeldChild = (Seq, Session);
 
 /// A remote store over a fake Daemon, held as the Components hold it.
 struct World {
@@ -22,11 +26,11 @@ impl World {
         Self::over(Session::default(), Vec::new())
     }
 
-    fn over(root: Session, children: Vec<ChildSnapshot>) -> Self {
+    fn over(root: Session, children: Vec<HeldChild>) -> Self {
         let wire = FakeConnection::default();
         let listed = children
             .iter()
-            .map(|child| ListedSubagent::of(&child.session).expect("a Subagent"))
+            .map(|(_, child)| ListedSubagent::of(child).expect("a Subagent"))
             .collect();
         let snapshot = Snapshot {
             seq: 0,
@@ -39,8 +43,8 @@ impl World {
             sandbox: None,
             provider_pause: None,
         };
-        for child in children {
-            wire.holding_subagent(child);
+        for (seq, child) in children {
+            wire.holding_subagent(seq, child);
         }
         let store = AgentStore::remote(Box::new(wire.clone()), open(), snapshot);
         let world = Self {
@@ -418,7 +422,7 @@ fn a_subagent_the_attach_listed_without_its_session_is_asked_for_and_its_reply_f
         .expect("an attach")
         .id;
     // This fake Daemon holds the Subagent's Session before the ask is answered.
-    world.wire.holding_subagent(snapshot_of(&child, Vec::new()));
+    world.wire.holding_subagent(1, over_the_wire(&child));
     world.wire.arrive(answer(
         attach,
         ServerResult::Snapshot(Box::new(listed_attach)),
@@ -426,12 +430,9 @@ fn a_subagent_the_attach_listed_without_its_session_is_asked_for_and_its_reply_f
     world.frame();
     world.frame();
 
-    let asked = world.wire.sent();
+    let asked = asked_subagents(&world.wire);
     assert!(
-        asked.iter().any(|message| matches!(
-            &message.call,
-            ClientCall::Subagent(params) if params.subagent_id == child.id()
-        )),
+        asked.contains(&child.id()),
         "the store asks for the Subagent it was listed: {asked:?}"
     );
     let store = world.store.borrow();
@@ -450,7 +451,7 @@ fn a_subagent_the_attach_listed_without_its_session_is_asked_for_and_its_reply_f
 /// asked for it, and the fake Daemon answers with `answer`. `first` arrives ahead of that answer.
 fn asking(root: &Session, listed: &Session, answer: &Session, first: Vec<Inbound>) -> World {
     let wire = FakeConnection::default();
-    wire.holding_subagent(snapshot_of(answer, Vec::new()));
+    wire.holding_subagent(1, over_the_wire(answer));
     for inbound in first {
         wire.arrive(inbound);
     }
@@ -563,15 +564,11 @@ fn child_lines_that_do_not_fold_attach_the_root_again() {
     ));
 }
 
-fn snapshot_of(child: &Session, live: Vec<LiveChange>) -> ChildSnapshot {
-    ChildSnapshot {
-        session_id: child.id(),
-        seq: 1,
-        session: over_the_wire(child),
-        live,
-        provider_pause: None,
-        context_breakdown: None,
-    }
+fn snapshot_of(child: &Session, live: Vec<LiveChange>) -> HeldChild {
+    let child = live.iter().fold(over_the_wire(child), |child, change| {
+        child.apply_live(change)
+    });
+    (1, child)
 }
 
 #[test]
@@ -597,14 +594,20 @@ fn a_reconnect_snapshot_restores_main_and_settled_child_context_then_clears_old_
     for (root, copy) in [(&main, &finished), (&world.root, &child)] {
         world.root_update(Update::Lagged);
         let attach = world.wire.sent().last().unwrap().id;
-        let listed = ChildSnapshot::of(child.id(), 3, over_the_wire(&child), copy.live());
+        let held = copy.live().context_breakdown().map_or_else(
+            || over_the_wire(&child),
+            |details| {
+                over_the_wire(&child)
+                    .apply_live(&LiveChange::ContextBreakdown(Some(details.clone())))
+            },
+        );
         let snapshot = Snapshot::of(
             5,
             root.clone(),
             vec![ListedSubagent::of(copy).expect("a Subagent")],
         );
         let wire = serde_json::to_value(snapshot).unwrap();
-        world.wire.holding_subagent(listed_json(&listed));
+        world.wire.holding_subagent(3, held);
         world.wire.arrive(answer(
             attach,
             ServerResult::Snapshot(serde_json::from_value(wire).unwrap()),
@@ -627,11 +630,6 @@ fn a_reconnect_snapshot_restores_main_and_settled_child_context_then_clears_old_
     }
 }
 
-/// `snapshot` as it crosses the wire.
-fn listed_json(snapshot: &ChildSnapshot) -> ChildSnapshot {
-    serde_json::from_value(serde_json::to_value(snapshot).unwrap()).unwrap()
-}
-
 #[test]
 fn a_snapshot_with_children_replaces_the_copies() {
     let root = Session::default();
@@ -652,8 +650,12 @@ fn a_snapshot_with_children_replaces_the_copies() {
         ),
         snapshot_of(&added, Vec::new()),
     );
-    world.wire.holding_subagent(kept_copy.clone());
-    world.wire.holding_subagent(added_copy.clone());
+    world
+        .wire
+        .holding_subagent(kept_copy.0, kept_copy.1.clone());
+    world
+        .wire
+        .holding_subagent(added_copy.0, added_copy.1.clone());
     world.wire.arrive(answer(
         attach,
         ServerResult::Snapshot(Box::new(Snapshot {
@@ -716,10 +718,7 @@ fn a_store_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
     };
     let root = Session::default();
     let child = child_with_outcome(&root, "general", None);
-    let waiting = ChildSnapshot {
-        provider_pause: Some(pause),
-        ..snapshot_of(&child, Vec::new())
-    };
+    let waiting = snapshot_of(&child, vec![LiveChange::ProviderPause(Some(pause))]);
     let world = World::over(Session::default(), Vec::new());
     let waits = || {
         let store = world.store.borrow();
@@ -729,10 +728,10 @@ fn a_store_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
             child.session().expect("loaded").live().provider_pause(),
         )
     };
-    let attach_to = |loaded: ChildSnapshot, provider_pause| {
+    let attach_to = |loaded: HeldChild, provider_pause| {
         world.receive(world.root.id(), Update::Lagged);
         let attach = world.wire.sent().last().expect("an attach").id;
-        world.wire.holding_subagent(loaded.clone());
+        world.wire.holding_subagent(loaded.0, loaded.1.clone());
         let result = ServerResult::Snapshot(Box::new(Snapshot {
             provider_pause,
             subagents: vec![ListedSubagent::of(&child).expect("a Subagent")],

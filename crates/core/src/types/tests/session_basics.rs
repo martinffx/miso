@@ -92,6 +92,7 @@ fn session_serde_omits_runtime_settings() {
         ]),
         settings: CallSettings::with_model("openai/gpt-5.5".parse().unwrap()),
         intake: UserTurnIntake::default(),
+        oversized: Default::default(),
         live: LiveState::default(),
     };
 

@@ -10,9 +10,9 @@ use std::thread;
 use std::time::Duration;
 
 use miso_client::{
-    AttachParams, ChildSnapshot, Client, ClientCall, ClientMessage, HelloResult, Incoming,
-    ListedSubagent, OpenParams, OpenStart, Opened, RpcError, ServerMessage, ServerResult, Snapshot,
-    Update, feed_commit, test_build_id,
+    AttachParams, Client, ClientCall, ClientMessage, HelloResult, Incoming, ListedSubagent,
+    OpenParams, OpenStart, Opened, RpcError, ServerMessage, ServerResult, Snapshot, TurnRange,
+    TurnsParams, Update, feed_commit, test_build_id, turns_reply, without_turns,
 };
 use miso_core::project::SessionOrigin;
 use miso_core::protocol::{Action, AgentError, Decision, Outcome, Reply, RequestId};
@@ -101,11 +101,7 @@ pub(super) struct Daemon {
 }
 
 /// Runs the prompt "go" on `session`, up to the point where the Client has its Snapshot.
-pub(super) fn launch(
-    session: Session,
-    children: Vec<ChildSnapshot>,
-    launch: Launch,
-) -> (Daemon, Running) {
+pub(super) fn launch(session: Session, children: Vec<Held>, launch: Launch) -> (Daemon, Running) {
     let (stream, client) = UnixStream::pair().unwrap();
     stream.set_read_timeout(Some(WAIT)).unwrap();
     let (done, result) = mpsc::channel();
@@ -158,7 +154,7 @@ pub(super) fn launch(
 }
 
 impl Daemon {
-    fn seat(&mut self, children: Vec<ChildSnapshot>) {
+    fn seat(&mut self, children: Vec<Held>) {
         let hello = self.next_call().expect("the Client says hello");
         assert!(matches!(hello.call, ClientCall::Hello(_)));
         self.answer(
@@ -193,8 +189,8 @@ impl Daemon {
     }
 
     /// The Client attaches, and gets the root as it is now plus the list of Subagents. Each
-    /// running one's Session then answers the `subagent` call the Client sends for it.
-    pub(super) fn serve_attach(&mut self, children: Vec<ChildSnapshot>) {
+    /// running one's Session then answers the `turns` call the Client sends for it.
+    pub(super) fn serve_attach(&mut self, children: Vec<Held>) {
         self.serve_listing(&children);
         let running = children.into_iter().filter(|child| {
             child
@@ -208,36 +204,66 @@ impl Daemon {
     }
 
     /// Answers the Client's `attach`, listing `children` without their Sessions.
-    pub(super) fn serve_listing(&mut self, children: &[ChildSnapshot]) {
+    pub(super) fn serve_listing(&mut self, children: &[Held]) {
         let id = self.next_attach();
         let listed = children
             .iter()
             .map(|child| ListedSubagent::of(&child.session).expect("a Subagent"))
             .collect();
         let snapshot = Snapshot::of(self.seq, self.session.clone(), listed);
-        self.answer(id, ServerResult::Snapshot(Box::new(snapshot)));
+        self.answer(
+            id,
+            ServerResult::Snapshot(Box::new(without_turns(snapshot))),
+        );
+        self.serve_turns();
         self.lagged = false;
+    }
+
+    /// Answers the Client's `turns` calls for the root until it has them all.
+    pub(super) fn serve_turns(&mut self) {
+        loop {
+            let call = self.next_call().expect("the Client asks for the turns");
+            let ClientCall::Turns(params) = call.call else {
+                panic!("not a turns call: {:?}", call.call);
+            };
+            assert_eq!(params.session_id, self.session.id());
+            let reply = turns_reply(call.id, &params, self.seq, &self.session);
+            self.send(&reply);
+            if !matches!(
+                &reply,
+                ServerMessage::Result { result: ServerResult::Turns(turns), .. }
+                    if turns.more_before
+            ) {
+                break;
+            }
+        }
     }
 
     /// The Client's next call, which asks for a Subagent: its id and the Subagent's.
     pub(super) fn next_subagent(&mut self) -> (RequestId, ItemId) {
         let call = self.next_call().expect("the Client asks for the Subagent");
-        let ClientCall::Subagent(params) = call.call else {
-            panic!("not a subagent call: {:?}", call.call);
+        let ClientCall::Turns(params) = call.call else {
+            panic!("not a turns call: {:?}", call.call);
         };
-        assert_eq!(params.session_id, self.session.id());
-        (call.id, params.subagent_id)
+        assert_ne!(params.session_id, self.session.id());
+        (call.id, params.session_id)
     }
 
-    /// Answers the Client's `subagent` call for one Subagent with its Session.
-    pub(super) fn serve_subagent(&mut self, child: ChildSnapshot) {
+    /// Answers the Client's `turns` call for one Subagent with its Session.
+    pub(super) fn serve_subagent(&mut self, child: Held) {
         let (id, subagent_id) = self.next_subagent();
-        assert_eq!(subagent_id, child.session_id);
+        assert_eq!(subagent_id, child.session.id());
         self.answer_subagent(id, child);
     }
 
-    pub(super) fn answer_subagent(&mut self, id: RequestId, child: ChildSnapshot) {
-        self.answer(id, ServerResult::Subagent(Box::new(child)));
+    pub(super) fn answer_subagent(&mut self, id: RequestId, child: Held) {
+        let params = TurnsParams {
+            session_id: child.session.id(),
+            range: TurnRange::Last {
+                n: std::num::NonZeroUsize::MAX,
+            },
+        };
+        self.send(&turns_reply(id, &params, child.seq, &child.session));
     }
 
     /// The Client fell behind: it is told, and gets no more updates until it attaches again.
@@ -595,6 +621,12 @@ pub(super) fn start_reply(draft: &mut SessionDraft) {
     draft.stream(&started).unwrap();
 }
 
+/// A Subagent's Session as the Daemon answers with it, and its last line.
+pub(super) struct Held {
+    pub(super) session: Session,
+    pub(super) seq: Seq,
+}
+
 /// A Subagent, as the Daemon has it.
 pub(super) struct Child {
     pub(super) session: Session,
@@ -602,14 +634,10 @@ pub(super) struct Child {
 }
 
 impl Child {
-    pub(super) fn snapshot(&self) -> ChildSnapshot {
-        ChildSnapshot {
-            session_id: self.session.id(),
-            seq: self.seq,
+    pub(super) fn snapshot(&self) -> Held {
+        Held {
             session: self.session.clone(),
-            live: Vec::new(),
-            provider_pause: None,
-            context_breakdown: None,
+            seq: self.seq,
         }
     }
 }

@@ -3,20 +3,10 @@
 use super::*;
 use crate::agent::{History, Owner, child, prompt_head};
 use crate::test_support::{approving_child, ask, child_with_outcome, with_outcome};
-use miso_client::{ChildSnapshot, ListedSubagent, RpcError, ServerError};
+use miso_client::{ListedSubagent, RpcError, ServerError};
 use miso_core::protocol::{Decision, QuestionResponse};
 use miso_core::question::QuestionReply;
 use miso_core::types::{CallCost, CallUsage, ContextFill, RunOutcome, SessionUsage};
-
-fn asked(wire: &FakeConnection) -> Vec<Uuid> {
-    wire.sent()
-        .into_iter()
-        .filter_map(|message| match message.call {
-            ClientCall::Subagent(params) => Some(params.subagent_id),
-            _ => None,
-        })
-        .collect()
-}
 
 fn finished(root: &Session, definition: &str) -> Session {
     child_with_outcome(
@@ -26,10 +16,6 @@ fn finished(root: &Session, definition: &str) -> Session {
             response: "done".into(),
         }),
     )
-}
-
-fn subagent_reply(child: &Session) -> ChildSnapshot {
-    ChildSnapshot::of(child.id(), 1, child.clone(), child.live())
 }
 
 /// `child` having spent 200 output tokens.
@@ -58,7 +44,7 @@ fn spend(child: &mut Session) {
 fn attached(root: &Session, children: &[&Session]) -> (AgentStore, FakeConnection) {
     let wire = FakeConnection::default();
     for child in children {
-        wire.holding_subagent(subagent_reply(child));
+        wire.holding_subagent(1, (*child).clone());
     }
     let listed = children
         .iter()
@@ -93,7 +79,7 @@ fn after_attach_only_running_subagents_are_requested() {
     let (mut store, wire) = attached(&root, &[&running, &done]);
     frame(&mut store);
 
-    assert_eq!(asked(&wire), [running.id()]);
+    assert_eq!(asked_subagents(&wire), [running.id()]);
     assert!(matches!(history(&store, running.id()), History::Loaded(_)));
     assert!(matches!(history(&store, done.id()), History::Listed));
     let view = child(store.state(), done.id()).unwrap();
@@ -118,7 +104,7 @@ fn a_viewed_finished_subagent_is_requested_once_and_loads() {
     store.view_subagent(Some(done.id()));
 
     assert!(matches!(history(&store, done.id()), History::Loaded(_)));
-    assert_eq!(asked(&wire), [done.id()]);
+    assert_eq!(asked_subagents(&wire), [done.id()]);
 }
 
 #[test]
@@ -130,7 +116,7 @@ fn a_subagent_chosen_in_the_context_tab_is_requested() {
     store.choose_subagent(Some(done.id()));
     frame(&mut store);
 
-    assert_eq!(asked(&wire), [done.id()]);
+    assert_eq!(asked_subagents(&wire), [done.id()]);
     assert!(matches!(history(&store, done.id()), History::Loaded(_)));
 }
 
@@ -143,7 +129,7 @@ fn attaching_again_requests_what_is_running_or_viewed_and_nothing_else() {
     let (mut store, wire) = attached(&root, &[&running, &viewed, &idle]);
     store.view_subagent(Some(viewed.id()));
     frame(&mut store);
-    let before = asked(&wire).len();
+    let before = asked_subagents(&wire).len();
 
     wire.arrive(updated(root.id(), Update::Lagged));
     frame(&mut store);
@@ -160,7 +146,10 @@ fn attaching_again_requests_what_is_running_or_viewed_and_nothing_else() {
     ));
     frame(&mut store);
 
-    assert_eq!(asked(&wire)[before..], [running.id(), viewed.id()]);
+    assert_eq!(
+        asked_subagents(&wire)[before..],
+        [running.id(), viewed.id()]
+    );
 }
 
 #[test]
@@ -184,7 +173,10 @@ fn an_announced_subagent_is_loading_and_not_requested() {
     frame(&mut store);
 
     assert!(matches!(history(&store, started.id()), History::Loading));
-    assert!(asked(&wire).is_empty(), "the Daemon joins it unasked");
+    assert!(
+        asked_subagents(&wire).is_empty(),
+        "the Daemon joins it unasked"
+    );
 }
 
 #[test]
@@ -309,12 +301,15 @@ fn a_failed_load_keeps_its_reason_and_viewing_again_retries() {
     assert!(!store.is_closed(), "the root is still followed");
     assert!(store.set_mode("plan".into()));
 
-    wire.holding_subagent(subagent_reply(&with_outcome(
-        &done,
-        Some(RunOutcome::Completed {
-            response: "done".into(),
-        }),
-    )));
+    wire.holding_subagent(
+        1,
+        with_outcome(
+            &done,
+            Some(RunOutcome::Completed {
+                response: "done".into(),
+            }),
+        ),
+    );
     store.view_subagent(None);
     store.view_subagent(Some(done.id()));
     frame(&mut store);
@@ -357,7 +352,7 @@ fn a_held_copy_of_a_subagent_that_ended_while_away_is_not_counted_twice() {
     ));
     // The answer for the viewed Subagent is still on its way.
     frame(&mut store);
-    assert_eq!(asked(&wire), [running.id(), running.id()]);
+    assert_eq!(asked_subagents(&wire), [running.id(), running.id()]);
 
     assert_eq!(store.usage_with_running_subagents(), *imported.usage());
 }
@@ -394,5 +389,5 @@ fn a_finished_copy_nothing_looks_at_is_kept_over_an_attach_until_a_later_assignm
         assert_eq!(matches!(history, History::Loaded(_)), kept, "{history:?}");
         assert_eq!(matches!(history, History::Listed), !kept, "{history:?}");
     }
-    assert_eq!(asked(&wire), [done.id()]);
+    assert_eq!(asked_subagents(&wire), [done.id()]);
 }

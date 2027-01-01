@@ -56,6 +56,7 @@ impl TryFrom<RawSession> for Session {
             todos,
             usage,
             turns,
+            oversized: imbl::OrdSet::new(),
             continuation,
             mode,
             intake: UserTurnIntake::restored(pending_restorations),
@@ -124,6 +125,7 @@ impl Session {
             todos: parts.todos.clone(),
             usage: parts.usage.clone(),
             turns,
+            oversized: self.oversized.clone(),
             continuation: parts.continuation,
             mode: parts.mode.clone(),
             intake: self.intake.clone(),
@@ -146,6 +148,7 @@ impl Session {
             mode,
             intake: _,
             settings: _,
+            oversized: _,
             live: _,
         } = self;
         let streaming = turns.iter().enumerate().rev().find_map(|(index, turn)| {

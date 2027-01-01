@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::feed_commit;
-use crate::protocol::{ChildSnapshot, ListedSubagent, Snapshot};
+use crate::protocol::{ListedSubagent, Snapshot};
 use crate::test_support::load_subagents;
 use miso_core::protocol::{AgentError, RequestId};
 use miso_core::provider::types::{PauseReason, ProviderPause};
@@ -384,7 +384,7 @@ fn a_client_that_attaches_during_a_wait_sees_it_until_a_snapshot_has_none() {
         let listed = ListedSubagent::of(child).expect("a Subagent");
         received(&Snapshot::of(0, root.clone(), vec![listed]))
     };
-    let loaded = |child: &Session| ChildSnapshot::of(child.id(), 1, child.clone(), child.live());
+    let loaded = |child: &Session| (1, child.clone());
     let waits = |replicas: &Replicas| {
         let child = replicas.subagents().next().expect("the Subagent");
         (

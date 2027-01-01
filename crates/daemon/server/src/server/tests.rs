@@ -216,24 +216,31 @@ impl Client {
         }
     }
 
-    /// The `subagent` answer for `subagent_id` of the root `session_id`, or its refusal.
-    async fn subagent(&mut self, session_id: Uuid, subagent_id: Uuid) -> Response {
-        self.call(ClientCall::Subagent(miso_client::SubagentParams {
-            session_id,
-            subagent_id,
+    /// The `turns` answer that starts loading Subagent `subagent_id` of the open root, or its
+    /// refusal.
+    async fn subagent(&mut self, subagent_id: Uuid) -> Response {
+        self.call(ClientCall::Turns(miso_client::TurnsParams {
+            session_id: subagent_id,
+            range: miso_client::TurnRange::Last {
+                n: std::num::NonZeroUsize::MAX,
+            },
         }))
         .await
     }
 
-    /// As `subagent`, unwrapping the loaded Session.
-    async fn subagent_snapshot(
-        &mut self,
-        session_id: Uuid,
-        subagent_id: Uuid,
-    ) -> miso_client::ChildSnapshot {
-        match self.subagent(session_id, subagent_id).await {
-            Ok(ServerResult::Subagent(snapshot)) => *snapshot,
-            other => panic!("expected a Subagent, got {other:?}"),
+    /// Loads a Session, the root's or a Subagent's, as a Client does, by asking for `turns`
+    /// until none are missing.
+    async fn load_session(&mut self, session_id: Uuid) -> miso_client::Snapshot {
+        let (mut pages, mut call) = miso_client::Pages::of(session_id);
+        loop {
+            let reply = match self.call(call.call).await {
+                Ok(ServerResult::Turns(reply)) => *reply,
+                other => panic!("expected turns, got {other:?}"),
+            };
+            match pages.answered(reply) {
+                miso_client::Paged::Ask(next) => call = next,
+                miso_client::Paged::Whole(snapshot) => return *snapshot,
+            }
         }
     }
 }

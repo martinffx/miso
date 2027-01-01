@@ -74,3 +74,28 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 - **Reviews:** two. The batch review found one blocking bug: a root with no Client never closed once its Subagent parked. It is fixed with a test. The final review covered that fix and found nothing blocking. It was one reviewer, not the multi-agent `code-review rq`, because the user asked for less process.
 - **Filed, not fixed:** `miso-b86w.27` (small findings) and `miso-dtt0` (a flaky shell test the stack does not touch).
 - **Test corrected:** `a_client_attached_while_a_continued_subagent_is_starting_follows_it` failed about once in 300 runs. It assumed the Subagent is announced after the attach. With the other order forced, PR 1's code fails it too. A Client has to ask for a Subagent the attach lists, so the test now asks.
+
+## PR 3: review
+
+- **Reviews:** one, which found nothing blocking, so there was no second. Small findings are in `miso-b86w.28`.
+- **Live end:** it starts at the earliest unsettled turn, as `crates/ui/CONTEXT.md` and T11 say. `design.md` still describes it from the last active Assistant Turn in two places; T11's definition holds.
+
+## T13: a second `last n` for the root does not take its follow over
+
+- **Answer:** Only a Subagent's follow is taken over. For the root, the reply is placed by its position among the updates already queued.
+- **Reason:** Dropping the root's queued messages would lose `ChildStarted` and `ChildEnded`.
+
+## T15: how replies read at different moments combine
+
+- **Answer:** The Server sends a reply after every update it includes and before any later one. So:
+  1. The last turns are asked for first. Updates before that reply are dropped, because it includes them.
+  2. Later updates apply to the turns held. A change to a turn not held is dropped, because the reply that brings the turn includes it. A new turn still goes behind a first held turn that is not logged yet.
+  3. Older turns go in front, nothing is replayed onto them, and a turn held twice is taken from the newer reply.
+  4. The Session's state is that of the reply with no turns before it.
+  5. An unknown turn, or a whole Session that does not validate, starts that Session again. Lag or close attaches again.
+- **Source:** The coordinator, from T13's ordering; the implementer checked it against the code and added the exceptions. The module doc of `assemble.rs` states it.
+
+## T14, T15: an Oversized Turn carries its header
+
+- **Answer:** The marker holds the turn's header, not only its ID.
+- **Reason:** The prompt and ownership rules read its status.

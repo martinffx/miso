@@ -106,7 +106,11 @@ fn listed(snapshot: &miso_client::Snapshot) -> Vec<Uuid> {
 
 /// A stored root, with a Delegated Result imported for each of `count` finished Subagents whose
 /// logs hold `chars`-character prompts. Returns the root's id and the Subagent ids.
-async fn stored_root_with_results(f: &Fixture, count: usize, chars: usize) -> (Uuid, Vec<Uuid>) {
+pub(super) async fn stored_root_with_results(
+    f: &Fixture,
+    count: usize,
+    chars: usize,
+) -> (Uuid, Vec<Uuid>) {
     let store = store(f);
     let mut root = Session::default();
     let id = root.id();
@@ -142,8 +146,8 @@ async fn continue_opens_a_root_whose_subagents_together_exceed_the_line_limit() 
     }
     // No Subagent's Session is in the attach reply: each comes in its own message.
     for child in &seeded {
-        let loaded = client.subagent_snapshot(id, *child).await;
-        assert_eq!(loaded.session_id, *child);
+        let loaded = client.load_session(*child).await;
+        assert_eq!(loaded.session.id(), *child);
         assert!(
             loaded.session.delegation().unwrap().is_settled(),
             "the Subagent's own log holds its outcome"
@@ -177,8 +181,8 @@ async fn resume_by_id_opens_the_root_lists_every_subagent_and_follows_its_update
         assert!(names.contains(child), "every Subagent is listed: {names:?}");
     }
     for child in &seeded {
-        let loaded = client.subagent_snapshot(id, *child).await;
-        assert_eq!(loaded.session_id, *child);
+        let loaded = client.load_session(*child).await;
+        assert_eq!(loaded.session.id(), *child);
     }
 
     // The Client then receives the root's live updates.
@@ -247,14 +251,15 @@ async fn lagged_recovery_over_the_limit_attaches_again_once_and_loses_no_update(
     let again = follower.attach_snapshot(id).await;
     // One re-attach answered, with every Subagent listed and the whole root (no lost update).
     assert_eq!(listed(&again).len(), listed(&first).len());
-    let reply_text = again
+    let whole = follower.load_session(id).await;
+    let reply_text = whole
         .session
         .turns()
         .iter()
         .filter_map(|turn| turn.as_assistant())
         .map(|turn| turn.response_text().len())
         .max();
-    assert_eq!(reply_text, Some(3000), "the snapshot is whole");
+    assert_eq!(reply_text, Some(3000), "the Session is whole");
 
     follower.leave().await;
     driver.hang_up().await;
@@ -262,10 +267,10 @@ async fn lagged_recovery_over_the_limit_attaches_again_once_and_loses_no_update(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_subagents_reply_over_the_limit_fails_that_request_and_the_root_goes_on() {
+async fn a_subagent_over_the_limit_loads_in_parts_and_the_root_goes_on() {
     let f = Fixture::new(instant("answer")).await;
     let id = stored_root(&f).await;
-    // One Subagent whose log alone is over the limit, beside ones that fit.
+    // One Subagent whose log alone is over the limit, beside one that fits.
     let store = store(&f);
     let mut root = Session::default();
     root.set_id_for_test(id);
@@ -280,23 +285,16 @@ async fn a_subagents_reply_over_the_limit_fails_that_request_and_the_root_goes_o
     let attached = client.attach_snapshot(id).await;
     assert!(listed(&attached).contains(&oversized.id()));
 
-    let ask = client.subagent(id, oversized.id()).await;
-    assert!(
-        matches!(
-            ask,
-            Err(RpcError::Server(ServerError::Io { ref message }))
-                if message.contains("line limit")
-        ),
-        "{ask:?}"
-    );
+    let loaded = client.load_session(oversized.id()).await;
+    assert_eq!(loaded.session.turns().len(), oversized.turns().len());
     // The root's follow is still on, and the Subagent that fits still answers.
     let (mut driver, _) = f.open(OpenStart::Resume { id }).await;
     let reply = driver.submit(id, "still here").await;
     assert_eq!(outcome(&reply), Some(&Outcome::UserTurn), "{reply:?}");
     let (from, _) = client.next_update().await;
     assert_eq!(from, id, "the root's updates keep coming");
-    let loaded = client.subagent_snapshot(id, fit.id()).await;
-    assert_eq!(loaded.session_id, fit.id());
+    let loaded = client.load_session(fit.id()).await;
+    assert_eq!(loaded.session.id(), fit.id());
 
     client.leave().await;
     driver.hang_up().await;
@@ -372,8 +370,8 @@ async fn a_running_subagent_with_no_feed_yet_answers_from_its_log_then_joins_it(
         entry.state
     );
     // Requested before the provider is released: the answer comes from its log.
-    let loaded = client.subagent_snapshot(id, child_id).await;
-    assert_eq!(loaded.session_id, child_id);
+    let loaded = client.load_session(child_id).await;
+    assert_eq!(loaded.session.id(), child_id);
     assert!(
         !loaded.session.delegation().unwrap().is_settled(),
         "its Assignment is open"
@@ -424,7 +422,7 @@ async fn a_subagents_unreadable_log_leaves_the_root_open_and_the_subagent_listed
         "{:?}",
         entry.state
     );
-    let ask = second.subagent(same, child).await;
+    let ask = second.subagent(child).await;
     assert!(
         matches!(ask, Err(RpcError::Server(ServerError::NotFound { .. }))),
         "{ask:?}"
@@ -472,7 +470,7 @@ fn markers(reply: &TurnsReply) -> Vec<bool> {
     reply
         .turns
         .iter()
-        .map(|turn| matches!(turn, ReplyTurn::TooLarge(_)))
+        .map(|turn| matches!(turn, ReplyTurn::TooLarge { .. }))
         .collect()
 }
 

@@ -302,9 +302,11 @@ async fn a_subagent_still_being_read_does_not_hold_the_notice_up() {
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
     let made = std::process::Command::new("mkfifo").arg(&log).status();
     assert!(made.unwrap().success());
-    let call = ClientCall::Subagent(miso_client::SubagentParams {
-        session_id: id,
-        subagent_id: child,
+    let call = ClientCall::Turns(miso_client::TurnsParams {
+        session_id: child,
+        range: miso_client::TurnRange::Last {
+            n: std::num::NonZeroUsize::MIN,
+        },
     });
     client.send(Uuid::new_v4(), call).await;
     // Opening it to write succeeds once the Server is reading it.

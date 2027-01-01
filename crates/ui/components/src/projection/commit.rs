@@ -6,8 +6,8 @@ use super::item::{
     project_assistant_blocks, project_assistant_blocks_with_live_shell_output,
     project_delegated_message_blocks, project_user_blocks,
 };
-use super::logical::LogicalLine;
-use super::render::{block_lines, prepend_blank_lines};
+use super::logical::{Fill, LogicalLine, Wrap};
+use super::render::{block_lines, prepend_blank_lines, text_lines};
 use crate::markdown;
 use crate::theme::UiTheme;
 use miso_core::types::{
@@ -246,6 +246,19 @@ pub(super) fn standalone_block(projected: &ProjectedAssistantBlock) -> Option<Tr
     }
 }
 
+/// What stands for a turn the Client holds only a marker of (`Session::is_oversized`).
+pub(crate) fn oversized_block(ctx: RenderContext<'_>) -> TurnBlock {
+    let line = (
+        "This turn is too large to show.".to_owned(),
+        ctx.theme.muted,
+    );
+    TurnBlock {
+        items: BlockItems::Turn,
+        lines: text_lines(std::iter::once(line), "", Wrap::Word, Fill::None),
+        joined: false,
+    }
+}
+
 /// The Transcript's blocks of `turn` in drawn order.
 pub(crate) fn turn_blocks(
     turn: &Turn,
@@ -454,6 +467,7 @@ fn render_session(
             ..ctx
         };
         let cacheable = !turn_reads_shell_output(turn, live_shell_output);
+        let oversized = session.is_oversized(turn.id());
         let replay = cache
             .as_deref()
             .filter(|_| cacheable)
@@ -468,8 +482,13 @@ fn render_session(
         let lines = match replay {
             Some(lines) => lines,
             None => {
-                let lines: Arc<[RenderedLine]> =
-                    project_turn(turn, prior_empty, apropos, live_shell_output).into();
+                let lines: Arc<[RenderedLine]> = if oversized {
+                    let rows = wrapped(&oversized_block(apropos).lines, ctx.width);
+                    let gap = separator_rows(false, !prior_empty, rows.len());
+                    prepend_blank_lines(rows, gap, Style::default(), ctx.width).into()
+                } else {
+                    project_turn(turn, prior_empty, apropos, live_shell_output).into()
+                };
                 #[cfg(test)]
                 if let Some(cache) = cache.as_deref_mut() {
                     cache.projected += 1;

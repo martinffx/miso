@@ -7,9 +7,9 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Instant;
 
 use miso_client::{
-    Answer, AttachParams, ClientCall, ClientMessage, Follow, Gap, Inbound, REASON_GRACE, Receiving,
-    Replicas, RequestParams, RpcError, Seated, Sending, ServerMessage, ServerResult, Snapshot,
-    SubagentParams,
+    Answer, Answered, Assembling, Assembly, AttachParams, ClientCall, ClientMessage, Follow, Gap,
+    Inbound, REASON_GRACE, Receiving, Replicas, RequestParams, RpcError, Seated, Sending,
+    ServerMessage, ServerResult, Snapshot, TurnsReply, Update,
 };
 use miso_core::protocol::{Action, Reply, RequestId, SubmissionId};
 use miso_core::session_log::Seq;
@@ -21,7 +21,7 @@ use crate::answer::answer;
 use crate::decisions::decisions;
 use crate::inbox::{Inbox, Input};
 use crate::output::{Output, print_answer};
-use crate::ownership::{Ownership, Standing};
+use crate::ownership::{Ownership, SessionId, Standing};
 
 mod stop;
 
@@ -70,7 +70,7 @@ pub fn run(
         submission: Submission::NotSent,
         interrupted: false,
         cancel: None,
-        attaching: None,
+        recovery: Recovery::Following,
         decided: HashSet::new(),
         follow: Follow::new(replicas),
         sending,
@@ -99,6 +99,15 @@ pub fn run(
     }
 }
 
+/// Whether the root is followed. While it is not, nothing is judged by it.
+enum Recovery {
+    Following,
+    /// The call for a fresh Snapshot. What the Daemon sends before it is older, and dropped.
+    Attaching(RequestId),
+    /// The Snapshot came, and the root's turns are on the way.
+    Assembling(Box<Assembly>),
+}
+
 /// What the Daemon said to the prompt. A refusal ends the prompt in `Follow`.
 enum Submission {
     NotSent,
@@ -114,8 +123,7 @@ struct Run<E> {
     submission: Submission,
     interrupted: bool,
     cancel: Option<Cancel>,
-    /// The call for a fresh Snapshot. What the Daemon sends before it is older, and dropped.
-    attaching: Option<RequestId>,
+    recovery: Recovery,
     /// The waiting calls and questions already denied or declined.
     decided: HashSet<ItemId>,
     /// Dropping it closes the connection, which ends the thread that reads.
@@ -194,21 +202,22 @@ impl<E: Write> Run<E> {
         // push it back.
         let mut deadline: Option<Instant> = None;
         loop {
-            if let Submission::Accepted(last) = self.submission
-                && self.follow.replicas().seq() >= last
-                && self.follow.ours().is_empty()
-            {
-                self.follow.prompts().unreached(MISSING);
-            }
-            let older = self.ownership.older_subagents();
-            let ended = self
-                .follow
-                .settle(|replicas| replicas.subagents_unfinished_besides(older))
-                .pop();
-            if let Some((_, answer)) = ended {
-                return Ok(answer);
-            }
-            if self.attaching.is_none() {
+            let whole = matches!(self.recovery, Recovery::Following);
+            if whole {
+                if let Submission::Accepted(last) = self.submission
+                    && self.follow.replicas().seq() >= last
+                    && self.follow.ours().is_empty()
+                {
+                    self.follow.prompts().unreached(MISSING);
+                }
+                let older = self.ownership.older_subagents();
+                let ended = self
+                    .follow
+                    .settle(|replicas| replicas.subagents_unfinished_besides(older))
+                    .pop();
+                if let Some((_, answer)) = ended {
+                    return Ok(answer);
+                }
                 self.follow_cancel()?;
             }
             if let Standing::TakenOver { prompt_taken_up } = self.ownership.standing()
@@ -217,7 +226,7 @@ impl<E: Write> Run<E> {
             {
                 return Err(self.taken_over(prompt_taken_up));
             }
-            let input = if self.follow.prompts().awaiting_reason() {
+            let input = if whole && self.follow.prompts().awaiting_reason() {
                 let at = *deadline.get_or_insert_with(|| Instant::now() + REASON_GRACE);
                 match inbox
                     .inputs
@@ -244,36 +253,30 @@ impl<E: Write> Run<E> {
 
     fn receive(&mut self, inbound: Inbound) -> Result<(), String> {
         match inbound {
-            Inbound::Message(ServerMessage::SessionUpdate { .. }) if self.attaching.is_some() => {}
             Inbound::Message(ServerMessage::SessionUpdate { session_id, update }) => {
-                match self.follow.apply(session_id, update) {
-                    Ok(true) => self.changed()?,
-                    Ok(false) => {}
-                    Err(gap @ Gap::Closed) => return Err(gap.to_string()),
-                    Err(gap @ (Gap::Lagged | Gap::Fold(_))) => {
-                        tracing::warn!(%gap, "asking the daemon for a snapshot");
-                        self.attach()?;
+                match &mut self.recovery {
+                    Recovery::Following => self.update(session_id, update)?,
+                    Recovery::Attaching(_) => {}
+                    Recovery::Assembling(assembly) => {
+                        if let Err(gap) = assembly.apply(session_id, update) {
+                            self.gap(gap)?;
+                        }
                     }
                 }
             }
-            Inbound::Message(ServerMessage::Result { id, result })
-                if self.attaching == Some(id) =>
+            Inbound::Message(ServerMessage::Result { id, result }) if matches!(self.recovery, Recovery::Attaching(asked) if asked == id) =>
             {
                 let ServerResult::Snapshot(snapshot) = result else {
                     return Err("the daemon answered attach with something else".into());
                 };
-                self.attaching = None;
-                self.attached(*snapshot)?;
+                let (assembly, call) = Assembly::new(snapshot);
+                self.recovery = Recovery::Assembling(Box::new(assembly));
+                self.send_message(&call)?;
             }
             Inbound::Message(ServerMessage::Result {
                 id,
-                result: ServerResult::Subagent(child),
-            }) => {
-                // One that answers before the Snapshot does is older than it.
-                if self.attaching.is_none() && self.follow.replicas_mut().answered(id, *child) {
-                    self.changed()?;
-                }
-            }
+                result: ServerResult::Turns(reply),
+            }) => self.turns(id, *reply)?,
             Inbound::Message(ServerMessage::Result {
                 id,
                 result: ServerResult::Reply(reply),
@@ -292,17 +295,13 @@ impl<E: Write> Run<E> {
                 id: Some(id),
                 error,
             }) => {
-                let reason = match error {
-                    RpcError::InvalidParams(_) if self.piped => PIPED_UNSUPPORTED.to_owned(),
-                    error => error.to_string(),
-                };
-                self.refused(id, reason)?;
+                self.refused(id, &error)?;
             }
             Inbound::Message(message) => tracing::warn!(?message, "an answer nobody waits for"),
             Inbound::Malformed(fault) => {
                 tracing::warn!(%fault, "the daemon sent a line that is not a message");
                 if let Some(id) = fault.id {
-                    self.refused(id, fault.to_string())?;
+                    self.refused(id, &fault.error)?;
                 }
             }
             Inbound::Disconnected(error) => {
@@ -313,35 +312,90 @@ impl<E: Write> Run<E> {
         Ok(())
     }
 
-    /// The Daemon answered a re-attach: the Snapshot replaces the Sessions, and each running
-    /// Subagent it lists is asked for.
+    /// An update of the feed of Session `session_id`, for a root that is followed.
+    fn update(&mut self, session_id: SessionId, update: Update) -> Result<(), String> {
+        match self.follow.apply(session_id, update) {
+            Ok(true) => self.changed(),
+            Ok(false) => Ok(()),
+            Err(gap) => self.gap(gap),
+        }
+    }
+
+    /// A Session cannot be followed: the root is put together again.
+    fn gap(&mut self, gap: Gap) -> Result<(), String> {
+        match gap {
+            Gap::Closed => Err(gap.to_string()),
+            Gap::Lagged | Gap::Fold(_) => {
+                tracing::warn!(%gap, "asking the daemon for a snapshot");
+                self.attach()
+            }
+        }
+    }
+
+    /// The Daemon answered `turns` call `id`, about the root that is being put together or about
+    /// a Subagent.
+    fn turns(&mut self, id: RequestId, reply: TurnsReply) -> Result<(), String> {
+        match &mut self.recovery {
+            Recovery::Assembling(assembly) => match assembly.answered(id, reply) {
+                Some(Assembling::Ask(call)) => self.send_message(&call),
+                Some(Assembling::Done { snapshot, later }) => {
+                    self.recovery = Recovery::Following;
+                    self.attached(*snapshot)?;
+                    for (session_id, update) in later {
+                        self.update(session_id, update)?;
+                    }
+                    Ok(())
+                }
+                None => Ok(()),
+            },
+            // One that answers before a Snapshot does is older than it.
+            Recovery::Attaching(_) => Ok(()),
+            Recovery::Following => match self.follow.replicas_mut().answered(id, reply) {
+                Answered::Not => Ok(()),
+                Answered::Ask(call) => self.send_message(&call),
+                Answered::Loaded(_) => self.changed(),
+            },
+        }
+    }
+
+    /// The root is whole again: its Snapshot replaces the Sessions, and each running Subagent it
+    /// lists is asked for.
     fn attached(&mut self, snapshot: Snapshot) -> Result<(), String> {
         if self.follow.resnapshot(snapshot) {
             self.ownership.ambiguous_prompt();
         }
-        let session_id = self.root().id();
-        for (id, subagent_id) in self.follow.replicas_mut().ask_running() {
-            let call = ClientCall::Subagent(SubagentParams {
-                session_id,
-                subagent_id,
-            });
-            self.sending
-                .send(&ClientMessage { id, call })
-                .map_err(|_| LOST.to_string())?;
+        for (_, call) in self.follow.replicas_mut().ask_running() {
+            self.send_message(&call)?;
         }
         self.changed()
     }
 
-    /// The Daemon could not take call `id`, which the run cannot go on without when it is an attach
-    /// or a Cancel.
-    fn refused(&mut self, id: RequestId, reason: String) -> Result<(), String> {
+    /// The Daemon could not take call `id`, which the run cannot go on without when it is an
+    /// attach, a call for the root's turns or a Cancel.
+    fn refused(&mut self, id: RequestId, error: &RpcError) -> Result<(), String> {
+        let reason = match error {
+            RpcError::InvalidParams(_) if self.piped => PIPED_UNSUPPORTED.to_owned(),
+            error => error.to_string(),
+        };
         let cancel = self.cancel.as_ref().map(Cancel::id);
-        if self.attaching == Some(id) || cancel == Some(id) {
+        if matches!(self.recovery, Recovery::Attaching(asked) if asked == id) || cancel == Some(id)
+        {
             return Err(reason);
         }
-        if self.attaching.is_none()
-            && let Some(subagent_id) = self.follow.replicas_mut().refused(id)
+        if let Recovery::Assembling(assembly) = &mut self.recovery
+            && assembly.asked() == id
         {
+            return match assembly.refused(error) {
+                Some(call) => self.send_message(&call),
+                None => Err(reason),
+            };
+        }
+        if matches!(self.recovery, Recovery::Following)
+            && let Some((subagent_id, again)) = self.follow.replicas_mut().refused(id, error)
+        {
+            if let Some(call) = again {
+                return self.send_message(&call);
+            }
             // With no copy of it, what waits on the user in a running one is never seen. A Cancel
             // on its way stops it.
             if self.follow.replicas().unfinished().contains(&subagent_id)
@@ -364,14 +418,16 @@ impl<E: Write> Run<E> {
     /// Asks for a fresh Snapshot, on the same connection.
     fn attach(&mut self) -> Result<(), String> {
         let id = RequestId::new_v4();
-        self.attaching = Some(id);
+        self.recovery = Recovery::Attaching(id);
         let call = ClientCall::Attach(AttachParams {
             plan_reviews: false,
             session_id: self.root().id(),
         });
-        self.sending
-            .send(&ClientMessage { id, call })
-            .map_err(|_| LOST.into())
+        self.send_message(&ClientMessage { id, call })
+    }
+
+    fn send_message(&self, message: &ClientMessage) -> Result<(), String> {
+        self.sending.send(message).map_err(|_| LOST.into())
     }
 
     /// The Sessions changed: says what is new, acknowledges the Pending Restorations that hold only

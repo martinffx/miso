@@ -8,7 +8,7 @@ mod tool_input;
 mod work_group;
 
 pub use block::{LastQueued, LiveOutput, RenderedSession, Verbosity};
-pub(crate) use commit::{BlockItems, TranscriptBlock, turn_blocks};
+pub(crate) use commit::{BlockItems, TranscriptBlock, oversized_block, turn_blocks};
 pub use commit::{
     Opened, RenderContext, TurnBlock, TurnRenderCache, assignment_block, render_session_cached,
     render_session_lines_with_style_and_tick, separator_rows, turn_reads_shell_output, turn_tick,

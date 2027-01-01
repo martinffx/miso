@@ -129,14 +129,6 @@ pub struct ReloadParams {
     pub session_id: Uuid,
 }
 
-/// Asks for one Subagent of the attached root, in a message of its own. `session_id` names the
-/// root; `subagent_id` the Subagent the root listed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SubagentParams {
-    pub session_id: Uuid,
-    pub subagent_id: Uuid,
-}
-
 /// The method and its params; the serde names are the JSON-RPC method names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "lowercase")]
@@ -144,7 +136,6 @@ pub enum ClientCall {
     Hello(HelloParams),
     Open(OpenParams),
     Attach(AttachParams),
-    Subagent(SubagentParams),
     Turns(TurnsParams),
     Request(RequestParams),
     Files(FilesParams),
@@ -155,9 +146,9 @@ pub enum ClientCall {
 }
 
 impl ClientCall {
-    const METHODS: [&'static str; 11] = [
-        "hello", "open", "attach", "subagent", "turns", "request", "files", "git", "shutdown",
-        "sessions", "reload",
+    const METHODS: [&'static str; 10] = [
+        "hello", "open", "attach", "turns", "request", "files", "git", "shutdown", "sessions",
+        "reload",
     ];
 }
 
@@ -332,7 +323,7 @@ pub struct Snapshot {
     pub session: Session,
     /// Applied to the Session in order with `Session::apply_live`.
     pub live: Vec<LiveChange>,
-    /// The root's Subagents, without their Sessions: each is asked for with `subagent`.
+    /// The root's Subagents, without their Sessions: each is asked for with `turns`.
     pub subagents: Vec<ListedSubagent>,
     /// Kept out of `live` so older Clients can still read the Snapshot, as with `mcp`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -422,21 +413,6 @@ impl ListedSubagent {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChildSnapshot {
-    pub session_id: Uuid,
-    pub seq: Seq,
-    #[serde(deserialize_with = "parse_session")]
-    pub session: Session,
-    pub live: Vec<LiveChange>,
-    /// As `Snapshot::provider_pause`, for the child's call.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_pause: Option<ProviderPause>,
-    /// The child's own estimate, carried separately for the same reason as the root's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_breakdown: Option<std::sync::Arc<ContextBreakdown>>,
-}
-
 /// The most characters of a title the Protocol carries. A title is the raw text of a whole first
 /// prompt, and a reader refuses a line over `MAX_LINE_BYTES` by ending the connection, so the
 /// answer to `sessions` must not grow with what the user pasted.
@@ -488,8 +464,6 @@ pub enum ServerResult {
     Hello(HelloResult),
     Opened(Opened),
     Snapshot(Box<Snapshot>),
-    /// The answer to `subagent`: one Subagent of the attached root, in a message of its own.
-    Subagent(Box<ChildSnapshot>),
     /// The answer to `turns`.
     Turns(Box<TurnsReply>),
     Reply(Reply),

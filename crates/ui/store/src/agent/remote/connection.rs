@@ -275,7 +275,7 @@ impl Remote {
         }
     }
 
-    /// Writes a call the store makes by itself, such as `subagent`. It is not what the user
+    /// Writes a call the store makes by itself, such as `turns`. It is not what the user
     /// sends, so it settles no wake: the submission's own write does.
     pub(super) fn write_unasked(&mut self, id: RequestId, call: ClientCall) -> bool {
         self.connection.reaches_daemon()

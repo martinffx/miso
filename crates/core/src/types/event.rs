@@ -366,6 +366,21 @@ impl Session {
     /// Folds one streaming change into a copy of this Session. Nothing here is logged.
     pub fn stream(&self, delta: &LiveDelta) -> Result<Session, ApplyError> {
         let mut next = self.clone();
+        // What streams into a marker, or may be a call of one, is not held.
+        let marked = match delta {
+            LiveDelta::AssistantTurnStarted { .. } => false,
+            LiveDelta::ToolProgress { item_id, .. } => {
+                !self.oversized.is_empty() && !self.holds_tool_item(*item_id)
+            }
+            LiveDelta::TextChunk { .. }
+            | LiveDelta::ReasoningChunk { .. }
+            | LiveDelta::ReasoningCompleted { .. } => self
+                .streaming_assistant_turn()
+                .is_some_and(|turn| self.oversized.contains(&turn.id)),
+        };
+        if marked {
+            return Ok(next);
+        }
         match delta {
             LiveDelta::AssistantTurnStarted {
                 turn_id,
@@ -578,6 +593,11 @@ impl Session {
                 next.turns
                     .insert(at, std::sync::Arc::new(turn.clone().into_new_turn()));
             }
+            Some(index) if self.oversized.contains(&turn.id()) => {
+                // A marker holds no content to keep, and takes the header for its status.
+                next.turns
+                    .set(index, std::sync::Arc::new(turn.clone().into_new_turn()));
+            }
             Some(index) => {
                 // Compare the incoming header with the held turn's own header, not the merged
                 // turn with the held one: the merge keeps the held items, so comparing it would
@@ -602,8 +622,9 @@ impl Session {
             .turn_index(turn_id)
             .ok_or(ApplyError::UnknownTurn(turn_id))?;
         // The items an upsert leaves, or `None` when it changes nothing: the turn then keeps its
-        // `Arc`.
+        // `Arc`. A marker takes none.
         let updated = match &*self.turns[index] {
+            _ if self.oversized.contains(&turn_id) => None,
             Turn::Assistant(assistant) => {
                 upsert_item(&assistant.items, after, item, item_id)?.map(|items| {
                     Turn::Assistant(AssistantTurn {
@@ -646,6 +667,7 @@ impl Session {
             .ok_or(ApplyError::UnknownTurn(turn_id))?;
         let mut next = self.clone();
         next.turns.remove(index);
+        next.oversized.remove(&turn_id);
         next.intake.accumulation.close_if(turn_id);
         Ok(next)
     }

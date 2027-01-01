@@ -4,7 +4,7 @@ use super::error::{RpcError, ServerError};
 use super::message::{ServerMessage, ServerResult, Snapshot};
 use miso_core::protocol::RequestId;
 use miso_core::session_log::Seq;
-use miso_core::types::{Session, Turn, TurnId};
+use miso_core::types::{PageTurn, Session, Turn, TurnHeader, TurnId};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::collections::VecDeque;
@@ -84,25 +84,38 @@ pub struct TurnsParams {
     pub range: TurnRange,
 }
 
-/// A turn of a reply: whole, or only its ID when it cannot fit in one line.
+/// A turn of a reply: whole, or the marker of one that cannot fit in one line, which has its
+/// header when that fits.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ReplyTurn {
     Whole(WholeTurn),
-    TooLarge(TurnId),
+    TooLarge {
+        id: TurnId,
+        header: Option<Box<TurnHeader>>,
+    },
 }
 
 impl ReplyTurn {
     pub fn id(&self) -> TurnId {
         match self {
             Self::Whole(turn) => turn.id(),
-            Self::TooLarge(id) => *id,
+            Self::TooLarge { id, .. } => *id,
         }
     }
 
     pub fn whole(&self) -> Option<&Turn> {
         match self {
             Self::Whole(turn) => Some(turn),
-            Self::TooLarge(_) => None,
+            Self::TooLarge { .. } => None,
+        }
+    }
+}
+
+impl From<ReplyTurn> for PageTurn {
+    fn from(turn: ReplyTurn) -> Self {
+        match turn {
+            ReplyTurn::Whole(turn) => Self::Whole(turn.turn),
+            ReplyTurn::TooLarge { id, header } => Self::Oversized { id, header },
         }
     }
 }
@@ -193,8 +206,19 @@ impl TurnsReply {
                 let json = Some(json);
                 return Ok((ReplyTurn::Whole(WholeTurn { turn, json }), len));
             }
-            let marker = ReplyTurn::TooLarge(turn.id());
-            let len = encoded_len(&marker)?;
+            let header = Some(Box::new(TurnHeader::from(&*turn)));
+            let mut marker = ReplyTurn::TooLarge {
+                id: turn.id(),
+                header,
+            };
+            let mut len = encoded_len(&marker)?;
+            if rest + len > max_line {
+                marker = ReplyTurn::TooLarge {
+                    id: turn.id(),
+                    header: None,
+                };
+                len = encoded_len(&marker)?;
+            }
             Ok((marker, len))
         };
 

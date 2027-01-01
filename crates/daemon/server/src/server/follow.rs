@@ -9,7 +9,7 @@
 //! drops: the Server holds the root's `ChildEnded` until the Subagent's feed reads `Closed`.
 //!
 //! A Subagent the root announces with `ChildStarted` is caught up and followed at once. One that
-//! the attach list named is followed only when the Client asks for it with `subagent`, which takes
+//! the attach list named is followed only when the Client asks for its last turns, which takes
 //! the follow of that Subagent over: `ChildEnded` then passes at once for a Subagent the Server is
 //! not on the current Assignment of.
 //!
@@ -27,9 +27,9 @@ use std::pin::Pin;
 use futures::stream::{FuturesUnordered, StreamExt};
 use uuid::Uuid;
 
-use super::read::{ask, lines, take_snapshot, take_start};
+use super::read::{lines, take_snapshot, take_start};
 use miso_agent::{Command, Read};
-use miso_client::{ChildSnapshot, RpcError, ServerMessage, Update, progress};
+use miso_client::{RpcError, ServerMessage, Update, progress};
 use miso_core::session_log::LogLine;
 use miso_core::session_log::Seq;
 use miso_core::session_log::SessionUpdate;
@@ -457,18 +457,6 @@ impl Follow {
         self.send(self.root, update);
     }
 
-    /// Answers a Client's request for one Subagent `child` of the root, which the root's loop
-    /// reads.
-    ///
-    /// A failed read leaves the follow of `child` as it was.
-    pub(super) async fn subagent(&mut self, child: Uuid) -> Result<ChildSnapshot, RpcError> {
-        let read = ask(&self.commands, child).await?;
-        self.start(child, read, |seq, session| {
-            let live = session.live().clone();
-            Ok(ChildSnapshot::of(child, seq, session, &live))
-        })
-    }
-
     /// Starts following Subagent `child` from `read`, whose Session `answer` makes the caller's
     /// answer from; an `answer` that fails leaves the follow as it was. Takes the follow of that
     /// Subagent over: a fresh generation, the messages already queued for it dropped, its tool
@@ -756,6 +744,15 @@ mod tests {
             "{message:?}"
         );
         assert!(follow.next().await.is_none(), "nothing more is followed");
+    }
+
+    /// Starts following Subagent `child` as the `turns` that loads it does, answering with the
+    /// Session as read.
+    async fn load(follow: &mut Follow, child: Uuid) -> Result<miso_client::Snapshot, RpcError> {
+        let read = crate::server::read::ask(&follow.commands, child).await?;
+        follow.start(child, read, |seq, session| {
+            Ok(miso_client::Snapshot::of(seq, session, Vec::new()))
+        })
     }
 
     mod pause;

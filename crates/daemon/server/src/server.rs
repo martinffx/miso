@@ -3,26 +3,24 @@
 //! A Client says `hello`, `open`s a root through the Session Registry, then sends `request`s. Each
 //! `request` goes to the root's command channel with its JSON-RPC id as the Request Id, and the
 //! reply is written when the Agent settles it, so a request the Agent is slow to settle does not
-//! hold up the requests after it. `open`, `attach`, `subagent`, `turns`, Build Fresh and `/clear` are
+//! hold up the requests after it. `open`, `attach`, `turns`, Build Fresh and `/clear` are
 //! answered inline: the Server reads no further message until each is done. A retry with the same id is answered by the
 //! root's own index, so it never acts twice; `/clear` and Build Fresh move a Client and are
 //! deduplicated per stream.
 //!
-//! `attach` starts the Client on a snapshot of its root, which lists the root's Subagents without
-//! their Sessions, and then streams the root's updates and those of the Subagents it follows as
+//! `attach` starts the Client on a snapshot of its root without its turns, which lists the root's
+//! Subagents without their Sessions, and then streams the root's updates and those of the Subagents it follows as
 //! `session/update` notifications, in the order each Session produced them. It always answers with
 //! a snapshot, because Live Changes are never logged and a Client that missed some could not be
 //! brought up to date by lines alone.
 //!
-//! `subagent` answers one Subagent's Session. One that is running is followed from then on, as is
-//! one the root starts after the `attach`; one that has finished is read from its log.
-//!
 //! `turns` answers some turns of the root or of a Subagent, with the Session's state without
-//! turns. The last turns of a running Session also start its updates. A reply about a followed
+//! turns. The last turns of a running Session also start its updates; one the root starts after
+//! the `attach` is followed without being asked, and one that has finished is read from its log. A reply about a followed
 //! Session goes out after every update it holds and before any later one. It is made to fit in a
 //! line: it holds about 1 MiB of turns, and a turn too big for any line is a marker.
 //!
-//! The Sessions are the root's loop's to read: `attach`, `subagent` and `turns` each ask it.
+//! The Sessions are the root's loop's to read: `attach` and `turns` each ask it.
 //!
 //! `files` scans the root's Workspace Root and answers every file it found, unranked: ranking
 //! stays in the Client. The answer is owed like a request's reply, so a slow scan holds up nothing.
@@ -43,8 +41,7 @@
 //!
 //! A message over the line limit is not sent: an answer is replaced by an error for the same
 //! request, and an update by `Lagged` for the root, ending the follow. A Snapshot that is too big
-//! ends the follow as well, for the Client never got what the updates would apply to; a
-//! `subagent` answer that is too big ends only that Subagent's follow.
+//! ends the follow as well, for the Client never got what the updates would apply to.
 //!
 //! `/clear` and Build Fresh move only the caller: the root is shared, so resetting it in
 //! place would detach every Client. The caller moves to a fresh root instead (US-5a).
@@ -71,8 +68,7 @@ use miso_agent::{ResolvedSubmission, resolve_submission};
 use miso_client::{
     AttachParams, ClientCall, ClientMessage, HelloResult, MAX_LINE_BYTES, OpenParams, Opened,
     Reader, ReloadParams, RequestParams, RpcError, SendError, ServerError, ServerMessage,
-    ServerResult, SessionsParams, ShutdownParams, SubagentParams, TurnRange, TurnsParams, Update,
-    Writer,
+    ServerResult, SessionsParams, ShutdownParams, TurnRange, TurnsParams, Update, Writer,
 };
 use miso_core::file_search::{FileReferenceSearchOptions, discover_file_references};
 use miso_core::git_snapshot;
@@ -198,7 +194,7 @@ impl Server {
                     // stop takes it over.
                     Some(Ok(message)) if matches!(
                         message.call,
-                        ClientCall::Attach(_) | ClientCall::Subagent(_) | ClientCall::Turns(_)
+                        ClientCall::Attach(_) | ClientCall::Turns(_)
                     ) => {
                         tokio::select! {
                             biased;
@@ -311,16 +307,6 @@ impl<'a> Serving<'a> {
                 result: ServerResult::Snapshot(_),
                 ..
             } => self.end_follow(),
-            // A Subagent whose answer cannot be sent is no longer followed; the root's follow
-            // goes on.
-            ServerMessage::Result {
-                result: ServerResult::Subagent(snapshot),
-                ..
-            } => {
-                if let Some(follow) = self.follow.as_mut() {
-                    follow.child_done(snapshot.session_id);
-                }
-            }
             _ => {}
         }
         let root = match &self.stage {
@@ -340,7 +326,6 @@ impl<'a> Serving<'a> {
             ClientCall::Open(params) => self.open(params).await,
             ClientCall::Request(params) => return self.request(id, params).boxed().await,
             ClientCall::Attach(params) => self.attach(params).await,
-            ClientCall::Subagent(params) => self.subagent(params).await,
             ClientCall::Turns(params) => match self.turns(id, params).await {
                 Ok(Some(result)) => Ok(result),
                 // The follow sends it.
@@ -453,23 +438,6 @@ impl<'a> Serving<'a> {
         }
         self.follow = Some(follow);
         Ok(result)
-    }
-
-    /// Answers `subagent`: one Subagent of the open root, in a message of its own. A Subagent
-    /// listed as running is followed from now on; one that has finished is read from its log.
-    /// Handled inline with the follow, so nothing more of that Subagent goes out before the
-    /// answer: its updates still queued are dropped, as the answer is newer than they are.
-    async fn subagent(&mut self, params: SubagentParams) -> Result<ServerResult, RpcError> {
-        match &self.stage {
-            Stage::Open(attached) if attached.session_id() == params.session_id => {}
-            Stage::Fresh => return Err(hello_first()),
-            Stage::Greeted | Stage::Open(_) => return Err(RpcError::Server(ServerError::NotLive)),
-        }
-        let Some(follow) = self.follow.as_mut().filter(|follow| !follow.stopped()) else {
-            return Err(RpcError::Server(ServerError::NotLive));
-        };
-        let snapshot = follow.subagent(params.subagent_id).await?;
-        Ok(ServerResult::Subagent(Box::new(snapshot)))
     }
 
     /// Answers `turns` about the open root or one of its Subagents, which the root's loop reads.

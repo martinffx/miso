@@ -5,8 +5,8 @@ use crate::agent::remote::fake::FakeConnection;
 use crate::agent::{Copies, children_slice};
 use miso_client::Inbound;
 use miso_client::{
-    ChildSnapshot, ClientCall, ListedSubagent, OpenParams, OpenStart, ServerMessage, ServerResult,
-    Snapshot, Update,
+    ClientCall, ListedSubagent, OpenParams, OpenStart, ServerMessage, ServerResult, Snapshot,
+    Update,
 };
 use miso_core::identity::Same;
 use miso_core::session_log::Seq;
@@ -270,15 +270,10 @@ impl LiveFixture {
         serde_json::from_value(serde_json::to_value(&snapshot).unwrap()).unwrap()
     }
 
-    /// Has the fake connection answer a `subagent` call for each Subagent the root lists.
+    /// Has the fake connection answer `turns` calls for each Subagent the root lists.
     fn hold_subagents(&self) {
         for child in self.children.iter() {
-            self.wire.holding_subagent(ChildSnapshot::of(
-                child.id(),
-                0,
-                child.clone(),
-                child.live(),
-            ));
+            self.wire.holding_subagent(0, child.clone());
         }
     }
 
@@ -303,8 +298,8 @@ impl LiveFixture {
     }
 
     /// Queues the current Session to arrive at the store's next drain, as the answer to an attach.
-    /// Each Subagent it lists is held by the fake connection, so the `subagent` calls the store
-    /// then sends are answered.
+    /// The fake connection holds its turns and each Subagent it lists, so the `turns` calls the
+    /// store then sends are answered.
     fn send_snapshot(&mut self) {
         self.seq += 1;
         self.hold_subagents();
@@ -317,9 +312,11 @@ impl LiveFixture {
     }
 }
 
-/// Drains twice, for two frames: the first folds an attach and asks for its Subagents, which the
-/// fake Daemon answers at once, and the second folds the answers.
+/// Drains three times, for three frames: the first folds an attach and asks for the root's turns,
+/// the second folds them and asks for its Subagents, and the third folds those. The fake Daemon
+/// answers at once.
 pub fn drain_load(store: &mut AgentStore) {
+    store.drain_inbound();
     store.drain_inbound();
     store.drain_inbound();
 }

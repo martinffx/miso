@@ -12,8 +12,8 @@ use crate::Memo;
 use crate::markdown::HighlightCache;
 use crate::projection::{
     BlockItems, Content, Fill, LastQueued, LiveOutput, LogicalLine, Opened, RenderContext,
-    TranscriptBlock, TurnBlock, Verbosity, Wrap, assignment_block, plan_lines, text_lines,
-    turn_blocks, turn_reads_shell_output, turn_tick,
+    TranscriptBlock, TurnBlock, Verbosity, Wrap, assignment_block, oversized_block, plan_lines,
+    text_lines, turn_blocks, turn_reads_shell_output, turn_tick,
 };
 use crate::text::sanitize_terminal_text;
 use crate::theme::UiTheme;
@@ -202,7 +202,7 @@ impl CachedTurn {
     /// Lays `turn` out, its answers and plan building on those of `earlier`, the blocks of its last
     /// layout.
     fn new(
-        turn: &Arc<Turn>,
+        (turn, oversized): (&Arc<Turn>, bool),
         earlier: Vec<Block>,
         ctx: RenderContext<'_>,
         live_shell_output: &HashMap<ItemId, LiveOutput>,
@@ -212,7 +212,12 @@ impl CachedTurn {
     ) -> Self {
         let reads_shell_output = turn_reads_shell_output(turn, live_shell_output);
         let mut earlier = earlier.into_iter();
-        let blocks = turn_blocks(turn, ctx, live_shell_output, thinking_clock_secs, opened)
+        let blocks = if oversized {
+            vec![TranscriptBlock::Lines(oversized_block(ctx))]
+        } else {
+            turn_blocks(turn, ctx, live_shell_output, thinking_clock_secs, opened)
+        };
+        let blocks = blocks
             .into_iter()
             .map(|block| match block {
                 TranscriptBlock::Lines(block) => Block::new(block, ctx.width),
@@ -341,7 +346,7 @@ impl Blocks {
                     earlier => {
                         let earlier = earlier.map(|cached| cached.blocks).unwrap_or_default();
                         CachedTurn::new(
-                            turn,
+                            (turn, session.is_oversized(turn.id())),
                             earlier,
                             ctx,
                             &live_shell_output,

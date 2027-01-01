@@ -24,6 +24,8 @@ pub mod event;
 mod executing;
 mod live;
 mod note;
+mod part;
+pub use part::PageTurn;
 mod piped_text;
 mod recovery_deciders;
 mod rejection;
@@ -109,6 +111,9 @@ pub struct Session {
     #[serde(skip_serializing_if = "SessionUsage::is_empty")]
     usage: SessionUsage,
     turns: imbl::Vector<Arc<Turn>>,
+    /// The turns a Client holds only a marker of (`is_oversized`); never logged.
+    #[serde(skip)]
+    oversized: imbl::OrdSet<TurnId>,
     #[serde(skip_serializing_if = "Continuation::is_default")]
     continuation: Continuation,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -132,6 +137,7 @@ impl Same for Session {
             todos,
             usage,
             turns,
+            oversized,
             continuation,
             mode,
             intake,
@@ -149,6 +155,7 @@ impl Same for Session {
             todos: other_todos,
             usage: other_usage,
             turns: other_turns,
+            oversized: other_oversized,
             continuation: other_continuation,
             mode: other_mode,
             intake: other_intake,
@@ -167,6 +174,7 @@ impl Same for Session {
             && same_vec(todos, other_todos)
             && usage == other_usage
             && same_vec_by(turns, other_turns, |a, b| a.same(b))
+            && oversized == other_oversized
             && continuation == other_continuation
             && mode == other_mode
             && intake.same(other_intake)
@@ -260,6 +268,7 @@ impl Default for Session {
             kind: SessionKind::root(),
             id: Uuid::new_v4(),
             turns: imbl::Vector::new(),
+            oversized: imbl::OrdSet::new(),
             active_plan: None,
             todos: imbl::Vector::new(),
             usage: SessionUsage::default(),

@@ -12,14 +12,18 @@ use uuid::Uuid;
 
 use crate::protocol::{Snapshot, Update};
 
+mod assemble;
 mod prompt;
 mod replicas;
 mod waiting;
 
+pub use assemble::{Assembling, Assembly, Paged, Pages};
 pub use prompt::{Answer, PromptCalls, REASON_GRACE, RootLoop, running};
-pub use replicas::{Gap, Replicas, Subagent, Work};
+pub use replicas::{Answered, Gap, Replicas, Subagent, Work};
 pub use waiting::Waiting;
 
+#[cfg(test)]
+mod assemble_tests;
 #[cfg(test)]
 mod loading_tests;
 #[cfg(test)]
@@ -96,12 +100,21 @@ impl Follow {
     pub fn resnapshot_of(&mut self, snapshot: Snapshot, root_loop: RootLoop) -> bool {
         let before = self.replicas.root().clone();
         self.replicas.reattach(snapshot);
-        self.prompts.snapshotted(
+        let ambiguous = self.prompts.snapshotted(
             &before,
             self.replicas.root(),
             self.replicas.seq(),
             root_loop,
-        )
+        );
+        // An error that came while the Session was put together was told to no prompt.
+        let error = self.replicas.root().live().error();
+        if root_loop == RootLoop::Same
+            && error != before.live().error()
+            && let Some(error) = error
+        {
+            self.prompts.errored(error, self.replicas.root());
+        }
+        ambiguous
     }
 
     /// The Sessions followed, to ask for a Subagent's or drop it. Loading one touches nothing the

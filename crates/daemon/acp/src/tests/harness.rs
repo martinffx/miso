@@ -10,7 +10,7 @@ mod daemon;
 mod editor;
 mod script;
 
-pub(crate) use daemon::{Conn, Daemon, Silent, Stored};
+pub(crate) use daemon::{Conn, Daemon, HeldChild, Silent, Stored};
 pub(crate) use editor::{
     Asked, Editor, Form, Opening, Prompted, Seen, chunk_text, with_forms, with_subagents,
     with_toggles,

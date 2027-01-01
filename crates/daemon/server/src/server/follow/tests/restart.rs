@@ -81,12 +81,12 @@ async fn child_snapshot_only_uses_the_matching_settled_copy() {
     // The root snapshot saw the earlier call, but the child's feed has gone away.
     for copy in [&running, &previous] {
         children.hold(copy.clone());
-        let snapshot = follow.subagent(child_id).await.unwrap();
+        let snapshot = load(&mut follow, child_id).await.unwrap();
         assert_eq!(snapshot.session.usage().last_call, copy.usage().last_call);
         assert!(snapshot.context_breakdown.is_none());
     }
     children.retire(&finished);
-    let snapshot = follow.subagent(child_id).await.unwrap();
+    let snapshot = load(&mut follow, child_id).await.unwrap();
     assert_eq!(
         snapshot.context_breakdown.as_ref(),
         finished.live().context_breakdown()
@@ -95,7 +95,7 @@ async fn child_snapshot_only_uses_the_matching_settled_copy() {
 
 #[tokio::test]
 async fn a_delayed_client_only_uses_the_last_replayed_assignments_breakdown() {
-    use miso_client::{ChildSnapshot, Replicas, Snapshot, Work};
+    use miso_client::{Replicas, Snapshot, Work};
     use miso_core::types::RunOutcome;
     let dir = tempfile::tempdir().unwrap();
     let store = store(&dir);
@@ -185,12 +185,10 @@ async fn a_delayed_client_only_uses_the_last_replayed_assignments_breakdown() {
     // same lines.
     let listed = miso_client::ListedSubagent::of(&finished).expect("the Subagent is listed");
     assert_eq!(listed.assignment_number, 1);
-    let snapshot = ChildSnapshot::of(
-        child_id,
-        lines.last().unwrap().seq,
-        finished,
-        Session::default().live(),
-    );
+    // As the Daemon sends it, with none of its live state.
+    let mut finished = finished;
+    *finished.live_mut() = Default::default();
+    let snapshot = (lines.last().unwrap().seq, finished);
     let mut attached = Replicas::new(Snapshot::of(0, root, vec![listed]));
     miso_client::load_subagents(&mut attached, [snapshot]);
     attached
@@ -388,7 +386,7 @@ async fn a_child_finished_before_join_matches_its_snapshot_after_lag() {
         Err(Gap::Lagged)
     ));
     children.retire(&finished);
-    let snapshot = follow.subagent(child_id).await.unwrap();
+    let snapshot = load(&mut follow, child_id).await.unwrap();
     assert_eq!(snapshot.context_breakdown, retained);
 }
 

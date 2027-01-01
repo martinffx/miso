@@ -10,7 +10,8 @@
 
 use super::subagents::{Fetch, Subagent};
 use super::{Copies, Recovery, Remote};
-use miso_client::{ChildSnapshot, ListedState, ListedSubagent, Update};
+use miso_client::{ListedState, ListedSubagent, Update};
+use miso_core::session_log::SessionUpdate;
 use miso_core::session_log::{LogLine, Seq};
 use miso_core::types::event::{ApplyError, SessionDraft};
 use miso_core::types::{ContextBreakdown, DelegationMetadata, LiveChange, RunOutcome, Session};
@@ -34,29 +35,18 @@ impl Cursor {
     }
 }
 
-/// Holds one Subagent's Session, asked for with `subagent`, in `copies`, and returns the line it is followed from. A Subagent the root has already ended whose own
-/// log has not settled is settled with the root's outcome, so the copy shows how it ended. A copy
-/// that is not a delegated Session is skipped, as the children slice would drop it.
+/// Holds one Subagent's Session, whole as of line `seq`, in `copies`, and returns the line it is
+/// followed from. A Subagent the root has already ended whose own log has not settled is settled
+/// with the root's outcome, so the copy shows how it ended. A copy that is not a delegated Session
+/// is skipped, as the children slice would drop it.
 pub(super) fn install_one(
     copies: &mut Copies,
     listed: &ListedSubagent,
-    child: ChildSnapshot,
+    seq: Seq,
+    child: Session,
 ) -> Option<Cursor> {
-    let ChildSnapshot {
-        session_id,
-        seq,
-        session: mut child,
-        live,
-        provider_pause,
-        context_breakdown,
-    } = child;
-    for change in &live {
-        child = child.apply_live(change);
-    }
-    child = child.apply_live(&LiveChange::ProviderPause(provider_pause));
-    child.live_mut().set_context_breakdown(context_breakdown);
-    if child.id() != session_id || child.delegation().is_none() {
-        tracing::warn!(%session_id, "a snapshot listed a child that is not a delegated session");
+    if child.delegation().is_none() {
+        tracing::warn!(session_id = %child.id(), "a listed child is not a delegated session");
         return None;
     }
     let child = settled_by_root(child, listed);
@@ -176,7 +166,20 @@ impl Remote {
     /// An update of the feed of Session `id`, which is not the root's: a child's if one was
     /// announced, else a feed this store does not follow.
     pub(super) fn child_update(&mut self, id: Uuid, update: Update) {
+        if self.recovery == Recovery::Assembling {
+            self.assembling(id, update);
+            return;
+        }
         if self.recovery != Recovery::Following {
+            return;
+        }
+        // One whose turns are on the way takes it too.
+        if let Some(pages) = self.loading.get_mut(&id)
+            && let Ok(update) = SessionUpdate::try_from(update.clone())
+            && let Err(error) = pages.apply(&update)
+        {
+            tracing::warn!(%error, %id, "a child's update did not fold; attaching again");
+            self.attach();
             return;
         }
         let Some(&Cursor::Following(seq)) = self.children.get(&id) else {

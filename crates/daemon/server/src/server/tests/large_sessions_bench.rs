@@ -7,7 +7,7 @@
 use super::large_sessions::{open_child, store};
 use super::*;
 use crate::server::attach::attach;
-use miso_client::{ChildSnapshot, MAX_LINE_BYTES};
+use miso_client::{MAX_LINE_BYTES, TurnRange, TurnsReply};
 use miso_core::session_log::LogLine;
 use miso_core::tool::{GateRequest, ToolResult};
 use miso_core::types::event::{SessionDraft, SessionEvent};
@@ -316,9 +316,17 @@ async fn encoded_size_and_replay_time_of_the_tickets_sessions() {
         .iter()
         .map(|child| {
             let (seq, stored) = store.read_child_with_seq(id, *child).unwrap();
-            let live = stored.session.live().clone();
-            let snapshot = ChildSnapshot::of(*child, seq, stored.session, &live);
-            encoded(ServerResult::Subagent(Box::new(snapshot)))
+            let last = TurnRange::Last {
+                n: std::num::NonZeroUsize::MAX,
+            };
+            let reply = TurnsReply::of(
+                uuid::Uuid::nil(),
+                seq,
+                &stored.session,
+                last,
+                MAX_LINE_BYTES,
+            );
+            encoded(ServerResult::Turns(Box::new(reply.unwrap())))
         })
         .collect();
 

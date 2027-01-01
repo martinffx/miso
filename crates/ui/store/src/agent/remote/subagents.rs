@@ -7,7 +7,7 @@
 //! why it could not load, and the Snapshot a wake opens asks for it.
 
 use super::{Copies, DAEMON_STOPPED_REFUSAL, Recovery, Remote, children};
-use miso_client::{ChildSnapshot, ClientCall, ListedState, ListedSubagent, SubagentParams};
+use miso_client::{ListedState, ListedSubagent, Paged, Pages, RpcError, TurnsReply};
 use miso_core::protocol::RequestId;
 use miso_core::types::Session;
 use std::sync::Arc;
@@ -26,7 +26,7 @@ pub(crate) enum Fetch {
     Idle,
     /// The root announced it: the Daemon sends its lines without being asked.
     Joining,
-    /// `subagent` is out under this id.
+    /// A `turns` call for it is out under this id.
     Asking(RequestId),
     /// The Daemon would not load it, with its reason.
     Failed(Arc<str>),
@@ -122,15 +122,19 @@ impl Remote {
     }
 
     pub(super) fn ask(&mut self, subagent_id: Uuid) {
-        let id = Uuid::new_v4();
-        let call = ClientCall::Subagent(SubagentParams {
-            session_id: self.root,
-            subagent_id,
-        });
+        let (pages, call) = Pages::of(subagent_id);
         // A call that cannot be sent leaves it unasked: the reconnect that follows asks.
-        if self.write_unasked(id, call) {
-            self.update_subagent(subagent_id, |entry| entry.fetch = Fetch::Asking(id));
+        if self.write_unasked(call.id, call.call) {
+            self.loading.insert(subagent_id, pages);
+            self.update_subagent(subagent_id, |entry| entry.fetch = Fetch::Asking(call.id));
         }
+    }
+
+    /// The Subagent whose `turns` call `id` is out.
+    fn asked(&self, id: RequestId) -> Option<&Subagent> {
+        self.subagents
+            .iter()
+            .find(|entry| entry.fetch == Fetch::Asking(id))
     }
 
     /// No answer is coming for what is on its way, or for what is viewed or chosen while the root
@@ -166,6 +170,7 @@ impl Remote {
     /// changed. Returns the ids still to ask for: the running, viewed and chosen.
     pub(super) fn list_subagents(&mut self, listed: Vec<ListedSubagent>) -> Vec<Uuid> {
         let held = std::mem::take(&mut self.copies);
+        self.loading.clear();
         self.subagents = Arc::new(
             listed
                 .into_iter()
@@ -207,19 +212,29 @@ impl Remote {
             .collect()
     }
 
-    /// The answer to call `id`, if the store still asks under it: the Session becomes the
-    /// Subagent's copy and is followed from the line it arrived at.
-    pub(super) fn subagent_answered(&mut self, id: RequestId, child: ChildSnapshot) {
-        let Some(entry) = self
-            .subagents
-            .iter()
-            .find(|entry| entry.fetch == Fetch::Asking(id))
-        else {
+    /// The answer to call `id`, if the store still asks under it: once the Session is whole it
+    /// becomes the Subagent's copy and is followed from the line it was last read at.
+    pub(super) fn subagent_answered(&mut self, id: RequestId, reply: TurnsReply) {
+        let Some(entry) = self.asked(id) else {
             return;
         };
         let (subagent_id, listed) = (entry.listed.session_id, entry.listed.clone());
-        let installed = (child.session_id == subagent_id)
-            .then(|| children::install_one(&mut self.copies, &listed, child))
+        let Some(pages) = self.loading.get_mut(&subagent_id) else {
+            return;
+        };
+        let snapshot = match pages.answered(reply) {
+            Paged::Ask(call) => {
+                if self.write_unasked(call.id, call.call) {
+                    self.update_subagent(subagent_id, |entry| entry.fetch = Fetch::Asking(call.id));
+                }
+                return;
+            }
+            Paged::Whole(snapshot) => *snapshot,
+        };
+        self.loading.remove(&subagent_id);
+        let (seq, session) = (snapshot.seq, snapshot.into_session());
+        let installed = (session.id() == subagent_id)
+            .then(|| children::install_one(&mut self.copies, &listed, seq, session))
             .flatten();
         match installed {
             Some(cursor) => {
@@ -231,22 +246,32 @@ impl Remote {
     }
 
     /// The Daemon refused call `id`. Returns whether it asked for a Subagent.
-    pub(super) fn subagent_refused(&mut self, id: RequestId, reason: &str) -> bool {
-        let Some(entry) = self
-            .subagents
-            .iter()
-            .find(|entry| entry.fetch == Fetch::Asking(id))
-        else {
+    pub(super) fn subagent_refused(&mut self, id: RequestId, error: &RpcError) -> bool {
+        let Some(entry) = self.asked(id) else {
             return false;
         };
         let subagent_id = entry.listed.session_id;
-        tracing::warn!(%subagent_id, reason, "a Subagent's Session could not be loaded");
-        self.load_failed(subagent_id, reason);
+        let again = self
+            .loading
+            .get_mut(&subagent_id)
+            .and_then(|pages| pages.refused(error));
+        match again {
+            Some(call) => {
+                if self.write_unasked(call.id, call.call) {
+                    self.update_subagent(subagent_id, |entry| entry.fetch = Fetch::Asking(call.id));
+                }
+            }
+            None => {
+                tracing::warn!(%subagent_id, %error, "a Subagent's Session could not be loaded");
+                self.load_failed(subagent_id, &error.to_string());
+            }
+        }
         true
     }
 
     /// Drops any copy of `id`, which nothing follows now, and keeps why it could not be loaded.
     fn load_failed(&mut self, id: Uuid, reason: &str) {
+        self.loading.remove(&id);
         self.children.remove(&id);
         self.copies.remove(id);
         self.update_subagent(id, |entry| entry.fetch = Fetch::Failed(reason.into()));

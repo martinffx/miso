@@ -25,9 +25,9 @@ use super::{AgentState, AgentStore, Copies};
 use crate::turn::TurnSummary;
 use miso_client::Inbound;
 use miso_client::{
-    AttachParams, Catalogs, ClientCall, ClientMessage, FilesParams, GitParams, OpenParams,
-    OpenStart, ReloadParams, RequestParams, RpcError, SandboxStatus, ServerMessage, ServerResult,
-    Snapshot, Unfollowable, Update,
+    Assembling, Assembly, AttachParams, Catalogs, ClientCall, ClientMessage, FilesParams, Gap,
+    GitParams, OpenParams, OpenStart, Pages, ReloadParams, RequestParams, RpcError, SandboxStatus,
+    ServerMessage, ServerResult, Snapshot, TurnsReply, Unfollowable, Update,
 };
 use miso_core::config::{LoadedConfig, ModelNames};
 use miso_core::file_search::FileReference;
@@ -46,6 +46,7 @@ use std::io;
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod assembly;
 mod children;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
@@ -110,13 +111,16 @@ pub struct Reloaded {
 }
 
 /// Whether the copy is being replaced by a Snapshot the store asked for. Updates that arrive
-/// meanwhile are older than that Snapshot, so they are dropped.
+/// before that Snapshot are older than it, so they are dropped; those that arrive while its turns
+/// are on the way go to the `Assembly`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Recovery {
     Following,
     /// `open{Resume}` is out; the `attach` follows its answer.
     Opening(RequestId),
     Attaching(RequestId),
+    /// The Snapshot came and the root's turns are on the way (`assembly.rs`).
+    Assembling,
 }
 
 /// Where the file search the Picker asked the Daemon for has got to.
@@ -162,6 +166,10 @@ pub(super) struct Remote {
     /// The reply senders of the requests sent and not answered.
     replies: HashMap<RequestId, ReplySender>,
     recovery: Recovery,
+    /// The root that is being put together, while `recovery` is `Assembling`.
+    assembly: Option<Assembly>,
+    /// The Subagents whose turns are on the way.
+    loading: HashMap<Uuid, Pages>,
     /// The latest file search.
     files: Files,
     /// The latest git probe.
@@ -216,6 +224,8 @@ impl Remote {
             published: Session::default(),
             replies: HashMap::new(),
             recovery: Recovery::Following,
+            assembly: None,
+            loading: HashMap::new(),
             files: Files::Idle,
             git: Git::Idle,
             yolo_asked: None,
@@ -425,6 +435,13 @@ impl Remote {
     /// connection ends the batch: what follows in it belonged to the dead connection, an EOF on
     /// the socket included, and nothing more is read from one either.
     pub(super) fn drain(&mut self) {
+        self.fold_arrived();
+        // What was asked for while folding, as the turns an `attach` does not hold, may have been
+        // answered already.
+        self.fold_arrived();
+    }
+
+    fn fold_arrived(&mut self) {
         if !self.connection.reaches_daemon() {
             return;
         }
@@ -494,9 +511,9 @@ impl Remote {
         match result {
             ServerResult::Reply(reply) => self.reply(id, reply),
             ServerResult::Snapshot(snapshot) if snapshot.session.id() == self.root => {
-                self.fold_snapshot(*snapshot);
+                self.assemble(snapshot);
             }
-            ServerResult::Subagent(snapshot) => self.subagent_answered(id, *snapshot),
+            ServerResult::Turns(reply) => self.turns_answered(id, *reply),
             ServerResult::Opened(_) if self.recovery == Recovery::Opening(id) => self.attach(),
             ServerResult::Files(files) if self.files == Files::Asked(id) => {
                 self.files = Files::Found(files);
@@ -525,8 +542,7 @@ impl Remote {
             | ServerResult::Stopping { .. }
             | ServerResult::Files(_)
             | ServerResult::Git(_)
-            | ServerResult::Sessions(_)
-            | ServerResult::Turns(_) => {}
+            | ServerResult::Sessions(_) => {}
         }
     }
 
@@ -574,7 +590,7 @@ impl Remote {
     /// The Daemon refused call `id`. A request changed nothing; a refused reopen is the end of
     /// the Session for this Client.
     fn refused(&mut self, id: RequestId, error: &RpcError) {
-        if self.subagent_refused(id, &error.to_string()) {
+        if self.turns_refused(id, error) {
             return;
         }
         if self
@@ -605,6 +621,10 @@ impl Remote {
     }
 
     fn update(&mut self, update: Update) {
+        if self.recovery == Recovery::Assembling {
+            self.assembling(self.root, update);
+            return;
+        }
         if self.recovery != Recovery::Following {
             return;
         }
@@ -653,36 +673,18 @@ impl Remote {
 
     /// Replaces the copy with `snapshot`, its Session with its Live Changes applied, and asks for
     /// the Session of each Subagent that is running or looked at (`subagents.rs`).
-    fn fold_snapshot(&mut self, snapshot: Snapshot) {
-        let Snapshot {
-            seq,
-            mut session,
-            live,
-            subagents: listed,
-            context_breakdown,
-            mcp,
-            project_servers,
-            sandbox,
-            provider_pause,
-        } = snapshot;
-        if sandbox.is_some() {
-            self.sandbox = sandbox;
+    fn fold_snapshot(&mut self, mut snapshot: Snapshot) {
+        if snapshot.sandbox.is_some() {
+            self.sandbox = snapshot.sandbox.take();
         }
-        for change in &live {
-            session = session.apply_live(change);
-        }
-        session = session.apply_live(&LiveChange::ProviderPause(provider_pause));
-        session.live_mut().set_context_breakdown(context_breakdown);
-        if let Some(mcp) = mcp {
-            session = session.apply_live(&LiveChange::Mcp(mcp));
-        }
-        if let Some(summary) = project_servers {
-            session = session.apply_live(&LiveChange::ProjectServers(Some(summary)));
-        }
+        let (seq, listed) = (snapshot.seq, std::mem::take(&mut snapshot.subagents));
+        let session = snapshot.into_session();
         let wanted = self.list_subagents(listed);
         self.root = session.id();
         self.appeared.clear();
+        self.claim_missed_restorations(&session);
         self.replica = Replica::new(seq, with_stored_settings(session));
+        self.assembly = None;
         self.recovery = Recovery::Following;
         for id in wanted {
             self.ask(id);

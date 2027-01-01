@@ -1,6 +1,6 @@
-//! What `attach` starts a Client from: a snapshot of the root, the list of its Subagents, and the
-//! `Follow` that streams what comes next. Each Subagent's Session arrives in its own message, when
-//! the Client asks for it with `subagent`.
+//! What `attach` starts a Client from: a snapshot of the root without its turns, the list of its
+//! Subagents, and the `Follow` that streams what comes next. The turns of the root and of each
+//! Subagent arrive when the Client asks for them with `turns`.
 //!
 //! The answer is always a snapshot. Live Changes are never logged, so lines alone would miss a
 //! Mode or Config change, an Error, a failed preparation, and any child that started and finished
@@ -51,7 +51,7 @@ pub(super) async fn attach(attached: &Attached) -> Result<(ServerResult, Follow)
     follow.watch(root);
     let result = ServerResult::Snapshot(Box::new(Snapshot {
         sandbox: Some(attached.sandbox_status()),
-        ..Snapshot::of(seq, *session, listed)
+        ..Snapshot::of(seq, session.without_turns(), listed)
     }));
     Ok((result, follow))
 }

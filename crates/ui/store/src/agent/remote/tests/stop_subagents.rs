@@ -4,7 +4,7 @@
 use super::*;
 use crate::agent::{DAEMON_STOPPED_REFUSAL, History, child};
 use crate::test_support::child_with_outcome;
-use miso_client::{ChildSnapshot, ListedSubagent, RpcError, ServerError};
+use miso_client::{ListedSubagent, RpcError, ServerError};
 use miso_core::types::RunOutcome;
 
 fn finished(root: &Session) -> Session {
@@ -32,8 +32,7 @@ fn listing(root: &Session, children: &[&Session]) -> Snapshot {
 fn attached(root: &Session, children: &[&Session]) -> (AgentStore, FakeConnection) {
     let wire = FakeConnection::default();
     for child in children {
-        let reply = ChildSnapshot::of(child.id(), 1, (*child).clone(), child.live());
-        wire.holding_subagent(reply);
+        wire.holding_subagent(1, (*child).clone());
     }
     let store = AgentStore::remote(Box::new(wire.clone()), open(), listing(root, children));
     (store, wire)
@@ -57,10 +56,7 @@ fn history(store: &AgentStore, id: Uuid) -> History {
 }
 
 fn asked(wire: &FakeConnection) -> usize {
-    wire.sent()
-        .iter()
-        .filter(|message| matches!(message.call, ClientCall::Subagent(_)))
-        .count()
+    asked_subagents(wire).len()
 }
 
 fn assert_refused(store: &AgentStore, id: Uuid) {
