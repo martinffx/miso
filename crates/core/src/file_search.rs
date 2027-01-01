@@ -1,7 +1,6 @@
 //! The File Reference scan: walks a Workspace Root for the files a File Reference can name, with
 //! what ranking needs of each (modified time, depth, hidden, changed in git). The Daemon runs it
-//! against a Session's Workspace Root and sends the result to the Client, which ranks it
-//! (`ui::realm::file_reference`).
+//! against a Session's Workspace Root and sends the result to the Client, which alone orders it.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -22,6 +21,16 @@ pub struct FileReference {
 }
 
 impl FileReference {
+    /// How many components the path has.
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+
+    /// Whether any component of the path starts with a dot.
+    pub fn hidden(&self) -> bool {
+        self.hidden
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn from_path(path: impl Into<String>) -> Self {
         let path = path.into();
@@ -38,24 +47,23 @@ impl FileReference {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileReferenceSearchOptions {
     pub(crate) max_walk_entries: usize,
-    pub(crate) max_discovered: usize,
 }
 
 impl Default for FileReferenceSearchOptions {
     fn default() -> Self {
         Self {
             max_walk_entries: 10_000,
-            max_discovered: 200,
         }
     }
 }
 
+/// Every file among the first `max_walk_entries` entries walked under `root`, in no promised order.
 pub fn discover_file_references(
     root: &Path,
     options: FileReferenceSearchOptions,
     git_timeout: Option<Duration>,
 ) -> Vec<FileReference> {
-    if options.max_walk_entries == 0 || options.max_discovered == 0 {
+    if options.max_walk_entries == 0 {
         return Vec::new();
     }
 
@@ -91,35 +99,8 @@ pub fn discover_file_references(
     for file in &mut files {
         file.git_changed = git_changed.contains(&file.path);
     }
-    files.sort_by(compare_bare_file_references);
-    files.truncate(options.max_discovered);
 
     files
-}
-
-pub fn compare_bare_file_references(
-    left: &FileReference,
-    right: &FileReference,
-) -> std::cmp::Ordering {
-    hidden_rank(left, true)
-        .cmp(&hidden_rank(right, true))
-        .then_with(|| compare_file_reference_metadata(left, right))
-}
-
-pub fn compare_file_reference_metadata(
-    left: &FileReference,
-    right: &FileReference,
-) -> std::cmp::Ordering {
-    right
-        .git_changed
-        .cmp(&left.git_changed)
-        .then_with(|| right.modified.cmp(&left.modified))
-        .then_with(|| left.depth.cmp(&right.depth))
-        .then_with(|| left.path.cmp(&right.path))
-}
-
-pub fn hidden_rank(file: &FileReference, hide_hidden_paths: bool) -> usize {
-    usize::from(hide_hidden_paths && file.hidden)
 }
 
 fn relative_file_reference(root: &Path, entry: &DirEntry) -> Option<FileReference> {
@@ -241,11 +222,14 @@ mod tests {
         )
     }
 
+    /// The paths found, sorted: the scan promises no order.
     fn discovered_paths(root: &Path) -> Vec<String> {
-        discover_with_default_timeout(root, FileReferenceSearchOptions::default())
+        let mut paths = discover_with_default_timeout(root, FileReferenceSearchOptions::default())
             .into_iter()
             .map(|file| file.path)
-            .collect()
+            .collect::<Vec<_>>();
+        paths.sort();
+        paths
     }
 
     #[test]
@@ -288,10 +272,7 @@ mod tests {
 
         let paths = discovered_paths(temp.path());
 
-        assert_eq!(paths[0], "visible.txt");
-        assert_eq!(paths.len(), 3);
-        assert!(paths.iter().any(|i| i == ".config/secret.toml"));
-        assert!(paths.iter().any(|i| i == ".env"));
+        assert_eq!(paths, [".config/secret.toml", ".env", "visible.txt"]);
     }
 
     #[test]
@@ -305,7 +286,7 @@ mod tests {
 
         let paths = discovered_paths(temp.path());
 
-        assert_eq!(paths, ["src/main.rs", ".gitignore"]);
+        assert_eq!(paths, [".gitignore", "src/main.rs"]);
     }
 
     #[test]
@@ -337,7 +318,7 @@ mod tests {
 
         let paths = discovered_paths(temp.path());
 
-        assert_eq!(paths, ["src/main.rs", ".env"]);
+        assert_eq!(paths, [".env", "src/main.rs"]);
     }
 
     #[test]
@@ -385,24 +366,17 @@ mod tests {
     }
 
     #[test]
-    fn caps_discovered_files() {
+    fn returns_every_file_scanned() {
         let temp = TempDir::new().unwrap();
-        write_file(temp.path(), "a.txt");
-        write_file(temp.path(), "b.txt");
-        write_file(temp.path(), "c.txt");
+        for index in 0..250 {
+            write_file(temp.path(), &format!("file-{index:03}.txt"));
+        }
+        write_file(temp.path(), "a/b/c/d/deep.txt");
 
-        let paths = discover_with_default_timeout(
-            temp.path(),
-            FileReferenceSearchOptions {
-                max_walk_entries: 10_000,
-                max_discovered: 2,
-            },
-        )
-        .into_iter()
-        .map(|file| file.path)
-        .collect::<Vec<_>>();
+        let paths = discovered_paths(temp.path());
 
-        assert_eq!(paths.len(), 2);
+        assert_eq!(paths.len(), 251);
+        assert!(paths.iter().any(|path| path == "a/b/c/d/deep.txt"));
     }
 
     #[test]
@@ -414,7 +388,6 @@ mod tests {
             temp.path(),
             FileReferenceSearchOptions {
                 max_walk_entries: 1,
-                max_discovered: 200,
             },
         )
         .into_iter()

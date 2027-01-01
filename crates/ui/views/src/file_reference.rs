@@ -1,63 +1,71 @@
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher};
+use std::borrow::Cow;
+use std::cmp::Ordering;
 
 pub(crate) use miso_core::file_search::FileReference;
-use miso_core::file_search::{
-    compare_bare_file_references, compare_file_reference_metadata, hidden_rank,
-};
+
+use crate::ranking::{Row, rank};
 
 const MAX_RANKED_MATCHES: usize = 50;
 
+/// The best files for `query`, best first.
 pub(crate) fn rank_file_references(files: &[FileReference], query: &str) -> Vec<FileReference> {
     let query = query.trim();
-    if query.is_empty() {
-        let mut ranked = files.to_vec();
-        ranked.sort_by(compare_bare_file_references);
-        ranked.truncate(MAX_RANKED_MATCHES);
-        return ranked;
-    }
-
-    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
-    let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
-    let paths = files
-        .iter()
-        .map(|file| file.path.as_str())
-        .collect::<Vec<_>>();
-
     let hide_hidden_paths = !query.starts_with('.');
-    let mut ranked = pattern
-        .match_list(paths, &mut matcher)
-        .into_iter()
-        .filter_map(|(path, score)| {
-            let file = files.iter().find(|file| file.path == path)?.clone();
-            Some((file, score + basename_boost(path, query)))
-        })
-        .collect::<Vec<_>>();
-
-    ranked.sort_by(|(left_file, left_score), (right_file, right_score)| {
-        hidden_rank(left_file, hide_hidden_paths)
-            .cmp(&hidden_rank(right_file, hide_hidden_paths))
-            .then_with(|| right_score.cmp(left_score))
-            .then_with(|| compare_file_reference_metadata(left_file, right_file))
+    let lowercase_query = query.to_lowercase();
+    let rows = files.iter().map(|file| {
+        let frecency = 0.0;
+        Row {
+            name: &file.path,
+            frecency,
+            // A hidden file that has been picked is not held back.
+            last: hidden_rank(file, hide_hidden_paths) > 0 && frecency == 0.0,
+        }
     });
-    ranked
-        .into_iter()
-        .take(MAX_RANKED_MATCHES)
-        .map(|(file, _)| file)
-        .collect::<Vec<_>>()
+    rank(
+        query,
+        rows,
+        |index| basename_boost(&files[index].path, &lowercase_query),
+        |left, right| compare_file_reference_metadata(&files[left], &files[right]),
+    )
+    .into_iter()
+    .take(MAX_RANKED_MATCHES)
+    .map(|index| files[index].clone())
+    .collect()
 }
 
+fn compare_file_reference_metadata(left: &FileReference, right: &FileReference) -> Ordering {
+    right
+        .git_changed
+        .cmp(&left.git_changed)
+        .then_with(|| right.modified.cmp(&left.modified))
+        .then_with(|| left.depth().cmp(&right.depth()))
+        .then_with(|| left.path.cmp(&right.path))
+}
+
+fn hidden_rank(file: &FileReference, hide_hidden_paths: bool) -> usize {
+    usize::from(hide_hidden_paths && file.hidden())
+}
+
+/// How much a match in the file name itself adds. `query` is lowercase.
 fn basename_boost(path: &str, query: &str) -> u32 {
-    let basename = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    let basename = path.rsplit('/').next().unwrap_or(path);
+    // This runs for every match, and only non-ASCII names need an allocation to be lowercased.
+    let basename = if basename.is_ascii() {
+        Cow::Borrowed(basename)
+    } else {
+        Cow::Owned(basename.to_lowercase())
+    };
     let stem = basename
         .rsplit_once('.')
-        .map(|(stem, _)| stem)
-        .unwrap_or(&basename);
-    let query = query.to_lowercase();
+        .map_or(&*basename, |(stem, _)| stem);
 
-    if basename == query || stem == query {
+    if basename.eq_ignore_ascii_case(query) || stem.eq_ignore_ascii_case(query) {
         10_000
-    } else if basename.contains(&query) {
+    } else if basename
+        .as_bytes()
+        .windows(query.len())
+        .any(|window| window.eq_ignore_ascii_case(query.as_bytes()))
+    {
         5_000
     } else {
         0
@@ -122,6 +130,23 @@ mod tests {
 
         assert_eq!(hidden_rank(&files[0], false), 0);
         assert_eq!(ranked[0].path, ".env");
+    }
+
+    #[test]
+    fn hidden_paths_come_last_within_their_group_only() {
+        let files = vec![
+            file("t-e-s-t.rs"),
+            file(".hidden/test.rs"),
+            file("atest.rs"),
+            file("src/test.rs"),
+        ];
+
+        let ranked = rank_file_references(&files, "test");
+
+        assert_eq!(
+            ranked.into_iter().map(|file| file.path).collect::<Vec<_>>(),
+            ["src/test.rs", ".hidden/test.rs", "atest.rs", "t-e-s-t.rs"]
+        );
     }
 
     #[test]
