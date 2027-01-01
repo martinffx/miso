@@ -268,14 +268,15 @@ fn enter_while_a_submission_awaits_leaves_the_picker_open() {
 }
 
 #[test]
-fn down_and_up_move_the_highlight_without_touching_the_draft() {
+fn down_and_up_preview_the_highlighted_row() {
     let mut fixture = fixture();
     fixture.opens_files_after("");
     fixture.finds(&["a.rs", "b.rs"]);
 
     fixture.forwards(PickerKey::Next);
-    assert_eq!(fixture.draft(), "@", "no preview in the draft");
+    assert_eq!(fixture.draft(), "@b.rs");
     fixture.forwards(PickerKey::Next);
+    assert_eq!(fixture.draft(), "@a.rs");
     fixture.forwards(PickerKey::Previous);
     fixture.forwards(PickerKey::Select);
 
