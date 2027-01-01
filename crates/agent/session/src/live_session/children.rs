@@ -18,7 +18,7 @@ use uuid::Uuid;
 /// not `Clone`, so whoever takes it owns the only copy.
 #[derive(Debug, Default)]
 #[must_use = "these Subagents still have to be started again"]
-pub struct OpenSubagents(Vec<Session>);
+pub struct OpenSubagents(pub(super) Vec<Session>);
 
 impl IntoIterator for OpenSubagents {
     type Item = Session;

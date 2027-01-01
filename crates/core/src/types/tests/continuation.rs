@@ -96,14 +96,14 @@ fn only_an_open_turn_or_an_unsent_message_is_work_to_continue() {
     let mut run = Run::new(Session::new());
     run.queue_user_turn();
     // With or without a Mode: the loop ends work that recorded none.
-    assert!(run.live.has_work_to_continue());
+    assert!(run.live.has_work_to_continue(false));
     run.step(|s| Ok::<_, ()>(s.record_mode("plan")));
-    assert!(run.live.has_work_to_continue());
+    assert!(run.live.has_work_to_continue(false));
 
     run.set(Continuation::Stopped);
-    assert!(!run.live.has_work_to_continue());
+    assert!(!run.live.has_work_to_continue(false));
     run.set(Continuation::GivenUp);
-    assert!(!run.live.has_work_to_continue());
+    assert!(!run.live.has_work_to_continue(false));
 
     run.set(FRESH);
     run.select();
@@ -111,7 +111,7 @@ fn only_an_open_turn_or_an_unsent_message_is_work_to_continue() {
         let selected: Vec<_> = s.turns().iter().map(|turn| turn.id()).collect();
         s.mark_submitting_user_turns_done(&selected)
     });
-    assert!(!run.live.has_work_to_continue());
+    assert!(!run.live.has_work_to_continue(false));
 }
 
 #[test]

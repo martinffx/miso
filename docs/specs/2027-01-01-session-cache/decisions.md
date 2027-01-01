@@ -63,3 +63,8 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 - **Answer:** Published. The scan before publication matched one line of `server/follow.rs` in two commits: the follow counter, a `u64` then named "token", which a later commit renames to `generation`. An earlier wording of this entry quoted that line and matched too. A hit blocks publication; this one was shown not to be a secret, and history could not be rewritten to remove it.
 - **Why:** A scan of every unpublished commit, message, tree and blob, and of the merge against both parents, found no other match.
 - **Source:** `fix/resume-large-sessions`, before the first push.
+
+## Run policy: two reviews per PR, file the rest
+
+- **Answer:** At most two reviews per PR in total: one batch review and one `code-review rq`. Only blocking findings are fixed. Everything else is filed in Beads and not fixed in the run. There is no separate simplify or follow-up pass. This replaces the earlier cap entry where they differ.
+- **Source:** The user, during T7.

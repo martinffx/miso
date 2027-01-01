@@ -103,21 +103,17 @@ impl Session {
         self.continuation
     }
 
-    /// Whether the user's stop would end work of this Session or of a Subagent it lists.
+    /// Whether the user's stop would end work of this Session, a message to a Subagent included.
+    /// The Subagents' own work is the loop's to add.
     pub fn has_work_to_stop(&self) -> bool {
         self.has_own_work_to_stop()
             || self
                 .turns
                 .iter()
                 .any(|turn| matches!(&**turn, Turn::DelegatedMessage(sent) if !sent.is_settled()))
-            || self
-                .live
-                .children()
-                .iter()
-                .any(|(_, child)| child.delegation().is_some_and(|run| !run.is_settled()))
     }
 
-    /// `has_work_to_stop` without the Subagents: an open Assignment, an open turn, a user message
+    /// `has_work_to_stop` without those messages: an open Assignment, an open turn, a user message
     /// loading or being sent, a running `!` command or a Delegated Result being sent. A parked
     /// turn counts; a queued User Turn that nothing is sending does not.
     pub fn has_own_work_to_stop(&self) -> bool {
@@ -170,19 +166,15 @@ impl Session {
         Decided::new((), events)
     }
 
-    /// Whether this recovered Session has work to continue: its own, or a listed Subagent whose
-    /// Assignment is open and whose result will wake it. It continues in `logged_mode`; idle or
+    /// Whether this recovered Session has work to continue: its own, or, with `open_subagent`, a
+    /// Subagent whose Assignment is open and whose result will wake it. It continues in `logged_mode`; idle or
     /// held work needs no Mode.
-    pub fn has_work_to_continue(&self) -> bool {
+    pub fn has_work_to_continue(&self, open_subagent: bool) -> bool {
         !self.continuation.holds()
             && (self.has_active_assistant_turn()
                 || self.has_queued_message()
                 || self.has_submitting_child_results()
-                || self
-                    .live
-                    .children()
-                    .iter()
-                    .any(|(_, child)| child.delegation().is_some_and(|run| !run.is_settled())))
+                || open_subagent)
     }
 
     /// The final answer of the Assignment, if it finished its last turn and every message is

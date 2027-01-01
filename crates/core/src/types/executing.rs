@@ -11,9 +11,9 @@ impl Session {
     ///   open call that is neither parked awaiting manual/escalated approval nor an asked question
     ///   (a call under automated `Reviewing` counts as executing);
     /// - a Delegated Result whose delivery is Submitting;
-    /// - a Delegated Message still Sending;
-    /// - a listed child whose run is unsettled, unless it is parked (it has an open assistant
-    ///   turn and nothing in it is executing).
+    /// - a Delegated Message still Sending.
+    ///
+    /// Subagents are not in it: the loop asks its `ChildFeeds` about them.
     ///
     /// Not counted: a Pending Delegated Result, because a delivery that fails before acceptance
     /// keeps it Pending with nothing to retry it; a Summary; a Ready User Turn, for the same
@@ -37,10 +37,13 @@ impl Session {
             Turn::DelegatedMessage(message) => !message.is_settled(),
             Turn::DelegatedResult(_) | Turn::Summary(_) => false,
         }) || self.has_submitting_child_results()
-            || self.live.children().iter().any(|(_, child)| {
-                child.delegation().is_some_and(|run| !run.is_settled())
-                    && (!child.has_active_assistant_turn() || child.is_executing())
-            })
+    }
+
+    /// Whether this Subagent keeps its root open: its Assignment is unsettled, and it is not
+    /// parked (with an open assistant turn and nothing in it executing).
+    pub fn holds_root_open(&self) -> bool {
+        self.delegation().is_some_and(|run| !run.is_settled())
+            && (!self.has_active_assistant_turn() || self.is_executing())
     }
 
     fn assistant_executing(

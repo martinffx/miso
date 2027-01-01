@@ -138,7 +138,11 @@ impl Sending {
                 Err(error) => return live.record_rejection(error),
             },
         };
-        let Some(recipient) = live.session().recipient(child_id) else {
+        let child = live.feed_handle().children().session(child_id);
+        let Some(recipient) = live
+            .session()
+            .recipient(child_id, child.as_ref().map(|child| &child.session))
+        else {
             return live.record_rejection(Rejection::UnknownSession);
         };
         // A retry after a restart that lost the index: the record, not the Subagent, answers it.
@@ -258,10 +262,10 @@ pub(super) fn record_stop(live: &mut LiveSession, id: RequestId, child: &Session
     });
 }
 
-/// The Subagent a Cancel names the active work of, if the root's copy of it says so.
+/// The Subagent a Cancel names the active work of, if its own feed says so.
 pub(super) fn stopped_child(live: &LiveSession, id: Uuid, turn_id: Uuid) -> Option<Session> {
-    let child = live.session().live().child(id);
+    let child = live.feed_handle().children().session(id);
     child
+        .map(|child| child.session)
         .filter(|child| names_active_work(child, turn_id))
-        .cloned()
 }

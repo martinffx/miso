@@ -22,7 +22,8 @@ pub(super) fn opening_mode(
     modes: &PromptModeRegistry,
     saved: String,
 ) -> String {
-    if !live.session().has_work_to_continue() {
+    let open_subagent = live.feed_handle().children().any_open();
+    if !live.session().has_work_to_continue(open_subagent) {
         return saved;
     }
     let why = match live.session().logged_mode() {

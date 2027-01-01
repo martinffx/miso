@@ -119,11 +119,11 @@ impl Session {
         })
     }
 
-    /// The Subagent `id` as a Delegated Message names it: from the copy this Session lists, else
-    /// from its latest Delegated Result. `None` when this Session knows of no such Subagent.
-    pub fn recipient(&self, id: Uuid) -> Option<Recipient> {
-        let listed = self.live.child(id);
-        listed
+    /// The Subagent `id` as a Delegated Message names it: from its Session `child`, when the root
+    /// has one, else from its latest Delegated Result. `None` when this Session knows of no such
+    /// Subagent.
+    pub fn recipient(&self, id: Uuid, child: Option<&Session>) -> Option<Recipient> {
+        child
             .and_then(|child| self.own_recipient(child))
             .or_else(|| {
                 let result = self

@@ -547,7 +547,10 @@ async fn coordinate<P: Provider + Send + Sync + 'static>(
             Some(completion) = tasks.join_next(), if !tasks.is_empty() => {
                 let TaskEnd { id, end, handed_back } = completion.expect("child wrapper catches panics");
                 let ended = states.remove(&id);
-                feeds.remove(id);
+                // An ended one stays until the root has imported its result.
+                if !matches!(end, End::Ended(_)) {
+                    feeds.remove(id);
+                }
                 deliveries.hand_back(id, handed_back);
                 match end {
                     End::Unchanged(settled) => { states.insert(id, SubagentState::Idle(settled)); }

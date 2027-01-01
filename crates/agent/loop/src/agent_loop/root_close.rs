@@ -65,6 +65,7 @@ impl RootClose {
             && call.stage() == CallStage::Idle
             && commands.is_empty()
             && !live.session().is_executing()
+            && !live.feed_handle().children().any_executing()
             && (self.handshake)()
     }
 

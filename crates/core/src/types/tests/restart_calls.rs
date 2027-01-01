@@ -53,7 +53,7 @@ fn a_message_not_yet_ready_is_work_to_continue_and_to_wake() {
 
     assert_eq!(run.user_status(id), UserTurnStatus::Pending);
     assert_eq!(run.live.continuation(), FRESH);
-    assert!(run.live.has_work_to_continue());
+    assert!(run.live.has_work_to_continue(false));
     assert!(run.wakes());
 }
 

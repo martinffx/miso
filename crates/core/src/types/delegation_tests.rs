@@ -301,11 +301,6 @@ fn parked_on_shell_approval(session: &mut Session) {
     apply_certain_decider(session, |s| s.await_tool_response());
 }
 
-fn with_child(mut parent: Session, child: Session) -> Session {
-    parent.live_mut().put_child(child);
-    parent
-}
-
 #[test]
 fn a_delegated_result_being_submitted_is_executing_and_a_pending_one_is_not() {
     let mut parent = Session::new();
@@ -335,11 +330,11 @@ fn an_unsettled_child_holds_its_parent_unless_it_is_parked() {
     apply_start_assistant_turn(&mut ended).unwrap();
     apply_response_text(&mut ended, "done").unwrap();
     apply_certain_decider(&mut ended, |s| s.finalize_assistant_turn().unwrap());
-    assert!(with_child(parent.clone(), ended).is_executing());
+    assert!(ended.holds_root_open());
 
     let mut parked = child_with(&parent, None, None);
     parked_on_shell_approval(&mut parked);
-    assert!(!with_child(parent.clone(), parked).is_executing());
+    assert!(!parked.holds_root_open());
 
     let settled = child(
         &parent,
@@ -347,7 +342,7 @@ fn an_unsettled_child_holds_its_parent_unless_it_is_parked() {
             response: "answer".into(),
         },
     );
-    assert!(!with_child(parent, settled).is_executing());
+    assert!(!settled.holds_root_open());
 }
 
 fn model() -> crate::config::ModelId {

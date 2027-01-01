@@ -2,6 +2,9 @@
 //! Among Miso crates it depends on `miso-core`, `miso-session`, `miso-tools`, `miso-agent`,
 //! `miso-client` and the two provider crates.
 
+// A root's types nest deeper than the default limit when a connection's `Send` bound is checked.
+#![recursion_limit = "256"]
+
 #[cfg(test)]
 mod claude_history_tests;
 mod factory;

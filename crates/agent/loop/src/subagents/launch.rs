@@ -166,6 +166,8 @@ where
         live.change(|draft| draft.live_mut().set_context_breakdown(breakdown));
     }
     handoff.start = commands_held.into_iter().cloned().collect();
+    // Announced before anything more can fail, so that the root can report it.
+    let feed = wiring.register(&live);
     // Each further message is a request of its own, so a crash between two leaves the first
     // delivered and the second not.
     let later = later
@@ -176,7 +178,6 @@ where
         messages.settle(Ok(()));
         return End::Ended(Box::new(Err(error)));
     }
-    let feed = wiring.register(&live);
     handoff.servicing.store(true, Ordering::SeqCst);
     messages.settle(Ok(()));
     End::Ended(Box::new(

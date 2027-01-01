@@ -107,10 +107,15 @@ impl Session {
     /// Assignment began, which is the part its Delegating Session has not absorbed yet. `None`
     /// for a root, and for a settled Assignment, whose usage the Delegating Session already holds.
     pub fn open_assignment_usage(&self) -> Option<SessionUsage> {
-        let open = self
-            .delegation()
+        self.delegation()
             .filter(|delegation| !delegation.is_settled())?;
-        Some(usage_since(&self.usage, &open.start().usage))
+        self.assignment_usage()
+    }
+
+    /// `open_assignment_usage`, settled or not; `None` for a root.
+    pub fn assignment_usage(&self) -> Option<SessionUsage> {
+        let delegation = self.delegation()?;
+        Some(usage_since(&self.usage, &delegation.start().usage))
     }
 }
 

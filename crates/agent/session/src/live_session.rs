@@ -19,6 +19,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 pub(crate) mod attach;
+pub(crate) mod child_feeds;
 mod children;
 mod requests;
 mod session_model;
@@ -830,6 +831,10 @@ fn start_stored(store: SessionStore, session_id: Uuid) -> Result<LiveSession, Li
         .into_iter()
         .map(|(id, reply)| (id, Known::Settled(reply)))
         .collect();
+    // Listed from the start: the loop starts them only once its MCP servers have connected.
+    for child in &children.open.0 {
+        live.feed_handle().children().hold(child.clone());
+    }
     live.open_subagents = children.open;
     live.commit(draft)?;
     Ok(live)
