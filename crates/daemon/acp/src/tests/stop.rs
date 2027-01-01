@@ -315,6 +315,7 @@ async fn a_stop_with_nothing_running_does_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_for_a_thread_that_has_ended_does_nothing() {
     let mut open = Open::new().await;
+    open._daemon.older();
     open.conn.hang_up();
     let thread = open.threads.get(&open.id).unwrap();
     eventually("the thread to end", || thread.failure().is_some()).await;

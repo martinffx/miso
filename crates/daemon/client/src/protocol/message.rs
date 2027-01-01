@@ -37,7 +37,14 @@ const UPDATE_METHOD: &str = "session/update";
 pub enum OpenStart {
     New,
     Continue,
-    Resume { id: Uuid },
+    Resume {
+        id: Uuid,
+    },
+    /// Reopens a Session that may have no log: resumes the one under `id` if there is one, and
+    /// else makes an empty Session with that id. A Daemon that predates it refuses the call.
+    Empty {
+        id: Uuid,
+    },
 }
 
 /// The versions a peer says it is: its own, and the oldest it supports. For information: `hello`

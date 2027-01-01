@@ -19,3 +19,10 @@ Decisions made while the plan was carried out without the user. They override `p
 - **Answer:** A `miso -p` that could not write its prompt at all still fails at once, since the prompt provably never arrived. Each later drop gets its own 60 seconds. The `miso -p` design, `docs/usage.md` and ADR-0015 are amended with the code instead of in T17.
 - **Why:** The prompt must never be sent twice, and the documents would otherwise be wrong between pull requests.
 - **Source:** `feat/autoupdate-clients`, batch 1
+
+## T4: what an editor thread restores, and what it does while the daemon is away
+
+- **Answer:** While the daemon is away, a thread holds prompts, option changes and approval answers and deals with them in order afterwards; a Cancel ends the held prompts unsent. It restores the Mode only over the configured one that a reload gives, and never when the Session has work to continue or logged another Mode since. Reasoning effort is not restored, and Yolo Mode and Auto Approval of a thread with no turns return to their defaults.
+- **Why:** A Mode that another Client or a plan decision set since must stand, and the thread cannot see reasoning effort. Yolo Mode and Auto Approval already end with a restart, and turning them on again without the user would be unsafe.
+- **Also touched:** `crates/core/src/types.rs`, `crates/agent/loop/src/root.rs`, `src/app/remote.rs`, `crates/daemon/acp/src/thread.rs` and `thread/trust.rs`, for the new `OpenStart::Empty`.
+- **Source:** `feat/autoupdate-clients`, batch 1

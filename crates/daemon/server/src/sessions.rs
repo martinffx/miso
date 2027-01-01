@@ -266,7 +266,7 @@ impl SessionRegistry {
         loop {
             let target = match &start {
                 OpenStart::New => None,
-                OpenStart::Resume { id } => Some(*id),
+                OpenStart::Resume { id } | OpenStart::Empty { id } => Some(*id),
                 OpenStart::Continue => Some(self.latest(&cwd).await?),
             };
             let (pending, mode) = match target {
@@ -276,6 +276,9 @@ impl SessionRegistry {
                     Claim::Wait(done) => {
                         wait(done).await;
                         continue;
+                    }
+                    Claim::Vacant(pending) if matches!(start, OpenStart::Empty { .. }) => {
+                        (Some(pending), StartupSessionMode::Empty(id))
                     }
                     Claim::Vacant(pending) => (Some(pending), StartupSessionMode::Resume(id)),
                 },

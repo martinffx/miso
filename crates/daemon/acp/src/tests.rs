@@ -16,6 +16,7 @@ mod prompt;
 mod questions;
 mod real_loop;
 mod recover;
+mod reopen;
 mod restart;
 mod sessions;
 mod stop;

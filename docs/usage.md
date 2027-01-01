@@ -402,8 +402,8 @@ Miso does not continue:
 
 To stop work for good, cancel it before you stop Miso.
 
-Nothing runs until something starts the daemon again: an open terminal does when it
-reconnects, otherwise the next `miso` you start. A [`miso -p` run](#one-prompt-from-the-shell)
+Nothing runs until something starts the daemon again: an open terminal or editor
+thread does when it reconnects, otherwise the next `miso` you start. A [`miso -p` run](#one-prompt-from-the-shell)
 that was using the daemon also starts it; a new `miso -p` does not. A
 shell command that was running when Miso crashed may still be running when the work
 continues.
@@ -585,9 +585,12 @@ What works in the editor:
   asked about. An editor without forms continues untrusted.
 - Closing a thread or the editor never stops work; only Stop does. When the editor exits,
   the daemon finishes the turn.
-- If the daemon is lost, `miso acp` reconnects once. A running prompt stays open and ends
-  when the continued turn settles. If the restarted daemon will not continue the work, the
-  prompt ends: as cancelled if you had stopped it, else with the reason.
+- If the daemon is lost, `miso acp` reconnects for up to 60 seconds, starting the daemon if
+  needed, and the thread carries on in the same Session and Mode. What you send meanwhile
+  waits, and Stop drops a waiting prompt. A running prompt stays open and ends when the
+  continued turn settles. If the restarted daemon will not continue the work, the prompt
+  ends: as cancelled if you had stopped it, else with the reason. A thread with no prompt yet
+  also keeps its model. Its Yolo Mode and Auto Approval go back to their defaults.
 
 Known limits:
 

@@ -271,6 +271,15 @@ impl Default for Session {
 }
 
 impl Session {
+    /// A root Session with nothing in it under `id`: one that had no turns, and so no log, is
+    /// made again under the id its Clients know.
+    pub fn empty_root(id: Uuid) -> Self {
+        Self {
+            id,
+            ..Self::default()
+        }
+    }
+
     /// The exhaustive form: `SessionKind::Root` vs `SessionKind::Delegated`.
     /// Prefer this over `delegation()`/`delegation_mut()` wherever the code
     /// needs to branch on root-vs-child, so an unhandled state is a compile

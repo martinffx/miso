@@ -75,6 +75,11 @@ async fn every_client_message_round_trips_through_the_codec() {
             env: BTreeMap::new(),
         })),
         message(ClientCall::Open(OpenParams {
+            start: OpenStart::Empty { id: session_id },
+            cwd: "/work".into(),
+            env: BTreeMap::new(),
+        })),
+        message(ClientCall::Open(OpenParams {
             start: OpenStart::Continue,
             cwd: "/work".into(),
             env: BTreeMap::new(),
@@ -943,4 +948,19 @@ fn a_snapshot_without_a_sandbox_status_omits_the_field_and_reads_back_without_on
     assert!(line.get("sandbox").is_none(), "{line}");
     let read: Snapshot = serde_json::from_value(line).unwrap();
     assert_eq!(read.sandbox, None);
+}
+
+/// What a Daemon that predates a start answers it with: a refusal that names the request, so the
+/// Client that sent it stops waiting and does not take the Daemon for lost.
+#[test]
+fn an_open_with_an_unknown_start_is_refused_as_invalid_params() {
+    let id = Uuid::new_v4();
+    let line = format!(
+        r#"{{"jsonrpc":"2.0","id":"{id}","method":"open","params":{{"start":{{"Later":{{}}}},"cwd":"/work","env":{{}}}}}}"#
+    );
+
+    let fault = ClientMessage::parse(&line).unwrap_err();
+
+    assert_eq!(fault.id, Some(id));
+    assert!(matches!(fault.error, RpcError::InvalidParams(_)), "{fault}");
 }

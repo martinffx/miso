@@ -47,6 +47,8 @@ pub enum StartupSessionMode {
     New,
     Continue,
     Resume(Uuid),
+    /// As `Resume` when the Session has a log, else a new Session under the id.
+    Empty(Uuid),
 }
 
 /// Where a Live Session's log stands.
@@ -173,6 +175,8 @@ pub struct StartupTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupSession {
     New,
+    /// A new Session under the id given, as a Client that lost one with no turns knows it.
+    Empty(Uuid),
     /// `continues`: whether opening it sets work going.
     Stored {
         id: Uuid,
@@ -205,6 +209,18 @@ impl LiveSession {
                 }
             })?,
             StartupSessionMode::Resume(session_id) => store.read(session_id)?,
+            StartupSessionMode::Empty(session_id) => match store.read(session_id) {
+                Err(SessionStoreError::NotFound { .. }) => {
+                    return Ok((
+                        store.origin().clone(),
+                        StartupTarget {
+                            model: None,
+                            session: StartupSession::Empty(session_id),
+                        },
+                    ));
+                }
+                stored => stored?,
+            },
         };
         ensure_root(&record.session)?;
         let children = store.children(record.id())?;
@@ -241,6 +257,7 @@ impl LiveSession {
     pub fn start(store: SessionStore, session: StartupSession) -> Result<Self, LiveSessionError> {
         match session {
             StartupSession::New => Ok(Self::with_log(store, None, Session::default())),
+            StartupSession::Empty(id) => Ok(Self::with_log(store, None, Session::empty_root(id))),
             StartupSession::Stored { id, .. } => start_stored(store, id),
         }
     }

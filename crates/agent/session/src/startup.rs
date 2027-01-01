@@ -70,7 +70,7 @@ impl Startup {
                 id,
                 continues: true,
             } => Some(id),
-            StartupSession::Stored { .. } | StartupSession::New => None,
+            StartupSession::Stored { .. } | StartupSession::New | StartupSession::Empty(_) => None,
         }
     }
 
@@ -105,7 +105,7 @@ pub fn resolve_startup(
     let context = ProjectContext::resolve(origin, env, user, limits, providers, launch_directory)?;
     let target_label = match target.session {
         StartupSession::New => "new".to_string(),
-        StartupSession::Stored { id, .. } => id.to_string(),
+        StartupSession::Empty(id) | StartupSession::Stored { id, .. } => id.to_string(),
     };
     tracing::info!(
         session = %target_label,

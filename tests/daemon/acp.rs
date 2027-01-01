@@ -313,3 +313,93 @@ fn a_session_created_over_acp_is_listed_and_loaded_by_another_editor() {
         "{replay:?}"
     );
 }
+
+const FAKE_CLAUDE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/crates/provider/claude/src/claude_agent/fake_claude/bin"
+);
+
+/// `miso` on the scripted `claude`, which gives `answer` to its first turn.
+fn on_claude(home: &Home, answer: &str) -> std::process::Command {
+    let event = |event: Value| json!({ "type": "stream_event", "event": event });
+    let lines = [
+        event(json!({ "type": "message_start", "message": { "usage": {} } })),
+        event(json!({ "type": "content_block_start", "index": 0,
+            "content_block": { "type": "text" } })),
+        event(json!({ "type": "content_block_delta", "index": 0,
+            "delta": { "type": "text_delta", "text": answer } })),
+        event(json!({ "type": "content_block_stop", "index": 0 })),
+        event(json!({ "type": "message_stop" })),
+        json!({ "type": "result", "is_error": false }),
+    ];
+    let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    std::fs::write(home.scratch().join("reply-1"), lines).expect("queue a reply");
+    let mut command = home.miso_command();
+    command
+        .env("MISO_MODEL", "claude-agent/haiku")
+        .env("PATH", format!("{FAKE_CLAUDE}:/usr/bin:/bin"))
+        .env("FAKE_DIR", home.scratch());
+    command
+}
+
+/// Stops a Daemon that `miso acp` started while the harness's was gone, which no guard holds.
+/// It must drop after the `miso acp`, which would else start another.
+struct Launched<'a>(&'a Home);
+
+impl Drop for Launched<'_> {
+    fn drop(&mut self) {
+        if std::os::unix::net::UnixStream::connect(self.0.socket()).is_ok() {
+            // Caught: this may run while a failed test unwinds.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.0.client().call("shutdown", json!({}))
+            }));
+        }
+    }
+}
+
+#[test]
+fn a_thread_with_no_turns_survives_a_daemon_restart_under_its_id() {
+    let home = Home::new();
+    let command = on_claude(&home, "forty-two");
+    let daemon = home.spawn(on_claude(&home, "forty-two"));
+    drop(home.client());
+    let _launched = Launched(&home);
+    let mut editor = Acp::spawn(command);
+    editor.start();
+    let (_, created) = editor.ask(
+        2,
+        "session/new",
+        json!({ "cwd": home.workspace, "mcpServers": [] }),
+    );
+    let session = created["result"]["sessionId"].clone();
+    assert!(session.is_string(), "{created}");
+
+    drop(daemon);
+    let _restarted = home.spawn(on_claude(&home, "forty-two"));
+    let mut client = home.client();
+    // It has no log, so only the thread can have brought it back.
+    eventually("the thread reopens its Session", || {
+        client
+            .open(&home, json!({ "Resume": { "id": session } }))
+            .ok()
+    });
+    let (updates, answer) = editor.ask(
+        3,
+        "session/prompt",
+        json!({ "sessionId": session, "prompt": [{ "type": "text", "text": "hello" }] }),
+    );
+
+    assert_eq!(
+        answer["result"]["stopReason"],
+        json!("end_turn"),
+        "{answer}"
+    );
+    let said: String = updates
+        .iter()
+        .filter(|message| {
+            message["params"]["update"]["sessionUpdate"] == json!("agent_message_chunk")
+        })
+        .filter_map(|message| message["params"]["update"]["content"]["text"].as_str())
+        .collect();
+    assert_eq!(said, "forty-two", "{updates:?}");
+}

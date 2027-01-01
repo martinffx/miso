@@ -246,6 +246,7 @@ fn open_start(mode: StartupSessionMode) -> OpenStart {
         StartupSessionMode::New => OpenStart::New,
         StartupSessionMode::Continue => OpenStart::Continue,
         StartupSessionMode::Resume(id) => OpenStart::Resume { id },
+        StartupSessionMode::Empty(id) => OpenStart::Empty { id },
     }
 }
 
