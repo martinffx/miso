@@ -18,6 +18,7 @@ use crate::tools::shell_input::{
 use crate::tools::shell_input::{parse_shell_input, shell_tool_definition};
 use miso_core::config::ToolLimits;
 use miso_core::shell_permissions::{DefaultRules, ShellPermissions, Verdict};
+use miso_core::spawn_lock::spawn_lock;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop, ProcessSession};
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -518,16 +519,6 @@ async fn wait_for_child_bounded(
             "shell process did not exit after termination",
         )),
     }
-}
-
-/// Held while a child that may outlive a moment is spawned. macOS has no `pipe2`, so std marks a
-/// new child's pipes close-on-exec only after making them. A child forked in between keeps them
-/// open for as long as it lives, and the Shell Call they belong to never sees its output end.
-pub(crate) fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
-    static SPAWN: Mutex<()> = Mutex::new(());
-    SPAWN
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Wires the cwd, the pipes and the process group around the command `Run::command` built.
