@@ -7,7 +7,7 @@ use agent_client_protocol::v1::schema::{
 use super::harness::{Conn, Daemon, Editor, Prompted, Script, Seen, take_up, with_forms};
 use crate::threads::Threads;
 use miso_core::protocol::{Reply, RequestId};
-use miso_core::types::{UserMessage, UserTurnStatus};
+use miso_core::types::{InterruptCause, UserMessage, UserTurnStatus};
 
 /// An editor with one thread open on a scripted Daemon, and what the Daemon's root has written.
 pub(super) struct Open {
@@ -126,10 +126,15 @@ impl Open {
         self.conn.feed(updates);
     }
 
-    /// The Daemon sends the commit of a Cancel, or of any other request, that interrupts the turn.
+    /// The Daemon sends the commit of a Cancel, or of any other request, that interrupts the turn;
+    /// with none, of a stream that failed.
     pub(super) fn interrupt(&mut self, request: Option<RequestId>) {
+        let cause = match request {
+            Some(_) => InterruptCause::UserStop,
+            None => InterruptCause::ProviderFailure,
+        };
         let updates = self.script.commit(request, |draft| {
-            draft.apply_certain_decider(|s| s.interrupt_assistant_turn(Default::default()));
+            draft.apply_certain_decider(|s| s.interrupt_assistant_turn(cause));
         });
         self.conn.feed(updates);
     }
