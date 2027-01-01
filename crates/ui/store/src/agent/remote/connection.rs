@@ -231,6 +231,7 @@ impl Remote {
     pub(super) fn settle_in_flight(&mut self) -> Vec<RequestId> {
         self.abandon_git();
         self.abandon_files();
+        self.abandon_find();
         if self.reloading.take().is_some() {
             self.queue_notice(TurnSummary::Error(
                 "the daemon restarted during /reload; run /reload again".into(),

@@ -4,9 +4,10 @@
 use miso_client::SandboxStatus;
 use miso_core::config::{ModelId, ProjectServersSummary, Setting, SettingKey};
 use miso_core::file_search::FileReference;
+use miso_core::find::{Found, Query};
 use miso_core::git_snapshot::GitSnapshot;
 use miso_core::mcp_permissions::{McpRule, ServerName};
-use miso_core::protocol::{Action, McpServerChange};
+use miso_core::protocol::{Action, McpServerChange, RequestId};
 use miso_core::shell_permissions::PermissionRule;
 use miso_core::types::{McpState, Session};
 use std::sync::Arc;
@@ -368,6 +369,22 @@ impl AgentStore {
     /// Has the Daemon scan the root's Workspace Root for the File Reference picker.
     pub fn search_files(&mut self) {
         self.remote.search_files();
+    }
+
+    /// Has the Daemon search the whole log of `session`, in place of any search before it.
+    /// `None` when the Daemon cannot be asked.
+    pub fn find(&mut self, session: Uuid, query: Query) -> Option<RequestId> {
+        self.remote.find(session, query)
+    }
+
+    /// The answer to the `find` sent as `id`, once it came: `Some(None)` when there will be none.
+    pub fn take_found(&mut self, id: RequestId) -> Option<Option<Found>> {
+        self.remote.take_found(id)
+    }
+
+    /// Cancels the `find` that is out, if one is.
+    pub fn cancel_find(&mut self) {
+        self.remote.cancel_find();
     }
 
     /// Asks the Daemon to shut down (`/restart`). The connection then drops and the store

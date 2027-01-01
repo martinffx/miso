@@ -36,6 +36,8 @@ pub struct Search {
     /// The current match before another width drew its entry's text anew, until it is chosen
     /// again: its line's number, and its place among that line's matches.
     moved: Option<(EntryKey, usize, usize)>,
+    /// The current match is the one [`Self::point`] named, which a step leaves alone.
+    pointed: bool,
 }
 
 impl Search {
@@ -62,7 +64,38 @@ impl Search {
             }
             entry.search(&self.folded, width, &mut budget);
         }
-        self.choose()
+        !self.pointed && self.choose()
+    }
+
+    /// The current match: its entry, and which of that entry's matches it is.
+    pub fn current(&self) -> Option<(EntryKey, usize)> {
+        self.current
+    }
+
+    /// Makes the `nth` match of the entry `key` current, whether the text drawn has it or not,
+    /// and searches that entry at once.
+    pub fn point(&mut self, (key, nth): (EntryKey, usize), layout: &TranscriptLayout, width: u16) {
+        self.follow(layout, width);
+        if let Some(&at) = self.places.get(&key) {
+            let mut budget = usize::MAX;
+            self.entries[at].search(&self.folded, width, &mut budget);
+        }
+        self.current = Some((key, nth));
+        self.moved = None;
+        self.pointed = true;
+    }
+
+    /// The matches drawn in the entries that are no turn's, in drawn order: each entry with its
+    /// count.
+    pub fn outside_turns(&mut self) -> Vec<(EntryKey, usize)> {
+        let outside = self.entries.iter_mut().filter(|e| e.key.turn().is_none());
+        outside
+            .map(|entry| {
+                let mut budget = usize::MAX;
+                entry.search(&self.folded, self.width, &mut budget);
+                (entry.key, entry.matches.len())
+            })
+            .collect()
     }
 
     /// Whether all the text has been searched, so that the number and the total are final.
@@ -173,10 +206,18 @@ impl Search {
 
     /// The Position that shows the rows of the current match, its start before its end, moving no
     /// further than it takes: `position` itself when they are in view, or when there is no
-    /// current match.
+    /// current match. A match pointed at that is not in the drawn text shows the top of its
+    /// entry.
     pub fn reveal(&self, layout: &TranscriptLayout, position: Position, height: u16) -> Position {
         let Some((index, nth)) = self.place() else {
-            return position;
+            let pointed = self.current.filter(|_| self.pointed);
+            return match pointed.and_then(|(key, _)| layout.index_of(key)) {
+                Some(at) => {
+                    let placed = &layout.entries()[at];
+                    layout.reveal(position, height, placed.top + placed.gap)
+                }
+                None => position,
+            };
         };
         let searched = &self.entries[index];
         let range = &searched.matches[nth];

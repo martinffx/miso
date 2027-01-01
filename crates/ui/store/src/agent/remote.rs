@@ -50,6 +50,7 @@ mod assembly;
 mod children;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
+mod find;
 #[cfg(test)]
 mod mcp_tests;
 mod subagents;
@@ -174,6 +175,8 @@ pub(super) struct Remote {
     files: Files,
     /// The latest git probe.
     git: Git,
+    /// The Transcript's search of the Daemon (`find.rs`).
+    finding: find::Finding,
     /// The latest request to turn Yolo Mode on: when the Daemon refuses it, the error line says so.
     yolo_asked: Option<RequestId>,
     /// The restorations this store shows and acknowledges.
@@ -228,6 +231,7 @@ impl Remote {
             loading: HashMap::new(),
             files: Files::Idle,
             git: Git::Idle,
+            finding: find::Finding::Idle,
             yolo_asked: None,
             entitled: HashSet::new(),
             appeared: Vec::new(),
@@ -542,8 +546,10 @@ impl Remote {
             | ServerResult::Stopping { .. }
             | ServerResult::Files(_)
             | ServerResult::Git(_)
-            | ServerResult::Sessions(_)
-            | ServerResult::Found(_) => {}
+            | ServerResult::Sessions(_) => {}
+            ServerResult::Found(found) => {
+                self.find_answered(id, Some(found));
+            }
         }
     }
 
@@ -592,6 +598,10 @@ impl Remote {
     /// the Session for this Client.
     fn refused(&mut self, id: RequestId, error: &RpcError) {
         if self.turns_refused(id, error) {
+            return;
+        }
+        if self.find_answered(id, None) {
+            tracing::warn!(%error, "the daemon refused a find");
             return;
         }
         if self
@@ -750,6 +760,7 @@ impl Remote {
         self.recovery = Recovery::Following;
         self.abandon_git();
         self.abandon_files();
+        self.abandon_find();
         self.abandon_subagents("the daemon connection was lost");
         // Dropping the senders settles every pending request as failed.
         self.replies.clear();

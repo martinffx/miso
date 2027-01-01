@@ -343,7 +343,7 @@ impl TurnMatches {
     }
 
     /// The matches of each of the Transcript's entries of the turn, in drawn order.
-    fn entries(&self) -> Vec<(Option<ItemId>, usize)> {
+    pub fn entries(&self) -> Vec<(Option<ItemId>, usize)> {
         // A User Shell Call's card shows its turn instead of the text.
         let shell_call = self.user
             && self

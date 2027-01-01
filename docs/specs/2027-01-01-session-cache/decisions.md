@@ -110,3 +110,13 @@ Round 1 raised 25 findings. Both blocking ones and 18 others are fixed, unless a
 
 - **Answer:** The Daemon's total counts matches in what the log stores, as `design.md` says. It can differ from the old on-screen count where the two texts differ: shell output, tool input drawn in both header and body, markdown syntax and the Assignment banner.
 - **Kept from the UI:** case folding and the counting of occurrences, now shared in `miso_core::find`.
+
+## PR 4: the secret scan matched a test value
+
+- **Answer:** Published. The match was an `@` file reference in a test, in a field that holds such references. The same value is already on main.
+- **Source:** A separate agent judged it and repeated the scan; nothing else matched.
+
+## T17: how Find's count stays right while a run continues
+
+- **Answer:** The Daemon's answer counts for a turn that was settled when Find asked and has not changed since. Every other turn is counted in the UI with the same counting code. So no match counts twice and no further request is needed.
+- **Cancel:** The protocol has no cancel message. On leaving, the UI sends a `find` for a nil Session ID, which ends the running search and is refused without reading anything.

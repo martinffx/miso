@@ -94,6 +94,34 @@ impl TranscriptLayout {
         (index, (row - top).checked_sub(gap))
     }
 
+    /// What to open so that more of the entry `key` is drawn: the detail of its call, or the
+    /// Work Group that hides it.
+    pub fn hiding(&self, key: EntryKey) -> Option<Opened> {
+        if let Some(at) = self.index_of(key) {
+            return match self.entries[at].entry.items {
+                BlockItems::Call { owner, .. } => Some(Opened::Call(owner)),
+                _ => None,
+            };
+        }
+        let EntryKey::Turn {
+            turn,
+            item: Some(item),
+        } = key
+        else {
+            return None;
+        };
+        self.entries
+            .iter()
+            .find_map(|placed| match &placed.entry.items {
+                BlockItems::WorkGroup { section, cards }
+                    if placed.entry.key.turn() == Some(turn) && cards.contains(&item) =>
+                {
+                    Some(*section)
+                }
+                _ => None,
+            })
+    }
+
     /// A header toggles across its whole row, including wrapped summaries.
     pub fn target_at(&self, position: Position, height: u16, row: u16) -> Option<Opened> {
         if row >= height {
