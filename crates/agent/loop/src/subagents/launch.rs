@@ -15,7 +15,7 @@ use miso_core::provider::trait_def::Provider;
 use miso_core::providers::SharedProviders;
 use miso_core::replica::Replica;
 use miso_core::types::event::{Rejection, SessionDraft};
-use miso_core::types::{LiveChange, RunOutcome, Session};
+use miso_core::types::{LiveChange, RunOutcome, Session, SessionRuntime};
 use miso_session::LiveSession;
 use miso_session::{Attachment, ChildFeeds, FeedHandle, Lagged, Start};
 use std::pin::Pin;
@@ -38,7 +38,7 @@ enum Driver<P> {
     Native(P),
     Acp {
         client: Box<dyn AcpClient>,
-        prompt: String,
+        prompt: Option<String>,
     },
 }
 
@@ -47,16 +47,33 @@ impl<P> LaunchWiring<P> {
         &self,
         settings: &ChildSettings,
         session: &Session,
+        first: bool,
     ) -> Result<Driver<P>, AgentError> {
         let model = &settings.call_settings.model;
         let config = &self.config;
+        let resume = match session.runtime() {
+            SessionRuntime::Native => None,
+            SessionRuntime::Acp { session_id, .. } => Some(session_id),
+        };
         let Some(start) = self.providers.start_acp_child(
             model,
             config.store.origin().workspace_root(),
             &config.env,
+            resume,
         ) else {
+            if resume.is_some() {
+                return Err(AgentError::Config(format!(
+                    "Restore the ACP profile {} to reopen this Subagent",
+                    model.provider()
+                )));
+            }
             return Ok(Driver::Native(self.providers.get(model.provider()).await?));
         };
+        if !first && resume.is_none() {
+            return Err(AgentError::Config(
+                "A native Subagent cannot switch to ACP".into(),
+            ));
+        }
         let child = session.delegation().expect("launching a delegated Session");
         let definition = config
             .catalog
@@ -65,7 +82,7 @@ impl<P> LaunchWiring<P> {
         let prompt = settings.external_prompt(definition, &child.assignment.text)?;
         Ok(Driver::Acp {
             client: start.await?,
-            prompt,
+            prompt: first.then_some(prompt),
         })
     }
 }
@@ -86,7 +103,7 @@ where
         biased;
         _ = reply.closed() => return End::Gone,
         _ = commands.recv() => { let _ = reply.send(Err(AgentError::Other("child launch cancelled".into()))); return End::Gone; }
-        result = wiring.start(&settings, &session) => match result {
+        result = wiring.start(&settings, &session, true) => match result {
             Ok(driver) => driver,
             Err(error) => { let _ = reply.send(Err(error)); return End::Gone; }
         }
@@ -179,7 +196,7 @@ where
         Err(error) => return unchanged(messages, settled, Rejection::DeliveryFailed(error)),
     };
     keep_launched_model(&live, &mut settings);
-    let provider = provider_unless_stopped(&wiring, &settings, &mut commands).await;
+    let provider = provider_unless_stopped(&wiring, &settings, live.session(), &mut commands).await;
     messages.drop_abandoned();
     let provider = match provider {
         Ok(Ok(provider)) => provider,
@@ -194,6 +211,13 @@ where
             return unchanged(messages, settled, reason);
         }
     };
+    if let Driver::Acp { client, .. } = &provider {
+        live.change(|draft| {
+            draft.emit(LiveChange::RuntimeCapabilities(Some(Arc::new(
+                client.conversation().capabilities.clone(),
+            ))));
+        });
+    }
     let catalog = Some(&*wiring.config.catalog);
     // The user's commands are not queued as input: the loop runs them before it reads anything.
     // Texts and commands held together are not kept in arrival order: the texts open the
@@ -235,16 +259,7 @@ where
     handoff.servicing.store(true, Ordering::SeqCst);
     messages.settle(Ok(()));
     End::Ended(Box::new(
-        run_loop(
-            live,
-            feed,
-            Driver::Native(provider),
-            settings,
-            commands,
-            handoff,
-            &wiring,
-        )
-        .await,
+        run_loop(live, feed, provider, settings, commands, handoff, &wiring).await,
     ))
 }
 
@@ -274,42 +289,39 @@ where
     };
     // Before anything slow or that settles it, so that no update goes unfollowed.
     let feed = wiring.register(&live);
+    // ACP has no receipt for the last prompt. Recovery normally settles this
+    // before launch. Never retry an uncertain Assignment through another runtime.
+    if matches!(child.runtime(), SessionRuntime::Acp { .. }) {
+        return settle(live, Session::interrupted_outcome).await;
+    }
     let Some(mut settings) = settings else {
         tracing::warn!(child = %id, "a Subagent's definition or Mode is gone");
         return settle(live, Session::interrupted_outcome).await;
     };
     keep_launched_model(&live, &mut settings);
-    let provider = match provider_unless_stopped(&wiring, &settings, &mut commands).await {
-        Ok(Ok(provider)) => provider,
-        Ok(Err(error)) => {
-            tracing::warn!(child = %id, %error, "a Subagent's provider is not available");
-            return settle(live, Session::interrupted_outcome).await;
-        }
-        // Closed, or its coordinator is gone: it has run nothing, so its Assignment stays open.
-        Err(Some(Command::Shutdown) | None) => {
-            let _ = live.close().await;
-            return End::Gone;
-        }
-        Err(Some(_)) => {
-            live.change(|draft| draft.apply_certain_decider(Session::record_stop));
-            return settle(live, |session| RunOutcome::Cancelled {
-                incomplete_response: session.partial_response(),
-            })
-            .await;
-        }
-    };
+    let provider =
+        match provider_unless_stopped(&wiring, &settings, live.session(), &mut commands).await {
+            Ok(Ok(provider)) => provider,
+            Ok(Err(error)) => {
+                tracing::warn!(child = %id, %error, "a Subagent's provider is not available");
+                return settle(live, Session::interrupted_outcome).await;
+            }
+            // Closed, or its coordinator is gone: it has run nothing, so its Assignment stays open.
+            Err(Some(Command::Shutdown) | None) => {
+                let _ = live.close().await;
+                return End::Gone;
+            }
+            Err(Some(_)) => {
+                live.change(|draft| draft.apply_certain_decider(Session::record_stop));
+                return settle(live, |session| RunOutcome::Cancelled {
+                    incomplete_response: session.partial_response(),
+                })
+                .await;
+            }
+        };
     handoff.servicing.store(true, Ordering::SeqCst);
     End::Ended(Box::new(
-        run_loop(
-            live,
-            feed,
-            Driver::Native(provider),
-            settings,
-            commands,
-            handoff,
-            &wiring,
-        )
-        .await,
+        run_loop(live, feed, provider, settings, commands, handoff, &wiring).await,
     ))
 }
 
@@ -335,6 +347,9 @@ fn keep_launched_model(live: &LiveSession, settings: &mut ChildSettings) {
             settings.call_settings.model,
             settings.call_settings.reasoning_effort,
         ) = launched;
+    } else if let SessionRuntime::Acp { provider, .. } = live.session().runtime() {
+        settings.call_settings.model =
+            miso_core::config::ModelId::from_legacy(provider.clone(), "default");
     }
 }
 
@@ -343,12 +358,13 @@ fn keep_launched_model(live: &LiveSession, settings: &mut ChildSettings) {
 async fn provider_unless_stopped<P: Provider + Send + Sync + 'static>(
     wiring: &LaunchWiring<P>,
     settings: &ChildSettings,
+    session: &Session,
     commands: &mut mpsc::UnboundedReceiver<Command>,
-) -> Result<Result<P, AgentError>, Option<Command>> {
+) -> Result<Result<Driver<P>, AgentError>, Option<Command>> {
     tokio::select! {
         biased;
         command = commands.recv() => Err(command),
-        result = wiring.providers.get(settings.call_settings.model.provider()) => Ok(result.map_err(AgentError::from)),
+        result = wiring.start(settings, session, false) => Ok(result),
     }
 }
 

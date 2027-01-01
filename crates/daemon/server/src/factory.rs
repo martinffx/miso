@@ -337,15 +337,20 @@ impl Providers for ProviderPool {
         model: &miso_core::config::ModelId,
         workspace: &Path,
         env: &miso_core::project::ClientEnv,
+        resume: Option<&miso_core::types::AcpSessionId>,
     ) -> Option<ProviderFuture<'_, Box<dyn miso_core::acp::AcpClient>>> {
         let profile = self.table().acp(&model.provider())?.clone();
         let workspace = workspace.to_owned();
         let env = env.clone();
         let model = model.model().to_owned();
+        let resume = resume.cloned();
         Some(Box::pin(async move {
-            let client = miso_provider_acp::AcpClient::start(&profile, &workspace, &env, &model)
-                .await
-                .map_err(ProviderError::Internal)?;
+            use miso_provider_acp::AcpClient;
+            let client = match resume {
+                Some(id) => AcpClient::reopen(&profile, &workspace, &env, &model, &id).await,
+                None => AcpClient::start(&profile, &workspace, &env, &model).await,
+            }
+            .map_err(ProviderError::Internal)?;
             Ok(Box::new(client) as Box<dyn miso_core::acp::AcpClient>)
         }))
     }
