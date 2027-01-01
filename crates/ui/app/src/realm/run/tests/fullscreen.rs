@@ -14,6 +14,7 @@ use tuirealm::event::{Key, KeyModifiers};
 
 mod exit_flush;
 mod find;
+mod long_history;
 mod mouse;
 mod plan_review;
 mod selection;

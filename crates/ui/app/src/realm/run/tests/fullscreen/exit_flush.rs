@@ -20,12 +20,15 @@ fn publish_flush(harness: &mut UiHarness, flush_on_exit: bool) {
 }
 
 fn printed(harness: &mut UiHarness) -> Vec<String> {
+    let mut rows = Vec::new();
     harness
         .model
-        .exit_transcript()
-        .iter()
-        .map(|row| row.to_string().trim_end().to_owned())
-        .collect()
+        .exit_transcript(&mut |part| {
+            rows.extend(part.iter().map(|row| row.to_string().trim_end().to_owned()));
+            Ok(())
+        })
+        .unwrap();
+    rows
 }
 
 /// The printed rows that are numbered lines of `prefix`, without their gutter.

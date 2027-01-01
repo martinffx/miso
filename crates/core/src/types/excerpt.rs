@@ -2,14 +2,15 @@
 //! held. It is not a Session and cannot be made into one, so what needs all the turns cannot take
 //! it. A whole Session reads as a Window that misses nothing.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use uuid::Uuid;
 
 use super::{
     CallSettings, Continuation, DelegationMetadata, ItemId, LiveState, McpRules, PlanReview,
-    Restorations, Session, SessionKind, SessionUsage, ShellRules, Todos, ToolItem, TurnId, Turns,
+    Restorations, Session, SessionKind, SessionUsage, ShellRules, Todos, ToolItem, Turn, TurnId,
+    Turns,
 };
 use crate::identity::Same;
 use crate::question::ValidatedQuestionRequest;
@@ -53,6 +54,55 @@ impl Excerpt {
     /// just before which are not held.
     pub fn new(held: Session, gaps: Arc<BTreeSet<TurnId>>) -> Self {
         Self { held, gaps }
+    }
+
+    /// This with the turns `live` holds now, up to the last one held here: one held here stays
+    /// as it was, so what was read does not change while turns around it load and drop. `None`
+    /// when the turns held and the gaps are the same.
+    pub fn following(&self, live: &Excerpt) -> Option<Excerpt> {
+        let mine: HashMap<TurnId, &Arc<Turn>> =
+            self.turns().iter().map(|turn| (turn.id(), turn)).collect();
+        let end = live
+            .turns()
+            .iter()
+            .rposition(|turn| mine.contains_key(&turn.id()))
+            .map_or(0, |at| at + 1);
+        let turns: Turns = live
+            .turns()
+            .iter()
+            .take(end)
+            .map(|turn| Arc::clone(mine.get(&turn.id()).copied().unwrap_or(turn)))
+            .collect();
+        let gaps: BTreeSet<TurnId> = turns
+            .iter()
+            .map(|turn| turn.id())
+            .filter(|id| live.gap_before(*id))
+            .collect();
+        let ids = |turns: &Turns| turns.iter().map(|turn| turn.id()).collect::<Vec<_>>();
+        if gaps == *self.gaps && ids(&turns) == ids(self.turns()) {
+            return None;
+        }
+        let oversized = |id| match mine.contains_key(&id) {
+            true => self.is_oversized(id),
+            false => live.is_oversized(id),
+        };
+        let held = self.held.clone().with_turns(turns, oversized);
+        Some(Self::new(held, Arc::new(gaps)))
+    }
+
+    /// This without the turns `gone`.
+    pub fn without(&self, gone: &HashSet<TurnId>) -> Excerpt {
+        let turns: Turns = self
+            .turns()
+            .iter()
+            .filter(|turn| !gone.contains(&turn.id()))
+            .cloned()
+            .collect();
+        let held = self
+            .held
+            .clone()
+            .with_turns(turns, |id| self.is_oversized(id));
+        Self::new(held, Arc::clone(&self.gaps))
     }
 
     /// The turns held, in order. Turns are missing where `gap_before` says.

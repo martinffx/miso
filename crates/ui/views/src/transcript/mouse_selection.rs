@@ -8,6 +8,7 @@
 //! (Apache-2.0, see `LICENSE-CODEX`). Modified for Miso: clicks are timed by the injected Clock,
 //! the selection is the component's own state, and links, hover and right-click are left out.
 
+use super::unloaded::Gathering;
 use super::{Doing, Transcript};
 use miso_core::types::Excerpt;
 use miso_ui_components::banner;
@@ -47,6 +48,8 @@ pub(super) struct ActiveSelection {
     pub(super) selection: Box<Selection>,
     pub(super) viewed: Option<Uuid>,
     pub(super) gesture: Gesture,
+    /// The copy whose turns are being read, while the selection stays for it.
+    pub(super) gathering: Option<Box<Gathering>>,
 }
 
 /// How far the gesture has come. The UI Store knows of every one but `Pressed`.
@@ -212,6 +215,7 @@ impl Transcript {
             selection: Box::new(selection),
             viewed: drawn.viewed,
             gesture: Gesture::Pressed { row },
+            gathering: None,
         });
         // A word or a line is selected by the press itself.
         if taken {
@@ -368,6 +372,9 @@ impl Transcript {
     /// Copies what is selected, and keeps it until the copy ends; with nothing to copy it goes
     /// at once.
     pub(super) fn copy_selection(&mut self) {
+        if self.gather_copy() {
+            return;
+        }
         let viewed = self.ui.borrow().select(inspected);
         let cache = &mut self.panes.of(viewed).cache;
         let Some(selecting) = self.doing.selection_mut() else {
@@ -404,6 +411,7 @@ impl Transcript {
             return;
         }
         let Some(selecting) = self.doing.selection() else {
+            self.cancel_find_jump();
             self.doing = Doing::Reading;
             if mode == Some(TranscriptMode::Selection) {
                 self.leave_transcript_mode();
@@ -439,6 +447,7 @@ impl Transcript {
 
     /// Drops any selection or find and leaves its mode.
     pub(super) fn leave_transcript_mode(&mut self) {
+        self.cancel_find_jump();
         self.doing = Doing::Reading;
         if self.ui.borrow().select(transcript_mode).is_some() {
             self.ui
@@ -485,7 +494,7 @@ impl Transcript {
             .of(viewed)
             .cache
             .laid_out()
-            .map(|layout| layout.hold(from, height, rows))
+            .map(|layout| layout.hold(from, height, layout.stop_at_gap(from, height, rows)))
         else {
             return;
         };

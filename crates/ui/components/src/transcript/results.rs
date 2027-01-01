@@ -60,7 +60,14 @@ impl Results {
     /// [`Self::merge`].
     pub fn new(query: &Query, found: Found, asked: &Excerpt) -> Self {
         let turns = asked.turns();
-        let live_end = turns.iter().skip(live_end_start(turns));
+        // Of the turns after the last gap, as the Window's live end is: across a gap an old turn
+        // would reach over turns loaded later, which the Daemon counts.
+        let tail = turns
+            .iter()
+            .rposition(|turn| asked.gap_before(turn.id()))
+            .unwrap_or(0);
+        let tail = turns.clone().skip(tail);
+        let live_end = tail.iter().skip(live_end_start(&tail));
         Self {
             pattern: Pattern::new(query),
             found,
@@ -190,5 +197,52 @@ impl Results {
 
     fn place(&self, hit: Hit) -> Option<usize> {
         self.hits.iter().position(|&held| held == hit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use miso_core::find::Match;
+    use miso_core::types::{AssistantTurn, Item, ResponseItem, Session, TurnStatus};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn a_turn_loaded_into_a_gap_is_not_counted_again() {
+        // The old turn looks open, as a run that began before the gap does.
+        let turns: Vec<Turn> = [
+            TurnStatus::AwaitingToolResponse,
+            TurnStatus::Finalized,
+            TurnStatus::Finalized,
+        ]
+        .into_iter()
+        .map(|status| {
+            let items = vec![Item::Response(ResponseItem::for_test("needle"))];
+            let at = chrono::DateTime::UNIX_EPOCH;
+            Turn::Assistant(AssistantTurn::for_test(status, at, items))
+        })
+        .collect();
+        let excerpt = |held: &[usize], gap: usize| {
+            let mut session = Session::default();
+            for &n in held {
+                session.turns_mut_for_test().push(turns[n].clone());
+            }
+            Excerpt::new(session, Arc::new(BTreeSet::from([turns[gap].id()])))
+        };
+        // More matches than the answer lists, as past `MAX_MATCHES`.
+        let found = Found {
+            total: 5,
+            matches: vec![Match {
+                turn_id: turns[2].id(),
+                item_id: None,
+                occurrence: 0,
+            }],
+        };
+        let query = Query::try_from("needle".to_owned()).unwrap();
+        let mut results = Results::new(&query, found, &excerpt(&[0, 2], 2));
+
+        results.merge(&excerpt(&[0, 1, 2], 1), &[]);
+
+        assert_eq!(results.total(), 5);
     }
 }

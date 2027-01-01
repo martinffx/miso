@@ -208,23 +208,26 @@ impl ClientApp {
         // Declared before anything that can fail, so an early way out still reports.
         let crash_reports = CrashReports::install();
         let signals = shutdown_on_signals(quit.clone(), hard_exit)?;
-        let result = ui.run(store, quit).await;
-        let (transcript, summary, result) = match result {
+        let styled = io::stdout().is_terminal();
+        let print = Box::new(move |rows: &[Line<'static>]| {
+            exit_flush::write_rows(&mut io::stdout(), styled, rows)
+        });
+        let result = ui.run(store, quit, print).await;
+        let (printed, summary, result) = match result {
             Ok(at_quit) => {
                 let header = at_quit.header;
                 let summary = at_quit.session.map(|session| exit_text(header, &session));
-                (at_quit.transcript, summary.unwrap_or_default(), Ok(()))
+                (at_quit.printed, summary.unwrap_or_default(), Ok(()))
             }
-            Err(error) => (Vec::new(), Vec::new(), Err(error)),
+            Err(error) => (false, Vec::new(), Err(error)),
         };
         // The terminal is restored by now, so this is seen.
         let mut out = io::stdout();
-        let styled = out.is_terminal();
         exit_flush::print(
             &mut out,
             &mut io::stderr(),
             styled,
-            &transcript,
+            printed,
             ended.reason(),
             &summary,
         );

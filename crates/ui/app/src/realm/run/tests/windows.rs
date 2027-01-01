@@ -23,7 +23,7 @@ fn long_session(count: usize) -> Session {
 }
 
 #[test]
-fn opening_a_long_session_draws_its_end_and_prints_that_earlier_history_is_missing() {
+fn opening_a_long_session_draws_its_end_and_holds_only_that() {
     let mut harness = UiHarness::new();
     harness.root(long_session(40));
 
@@ -32,14 +32,6 @@ fn opening_a_long_session_draws_its_end_and_prints_that_earlier_history_is_missi
     assert!(frame.contains("answer 039"), "{frame}");
     let held = harness.model.agent.borrow().root().unwrap().clone();
     assert_eq!(held.turns().len(), 30);
-    let printed = line_texts(&harness.model.exit_rows());
-    assert!(
-        printed[0].contains("Earlier history is missing"),
-        "{printed:?}"
-    );
-    let printed = printed.join("\n");
-    assert!(!printed.contains("answer 009"), "{printed}");
-    assert!(printed.contains("answer 010"), "{printed}");
 }
 
 #[test]
@@ -298,7 +290,7 @@ fn loading_older_turns_does_not_show_new_activity() {
 }
 
 #[test]
-fn turns_on_screen_selected_or_in_the_live_end_are_not_dropped() {
+fn turns_on_screen_ending_a_selection_or_in_the_live_end_are_not_dropped() {
     let mut harness = UiHarness::new();
     harness.root(long_session(100));
     for _ in 0..5 {
@@ -337,6 +329,8 @@ fn turns_on_screen_selected_or_in_the_live_end_are_not_dropped() {
         .ui
         .borrow_mut()
         .dispatch(UiAction::TranscriptMode(Some(TranscriptMode::Select)));
+    // Select mode starts, and has the keys, before the mark.
+    settle(&mut harness);
     for code in [Key::Char(' ')].into_iter().chain([Key::PageDown; 6]) {
         harness
             .model
@@ -348,11 +342,9 @@ fn turns_on_screen_selected_or_in_the_live_end_are_not_dropped() {
     let selected = answers(&harness.frame());
     harness.advance(Duration::from_secs(61));
     settle(&mut harness);
-    let first = *on_screen.last().unwrap();
-    for n in first..=selected[0] {
-        assert!(
-            id_of(&harness, n).is_some(),
-            "selected answer {n} was dropped"
-        );
+    // The ends stay, with what is on screen. The turns between are read when copied.
+    let mark = *on_screen.last().unwrap();
+    for &n in selected.iter().chain([&mark]) {
+        assert!(id_of(&harness, n).is_some(), "answer {n} was dropped");
     }
 }

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use chrono::DateTime;
 
 use super::event::{ApplyError, LiveDelta, SessionEvent, is_logged};
-use super::{Session, SummaryTurn, Turn, TurnHeader, TurnId};
+use super::{Session, SummaryTurn, Turn, TurnHeader, TurnId, Turns};
 
 /// A turn of a `turns` reply as a Session holds it.
 #[derive(Debug, Clone)]
@@ -85,6 +85,15 @@ impl Session {
                 keep(&mut self, held, turn);
             }
         }
+        self
+    }
+
+    /// This Session's state with `turns` in place of its own, `oversized` saying which of them
+    /// are markers.
+    pub(super) fn with_turns(mut self, turns: Turns, oversized: impl Fn(TurnId) -> bool) -> Self {
+        let ids = turns.iter().map(|turn| turn.id());
+        self.oversized = ids.filter(|id| oversized(*id)).collect();
+        self.turns = turns;
         self
     }
 

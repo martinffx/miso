@@ -27,12 +27,16 @@ pub struct Options {
     pub catalog: Arc<AgentCatalog>,
     /// Set from outside to quit the UI, even with an unsent draft.
     pub quit: Arc<AtomicBool>,
+    /// Writes rows of the transcript to the shell, when `flush_on_exit` asks for them.
+    pub print: Print,
 }
+
+pub type Print = Box<dyn FnMut(&[Line<'static>]) -> io::Result<()> + Send>;
 
 /// What there is to print once the terminal is restored, in this order.
 pub struct AtQuit {
-    /// The rows of the transcript, when `flush_on_exit` asks for them.
-    pub transcript: Vec<Line<'static>>,
+    /// Whether any of the transcript was printed, which is done by the time of this.
+    pub printed: bool,
     /// The banner's header with the selection in force at quit.
     pub header: Vec<Line<'static>>,
     /// The root Session that can be resumed.
@@ -47,13 +51,23 @@ pub fn run(agent: AgentStore, options: Options) -> io::Result<AtQuit> {
         selection_metadata,
         catalog,
         quit,
+        mut print,
     } = options;
     let mut runtime = realm::Runtime::new_with_io(agent, theme, selection_metadata)?;
     runtime.set_agent_catalog(catalog);
     runtime.set_external_quit(quit);
     runtime.run()?;
+    // The terminal is restored by now, so what is printed is seen.
+    let mut printed = false;
+    let flushed = runtime.exit_transcript(&mut |rows| {
+        printed |= !rows.is_empty();
+        print(rows)
+    });
+    if let Err(error) = flushed {
+        tracing::warn!(%error, "failed to print the transcript");
+    }
     Ok(AtQuit {
-        transcript: runtime.exit_transcript(),
+        printed,
         header: runtime.exit_header(),
         session: runtime.resumable_session(),
     })

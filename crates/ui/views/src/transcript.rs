@@ -5,15 +5,18 @@
 //! A click on the banner's logo plays its animation once, over the laid out text, which holds its
 //! still frame.
 
+mod exit;
 mod find;
 mod mouse_selection;
 mod select_mode;
+mod unloaded;
 mod window;
 
 use self::find::Find;
 pub(super) use self::find::FindKey;
 use self::mouse_selection::{ActiveSelection, Click};
 pub(super) use self::select_mode::SelectKey;
+use self::unloaded::Returning;
 use crate::agents::pending_text;
 use crate::clipboard::SharedClipboard;
 use crate::prompt::{Clock, system_clock};
@@ -74,6 +77,10 @@ pub struct Transcript {
     /// The last press in the view, which the next one may repeat.
     last_click: Option<Click>,
     clipboard: SharedClipboard,
+    /// Whether a copy is waiting for turns to be read (`unloaded`).
+    gathering: bool,
+    /// Where find's Esc goes once its turns are back (`unloaded`).
+    returning: Option<Returning>,
     clock: Clock,
     /// When the logo was last clicked, which its animation is timed from.
     logo_clicked: Option<Instant>,
@@ -145,9 +152,6 @@ fn new_output((live_end, since): &(LiveEnd, Excerpt), now: &Excerpt) -> bool {
         || !same_map(since.live().tool_progress(), now.live().tool_progress())
 }
 
-/// What exit printing says above a transcript whose earlier turns are not loaded.
-const EARLIER_HISTORY_MISSING: &str = "Earlier history is missing: it was not loaded.";
-
 #[derive(Clone)]
 struct Drawn {
     /// The Subagent shown, `None` for main.
@@ -179,6 +183,8 @@ impl Transcript {
             had_keys: false,
             last_click: None,
             clipboard: SharedClipboard::default(),
+            gathering: false,
+            returning: None,
             clock: system_clock(),
             logo_clicked: None,
         }
@@ -199,22 +205,6 @@ impl Transcript {
     /// Puts the startup banner over main's transcript.
     pub fn set_banner(&mut self, lines: Vec<Line<'static>>) {
         self.panes.root.cache.set_banner(lines);
-    }
-
-    /// All of main's rows, under the banner as it was first drawn, at the width and Verbosity in
-    /// force, whatever the view shows: what `flush_on_exit` prints.
-    pub fn exit_rows(&mut self) -> Vec<Line<'static>> {
-        let root = &mut self.panes.root;
-        transcript_props(&self.agent, &self.ui, None, root)
-            .map(|props| {
-                let missing = props.session.missing_before();
-                let mut rows = root.cache.every_row(props);
-                if missing {
-                    rows.insert(0, Line::from(EARLIER_HISTORY_MISSING));
-                }
-                rows
-            })
-            .unwrap_or_default()
     }
 
     /// A release after a level change can land on a different header.
@@ -262,6 +252,10 @@ impl Transcript {
         };
         let (viewed, height, pinned) = (drawn.viewed, drawn.height, drawn.pinned);
         let from = self.position();
+        // A move of the user's own leaves the match a jump was for.
+        if rows != 0 {
+            self.cancel_find_jump();
+        }
         let Some(layout) = self.panes.of(viewed).cache.laid_out() else {
             return;
         };
@@ -405,6 +399,10 @@ impl Component for Transcript {
             }
             _ => Doing::Reading,
         };
+        // What loads and drops around a selection is taken in, so that it can reach across.
+        if let Some(selecting) = self.doing.selection_mut() {
+            selecting.selection.follow(&live);
+        }
         // The next event tells the UI Store of a selection let go of here.
         if let Some(selecting) = self.doing.selection_mut()
             && !selecting.resize(&mut pane.cache, live.width)
@@ -537,6 +535,8 @@ impl AppComponent<UiMsg, NoUserEvent> for Transcript {
                 self.tick_window();
                 self.tick_selection();
                 self.tick_find();
+                self.tick_copy();
+                self.tick_return();
                 // A key since that draw moved the Position, which the Tick then leaves alone.
                 let reached_end = self.drawn_view().and_then(|drawn| drawn.reached_end);
                 if reached_end == Some(self.position())

@@ -56,6 +56,7 @@ impl Transcript {
                 selection: Box::new(selection),
                 viewed: drawn.viewed,
                 gesture: Gesture::Cursor(select),
+                gathering: None,
             })
         });
         match started {

@@ -20,7 +20,7 @@ use miso_core::view_state::CursorStyle;
 use miso_ui_components::projection::{Opened, Verbosity};
 use miso_ui_components::theme::UiTheme;
 use miso_ui_components::transcript::position::{Position, TranscriptLayout};
-use miso_ui_components::transcript::results::Results;
+use miso_ui_components::transcript::results::{Hit, Results};
 use miso_ui_components::transcript::search::Search;
 use miso_ui_store::ui::{TranscriptMode, keymap};
 use ratatui::style::{Modifier, Style};
@@ -90,6 +90,8 @@ pub(super) struct Find {
     opened: [Arc<HashSet<Opened>>; Verbosity::ALL.len()],
     /// The turns around `origin`, held so that Esc finds them.
     pub(super) origin_turns: Vec<TurnId>,
+    /// The match whose turn is being loaded, to be shown once it is there.
+    pub(super) wanted: Option<Hit>,
 }
 
 /// Where the search of the whole log has got to for the query as it is.
@@ -118,6 +120,7 @@ impl Find {
             self.search = Search::default();
             self.daemon = Daemon::Unasked(Some(now));
             self.stepped = false;
+            self.wanted = None;
         }
     }
 
@@ -262,13 +265,15 @@ impl Transcript {
             origin,
             opened,
             origin_turns,
+            wanted: None,
         };
         self.doing = Doing::Finding(Box::new(find));
     }
 
-    /// Whether find has text left to search, which it does a share of on each Tick.
+    /// Whether find has text left to search, or a copy turns left to read, which each does a
+    /// share of on each Tick.
     pub fn is_searching(&self) -> bool {
-        matches!(&self.doing, Doing::Finding(find) if !find.search.finished())
+        self.gathering || matches!(&self.doing, Doing::Finding(find) if !find.search.finished())
     }
 
     /// One frame's share of find: asks the Daemon once the query has rested, takes its answer,
@@ -293,6 +298,10 @@ impl Transcript {
             return;
         };
         let mut reveal = find.search.step(&find.query.text(), layout, width);
+        // The turn a jump was for is drawn now.
+        let wanted = find.wanted.and_then(|hit| hit.0.turn());
+        let arrived =
+            wanted.is_some_and(|wanted| session.turns().iter().any(|turn| turn.id() == wanted));
         let mut answered = false;
         // A match has come where the answer had none.
         let mut appeared = false;
@@ -348,7 +357,7 @@ impl Transcript {
             }
             Daemon::Unasked(_) | Daemon::Unreachable => {}
         }
-        if answered && reveal {
+        if arrived || answered && reveal {
             self.open_match();
         } else if let Daemon::Answered { results, .. } = &find.daemon {
             if let Some(hit) = results.current() {
@@ -378,6 +387,18 @@ impl Transcript {
         let Some(hit) = results.current() else {
             return;
         };
+        let turns = props.session.turns();
+        if let Some(turn) = hit.0.turn()
+            && turns.iter().all(|held| held.id() != turn)
+        {
+            find.wanted = Some(hit);
+            self.agent
+                .borrow_mut()
+                .load_around(props.session.id(), turn);
+            return;
+        }
+        find.wanted = None;
+        self.agent.borrow_mut().cancel_jump();
         let pane = self.panes.of(viewed);
         loop {
             let opened = &mut pane.opened[props.verbosity as usize];
@@ -450,7 +471,7 @@ impl Transcript {
                 let (viewed, origin) = (find.viewed, find.origin);
                 self.panes.of(viewed).opened = find.opened.clone();
                 self.leave_transcript_mode();
-                self.read_from(origin);
+                self.return_to(viewed, origin);
             }
             Some(FindKey::PageUp) => self.page(false),
             Some(FindKey::PageDown) => self.page(true),
@@ -459,6 +480,9 @@ impl Transcript {
                 find.query.edit(&edit);
                 find.query.reset_cursor();
                 find.edited(&before, (self.clock)());
+                if find.wanted.is_none() {
+                    self.agent.borrow_mut().cancel_jump();
+                }
             }
             None => {}
         }
@@ -478,5 +502,8 @@ impl Transcript {
         let _ = find.query.paste(&line);
         find.query.reset_cursor();
         find.edited(&before, (self.clock)());
+        if find.wanted.is_none() {
+            self.agent.borrow_mut().cancel_jump();
+        }
     }
 }

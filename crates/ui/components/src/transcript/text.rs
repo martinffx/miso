@@ -25,6 +25,25 @@ fn is_plain(text: &str) -> bool {
     text.bytes().all(|byte| matches!(byte, b' '..=b'~'))
 }
 
+/// A [`SelectedLine`] with a text of its own.
+pub(super) struct KeptLine {
+    pub(super) newlines: usize,
+    source: String,
+    range: Range<usize>,
+    copy: Option<Arc<CopyLine>>,
+}
+
+impl KeptLine {
+    pub(super) fn selected(&self) -> SelectedLine<'_> {
+        SelectedLine {
+            newlines: self.newlines,
+            source: &self.source,
+            range: self.range.clone(),
+            copy: self.copy.as_deref(),
+        }
+    }
+}
+
 /// Logical lines wrapped to one width. A copy shares its rows, so copying costs little.
 #[derive(Clone)]
 pub(crate) struct TextLayout {
@@ -130,6 +149,20 @@ impl TextLayout {
                 copy: line.copy.as_deref(),
             }
         })
+    }
+
+    /// [`Self::selected_lines`] to keep after this layout is gone.
+    pub(super) fn kept_lines(&self, range: Range<usize>) -> Vec<KeptLine> {
+        let first = self.line_at(range.start);
+        self.selected_lines(range)
+            .zip(&self.lines[first..])
+            .map(|(line, source)| KeptLine {
+                newlines: line.newlines,
+                source: line.source.to_owned(),
+                range: line.range,
+                copy: source.copy.clone(),
+            })
+            .collect()
     }
 
     /// Where the grapheme at `offset` ends, a hard break being one; the end of the text there.

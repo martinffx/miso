@@ -16,7 +16,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::turn::TurnSummary;
-pub use remote::{DAEMON_STOPPED, DAEMON_STOPPED_REFUSAL};
+pub use remote::{DAEMON_STOPPED, DAEMON_STOPPED_REFUSAL, Page};
 
 mod children;
 mod copies;
@@ -393,6 +393,38 @@ impl AgentStore {
     /// How the loads at the edges have got on, by the turn each is before.
     pub fn edges(&self) -> Arc<HashMap<TurnId, EdgeLoad>> {
         Arc::clone(self.remote.edge_loads())
+    }
+
+    /// Asks for the turns of `session` after turn `after`, or its first, to read once and not
+    /// keep. `None` when the Daemon cannot be asked.
+    pub fn read_turns(&mut self, session: Uuid, after: Option<TurnId>) -> Option<RequestId> {
+        self.remote.read_turns(session, after)
+    }
+
+    /// The page asked for as `id`, or why there is none, once it came.
+    pub fn take_page(&mut self, id: RequestId) -> Option<Result<Page, Arc<str>>> {
+        self.remote.take_page(id)
+    }
+
+    /// Gives up the page that is out, if one is.
+    pub fn cancel_read(&mut self) {
+        self.remote.cancel_read();
+    }
+
+    /// Loads the turns around `turn` of `session`, for a view that is to show it, in place of
+    /// any jump before.
+    pub fn load_around(&mut self, session: Uuid, turn: TurnId) {
+        self.remote.load_around(session, turn);
+    }
+
+    /// Gives up the jump: its turns, if they still come, are dropped.
+    pub fn cancel_jump(&mut self) {
+        self.remote.cancel_jump();
+    }
+
+    /// Whether the turns of a jump are still on the way.
+    pub fn jumping(&self) -> bool {
+        self.remote.jumping()
     }
 
     /// Has the Daemon scan the root's Workspace Root for the File Reference picker.

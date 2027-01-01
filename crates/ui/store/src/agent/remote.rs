@@ -52,6 +52,8 @@ use uuid::Uuid;
 mod asks;
 mod children;
 mod edges;
+mod reads;
+pub use reads::Page;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 mod find;
@@ -181,6 +183,8 @@ pub(super) struct Remote {
     pulls: HashMap<Uuid, Pull>,
     /// The turns asked for at the edges of what is held (`edges.rs`).
     edges: edges::Edges,
+    /// The page being read and the jump being loaded (`reads.rs`).
+    reads: reads::Reads,
     /// The turns the view has in use, which are not dropped.
     in_use: Vec<(Uuid, TurnId)>,
     /// The time of the frame, which dates the use of turns.
@@ -251,6 +255,7 @@ impl Remote {
             attaching: None,
             pulls: HashMap::new(),
             edges: edges::Edges::default(),
+            reads: reads::Reads::default(),
             in_use: Vec::new(),
             now: Instant::now(),
             anchor: None,
@@ -655,6 +660,7 @@ impl Remote {
         self.abandon_files();
         self.abandon_find();
         self.abandon_edges("the daemon connection was lost");
+        self.abandon_reads("the daemon connection was lost");
         self.abandon_subagents("the daemon connection was lost");
         self.pulls.clear();
         // Dropping the senders settles every pending request as failed.

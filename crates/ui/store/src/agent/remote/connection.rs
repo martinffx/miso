@@ -236,6 +236,7 @@ impl Remote {
         self.abandon_files();
         self.abandon_find();
         self.abandon_edges("the daemon connection was lost");
+        self.abandon_reads("the daemon connection was lost");
         // No answer is coming for the turns asked for either.
         self.pulls.clear();
         if self.reloading.take().is_some() {

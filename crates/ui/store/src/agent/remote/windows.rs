@@ -159,6 +159,9 @@ impl Remote {
 
     /// The Daemon answered `turns` call `id`, about the root or a Subagent.
     pub(super) fn turns_answered(&mut self, id: RequestId, reply: TurnsReply) {
+        let Some(reply) = self.read_answered(id, reply) else {
+            return;
+        };
         let Some(reply) = self.edge_answered(id, reply) else {
             return;
         };
@@ -263,6 +266,7 @@ impl Remote {
         let listed = std::mem::take(&mut attached.subagents);
         self.pulls.clear();
         self.clear_edges();
+        self.cancel_jump();
         self.attaching = None;
         let running = self.list_subagents(listed);
         self.root = window.id();
@@ -280,7 +284,7 @@ impl Remote {
 
     /// The Daemon refused call `id`; whether it was a `turns` call, which is then dealt with.
     pub(super) fn turns_refused(&mut self, id: RequestId, error: &RpcError) -> bool {
-        if self.edge_refused(id, error) {
+        if self.read_refused(id, error) || self.edge_refused(id, error) {
             return true;
         }
         let Some(session_id) = self.asked(id) else {

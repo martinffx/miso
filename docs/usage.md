@@ -368,7 +368,9 @@ fullscreen transcript: the startup banner and the whole conversation with
 Miso's own agent, even while you view a Subagent. It uses the current width and
 [detail level](#how-much-detail-to-show), including any groups and calls you left
 open in the main transcript. The summary follows. Text still streaming prints as
-it stands. Output that is not a terminal gets plain text.
+it stands. Output that is not a terminal gets plain text. Earlier turns of a long
+Session are read from the Daemon as they print. If it cannot be reached, the turns
+Miso holds print, with a line saying that earlier history is missing.
 
 Every root Session records its Model ID, and resuming
 restores it, so the next message goes to that provider. Other settings come from
@@ -856,6 +858,9 @@ A long Session opens at its end, and earlier turns load as you near them. A line
 marks where turns are not loaded: `⋯ loading turns` while they come, or why they
 could not, and your next scroll tries again. Hold PageUp to reach the first turn.
 Turns far from the view are let go after a minute and load again when you return.
+Copying a selection that spans such turns reads them first; Esc, or any key that
+ends a mouse selection, cancels the copy and nothing is copied. Find loads the turns
+around a match, and Esc still returns to where you were.
 
 Drag in the transcript to select text. Double-click takes a word and triple-click
 takes a line. Drag onto the transcript's first or last row to scroll while you

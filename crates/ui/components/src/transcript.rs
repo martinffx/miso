@@ -3,6 +3,7 @@
 mod answer;
 pub mod cache;
 pub mod follow_control;
+pub mod gather;
 pub mod position;
 pub mod results;
 pub mod search;

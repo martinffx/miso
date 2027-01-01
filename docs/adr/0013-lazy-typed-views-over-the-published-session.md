@@ -2,7 +2,7 @@
 
 ## Status
 
-Accepted. Amends [ADR-0008](0008-event-driven-layered-architecture.md) and builds on [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). Amended in place by [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md): the frame tick replaces the blocking wake and its watch port; typed access and `Same`-gated change detection stand. Amended by [ADR-0024](0024-fullscreen-mode.md): there is no Stream Section, since Scrollback Mode is removed.
+Accepted. Amends [ADR-0008](0008-event-driven-layered-architecture.md) and builds on [ADR-0011](0011-session-as-persistent-shared-state.md) and [ADR-0012](0012-change-detection-by-structural-sharing.md). Amended in place by [ADR-0014](0014-react-style-components-stores-and-a-frame-tick.md): the frame tick replaces the blocking wake and its watch port; typed access and `Same`-gated change detection stand. Amended by [ADR-0024](0024-fullscreen-mode.md): there is no Stream Section, since Scrollback Mode is removed. Amended by [ADR-0028](0028-clients-hold-a-window.md): the UI holds a Window of a Session, not the whole of it.
 
 ## Context
 

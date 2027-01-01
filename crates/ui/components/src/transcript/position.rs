@@ -88,6 +88,11 @@ impl TranscriptLayout {
         &self.entries
     }
 
+    /// Whether the entry at `index` is the line that stands where turns are not held.
+    pub(super) fn is_gap(&self, index: usize) -> bool {
+        matches!(self.entries[index].entry.key, EntryKey::Gap(_))
+    }
+
     pub fn near(&self, position: Position, height: u16) -> Near {
         let top = self.top(position, height);
         let margin = 2 * usize::from(height);

@@ -505,21 +505,22 @@ impl<T: MisoTerminal> Runtime<T> {
     }
 
     /// What quitting prints ahead of the exit summary: with `flush_on_exit` on, main's whole
-    /// transcript as the Transcript lays it out. Empty otherwise, and for a root with no turns,
-    /// which leaves nothing behind.
-    pub(crate) fn exit_transcript(&mut self) -> Vec<ratatui::text::Line<'static>> {
+    /// transcript as the Transcript lays it out, given to `print` a part at a time. Nothing
+    /// otherwise, nor for a root with no turns, which leaves nothing behind.
+    pub(crate) fn exit_transcript(
+        &mut self,
+        print: &mut dyn FnMut(&[ratatui::text::Line<'static>]) -> io::Result<()>,
+    ) -> io::Result<()> {
         self.read_terminal_size();
         self.agent.borrow_mut().pin_root();
         let flushes = self.root().is_some_and(|root| {
             let config = root.live().config();
             !root.is_root_without_turns() && config.is_some_and(|config| config.saved.flush_on_exit)
         });
-        if !flushes {
-            return Vec::new();
+        match self.component_mut::<Transcript>(Id::Transcript) {
+            Some(transcript) if flushes => transcript.print_exit(print),
+            _ => Ok(()),
         }
-        self.component_mut::<Transcript>(Id::Transcript)
-            .map(Transcript::exit_rows)
-            .unwrap_or_default()
     }
 
     fn run_loop(&mut self) -> io::Result<()> {

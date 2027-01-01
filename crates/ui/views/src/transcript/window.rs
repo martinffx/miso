@@ -40,15 +40,11 @@ impl Transcript {
         };
         let near = layout.near(position, drawn.height);
         let mut turns = between(&drawn.props.session, &near.turns);
+        // A selection needs its ends: the turns between them are read when it is copied.
         if let Some(selecting) = self.doing.selection() {
-            let selected = selecting.selection.turns(&mut pane.cache);
-            turns.extend(between(&selecting.selection.pinned.session, &selected));
+            turns.extend(selecting.selection.end_turns());
         }
         pane.near = turns;
-        // A selection shows the Session as it was, which loads would not reach.
-        if drawn.pinned {
-            return;
-        }
         let session = drawn.props.session.id();
         let mut agent = self.agent.borrow_mut();
         for (gap, newer) in near.edges {
