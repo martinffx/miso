@@ -1,4 +1,5 @@
 use miso::cli::{LaunchOptions, PrintOptions};
+use miso_core::build::Build;
 use miso_session::StartupSessionMode;
 use std::io::Write as _;
 use std::sync::Mutex;
@@ -198,16 +199,58 @@ fn build_id() -> semver::Version {
         .expect("the build id is a semver version")
 }
 
+/// This process's build id and Build, made once.
+fn identify() -> std::io::Result<(semver::Version, Build)> {
+    let version = build_id();
+    let release_target = option_env!("MISO_RELEASE_TARGET");
+    #[cfg(debug_assertions)]
+    let (version, release_target) = match test_build()? {
+        Some(version) => (version, Some("test")),
+        None => (version, release_target),
+    };
+    let build = Build::new(release_target, version.clone(), &std::env::current_exe()?)?;
+    Ok((version, build))
+}
+
+/// Lets a test run a debug binary as a release: `MISO_TEST_BUILD=<semver version>`, such as
+/// `0.3.0`, makes it a release of that version for the target `test`. A Daemon it starts
+/// inherits the variable. A release build never reads it.
+#[cfg(debug_assertions)]
+fn test_build() -> std::io::Result<Option<semver::Version>> {
+    let Some(value) = std::env::var_os("MISO_TEST_BUILD") else {
+        return Ok(None);
+    };
+    match value.to_str().and_then(|value| value.parse().ok()) {
+        Some(version) => Ok(Some(version)),
+        None => Err(startup_error(
+            std::io::ErrorKind::InvalidInput,
+            format!("MISO_TEST_BUILD is not a version such as 0.3.0: {value:?}"),
+        )),
+    }
+}
+
+/// What `miso --version` prints. Other builds of Miso read the version as the second word, so a
+/// source build says what it is after it.
+fn version_line(version: &semver::Version, build: &Build) -> String {
+    let mut package = version.clone();
+    package.build = semver::BuildMetadata::EMPTY;
+    match build {
+        Build::Release { .. } => format!("miso {package}"),
+        Build::Source { .. } => format!("miso {package} (source)"),
+    }
+}
+
 fn run() -> std::io::Result<()> {
+    let (version, build) = identify()?;
     let command = match miso::cli::parse_from(std::env::args_os()) {
         Ok(command) => command,
+        Err(err) if err.kind() == clap::error::ErrorKind::DisplayVersion => {
+            return writeln!(std::io::stdout(), "{}", version_line(&version, &build));
+        }
         Err(err) => {
             let kind = err.kind();
             err.print().map_err(std::io::Error::other)?;
-            if matches!(
-                kind,
-                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
-            ) {
+            if kind == clap::error::ErrorKind::DisplayHelp {
                 return Ok(());
             }
             return Err(std::io::Error::new(
@@ -276,7 +319,7 @@ fn run() -> std::io::Result<()> {
             "skipped prompt file");
     }
     let launch = match plan {
-        Plan::Auth(auth) => return run_auth(auth, build_id()),
+        Plan::Auth(auth) => return run_auth(auth, version),
         Plan::Launch(launch) => launch,
     };
 
@@ -294,16 +337,16 @@ fn run() -> std::io::Result<()> {
         warnings: _,
     } = *loaded;
     let config_state = miso_core::config::ConfigState::new(saved, env_locks, &config_path);
-    let version = build_id();
+    let exe = build.exe().to_path_buf();
     let lock = match launch {
         // Miso as a Client of the Daemon: the Daemon holds the credentials and runs the Session,
         // so nothing below (auth, provider, Agent) is needed.
         Launch::Client { start, options } => {
-            return run_client(&config, &model_names, start, options, version);
+            return run_client(&config, &model_names, start, options, version, exe);
         }
         // Nothing but ACP reaches stdout: the handshake needs no credential, and the Daemon is
         // started only when a thread opens or the editor lists Sessions.
-        Launch::Acp => return run_acp(config.providers.clone(), model_names, version),
+        Launch::Acp => return run_acp(config.providers.clone(), model_names, version, exe),
         Launch::Print(options) => {
             let inputs = daemon_inputs(
                 config,
@@ -313,7 +356,7 @@ fn run() -> std::io::Result<()> {
                 model_names,
                 version,
             )?;
-            return run_print(options, inputs);
+            return run_print(options, inputs, exe);
         }
         Launch::Daemon(lock) => lock,
     };
@@ -385,6 +428,7 @@ fn run_client(
     start: StartupSessionMode,
     options: LaunchOptions,
     version: semver::Version,
+    exe: std::path::PathBuf,
 ) -> std::io::Result<()> {
     let cwd = launch_directory()?;
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
@@ -403,6 +447,7 @@ fn run_client(
                 env: miso_core::project::ClientEnv::capture(),
             },
             version,
+            exe,
         ))
         .inspect_err(|e| tracing::error!(error = %e, "client exited with error"))
 }
@@ -431,8 +476,12 @@ fn daemon_inputs(
 }
 
 /// Runs `miso -p`, and exits with its code.
-fn run_print(options: PrintOptions, inputs: miso_daemon::DaemonInputs) -> std::io::Result<()> {
-    let code = miso::print::run(options, launch_directory()?, inputs)?;
+fn run_print(
+    options: PrintOptions,
+    inputs: miso_daemon::DaemonInputs,
+    exe: std::path::PathBuf,
+) -> std::io::Result<()> {
+    let code = miso::print::run(options, launch_directory()?, inputs, exe)?;
     flush_tracing();
     std::process::exit(code)
 }
@@ -442,13 +491,14 @@ fn run_acp(
     providers: miso_core::config::ProviderTable,
     model_names: miso_core::config::ModelNames,
     version: semver::Version,
+    exe: std::path::PathBuf,
 ) -> std::io::Result<()> {
     let runtime = tokio::runtime::Runtime::new().map_err(|e| {
         tracing::error!(error = %e, "failed to create tokio runtime");
         startup_error(std::io::ErrorKind::Other, e)
     })?;
     runtime
-        .block_on(miso_acp::run_stdio(providers, model_names, version))
+        .block_on(miso_acp::run_stdio(providers, model_names, version, exe))
         .inspect_err(|e| tracing::error!(error = %e, "acp exited with error"))
 }
 

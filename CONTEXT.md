@@ -24,6 +24,10 @@ _Avoid_: Server process, backend, service.
 The identifier of one build of Miso (its version and commit), which a Client and the Daemon exchange with their minimum supported versions. A Client and a Daemon serve each other unless one is older than the other's minimum supported version.
 _Avoid_: Version, release.
 
+**Build**:
+How a running Miso was made: a release build, published by Miso's release for one platform, or a source build, made by anyone else.
+_Avoid_: Build Id (which names one build's version and commit).
+
 **Runtime Directory**:
 The private per-user directory where the Daemon keeps its socket and Instance Lock.
 _Avoid_: State directory, temp directory.

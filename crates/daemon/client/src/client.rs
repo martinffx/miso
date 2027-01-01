@@ -60,13 +60,14 @@ pub trait Launcher {
     fn launch(&self) -> io::Result<()>;
 }
 
-/// Runs this executable as `miso daemon`, detached: its own session, so closing the Client's
-/// terminal does not hang it up, no stdio, and from `/`, so it holds no Client's directory.
-pub struct DetachedDaemon;
+/// Runs the `miso` at this path, the one recorded at startup (`miso_core::build::Build`), as
+/// `miso daemon`, detached: its own session, so closing the Client's terminal does not hang it up,
+/// no stdio, and from `/`, so it holds no Client's directory.
+pub struct DetachedDaemon(pub PathBuf);
 
 impl Launcher for DetachedDaemon {
     fn launch(&self) -> io::Result<()> {
-        let mut command = Command::new(std::env::current_exe()?);
+        let mut command = Command::new(&self.0);
         command
             .arg("daemon")
             .current_dir("/")
